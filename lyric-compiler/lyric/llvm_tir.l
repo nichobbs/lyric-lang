@@ -5470,7 +5470,7 @@ func lowerBitwise(c: in LCtx, from: in String, method: in String, ins: in List[T
 func isEqualityOp(op: in IntrinsicOp): Bool {
   match op {
     case IoEq -> true
-    case IoNe -> true
+    case IoNeq -> true
     case _ -> false
   }
 }
@@ -5502,7 +5502,7 @@ func lowerUnionEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Va
   val eq = tmp(c)
   c.insns.add(NCall(dest = eq, retTy = NI1, fn = NGlobal(name = fn), args = args))
   match op {
-    case IoNe -> {
+    case IoNeq -> {
       val ne = tmp(c)
       c.insns.add(NXor(dest = ne, ty = NI1, a = NLocal(name = eq), b = NLitInt(v = 1i64, ty = NI1)))
       Val(ty = NI1, value = NLocal(name = ne))
