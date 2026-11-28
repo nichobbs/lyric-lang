@@ -514,6 +514,10 @@ pub record TirRecLayout {
   /// pattern: no field has a declared default.  Set by the code generator, which holds the
   /// declaration; false for a heap record or tuple.
   zeroBits: Bool = false
+  /// For a by-value record that implements an interface: the pointer to the `__box<R>` object (header, then the
+  /// record) an interface value holds it in, whose vtable slots are thunks reading the record back out (#8010).
+  /// `NVoid` when the record implements nothing.
+  valueBoxTy: NType = NVoid
 }
 
 /// Why a function stayed on the AST path.
@@ -3805,7 +3809,66 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     c.insns.add(NTrunc(dest = d, fromTy = NI64, value = n, toTy = NI32))
     return Val(ty = NI32, value = NLocal(name = d))
   }
+  if name == "array.toSlice" {
+    return lowerArrayToSlice(c, arg, rty)
+  }
   unsupported(c, "builtin " + name)
+}
+
+/// `a.toSlice()` on an array: a fresh slice holding a copy of the elements.  A heap array is a list, so
+/// the runtime copies it; an inline array is stored to a stack slot and each element pushed in order (an
+/// aggregate element is boxed per push, so the pushes are unrolled).
+func lowerArrayToSlice(c: in LCtx, arg: in TExpr, rty: in Ty): Val {
+  val arrTy = match tyToN(c.env, arg.ty) {
+    case Some(t) -> t
+    case None -> return unsupported(c, "toSlice of " + renderTy(arg.ty))
+  }
+  val sliceTy = match tyToN(c.env, rty) {
+    case Some(t) -> t
+    case None -> return unsupported(c, "toSlice into " + renderTy(rty))
+  }
+  match arrTy {
+    case NArray(el, n) -> {
+      if n > 256 {
+        return unsupported(c, "toSlice of an array of " + toString(n) + " elements")
+      }
+      val sliceOut = newListOf(c, rty)
+      if not isRefN(sliceOut.ty) {
+        return sliceOut
+      }
+      val base = match arrayPlaceAddr(c, arg) {
+        case Some(a) -> a
+        case None -> {
+          val v = lowerExpr(c, arg)
+          val name = "arr.tmp" + toString(c.ticker.count + 1)
+          c.ticker.add(0)
+          c.allocas.add(NAlloca(dest = name, ty = arrTy))
+          c.insns.add(NStore(ty = arrTy, value = v.value, ptr = NLocal(name = name)))
+          NLocal(name = name)
+        }
+      }
+      var i = 0
+      while i < n {
+        val ptr = arrayElemPtr(c, arrTy, base, NLitInt(v = i.toLong(), ty = NI32))
+        val d = tmp(c)
+        c.insns.add(NLoad(dest = d, ty = el, ptr = ptr))
+        val ev = Val(ty = el, value = NLocal(name = d))
+        val args: List[NArg] = newList()
+        args.add(NArg(ty = i8ptr(), value = listAsI8(c, sliceOut)))
+        args.add(NArg(ty = NI64, value = slotOf(c, ev)))
+        callRtVoid(c, "lyric_list_push", args)
+        i = i + 1
+      }
+      sliceOut
+    }
+    case _ -> {
+      val src = borrow(c, lowerExpr(c, arg))
+      val copied = callRt(c, "lyric_list_copy", i8ptr(), arg1(i8ptr(), listAsI8(c, src)))
+      val cast = tmp(c)
+      c.insns.add(NBitcast(dest = cast, fromTy = i8ptr(), value = copied, toTy = sliceTy))
+      Val(ty = sliceTy, value = NLocal(name = cast), owned = true)
+    }
+  }
 }
 
 /// `toString` of an enum value: the text of its case name, picked by the ordinal.
@@ -5541,6 +5604,19 @@ func calleeKind(k: in Callee): String {
   }
 }
 
+func joinKeysTir(keys: in List[String]): String {
+  var acc = "["
+  var i = 0
+  while i < keys.count {
+    if i > 0 {
+      acc = acc + ", "
+    }
+    acc = acc + keys[i]
+    i = i + 1
+  }
+  acc + "]"
+}
+
 /// A heap record used as an interface it implements: a box holding the (retained) object and
 /// the record's vtable for the interface.  The box is owned by the caller.
 func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr): Val {
@@ -5568,16 +5644,54 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
   }
   val vt = match mapGet(c.env.ifaceVts, toString(recId) + "|" + toString(iface.id)) {
     case Some(g) -> g
-    case None -> return unsupported(c, "an upcast of " + renderTy(inner.ty) + " to " + renderTy(e.ty))
+    case None -> {
+      // Name the vtables the environment does hold for this record and for this interface, so a key that was
+      // registered under another record or interface instance shows (#9477).
+      val forRec: List[String] = newList()
+      val forIface: List[String] = newList()
+      for k in mapKeys(c.env.ifaceVts) {
+        if k.startsWith(toString(recId) + "|") {
+          forRec.add(k)
+        }
+        if k.endsWith("|" + toString(iface.id)) {
+          forIface.add(k)
+        }
+      }
+      return unsupported(
+        c,
+        "an upcast of " + renderTy(inner.ty) + " to " + renderTy(e.ty) + " (vtables of the record: " +
+          joinKeysTir(forRec) +
+          ", of the interface: " +
+          joinKeysTir(forIface) +
+          ")"
+      )
+    }
   }
   val v = borrow(c, lowerExpr(c, inner))
-  if not isRefN(v.ty) {
-    return unsupported(c, "an upcast of a by-value record")
+  val objI8 = tmp(c)
+  if isRefN(v.ty) {
+    c.insns.add(NBitcast(dest = objI8, fromTy = v.ty, value = v.value, toTy = i8ptr()))
+    callRtVoid(c, "lyric_retain", arg1(i8ptr(), NLocal(name = objI8)))
+  } else {
+    // A by-value record is copied into a fresh `__box<R>` the interface value owns (#8010), as the AST path does.
+    val boxTy = match mapGet(c.env.recs, recId) {
+      case Some(lay) -> lay.valueBoxTy
+      case None -> return unsupported(c, "an upcast of a by-value record with no box")
+    }
+    val boxSt = match boxTy {
+      case NPtr(pointee) -> pointee
+      case _ -> return unsupported(c, "an upcast of a by-value record with no box")
+    }
+    val held = allocObject(c, boxTy, boxSt, "")
+    val payload = tmp(c)
+    val gi: List[NArg] = newList()
+    gi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+    gi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
+    c.insns.add(NGEP(dest = payload, ty = boxSt, ptr = held, indices = gi))
+    c.insns.add(NStore(ty = v.ty, value = v.value, ptr = NLocal(name = payload)))
+    c.insns.add(NBitcast(dest = objI8, fromTy = boxTy, value = held, toTy = i8ptr()))
   }
   val box = allocObject(c, il.boxTy, il.structTy, il.dtor)
-  val objI8 = tmp(c)
-  c.insns.add(NBitcast(dest = objI8, fromTy = v.ty, value = v.value, toTy = i8ptr()))
-  callRtVoid(c, "lyric_retain", arg1(i8ptr(), NLocal(name = objI8)))
   val objSlot = tmp(c)
   val oi: List[NArg] = newList()
   oi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
