@@ -718,6 +718,13 @@ func buildRecordEq(
 ): Option[TExpr] {
   val lt = match buildExpr(env, lhs) { case Some(t) -> t; case None -> return None }
   val rt0 = match buildExpr(env, rhs) { case Some(t) -> t; case None -> return None }
+  buildRecordEqOf(env, e, ty, site, lt, rt0)
+}
+
+/// `buildRecordEq` over operands already built.
+func buildRecordEqOf(
+  env: in BuildEnv, e: in Expr, ty: in Ty, site: in RecordEqSite, lt: in TExpr, rt0: in TExpr
+): Option[TExpr] {
   // Every fallback below reuses the operands built above, so nothing is built or evaluated twice.
   val iop = if site.negate { IoNeq } else { IoEq }
   val rt = if tyEq(lt.ty, rt0.ty) {
@@ -734,6 +741,28 @@ func buildRecordEq(
   }
   val result = if site.negate { boolNot(env, e, all) } else { all }
   Some(value = mkExpr(e, ty, result.kind))
+}
+
+/// The `RecordEqSite` of an `==`/`!=` the checker recorded none for (D888): a body copied from a generic one by the
+/// AST monomorphiser compares at a record the checker saw as a type parameter.  The site is the one the checker
+/// builds for the same comparison written at the record, so both read one set of rules.  None unless `lt` is a
+/// non-generic record whose `==` is structural.
+func structuralEqSiteAt(env: in BuildEnv, e: in Expr, iop: in IntrinsicOp, lt: in TExpr): Option[RecordEqSite] {
+  val negate = match iop { case IoEq -> false; case IoNeq -> true; case _ -> return None }
+  val sym = match lt.ty {
+    case TNamed(s, targs) -> if targs.count == 0 { s } else { return None }
+    case _ -> return None
+  }
+  val tbl = env.ctx.tbl
+  val name = match symbolOfDefId(tbl, sym) { case Some(s) -> s.name; case None -> return None }
+  val t = TyUser(id = sym, name = name, args = newList())
+  if not isStructuralEqRecord(tbl, t) {
+    return None
+  }
+  match buildRecordEqSite(tbl, e.span, t, negate) {
+    case Ok(site) -> Some(value = site)
+    case Err(_) -> None
+  }
 }
 
 /// `a == b` and `a != b` on a tuple, union or distinct value holding an array (D167): compared part by part by the
@@ -3488,7 +3517,10 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
                 two.add(pair[1])
                 Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
               } else {
-                buildDeclaredBinary(env, e, ty, iop, lt, rt)
+                match structuralEqSiteAt(env, e, iop, lt) {
+                  case Some(site) -> buildRecordEqOf(env, e, ty, site, lt, rt)
+                  case None -> buildDeclaredBinary(env, e, ty, iop, lt, rt)
+                }
               }
               case None -> uncoveredExpr(env, e, "a bitwise operator")
             }
