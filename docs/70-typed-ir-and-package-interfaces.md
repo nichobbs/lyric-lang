@@ -1039,6 +1039,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Builder (D885): `format1`-`format4` with `Std.String` in scope build as a call of `Std.String.formatArgs` over the stringified arguments, as the AST pipeline rewrites them.
   - Builder (D886): a `return` of a value whose type implements the declared interface result is built as an upcast, so the contracts pass binds the result at the declared type (`lyric-web` wide census I0003 3 -> 0).
   - Native bundle (D882): a bundled stdlib package is checked as a stdlib importer (it sees other stdlib packages' `internal` functions), and the trace names why a bundled function has no TIR body.
+  - Mono (D888): `==`/`!=` written at a type parameter and bound to a record calls the record's structural `__eq`, a function the builder writes per non-generic structural record from the checker's `RecordEqSite` (`PackageBuild.eqFns`); a record with identity keeps `IoEq`. Generic record instances and `List`/slice stay as before.
 
 3b can run in parallel with 3a; 3c needs 3a.
 

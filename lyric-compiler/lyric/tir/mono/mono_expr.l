@@ -298,6 +298,45 @@ func mStmt(c: in MCtx, s: in Subst, st: in TStmt): TStmt {
   TStmt(id = nid(c, s, st.id), span = st.span, kind = k)
 }
 
+/// `a == b` or `a != b` whose operands, once a type parameter is replaced, are a record with a structural `__eq`
+/// (`Lyric.Tir.Build.buildRecordEqFn`, D888): a call of that function, negated for `!=`.  The builder expanded the
+/// comparison where the operands were a record already, so a generic body is the one place an `IoEq` meets one; a
+/// record the builder wrote no function for (identity, generic, a function field) keeps the `IoEq`.  The function is
+/// added to the output the first time it is called.
+func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Option[TExprKind] {
+  val negate = match callee {
+    case Intrinsic(op) -> match op { case IoEq -> false; case IoNeq -> true; case _ -> return None }
+    case _ -> return None
+  }
+  if args.count != 2 {
+    return None
+  }
+  val a = match args[0] { case TArgIn(v) -> v; case _ -> return None }
+  val b = match args[1] { case TArgIn(v) -> v; case _ -> return None }
+  val rec = match a.ty {
+    case TNamed(sym, targs) -> if targs.count == 0 and tyEq(a.ty, b.ty) { sym } else { return None }
+    case _ -> return None
+  }
+  val fd = match mapGet(c.eqFns, rec.id) { case Some(f) -> f; case None -> return None }
+  if not c.eqUsed.containsKey(fd.sym.id) {
+    c.eqUsed.add(fd.sym.id, true)
+    val here = c.cur[0]
+    val emitted = mFnDecl(c, Subst(owner = fd.sym, args = newList(), fresh = true), fd.sym, fd)
+    c.cur[0] = here
+    c.outFns.add(emitted)
+    c.outSyms.add(synthFnEntry(fd))
+    c.outNames.add(fd.sym.id, symKey(c, fd.sym))
+  }
+  val call = XCall(callee = Direct(sym = fd.sym, typeArgs = newList()), args = args)
+  if not negate {
+    return Some(value = call)
+  }
+  val inner = TExpr(id = freshNode(c), ty = tyBool(), span = e.span, kind = call)
+  val one: List[TArg] = newList()
+  one.add(TArgIn(value = inner))
+  Some(value = XCall(callee = Intrinsic(op = IoNot), args = one))
+}
+
 func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
   val k: TExprKind = match e.kind {
     case XLit(_) -> e.kind
@@ -315,7 +354,11 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       for a in args {
         argList.add(mArg(c, s, a))
       }
-      XCall(callee = mCallee(c, s, callee), args = argList)
+      val mc = mCallee(c, s, callee)
+      match eqAtRecord(c, e, mc, argList) {
+        case Some(rewritten) -> rewritten
+        case None -> XCall(callee = mc, args = argList)
+      }
     }
     case XConstruct(sym, fields) -> XConstruct(
       sym = instCtorSym(c, s, sym, e.ty),

@@ -97,6 +97,12 @@ func newMCtx(interner: in DefPathInterner, pkgs: in List[PackageBuild]): MCtx {
     for im in pb.pkg.impls {
       c.implDecls.add(im)
     }
+    for rk in mapKeys(pb.eqFns) {
+      match mapGet(pb.eqFns, rk) {
+        case Some(ef) -> if not c.eqFns.containsKey(rk) { c.eqFns.add(rk, ef) }
+        case None -> ()
+      }
+    }
     for f in pb.pkg.funcs {
       if not c.decls.containsKey(f.sym.id) {
         c.decls.add(f.sym.id, f)

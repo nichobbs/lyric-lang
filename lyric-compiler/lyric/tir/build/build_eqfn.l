@@ -1,0 +1,86 @@
+//! build_eqfn.l - the structural `==` of a record as a function (docs/70 §7, D888).
+//!
+//! `a == b` written at a type parameter reaches TIR as one `IoEq` on `T`; once `Lyric.Tir.Mono`
+//! binds `T` to a record, that `IoEq` must mean what `==` means at the record: field by field for
+//! a record that derives `Equals` or has no `var` field, identity otherwise (D157, D164).  The
+//! builder holds the checker's table, so it writes the structural comparison once per record, from
+//! the same `RecordEqSite` the AST pass lowers, as `__eq(a, b)`; the mono pass calls it where it
+//! substitutes such an `IoEq`.
+package Lyric.Tir.Build
+
+import Std.Core
+import Std.Collections
+import Lyric.Lexer
+import Lyric.Symbols
+import Lyric.Parser
+import Lyric.TypeChecker
+import Lyric.Tir
+
+/// The suffix of the DefPath key of a record's equality function.
+pub func recordEqFnSuffix(): String {
+  "::__eq"
+}
+
+/// The signature entry of a function the builder synthesised, for a pass that adds it to a package.
+pub func synthFnEntry(f: in TFnDecl): TSymEntry {
+  ownFnEntry(f)
+}
+
+/// `__eq(a: R, b: R): Bool` for the non-generic record `decl` declared in `pkg`, when `==` on `R` is
+/// structural and the builder can read every leaf path.  The declarations the body reaches are
+/// added to `syms`; the function's own entry is `synthFnEntry`.  None for a generic record, a record with identity, or one with a function field.
+func buildRecordEqFn(
+  ctx: in TyConvCtx,
+  counter: in List[Int],
+  syms: in Map[Int, TSymEntry],
+  pkg: in String,
+  decl: in RecordDecl,
+  span: in Span,
+): Option[TFnDecl] {
+  if isSome(decl.generics) or decl.isForeign {
+    return None
+  }
+  val tbl = ctx.tbl
+  val rsym = symTableTypeSymbolId(tbl, pkg, decl.name)
+  val rty = TyUser(id = rsym, name = decl.name, args = newList())
+  if not isStructuralEqRecord(tbl, rty) {
+    return None
+  }
+  val site = match buildRecordEqSite(tbl, span, rty, false) { case Ok(s) -> s; case Err(_) -> return None }
+  val key = match defPathKeyOf(tbl.interner, rsym) { case Some(k) -> k; case None -> return None }
+  val fsym = internDefPathKey(tbl.interner, key + recordEqFnSuffix())
+  val env = newBuildEnvSharing(ctx, counter)
+  pushScope(env)
+  val ty = match tyOfType(ctx, rty) { case Ok(t) -> t; case Err(_) -> return None }
+  val ad = declareLocal(env, "a", ty, false)
+  val bd = declareLocal(env, "b", ty, false)
+  val at = Expr(kind = ETuple(exprs = newList()), span = span)
+  val body = match recordEqCore(env, at, site, localOf(env, at, ad), localOf(env, at, bd)) {
+    case Some(b) -> b
+    case None -> return None
+  }
+  if env.errors.count > 0 {
+    return None
+  }
+  val params: List[TParamDecl] = newList()
+  params.add(TParamDecl(local = ad, mode = TMIn, dflt = None))
+  params.add(TParamDecl(local = bd, mode = TMIn, dflt = None))
+  val fd = TFnDecl(
+    sym = fsym,
+    typeParams = newList(),
+    params = params,
+    ret = tyBool(),
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = body),
+    span = span
+  )
+  for sk in mapKeys(env.syms) {
+    match mapGet(env.syms, sk) {
+      case Some(en) -> if not syms.containsKey(sk) { syms.add(sk, en) }
+      case None -> ()
+    }
+  }
+  Some(value = fd)
+}
