@@ -1,0 +1,11 @@
+# D892: the native TIR lowering takes `==` and `!=` on unions
+
+Status: accepted (docs/70 phase 4a, part 10; D520 slice 55).
+
+## Decision
+
+`a == b` and `a != b` on two values of a union (the case and every payload field, a `String` by its text, a nested union or by-value record structurally, a float by `==` or both `NaN`) lowers to a call of the code generator's synthesised `<union>.eq(i8*, i8*)`, the function the AST path already calls (`ensureUnionEq`, `synthUnionEq`), so the two paths cannot disagree: there is one equality. The lowering records the need in `env.needScans` (kind `unionEq`, key `unionEq|<type>`), the code generator synthesises the function and registers its name in `env.scans` on the retry, as for the list scans; an inline union is spilled to a stack slot and both operands are passed by address.
+
+Records that compare field by field were already lowered (the TIR builder expands the checker's `RecordEqSite`); this adds the union leaf. Equality that stays on the AST path, with its census reason: a union that holds a by-value record payload, a record that holds a list (`List[Double]` by contents, #8439), and `==` on a record with `var` fields (identity).
+
+Covered by `inline_union_self_test.l` (11 cases, no fallback) and `record_eq_self_test.l` through the census.
