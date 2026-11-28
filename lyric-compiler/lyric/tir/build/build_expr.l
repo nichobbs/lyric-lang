@@ -4307,7 +4307,7 @@ func buildStmt(env: in BuildEnv, s: in Statement): Option[TStmt] {
           settleHole(env, x, env.retTy[0])
         }
         match buildExpr(env, x) {
-          case Some(t) -> Some(value = stmtOf(s, TsReturn(value = Some(value = t))))
+          case Some(t) -> Some(value = stmtOf(s, TsReturn(value = Some(value = returnedAsDeclared(env, t)))))
           case None -> None
         }
       }
@@ -5950,6 +5950,20 @@ func buildToStringMethod(
   }
   val recv = match buildExpr(env, recvE) { case Some(t) -> t; case None -> return Some(value = None) }
   Some(value = Some(value = stringPart(env, recv)))
+}
+
+/// The value of a `return` of the function being built (not of a lambda) at the function's declared result type when
+/// that is an interface the value's type implements: the upcast is written, so the postcondition pass binds the
+/// returned value at the declared type (`return StaticFileMiddleware(...)` from a function returning `Middleware`).
+/// Any other value is returned as built.
+func returnedAsDeclared(env: in BuildEnv, t: in TExpr): TExpr {
+  if env.lambdas.count > 0 or env.retTy.count == 0 or tyEq(t.ty, env.retTy[0]) {
+    return t
+  }
+  match convertValue(env, t, env.retTy[0]) {
+    case Some(c) -> match c.kind { case XConvert(CvUpcast(_), _) -> c; case _ -> t }
+    case None -> t
+  }
 }
 
 /// `t` as a value of `ty` for the call `e`, or the counted reason it cannot be.
@@ -8946,10 +8960,114 @@ func buildBuiltinCall(
               }
             }
           }
+          if (name == "format1" or name == "format2" or name == "format3" or name == "format4") and res.count >= 2 {
+            match buildStdFormatCall(env, e, ty, res) {
+              case Some(c) -> return Some(value = c)
+              case None -> ()
+            }
+          }
+          if name == "String.split" and res.count == 2 {
+            match buildStdSplitCall(env, e, ty, res) {
+              case Some(c) -> return Some(value = c)
+              case None -> ()
+            }
+          }
           Some(value = mkExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = name)), args = inArgs(res))))
         }
       }
     }
+  }
+}
+
+/// `formatN(template, a1, ..., aN)` where `Std.String.formatArgs` is visible: the call the AST pipeline rewrites it to,
+/// `Std.String.formatArgs(template, [toString(a1), ..., toString(aN)])` (`lowerFormatBuiltin`, #7840), so every target
+/// stringifies the arguments as `toString` does and the placeholder grammar lives in one Lyric function.  None when the
+/// function is not in scope, which keeps the built-in.
+func buildStdFormatCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[TExpr]): Option[TExpr] {
+  val tbl = env.ctx.tbl
+  if not tyEq(ty, tyString()) {
+    return None
+  }
+  val sliceTy = TirT.TSlice(element = tyString())
+  match symTableTryFindInPackage(tbl, "Std.String", "formatArgs") {
+    case Some(s) -> match s.kind {
+      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+        case Some(id) -> {
+          if not env.syms.containsKey(id.id) {
+            val ps: List[TParamTy] = newList()
+            ps.add(TParamTy(mode = TMIn, ty = tyString()))
+            ps.add(TParamTy(mode = TMIn, ty = sliceTy))
+            env.syms.add(
+              id.id,
+              TSymEntry(
+                sym = id,
+                kind = TSkFunc,
+                typeParamCount = 0,
+                sig = Some(value = TSig(typeParamCount = 0, params = ps, ret = tyString(), isAsync = false)),
+                fields = newList(),
+                ty = None,
+                mutable = false
+              )
+            )
+          }
+          val parts: List[TExpr] = newList()
+          var i = 1
+          while i < args.count {
+            parts.add(stringPart(env, args[i]))
+            i = i + 1
+          }
+          val lit = TExpr(id = freshNodeId(env), ty = sliceTy, span = e.span, kind = XListLit(elems = parts))
+          val call: List[TExpr] = newList()
+          call.add(args[0])
+          call.add(lit)
+          Some(value = mkExpr(e, ty, XCall(callee = Direct(sym = id, typeArgs = newList()), args = inArgs(call))))
+        }
+        case None -> None
+      }
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
+/// `s.split(sep)` where `Std.String.split` is visible: the plain Lyric function the standard library
+/// declares, called as it is by the AST pipeline, so a backend lowers the call from the bundled function
+/// instead of owning a `String.split` built-in.  None when the function is not in scope (the package does
+/// not import `Std.String`), which keeps the built-in.
+func buildStdSplitCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[TExpr]): Option[TExpr] {
+  val tbl = env.ctx.tbl
+  val want = TirT.TSlice(element = tyString())
+  if not tyEq(ty, want) {
+    return None
+  }
+  match symTableTryFindInPackage(tbl, "Std.String", "split") {
+    case Some(s) -> match s.kind {
+      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+        case Some(id) -> {
+          if not env.syms.containsKey(id.id) {
+            val ps: List[TParamTy] = newList()
+            ps.add(TParamTy(mode = TMIn, ty = tyString()))
+            ps.add(TParamTy(mode = TMIn, ty = tyString()))
+            env.syms.add(
+              id.id,
+              TSymEntry(
+                sym = id,
+                kind = TSkFunc,
+                typeParamCount = 0,
+                sig = Some(value = TSig(typeParamCount = 0, params = ps, ret = want, isAsync = false)),
+                fields = newList(),
+                ty = None,
+                mutable = false
+              )
+            )
+          }
+          Some(value = mkExpr(e, ty, XCall(callee = Direct(sym = id, typeArgs = newList()), args = inArgs(args))))
+        }
+        case None -> None
+      }
+      case _ -> None
+    }
+    case None -> None
   }
 }
 
