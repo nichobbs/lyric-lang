@@ -404,6 +404,29 @@ test "T.default() at a record, a String and a distinct type is the zero as ordin
   assertEqualInt(countBuiltinNamed(m, "default"), 1, "only the Int specialisation keeps the built-in")
 }
 
+func genericDefaultOf(recordDecl: in String, arg: in String): Mono {
+  monoOf(
+    "package App\n@derive(Default)\n" + recordDecl +
+      "\nfunc seven(): Int { 7 }\nfunc zeroOf[T](x: in T): T\n  where T: Default\n{\n  T.default()\n}\nfunc main(): Int {\n  val a = zeroOf(" +
+      arg +
+      ")\n  0\n}\n"
+  )
+}
+
+test "T.default() at a record with a negated literal default is the construction (D887)" {
+  val m = genericDefaultOf("record Neg {\n  n: Int = -1\n}", "Neg(n = 3)")
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(countBuiltinNamed(m, "default"), 0, "the record is constructed, not left as the built-in")
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "T.default() at a record with a non-literal default keeps the built-in, never a wrong zero (D887)" {
+  val m = genericDefaultOf("record Calc {\n  n: Int = seven()\n}", "Calc(n = 3)")
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(countBuiltinNamed(m, "default"), 1, "the default is not a literal, so the built-in stays")
+}
+
 func upcastTargets(m: in Mono): List[String] {
   val acc: List[String] = newList()
   val w = Walker(

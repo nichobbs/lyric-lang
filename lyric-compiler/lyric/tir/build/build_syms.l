@@ -262,25 +262,81 @@ func varFieldNames(tbl: in SymbolTable, sid: in SymbolId): Map[String, Bool] {
 /// a `Bool`, a `Char` or a `String`.  None for any other default.
 func literalDefaultOf(fieldTy: in Ty, d: in Option[Expr]): Option[TLit] {
   val x = match d { case Some(e) -> e; case None -> return None }
-  val lit = match x.kind { case ELiteral(l) -> l; case _ -> return None }
+  var negated = false
+  var inner = x
+  match x.kind {
+    case EPrefix(PreNeg, operand) -> {
+      negated = true
+      inner = operand
+    }
+    case _ -> ()
+  }
+  val lit = match inner.kind { case ELiteral(l) -> l; case _ -> return None }
   match fieldTy {
     case TPrim(k) -> match lit {
       case LInt(v, _, _) -> match k {
-        case TPByte -> Some(value = TLInt(value = v))
-        case TPInt -> Some(value = TLInt(value = v))
-        case TPLong -> Some(value = TLInt(value = v))
-        case TPUInt -> Some(value = TLInt(value = v))
-        case TPULong -> Some(value = TLInt(value = v))
+        case TPByte -> Some(
+          value = TLInt(
+            value = if negated { 0i64 - v } else { v }
+          )
+        )
+        case TPInt -> Some(
+          value = TLInt(value = if negated { 0i64 - v } else { v })
+        )
+        case TPLong -> Some(
+          value = TLInt(
+            value = if negated { 0i64 - v } else { v }
+          )
+        )
+        case TPUInt -> Some(
+          value = TLInt(
+            value = if negated { 0i64 - v } else { v }
+          )
+        )
+        case TPULong -> Some(
+          value = TLInt(
+            value = if negated { 0i64 - v } else { v }
+          )
+        )
         case _ -> None
       }
       case LFloat(v, _, _) -> match k {
-        case TPFloat -> Some(value = TLFloat(value = v))
-        case TPDouble -> Some(value = TLFloat(value = v))
+        case TPFloat -> Some(
+          value = TLFloat(
+            value = if negated { 0.0 - v } else { v }
+          )
+        )
+        case TPDouble -> Some(
+          value = TLFloat(
+            value = if negated { 0.0 - v } else { v }
+          )
+        )
         case _ -> None
       }
-      case LBool(v) -> match k { case TPBool -> Some(value = TLBool(value = v)); case _ -> None }
-      case LString(t) -> match k { case TPString -> Some(value = TLString(text = t)); case _ -> None }
-      case LChar(cp) -> match k { case TPChar -> Some(value = TLChar(codepoint = cp)); case _ -> None }
+      case LBool(v) -> if negated {
+        None
+      } else {
+        match k {
+          case TPBool -> Some(value = TLBool(value = v))
+          case _ -> None
+        }
+      }
+      case LString(t) -> if negated {
+        None
+      } else {
+        match k {
+          case TPString -> Some(value = TLString(text = t))
+          case _ -> None
+        }
+      }
+      case LChar(cp) -> if negated {
+        None
+      } else {
+        match k {
+          case TPChar -> Some(value = TLChar(codepoint = cp))
+          case _ -> None
+        }
+      }
       case _ -> None
     }
     case _ -> None
@@ -302,17 +358,25 @@ func withRecordInfo(tbl: in SymbolTable, sym: in SymbolId, en: in TSymEntry): TS
     case None -> en
     case Some(ms) -> {
       val fs: List[TFieldSig] = newList()
+      var opaqueDefault = false
       for f in en.fields {
         var d: Option[TLit] = None
         for m in ms {
           match m {
-            case RMField(fd) -> if fd.name == f.name { d = literalDefaultOf(f.ty, fd.dflt) }
+            case RMField(fd) -> if fd.name == f.name {
+              d = literalDefaultOf(f.ty, fd.dflt)
+              if fd.dflt.isSome() and d.isNone() {
+                opaqueDefault = true
+              }
+            }
             case _ -> ()
           }
         }
         fs.add(f.copy(dflt = d))
       }
-      en.copy(fields = fs, isRecord = true)
+      // A field whose declared default is any other expression cannot be written by a pass that has only literals:
+      // the record is not marked, so its zero is left to the backend (`T.default()` keeps the built-in).
+      en.copy(fields = fs, isRecord = not opaqueDefault)
     }
   }
 }

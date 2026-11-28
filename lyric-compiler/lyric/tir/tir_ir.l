@@ -458,7 +458,8 @@ pub record TSymEntry {
   ty: Option[Ty]
   mutable: Bool
   /// True for the entry of a record or exposed record declared in a package of the build (not of an opaque or
-  /// protected type, which carry `fields` too): a pass may construct it from `fields`.
+  /// protected type, which carry `fields` too): a pass may construct it from `fields` and their literal defaults (a record with a field whose default is any other
+  /// expression is not marked).
   isRecord: Bool = false
 }
 
