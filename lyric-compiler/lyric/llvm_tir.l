@@ -3023,6 +3023,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         match tyToN(c.env, ins[0].ty) {
           case Some(nt) -> if (isStructN(nt) or isRefN(nt)) and isEqualityOp(op) and isSome(unionOfTy(c, ins[0].ty)) {
             lowerUnionEq(c, op, ins[0].ty, a, b)
+          } else if isRefN(nt) and isEqualityOp(op) and isListTy(ins[0].ty) {
+            lowerListEq(c, op, ins[0].ty, a, b)
+          } else if isRefN(nt) and isEqualityOp(op) and isHeapRecordTy(c, ins[0].ty) {
+            lowerIdentityEq(c, op, a, b)
           } else if isStructN(nt) or isRefN(nt) {
             unsupported(c, "an operator on " + renderTy(ins[0].ty))
           } else if nTypeToIrString(a.ty) != nTypeToIrString(b.ty) {
@@ -5530,6 +5534,72 @@ func isEqualityOp(op: in IntrinsicOp): Bool {
   match op {
     case IoEq -> true
     case IoNeq -> true
+    case _ -> false
+  }
+}
+
+/// `a == b` and `a != b` on two lists or slices: equal lengths and equal elements, through the code
+/// generator's synthesised `__list.eq.<element>` (a `Double` element follows D172).
+func lowerListEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val): Val {
+  val el = match listElemTy(ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "an equality on " + renderTy(ty))
+  }
+  val elN = match tyToN(c.env, el) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "an equality on a list of " + renderTy(el))
+  }
+  val fn = match scanFnOf(c, "listEq", el, elN) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "an equality on " + renderTy(ty) + " not yet synthesised")
+  }
+  val ra = tmp(c)
+  c.insns.add(NBitcast(dest = ra, fromTy = a.ty, value = a.value, toTy = i8ptr()))
+  val rb = tmp(c)
+  c.insns.add(NBitcast(dest = rb, fromTy = b.ty, value = b.value, toTy = i8ptr()))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = NLocal(name = ra)))
+  args.add(NArg(ty = i8ptr(), value = NLocal(name = rb)))
+  val eq = tmp(c)
+  c.insns.add(NCall(dest = eq, retTy = NI1, fn = NGlobal(name = fn), args = args))
+  negateIfNeq(c, op, eq)
+}
+
+/// `a == b` and `a != b` on two heap records that keep identity (a record with a `var` field that
+/// does not derive `Equals`: the checker's equality sites expand every other record before this):
+/// the same object.
+func lowerIdentityEq(c: in LCtx, op: in IntrinsicOp, a: in Val, b: in Val): Val {
+  val ia = tmp(c)
+  c.insns.add(NPtrToInt(dest = ia, fromTy = a.ty, value = a.value, toTy = NI64))
+  val ib = tmp(c)
+  c.insns.add(NPtrToInt(dest = ib, fromTy = b.ty, value = b.value, toTy = NI64))
+  val eq = tmp(c)
+  c.insns.add(NICmp(dest = eq, pred = IEq, ty = NI64, a = NLocal(name = ia), b = NLocal(name = ib)))
+  negateIfNeq(c, op, eq)
+}
+
+func negateIfNeq(c: in LCtx, op: in IntrinsicOp, eq: in String): Val {
+  match op {
+    case IoNeq -> {
+      val ne = tmp(c)
+      c.insns.add(NXor(dest = ne, ty = NI1, a = NLocal(name = eq), b = NLitInt(v = 1i64, ty = NI1)))
+      Val(ty = NI1, value = NLocal(name = ne))
+    }
+    case _ -> Val(ty = NI1, value = NLocal(name = eq))
+  }
+}
+
+/// Whether `t` is a record the code generator laid out as a heap object.
+func isHeapRecordTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, args) -> if args.count == 0 {
+      match mapGet(c.env.recs, sym.id) {
+        case Some(lay) -> not lay.byValue
+        case None -> false
+      }
+    } else {
+      false
+    }
     case _ -> false
   }
 }

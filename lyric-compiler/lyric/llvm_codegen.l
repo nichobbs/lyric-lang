@@ -20455,6 +20455,8 @@ func lowerWithTuples(
         for n in f.needScans {
           val scanName = if n.kind == "unionEq" {
             ensureUnionEqOfType(ctx, n.elemTy)
+          } else if n.kind == "listEq" {
+            ensureListEq(ctx, n.elemTy)
           } else if n.kind == "remove" {
             ensureListRemoveValue(ctx, n.elemTy)
           } else if n.kind == "lastIndexOf" {
