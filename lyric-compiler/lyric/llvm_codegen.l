@@ -20265,7 +20265,7 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
       return false
     }
   }
-  if decl.isAsync or decl.typeParams.count > 0 or not Str.startsWith(n.name, "__lyric_checked_") {
+  if decl.isAsync or decl.typeParams.count > 0 or not (Str.startsWith(n.name, "__lyric_checked_") or Str.startsWith(n.name, "__lyric_eq_")) {
     return false
   }
   if maps.fnNames.containsKey(fsym) {
@@ -20834,11 +20834,15 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
     di = di + 1
   }
   for tu in units {
-    if tu.tir.count > 0 {
-      val tin = tu.tir[0]
+    // The unit's own TIR holds the construction checkers; the instances unit after it holds the record equality
+    // functions the monomorphiser added (D888).
+    var tix = 0
+    while tix < tu.tir.count and tix < 2 {
+      val tin = tu.tir[tix]
+      tix = tix + 1
       for tf in tin.pkg.funcs {
         match mapGet(tin.names, tf.sym.id) {
-          case Some(tk) -> if Str.contains(tk, "::__lyric_checked_") and not ctx.tirOnlyDecls.containsKey(tf.sym.id) {
+          case Some(tk) -> if (Str.contains(tk, "::__lyric_checked_") or Str.contains(tk, "::__lyric_eq_")) and not ctx.tirOnlyDecls.containsKey(tf.sym.id) {
             ctx.tirOnlyDecls.add(tf.sym.id, tf)
             ctx.tirOnlyKeys.add(tf.sym.id, tk)
           }

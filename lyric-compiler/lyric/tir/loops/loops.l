@@ -397,6 +397,7 @@ pub func lowerLoopsBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
         names = pb.names,
         cases = pb.cases,
         uncovered = pb.uncovered,
+        eqFns = pb.eqFns,
         sites = pb.sites
       )
     )
