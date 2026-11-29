@@ -197,6 +197,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/id_tir.ll" lyric-rt/
 diff -u "$work/id_tir.out" "$work/id_asan.out"
 echo "identity record == under AddressSanitizer: clean"
 
+# `buffer[T]` (docs/70 phase 4a, D899): reads, writes and copy on write, `length`, `for` over a snapshot, `Std.Buffer`,
+# every function from TIR, the same output as the AST path, then under AddressSanitizer.
+bsrc=scripts/ci/native-via-tir/buffers.l
+"$lyric_bin" build --target native --no-via-tir "$bsrc" -o "$work/b_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$bsrc" -o "$work/b_tir" 2> "$work/b_census.txt" >/dev/null
+cat "$work/b_census.txt"
+"$work/b_ast" > "$work/b_ast.out"
+"$work/b_tir" > "$work/b_tir.out"
+diff -u "$work/b_ast.out" "$work/b_tir.out"
+printf '0\n100\n6\n4\n119\n7\n2\n3\n31\n3\n13\n' | diff -u - "$work/b_tir.out"
+if grep -q '^  fallback:' "$work/b_census.txt"; then
+  echo "::error::buffers.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/b_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/b_asan"
+"$work/b_asan" > "$work/b_asan.out"
+diff -u "$work/b_tir.out" "$work/b_asan.out"
+echo "buffer[T] under AddressSanitizer: clean"
+
 # A generic function instantiated at an extern generic type (docs/70 phase 4a, D897): the instance takes the AST monomorphiser's
 # name, so it and its callers lower from TIR; every function from TIR, the same output as the AST path, then under AddressSanitizer.
 xisrc=scripts/ci/native-via-tir/externinst.l
