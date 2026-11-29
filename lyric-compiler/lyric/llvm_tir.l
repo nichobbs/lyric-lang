@@ -2355,7 +2355,10 @@ func recLayout(c: in LCtx, sym: in SymbolId): Option[TirRecLayout] {
   match mapGet(c.env.recs, sym.id) {
     case Some(r) -> Some(value = r)
     case None -> {
-      c.problems.add("a record or union case (symbol #" + toString(sym.id) + " " + renderGlobalName(c.env, sym) + ") that is not a registered record")
+      c.problems.add(
+        "a record or union case (symbol #" + toString(sym.id) + " " + renderGlobalName(c.env, sym) +
+          ") that is not a registered record"
+      )
       None
     }
   }

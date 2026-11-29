@@ -19182,6 +19182,19 @@ func synthCMain(
 }
 
 /// The signature the AST path gave `fn` and the one the TIR lowering gave it agree on.
+func nFuncSigText(f: in NFunc): String {
+  var s = "("
+  var i = 0
+  while i < f.params.count {
+    if i > 0 {
+      s = s + ", "
+    }
+    s = s + nTypeToIrString(f.params[i].ty)
+    i = i + 1
+  }
+  s + ") " + nTypeToIrString(f.retTy)
+}
+
 func sameSignature(a: in NFunc, b: in NFunc): Bool {
   if a.params.count != b.params.count or nTypeToIrString(a.retTy) != nTypeToIrString(b.retTy) {
     return false
@@ -19862,10 +19875,7 @@ func tirUnitMaps(
           }
           // A private function of another package that a carried generic calls (D273) is copied into the asking
           // package as `__priv_<Pkg>_<name>__copy`; the AST path rewrites the call, and the callee is that copy.
-          case None -> match mapGet(
-            sigs,
-            unitPkg + ".__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" + n.arity.toString()
-          ) {
+          case None -> match mapGet(sigs, unitPkg + ".__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" + n.arity.toString()) {
             case Some(sg) -> if not sg.isAsync {
               fnNames.add(id, sg.irName)
             }
@@ -20095,7 +20105,11 @@ func tirUnitMaps(
     for fd in inputs[1].sharedFuncs {
       match mapGet(inputs[1].names, fd.sym.id) {
         case Some(k) -> match LlvmTir.tirTopLevelFn(k) {
-          case Some(n) -> privDecls.add("__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" + n.arity.toString(), fd)
+          case Some(n) -> privDecls.add(
+            "__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" +
+              n.arity.toString(),
+            fd
+          )
           case None -> ()
         }
         case None -> ()
@@ -20717,6 +20731,9 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
         case Ok(l) -> {
           if not sameSignature(ast, l.fn) {
             census.fallbacks.add(fn.name + ": the TIR signature differs from the AST lowering's")
+            if LlvmTir.tirTraceRequested() {
+              Console.error("native via-TIR: " + fn.name + ": AST " + nFuncSigText(ast) + " TIR " + nFuncSigText(l.fn))
+            }
             None
           } else {
             for g in l.globals {
