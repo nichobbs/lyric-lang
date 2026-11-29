@@ -17,7 +17,7 @@ import Lyric.TypeChecker
 import Lyric.Tir
 
 /// The DefPath key of the equality function of the record keyed `recordKey` (`Pkg::Name`): a top-level
-/// `Pkg::__lyric_eq_Name`, so a backend finds it like the construction checkers (`__lyric_checked_T`, D505).
+/// `Pkg::__lyric_eq_Name(Name,Name)` (a function's key carries its parameters), so a backend finds it like the construction checkers (`__lyric_checked_T`, D505).
 /// None for a record whose key is not that shape.
 pub func recordEqFnKey(recordKey: in String): Option[String] {
   match recordKey.indexOf("::") {
@@ -26,7 +26,7 @@ pub func recordEqFnKey(recordKey: in String): Option[String] {
       if name.length == 0 or name.contains("::") {
         None
       } else {
-        Some(value = recordKey.substring(0, at) + "::__lyric_eq_" + name)
+        Some(value = recordKey.substring(0, at) + "::__lyric_eq_" + name + "(" + name + "," + name + ")")
       }
     }
     case None -> None
