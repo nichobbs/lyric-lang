@@ -166,13 +166,22 @@ func mImpl(c: in MCtx, im: in TImplDecl): TImplDecl {
       case None -> noteUnresolved(c, "generic interface impl")
     }
   }
+  // A member with type parameters of its own is replaced by its instances (one per call, D514, D901), so the block no
+  // longer declares it.
+  val kept: List[SymbolId] = newList()
+  for m in im.members {
+    val hasOwnParams = match mapGet(c.decls, m.id) { case Some(d) -> d.typeParams.count > 0; case None -> false }
+    if not hasOwnParams {
+      kept.add(m)
+    }
+  }
   TImplDecl(
     sym = im.sym,
     typeParams = im.typeParams,
     target = mTy(c, s, im.target),
     iface = iface,
     ifaceArgs = args,
-    members = im.members,
+    members = kept,
     span = im.span
   )
 }
@@ -277,8 +286,94 @@ func instantiateImpls(c: in MCtx): Unit {
       }
       gi = gi + 1
     }
+    if instantiateIfaceMethods(c) {
+      again = true
+    }
     drainWork(c)
   }
+}
+
+/// The name a function key spells: `get` of `App::Holder::get(Self)` and of `App::Box[T]::$impl[Int](Holder[T])::get(Box[T])`.
+func methodNameOfKey(key: in String): String {
+  if not key.endsWith(")") {
+    return lastSegment(key)
+  }
+  var depth = 0
+  var open = -1
+  var i = key.length - 1
+  while i >= 0 and open < 0 {
+    val ch = key.substring(i, 1)
+    if ch == ")" {
+      depth = depth + 1
+    } else if ch == "(" {
+      depth = depth - 1
+      if depth == 0 {
+        open = i
+      }
+    }
+    i = i - 1
+  }
+  if open < 0 {
+    lastSegment(key)
+  } else {
+    lastSegment(key.substring(0, open))
+  }
+}
+
+/// Instantiates, for each call through an interface method at closed type arguments and each impl of that interface
+/// instance, the impl's member of that name at the impl's arguments and then the call's (D901).  Each `(call, impl)`
+/// pair is done once; a pair made late (an impl instantiated by a later pass, a call met in an instance body) is done
+/// when the caller runs this again.  True when it made a row.
+func instantiateIfaceMethods(c: in MCtx): Bool {
+  var progress = false
+  var ci = 0
+  while ci < c.ifaceCalls.count {
+    val call = c.ifaceCalls[ci]
+    ci = ci + 1
+    val want = methodNameOfKey(symKey(c, call.method))
+    var ii = 0
+    while ii < c.implInsts.count {
+      val im = c.implInsts[ii]
+      ii = ii + 1
+      if symbolIdEq(im.iface, call.iface) {
+        val done = toString(call.iface.id) + "." + toString(call.method.id) + "[" + call.key + "]#" + toString(ii)
+        if not c.implMethodDone.containsKey(done) {
+          c.implMethodDone.add(done, true)
+          for m in im.decl.members {
+            match mapGet(c.decls, m.id) {
+              case Some(d) -> if methodNameOfKey(symKey(c, m)) == want and d.typeParams.count == im.args.count + call.typeArgs.count {
+                val all: List[Ty] = newList()
+                for a in im.args {
+                  all.add(a)
+                }
+                for a in call.typeArgs {
+                  all.add(a)
+                }
+                match instFn(c, d, all) {
+                  case Some(f) -> {
+                    c.outImplMethods.add(
+                      ImplMethodInst(
+                        iface = call.iface,
+                        method = call.method,
+                        typeArgs = call.typeArgs,
+                        key = call.key,
+                        target = im.target,
+                        fn = f
+                      )
+                    )
+                    progress = true
+                  }
+                  case None -> ()
+                }
+              }
+              case None -> ()
+            }
+          }
+        }
+      }
+    }
+  }
+  progress
 }
 
 func instantiateImpl(c: in MCtx, im: in TImplDecl, args: in List[Ty], key: in String): Unit {
@@ -312,6 +407,7 @@ func instantiateImpl(c: in MCtx, im: in TImplDecl, args: in List[Ty], key: in St
   }
   val sym = internDefPathKey(c.interner, key)
   c.outNames.add(sym.id, key)
+  c.implInsts.add(ImplInstInfo(decl = im, args = args, iface = iface, target = mTy(c, sub, im.target)))
   c.outImpls.add(
     TImplDecl(
       sym = sym,
@@ -358,7 +454,9 @@ pub func monoBundle(interner: in DefPathInterner, bundle: in List[PackageBuild])
     val impls: List[TImplDecl] = newList()
     for im in pb.pkg.impls {
       if im.typeParams.count == 0 {
-        impls.add(mImpl(c, im))
+        val mapped = mImpl(c, im)
+        impls.add(mapped)
+        c.implInsts.add(ImplInstInfo(decl = im, args = newList(), iface = mapped.iface, target = mapped.target))
       }
     }
     res.add(
@@ -388,7 +486,14 @@ pub func monoBundle(interner: in DefPathInterner, bundle: in List[PackageBuild])
       sites = newMap()
     )
   )
-  MonoResult(pkgs = res, instances = c.instList, diags = c.diags, unresolved = c.unresolved, tainted = c.tainted)
+  MonoResult(
+    pkgs = res,
+    instances = c.instList,
+    diags = c.diags,
+    unresolved = c.unresolved,
+    tainted = c.tainted,
+    implMethodInsts = c.outImplMethods
+  )
 }
 
 /// The instance of `generic` at `args` in `r`, if the pass made one: the table the code generator

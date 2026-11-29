@@ -687,3 +687,39 @@ test "a generic record with an argument that does not compare plainly keeps IoEq
   assertEqualInt(eqFnKeysContaining(m, "__lyric_eq_Box__").count, 0, "an identity record argument keeps IoEq at Box")
   assertEqualInt(intrinsicEqCountAtRecord(m), 2, "both comparisons stay IoEq at a record type")
 }
+
+func implMethodRows(m: in Mono): List[String] {
+  val res: List[String] = newList()
+  for r in m.r.implMethodInsts {
+    res.add(keyOf(m, r.method) + "[" + r.key + "] -> " + keyOf(m, r.fn))
+  }
+  res
+}
+
+test "an impl method with type parameters of its own is instantiated for each call through the interface (D901)" {
+  val m = monoOf(
+    "package App\ninterface Mapper { func map[U](self: in Self, d: in U): U }\nrecord A { n: Int }\nrecord B { s: String }\nimpl Mapper for A { func map[U](self: in A, d: in U): U = d }\nimpl Mapper for B { func map[U](self: in B, d: in U): U = d }\nfunc run(m: in Mapper): Int = m.map(5)\nfunc main(): Int = run(A(n = 1))\n"
+  )
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  assertEqualInt(m.r.diags.count, 0, "no mono diagnostic")
+  val rows = implMethodRows(m)
+  assertEqualInt(rows.count, 2, "one row per implementor of the called method at Int: " + joinStrings(rows, "; "))
+  for r in m.r.implMethodInsts {
+    assertTrue(r.key == "Int", "the row's key is the canonical text of the type arguments: " + r.key)
+    assertEqualInt(r.typeArgs.count, 1, "one type argument")
+  }
+  assertEqualInt(
+    verifyMonoBundle(m.r).failures.count,
+    0,
+    "verifies: " + joinStrings(verifyMonoBundle(m.r).failures, "; ")
+  )
+}
+
+test "a call met inside an instantiated impl method adds rows for its own arguments (D901)" {
+  val m = monoOf(
+    "package App\ninterface Mapper { func map[U](self: in Self, d: in U): U }\nrecord A { n: Int }\nrecord B { s: String }\nfunc other(): Mapper = B(s = \"b\")\nimpl Mapper for A { func map[U](self: in A, d: in U): U {\n  val _ = other().map(\"s\")\n  d\n} }\nimpl Mapper for B { func map[U](self: in B, d: in U): U = d }\nfunc run(m: in Mapper): Int = m.map(5)\nfunc main(): Int = run(A(n = 1))\n"
+  )
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  val rows = implMethodRows(m)
+  assertEqualInt(rows.count, 4, "A and B at Int and at String: " + joinStrings(rows, "; "))
+}

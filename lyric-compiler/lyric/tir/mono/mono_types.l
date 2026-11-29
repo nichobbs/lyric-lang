@@ -38,6 +38,37 @@ pub record InstanceInfo {
   inst: SymbolId
 }
 
+/// One row of the table of impl methods that have type parameters of their own (D901): the call `x.m[T1..Tn](..)`
+/// through the interface instance `iface` names the method `method` at the closed arguments `typeArgs`, and `fn` is
+/// the member of the impl for `target` that implements it, instantiated at the impl's arguments and then `typeArgs`.
+/// There is one row for every impl of `iface`, for every `(method, typeArgs)` the program calls through any value of
+/// the interface, so a vtable of a constructed target can fill each slot; `key` is the canonical text of `typeArgs`.
+pub record ImplMethodInst {
+  iface: SymbolId
+  method: SymbolId
+  typeArgs: List[Ty]
+  key: String
+  target: Ty
+  fn: SymbolId
+}
+
+/// A call through an interface method at closed type arguments, as the pass met it.
+record IfaceCallInfo {
+  iface: SymbolId
+  method: SymbolId
+  typeArgs: List[Ty]
+  key: String
+}
+
+/// An impl block as the pass produced it: the block, the arguments it was instantiated at (none for a block with no
+/// parameters), the interface instance it implements and its target.
+record ImplInstInfo {
+  decl: TImplDecl
+  args: List[Ty]
+  iface: SymbolId
+  target: Ty
+}
+
 /// The output bundle.  `pkgs` holds the input packages without their generic declarations and with
 /// every generic use replaced by its instance, then the instances package last.  `instances` is the
 /// table `(generic, arguments) -> instance`; `unresolved` counts, per kind, the generic uses left
@@ -48,6 +79,8 @@ pub record MonoResult {
   instances: List[InstanceInfo]
   diags: List[MonoDiag]
   unresolved: Map[String, Int]
+  /// The impl methods with type parameters of their own, instantiated for each call through the interface (D901).
+  implMethodInsts: List[ImplMethodInst] = newList()
   /// The functions of `pkgs` (by symbol id) that call a generic function whose declaration is not in
   /// the bundle: its signature stays generic, so the verifier cannot accept the rewritten call.
   tainted: Map[Int, Bool]
@@ -96,6 +129,14 @@ record MCtx {
   fieldDefaults: Map[Int, Map[String, TExpr]] = newMap()
   /// The `__eq` functions already added to the output, by their own symbol id.
   eqUsed: Map[Int, Bool] = newMap()
+  /// The calls through an interface method at closed type arguments, in the order met (D901).
+  ifaceCalls: List[IfaceCallInfo] = newList()
+  ifaceCallKeys: Map[String, Bool] = newMap()
+  /// Every impl block of the output, in the order made, with the arguments it stands at.
+  implInsts: List[ImplInstInfo] = newList()
+  /// The `(call, impl)` pairs already instantiated.
+  implMethodDone: Map[String, Bool] = newMap()
+  outImplMethods: List[ImplMethodInst] = newList()
   /// How many entries of `work` have been produced, in slot 0.
   workDone: List[Int] = newList()
 }
