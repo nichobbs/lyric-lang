@@ -19851,6 +19851,7 @@ func tirUnitMaps(
                       byValue = ri.byValue,
                       dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
                       zeroBits = ri.byValue and recHasNoDefaults(ri),
+                      identityEq = not ri.byValue and not ctx.heapValueRecords.containsKey(ri.irName),
                       valueBoxTy = if ri.byValue and recImplementsInterface(ctx, ri.irName) {
                         byValueBoxType(ctx, recPtrType(ri))
                       } else {
@@ -20095,9 +20096,7 @@ func externIrNames(sigs: in Map[String, NFuncSig]): Map[String, Bool] {
   val names: Map[String, Bool] = newMap()
   for k in mapKeys(sigs) {
     match mapGet(sigs, k) {
-      case Some(sg) -> if sg.isExternSym {
-        names.add(sg.irName, true)
-      }
+      case Some(sg) -> if sg.isExternSym { names.add(sg.irName, true) }
       case None -> ()
     }
   }

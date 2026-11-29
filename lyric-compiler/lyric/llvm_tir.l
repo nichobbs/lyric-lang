@@ -543,6 +543,10 @@ pub record TirRecLayout {
   /// record) an interface value holds it in, whose vtable slots are thunks reading the record back out (#8010).
   /// `NVoid` when the record implements nothing.
   valueBoxTy: NType = NVoid
+  /// A non-generic heap record whose `==` is identity (a `var` field or a `ref record`, D157): the code
+  /// generator sets it, so a pointer compare is taken only when it says so and any other heap record the
+  /// pass left an `IoEq` at (a generic instance, a record holding a list) stays on the AST path (D895).
+  identityEq: Bool = false
 }
 
 /// Why a function stayed on the AST path.
@@ -3078,6 +3082,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         match tyToN(c.env, ins[0].ty) {
           case Some(nt) -> if (isStructN(nt) or isRefN(nt)) and isEqualityOp(op) and isSome(unionOfTy(c, ins[0].ty)) {
             lowerUnionEq(c, op, ins[0].ty, a, b)
+          } else if isEqualityOp(op) and isIdentityRecord(c, ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
+            val d = tmp(c)
+            c.insns.add(NICmp(dest = d, pred = if isEqOp(op) { IEq } else { INe }, ty = a.ty, a = a.value, b = b.value))
+            Val(ty = NI1, value = NLocal(name = d))
           } else if isStructN(nt) or isRefN(nt) {
             unsupported(c, "an operator on " + renderTy(ins[0].ty))
           } else if nTypeToIrString(a.ty) != nTypeToIrString(b.ty) {
@@ -5602,11 +5610,24 @@ func isEqualityOp(op: in IntrinsicOp): Bool {
   }
 }
 
-/// `a == b` and `a != b` on two borrowed values of a union: the code generator's synthesised
-/// `<union>.eq(i8*, i8*)` (the same instance, or the same case with each payload field equal by its
-/// own type's `==`), called with the operands' objects; an inline union is spilled to a stack slot
-/// first.  The function is recorded in `env.needScans` (kind `unionEq`) until the code generator
-/// has synthesised it.
+/// Whether `t` is a heap record that compares by identity.
+func isIdentityRecord(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match mapGet(c.env.recs, sym.id) {
+      case Some(l) -> l.identityEq and not l.byValue
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
+func isEqOp(op: in IntrinsicOp): Bool {
+  match op {
+    case IoEq -> true
+    case _ -> false
+  }
+}
+
 /// Whether a call of a C function passes or returns a by-value record.
 func crossesByValue(args: in List[NArg], ret: in NType): Bool {
   for a in args {
@@ -5635,6 +5656,11 @@ func cExternCall(c: in LCtx, callee: in String, args: in List[NArg], ret: in NTy
   }
 }
 
+/// `a == b` and `a != b` on two borrowed values of a union: the code generator's synthesised
+/// `<union>.eq(i8*, i8*)` (the same instance, or the same case with each payload field equal by its
+/// own type's `==`), called with the operands' objects; an inline union is spilled to a stack slot
+/// first.  The function is recorded in `env.needScans` (kind `unionEq`) until the code generator
+/// has synthesised it.
 func lowerUnionEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val): Val {
   val ul = match unionOfTy(c, ty) {
     case Some(x) -> x

@@ -651,7 +651,22 @@ func recordEqStep(env: in BuildEnv, e: in Expr, cur: in TExpr, seg: in String): 
   match cur.ty {
     case TNamed(sym, targs) -> {
       if targs.count != 0 {
-        ()
+        // A generic record: its fields read at the arguments the value's type applies it to (D889).
+        val gfields = match recordFieldsAt(env, sym, targs) { case Some(fs) -> fs; case None -> return None }
+        var gi = 0
+        while gi < gfields.count {
+          if gfields[gi].name == seg {
+            return Some(
+              value = TExpr(
+                id = freshNodeId(env),
+                ty = gfields[gi].ty,
+                span = e.span,
+                kind = XField(recv = cur, field = FieldRef(owner = sym, name = seg, index = gi))
+              )
+            )
+          }
+          gi = gi + 1
+        }
         return None
       }
       val isDistinct = match symbolOfDefId(env.ctx.tbl, sym) {

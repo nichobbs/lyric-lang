@@ -27,12 +27,19 @@ record Big {
 }
 
 extern func vec3_scale(v: Vec3, k: Float): Vec3 = "vec3_scale"
+
 extern func vec3_sum(v: Vec3): Float = "vec3_sum"
+
 extern func di_make(d: Double, i: Int): DI = "di_make"
+
 extern func di_sum(v: DI): Double = "di_sum"
+
 extern func big_make(s: Double): Big = "big_make"
+
 extern func big_sum(v: Big): Double = "big_sum"
+
 extern func apply_vec(f: (Vec3, Float, NativePtr[Byte]) -> Vec3, ud: NativePtr[Byte]): Vec3 = "apply_vec"
+
 extern func apply_big(f: (Big, NativePtr[Byte]) -> Big, ud: NativePtr[Byte]): Double = "apply_big"
 
 func calls(): Int {
