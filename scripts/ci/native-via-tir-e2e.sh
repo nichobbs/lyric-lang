@@ -858,6 +858,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/cb_tir.ll" lyric-rt/
 diff -u "$work/cb_tir.out" "$work/cb_asan.out"
 echo "callbacks under AddressSanitizer: clean"
 
+# `==` and `!=` on unions (docs/70 phase 4a, D892): through the synthesised `<union>.eq` the AST path uses; every function from
+# TIR, the same output as the AST path, then under AddressSanitizer (a heap union holds a `String`).
+uesrc=scripts/ci/native-via-tir/unioneq.l
+"$lyric_bin" build --target native --no-via-tir "$uesrc" -o "$work/ue_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$uesrc" -o "$work/ue_tir" 2> "$work/ue_census.txt" >/dev/null
+cat "$work/ue_census.txt"
+"$work/ue_ast" > "$work/ue_ast.out"
+"$work/ue_tir" > "$work/ue_tir.out"
+diff -u "$work/ue_ast.out" "$work/ue_tir.out"
+printf 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\n' | diff -u - "$work/ue_tir.out"
+if grep -q '^  fallback:' "$work/ue_census.txt"; then
+  echo "::error::unioneq.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/ue_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/ue_asan"
+"$work/ue_asan" > "$work/ue_asan.out"
+diff -u "$work/ue_tir.out" "$work/ue_asan.out"
+echo "union equality under AddressSanitizer: clean"
+
 # A call of an `async` interface method (docs/70 phase 4a, D893): the vtable slot returns the task, awaited at the call from a
 # synchronous function and from a coroutine; every function from TIR, the same output as the AST path, then under AddressSanitizer.
 aisrc=scripts/ci/native-via-tir/asynciface.l
