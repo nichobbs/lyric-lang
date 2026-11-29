@@ -19384,6 +19384,20 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
       case Some(n) -> Some(value = listNType(ctx, n))
       case None -> None
     }
+    case Tir.TNamed(bs, bargs) -> {
+      // The built-in `buffer[T]` (D185): a counted block registered per element type.
+      if bs.id == -2 and bargs.count == 1 {
+        match tirInstArg(ctx, known, bargs[0]) {
+          case Some(en) -> Some(value = bufferNType(ctx, en))
+          case None -> None
+        }
+      } else {
+        match LlvmTir.tirInstArgN(known, t) {
+          case Some(n) -> Some(value = n)
+          case None -> LlvmTir.tirInstArgN(ctx.tirKnownAll, t)
+        }
+      }
+    }
     case Tir.TExtern(h) -> if h.name == "System.Collections.Generic.List`1" and h.args.count == 1 {
       match tirInstArg(ctx, known, h.args[0]) {
         case Some(n) -> if LlvmTir.tirListElemOk(n) { Some(value = listNType(ctx, n)) } else { None }
@@ -19489,7 +19503,7 @@ func registerTirInstances(
       } else if ctx.genericRecordDefs.containsKey(gkey) {
         match instantiateGenericRecordOpt(ctx, gkey, argTys) {
           case Some(ri) -> {
-            if ri.fieldCallbackTys.count == 0 and not ctx.protectedRecNames.containsKey(ri.irName) {
+            if not recHasCallbackField(ri) and not ctx.protectedRecNames.containsKey(ri.irName) {
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -19732,6 +19746,19 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
   )
 }
 
+/// Whether a record has a callback-typed field (a `foreign record` that stores a closure's trampoline, D193): its
+/// construction stays on the AST path.  `fieldCallbackTys` has an entry per field of every foreign record, `None`
+/// for a plain one, so a foreign record of plain fields is laid out like any other by-value record.
+func recHasCallbackField(ri: in NRecInfo): Bool {
+  for cb in ri.fieldCallbackTys {
+    match cb {
+      case Some(_) -> return true
+      case None -> ()
+    }
+  }
+  false
+}
+
 func tirUnitMaps(
   ctx: in Ctx, sigs: in Map[String, NFuncSig], inputs: in List[LlvmTir.TirUnitInput], unitPkg: in String
 ): TirUnitMaps {
@@ -19843,7 +19870,7 @@ func tirUnitMaps(
                     id,
                     LlvmTir.TirRecLayout(ty = recPtrType(ri), fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
                   )
-                } else if ri.fieldCallbackTys.count == 0 and not ctx.protectedRecNames.containsKey(ri.irName) {
+                } else if not recHasCallbackField(ri) and not ctx.protectedRecNames.containsKey(ri.irName) {
                   recs.add(
                     id,
                     LlvmTir.TirRecLayout(

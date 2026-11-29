@@ -1147,6 +1147,7 @@ func nativePtrType(env: in TirLowerEnv, h: in HostTypeRef): Option[NType] {
       } else {
         Some(value = NPtr(pointee = inner))
       }
+      case NStruct(_, _) -> Some(value = NPtr(pointee = inner))
       case _ -> if isScalarN(inner) { Some(value = NPtr(pointee = inner)) } else { None }
     }
     case None -> None
@@ -6434,7 +6435,59 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvCallback -> lowerCallback(c, e, inner)
-    case _ -> unsupported(c, "a conversion")
+    case CvFromHost -> {
+      // One `NativePtr` spelling read as another (`NativePtr[Byte]` as a pointer to a C record): the same address.
+      val v = borrow(c, lowerExpr(c, inner))
+      match tyToN(c.env, e.ty) {
+        case Some(to) -> match to {
+          case NPtr(_) -> match v.ty {
+            case NPtr(_) -> {
+              val d = tmp(c)
+              c.insns.add(NBitcast(dest = d, fromTy = v.ty, value = v.value, toTy = to))
+              Val(ty = to, value = NLocal(name = d))
+            }
+            case _ -> unsupported(
+              c,
+              "a conversion (from host) from " + renderTy(inner.ty) + " to " +
+                renderTy(e.ty)
+            )
+          }
+          case _ -> unsupported(
+            c,
+            "a conversion (from host) from " + renderTy(inner.ty) + " to " + renderTy(e.ty)
+          )
+        }
+        case None -> unsupported(c, "a conversion (from host) from " + renderTy(inner.ty) + " to " + renderTy(e.ty))
+      }
+    }
+    case _ -> unsupported(
+      c,
+      "a conversion (" + convKindName(kind) + ") from " + renderTy(inner.ty) + " to " + renderTy(e.ty)
+    )
+  }
+}
+
+func convKindName(k: in ConvKind): String {
+  match k {
+    case CvWiden(_) -> "widen"
+    case CvWrapDistinct(_) -> "wrap distinct"
+    case CvUnwrapDistinct(_) -> "unwrap distinct"
+    case CvRangeCheck -> "range check"
+    case CvUnrefine -> "unrefine"
+    case CvUpcast(_) -> "upcast"
+    case CvBoxToHost(_) -> "box to host"
+    case CvFromHost -> "from host"
+    case CvToSlice -> "to slice"
+    case CvToList -> "to list"
+    case CvLiftNullable -> "lift nullable"
+    case CvFromNever -> "from never"
+    case CvCovariant -> "covariant"
+    case CvCallback -> "callback"
+    case CvClosureAsPointer -> "closure as pointer"
+    case CvLongToNat -> "long to nat"
+    case CvNeverFn -> "never function"
+    case CvUserdataSlot -> "userdata slot"
+    case CvReinterpret -> "reinterpret"
   }
 }
 
