@@ -74,6 +74,7 @@ output_assembly = "Lyric.Grpc.dll"
 "Grpc.WireTests" = "tests/wire_tests.l"
 "Grpc.ClientH2Tests" = "tests/client_h2_tests.l"
 "Grpc.ServerH2Tests" = "tests/server_h2_tests.l"
+"Grpc.StreamingTests" = "tests/streaming_tests.l"
 
 [dependencies]
 "Lyric.Auth"       = { workspace = true }

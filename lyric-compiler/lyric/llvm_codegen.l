@@ -19398,6 +19398,26 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         }
       }
     }
+    case Tir.TFunc(ps, r, isAsync) -> {
+      if isAsync {
+        return None
+      }
+      val ptys: List[NType] = newList()
+      for p in ps {
+        match p.mode {
+          case Tir.TMIn -> ()
+          case _ -> return None
+        }
+        match tirInstArg(ctx, known, p.ty) {
+          case Some(n) -> ptys.add(n)
+          case None -> return None
+        }
+      }
+      match tirInstArg(ctx, known, r) {
+        case Some(rn) -> Some(value = closureNType(ctx, ptys, rn))
+        case None -> None
+      }
+    }
     case Tir.TExtern(h) -> if h.name == "System.Collections.Generic.List`1" and h.args.count == 1 {
       match tirInstArg(ctx, known, h.args[0]) {
         case Some(n) -> if LlvmTir.tirListElemOk(n) { Some(value = listNType(ctx, n)) } else { None }
@@ -20410,10 +20430,11 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
     return false
   }
   // The functions the AST lowering of a call replaces by name (`lowerCall`: the reserved map and
-  // list accessors, whose Lyric bodies the native backend does not lower) and the collection
-  // packages that define them have no instantiation to ask for.
+  // list accessors, whose Lyric bodies the native backend does not lower) and the host package that
+  // defines them have no instantiation to ask for; the other `Std.Collections` generics (`mapPutAll`) are
+  // ordinary functions the AST path instantiates on demand.
   val ipkg = Str.substring(key, 0, sep)
-  if ipkg == "Std.Collections" or ipkg == "Std.CollectionsHost" {
+  if ipkg == "Std.CollectionsHost" {
     return false
   }
   if bare == "mapGet" or bare == "dictGetKeys" or bare == "dictGetValues" or bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "panic" or bare == "print" or bare == "println" {
@@ -20577,6 +20598,19 @@ func typeHasBarrierMember(input: in LlvmTir.TirUnitInput, pkg: in String, owner:
   false
 }
 
+/// Whether the AST path's name for an `impl` method, `Target.Iface.name`, names the impl member of `owner`'s
+/// `iface`: the interface is spelled as the impl wrote it, so a qualified one (`Web.Handler`) has dots of its own,
+/// and the bare name stands for a qualified one too (an instance of a generic interface is named without its
+/// arguments, #7791).
+func implMemberNameMatches(astName: in String, owner: in String, iface: in String, name: in String): Bool {
+  if astName == owner + "." + iface + "." + name {
+    return true
+  }
+  val dot = Str.lastIndexOfRaw(iface, ".")
+  val bare = if dot >= 0 { Str.substring(iface, dot + 1) } else { iface }
+  astName == owner + "." + bare + "." + name
+}
+
 /// The lowering of `fn` from TIR, tried before the AST lowering: `sig` is the signature the AST
 /// path would give it, and None means the function stays on the AST path (the reason is in the
 /// census).  A function the AST lowering cannot lower at all (a record pattern) is reached this way.
@@ -20617,7 +20651,7 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
             }
           }
           case Some(im) -> {
-            if parts.length == 3 and im.pkg == u.pkgName and im.owner == parts[0] and im.iface == parts[1] and im.name == parts[2] and f.params.count == arity {
+            if im.pkg == u.pkgName and implMemberNameMatches(fn.name, im.owner, im.iface, im.name) and f.params.count == arity {
               decl = Some(value = f)
               isMember = true
             }

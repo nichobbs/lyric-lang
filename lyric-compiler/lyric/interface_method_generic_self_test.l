@@ -31,3 +31,9 @@ test "an interface method generic over its own type parameter runs on both Int a
   assertEqualInt(e.id(5), 5, "Int")
   assertEqual(e.id("s"), "s", "String")
 }
+
+test "an interface method called with explicit type arguments runs on both targets (#9517)" {
+  val e: Echo = R(n = 1)
+  assertEqualInt(e.id[Int](5), 5, "Int")
+  assertEqual(e.id[String]("s"), "s", "String")
+}

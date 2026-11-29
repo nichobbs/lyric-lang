@@ -25,6 +25,19 @@
 //! with `grpc-accept-encoding` listing what is supported. Responses are never
 //! compressed.
 //!
+//! Streamed requests (client streaming and bidirectional, docs/72 slice 9). A
+//! call to such a route is dispatched as soon as its headers arrive; its DATA
+//! frames go into a per-call inbox, and the handler's `next` takes them out,
+//! reassembles messages and (only then) returns the stream's flow-control credit
+//! with a WINDOW_UPDATE. So a handler that does not read stalls the client at
+//! the 64 KiB stream window, the inbox never holds more than that (empty DATA
+//! frames are not queued: they carry no flow control), and a message is bounded
+//! at 4 MiB after decompression as for a unary request. The connection window is
+//! credited when bytes arrive, so one stalled call never starves the others.
+//! When the response ends before the request does, the server sends
+//! RST_STREAM(NO_ERROR) after the trailers (RFC 9113 section 8.1) so the client
+//! stops sending.
+//!
 //! Deadlines. A `grpc-timeout` is enforced: when it passes before the handler
 //! has answered, the call ends with `DeadlineExceeded` at once, the handler's
 //! later result is dropped, and a streaming handler's `emit` starts returning
@@ -84,6 +97,24 @@ ref record Call {
   // `dropUndispatched`.
   var dispatched: Bool
   deadlineAt: Long
+  // Streamed requests: the route reads through `next` (see `nextRequest`).
+  // `inbox`, `inboxHead`, `inboxEnded` are guarded by the connection mutex;
+  // `signal` holds a credit per event that could unblock `next` (extra credits
+  // are harmless, `next` re-checks).
+  streaming: Bool
+  signal: Semaphore
+  inbox: List[Chunk]
+  var inboxHead: Int
+  var inboxEnded: Bool
+  var deadlineHit: Bool
+  var reqError: Option[GrpcStatus]
+}
+
+/// One DATA frame of a streamed request, held until the handler takes it.
+ref record Chunk {
+  data: slice[Byte]
+  wireLength: Int
+  last: Bool
 }
 
 ref record ConnState {
@@ -92,6 +123,7 @@ ref record ConnState {
   h2: H2.H2Connection
   guard: Mutex
   calls: List[Call]
+  registry: ServiceRegistry
   var active: Int
   var open: Bool
 }
@@ -234,6 +266,7 @@ func finishCall(cs: in ConnState, call: in Call, status: in GrpcStatus, extra: i
     return false
   }
   call.responded = true
+  semPost(call.signal)
   if call.headersSent {
     match H2.encodeResponseTrailers(cs.h2, call.streamId, statusFields(status)) {
       case Std.Core.Ok(bytes) -> writeLocked(cs, bytes)
@@ -251,6 +284,9 @@ func finishCall(cs: in ConnState, call: in Call, status: in GrpcStatus, extra: i
       case Std.Core.Ok(bytes) -> writeLocked(cs, bytes)
       case Std.Core.Err(_) -> ()
     }
+  }
+  if call.streaming and not call.inboxEnded {
+    writeLocked(cs, H2.sendRstStream(cs.h2, call.streamId, H2NoError))
   }
   true
 }
@@ -390,6 +426,125 @@ func runStreaming(
   }
 }
 
+func failRequest(call: in Call, status: in GrpcStatus): Result[Option[slice[Byte]], GrpcStatus] {
+  call.reqError = Some(value = status)
+  Std.Core.Err(status)
+}
+
+/// A fresh copy of `bytes`. On the JVM a decompressed message is a primitive
+/// `byte[]` that a handler's pattern-bound `slice[Byte]` cannot take (the
+/// checker's `[B` versus `Object[]` cast fails at run time); copying yields the
+/// representation `readerPoll` produces.
+func rebuilt(bytes: in slice[Byte]): slice[Byte] {
+  val acc: List[Byte] = newListWithCapacity(bytes.length)
+  var i = 0
+  while i < bytes.length {
+    acc.add(bytes[i])
+    i = i + 1
+  }
+  acc.toArray()
+}
+
+/// The handler's `next`: the next request message of a streamed request,
+/// `Ok(None)` once the client half-closed after the last one, or the error that
+/// ends reading (sticky: it repeats). Blocks on the call's semaphore while the
+/// inbox is empty; every event that can end the wait (data, END_STREAM, a
+/// reset, the deadline, the connection closing, the call being answered) posts it.
+func nextRequest(cs: in ConnState, call: in Call): Result[Option[slice[Byte]], GrpcStatus] {
+  while true {
+    match call.reqError {
+      case Some(st) -> return Std.Core.Err(st)
+      case None -> ()
+    }
+    match readerPoll(call.reader) {
+      case WireMessage(compressed, payload) -> {
+        val message: Result[slice[Byte], GrpcStatus] = if compressed {
+          Wire.decompressMessage(call.encoding, payload, maxRequestBytes)
+        } else {
+          Std.Core.Ok(payload)
+        }
+        match message {
+          case Std.Core.Ok(bytes) -> return Std.Core.Ok(Some(value = rebuilt(bytes)))
+          case Std.Core.Err(st) -> return failRequest(call, st)
+        }
+      }
+      case WireTooLarge(_) -> return failRequest(call, failure(GrpcStatusCode.ResourceExhausted, "request message is larger than 4 MiB"))
+      case WireBadFlag(flag) -> return failRequest(
+        call,
+        failure(GrpcStatusCode.Internal, "malformed message prefix: compressed flag " + flag.toString())
+      )
+      case WireNeedMore -> ()
+    }
+    lock(cs.guard)
+    if call.inboxHead < call.inbox.count {
+      val chunk: Chunk = call.inbox[call.inboxHead]
+      call.inboxHead = call.inboxHead + 1
+      if call.inboxHead == call.inbox.count {
+        call.inbox.clear()
+        call.inboxHead = 0
+      }
+      readerFeed(call.reader, chunk.data)
+      if chunk.wireLength > 0 and not chunk.last and cs.open and not call.responded {
+        writeLocked(cs, H2.grantStreamWindow(cs.h2, call.streamId, chunk.wireLength))
+      }
+      unlock(cs.guard)
+    } else {
+      val ended = call.inboxEnded
+      val over = call.cancelled or call.responded
+      unlock(cs.guard)
+      if ended {
+        if readerBuffered(call.reader) > 0 {
+          return failRequest(call, failure(GrpcStatusCode.Internal, "the request ended in the middle of a message"))
+        }
+        return Std.Core.Ok(None)
+      }
+      if over {
+        if call.deadlineHit {
+          return failRequest(call, failure(GrpcStatusCode.DeadlineExceeded, "deadline exceeded"))
+        }
+        return failRequest(call, failure(GrpcStatusCode.Cancelled, "the call was cancelled"))
+      }
+      semWait(call.signal)
+    }
+  }
+  Std.Core.Ok(None)
+}
+
+func runClientStreaming(
+  cs: in ConnState,
+  call: in Call,
+  handle: in (() -> Result[Option[slice[Byte]], GrpcStatus], slice[GrpcMetadataEntry]) -> Result[slice[Byte], GrpcStatus],
+  meta: in slice[GrpcMetadataEntry],
+): Unit {
+  val next = { -> nextRequest(cs, call) }
+  match handle(next, meta) {
+    case Std.Core.Ok(response) -> {
+      if sendMessage(cs, call, response) {
+        finishWith(cs, call, okStatus())
+      }
+    }
+    case Std.Core.Err(status) -> finishWith(cs, call, status)
+  }
+}
+
+func runBidi(
+  cs: in ConnState,
+  call: in Call,
+  handle: in (() -> Result[Option[slice[Byte]], GrpcStatus], slice[GrpcMetadataEntry], (slice[Byte]) -> Bool) -> Result[Unit, GrpcStatus],
+  meta: in slice[GrpcMetadataEntry],
+): Unit {
+  val next = { -> nextRequest(cs, call) }
+  val emit = { m: slice[Byte] -> if call.cancelled or not cs.open { false } else { sendMessage(cs, call, m) } }
+  match handle(next, meta, emit) {
+    case Std.Core.Ok(_) -> {
+      if ensureHeaders(cs, call) {
+        finishWith(cs, call, okStatus())
+      }
+    }
+    case Std.Core.Err(status) -> finishWith(cs, call, status)
+  }
+}
+
 /// Ends the call with `DeadlineExceeded` when its deadline passes before the
 /// handler has answered, and cancels it so a streaming handler stops emitting.
 func watchDeadline(cs: in ConnState, call: in Call): Unit {
@@ -397,9 +552,11 @@ func watchDeadline(cs: in ConnState, call: in Call): Unit {
     val left = call.deadlineAt - Std.Time.nowEpochMillis()
     if left <= 0i64 {
       val none: List[HeaderField] = newList()
+      call.deadlineHit = true
       if finishCall(cs, call, failure(GrpcStatusCode.DeadlineExceeded, "deadline exceeded"), none) {
         call.cancelled = true
       }
+      semPost(call.signal)
       return
     }
     sleepMillis(if left < 10i64 { left.toInt() } else { 10 })
@@ -420,6 +577,8 @@ func dispatch(cs: in ConnState, call: in Call, handler: in GrpcHandler, request:
   match handler {
     case GrpcHandler.Unary(handle) -> runUnary(cs, call, handle, request, meta)
     case GrpcHandler.ServerStreaming(handle) -> runStreaming(cs, call, handle, request, meta)
+    case GrpcHandler.ClientStreaming(handle) -> runClientStreaming(cs, call, handle, meta)
+    case GrpcHandler.Bidi(handle) -> runBidi(cs, call, handle, meta)
   }
 }
 
@@ -496,9 +655,14 @@ func execute(server: in ServerState, cs: in ConnState, call: in Call): Unit {
   match route {
     case None -> finishWith(cs, call, failure(GrpcStatusCode.Unimplemented, "unknown method " + call.path))
     case Some(r) -> {
-      match requestMessage(call) {
-        case Std.Core.Err(status) -> finishWith(cs, call, status)
-        case Std.Core.Ok(request) -> dispatch(cs, call, r.handler, request)
+      if call.streaming {
+        val none: slice[Byte] = []
+        dispatch(cs, call, r.handler, none)
+      } else {
+        match requestMessage(call) {
+          case Std.Core.Err(status) -> finishWith(cs, call, status)
+          case Std.Core.Ok(request) -> dispatch(cs, call, r.handler, request)
+        }
       }
     }
   }
@@ -584,9 +748,10 @@ func onHeaders(
           }
         }
       }
+      val path = headerValue(headers, ":path")
       val call = Call(
         streamId = streamId,
-        path = headerValue(headers, ":path"),
+        path = path,
         metadata = requestMetadata(headers),
         encoding = headerValue(headers, "grpc-encoding"),
         reader = newMessageReader(maxRequestBytes),
@@ -599,10 +764,17 @@ func onHeaders(
         responded = false,
         finished = false,
         dispatched = false,
-        deadlineAt = Std.Time.nowEpochMillis() + timeoutMs
+        deadlineAt = Std.Time.nowEpochMillis() + timeoutMs,
+        streaming = streamsRequest(cs.registry, path),
+        signal = newSem(0),
+        inbox = newList(),
+        inboxHead = 0,
+        inboxEnded = endStream,
+        deadlineHit = false,
+        reqError = None
       )
       cs.calls.add(call)
-      if endStream {
+      if endStream or call.streaming {
         call.dispatched = true
         cs.active = cs.active + 1
         ready.add(call)
@@ -619,6 +791,15 @@ func onData(
   wireLength: in Int,
   ready: in List[Call],
 ): Unit {
+  match findCall(cs, streamId) {
+    case Some(call) -> {
+      if call.streaming {
+        pushChunk(cs, call, data, endStream, wireLength)
+        return
+      }
+    }
+    case None -> ()
+  }
   creditWindows(cs, streamId, wireLength, endStream)
   match findCall(cs, streamId) {
     case None -> ()
@@ -636,6 +817,38 @@ func onData(
       }
     }
   }
+}
+
+/// Whether `path` names a route whose request is a stream.
+func streamsRequest(registry: in ServiceRegistry, path: in String): Bool {
+  match splitPath(path) {
+    case None -> false
+    case Some(parts) -> match Types.findRoute(registry, parts.service, parts.method) {
+      case None -> false
+      case Some(r) -> match r.handler {
+        case GrpcHandler.ClientStreaming(_) -> true
+        case GrpcHandler.Bidi(_) -> true
+        case _ -> false
+      }
+    }
+  }
+}
+
+/// Queue a streamed request's DATA frame for the handler. Only the connection
+/// window is credited here; the stream window is credited by `nextRequest`, as
+/// the handler takes the bytes. An empty frame that does not end the stream is
+/// dropped: it costs no flow control, so queueing it would be unbounded.
+func pushChunk(cs: in ConnState, call: in Call, data: in slice[Byte], endStream: in Bool, wireLength: in Int): Unit {
+  if wireLength > 0 {
+    writeLocked(cs, H2.grantConnectionWindow(cs.h2, wireLength))
+  }
+  if data.length > 0 or endStream {
+    call.inbox.add(Chunk(data = data, wireLength = wireLength, last = endStream))
+  }
+  if endStream {
+    call.inboxEnded = true
+  }
+  semPost(call.signal)
 }
 
 /// Forget a call that never reached `runCall`: its stream was reset before
@@ -671,6 +884,7 @@ func onEvent(cs: in ConnState, ev: in H2.H2Event, ready: in List[Call]): Unit {
       match findCall(cs, streamId) {
         case Some(call) -> {
           call.cancelled = true
+          semPost(call.signal)
           dropUndispatched(cs, call)
         }
         case None -> ()
@@ -710,6 +924,7 @@ func serveConnection(server: in ServerState, conn: in Conn): Unit {
     h2 = h2,
     guard = newMutex(),
     calls = newList(),
+    registry = server.registry,
     active = 0,
     open = true
   )
@@ -748,6 +963,7 @@ func serveConnection(server: in ServerState, conn: in Conn): Unit {
   cs.open = false
   for c in cs.calls {
     c.cancelled = true
+    semPost(c.signal)
   }
   unlock(cs.guard)
   hostClose(conn)

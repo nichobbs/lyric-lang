@@ -3127,7 +3127,7 @@ pub func pipeCheckAndMono(
   // whose bare names no field may capture.
   val caseSites = tcRes.symbols.casePatternSites
   val selfResolved = SelfFields.resolveSelfFieldsInFile(checked, monoRecordDecls, caseSites)
-  val elaborated = elaborateFileWithTypes(
+  val elaborated0 = elaborateFileWithTypes(
     selfResolved,
     monoIfaceDecls,
     monoRecordDecls,
@@ -3138,6 +3138,8 @@ pub func pipeCheckAndMono(
       local = invariantBoundaryTypes(tcRes.symbols, false)
     )
   )
+
+  val elaborated = stripMethodTypeApps(elaborated0, tcRes.symbols.typeArgCalleeSites)
 
   // Lower `?` error-propagation into match-unwrap + early-return (#1475).
   // Runs after the elaborator so a propagated Err/None short-circuit is not
@@ -4945,6 +4947,36 @@ func lowerSpecArrays(
     imports = file.imports,
     items = items,
     span = file.span
+  )
+}
+
+// A method call written with explicit type arguments (`m.map[Int](5)`) is the
+// member call `m.map(5)` once the type checker has resolved its method and
+// recorded the arguments under the call's node (`genericArgsByNode`, D903): the
+// backends lower a member callee, not an index of one.  The call's node is kept.
+func stripMethodTypeApps(file: in SourceFile, sites: in Map[String, Bool]): SourceFile {
+  if sites.count == 0 {
+    return file
+  }
+  mapFileAndContracts(
+    file,
+    { e: Expr ->
+      match e.kind {
+        case ECall(fn, args) -> match fn.kind {
+          case EIndex(inner, _) -> match inner.kind {
+            case EMember(_, _) -> if sites.containsKey(recordCopySiteKey(fn.span)) {
+              e.copy(kind = ECall(fn = inner, args = args))
+            } else {
+              e
+            }
+            case _ -> e
+          }
+          case _ -> e
+        }
+        case _ -> e
+      }
+    },
+    { s: Statement -> s }
   )
 }
 

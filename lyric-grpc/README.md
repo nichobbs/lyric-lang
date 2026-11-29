@@ -4,7 +4,7 @@
 
 General-purpose gRPC client for [Lyric](https://github.com/nichobbs/lyric-lang). Ships low-level RPC invocation, message framing, and protocol handling for calling gRPC services from Lyric applications.
 
-> **Status**: @experimental. The **client** is pure Lyric (`Grpc.Client` over `Std.HttpEngine.H2Client`, docs/72 slice 6, D802) on both targets, pooled and multiplexed, with gzip, `openChannelWith` (TLS trust and identity, limits, keepalive, idle timeout, reconnect backoff) and one transparent retry of unprocessed streams; there is no SDK behind it. It is covered by end-to-end tests against in-process gRPC servers: `openChannel`/`closeChannel`, `callUnary`, `openServerStream`/`nextMessage`/`closeStream`, call metadata, deadlines, status mapping, and `checkRateLimit`. **Server hosting** (`addUnary`, `addServerStreaming`, `start`, `startTls`, `startHandle`, `startHandleAt`, `startHandleTlsAt`, `stop`) is pure Lyric on both targets (`Grpc.Server` over `Std.HttpEngine.H2Conn`, docs/72 slice 8, D804): unary and server-streaming methods over h2c and TLS, gzip request decode, `grpc-timeout` enforcement and handler panic isolation, covered by `tests/server_tests.l`, `tests/server_h2_tests.l` and, against independent clients, `interop/tests/server_interop_dotnet_tests.l` (`Grpc.Net.Client`) and `interop/tests/server_interop_jvm_tests.l` (grpc-java). The aspect templates in `Grpc.Aspects` are `dotnet` only.
+> **Status**: @experimental. The **client** is pure Lyric (`Grpc.Client` over `Std.HttpEngine.H2Client`, docs/72 slice 6, D802) on both targets, pooled and multiplexed, with gzip, `openChannelWith` (TLS trust and identity, limits, keepalive, idle timeout, reconnect backoff) and one transparent retry of unprocessed streams; there is no SDK behind it. It is covered by end-to-end tests against in-process gRPC servers: `openChannel`/`closeChannel`, `callUnary`, `openServerStream`/`nextMessage`/`closeStream`, call metadata, deadlines, status mapping, and `checkRateLimit`. **Server hosting** (`addUnary`, `addServerStreaming`, `start`, `startTls`, `startHandle`, `startHandleAt`, `startHandleTlsAt`, `stop`) is pure Lyric on both targets (`Grpc.Server` over `Std.HttpEngine.H2Conn`, docs/72 slice 8, D804): unary and server-streaming methods over h2c and TLS, gzip request decode, `grpc-timeout` enforcement and handler panic isolation, covered by `tests/server_tests.l`, `tests/server_h2_tests.l` and, against independent clients, `interop/tests/server_interop_dotnet_tests.l` (`Grpc.Net.Client`) and `interop/tests/server_interop_jvm_tests.l` (grpc-java). **Client-streaming and bidirectional calls** (docs/72 slice 9, D805) are pure Lyric on both targets: `openCall`/`sendMessage`/`halfClose`/`receiveMessage`/`finishClientStream`/`cancelCall`/`closeCall`/`callClientStreaming` on the client and `addClientStreaming`/`addBidiStreaming` on the server (see "Streaming calls" below), covered by `tests/streaming_tests.l` and, against independent peers, `interop/tests/streaming_interop_dotnet_tests.l` (`Grpc.Net.Client` as client) and `interop/tests/streaming_interop_jvm_tests.l` (grpc-java as client and as server). The aspect templates in `Grpc.Aspects` are `dotnet` only.
 
 **Dependencies (docs/72 slice 10, D806):** the manifest has no `[nuget]` or `[maven]` table and no feature flags. `Grpc.Net.Client` and grpc-java are not dependencies of the library; they are the independent peers the interop tests drive, and live in the separate `interop/` project (below).
 
@@ -26,6 +26,33 @@ Differences to know about:
 - **Errors.** A failed call is `Err(GrpcStatus)` with the server's code and message. A closed channel is `FailedPrecondition`; no server is `Unavailable`; an expired `withTimeout` is `DeadlineExceeded`. Server-streaming failures arrive from `nextMessage`, not from `openServerStream`, because a call that has not started reading has not failed yet.
 - **Handles.** A `GrpcStream` that is dropped without `closeStream` keeps its call alive until the call's deadline or the server ends it: always close streams, as with channels.
 - **Payloads** are raw `slice[Byte]` (protobuf bytes) on both targets: compose with `lyric-proto`.
+
+## Streaming calls
+
+Client streaming and bidirectional streaming share one handle, `GrpcCall`, because they are the same on the wire; a client-streaming call is the one that reads a single response.
+
+```
+val call = Grpc.openCall(ch, "pkg.Chat", "Talk", Grpc.withTimeout(Grpc.defaultOptions(), 30000)).unwrap()
+Grpc.sendMessage(call, hello)        // Ok(true): written; Ok(false): the call already ended
+Grpc.receiveMessage(call)            // Ok(Some(msg)) | Ok(None) at the clean end | Err(status), once
+Grpc.halfClose(call)                 // no more requests; the response is still read
+Grpc.closeCall(call)                 // always, like closeStream
+```
+
+- `sendMessage` blocks while the server's flow-control window is empty. `Ok(false)` means the server finished the call first (it answered early or failed it) or the call was cancelled, timed out or lost: stop sending and read `receiveMessage` for the final status. `Err` is a mistake: a send after `halfClose`, or on a closed call.
+- `finishClientStream(call)` half-closes and returns the one response of a client-streaming call; `callClientStreaming(ch, service, method, requests, opts)` does the whole call.
+- One sender and one receiver may run on two threads at once; `cancelCall` and `closeCall` may be called from any thread and wake a blocked sender or reader. The call's `timeoutMs` is the deadline of the whole call, sends included. A call with a streamed request is never retried.
+- Both directions are bounded by HTTP/2 flow control: the server grants more stream window only as the handler reads, and the client driver's 1 MiB stream window stalls a server whose caller does not read. Requests may be gzip-compressed per message (`withCompression`); a message is at most 4 MiB on the server (`maxReceiveMessageBytes` on the client).
+
+Server handlers read their request through `next()` and answer through `emit`:
+
+```
+func sum(next: in () -> Result[Option[slice[Byte]], GrpcStatus], meta: in slice[GrpcMetadataEntry]): Result[slice[Byte], GrpcStatus] { ... }
+registry = Grpc.addClientStreaming(registry, "pkg.Stats", "Sum", sum)
+registry = Grpc.addBidiStreaming(registry, "pkg.Chat", "Talk", { next, meta, emit -> ... })   // (next, meta, emit) -> Result[Unit, GrpcStatus]
+```
+
+`next()` returns `Ok(Some(message))`, `Ok(None)` once the client half-closed, or `Err(status)` when the call can no longer be read (`Cancelled`, `DeadlineExceeded`, or a malformed or oversize message); the error repeats. A handler may return without reading everything. Not run on `--target native`: every streaming test needs a server and the native gRPC server is off (#9408).
 
 ## Packages
 
