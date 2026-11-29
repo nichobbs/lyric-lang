@@ -422,10 +422,36 @@ test "T.default() at a record with a negated literal default is the construction
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
-test "T.default() at a record with a non-literal default keeps the built-in, never a wrong zero (D887)" {
+test "T.default() at a record with a non-literal default is the construction with that default (D887, D902)" {
   val m = genericDefaultOf("record Calc {\n  n: Int = seven()\n}", "Calc(n = 3)")
   assertEqualInt(m.built, m.total, "every body builds")
-  assertEqualInt(countBuiltinNamed(m, "default"), 1, "the default is not a literal, so the built-in stays")
+  assertEqualInt(countBuiltinNamed(m, "default"), 0, "the record is constructed, not left as the built-in")
+  assertTrue(directCallsEnding(m, "App::seven()").count >= 1, "the field's default is the call the declaration names")
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "T.default() at a record whose default is a bare generic union case is the construction (D902)" {
+  val m = genericDefaultOf(
+    "union Maybe[T] {\n  case Nada\n  case Got(v: T)\n}\nrecord Opt {\n  o: Maybe[Int] = Nada\n  n: Int = seven()\n}",
+    "Opt(o = Got(v = 1), n = 2)"
+  )
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(countBuiltinNamed(m, "default"), 0, "constructed, not left as the built-in")
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "T.default() at a record mixing a literal default, an expression default and no default (D902)" {
+  val m = genericDefaultOf(
+    "record Mix {\n  a: Int = 5\n  b: Int = seven()\n  label: String\n  flag: Bool\n}",
+    "Mix(a = 1, b = 2, label = \"x\", flag = true)"
+  )
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(countBuiltinNamed(m, "default"), 0, "constructed")
+  assertEqualInt(directCallsEnding(m, "App::seven()").count, 1, "exactly the one expression default is called")
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
 func upcastTargets(m: in Mono): List[String] {

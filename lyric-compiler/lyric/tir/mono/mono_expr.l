@@ -530,14 +530,40 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
             case None -> None
           }
           case None -> {
-            if not en.isRecord or en.typeParamCount > 0 or en.fields.count == 0 {
+            // A record with a field whose default is an expression is not marked `isRecord`; its built defaults
+            // are in `fieldDefaults` (D902).
+            val defs = mapGet(c.fieldDefaults, sym.id)
+            if (not en.isRecord and defs.isNone()) or en.typeParamCount > 0 or en.fields.count == 0 {
               return None
             }
             val fields: List[TExpr] = newList()
             for f in en.fields {
-              match f.dflt {
-                case Some(l) -> fields.add(zeroLit(c, f.ty, sp, l))
-                case None -> match zeroExpr(c, f.ty, sp, depth + 1) { case Some(z) -> fields.add(z); case None -> return None }
+              val declared: Option[TExpr] = match defs {
+                case Some(dm) -> match mapGet(dm, f.name) {
+                  case Some(x) -> Some(
+                    value = mExpr(
+                      c,
+                      Subst(
+                        owner = sym,
+                        args = newList(),
+                        fresh = true
+                      ),
+                      x
+                    )
+                  )
+                  case None -> None
+                }
+                case None -> None
+              }
+              match declared {
+                case Some(x) -> fields.add(x)
+                case None -> match f.dflt {
+                  case Some(l) -> fields.add(zeroLit(c, f.ty, sp, l))
+                  case None -> match zeroExpr(c, f.ty, sp, depth + 1) {
+                    case Some(z) -> fields.add(z)
+                    case None -> return None
+                  }
+                }
               }
             }
             Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XConstruct(sym = sym, fields = fields)))

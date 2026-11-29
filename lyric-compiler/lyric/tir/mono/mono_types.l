@@ -125,6 +125,8 @@ record MCtx {
   ifaceMethods: Map[Int, List[SymbolId]] = newMap()
   /// The structural `__eq` of each non-generic record of the input, by the record's symbol id (D888).
   eqFns: Map[Int, TFnDecl] = newMap()
+  /// The built defaults of each non-generic record's fields (D902), by the record's symbol id.
+  fieldDefaults: Map[Int, Map[String, TExpr]] = newMap()
   /// The `__eq` functions already added to the output, by their own symbol id.
   eqUsed: Map[Int, Bool] = newMap()
   /// The calls through an interface method at closed type arguments, in the order met (D901).
