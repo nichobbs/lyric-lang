@@ -19247,7 +19247,6 @@ record TirUnitMaps {
   maps: Map[String, NType] = newMap()
   tasks: Map[String, NType] = newMap()
   buffers: Map[String, NType] = newMap()
-  bufferSizes: Map[String, Int] = newMap()
   scans: Map[String, String] = newMap()
   asyncFns: Map[Int, String] = newMap()
   protRecs: Map[Int, LlvmTir.TirRecLayout] = newMap()
@@ -20442,7 +20441,6 @@ func lowerWithTuples(
       maps = maps.maps,
       tasks = maps.tasks,
       buffers = maps.buffers,
-      bufferSizes = maps.bufferSizes,
       scans = maps.scans,
       asyncFns = maps.asyncFns,
       protRecs = maps.protRecs,
@@ -20500,7 +20498,6 @@ func lowerWithTuples(
         }
         for n in f.needBuffers {
           maps.buffers.add(n.key, bufferNType(ctx, n.elemTy))
-          maps.bufferSizes.add(n.key, sizeOfN(ctx, n.elemTy))
         }
         for n in f.needScans {
           val scanName = if n.kind == "unionEq" {

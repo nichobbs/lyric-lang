@@ -350,8 +350,6 @@ pub record TirLowerEnv {
   /// The `buffer[T]` types (D185), keyed by `renderTy` of the element type, and the ones a lowering
   /// found missing.
   buffers: Map[String, NType] = newMap()
-  /// The byte size of each buffer's element, keyed like `buffers`: the code generator knows the layouts.
-  bufferSizes: Map[String, Int] = newMap()
   needBuffers: List[TirListNeed] = newList()
   /// The code generator's list scan functions (`indexOf`, `lastIndexOf` and `remove` of an
   /// element equal to a value), keyed `<kind>|<renderTy of the element>`, and the ones a lowering
@@ -3473,10 +3471,7 @@ func placeWritesLocal(p: in TPlace, id: in Int): Bool {
   match p.kind {
     case PlLocal(l) -> l.id == id
     case PlIndex(recv, _, how) -> match how {
-      case IkBuffer -> match recv.kind {
-        case XLocal(l) -> l.id == id
-        case _ -> false
-      }
+      case IkBuffer -> match recv.kind { case XLocal(l) -> l.id == id; case _ -> false }
       case _ -> false
     }
     case _ -> false
@@ -5201,12 +5196,10 @@ func lowerHeapArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignK
   unitVal()
 }
 
-
 // ─── buffer[T] (D185, docs/67 §4.4) ──────────────────────────────────────────
 // A counted block `{ header, i64 len, i64 elem_size, [0 x T] data }` mirroring the C `LyricBuffer`: the
 // elements are `Plain`, packed by value after the header.  The code generator registers the struct per
 // element type (`bufferType`); a write makes the storage unique first (copy on write).
-
 val bufferLenSlot: Int = 3
 
 val bufferDataSlot: Int = 5
@@ -5270,23 +5263,6 @@ func bufferElemN(c: in LCtx, t: in Ty): Option[NType] {
     case Some(e) -> tyToN(c.env, e)
     case None -> None
   }
-}
-
-/// A fresh zeroed buffer of `len` (an `i64`) elements; the caller owns it.
-func newBufferOf(c: in LCtx, bty: in NType, elemTy: in Ty, len: in NValue): Val {
-  val size = match mapGet(c.env.bufferSizes, renderTy(elemTy)) {
-    case Some(n) -> n
-    case None -> return unsupported(c, "a buffer of " + renderTy(elemTy))
-  }
-  val raw = callRt(
-    c,
-    "lyric_buffer_new",
-    i8ptr(),
-    arg2(NI64, len, NI64, NLitInt(v = size.toLong(), ty = NI64))
-  )
-  val d = tmp(c)
-  c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = bty))
-  Val(ty = bty, value = NLocal(name = d), owned = true)
 }
 
 /// The index of `b[i]` as an `i64`, panicking with the elaborated check's message when it is outside
@@ -5400,34 +5376,9 @@ func lowerBufferSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind
   unitVal()
 }
 
-/// A counted loop over `0 ..< limit` (an `i64`); `body` receives the index.
-func bufferCountedLoop(c: in LCtx, limit: in NValue, body: in (NValue) -> Unit): Unit {
-  val idxSlot = "bufloop.idx." + tmp(c)
-  c.allocas.add(NAlloca(dest = idxSlot, ty = NI64))
-  c.insns.add(NStore(ty = NI64, value = NLitInt(v = 0i64, ty = NI64), ptr = NLocal(name = idxSlot)))
-  val condL = newLabel(c, "bufloop.cond")
-  val bodyL = newLabel(c, "bufloop.body")
-  val exitL = newLabel(c, "bufloop.exit")
-  c.insns.add(NBr(label = condL))
-  startBlock(c, condL)
-  val cur = tmp(c)
-  c.insns.add(NLoad(dest = cur, ty = NI64, ptr = NLocal(name = idxSlot)))
-  val lt = icmpV(c, ISlt, NI64, NLocal(name = cur), limit)
-  c.insns.add(NCondBr(cond = lt, thenLabel = bodyL, elseLabel = exitL))
-  startBlock(c, bodyL)
-  pushTemps(c)
-  body(NLocal(name = cur))
-  popTemps(c)
-  val next = tmp(c)
-  c.insns.add(NAdd(dest = next, ty = NI64, a = NLocal(name = cur), b = NLitInt(v = 1i64, ty = NI64)))
-  c.insns.add(NStore(ty = NI64, value = NLocal(name = next), ptr = NLocal(name = idxSlot)))
-  c.insns.add(NBr(label = condL))
-  startBlock(c, exitL)
-}
-
-/// The buffer built-ins: `buffer.length`, and `Std.Buffer`'s bridges to the list that represents a buffer
-/// on a target without a packed one (`list.__lyric_buffer_from_list()`, `b.__lyric_buffer_as_list()`).
-/// The receiver is `ins[0]`.
+/// The buffer built-ins: `buffer.length`, `withPointer` and `withMutPointer`.  The receiver is `ins[0]`.
+/// `Std.Buffer`'s bridges to the list that represents a buffer elsewhere (`list.__lyric_buffer_from_list()`,
+/// `b.__lyric_buffer_as_list()`) never reach here: the contract pass rewrites them before TIR is built.
 func lowerBufferBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
   if (name == "withPointer" or name == "withMutPointer") and ins.count == 2 and isBufferTy(ins[0].ty) {
     return Some(value = lowerBufferPointerCall(c, name == "withMutPointer", ins[0], ins[1], rty))
@@ -5436,7 +5387,10 @@ func lowerBufferBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], rty: i
     return None
   }
   if name == "buffer.length" {
-    val bty = match tyToN(c.env, ins[0].ty) { case Some(x) -> x; case None -> return Some(value = unsupported(c, "the length of " + renderTy(ins[0].ty))) }
+    val bty = match tyToN(c.env, ins[0].ty) {
+      case Some(x) -> x
+      case None -> return Some(value = unsupported(c, "the length of " + renderTy(ins[0].ty)))
+    }
     val b = borrow(c, lowerExpr(c, ins[0]))
     val n = bufferLen64(c, bty, b.value)
     val d = tmp(c)
