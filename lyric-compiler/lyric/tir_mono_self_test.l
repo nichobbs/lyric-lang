@@ -488,16 +488,16 @@ test "== through a type parameter at a record calls the record's structural __eq
   var hasPEq = false
   var hasCellEq = false
   for k in ks {
-    if k == "App::P::__eq/0" {
+    if k == "App::__lyric_eq_P/0" {
       hasPEq = true
     }
-    if k.endsWith("Cell::__eq/0") {
+    if k.endsWith("__lyric_eq_Cell/0") {
       hasCellEq = true
     }
   }
   assertTrue(hasPEq, "the value record's __eq is in the output: " + joinStrings(ks, "; "))
   assertFalse(hasCellEq, "a record with identity has no __eq")
-  val calls = directCallsEnding(m, "App::P::__eq")
+  val calls = directCallsEnding(m, "App::__lyric_eq_P")
   assertEqualInt(calls.count, 2, "== and != at P each call __eq")
   assertEqualInt(intrinsicEqCountAtRecord(m), 1, "only the identity record keeps an IoEq at a record type")
 }
@@ -509,7 +509,7 @@ test "a record's __eq is added once however many instances call it (D888)" {
   assertClean(m, "one __eq")
   var n = 0
   for k in fnKeys(m) {
-    if k == "App::P::__eq/0" {
+    if k == "App::__lyric_eq_P/0" {
       n = n + 1
     }
   }
@@ -529,7 +529,7 @@ test "the passes that run before mono keep the record __eq functions (D888)" {
   val r = monoBundle(cr.symbols.interner, elaborated)
   var n = 0
   for f in r.pkgs[r.pkgs.count - 1].pkg.funcs {
-    if keyOf(Mono(r = r, built = 0, total = 0, diagnostics = 0, interner = cr.symbols.interner), f.sym) == "App::P::__eq" {
+    if keyOf(Mono(r = r, built = 0, total = 0, diagnostics = 0, interner = cr.symbols.interner), f.sym) == "App::__lyric_eq_P" {
       n = n + 1
     }
   }

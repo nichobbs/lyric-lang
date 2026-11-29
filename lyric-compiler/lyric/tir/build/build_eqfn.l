@@ -16,9 +16,21 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.Tir
 
-/// The suffix of the DefPath key of a record's equality function.
-pub func recordEqFnSuffix(): String {
-  "::__eq"
+/// The DefPath key of the equality function of the record keyed `recordKey` (`Pkg::Name`): a top-level
+/// `Pkg::__lyric_eq_Name`, so a backend finds it like the construction checkers (`__lyric_checked_T`, D505).
+/// None for a record whose key is not that shape.
+pub func recordEqFnKey(recordKey: in String): Option[String] {
+  match recordKey.indexOf("::") {
+    case Some(at) -> {
+      val name = recordKey.substring(at + 2, recordKey.length - at - 2)
+      if name.length == 0 or name.contains("::") {
+        None
+      } else {
+        Some(value = recordKey.substring(0, at) + "::__lyric_eq_" + name)
+      }
+    }
+    case None -> None
+  }
 }
 
 /// The signature entry of a function the builder synthesised, for a pass that adds it to a package.
@@ -48,7 +60,8 @@ func buildRecordEqFn(
   }
   val site = match buildRecordEqSite(tbl, span, rty, false) { case Ok(s) -> s; case Err(_) -> return None }
   val key = match defPathKeyOf(tbl.interner, rsym) { case Some(k) -> k; case None -> return None }
-  val fsym = internDefPathKey(tbl.interner, key + recordEqFnSuffix())
+  val fkey = match recordEqFnKey(key) { case Some(k) -> k; case None -> return None }
+  val fsym = internDefPathKey(tbl.interner, fkey)
   val env = newBuildEnvSharing(ctx, counter)
   pushScope(env)
   val ty = match tyOfType(ctx, rty) { case Ok(t) -> t; case Err(_) -> return None }
