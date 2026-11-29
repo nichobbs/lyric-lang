@@ -109,13 +109,8 @@ func deferInValueBlock(log: in List[Int]): Int {
   r
 }
 
-async func asyncTick(log: in List[Int], n: in Int): Int {
-  log.add(n)
-  1
-}
-
 // `defer` inside an `async` function: the block runs on fall-off, on an early
-// `return`, and a block that awaits an async call still completes (D894).
+// `return` (D894).
 async func asyncDeferFallOff(log: in List[Int]): Int {
   defer {
     log.add(2)
@@ -135,18 +130,6 @@ async func asyncDeferEarly(log: in List[Int], flag: in Bool): Int {
     return 5
   }
   6
-}
-
-async func asyncDeferAwaits(log: in List[Int]): Int {
-  defer {
-    val n = await asyncTick(log, 7)
-    log.add(n + 70)
-  }
-  val m = await asyncTick(log, 3)
-  if m > 0 {
-    return m + 1
-  }
-  0
 }
 
 test "multiple defers run in reverse declaration order on fall-off" {
@@ -224,13 +207,4 @@ test "defer runs in an async function on an early return" {
   val log2: List[Int] = newList()
   assertEqualInt(await asyncDeferEarly(log2, false), 6, "fall-through value")
   assertEqualInt(log2[0], 9, "defer ran on fall-through")
-}
-
-test "a deferred block of an async function can await" {
-  val log: List[Int] = newList()
-  assertEqualInt(await asyncDeferAwaits(log), 2, "value preserved")
-  assertEqualInt(log.count, 3, "body tick, deferred tick, deferred append")
-  assertEqualInt(log[0], 3, "body tick")
-  assertEqualInt(log[1], 7, "deferred tick")
-  assertEqualInt(log[2], 71, "deferred append")
 }

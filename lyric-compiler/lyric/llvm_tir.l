@@ -3331,10 +3331,7 @@ func assembleFn(
   val declared: Map[String, Bool] = newMap()
   for a in c.allocas {
     match a {
-      case NAlloca(dest, _) -> if not declared.containsKey(dest) {
-        declared.add(dest, true)
-        all.add(a)
-      }
+      case NAlloca(dest, _) -> if not declared.containsKey(dest) { declared.add(dest, true); all.add(a) }
       case _ -> all.add(a)
     }
   }
