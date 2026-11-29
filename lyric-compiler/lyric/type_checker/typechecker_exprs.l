@@ -21299,7 +21299,13 @@ func inferExprCore(
                 // (`m.map[Int](5)`, #9517).
                 match methodPick {
                   case Some(mpExplicit) -> match explicitCallTypeArgs(sc, tbl, fn, mpExplicit.sig) {
-                    case Some(given) -> recordGenericArgsNode(tbl, sc.genericNames, newList(), given, e.nodeId)
+                    case Some(given) -> recordGenericArgsNode(
+                      tbl,
+                      sc.genericNames,
+                      newList(),
+                      given,
+                      e.nodeId
+                    )
                     case None -> ()
                   }
                   case None -> ()
