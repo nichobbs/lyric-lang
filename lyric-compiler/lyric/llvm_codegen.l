@@ -19849,6 +19849,7 @@ func tirUnitMaps(
                       byValue = ri.byValue,
                       dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
                       zeroBits = ri.byValue and recHasNoDefaults(ri),
+                      identityEq = not ri.byValue and not ctx.heapValueRecords.containsKey(ri.irName),
                       valueBoxTy = if ri.byValue and recImplementsInterface(ctx, ri.irName) {
                         byValueBoxType(ctx, recPtrType(ri))
                       } else {
