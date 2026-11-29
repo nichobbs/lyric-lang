@@ -346,6 +346,10 @@ pub record TirLowerEnv {
   /// found missing.
   tasks: Map[String, NType] = newMap()
   needTasks: List[TirListNeed] = newList()
+  /// The `buffer[T]` types (D185), keyed by `renderTy` of the element type, and the ones a lowering
+  /// found missing.
+  buffers: Map[String, NType] = newMap()
+  needBuffers: List[TirListNeed] = newList()
   /// The code generator's list scan functions (`indexOf`, `lastIndexOf` and `remove` of an
   /// element equal to a value), keyed `<kind>|<renderTy of the element>`, and the ones a lowering
   /// found missing.
@@ -561,6 +565,7 @@ pub record TirFallback {
   needLists: List[TirListNeed] = newList()
   needMaps: List[TirMapNeed] = newList()
   needTasks: List[TirListNeed] = newList()
+  needBuffers: List[TirListNeed] = newList()
   needScans: List[TirScanNeed] = newList()
   needFns: List[Int] = newList()
   needGlobals: List[Int] = newList()
@@ -1038,6 +1043,8 @@ func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
     case TNever -> Some(value = NVoid)
     case TNamed(sym, args) -> if sym.id == -1 and args.count == 1 {
       taskType(env, args[0])
+    } else if sym.id == -2 and args.count == 1 {
+      bufferType(env, args[0])
     } else if args.count == 0 {
       match mapGet(env.recs, sym.id) {
         case Some(r) -> Some(value = r.ty)
@@ -1351,6 +1358,28 @@ func taskType(env: in TirLowerEnv, elem: in Ty): Option[NType] {
       }
       if not seen {
         env.needTasks.add(TirListNeed(key = key, elemTy = en))
+      }
+      None
+    }
+  }
+}
+
+/// `buffer[T]` (D185): a counted block of packed `Plain` elements, registered by the code generator per
+/// element type (see `listType`).
+func bufferType(env: in TirLowerEnv, elem: in Ty): Option[NType] {
+  val en = match tyToN(env, elem) { case Some(x) -> x; case None -> return None }
+  val key = renderTy(elem)
+  match mapGet(env.buffers, key) {
+    case Some(nt) -> Some(value = nt)
+    case None -> {
+      var seen = false
+      for n in env.needBuffers {
+        if n.key == key {
+          seen = true
+        }
+      }
+      if not seen {
+        env.needBuffers.add(TirListNeed(key = key, elemTy = en))
       }
       None
     }
@@ -2551,6 +2580,7 @@ func lowerIndex(c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, li
     case IkSlice -> lowerListIndex(c, recv, idx)
     case IkMap -> lowerMapIndex(c, recv, idx, line)
     case IkArray -> lowerArrayIndex(c, recv, idx, line)
+    case IkBuffer -> lowerBufferIndex(c, recv, idx)
     case _ -> unsupported(c, "indexing a value that is not a string, a list, a map or an array")
   }
 }
@@ -3754,6 +3784,10 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
       }
       case _ -> return unsupported(c, "the address of something other than a local")
     }
+  }
+  match lowerBufferBuiltin(c, name, ins, rty) {
+    case Some(v) -> return v
+    case None -> ()
   }
   match lowerCollectionBuiltin(c, name, ins) {
     case Some(v) -> return v
@@ -5023,6 +5057,203 @@ func lowerHeapArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignK
   args.add(NArg(ty = NI64, value = slotOf(c, v)))
   callRtVoid(c, "lyric_list_set", args)
   unitVal()
+}
+
+
+// ─── buffer[T] (D185, docs/67 §4.4) ──────────────────────────────────────────
+// A counted block `{ header, i64 len, i64 elem_size, [0 x T] data }` mirroring the C `LyricBuffer`: the
+// elements are `Plain`, packed by value after the header.  The code generator registers the struct per
+// element type (`bufferType`); a write makes the storage unique first (copy on write).
+
+val bufferLenSlot: Int = 3
+
+val bufferDataSlot: Int = 5
+
+func bufferElemTy(t: in Ty): Option[Ty] {
+  match t {
+    case TNamed(s, a) -> if s.id == -2 and a.count == 1 { Some(value = a[0]) } else { None }
+    case _ -> None
+  }
+}
+
+func isBufferTy(t: in Ty): Bool {
+  match bufferElemTy(t) {
+    case Some(_) -> true
+    case None -> false
+  }
+}
+
+func bufferStruct(t: in NType): NType {
+  match t {
+    case NPtr(p) -> p
+    case _ -> t
+  }
+}
+
+func bufferGep(c: in LCtx, bufTy: in NType, buf: in NValue, slot: in Int, idx: in Option[NValue]): NValue {
+  val d = tmp(c)
+  val gArgs: List[NArg] = newList()
+  gArgs.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  gArgs.add(NArg(ty = NI32, value = NLitInt(v = slot.toLong(), ty = NI32)))
+  match idx {
+    case Some(i) -> gArgs.add(NArg(ty = NI64, value = i))
+    case None -> ()
+  }
+  c.insns.add(NGEP(dest = d, ty = bufferStruct(bufTy), ptr = buf, indices = gArgs))
+  NLocal(name = d)
+}
+
+/// The element count of a buffer, as an `i64`.
+func bufferLen64(c: in LCtx, bufTy: in NType, buf: in NValue): NValue {
+  val p = bufferGep(c, bufTy, buf, bufferLenSlot, None)
+  val d = tmp(c)
+  c.insns.add(NLoad(dest = d, ty = NI64, ptr = p))
+  NLocal(name = d)
+}
+
+func bufferElemAddr(c: in LCtx, bufTy: in NType, buf: in NValue, idx: in NValue): NValue {
+  bufferGep(c, bufTy, buf, bufferDataSlot, Some(value = idx))
+}
+
+/// The lowered element type of the buffer type `t`.
+func bufferElemN(c: in LCtx, t: in Ty): Option[NType] {
+  match bufferElemTy(t) {
+    case Some(e) -> tyToN(c.env, e)
+    case None -> None
+  }
+}
+
+/// A fresh zeroed buffer of `len` (an `i64`) elements; the caller owns it.
+func newBufferOf(c: in LCtx, bty: in NType, en: in NType, len: in NValue): Val {
+  val raw = callRt(
+    c,
+    "lyric_buffer_new",
+    i8ptr(),
+    arg2(NI64, len, NI64, NLitInt(v = sizeOfN(en).toLong(), ty = NI64))
+  )
+  val d = tmp(c)
+  c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = bty))
+  Val(ty = bty, value = NLocal(name = d), owned = true)
+}
+
+/// `buffer[i]`: the element is read through its address.  The checker's bounds check has been
+/// elaborated into the body.
+func lowerBufferIndex(c: in LCtx, recv: in TExpr, idx: in TExpr): Val {
+  val en = match bufferElemN(c, recv.ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "indexing " + renderTy(recv.ty))
+  }
+  val b = borrow(c, lowerExpr(c, recv))
+  val i = wideIndex(c, idx)
+  val addr = bufferElemAddr(c, b.ty, b.value, i)
+  val d = tmp(c)
+  c.insns.add(NLoad(dest = d, ty = en, ptr = addr))
+  Val(ty = en, value = NLocal(name = d))
+}
+
+/// Make the buffer held at `place` (the address of a variable or field) one a write may modify: a
+/// block nothing else references is left alone, a shared one is replaced by a private copy stored back.
+func bufferEnsureUnique(c: in LCtx, bufTy: in NType, place: in NValue): Unit {
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = bufTy, ptr = place))
+  val rcPtr = bufferGep(c, bufTy, NLocal(name = cur), 0, None)
+  val rc = tmp(c)
+  c.insns.add(NLoad(dest = rc, ty = NI32, ptr = rcPtr))
+  val shared = icmpV(c, INe, NI32, NLocal(name = rc), NLitInt(v = 1i64, ty = NI32))
+  val copyL = newLabel(c, "bufw.copy")
+  val writeL = newLabel(c, "bufw.write")
+  c.insns.add(NCondBr(cond = shared, thenLabel = copyL, elseLabel = writeL))
+  startBlock(c, copyL)
+  val raw = callRt(c, "lyric_buffer_unique", i8ptr(), arg1(i8ptr(), asI8(c, bufTy, NLocal(name = cur))))
+  val fresh = tmp(c)
+  c.insns.add(NBitcast(dest = fresh, fromTy = i8ptr(), value = raw, toTy = bufTy))
+  c.insns.add(NStore(ty = bufTy, value = NLocal(name = fresh), ptr = place))
+  releaseRef(c, bufTy, NLocal(name = cur))
+  c.insns.add(NBr(label = writeL))
+  startBlock(c, writeL)
+}
+
+/// `b[i] = v` and `b[i] op= v` where `b` is a variable or field holding a buffer.  The index and the
+/// value are evaluated before the storage is made unique and its address taken: the value may copy the
+/// buffer or write it through an `inout` argument.
+func lowerBufferSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr, line: in Int): Val {
+  val en = match bufferElemN(c, recv.ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "assignment to an element of " + renderTy(recv.ty))
+  }
+  val bty = match tyToN(c.env, recv.ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "assignment to an element of " + renderTy(recv.ty))
+  }
+  val place = match arrayPlaceAddr(c, recv) {
+    case Some(a) -> a
+    case None -> return unsupported(c, "a write to an element of a buffer that is not a variable or field")
+  }
+  val i = wideIndex(c, idx)
+  val rhs = lowerExpr(c, value)
+  bufferEnsureUnique(c, bty, place)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = bty, ptr = place))
+  val addr = bufferElemAddr(c, bty, NLocal(name = cur), i)
+  match assignOp(op) {
+    case None -> c.insns.add(NStore(ty = en, value = rhs.value, ptr = addr))
+    case Some(iop) -> {
+      val old = tmp(c)
+      c.insns.add(NLoad(dest = old, ty = en, ptr = addr))
+      val elemTy = match bufferElemTy(recv.ty) { case Some(e) -> e; case None -> recv.ty }
+      val res = rangeCheckedResult(
+        c,
+        elemTy,
+        lowerBinary(c, iop, opTy(c, elemTy), en, NLocal(name = old), rhs.value, line),
+        line
+      )
+      c.insns.add(NStore(ty = en, value = res.value, ptr = addr))
+    }
+  }
+  unitVal()
+}
+
+/// A counted loop over `0 ..< limit` (an `i64`); `body` receives the index.
+func bufferCountedLoop(c: in LCtx, limit: in NValue, body: in (NValue) -> Unit): Unit {
+  val idxSlot = "bufloop.idx." + tmp(c)
+  c.allocas.add(NAlloca(dest = idxSlot, ty = NI64))
+  c.insns.add(NStore(ty = NI64, value = NLitInt(v = 0i64, ty = NI64), ptr = NLocal(name = idxSlot)))
+  val condL = newLabel(c, "bufloop.cond")
+  val bodyL = newLabel(c, "bufloop.body")
+  val exitL = newLabel(c, "bufloop.exit")
+  c.insns.add(NBr(label = condL))
+  startBlock(c, condL)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = NI64, ptr = NLocal(name = idxSlot)))
+  val lt = icmpV(c, ISlt, NI64, NLocal(name = cur), limit)
+  c.insns.add(NCondBr(cond = lt, thenLabel = bodyL, elseLabel = exitL))
+  startBlock(c, bodyL)
+  pushTemps(c)
+  body(NLocal(name = cur))
+  popTemps(c)
+  val next = tmp(c)
+  c.insns.add(NAdd(dest = next, ty = NI64, a = NLocal(name = cur), b = NLitInt(v = 1i64, ty = NI64)))
+  c.insns.add(NStore(ty = NI64, value = NLocal(name = next), ptr = NLocal(name = idxSlot)))
+  c.insns.add(NBr(label = condL))
+  startBlock(c, exitL)
+}
+
+/// The buffer built-ins: `buffer.length`, and `Std.Buffer`'s bridges to the list that represents a buffer
+/// on a target without a packed one (`list.__lyric_buffer_from_list()`, `b.__lyric_buffer_as_list()`).
+/// The receiver is `ins[0]`.
+func lowerBufferBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
+  if ins.count != 1 {
+    return None
+  }
+  if name == "buffer.length" {
+    val bty = match tyToN(c.env, ins[0].ty) { case Some(x) -> x; case None -> return Some(value = unsupported(c, "the length of " + renderTy(ins[0].ty))) }
+    val b = borrow(c, lowerExpr(c, ins[0]))
+    val n = bufferLen64(c, bty, b.value)
+    val d = tmp(c)
+    c.insns.add(NTrunc(dest = d, fromTy = NI64, value = n, toTy = NI32))
+    return Some(value = Val(ty = NI32, value = NLocal(name = d)))
+  }
+  None
 }
 
 /// `XArrayCopy`: an inline array is already a value; an array held as a list is copied (the
@@ -6350,6 +6581,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       case IkList -> lowerListSet(c, recv, idx, op, value)
       case IkMap -> lowerMapSet(c, recv, idx, op, value)
       case IkArray -> lowerArraySet(c, recv, idx, op, value, idx.span.startPos.line)
+      case IkBuffer -> lowerBufferSet(c, recv, idx, op, value, idx.span.startPos.line)
       case _ -> unsupported(c, "an assignment to an element or global")
     }
     case _ -> unsupported(c, "an assignment to an element or global")
@@ -7181,6 +7413,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLowere
         needLists = env.needLists,
         needMaps = env.needMaps,
         needTasks = env.needTasks,
+        needBuffers = env.needBuffers,
         needScans = env.needScans,
         needFns = env.needFns,
         needGlobals = env.needGlobals
