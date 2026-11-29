@@ -19256,6 +19256,8 @@ record TirUnitMaps {
   /// the instantiation a call asks for (`instantiateTirFnInst`).
   instInfos: Map[Int, TirMono.InstanceInfo] = newMap()
   instDecls: Map[Int, Tir.TFnDecl] = newMap()
+  /// The original of each private helper a carried generic calls, keyed `<AST copy name>/<arity>` (D273).
+  privDecls: Map[String, Tir.TFnDecl] = newMap()
   instKeys: Map[Int, String] = newMap()
   symNames: Map[Int, String] = newMap()
   ifaces: Map[Int, LlvmTir.TirIfaceLayout] = newMap()
@@ -19858,7 +19860,17 @@ func tirUnitMaps(
           } else {
             fnNames.add(id, sg.irName)
           }
-          case None -> ()
+          // A private function of another package that a carried generic calls (D273) is copied into the asking
+          // package as `__priv_<Pkg>_<name>__copy`; the AST path rewrites the call, and the callee is that copy.
+          case None -> match mapGet(
+            sigs,
+            unitPkg + ".__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" + n.arity.toString()
+          ) {
+            case Some(sg) -> if not sg.isAsync {
+              fnNames.add(id, sg.irName)
+            }
+            case None -> ()
+          }
         }
         case None -> match Str.indexOf(key, "::") {
           case None -> ()
@@ -20069,6 +20081,7 @@ func tirUnitMaps(
   val instFns: Map[String, Tir.TFnDecl] = newMap()
   val instInfos: Map[Int, TirMono.InstanceInfo] = newMap()
   val instDecls: Map[Int, Tir.TFnDecl] = newMap()
+  val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
     registerTirInstances(ctx, inputs[1], recs, unions, enums, distincts, cases)
@@ -20078,6 +20091,15 @@ func tirUnitMaps(
     }
     for fd in inputs[1].pkg.funcs {
       instDecls.add(fd.sym.id, fd)
+    }
+    for fd in inputs[1].sharedFuncs {
+      match mapGet(inputs[1].names, fd.sym.id) {
+        case Some(k) -> match LlvmTir.tirTopLevelFn(k) {
+          case Some(n) -> privDecls.add("__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" + n.arity.toString(), fd)
+          case None -> ()
+        }
+        case None -> ()
+      }
     }
     for id in mapKeys(inputs[1].names) {
       match mapGet(inputs[1].names, id) {
@@ -20118,6 +20140,7 @@ func tirUnitMaps(
     instFns = instFns,
     instInfos = instInfos,
     instDecls = instDecls,
+    privDecls = privDecls,
     instKeys = instKeys,
     symNames = input.names,
     checkedArith = input.checkedArith,
@@ -20660,6 +20683,14 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
     match mapGet(maps.instFns, u.pkgName + "." + fn.name + "/" + arity.toString()) {
       case Some(inst) -> {
         decl = Some(value = inst)
+      }
+      case None -> ()
+    }
+  }
+  if not isSomeDecl(decl) and Str.startsWith(fn.name, "__priv_") {
+    match mapGet(maps.privDecls, fn.name + "/" + arity.toString()) {
+      case Some(d) -> {
+        decl = Some(value = d)
       }
       case None -> ()
     }

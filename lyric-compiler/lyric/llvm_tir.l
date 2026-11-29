@@ -83,6 +83,10 @@ pub record TirUnitInput {
   /// instances unit after its own, as `tir[1]`.
   instances: List[TirMono.InstanceInfo] = newList()
   instCases: Map[Int, List[SymbolId]] = newMap()
+  /// On the instances unit: the non-generic top-level functions of every package of the bundle, which a unit that
+  /// carries another package's generic (D273) lowers a private helper of from: the AST path copies the helper into the
+  /// asking package as `__priv_<Pkg>_<name>__copy`, and its TIR is the original function's.
+  sharedFuncs: List[TFnDecl] = newList()
 }
 
 /// A distinct type as the lowering reads it: its representation, the primitive it wraps (so the operators
