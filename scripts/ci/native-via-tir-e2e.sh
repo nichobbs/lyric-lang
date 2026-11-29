@@ -235,6 +235,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/xi_tir.ll" lyric-rt/
 diff -u "$work/xi_tir.out" "$work/xi_asan.out"
 echo "extern generic instances under AddressSanitizer: clean"
 
+# A bare `default()` placeholder, a declared function used as a value and an `Option` of a function (docs/70 phase 4a, D904): every function from
+# TIR, the same output as the AST path, then under AddressSanitizer.
+plsrc=scripts/ci/native-via-tir/placeholders.l
+"$lyric_bin" build --target native --no-via-tir "$plsrc" -o "$work/pl_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$plsrc" -o "$work/pl_tir" 2> "$work/pl_census.txt" >/dev/null
+cat "$work/pl_census.txt"
+"$work/pl_ast" > "$work/pl_ast.out"
+"$work/pl_tir" > "$work/pl_tir.out"
+diff -u "$work/pl_ast.out" "$work/pl_tir.out"
+printf '13\n0\n42\nhey!\n10\n5\n4\n' | diff -u - "$work/pl_tir.out"
+if grep -q '^  fallback:' "$work/pl_census.txt"; then
+  echo "::error::placeholders.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/pl_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/pl_asan"
+"$work/pl_asan" > "$work/pl_asan.out"
+diff -u "$work/pl_tir.out" "$work/pl_asan.out"
+echo "placeholders and function values under AddressSanitizer: clean"
+
 # Enums (docs/70 phase 4a): an enum is its ordinal and a case pattern compares it.
 esrc=scripts/ci/native-via-tir/enums.l
 "$lyric_bin" build --target native --no-via-tir "$esrc" -o "$work/e_ast" >/dev/null
@@ -1015,8 +1034,8 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/da_tir.ll" lyric-rt/
 diff -u "$work/da_tir.out" "$work/da_asan.out"
 echo "defer in a coroutine under AddressSanitizer: clean"
 
-# Constructs the TIR lowering keeps on the AST path (docs/70 phase 4a, D859): the same output as the AST build, and
-# each fallback is reported with its reason, so a silent change of what the TIR path covers fails here.
+# Constructs the TIR lowering kept on the AST path (docs/70 phase 4a, D859): the same output as the AST build, and
+# each one that lowers from TIR now (D874, D876, D904) is checked not to fall back, so a regression fails here.
 ksrc=scripts/ci/native-via-tir/keptast.l
 "$lyric_bin" build --target native --no-via-tir "$ksrc" -o "$work/k_ast" >/dev/null
 "$lyric_bin" build --target native --via-tir "$ksrc" -o "$work/k_tir" 2> "$work/k_census.txt" >/dev/null
@@ -1025,17 +1044,13 @@ cat "$work/k_census.txt"
 "$work/k_tir" > "$work/k_tir.out"
 diff -u "$work/k_ast.out" "$work/k_tir.out"
 printf 'Green\nBlue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\n[]\n5\n' | diff -u - "$work/k_tir.out"
-grep -q "^  fallback: the zero value of String" "$work/k_census.txt" || {
-  echo "::error::keptast.l: expected the fallback 'the zero value of String' in the census"
-  exit 1
-}
-for reason in 'toString of an enum' 'an operator on the aggregate'; do
+for reason in 'the zero value of String' 'toString of an enum' 'an operator on the aggregate'; do
   grep -q "^  fallback: $reason" "$work/k_census.txt" && {
     echo "::error::keptast.l: '$reason' fell back to the AST path"
     exit 1
   }
 done
-echo "enum toString and fixed-array equality from TIR, default() of a String kept: ok"
+echo "enum toString, fixed-array equality and default() of a String from TIR: ok"
 
 # A case pattern under another case pattern (`Err(Malformed(at, why))`): the inner union is opened on the payload
 # on TIR, the same output as the AST path, and nothing kept on the AST path.

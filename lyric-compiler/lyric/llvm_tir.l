@@ -2253,6 +2253,38 @@ func lowerExpr(c: in LCtx, e: in TExpr): Val {
   }
 }
 
+/// A declared function used as a value: a closure of no captures whose body calls it, the form `Lyric.Mono`
+/// gives the AST path (`{ p0, p1 -> f(p0, p1) }`).
+func lowerFnValue(c: in LCtx, e: in TExpr, sym: in SymbolId): Val {
+  val ps = match e.ty {
+    case TFunc(params, _, isAsync) -> {
+      if isAsync {
+        return unsupported(c, "an async function used as a value")
+      }
+      params
+    }
+    case _ -> return unsupported(c, "a function value of type " + renderTy(e.ty))
+  }
+  val ret = match e.ty { case TFunc(_, r, _) -> r; case _ -> e.ty }
+  val decls: List[LocalDecl] = newList()
+  val args: List[TArg] = newList()
+  var i = 0
+  for p in ps {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return unsupported(c, "a function value with an out or inout parameter")
+    }
+    val lid = LocalId(id = 2000000000 + i)
+    decls.add(LocalDecl(id = lid, name = "__fnref_p" + toString(i), ty = p.ty, mutable = false))
+    args.add(TArgIn(value = TExpr(id = e.id, ty = p.ty, span = e.span, kind = XLocal(local = lid))))
+    i = i + 1
+  }
+  val callee = Direct(sym = sym, typeArgs = newList())
+  val body = TExpr(id = e.id, ty = ret, span = e.span, kind = XCall(callee = callee, args = args))
+  val noCaps: List[Capture] = newList()
+  lowerLambda(c, e, decls, noCaps, body)
+}
+
 /// A read of a module-level `val` or `const`: the constant inlined, or the global behind its hoisted
 /// initialiser, which `mvensure.<init>` runs on first use and the load then borrows from (the global owns
 /// the value for the life of the process, as on the AST path).
@@ -2262,6 +2294,9 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, targs: in List[Ty]):
   }
   match mapGet(c.env.globals, sym.id) {
     case None -> {
+      if isSome(mapGet(c.env.fnNames, sym.id)) {
+        return lowerFnValue(c, e, sym)
+      }
       if not listContainsInt(c.env.needGlobals, sym.id) {
         c.env.needGlobals.add(sym.id)
       }
@@ -3978,17 +4013,17 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     )
     return unitVal()
   }
-  // `default()` is the zero value of the expected type: 0, false, 0.0, or null for a reference (the
-  // placeholder a later `out` argument or assignment replaces, releasing nothing).
+  // `default()` is the zero value of the expected type, as the AST path lowers it: 0, false, 0.0, null for a
+  // reference and an all-zero by-value record or array.  A bare `default()` that reaches here is the placeholder
+  // a later `out` argument or assignment replaces (`var x: R = default()`), which releases nothing: `T.default()`
+  // of a generic specialisation was rewritten to a construction by `Tir.Mono` (D887, D902).
   if name == "default" and ins.count == 0 {
     match tyToN(c.env, rty) {
-      case Some(nt) -> {
-        // A numeric or boolean scalar.  `T.default()` of a generic specialisation is the same builtin and
-        // means each field's declared default or zero for a record, which a null or zeroed value is not, so
-        // a `String`, record, list or union stays on the AST path.
-        if isScalarN(nt) {
-          return Val(ty = nt, value = zeroOf(nt))
-        }
+      case Some(nt) -> match nt {
+        case NVoid -> return unitVal()
+        case NStruct(_, _) -> return Val(ty = nt, value = NZeroInit(ty = nt))
+        case NArray(_, _) -> return Val(ty = nt, value = NZeroInit(ty = nt))
+        case _ -> return Val(ty = nt, value = zeroOf(nt))
       }
       case None -> ()
     }
