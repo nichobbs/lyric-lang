@@ -1,0 +1,19 @@
+# A one-package project for native-via-tir-e2e.sh (docs/70 phase 4a, D896): by-value records cross the C boundary
+# through calls and callbacks, linked against a helper library the script builds (libcabihelper, found through
+# LIBRARY_PATH).
+[package]
+name        = "Lyric.CAbiViaTir"
+version     = "0.1.0"
+description = "By-value records at the C boundary, lowered from TIR."
+authors     = ["Lyric authors"]
+license     = "Apache-2.0"
+
+[project]
+name   = "Lyric.CAbiViaTir"
+output = "single"
+
+[project.packages]
+"App" = "src/app.l"
+
+[native]
+extra_libs = ["cabihelper"]

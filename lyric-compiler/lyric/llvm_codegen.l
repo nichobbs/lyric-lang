@@ -19265,6 +19265,8 @@ record TirUnitMaps {
   checkedArith: Bool = false
   /// `LlvmTir.TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
+  /// The IR names of the `extern func` symbols (`LlvmTir.TirLowerEnv.cExterns`).
+  cExterns: Map[String, Bool] = newMap()
   /// The module-level values resolved so far, by symbol (`resolveTirGlobal`).
   globals: Map[Int, LlvmTir.TirGlobalRef] = newMap()
 }
@@ -20083,7 +20085,47 @@ func tirUnitMaps(
     instKeys = instKeys,
     symNames = input.names,
     checkedArith = input.checkedArith,
-    contractsElaborated = input.contractsElaborated
+    contractsElaborated = input.contractsElaborated,
+    cExterns = externIrNames(sigs)
+  )
+}
+
+/// The IR names of the signatures that are `extern func` symbols.
+func externIrNames(sigs: in Map[String, NFuncSig]): Map[String, Bool] {
+  val names: Map[String, Bool] = newMap()
+  for k in mapKeys(sigs) {
+    match mapGet(sigs, k) {
+      case Some(sg) -> if sg.isExternSym {
+        names.add(sg.irName, true)
+      }
+      case None -> ()
+    }
+  }
+  names
+}
+
+/// The C ABI lowering the TIR lowering calls into for a by-value record at the C boundary (D896).
+/// Its function-level context shares the lowering's temporary counter and alloca list, so the names it
+/// picks are unique in the function.
+func tirCAbiHooks(ctx: in Ctx): LlvmTir.TirCAbi {
+  LlvmTir.TirCAbi(
+    call = { insns: List[NInsn], allocas: List[NInsn], ticker: List[Int], callee: String, args: List[NArg], ret: NType ->
+      val fctx = freshFnCtx(ctx, ctx.mainPkg, ret).copy(tmpTicker = ticker, allocas = allocas)
+      cAbiExternCall(fctx, insns, callee, args, ret).value
+    },
+    trampoline = { name: String, closTy: NType, params: List[NType], ret: NType, userdata: Int ->
+      val fctx = freshFnCtx(ctx, ctx.mainPkg, ret)
+      val plan = cAbiPlanOf(fctx, params, ret)
+      val cb = CCallbackAbi(params = params, ret = ret, plan = plan, userdata = userdata)
+      val ptys: List[NType] = newList()
+      for prm in cAbiParams(fctx, plan, params, ret) {
+        ptys.add(prm.ty)
+      }
+      LlvmTir.TirCTramp(
+        fn = cAbiTrampoline(fctx, name, closTy, cb),
+        ptrTy = NFnPtr(params = ptys, ret = cRetNType(plan.ret, ret))
+      )
+    }
   )
 }
 
@@ -20408,7 +20450,9 @@ func lowerWithTuples(
       symNames = maps.symNames,
       checkedArith = maps.checkedArith,
       contractsElaborated = maps.contractsElaborated,
-      globals = maps.globals
+      globals = maps.globals,
+      cExterns = maps.cExterns,
+      cabi = if cAbiArch(ctx.abiTriple).length > 0 { Some(value = tirCAbiHooks(ctx)) } else { None }
     )
     match LlvmTir.lowerTirFunction(env, d) {
       case Ok(l) -> return Ok(value = l)
