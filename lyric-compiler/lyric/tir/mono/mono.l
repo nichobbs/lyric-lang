@@ -164,8 +164,8 @@ func mImpl(c: in MCtx, im: in TImplDecl): TImplDecl {
   // longer declares it.
   val kept: List[SymbolId] = newList()
   for m in im.members {
-    val generic = match mapGet(c.decls, m.id) { case Some(d) -> d.typeParams.count > 0; case None -> false }
-    if not generic {
+    val hasOwnParams = match mapGet(c.decls, m.id) { case Some(d) -> d.typeParams.count > 0; case None -> false }
+    if not hasOwnParams {
       kept.add(m)
     }
   }
