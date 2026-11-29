@@ -19503,7 +19503,7 @@ func registerTirInstances(
       } else if ctx.genericRecordDefs.containsKey(gkey) {
         match instantiateGenericRecordOpt(ctx, gkey, argTys) {
           case Some(ri) -> {
-            if not recHasCallbackField(ri) and not ctx.protectedRecNames.containsKey(ri.irName) {
+            if not ctx.protectedRecNames.containsKey(ri.irName) {
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -19746,19 +19746,6 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
   )
 }
 
-/// Whether a record has a callback-typed field (a `foreign record` that stores a closure's trampoline, D193): its
-/// construction stays on the AST path.  `fieldCallbackTys` has an entry per field of every foreign record, `None`
-/// for a plain one, so a foreign record of plain fields is laid out like any other by-value record.
-func recHasCallbackField(ri: in NRecInfo): Bool {
-  for cb in ri.fieldCallbackTys {
-    match cb {
-      case Some(_) -> return true
-      case None -> ()
-    }
-  }
-  false
-}
-
 func tirUnitMaps(
   ctx: in Ctx, sigs: in Map[String, NFuncSig], inputs: in List[LlvmTir.TirUnitInput], unitPkg: in String
 ): TirUnitMaps {
@@ -19870,7 +19857,7 @@ func tirUnitMaps(
                     id,
                     LlvmTir.TirRecLayout(ty = recPtrType(ri), fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
                   )
-                } else if not recHasCallbackField(ri) and not ctx.protectedRecNames.containsKey(ri.irName) {
+                } else if not ctx.protectedRecNames.containsKey(ri.irName) {
                   recs.add(
                     id,
                     LlvmTir.TirRecLayout(
