@@ -384,6 +384,29 @@ pub record TirLowerEnv {
   checkedArith: Bool = false
   /// See `TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
+  /// The IR names of the C functions (`extern func`) a by-value record may cross, whose calls and
+  /// callbacks the C ABI lowering (`cabi`) shapes (D896).
+  cExterns: Map[String, Bool] = newMap()
+  /// The code generator's C ABI lowering; None where the target has none, or in a test of the lowering alone.
+  cabi: Option[TirCAbi] = None
+}
+
+/// A callback trampoline in the C ABI form: its definition and the type of its address, as the extern
+/// that takes it declares the parameter.
+pub record TirCTramp {
+  fn: NFunc
+  ptrTy: NType
+}
+
+/// What the code generator provides for a by-value record crossing the C boundary (#8009, D896): the
+/// call of an `extern func` and the trampoline of a callback, both in the form the platform's C ABI
+/// passes a struct.  The lowering hands over the function's instruction and alloca lists and its
+/// temporary counter, so the names the hook picks cannot collide with its own.
+pub record TirCAbi {
+  /// `call(insns, allocas, ticker, callee, args, ret)`: emits the call, returns the result.
+  call: (List[NInsn], List[NInsn], List[Int], String, List[NArg], NType) -> NValue
+  /// `trampoline(name, closureTy, params, ret, userdataIndex)`.
+  trampoline: (String, NType, List[NType], NType, Int) -> TirCTramp
 }
 
 /// A module-level `val` or `const` as the code generator holds it: a constant its initialiser is (`initIr` empty,
@@ -3180,15 +3203,19 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           }
           val result = match tyToN(c.env, e.ty) {
             case None -> unsupported(c, "a call returning " + renderTyIn(c.env, e.ty))
-            case Some(rt) -> match rt {
-              case NVoid -> {
-                c.insns.add(NCallVoid(fn = NGlobal(name = irName), args = nargs))
-                unitVal()
-              }
-              case _ -> {
-                val d = tmp(c)
-                c.insns.add(NCall(dest = d, retTy = rt, fn = NGlobal(name = irName), args = nargs))
-                Val(ty = rt, value = NLocal(name = d), owned = isRefN(rt))
+            case Some(rt) -> if c.env.cExterns.containsKey(irName) and crossesByValue(nargs, rt) and isSome(c.env.cabi) {
+              cExternCall(c, irName, nargs, rt)
+            } else {
+              match rt {
+                case NVoid -> {
+                  c.insns.add(NCallVoid(fn = NGlobal(name = irName), args = nargs))
+                  unitVal()
+                }
+                case _ -> {
+                  val d = tmp(c)
+                  c.insns.add(NCall(dest = d, retTy = rt, fn = NGlobal(name = irName), args = nargs))
+                  Val(ty = rt, value = NLocal(name = d), owned = isRefN(rt))
+                }
               }
             }
           }
@@ -5583,11 +5610,6 @@ func isEqualityOp(op: in IntrinsicOp): Bool {
   }
 }
 
-/// `a == b` and `a != b` on two borrowed values of a union: the code generator's synthesised
-/// `<union>.eq(i8*, i8*)` (the same instance, or the same case with each payload field equal by its
-/// own type's `==`), called with the operands' objects; an inline union is spilled to a stack slot
-/// first.  The function is recorded in `env.needScans` (kind `unionEq`) until the code generator
-/// has synthesised it.
 /// Whether `t` is a heap record that compares by identity.
 func isIdentityRecord(c: in LCtx, t: in Ty): Bool {
   match t {
@@ -5606,6 +5628,39 @@ func isEqOp(op: in IntrinsicOp): Bool {
   }
 }
 
+/// Whether a call of a C function passes or returns a by-value record.
+func crossesByValue(args: in List[NArg], ret: in NType): Bool {
+  for a in args {
+    if isStructN(a.ty) {
+      return true
+    }
+  }
+  isStructN(ret)
+}
+
+/// A call of a C function whose signature carries a by-value record, shaped as the platform's C ABI
+/// passes a struct (D896).
+func cExternCall(c: in LCtx, callee: in String, args: in List[NArg], ret: in NType): Val {
+  match c.env.cabi {
+    case None -> unsupported(c, "a C call with a by-value record")
+    case Some(hooks) -> {
+      // `tmp` names a temporary after the counter's new length and the hook's `freshTmp` before it, so the
+      // hook's first name would be the last one issued here: skip one.
+      c.ticker.add(0)
+      val v = hooks.call(c.insns, c.allocas, c.ticker, callee, args, ret)
+      match ret {
+        case NVoid -> unitVal()
+        case _ -> Val(ty = ret, value = v)
+      }
+    }
+  }
+}
+
+/// `a == b` and `a != b` on two borrowed values of a union: the code generator's synthesised
+/// `<union>.eq(i8*, i8*)` (the same instance, or the same case with each payload field equal by its
+/// own type's `==`), called with the operands' objects; an inline union is spilled to a stack slot
+/// first.  The function is recorded in `env.needScans` (kind `unionEq`) until the code generator
+/// has synthesised it.
 func lowerUnionEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val): Val {
   val ul = match unionOfTy(c, ty) {
     case Some(x) -> x
@@ -5955,7 +6010,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
 /// trampoline that takes the callback's raw parameters, with the userdata slot holding the closure,
 /// reloads the closure's code pointer and calls it with the closure and the other parameters.  The
 /// call-duration borrow needs no retain; a C API that holds the callback keeps the closure itself
-/// through `nativeKeepCallback`.  A callback with a by-value record stays on the AST path.
+/// through `nativeKeepCallback`.  A callback with a by-value record takes the C-ABI trampoline the code generator builds (D896).
 func lowerCallback(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
   val cbParams = match e.ty {
     case TFunc(ps, _, _) -> ps
@@ -5994,13 +6049,23 @@ func lowerCallback(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
   if udIdx < 0 {
     return unsupported(c, "a callback with no userdata slot")
   }
+  var byValue = isStructN(rawRet)
   for t in rawParams {
     if isStructN(t) {
-      return unsupported(c, "a callback with a by-value record")
+      byValue = true
     }
   }
-  if isStructN(rawRet) {
-    return unsupported(c, "a callback with a by-value record")
+  if byValue {
+    // The C-ABI form of the trampoline (#8009): the code generator builds it.
+    return match c.env.cabi {
+      case None -> unsupported(c, "a callback with a by-value record")
+      case Some(hooks) -> {
+        val cname = c.fnName + ".cb" + tmp(c)
+        val t = hooks.trampoline(cname, clos.ty, rawParams, rawRet, udIdx)
+        c.extraFns.add(t.fn)
+        Val(ty = t.ptrTy, value = NGlobal(name = cname))
+      }
+    }
   }
   val name = c.fnName + ".cb" + tmp(c)
   val params: List[NParam] = newList()
