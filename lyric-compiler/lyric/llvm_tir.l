@@ -2582,7 +2582,7 @@ func lowerIndex(c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, li
     case IkSlice -> lowerListIndex(c, recv, idx)
     case IkMap -> lowerMapIndex(c, recv, idx, line)
     case IkArray -> lowerArrayIndex(c, recv, idx, line)
-    case IkBuffer -> lowerBufferIndex(c, recv, idx)
+    case IkBuffer -> lowerBufferIndex(c, recv, idx, line)
     case _ -> unsupported(c, "indexing a value that is not a string, a list, a map or an array")
   }
 }
@@ -3326,6 +3326,18 @@ func lowerIndirect(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List[TAr
     }
     i = i + 1
   }
+  emitClosureCall(c, clos, structTy, sigTys, rt, callArgs)
+}
+
+/// Call the closure `clos` (whose struct type is `structTy`) with `callArgs`, the environment pointer first.
+func emitClosureCall(
+  c: in LCtx,
+  clos: in Val,
+  structTy: in NType,
+  sigTys: in List[NType],
+  rt: in NType,
+  callArgs: in List[NArg],
+): Val {
   val slot = tmp(c)
   val gi: List[NArg] = newList()
   gi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
@@ -5085,6 +5097,13 @@ func isBufferTy(t: in Ty): Bool {
   }
 }
 
+func isI64N(t: in NType): Bool {
+  match t {
+    case NI64 -> true
+    case _ -> false
+  }
+}
+
 func bufferStruct(t: in NType): NType {
   match t {
     case NPtr(p) -> p
@@ -5142,15 +5161,47 @@ func newBufferOf(c: in LCtx, bty: in NType, elemTy: in Ty, len: in NValue): Val 
   Val(ty = bty, value = NLocal(name = d), owned = true)
 }
 
+/// The index of `b[i]` as an `i64`, panicking with the elaborated check's message when it is outside
+/// `0 ..< b.length` (the checks the contract pass would insert are not in the AST the TIR is built from).
+func bufferIndex64(c: in LCtx, bufTy: in NType, buf: in NValue, idx: in TExpr, line: in Int): NValue {
+  val v = borrow(c, lowerExpr(c, idx))
+  val wide = if isI64N(v.ty) {
+    v.value
+  } else {
+    val d = tmp(c)
+    c.insns.add(NSExt(dest = d, fromTy = v.ty, value = v.value, toTy = NI64))
+    NLocal(name = d)
+  }
+  val len = bufferLen64(c, bufTy, buf)
+  val bad = icmpV(c, IUge, NI64, wide, len)
+  val badL = newLabel(c, "buf.oob")
+  val okL = newLabel(c, "buf.in")
+  c.insns.add(NCondBr(cond = bad, thenLabel = badL, elseLabel = okL))
+  startBlock(c, badL)
+  pushTemps(c)
+  val head = stringLiteral(c, "index ")
+  val idxStr = borrow(c, scalarToString(c, TPrim(kind = TPLong), Val(ty = NI64, value = wide)))
+  val joined = borrow(c, lowerStringBinary(c, IoAdd, head, idxStr))
+  val mid = stringLiteral(c, " out of range for buffer of length ")
+  val joined2 = borrow(c, lowerStringBinary(c, IoAdd, joined, mid))
+  val lenStr = borrow(c, scalarToString(c, TPrim(kind = TPLong), Val(ty = NI64, value = len)))
+  val msg = borrow(c, lowerStringBinary(c, IoAdd, joined2, lenStr))
+  panicWithString(c, msg, line)
+  c.temps.removeAt(c.temps.count - 1)
+  c.insns.add(NBr(label = okL))
+  startBlock(c, okL)
+  wide
+}
+
 /// `buffer[i]`: the element is read through its address.  The checker's bounds check has been
 /// elaborated into the body.
-func lowerBufferIndex(c: in LCtx, recv: in TExpr, idx: in TExpr): Val {
+func lowerBufferIndex(c: in LCtx, recv: in TExpr, idx: in TExpr, line: in Int): Val {
   val en = match bufferElemN(c, recv.ty) {
     case Some(x) -> x
     case None -> return unsupported(c, "indexing " + renderTy(recv.ty))
   }
   val b = borrow(c, lowerExpr(c, recv))
-  val i = wideIndex(c, idx)
+  val i = bufferIndex64(c, b.ty, b.value, idx, line)
   val addr = bufferElemAddr(c, b.ty, b.value, i)
   val d = tmp(c)
   c.insns.add(NLoad(dest = d, ty = en, ptr = addr))
@@ -5195,7 +5246,9 @@ func lowerBufferSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind
     case Some(a) -> a
     case None -> return unsupported(c, "a write to an element of a buffer that is not a variable or field")
   }
-  val i = wideIndex(c, idx)
+  val held = tmp(c)
+  c.insns.add(NLoad(dest = held, ty = bty, ptr = place))
+  val i = bufferIndex64(c, bty, NLocal(name = held), idx, line)
   val rhs = lowerExpr(c, value)
   bufferEnsureUnique(c, bty, place)
   val cur = tmp(c)
@@ -5248,6 +5301,9 @@ func bufferCountedLoop(c: in LCtx, limit: in NValue, body: in (NValue) -> Unit):
 /// on a target without a packed one (`list.__lyric_buffer_from_list()`, `b.__lyric_buffer_as_list()`).
 /// The receiver is `ins[0]`.
 func lowerBufferBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
+  if (name == "withPointer" or name == "withMutPointer") and ins.count == 2 and isBufferTy(ins[0].ty) {
+    return Some(value = lowerBufferPointerCall(c, name == "withMutPointer", ins[0], ins[1], rty))
+  }
   if ins.count != 1 {
     return None
   }
@@ -7141,9 +7197,126 @@ func lowerFor(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr
       } else {
         lowerForArray(c, label, pat, iter, body)
       }
-      case _ -> lowerForList(c, label, pat, iter, body)
+      case _ -> if isBufferTy(iter.ty) {
+        lowerForBuffer(c, label, pat, iter, body)
+      } else {
+        lowerForList(c, label, pat, iter, body)
+      }
     }
   }
+}
+
+/// `b.withPointer(f)` and `b.withMutPointer(f)` (D187): lend the packed elements to the closure `f` as a
+/// `NativePtr[T]` and return its result.  `withMutPointer` first makes the storage unique, so `b` is a place.
+func lowerBufferPointerCall(c: in LCtx, mutating: in Bool, recv: in TExpr, f: in TExpr, rty: in Ty): Val {
+  val en = match bufferElemN(c, recv.ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a pointer to " + renderTy(recv.ty))
+  }
+  val bty = match tyToN(c.env, recv.ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a pointer to " + renderTy(recv.ty))
+  }
+  val rt = match tyToN(c.env, rty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a pointer call returning " + renderTy(rty))
+  }
+  val sigTys: List[NType] = newList()
+  match f.ty {
+    case TFunc(ps, _, _) -> {
+      for p in ps {
+        match tyToN(c.env, p.ty) {
+          case Some(nt) -> sigTys.add(nt)
+          case None -> return unsupported(c, "a pointer closure over " + renderTy(p.ty))
+        }
+      }
+    }
+    case _ -> return unsupported(c, "a pointer call through " + renderTy(f.ty))
+  }
+  if mutating {
+    match arrayPlaceAddr(c, recv) {
+      case Some(place) -> bufferEnsureUnique(c, bty, place)
+      case None -> return unsupported(c, "withMutPointer on a buffer that is not a variable or field")
+    }
+  }
+  val b = borrow(c, lowerExpr(c, recv))
+  val data = bufferElemAddr(c, bty, b.value, NLitInt(v = 0i64, ty = NI64))
+  val dataTy = NPtr(pointee = en)
+  if sigTys.count != 1 or nTypeToIrString(sigTys[0]) != nTypeToIrString(dataTy) {
+    return unsupported(c, "a pointer closure that does not take a NativePtr of the element")
+  }
+  val clos = borrow(c, lowerExpr(c, f))
+  val structTy = match clos.ty {
+    case NPtr(p) -> p
+    case _ -> return unsupported(c, "a call through a value that is no closure")
+  }
+  val envCast = tmp(c)
+  c.insns.add(NBitcast(dest = envCast, fromTy = clos.ty, value = clos.value, toTy = i8ptr()))
+  val callArgs: List[NArg] = newList()
+  callArgs.add(NArg(ty = i8ptr(), value = NLocal(name = envCast)))
+  callArgs.add(NArg(ty = dataTy, value = data))
+  emitClosureCall(c, clos, structTy, sigTys, rt, callArgs)
+}
+
+/// `for x in b` on a buffer: the loop holds the buffer it started with, so a write to the variable that
+/// held it copies (docs/67 §4.4) and the body cannot change what is iterated.
+func lowerForBuffer(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, body: in TExpr): Unit {
+  val en = match bufferElemN(c, iter.ty) {
+    case Some(x) -> x
+    case None -> {
+      c.problems.add("a for over " + renderTy(iter.ty))
+      return
+    }
+  }
+  val bty = match tyToN(c.env, iter.ty) {
+    case Some(x) -> x
+    case None -> {
+      c.problems.add("a for over " + renderTy(iter.ty))
+      return
+    }
+  }
+  pushRefScope(c)
+  val held = own(c, lowerExpr(c, iter))
+  val holdName = "for" + toString(c.ticker.count + 1) + ".buf"
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = holdName, ty = bty))
+  c.insns.add(NStore(ty = bty, value = held.value, ptr = NLocal(name = holdName)))
+  trackRef(c, Slot(ptr = holdName, ty = bty))
+  val n = bufferLen64(c, bty, held.value)
+  val slotName = "for" + toString(c.ticker.count + 1) + ".i"
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = slotName, ty = NI64))
+  c.insns.add(NStore(ty = NI64, value = NLitInt(v = 0i64, ty = NI64), ptr = NLocal(name = slotName)))
+  val condL = newLabel(c, "for.cond")
+  val bodyL = newLabel(c, "for.body")
+  val stepL = newLabel(c, "for.step")
+  val endL = newLabel(c, "for.end")
+  c.insns.add(NBr(label = condL))
+  startBlock(c, condL)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = NI64, ptr = NLocal(name = slotName)))
+  val ok = icmpV(c, ISlt, NI64, NLocal(name = cur), n)
+  c.insns.add(NCondBr(cond = ok, thenLabel = bodyL, elseLabel = endL))
+  startBlock(c, bodyL)
+  val addr = bufferElemAddr(c, bty, held.value, NLocal(name = cur))
+  val elem = tmp(c)
+  c.insns.add(NLoad(dest = elem, ty = en, ptr = addr))
+  patBind(c, pat, Val(ty = en, value = NLocal(name = elem)))
+  c.loops.add(
+    LoopLabels(label = label, breakL = endL, contL = stepL, scopeDepth = c.refScopes.count, tempDepth = c.temps.count)
+  )
+  discard(c, lowerExpr(c, body))
+  c.loops.removeAt(c.loops.count - 1)
+  c.insns.add(NBr(label = stepL))
+  startBlock(c, stepL)
+  val at = tmp(c)
+  c.insns.add(NLoad(dest = at, ty = NI64, ptr = NLocal(name = slotName)))
+  val next = tmp(c)
+  c.insns.add(NAdd(dest = next, ty = NI64, a = NLocal(name = at), b = NLitInt(v = 1i64, ty = NI64)))
+  c.insns.add(NStore(ty = NI64, value = NLocal(name = next), ptr = NLocal(name = slotName)))
+  c.insns.add(NBr(label = condL))
+  startBlock(c, endL)
+  popRefScope(c)
 }
 
 /// `for x in list`: the list is held for the loop, the length is read each iteration and an
