@@ -38,6 +38,21 @@ pub func synthFnEntry(f: in TFnDecl): TSymEntry {
   ownFnEntry(f)
 }
 
+/// An array length that is a value parameter of `owner` replaced by the known length its argument gives.
+func substOwnerLen(len: in ArrayLen, owner: in SymbolId, args: in List[Ty]): ArrayLen {
+  match len {
+    case ALParam(o, i) -> if symbolIdEq(o, owner) and i >= 0 and i < args.count {
+      match args[i] {
+        case TLen(n) -> ALKnown(n = n)
+        case _ -> len
+      }
+    } else {
+      len
+    }
+    case _ -> len
+  }
+}
+
 /// `t` with the parameters of `owner` replaced by `args`.
 func substOwnerTy(t: in Ty, owner: in SymbolId, args: in List[Ty]): Ty {
   match t {
@@ -51,7 +66,7 @@ func substOwnerTy(t: in Ty, owner: in SymbolId, args: in List[Ty]): Ty {
       }
       TFunc(params = nps, ret = substOwnerTy(r, owner, args), isAsync = asy)
     }
-    case TArray(len, e) -> TArray(len = len, element = substOwnerTy(e, owner, args))
+    case TArray(len, e) -> TArray(len = substOwnerLen(len, owner, args), element = substOwnerTy(e, owner, args))
     case TSlice(e) -> TSlice(element = substOwnerTy(e, owner, args))
     case TNamed(sym, xs) -> TNamed(sym = sym, args = substOwnerTys(xs, owner, args))
     case TParam(o, i) -> if symbolIdEq(o, owner) and i >= 0 and i < args.count { args[i] } else { t }
