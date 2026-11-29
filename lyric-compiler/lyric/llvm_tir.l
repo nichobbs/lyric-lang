@@ -5198,13 +5198,13 @@ func lowerBufferSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind
   match assignOp(op) {
     case None -> c.insns.add(NStore(ty = en, value = rhs.value, ptr = addr))
     case Some(iop) -> {
-      val old = tmp(c)
-      c.insns.add(NLoad(dest = old, ty = en, ptr = addr))
+      val prev = tmp(c)
+      c.insns.add(NLoad(dest = prev, ty = en, ptr = addr))
       val elemTy = match bufferElemTy(recv.ty) { case Some(e) -> e; case None -> recv.ty }
       val res = rangeCheckedResult(
         c,
         elemTy,
-        lowerBinary(c, iop, opTy(c, elemTy), en, NLocal(name = old), rhs.value, line),
+        lowerBinary(c, iop, opTy(c, elemTy), en, NLocal(name = prev), rhs.value, line),
         line
       )
       c.insns.add(NStore(ty = en, value = res.value, ptr = addr))
