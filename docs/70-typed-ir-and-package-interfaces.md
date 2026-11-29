@@ -1041,6 +1041,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Mono (D887): `T.default()` at a `String`, a distinct type or a non-generic record is the zero as ordinary nodes (`TFieldSig.dflt`, `TSymEntry.isRecord`); a scalar keeps the built-in.
   - Native bundle (D882): a bundled stdlib package is checked as a stdlib importer (it sees other stdlib packages' `internal` functions), and the trace names why a bundled function has no TIR body.
   - Mono (D888): `==`/`!=` written at a type parameter and bound to a record calls the record's structural `__eq`, a function the builder writes per non-generic structural record from the checker's `RecordEqSite` (`PackageBuild.eqFns`); a record with identity keeps `IoEq`. Generic record instances and `List`/slice stay as before.
+  - Mono (D889): the same for an instance of a generic record: a generic `__lyric_eq_R` template per generic record, instantiated by mono at the instance's arguments when they compare plainly (not `Float`/`Double`, arrays or shape-compared types); a field of a generic record is read at the value's arguments, so a comparison written at `Box[Int]` expands too.
 
 3b can run in parallel with 3a; 3c needs 3a.
 
