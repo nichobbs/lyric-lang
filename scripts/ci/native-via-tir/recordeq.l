@@ -1,42 +1,53 @@
-//! recordeq.l - `==` and `!=` written at a type parameter and bound to a record (docs/70 phase 3c,
-//! D888): the monomorphiser calls the record's structural `__eq`, so a heap record compares field by
-//! field (strings by content, a nested record, a derived `Equals`), while a record with `var` fields
-//! keeps identity.  `native-via-tir-e2e.sh` runs it both ways and then under AddressSanitizer.
+//! recordeq.l - `==` and `!=` on records with array and Float leaves lowered from TIR (docs/70 phase 3c,
+//! D506): an array leaf is compared element by element and a Float leaf is equal when `==` holds or both are
+//! `NaN` (D172).  `native-via-tir-e2e.sh` runs it both ways.
 package RecordEqViaTir
 
 import Std.Core
 import Std.Console as Console
 
-record Person {
-  name: String
-  age: Int
+record Sample {
+  id: Int
+  xs: array[3, Int]
+  w: Double
 }
 
-record Team {
-  lead: Person
-  label: String
+record Grid {
+  cells: array[2, Sample]
 }
 
-ref record Cell {
-  var n: Int
+func sample(id: in Int, last: in Int, w: in Double): Sample {
+  Sample(id = id, xs = [1, 2, last], w = w)
 }
 
-func same[T](a: in T, b: in T): Bool {
-  a == b
+func nan(): Double {
+  var z = 0.0
+  z / z
 }
 
-func differ[T](a: in T, b: in T): Bool {
-  a != b
+func show(b: in Bool): String {
+  if b {
+    "yes"
+  } else {
+    "no"
+  }
 }
 
 func main(): Unit {
-  println(toString(same(Person(name = "ann", age = 3), Person(name = "ann", age = 3))))
-  println(toString(same(Person(name = "ann", age = 3), Person(name = "bob", age = 3))))
-  println(toString(differ(Person(name = "ann", age = 3), Person(name = "ann", age = 4))))
-  println(toString(same(Team(lead = Person(name = "a", age = 1), label = "x"), Team(lead = Person(name = "a", age = 1), label = "x"))))
-  println(toString(same(Team(lead = Person(name = "a", age = 1), label = "x"), Team(lead = Person(name = "a", age = 2), label = "x"))))
-  val c = Cell(n = 1)
-  println(toString(same(c, Cell(n = 1))))
-  println(toString(same(c, c)))
-  println(toString(same(7, 7)))
+  val a = sample(1, 3, 1.5)
+  val same = sample(1, 3, 1.5)
+  val otherElem = sample(1, 4, 1.5)
+  val otherId = sample(2, 3, 1.5)
+  println(show(a == same))
+  println(show(a == otherElem))
+  println(show(a != otherElem))
+  println(show(a == otherId))
+  println(show(sample(1, 3, nan()) == sample(1, 3, nan())))
+  println(show(sample(1, 3, nan()) == a))
+  val g1 = Grid(cells = [a, otherId])
+  val g2 = Grid(cells = [same, otherId])
+  val g3 = Grid(cells = [same, otherElem])
+  println(show(g1 == g2))
+  println(show(g1 == g3))
+  println(show(g1 != g3))
 }

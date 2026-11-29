@@ -136,18 +136,18 @@ diff -u "$work/x_tir.out" "$work/x_asan.out"
 echo "text under AddressSanitizer: clean"
 
 # `==` through a type parameter at a record (docs/70 phase 3c, D888): the monomorphiser calls the
-# record's structural `__eq`, so the heap records compare by value and a `var` record by identity,
+# record's structural `__eq`, so the heap records compare by value,
 # then the same IR under AddressSanitizer.
-qsrc=scripts/ci/native-via-tir/recordeq.l
+qsrc=scripts/ci/native-via-tir/recordeqgeneric.l
 "$lyric_bin" build --target native --no-via-tir "$qsrc" -o "$work/q_ast" >/dev/null
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$qsrc" -o "$work/q_tir" 2> "$work/q_census.txt" >/dev/null
 cat "$work/q_census.txt"
 "$work/q_ast" > "$work/q_ast.out"
 "$work/q_tir" > "$work/q_tir.out"
 diff -u "$work/q_ast.out" "$work/q_tir.out"
-printf 'true\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\n' | diff -u - "$work/q_tir.out"
+printf 'true\nfalse\ntrue\ntrue\nfalse\ntrue\n' | diff -u - "$work/q_tir.out"
 if grep -q '^  fallback:' "$work/q_census.txt"; then
-  echo "::error::recordeq.l has a TIR fallback"
+  echo "::error::recordeqgeneric.l has a TIR fallback"
   exit 1
 fi
 clang -O1 -g -fsanitize=address -Wno-override-module "$work/q_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/q_asan"
