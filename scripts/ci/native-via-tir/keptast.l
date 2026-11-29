@@ -1,8 +1,7 @@
-//! keptast.l - constructs the TIR lowering leaves on the AST path or used to (docs/70 phase 4a, D859): `default()` of
-//! a `String` is still kept (`T.default()` of a generic specialisation is the same builtin and means each field's
-//! declared default for a record, which a null value is not), while `toString` of an enum (D874) and `==` and `!=`
-//! on fixed arrays of scalars (D876) lower from TIR.  The program prints what the AST path prints and
-//! `native-via-tir-e2e.sh` requires the one fallback and that the other two do not fall back.
+//! keptast.l - constructs the TIR lowering kept on the AST path (docs/70 phase 4a, D859) and now lowers: `default()` of
+//! a `String` (D904: a bare `default()` is the placeholder zero value; `T.default()` of a generic specialisation is
+//! rewritten by `Tir.Mono`), `toString` of an enum (D874) and `==` and `!=` on fixed arrays of scalars (D876).  The
+//! program prints what the AST path prints and `native-via-tir-e2e.sh` requires that none of them falls back.
 package KeptAstViaTir
 
 import Std.Core
