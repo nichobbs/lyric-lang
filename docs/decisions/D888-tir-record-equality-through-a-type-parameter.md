@@ -11,7 +11,7 @@
 
 ## Effect
 
-`structural_equality_self_test` "== through a type parameter compares like the bound type" no longer depends on a backend deciding record equality from the type: the TIR after mono carries the structural comparison. `tir_mono_self_test.l` covers `==` and `!=` at a value record, identity at a `ref record`, and one declaration across instances; `scripts/ci/native-via-tir/recordeq.l` runs heap records through a type parameter on the native TIR path, under AddressSanitizer.
+`structural_equality_self_test` "== through a type parameter compares like the bound type" no longer depends on a backend deciding record equality from the type: the TIR after mono carries the structural comparison. `tir_mono_self_test.l` covers `==` and `!=` at a value record, identity at a `ref record`, and one declaration across instances; `scripts/ci/native-via-tir/recordeqgeneric.l` runs heap records through a type parameter on the native TIR path, under AddressSanitizer.
 
 ## Native
 
