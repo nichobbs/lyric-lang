@@ -872,3 +872,50 @@ test "tls: mutual TLS without a client CA is refused when the server starts, not
     { -> val _ = Grpc.startHandleTlsAt(buildRegistry(), "127.0.0.1", 0, cfg) }
   )
 }
+
+test "reset: streams reset before END_STREAM leave no call state behind" {
+  val server = startPlain()
+  match h2Connect(H2Plain(host = "127.0.0.1", port = Grpc.serverPort(server)), h2ClientDefaults()) {
+    case Std.Core.Err(e) -> assertTrue(false, "connect: " + H2DialError.message(e))
+    case Std.Core.Ok(conn) -> {
+      val hs = fields(
+        [
+          ":method",
+          "POST",
+          ":scheme",
+          "http",
+          ":path",
+          "/t/Echo",
+          ":authority",
+          "127.0.0.1",
+          "content-type",
+          "application/grpc",
+          "te",
+          "trailers"
+        ]
+      )
+      var opened = 0
+      var i = 0
+      while i < 40 {
+        match h2StartCall(conn, hs, false, 20000) {
+          case Std.Core.Err(_) -> ()
+          case Std.Core.Ok(call) -> {
+            if i % 2 == 0 {
+              val _ = h2SendBody(call, bytesOf([0, 0, 0, 0, 9, 1]), false)
+            }
+            h2Cancel(call)
+            opened = opened + 1
+          }
+        }
+        i = i + 1
+      }
+      assertTrue(opened >= 20, "most of the streams were opened and reset: " + opened.toString())
+      assertTrue(
+        waitFor(3000, { -> openCalls(server) == 0 }),
+        "no call state is kept for reset streams: " + openCalls(server).toString()
+      )
+      h2Close(conn)
+    }
+  }
+  Grpc.stop(server, 1000)
+}

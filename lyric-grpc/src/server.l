@@ -79,6 +79,10 @@ ref record Call {
   var headersSent: Bool
   var responded: Bool
   var finished: Bool
+  // Set under the connection mutex when the call is handed to a `runCall`
+  // task, which then owns removing it; a call reset before that is dropped by
+  // `dropUndispatched`.
+  var dispatched: Bool
   deadlineAt: Long
 }
 
@@ -594,10 +598,12 @@ func onHeaders(
         headersSent = false,
         responded = false,
         finished = false,
+        dispatched = false,
         deadlineAt = Std.Time.nowEpochMillis() + timeoutMs
       )
       cs.calls.add(call)
       if endStream {
+        call.dispatched = true
         cs.active = cs.active + 1
         ready.add(call)
       }
@@ -624,10 +630,29 @@ func onData(
         }
       }
       if endStream {
+        call.dispatched = true
         cs.active = cs.active + 1
         ready.add(call)
       }
     }
+  }
+}
+
+/// Forget a call that never reached `runCall`: its stream was reset before
+/// END_STREAM, so nothing else will remove it and its reader would sit in
+/// `cs.calls` until the connection closes. Caller holds the connection mutex.
+func dropUndispatched(cs: in ConnState, call: in Call): Unit {
+  if call.dispatched {
+    return
+  }
+  var i = 0
+  while i < cs.calls.count {
+    val c: Call = cs.calls[i]
+    if c.streamId == call.streamId {
+      cs.calls.removeAt(i)
+      break
+    }
+    i = i + 1
   }
 }
 
@@ -646,6 +671,7 @@ func onEvent(cs: in ConnState, ev: in H2.H2Event, ready: in List[Call]): Unit {
       match findCall(cs, streamId) {
         case Some(call) -> {
           call.cancelled = true
+          dropUndispatched(cs, call)
         }
         case None -> ()
       }
@@ -955,6 +981,26 @@ pub func trackedConnections(handle: in GrpcServerHandle): Int {
         unlock(server.guard)
       }
       server.conns.count
+    }
+    case None -> 0
+  }
+}
+
+/// The calls the server holds state for across its open connections: those
+/// being read and those running. `0` for an unknown handle.
+pub func openCalls(handle: in GrpcServerHandle): Int {
+  match lookup(handle) {
+    case Some(server) -> {
+      lock(server.guard)
+      val conns = server.conns.toArray()
+      unlock(server.guard)
+      var total = 0
+      for cs in conns {
+        lock(cs.guard)
+        total = total + cs.calls.count
+        unlock(cs.guard)
+      }
+      total
     }
     case None -> 0
   }
