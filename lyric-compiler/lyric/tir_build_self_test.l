@@ -14,6 +14,7 @@ import Std.Testing
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ContractElaborator
+import Lyric.Mono
 import Lyric.TypeChecker
 import Lyric.Resolve
 import Lyric.Symbols
@@ -4544,4 +4545,45 @@ test "a generic impl is recorded over its own parameters (#7791)" {
     case _ -> assertTrue(false, "a named target")
   }
   assertEqualInt(verifyPackage(c.pkg, newList()).count, 0, "the package verifies")
+}
+
+func noteEqAtRecord(acc: in List[Int], e: in TirT.TExpr): TirT.TExpr {
+  match e.kind {
+    case XCall(Intrinsic(op), args) -> {
+      val isEq = match op { case IoEq -> true; case IoNeq -> true; case _ -> false }
+      if isEq and args.count == 2 {
+        match args[0] {
+          case TArgIn(v) -> match v.ty { case TNamed(_, _) -> { acc.add(1) }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+test "== at a record in a body the AST monomorphiser copied is built as the structural comparison (D888)" {
+  val src = "package App\nrecord P { x: Int, y: Int }\nref record Cell { var n: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc differ[T](a: T, b: T): Bool = a != b\nfunc main(): Int {\n  val c = Cell(n = 1)\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) and differ(P(x = 1, y = 2), P(x = 2, y = 2)) and same(c, c) { 1 } else { 0 }\n}\n"
+  val mono = monoFile(parse(src).file).file
+  val file = renumberNodeIds(mono).file
+  val cr = check(file)
+  assertEqualInt(cr.diagnostics.count, 0, "the copies check")
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  assertEqualInt(pb.built, pb.total, "every body builds")
+  val acc: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TirT.TExpr -> None },
+    post = { e: TirT.TExpr -> noteEqAtRecord(acc, e) },
+    preStmt = { st: TirT.TStmt -> None }
+  )
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> {
+        walkExpr(w, b)
+      }
+      case None -> ()
+    }
+  }
+  assertEqualInt(acc.count, 1, "only the identity record's comparison is an IoEq at a record type")
 }

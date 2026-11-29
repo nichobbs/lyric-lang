@@ -48,6 +48,10 @@ pub record PackageBuild {
   /// (`line:column`); the `--verify-ir` census reports them.
   uncovered: Map[String, Int]
   sites: Map[String, String]
+  /// The structural `==` of each non-generic record the package declares, by the record's symbol id (D888):
+  /// `__eq(a, b)`, built from the checker's `RecordEqSite`.  Not part of `pkg`: `Lyric.Tir.Mono` adds one to its
+  /// output when it rewrites an `IoEq` bound to that record.
+  eqFns: Map[Int, TFnDecl] = newMap()
 }
 
 /// The union and enum cases of the table by the `id` of their parent, in the order the
@@ -301,6 +305,15 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     }
   }
   absorbEnv(caseEnv, syms, sums, sites)
+  val eqFns: Map[Int, TFnDecl] = newMap()
+  val eqPkg = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IRecord(decl) -> noteRecordEqFn(ctx, counter, syms, eqFns, eqPkg, decl, it.span)
+      case IExposedRec(decl) -> noteRecordEqFn(ctx, counter, syms, eqFns, eqPkg, decl, it.span)
+      case _ -> ()
+    }
+  }
   val all: Map[Int, TSymEntry] = newMap()
   for sk in mapKeys(syms) {
     match mapGet(syms, sk) {
@@ -352,8 +365,29 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     names = names,
     cases = cases,
     uncovered = sums,
-    sites = sites
+    sites = sites,
+    eqFns = eqFns
   )
+}
+
+func noteRecordEqFn(
+  ctx: in TyConvCtx,
+  counter: in List[Int],
+  syms: in Map[Int, TSymEntry],
+  eqFns: in Map[Int, TFnDecl],
+  pkg: in String,
+  decl: in RecordDecl,
+  span: in Span,
+): Unit {
+  match buildRecordEqFn(ctx, counter, syms, pkg, decl, span) {
+    case Some(fd) -> {
+      val rsym = symTableTypeSymbolId(ctx.tbl, pkg, decl.name)
+      if not eqFns.containsKey(rsym.id) {
+        eqFns.add(rsym.id, fd)
+      }
+    }
+    case None -> ()
+  }
 }
 
 func defPathKey(tbl: in SymbolTable, sym: in Option[SymbolId]): Option[String] {

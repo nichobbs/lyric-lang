@@ -18,6 +18,7 @@ import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Verify
 import Lyric.Tir.Mono
+import Lyric.Tir.Contracts
 import Lyric.Tir.Walk
 
 record Mono {
@@ -470,4 +471,131 @@ test "an upcast to an instance of a generic interface names the instance (D513 f
   }
   val v = verifyMonoBundle(m.r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+func noteDirectEnding(m: in Mono, acc: in List[String], suffix: in String, e: in TExpr): TExpr {
+  match e.kind {
+    case XCall(Direct(s, _), _) -> {
+      val k = keyOf(m, s)
+      if k.endsWith(suffix) {
+        acc.add(k)
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+/// The keys of the functions the `Direct` calls of the output name, for the callees whose key ends in `suffix`.
+func directCallsEnding(m: in Mono, suffix: in String): List[String] {
+  val acc: List[String] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteDirectEnding(m, acc, suffix, e) },
+    preStmt = { st: TStmt -> None }
+  )
+  for pb in m.r.pkgs {
+    for f in pb.pkg.funcs {
+      match f.body {
+        case Some(b) -> {
+          walkExpr(w, b)
+        }
+        case None -> ()
+      }
+    }
+  }
+  acc
+}
+
+func noteRecordEq(acc: in List[Int], e: in TExpr): TExpr {
+  match e.kind {
+    case XCall(Intrinsic(op), args) -> {
+      val isEq = match op { case IoEq -> true; case IoNeq -> true; case _ -> false }
+      if isEq and args.count == 2 {
+        match args[0] {
+          case TArgIn(v) -> match v.ty { case TNamed(_, _) -> { acc.add(1) }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+func intrinsicEqCountAtRecord(m: in Mono): Int {
+  val acc: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteRecordEq(acc, e) },
+    preStmt = { st: TStmt -> None }
+  )
+  for pb in m.r.pkgs {
+    for f in pb.pkg.funcs {
+      match f.body {
+        case Some(b) -> {
+          walkExpr(w, b)
+        }
+        case None -> ()
+      }
+    }
+  }
+  acc.count
+}
+
+test "== through a type parameter at a record calls the record's structural __eq (D888)" {
+  val m = monoOf(
+    "package App\nrecord P { x: Int, y: Int }\nref record Cell { var n: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc differ[T](a: T, b: T): Bool = a != b\nfunc main(): Int {\n  val c = Cell(n = 1)\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) and differ(P(x = 1, y = 2), P(x = 2, y = 2)) and same(c, c) and same(3, 3) { 1 } else { 0 }\n}\n"
+  )
+  assertClean(m, "== at a record")
+  val ks = fnKeys(m)
+  var hasPEq = false
+  var hasCellEq = false
+  for k in ks {
+    if k == "App::__lyric_eq_P(P,P)/0" {
+      hasPEq = true
+    }
+    if k.contains("__lyric_eq_Cell") {
+      hasCellEq = true
+    }
+  }
+  assertTrue(hasPEq, "the value record's __eq is in the output: " + joinStrings(ks, "; "))
+  assertFalse(hasCellEq, "a record with identity has no __eq")
+  val calls = directCallsEnding(m, "App::__lyric_eq_P(P,P)")
+  assertEqualInt(calls.count, 2, "== and != at P each call __eq")
+  assertEqualInt(intrinsicEqCountAtRecord(m), 1, "only the identity record keeps an IoEq at a record type")
+}
+
+test "a record's __eq is added once however many instances call it (D888)" {
+  val m = monoOf(
+    "package App\nrecord P { x: Int, y: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc other[T](a: T, b: T): Bool = same(a, b)\nfunc main(): Int {\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) and other(P(x = 1, y = 2), P(x = 1, y = 2)) { 1 } else { 0 }\n}\n"
+  )
+  assertClean(m, "one __eq")
+  var n = 0
+  for k in fnKeys(m) {
+    if k == "App::__lyric_eq_P(P,P)/0" {
+      n = n + 1
+    }
+  }
+  assertEqualInt(n, 1, "one declaration")
+}
+
+test "the passes that run before mono keep the record __eq functions (D888)" {
+  val src = "package App\nrecord P { x: Int, y: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) { 1 } else { 0 }\n}\n"
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  assertEqualInt(pb.eqFns.count, 1, "the builder writes P's __eq")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  val elaborated = elaborateBundle(cr.symbols.interner, bundle, true)
+  assertEqualInt(elaborated[0].eqFns.count, 1, "the contracts pass keeps it")
+  val r = monoBundle(cr.symbols.interner, elaborated)
+  var n = 0
+  for f in r.pkgs[r.pkgs.count - 1].pkg.funcs {
+    if keyOf(Mono(r = r, built = 0, total = 0, diagnostics = 0, interner = cr.symbols.interner), f.sym) == "App::__lyric_eq_P(P,P)" {
+      n = n + 1
+    }
+  }
+  assertEqualInt(n, 1, "mono adds it to the instances package")
 }
