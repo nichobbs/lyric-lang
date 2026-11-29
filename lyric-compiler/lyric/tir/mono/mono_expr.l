@@ -362,9 +362,19 @@ func sanitizedKey(key: in String): String {
 /// name (`Pkg::__lyric_eq_Box__Int(Box,Box)`), a top-level function key.  None for a key of another shape.
 func eqInstSym(c: in MCtx, tmpl: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   val base = symKey(c, tmpl.sym)
-  val sep = match base.indexOf("::") { case Some(i) -> i; case None -> return None }
-  val open = match base.indexOf("(") { case Some(i) -> i; case None -> return None }
-  if open <= sep + 2 {
+  var sep = -1
+  var open = -1
+  var i = 0
+  while i < base.length and open < 0 {
+    val ch = base.substring(i, 1)
+    if ch == "(" {
+      open = i
+    } else if ch == ":" and sep < 0 {
+      sep = i
+    }
+    i = i + 1
+  }
+  if sep < 0 or open <= sep + 2 {
     return None
   }
   val key = base.substring(0, open) + "__" + sanitizedKey(tyKeys(c, args)) + base.substring(open, base.length - open)
