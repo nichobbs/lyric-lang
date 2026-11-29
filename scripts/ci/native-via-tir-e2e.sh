@@ -858,6 +858,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/cb_tir.ll" lyric-rt/
 diff -u "$work/cb_tir.out" "$work/cb_asan.out"
 echo "callbacks under AddressSanitizer: clean"
 
+# A call of an `async` interface method (docs/70 phase 4a, D893): the vtable slot returns the task, awaited at the call from a
+# synchronous function and from a coroutine; every function from TIR, the same output as the AST path, then under AddressSanitizer.
+aisrc=scripts/ci/native-via-tir/asynciface.l
+"$lyric_bin" build --target native --no-via-tir "$aisrc" -o "$work/ai_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$aisrc" -o "$work/ai_tir" 2> "$work/ai_census.txt" >/dev/null
+cat "$work/ai_census.txt"
+"$work/ai_ast" > "$work/ai_ast.out"
+"$work/ai_tir" > "$work/ai_tir.out"
+diff -u "$work/ai_ast.out" "$work/ai_tir.out"
+printf 'hi a\nnote c\nhi b42\n' | diff -u - "$work/ai_tir.out"
+if grep -q '^  fallback:' "$work/ai_census.txt"; then
+  echo "::error::asynciface.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/ai_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/ai_asan"
+"$work/ai_asan" > "$work/ai_asan.out"
+diff -u "$work/ai_tir.out" "$work/ai_asan.out"
+echo "async interface methods under AddressSanitizer: clean"
+
 # Constructs the TIR lowering keeps on the AST path (docs/70 phase 4a, D859): the same output as the AST build, and
 # each fallback is reported with its reason, so a silent change of what the TIR path covers fails here.
 ksrc=scripts/ci/native-via-tir/keptast.l

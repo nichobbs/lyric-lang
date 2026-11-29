@@ -429,6 +429,8 @@ pub record TirIfaceMethod {
   paramTys: List[NType]
   retTy: NType
   plain: Bool
+  /// The result type of an `async` method: its vtable slot returns the task handle, awaited at the call.
+  asyncElem: Option[NType] = None
 }
 
 /// An interface as the code generator laid it out: the heap box pointer (`{ header, obj,
@@ -5788,6 +5790,22 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, args: in List[
   while k < vals.count {
     callArgs.add(NArg(ty = vals[k].ty, value = vals[k].value))
     k = k + 1
+  }
+  match m.asyncElem {
+    case Some(elem) -> {
+      // An `async` method: the slot returns the task handle, awaited here as at a direct async call.
+      val tt = match tyToN(c.env, TNamed(sym = SymbolId(id = -1), args = singleTy(e.ty))) {
+        case Some(t) -> t
+        case None -> return unsupported(c, "a task of " + renderTy(e.ty))
+      }
+      val d = tmp(c)
+      c.insns.add(NCall(dest = d, retTy = m.retTy, fn = NLocal(name = fnTyped), args = callArgs))
+      val cast = tmp(c)
+      c.insns.add(NBitcast(dest = cast, fromTy = m.retTy, value = NLocal(name = d), toTy = tt))
+      val task = borrow(c, Val(ty = tt, value = NLocal(name = cast), owned = true))
+      return unwrapTask(c, task, elem)
+    }
+    case None -> ()
   }
   match m.retTy {
     case NVoid -> {

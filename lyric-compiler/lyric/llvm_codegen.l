@@ -19262,12 +19262,6 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
   var i = 0
   while i < info.methodNames.count {
     var plain = not info.methodRetIsSelf[i]
-    match info.methodAsyncElem[i] {
-      case Some(_) -> {
-        plain = false
-      }
-      case None -> ()
-    }
     for b in info.methodParamIsSelf[i] {
       if b {
         plain = false
@@ -19288,7 +19282,8 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
         name = info.methodNames[i],
         paramTys = info.methodParamTys[i],
         retTy = info.methodRetTys[i],
-        plain = plain
+        plain = plain,
+        asyncElem = info.methodAsyncElem[i]
       )
     )
     i = i + 1
