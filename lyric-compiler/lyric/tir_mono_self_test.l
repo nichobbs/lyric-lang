@@ -637,3 +637,27 @@ test "== through a type parameter at an instance of a generic record calls the i
   )
   assertEqualInt(intrinsicEqCountAtRecord(m), 1, "only the Box[Double] comparison is an IoEq at a record")
 }
+
+test "each instance of a generic record gets its own equality function name (D889)" {
+  val m = monoOf(
+    "package App\nrecord Box[T] { value: T }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(Box(value = 1), Box(value = 1)) and same(Box(value = 1L), Box(value = 1L)) and same(Box(value = \"a\"), Box(value = \"a\")) and same(Box(value = Box(value = 2)), Box(value = Box(value = 2))) { 1 } else { 0 }\n}\n"
+  )
+  assertClean(m, "four instances")
+  val eqs = eqFnKeysContaining(m, "__lyric_eq_Box__")
+  assertEqualInt(eqs.count, 4, "one function per instance: " + joinStrings(eqs, "; "))
+  val seen: Map[String, Bool] = newMap()
+  for k in eqs {
+    assertFalse(seen.containsKey(k), "no two instances share a name: " + k)
+    seen.add(k, true)
+  }
+}
+
+test "a generic record with an argument that does not compare plainly keeps IoEq (D889)" {
+  val m = monoOf(
+    "package App\nrecord Pair[A, B] { a: A, b: B }\nref record Cell { var n: Int }\nrecord Box[T] { value: T }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  val c = Cell(n = 1)\n  if same(Pair(a = 1, b = 2.5), Pair(a = 1, b = 2.5)) and same(Box(value = c), Box(value = c)) { 1 } else { 0 }\n}\n"
+  )
+  assertClean(m, "arguments that do not compare plainly")
+  assertEqualInt(eqFnKeysContaining(m, "__lyric_eq_Pair__").count, 0, "a Float argument keeps IoEq at Pair")
+  assertEqualInt(eqFnKeysContaining(m, "__lyric_eq_Box__").count, 0, "an identity record argument keeps IoEq at Box")
+  assertEqualInt(intrinsicEqCountAtRecord(m), 2, "both comparisons stay IoEq at a record type")
+}

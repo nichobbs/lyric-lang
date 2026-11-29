@@ -359,8 +359,10 @@ func sanitizedKey(key: in String): String {
 }
 
 /// The symbol of the equality function of the record instance `info`: the generic one's key with the arguments in its
-/// name (`Pkg::__lyric_eq_Box__Int(Box,Box)`), a top-level function key.  None for a key of another shape.
-func eqInstSym(c: in MCtx, tmpl: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
+/// name (`Pkg::__lyric_eq_Box__Int_412(Box,Box)`), a top-level function key.  The characters of a type key that are not
+/// letters or digits are lost in the name, so two instances could spell alike; the instance's own symbol id, which is
+/// unique, ends the name and makes it injective.  None for a key of another shape.
+func eqInstSym(c: in MCtx, tmpl: in TFnDecl, args: in List[Ty], inst: in SymbolId): Option[SymbolId] {
   val base = symKey(c, tmpl.sym)
   var sep = -1
   var open = -1
@@ -377,7 +379,8 @@ func eqInstSym(c: in MCtx, tmpl: in TFnDecl, args: in List[Ty]): Option[SymbolId
   if sep < 0 or open <= sep + 2 {
     return None
   }
-  val key = base.substring(0, open) + "__" + sanitizedKey(tyKeys(c, args)) + base.substring(open, base.length - open)
+  val key = base.substring(0, open) + "__" + sanitizedKey(tyKeys(c, args)) + "_" + toString(inst.id) +
+    base.substring(open, base.length - open)
   Some(value = internDefPathKey(c.interner, key))
 }
 
@@ -428,7 +431,7 @@ func eqFnOf(c: in MCtx, rec: in SymbolId): Option[SymbolId] {
   if tmpl.typeParams.count != info.args.count or not eqPlainAt(c, TNamed(sym = rec, args = newList())) {
     return None
   }
-  val fsym = match eqInstSym(c, tmpl, info.args) { case Some(f) -> f; case None -> return None }
+  val fsym = match eqInstSym(c, tmpl, info.args, rec) { case Some(f) -> f; case None -> return None }
   if not c.eqUsed.containsKey(fsym.id) {
     addEqFn(c, fsym, Subst(owner = tmpl.sym, args = info.args, fresh = true), tmpl)
   }
