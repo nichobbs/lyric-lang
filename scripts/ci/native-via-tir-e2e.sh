@@ -155,6 +155,29 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/q_tir.ll" lyric-rt/b
 diff -u "$work/q_tir.out" "$work/q_asan.out"
 echo "record == through a type parameter under AddressSanitizer: clean"
 
+# By-value records at the C boundary (docs/70 phase 4a, D896): calls of `extern func`s that take and return records and closures
+# C calls back with records, in the platform's C ABI form, against a helper library built here; every function from TIR, the same
+# output as the AST path, then under AddressSanitizer.
+cbdir=scripts/ci/native-via-tir/cabi
+clang -O1 -shared -fPIC "$cbdir/helper.c" -o "$work/libcabihelper.so"
+export LIBRARY_PATH="$work${LIBRARY_PATH:+:$LIBRARY_PATH}" LD_LIBRARY_PATH="$work${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+"$lyric_bin" build --manifest "$cbdir/lyric.toml" --target native --no-via-tir -o "$work/cb_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --manifest "$cbdir/lyric.toml" --target native --via-tir -o "$work/cb_tir" 2> "$work/cb_census.txt" >/dev/null
+cat "$work/cb_census.txt"
+"$work/cb_ast" > "$work/cb_ast.out"
+"$work/cb_tir" > "$work/cb_tir.out"
+diff -u "$work/cb_ast.out" "$work/cb_tir.out"
+printf '2\n4\n12\n1.5\n7\n8.5\n4\n10\n6\n20\n' | diff -u - "$work/cb_tir.out"
+if grep -q '^  fallback:' "$work/cb_census.txt"; then
+  echo "::error::the cabi project has a TIR fallback"
+  exit 1
+fi
+[ -f "$work/cb_tir.ll" ] || { echo "::error::LYRIC_KEEP_LL left no IR at $work/cb_tir.ll"; exit 1; }
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/cb_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -L"$work" -lcabihelper -lm -lpthread -ldl -o "$work/cb_asan"
+"$work/cb_asan" > "$work/cb_asan.out"
+diff -u "$work/cb_tir.out" "$work/cb_asan.out"
+echo "by-value records at the C boundary under AddressSanitizer: clean"
+
 # Enums (docs/70 phase 4a): an enum is its ordinal and a case pattern compares it.
 esrc=scripts/ci/native-via-tir/enums.l
 "$lyric_bin" build --target native --no-via-tir "$esrc" -o "$work/e_ast" >/dev/null

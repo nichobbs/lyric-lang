@@ -5623,6 +5623,9 @@ func cExternCall(c: in LCtx, callee: in String, args: in List[NArg], ret: in NTy
   match c.env.cabi {
     case None -> unsupported(c, "a C call with a by-value record")
     case Some(hooks) -> {
+      // `tmp` names a temporary after the counter's new length and the hook's `freshTmp` before it, so the
+      // hook's first name would be the last one issued here: skip one.
+      c.ticker.add(0)
       val v = hooks.call(c.insns, c.allocas, c.ticker, callee, args, ret)
       match ret {
         case NVoid -> unitVal()
