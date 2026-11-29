@@ -21299,13 +21299,17 @@ func inferExprCore(
                 // (`m.map[Int](5)`, #9517).
                 match methodPick {
                   case Some(mpExplicit) -> match explicitCallTypeArgs(sc, tbl, fn, mpExplicit.sig) {
-                    case Some(given) -> recordGenericArgsNode(
-                      tbl,
-                      sc.genericNames,
-                      newList(),
-                      given,
-                      e.nodeId
-                    )
+                    case Some(given) -> {
+                      recordGenericArgsNode(tbl, sc.genericNames, newList(), given, e.nodeId)
+                      // The callee names a method, not a value the call indexes, so a
+                      // later pass keeps it in the call (`Int` is no value, #8279).
+                      if not isNoSourceSpan(fn.span) {
+                        val taKey = recordCopySiteKey(fn.span)
+                        if not tbl.typeArgCalleeSites.containsKey(taKey) {
+                          tbl.typeArgCalleeSites.add(taKey, true)
+                        }
+                      }
+                    }
                     case None -> ()
                   }
                   case None -> ()
