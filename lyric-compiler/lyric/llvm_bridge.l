@@ -3242,6 +3242,28 @@ func bundledTirOf(
       visible.add(ip)
     }
   }
+  // `formatN` builds as a call of `Std.String.formatArgs` (D885), as the AST pipeline rewrites it, which links
+  // `Std.String` in without an `import`; so the builder must see it, with what it imports, or the built-in survives
+  // into TIR and native cannot lower it.
+  if pkg != "Std.String" and pipeUsesFormatBuiltin(f) {
+    val before: Map[String, Bool] = newMap()
+    for ip in visible {
+      before.add(ip.name, true)
+    }
+    if not before.containsKey("Std.String") {
+      val needed = stdlibImportClosure("Std.String", stdlib)
+      for ip in stdlib.importedPkgs {
+        if ip.name == "Std.String" {
+          needed.add(ip)
+        }
+      }
+      for ip in needed {
+        if ip.name != pkg and not before.containsKey(ip.name) {
+          visible.add(ip)
+        }
+      }
+    }
+  }
   val file0 = Resolve.renumberNodeIds(f).file
   val noIterElems: Map[String, ExternIterInfo] = newMap()
   val noResolvers: List[ExternIterResolver] = newList()

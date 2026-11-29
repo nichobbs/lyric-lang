@@ -22,6 +22,8 @@ cd "$REPO_ROOT"
 lyric_bin="${LYRIC_BIN:-./bin/lyric}"
 
 export LYRIC_NATIVE_VIA_TIR=1
+census_out="$(mktemp "${TMPDIR:-/tmp}/via-tir-census.XXXXXX")"
+trap 'rm -f "$census_out"' EXIT
 
 # Test modules that import compiler packages.
 for t in \
@@ -29,7 +31,13 @@ for t in \
   lyric-compiler/lyric/llvm_collections_self_test.l \
   lyric-compiler/lyric/llvm_stdlib_self_test.l ; do
   echo "=== $t (via TIR) ==="
-  LYRIC_LOAD_COMPILER=1 "$lyric_bin" test "$t"
+  LYRIC_LOAD_COMPILER=1 "$lyric_bin" test "$t" 2>&1 | tee "$census_out"
+  # `formatN` in a bundled package that does not import `Std.String` is a call of `Std.String.formatArgs` in TIR
+  # (D885, D900), not the built-in the native lowering has no case for.
+  if grep -q 'fallback: builtin format' "$census_out"; then
+    echo "::error::$t has a formatN built-in left in TIR"
+    exit 1
+  fi
 done
 
 # Cross-target suites, built for native.
