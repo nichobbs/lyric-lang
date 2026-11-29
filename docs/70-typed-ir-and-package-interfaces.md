@@ -1043,6 +1043,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Mono (D888): `==`/`!=` written at a type parameter and bound to a record calls the record's structural `__eq`, a function the builder writes per non-generic structural record from the checker's `RecordEqSite` (`PackageBuild.eqFns`); a record with identity keeps `IoEq`. Generic record instances and `List`/slice stay as before.
   - Mono (D889): the same for an instance of a generic record: a generic `__lyric_eq_R` template per generic record, instantiated by mono at the instance's arguments when they compare plainly (not `Float`/`Double`, arrays or shape-compared types); a field of a generic record is read at the value's arguments, so a comparison written at `Box[Int]` expands too.
   - Native bridge (D900): a bundled package that calls `formatN` is checked with `Std.String` visible, so the builder writes the `formatArgs` call of D885 and native lowers it from TIR. Mono (D889): a generic record instance's equality function name ends with the instance id.
+  - Mono (D902): the zero value of a record whose field defaults are expressions (`lock: WsLock = newWsLock()`) is built from those defaults, carried per record by the builder (`PackageBuild.fieldDefaults`).
 
 3b can run in parallel with 3a; 3c needs 3a.
 

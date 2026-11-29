@@ -52,6 +52,11 @@ pub record PackageBuild {
   /// `__eq(a, b)`, built from the checker's `RecordEqSite`.  Not part of `pkg`: `Lyric.Tir.Mono` adds one to its
   /// output when it rewrites an `IoEq` bound to that record.
   eqFns: Map[Int, TFnDecl] = newMap()
+  /// The declared default of each field, built, of each non-generic record the package declares whose fields have
+  /// defaults, by the record's symbol id and then the field's name (D902): what `Lyric.Tir.Mono` writes into the zero
+  /// value of the record (`T.default()`), where a field's default is any expression, not a literal.  Present only
+  /// for a record every one of whose defaults built.
+  fieldDefaults: Map[Int, Map[String, TExpr]] = newMap()
 }
 
 /// The union and enum cases of the table by the `id` of their parent, in the order the
@@ -314,6 +319,14 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
       case _ -> ()
     }
   }
+  val fieldDefaults: Map[Int, Map[String, TExpr]] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IRecord(decl) -> noteFieldDefaultExprs(ctx, counter, syms, fieldDefaults, eqPkg, decl)
+      case IExposedRec(decl) -> noteFieldDefaultExprs(ctx, counter, syms, fieldDefaults, eqPkg, decl)
+      case _ -> ()
+    }
+  }
   val all: Map[Int, TSymEntry] = newMap()
   for sk in mapKeys(syms) {
     match mapGet(syms, sk) {
@@ -366,7 +379,8 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     cases = cases,
     uncovered = sums,
     sites = sites,
-    eqFns = eqFns
+    eqFns = eqFns,
+    fieldDefaults = fieldDefaults
   )
 }
 
@@ -689,4 +703,68 @@ pub func buildPackageDefaults(
     }
   }
   acc
+}
+
+/// The defaults of the fields of the non-generic record `decl`, built and converted to each field's type (D902).  A
+/// record with no defaults, a generic one, or one with a default that does not build or convert has no entry: a
+/// partial set would let a zero value take a field's own zero where the declaration says otherwise.
+func noteFieldDefaultExprs(
+  ctx: in TyConvCtx,
+  counter: in List[Int],
+  syms: in Map[Int, TSymEntry],
+  defaults: in Map[Int, Map[String, TExpr]],
+  pkg: in String,
+  decl: in RecordDecl,
+): Unit {
+  if isSome(decl.generics) or decl.isForeign {
+    return
+  }
+  val tbl = ctx.tbl
+  val rsym = symTableTypeSymbolId(tbl, pkg, decl.name)
+  val env = newBuildEnvSharing(ctx, counter)
+  pushScope(env)
+  val byName: Map[String, TExpr] = newMap()
+  val declared = fieldsOfRecord(tbl, rsym)
+  for m in decl.members {
+    match m {
+      case RMField(fd) -> match fd.dflt {
+        case Some(dx) -> {
+          var want: Option[Ty] = None
+          for f in declared {
+            if f.name == fd.name {
+              match tyOfType(ctx, f.ty) {
+                case Ok(w) -> {
+                  want = Some(value = w)
+                }
+                case Err(_) -> ()
+              }
+            }
+          }
+          val w = match want { case Some(x) -> x; case None -> return }
+          val built = match buildExpr(env, dx) { case Some(t) -> t; case None -> return }
+          val fitted = if tyEq(built.ty, w) {
+            built
+          } else {
+            match convertValue(env, built, w) {
+              case Some(c) -> c
+              case None -> return
+            }
+          }
+          byName.add(fd.name, fitted)
+        }
+        case None -> ()
+      }
+      case _ -> ()
+    }
+  }
+  if byName.count == 0 or env.errors.count > 0 {
+    return
+  }
+  for sk in mapKeys(env.syms) {
+    match mapGet(env.syms, sk) {
+      case Some(en) -> if not syms.containsKey(sk) { syms.add(sk, en) }
+      case None -> ()
+    }
+  }
+  defaults.add(rsym.id, byName)
 }

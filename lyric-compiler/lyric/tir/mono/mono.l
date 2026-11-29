@@ -98,6 +98,12 @@ func newMCtx(interner: in DefPathInterner, pkgs: in List[PackageBuild]): MCtx {
     for im in pb.pkg.impls {
       c.implDecls.add(im)
     }
+    for dk in mapKeys(pb.fieldDefaults) {
+      match mapGet(pb.fieldDefaults, dk) {
+        case Some(dm) -> if not c.fieldDefaults.containsKey(dk) { c.fieldDefaults.add(dk, dm) }
+        case None -> ()
+      }
+    }
     for rk in mapKeys(pb.eqFns) {
       match mapGet(pb.eqFns, rk) {
         case Some(ef) -> if not c.eqFns.containsKey(rk) { c.eqFns.add(rk, ef) }

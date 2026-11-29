@@ -833,6 +833,7 @@ pub func elaborateBundleWith(
         cases = pb.cases,
         uncovered = pb.uncovered,
         eqFns = pb.eqFns,
+        fieldDefaults = pb.fieldDefaults,
         sites = pb.sites
       )
     )

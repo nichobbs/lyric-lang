@@ -236,6 +236,7 @@ pub func lowerPropagateBundle(interner: in DefPathInterner, bundle: in List[Pack
         cases = pb.cases,
         uncovered = pb.uncovered,
         eqFns = pb.eqFns,
+        fieldDefaults = pb.fieldDefaults,
         sites = pb.sites
       )
     )
