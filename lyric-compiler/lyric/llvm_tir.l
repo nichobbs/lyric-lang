@@ -349,6 +349,8 @@ pub record TirLowerEnv {
   /// The `buffer[T]` types (D185), keyed by `renderTy` of the element type, and the ones a lowering
   /// found missing.
   buffers: Map[String, NType] = newMap()
+  /// The byte size of each buffer's element, keyed like `buffers`: the code generator knows the layouts.
+  bufferSizes: Map[String, Int] = newMap()
   needBuffers: List[TirListNeed] = newList()
   /// The code generator's list scan functions (`indexOf`, `lastIndexOf` and `remove` of an
   /// element equal to a value), keyed `<kind>|<renderTy of the element>`, and the ones a lowering
@@ -5124,12 +5126,16 @@ func bufferElemN(c: in LCtx, t: in Ty): Option[NType] {
 }
 
 /// A fresh zeroed buffer of `len` (an `i64`) elements; the caller owns it.
-func newBufferOf(c: in LCtx, bty: in NType, en: in NType, len: in NValue): Val {
+func newBufferOf(c: in LCtx, bty: in NType, elemTy: in Ty, len: in NValue): Val {
+  val size = match mapGet(c.env.bufferSizes, renderTy(elemTy)) {
+    case Some(n) -> n
+    case None -> return unsupported(c, "a buffer of " + renderTy(elemTy))
+  }
   val raw = callRt(
     c,
     "lyric_buffer_new",
     i8ptr(),
-    arg2(NI64, len, NI64, NLitInt(v = sizeOfN(en).toLong(), ty = NI64))
+    arg2(NI64, len, NI64, NLitInt(v = size.toLong(), ty = NI64))
   )
   val d = tmp(c)
   c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = bty))
