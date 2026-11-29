@@ -21089,14 +21089,21 @@ func inferExprCore(
       var isMemberCallee = false
       // A package-qualified module-level `val` (`Pkg.handler(x)`) is a
       // function value called through its type, not a member (#8283).
-      val calleeIsQualifiedVal = match fn.kind {
-        case EMember(_, _) -> match moduleValSymbolOfExpr(sc, tbl, fn) {
+      // `m.map[Int](5)`: the explicit type arguments wrap the member callee; the
+      // member is resolved as in the inferred form (#9517).
+      val calleeCore: Expr = match fn.kind {
+        case EIndex(ti, _) -> match ti.kind { case EMember(_, _) -> ti; case _ -> fn }
+        case ETypeApp(ti, _) -> match ti.kind { case EMember(_, _) -> ti; case _ -> fn }
+        case _ -> fn
+      }
+      val calleeIsQualifiedVal = match calleeCore.kind {
+        case EMember(_, _) -> match moduleValSymbolOfExpr(sc, tbl, calleeCore) {
           case Some(_) -> true
           case None -> false
         }
         case _ -> false
       }
-      match fn.kind {
+      match calleeCore.kind {
         case EMember(recvE2, mname2) -> if not calleeIsQualifiedVal {
           isMemberCallee = true
           memberName = mname2
@@ -21288,6 +21295,15 @@ func inferExprCore(
                 )
                 recordMethodCalleeNode(tbl, e.nodeId, methodPick, rt3, memberName)
                 recordGenericIfaceResult(tbl, e.span, methodPick, rt3)
+                // The type arguments written on a method call are its instantiation
+                // (`m.map[Int](5)`, #9517).
+                match methodPick {
+                  case Some(mpExplicit) -> match explicitCallTypeArgs(sc, tbl, fn, mpExplicit.sig) {
+                    case Some(given) -> recordGenericArgsNode(tbl, sc.genericNames, newList(), given, e.nodeId)
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
                 if methodPick.isSome() {
                   reportInoutSelfThroughInterface(tbl, diag, rt3, memberName, argTypes, e.span)
                 }
