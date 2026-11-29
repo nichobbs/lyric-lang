@@ -31,21 +31,21 @@
 //! See docs/37-grpc-proto-sketch.md.
 //!
 //! The client functions call `Grpc.Client` (pure Lyric over
-//! `Std.HttpEngine.H2Client`) unless the `legacy-client` feature selects the
-//! SDK kernels: a `dotnet`-feature body calling `Grpc.Kernel.Net` or a
-//! `jvm`-feature body calling `Grpc.Kernel.Jvm`. The server functions
-//! are one implementation for both targets (`Grpc.Server`).
+//! `Std.HttpEngine.H2Client`) and the server functions `Grpc.Server`: one
+//! implementation for dotnet and the JVM, with no SDK behind either (docs/72
+//! slice 10, D806). `checkRateLimit` is the `Lyric.Resilience` token bucket.
 @runtime_checked
 @io
 package Grpc
 
 pub use Grpc.Types
-import Grpc.Kernel.Net
-import Grpc.Kernel.Jvm
 import Grpc.Client
 import Grpc.Server
 import Grpc.Wire
 import Std.Tls
+import Std.Time
+import Std.HttpServerHost
+import Resilience
 import Std.Core
 import Std.Collections
 import Std.Iter
@@ -145,76 +145,36 @@ pub func isValidMetadataValue(k: in String, v: in String): Bool {
   true
 }
 
-func metadataString(opts: in GrpcCallOptions): String {
-  return encodeMetadata(opts.metadata)
-}
-
-func callTimeoutMs(opts: in GrpcCallOptions): Int {
-  match opts.timeoutMs {
-    case None -> return 0
-    case Some(ms) -> return ms
-  }
-}
-
 // ─── Client: channel lifecycle ────────────────────────────────────────────────
+/// Open a gRPC channel to `address` (e.g. "https://host:4317").
+/// Returns Err if the address is malformed or the channel cannot be created.
 @stable(since = "0.1")
-@cfg(not(feature = "legacy-client"))
 pub func openChannel(address: in String): Result[GrpcChannel, String] {
   return Grpc.Client.openChannel(address, defaultChannelOptions())
 }
 
 /// `openChannel` with explicit `ChannelOptions`: TLS trust and client identity,
 /// the largest response message, connections per channel, keepalive, idle
-/// timeout, user agent and reconnect backoff. With the `legacy-client` feature
-/// (the SDK kernels, which have none of these settings) it returns `Err`.
+/// timeout, user agent and reconnect backoff.
 @stable(since = "0.2")
-@cfg(not(feature = "legacy-client"))
 pub func openChannelWith(address: in String, options: in ChannelOptions): Result[GrpcChannel, String] {
   return Grpc.Client.openChannel(address, options)
 }
 
-@stable(since = "0.2")
-@cfg(feature = "legacy-client")
-pub func openChannelWith(address: in String, options: in ChannelOptions): Result[GrpcChannel, String] {
-  return Err("openChannelWith needs the pure-Lyric client: build lyric-grpc without the legacy-client feature")
-}
-
-/// Open a gRPC channel to `address` (e.g. "https://host:4317").
-/// Returns Err if the address is malformed or the channel cannot be created.
+/// Close the channel and release all HTTP/2 connections.
 @stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "dotnet"))
-pub func openChannel(address: in String): Result[GrpcChannel, String] {
-  return Grpc.Kernel.Net.netOpenChannel(address)
-}
-
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "jvm"))
-pub func openChannel(address: in String): Result[GrpcChannel, String] {
-  return Grpc.Kernel.Jvm.netOpenChannel(address)
-}
-
-@stable(since = "0.1")
-@cfg(not(feature = "legacy-client"))
 pub func closeChannel(channel: in GrpcChannel): Unit {
   Grpc.Client.closeChannel(channel)
 }
 
-/// Close the channel and release all HTTP/2 connections.
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "dotnet"))
-pub func closeChannel(channel: in GrpcChannel): Unit {
-  Grpc.Kernel.Net.netCloseChannel(channel)
-}
-
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "jvm"))
-pub func closeChannel(channel: in GrpcChannel): Unit {
-  Grpc.Kernel.Jvm.netCloseChannel(channel)
-}
-
 // ─── Client: unary calls ──────────────────────────────────────────────────────
+/// Make a blocking unary gRPC call.
+///
+/// `service` — fully-qualified proto service name (e.g. "pkg.MyService")
+/// `method`  — unqualified RPC method name (e.g. "GetItem")
+/// `payload` — protobuf-encoded request body
+/// `opts`    — deadline and metadata (use defaultOptions() for defaults)
 @stable(since = "0.1")
-@cfg(not(feature = "legacy-client"))
 pub func callUnary(
   channel: in GrpcChannel,
   service: in String,
@@ -225,39 +185,10 @@ pub func callUnary(
   return Grpc.Client.callUnary(channel, service, method, payload, opts)
 }
 
-/// Make a blocking unary gRPC call.
-///
-/// `service` — fully-qualified proto service name (e.g. "pkg.MyService")
-/// `method`  — unqualified RPC method name (e.g. "GetItem")
-/// `payload` — protobuf-encoded request body
-/// `opts`    — deadline and metadata (use defaultOptions() for defaults)
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "dotnet"))
-pub func callUnary(
-  channel: in GrpcChannel,
-  service: in String,
-  method: in String,
-  payload: in slice[Byte],
-  opts: in GrpcCallOptions,
-): Result[slice[Byte], GrpcStatus] {
-  return Grpc.Kernel.Net.netCallUnary(channel, service, method, payload, callTimeoutMs(opts), metadataString(opts))
-}
-
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "jvm"))
-pub func callUnary(
-  channel: in GrpcChannel,
-  service: in String,
-  method: in String,
-  payload: in slice[Byte],
-  opts: in GrpcCallOptions,
-): Result[slice[Byte], GrpcStatus] {
-  return Grpc.Kernel.Jvm.netCallUnary(channel, service, method, payload, callTimeoutMs(opts), metadataString(opts))
-}
-
 // ─── Client: server-streaming calls ──────────────────────────────────────────
+/// Start a server-streaming gRPC call.
+/// Always call closeStream when done, even if nextMessage returned None.
 @stable(since = "0.1")
-@cfg(not(feature = "legacy-client"))
 pub func openServerStream(
   channel: in GrpcChannel,
   service: in String,
@@ -268,104 +199,77 @@ pub func openServerStream(
   return Grpc.Client.openServerStream(channel, service, method, payload, opts)
 }
 
-/// Start a server-streaming gRPC call.
-/// Always call closeStream when done, even if nextMessage returned None.
+/// Read the next message from a server-streaming response.
+/// Returns Some(bytes) for each message; None when the stream ends cleanly.
 @stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "dotnet"))
-pub func openServerStream(
-  channel: in GrpcChannel,
-  service: in String,
-  method: in String,
-  payload: in slice[Byte],
-  opts: in GrpcCallOptions,
-): Result[GrpcStream, GrpcStatus] {
-  return Grpc.Kernel.Net.netOpenServerStream(
-    channel,
-    service,
-    method,
-    payload,
-    callTimeoutMs(opts),
-    metadataString(opts)
-  )
-}
-
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "jvm"))
-pub func openServerStream(
-  channel: in GrpcChannel,
-  service: in String,
-  method: in String,
-  payload: in slice[Byte],
-  opts: in GrpcCallOptions,
-): Result[GrpcStream, GrpcStatus] {
-  return Grpc.Kernel.Jvm.netOpenServerStream(
-    channel,
-    service,
-    method,
-    payload,
-    callTimeoutMs(opts),
-    metadataString(opts)
-  )
-}
-
-@stable(since = "0.1")
-@cfg(not(feature = "legacy-client"))
 pub func nextMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcStatus] {
   return Grpc.Client.nextMessage(stream)
 }
 
-/// Read the next message from a server-streaming response.
-/// Returns Some(bytes) for each message; None when the stream ends cleanly.
+/// Release a server-streaming response handle.
 @stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "dotnet"))
-pub func nextMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcStatus] {
-  return Grpc.Kernel.Net.netNextStreamMessage(stream)
-}
-
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "jvm"))
-pub func nextMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcStatus] {
-  return Grpc.Kernel.Jvm.netNextStreamMessage(stream)
-}
-
-@stable(since = "0.1")
-@cfg(not(feature = "legacy-client"))
 pub func closeStream(stream: in GrpcStream): Unit {
   Grpc.Client.closeStream(stream)
 }
 
-/// Release a server-streaming response handle.
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "dotnet"))
-pub func closeStream(stream: in GrpcStream): Unit {
-  Grpc.Kernel.Net.netCloseStream(stream)
+// ─── Server: rate limiting ────────────────────────────────────────────────────
+ref record RateEntry {
+  var scaledTokens: Long = 0i64
+  var lastRefillMs: Long = 0i64
 }
 
-@stable(since = "0.1")
-@cfg(all(feature = "legacy-client", feature = "jvm"))
-pub func closeStream(stream: in GrpcStream): Unit {
-  Grpc.Kernel.Jvm.netCloseStream(stream)
+ref record RateTable {
+  guard: Mutex
+  entries: Map[String, RateEntry]
 }
 
-// ─── Server: rate-limit wrapper (feature-gated) ───────────────────────────────
-/// Per-method in-process rate-limit check.  Feature-gated so aspects compile
-/// on both dotnet and jvm targets without referencing a platform-specific kernel.
+val rateTable: RateTable = RateTable(guard = newMutex(), entries = newMap())
+
+// Keyed on the whole configuration, not the method alone: two instantiations
+// of the aspect over one method, or a changed environment value, must not
+// inherit the limits of whichever created the entry first (#7247).
+func limiterKey(method: in String, requestsPerMinute: in Int, burstSize: in Int): String {
+  method + "|" + requestsPerMinute.toString() + "|" + burstSize.toString()
+}
+
+func newRateEntry(
+  table: in RateTable, key: in String, requestsPerMinute: in Int, burstSize: in Int, nowMs: in Long
+): RateEntry {
+  val fresh = Resilience.newTokenBucket(requestsPerMinute, burstSize, nowMs)
+  val e = RateEntry(scaledTokens = fresh.scaledTokens, lastRefillMs = fresh.lastRefillMs)
+  table.entries.add(key, e)
+  e
+}
+
+/// Per-method in-process rate limit. Each (method, requestsPerMinute,
+/// burstSize) has a token bucket holding `requestsPerMinute + burstSize`
+/// permits that starts full and refills at `requestsPerMinute` a minute
+/// (`Resilience.takeToken`, the algorithm `Web` and `Ws` use). Returns `false`
+/// when the bucket is empty; a permit is consumed only when the call is allowed.
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func checkRateLimit(method: in String, requestsPerMinute: in Int, burstSize: in Int): Bool
   requires: requestsPerMinute > 0
   requires: burstSize > 0
 {
-  return Grpc.Kernel.Net.checkRateLimit(method, requestsPerMinute, burstSize)
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func checkRateLimit(method: in String, requestsPerMinute: in Int, burstSize: in Int): Bool
-  requires: requestsPerMinute > 0
-  requires: burstSize > 0
-{
-  return Grpc.Kernel.Jvm.checkRateLimit(method, requestsPerMinute, burstSize)
+  val nowMs = Time.nowEpochMillis()
+  val key = limiterKey(method, requestsPerMinute, burstSize)
+  lock(rateTable.guard)
+  defer {
+    unlock(rateTable.guard)
+  }
+  val entry: RateEntry = match mapGet(rateTable.entries, key) {
+    case Some(e) -> e
+    case None -> newRateEntry(rateTable, key, requestsPerMinute, burstSize, nowMs)
+  }
+  val take = Resilience.takeToken(
+    Resilience.TokenBucket(scaledTokens = entry.scaledTokens, lastRefillMs = entry.lastRefillMs),
+    requestsPerMinute,
+    burstSize,
+    nowMs
+  )
+  entry.scaledTokens = take.bucket.scaledTokens
+  entry.lastRefillMs = take.bucket.lastRefillMs
+  take.allowed
 }
 
 // ─── Server: GrpcMetadata helper ─────────────────────────────────────────────
@@ -454,8 +358,7 @@ pub func unauthenticated(message: in String): GrpcStatus {
 
 // ─── Server: ServiceRegistry ─────────────────────────────────────────────────
 // GrpcRoute and ServiceRegistry are declared in Grpc.Types so that both Grpc
-// and the kernel packages (Grpc.Kernel.Net / Grpc.Kernel.Jvm) can reference
-// them without a circular import.
+// and Grpc.Server can reference them without a circular import.
 /// Create an empty service registry.
 @stable(since = "0.1")
 pub func create(): ServiceRegistry {
@@ -570,7 +473,7 @@ pub func startTls(registry: in ServiceRegistry, tls: in TlsServerConfig): Unit {
 /// Unlike `start`, this function returns immediately; the server runs in the
 /// background.  Call `stop` to drain in-flight RPCs and shut it down.
 @stable(since = "0.1")
-@cfg(not(feature = "native"))
+@cfg(not(target = "native"))
 pub func startHandle(registry: in ServiceRegistry): GrpcServerHandle {
   checkServerConfig()
   return startHandleAt(registry, GrpcServer.host, GrpcServer.port)

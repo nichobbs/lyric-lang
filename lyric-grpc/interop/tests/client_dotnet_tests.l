@@ -1,17 +1,16 @@
 //! tests/client_dotnet_tests.l — the gRPC client against a real server on
 //! `--target dotnet` (#6592, #5409).
 //!
-//! Every test drives the public `Grpc.*` client API (`Grpc.Kernel.Net`'s
-//! `Grpc.Net.Client` binding) over a loopback h2c connection to an in-process
-//! gRPC server written here in pure Lyric on the stdlib's sans-IO HTTP/2
-//! engine (`Std.HttpEngine.H2Conn`) and `Std.TcpHost`. The server is a test
-//! peer, not a library feature: it speaks just enough of the gRPC wire format
-//! (5-byte length-prefixed messages, `grpc-status`/`grpc-message` trailers) to
-//! answer the methods below, so the client under test is the real
-//! `Grpc.Net.Client` stack with no mock. Declaring `Task` externs in a test
-//! file follows `tcp_host_tls_tests.l`: a documented test-only exception to
-//! the `_kernel/`-only extern rule for driving the opposite side of a real
-//! protocol.
+//! Every test drives the public `Grpc.*` client API (the pure-Lyric `Grpc.Client`,
+//! D802) over a loopback h2c connection to an in-process gRPC server written
+//! here in pure Lyric on the stdlib's sans-IO HTTP/2 engine
+//! (`Std.HttpEngine.H2Conn`) and `Std.TcpHost`. The server is a test peer, not
+//! a library feature: it speaks just enough of the gRPC wire format (5-byte
+//! length-prefixed messages, `grpc-status`/`grpc-message` trailers) to answer
+//! the methods below, so the client under test runs with no mock. Declaring
+//! `Task` externs in a test file follows `tcp_host_tls_tests.l`: a documented
+//! test-only exception to the `_kernel/`-only extern rule for driving the
+//! opposite side of a real protocol.
 //!
 //! Methods of service `test.Echo`:
 //!   Echo           unary, replies with the request message

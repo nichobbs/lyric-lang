@@ -1,0 +1,53 @@
+# lyric-grpc interop — the independent peers lyric-grpc is tested against.
+#
+# lyric-grpc itself is pure Lyric and carries no NuGet or Maven dependency. The
+# gRPC SDKs live here instead, so a library consumer never restores them and the
+# interop tests still check the pure-Lyric client and server against mature
+# implementations (docs/72 slice 10, D806, OQ-12):
+#
+#   Grpc.Interop.Net  — Grpc.Net.Client as a client of Grpc.Server (dotnet).
+#   Grpc.Interop.Jvm  — grpc-java as a client of Grpc.Server (JVM).
+#
+# Tests (never published, never a dependency of anything):
+#   server_interop_{dotnet,jvm}_tests.l  Grpc.Server driven by the SDK clients
+#   client_dotnet_tests.l                Grpc.Client against a hand-written h2c peer
+#   client_jvm_tests.l                   Grpc.Client against an in-process grpc-java server
+#
+#   lyric restore --manifest lyric-grpc/interop/lyric.toml --target jvm
+#   lyric test    --manifest lyric-grpc/interop/lyric.toml [--target jvm]
+#
+# See docs/72-h2-client-role-plan.md and scripts/ci/grpc-interop.sh.
+
+[package]
+name        = "Lyric.Grpc.Interop"
+version     = "0.1.0"
+stability   = "experimental"
+description = "Interop tests for lyric-grpc against Grpc.Net.Client and grpc-java."
+authors     = ["Lyric authors"]
+license     = "Apache-2.0"
+
+[project]
+name            = "Lyric.Grpc.Interop"
+output          = "single"
+output_assembly = "Lyric.Grpc.Interop.dll"
+
+[project.packages]
+"Grpc.Interop.Net" = "src/_kernel/net/grpc_kernel.l"
+"Grpc.Interop.Jvm" = "src/_kernel/jvm/grpc_kernel.l"
+
+[project.tests]
+"Grpc.ClientDotnetTests" = "tests/client_dotnet_tests.l"
+"Grpc.ClientJvmTests" = "tests/client_jvm_tests.l"
+"Grpc.ServerInteropDotnetTests" = "tests/server_interop_dotnet_tests.l"
+"Grpc.ServerInteropJvmTests" = "tests/server_interop_jvm_tests.l"
+
+[dependencies]
+"Lyric.Grpc" = { path = ".." }
+
+[nuget]
+"Grpc.Net.Client" = "2.65.0"
+
+[maven]
+"io.grpc:grpc-netty-shaded" = "1.65.0"
+"io.grpc:grpc-protobuf"     = "1.65.0"
+"io.grpc:grpc-stub"         = "1.65.0"

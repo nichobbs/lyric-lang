@@ -237,8 +237,9 @@ Lyric code delegates to a host platform assembly.
 These entries are:
 
 - **Propagated transitively.** When a project depends on `Lyric.Grpc`, the
-  toolchain reads `Grpc.Net.Client = "2.65.0"` from `lyric-grpc`'s manifest and
-  includes it in the NuGet restore graph automatically.
+  toolchain reads `Npgsql = "8.0.3"` from `lyric-db`'s manifest and
+  includes it in the NuGet restore graph automatically (`lyric-grpc` had
+  `Grpc.Net.Client` here until D806 removed every SDK dependency from it).
 - **Invisible to application developers.** Application manifests do not need to
   repeat `[nuget]` or `[maven]` entries for libraries they consume. The only
   entries an application needs are its direct Lyric-level dependencies.

@@ -3,12 +3,12 @@
 //!
 //! Every test registers real handlers, starts a server on an ephemeral
 //! loopback port, and calls it through `Grpc.callUnary` / `Grpc.openServerStream`.
-//! The client is `Grpc.Client` (pure Lyric, D802), or the SDK kernels under the
-//! `legacy-client` feature. The server is `Grpc.Server`, pure Lyric over
-//! `Std.HttpEngine.H2Conn` on both targets. Independent clients are in
-//! `server_interop_dotnet_tests.l` and `server_interop_jvm_tests.l`; TLS,
+//! The client is `Grpc.Client` (pure Lyric, D802). The server is `Grpc.Server`,
+//! pure Lyric over `Std.HttpEngine.H2Conn` on both targets. Independent clients
+//! are in `interop/tests/server_interop_dotnet_tests.l` and
+//! `interop/tests/server_interop_jvm_tests.l`; TLS,
 //! compression, deadlines and panics in `server_h2_tests.l`.
-@cfg(not(feature = "native"))
+@cfg(not(target = "native"))
 @test_module
 package Grpc.ServerTests
 

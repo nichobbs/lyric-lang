@@ -8,11 +8,11 @@
 //! unknown `grpc-encoding`, a gzip bomb, a malformed `grpc-timeout`, a
 //! `grpc-timeout` with no client-side deadline, so the server's enforcement is
 //! what ends the call. Independent clients (grpc-java, `Grpc.Net.Client`) are
-//! in `server_interop_jvm_tests.l` and `server_interop_dotnet_tests.l`.
+//! in `interop/tests/server_interop_jvm_tests.l` and
+//! `interop/tests/server_interop_dotnet_tests.l`.
 //!
 //! Every wait is bounded. Listeners bind port 0.
-@cfg(not(feature = "legacy-client"))
-@cfg(not(feature = "native"))
+@cfg(not(target = "native"))
 @test_module
 package Grpc.ServerH2Tests
 

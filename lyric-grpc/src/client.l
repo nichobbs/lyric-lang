@@ -4,8 +4,8 @@
 //! One implementation serves dotnet and the JVM: sockets and TLS come from
 //! `Std.TcpHost` through the `H2Client` driver, the wire format and the status
 //! mapping from `Grpc.Wire`, so there is no extern here and no SDK behind it.
-//! `Grpc` (the public API) calls this package unless the `legacy-client`
-//! feature selects the SDK kernels (`Grpc.Kernel.Net`, `Grpc.Kernel.Jvm`).
+//! `Grpc` (the public API) calls this package; the SDK clients (`Grpc.Net.Client`,
+//! grpc-java) live only in `interop/`, as independent peers for the tests.
 //!
 //! ## Channels and pooling
 //!

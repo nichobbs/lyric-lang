@@ -6,14 +6,16 @@ transport (gRPC / Protobuf).  Will be backed by a decision-log entry
 once field-numbering strategy (Q-G-002) and streaming model (Q-G-003)
 are resolved.
 
-**Implementation status (D281).** The client half of the `lyric-grpc` library
+**Implementation status (D281, D802, D804, D806).** The `lyric-grpc` library
 shipped independently of this sketch's code-first/spec-first layers: raw
 `slice[Byte]` unary and server-streaming calls with metadata, deadlines and
-`GrpcStatus` mapping on `--target dotnet` (`Grpc.Net.Client`) and
-`--target jvm` (grpc-java), tested end to end, and server hosting for unary
-and server-streaming methods (D287: handler-valued `ServiceRegistry`, a
-pure-Lyric h2c server on dotnet, a grpc-java `Server` on the JVM). Everything
-in §§2-7 below, and client/bidirectional streaming, remain design.
+`GrpcStatus` mapping, and server hosting for unary and server-streaming methods
+(D287: handler-valued `ServiceRegistry`). The client (`Grpc.Client`, D802) and the
+server (`Grpc.Server`, D804) are pure Lyric over `Std.HttpEngine` on dotnet and
+the JVM, and since D806 the library has no SDK dependency at all: no
+`Grpc.Net.Client`, no grpc-java, no `[nuget]` or `[maven]` table. Those two SDKs
+survive only as independent interop peers in `lyric-grpc/interop/`. Everything in
+§§2-7 below, and client/bidirectional streaming, remain design.
 
 ---
 
@@ -306,15 +308,15 @@ starts is sufficient: if the circuit is open, return an empty stream
 
 ```
 lyric-grpc/
-  lyric.toml            — deps: stdlib, lyric-auth, lyric-resilience
+  lyric.toml            — deps: stdlib, lyric-auth, lyric-resilience (no SDK)
   src/
     grpc.l              — Grpc package: GrpcContext, GrpcMetadata,
                           GrpcStatus, serve() entry point
+    client.l, server.l, wire.l — pure Lyric over Std.HttpEngine (D802, D804)
     aspects.l           — Grpc.Aspects: RequiresGrpcAuth,
                           GrpcRateLimit, GrpcCircuitBreaker
-    _kernel/
-      net/grpc_kernel.l — Grpc.Kernel.Net: Grpc.AspNetCore externs
-      jvm/grpc_kernel.l — Grpc.Kernel.Jvm: io.grpc externs
+  interop/              — separate project: Grpc.Net.Client and grpc-java
+                          as independent test peers (D806)
 ```
 
 ### 6.1 Core types

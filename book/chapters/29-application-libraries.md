@@ -62,12 +62,13 @@ without a generated schema.
 
 ## lyric-grpc — gRPC Client
 
-`lyric-grpc` is `@experimental`. The client is real on both targets, backed by
-`Grpc.Net.Client` on `.NET` and grpc-java on the JVM, and tested end to end
-against an in-process gRPC server: channels (`openChannel`/`closeChannel`),
+`lyric-grpc` is `@experimental`. The client is pure Lyric on both targets
+(`Grpc.Client` over `Std.HttpEngine.H2Client`; the library has no NuGet or Maven
+dependency), and tested end to end against in-process gRPC servers and, in the
+separate `lyric-grpc/interop` project, against `Grpc.Net.Client` and grpc-java: channels (`openChannel`/`closeChannel`),
 unary calls (`callUnary`), server streaming (`openServerStream`/`nextMessage`/
 `closeStream`), call metadata, deadlines, and the in-process rate limiter
-(`checkRateLimit`). A failed call is `Err(GrpcStatus)` carrying the server's
+(`checkRateLimit`, a token bucket on both targets). A failed call is `Err(GrpcStatus)` carrying the server's
 status code and message. Payloads are raw protobuf bytes: compose with
 `lyric-proto`. Server hosting is pure Lyric on both targets (`Grpc.Server`,
 docs/72 slice 8) for unary and server-streaming methods over HTTP/2, plaintext
@@ -526,7 +527,7 @@ This matrix summarises which backends are real on which target; each library's R
 | Library | Stability | .NET | JVM | Status |
 |---|---|---|---|---|
 | lyric-proto | stable | stable | stable (suite in the JVM ecosystem CI job) | D067 |
-| lyric-grpc | experimental | client + server (unary, server streaming, metadata, deadlines) + rate limiting real | client + server + rate limiting real | D068, D281, D287, D802, D804 |
+| lyric-grpc | experimental | client + server (unary, server streaming, metadata, deadlines) + rate limiting real | client + server + rate limiting real | D068, D281, D287, D802, D804, D806 |
 | lyric-otel | experimental | recording + OTLP/HTTP export (traces, metrics) real | recording + OTLP/HTTP export (traces, metrics) real | D055, D069 |
 | lyric-mq | experimental | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | D056, D552 |
 | lyric-mail | stable | `smtp`, `ses`, `sendgrid` real | `smtp`, `ses`, `sendgrid` real | D062; `targets = ["dotnet", "jvm"]` |

@@ -6296,10 +6296,10 @@ jobs:
       # reachable via the local-only `make test-emitter` target, which CI
       # never invokes (#6783).
       #
-      # Test 12 (the `lyric-grpc --manifest --target jvm` acceptance case)
-      # needs lyric-grpc's Maven deps restored first (the grpc-java classpath
-      # its JVM auto-FFI resolution reads from
-      # `lyric-grpc/target/restore/jvm-classpath.txt`); without it the test
+      # Test 12 (the `lyric-grpc/interop --manifest --target jvm` acceptance
+      # case) needs the interop project's Maven deps restored first (the
+      # grpc-java classpath its JVM auto-FFI resolution reads from
+      # `lyric-grpc/interop/target/restore/jvm-classpath.txt`); without it the test
       # fails with "class 'io.grpc.ManagedChannelBuilder' not found" (#6790).
       # `lyric restore` is idempotent.
       - name: JVM auto-FFI bridge self-test (native lyric test)
@@ -6310,7 +6310,7 @@ jobs:
           flock /tmp/lyric-ci-maven-resolver-build.lock -c 'make maven-resolver'
           export LYRIC_MAVEN_RESOLVER="$PWD/resolver/target/lyric-resolver.jar"
           lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          "$lyric_bin" restore --manifest "$PWD/lyric-grpc/lyric.toml"
+          "$lyric_bin" restore --manifest "$PWD/lyric-grpc/interop/lyric.toml"
           bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/jvm_auto_ffi_bridge_self_test.l
 
       # Compiled-bundle stdlib-source fallback self-test (#4994, the JVM
@@ -6811,23 +6811,17 @@ jobs:
         run: |
           "$LYRIC_CLI_PATH" test --manifest lyric-mq/lyric.toml
 
-      # lyric-grpc's dotnet kernel has mandatory NuGet deps (Grpc.Net.Client,
-      # Grpc.AspNetCore, System.Threading.RateLimiting) whose extern types/
-      # ctors resolve from package metadata at compile time — restore first,
-      # like lyric-db.
+      # lyric-grpc is pure Lyric (no NuGet or Maven restore); the interop project
+      # restores Grpc.Net.Client and grpc-java as independent peers (docs/72 slice 10).
       - name: Run tests (grpc)
         if: matrix.id == 'grpc'
         run: |
-          set -euo pipefail
-          if ! "$LYRIC_CLI_PATH" restore --manifest lyric-grpc/lyric.toml; then
-            echo "::error::failed to restore lyric-grpc NuGet dependencies"
-            exit 1
-          fi
           "$LYRIC_CLI_PATH" test --manifest lyric-grpc/lyric.toml
+          bash scripts/ci/grpc-interop.sh "$LYRIC_CLI_PATH"
 
       # lyric-db's dotnet kernel has mandatory NuGet deps (Npgsql +
       # Microsoft.Data.Sqlite) whose extern ctors resolve from package
-      # metadata at compile time — restore first, like lyric-grpc.
+      # metadata at compile time — restore first.
       # The SQLite native asset (libe_sqlite3.so) is not deployed by the
       # bundler yet (#5573), so point the loader at the NuGet cache.
       - name: Run tests (db)

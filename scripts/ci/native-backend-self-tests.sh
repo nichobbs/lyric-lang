@@ -226,7 +226,7 @@ done
 # docs/72 slice 7 (D803): native Std.Http negotiates h2 (nghttpd) and falls back to HTTP/1.x (openssl s_server).
 LYRIC="$lyric_bin" bash scripts/ci/native-h2-client-interop.sh
 # docs/72 slice 7 (D803): the pure-Lyric gRPC client on native.
-"$lyric_bin" test --manifest lyric-grpc/lyric.toml --target native --no-default-features --features native
+"$lyric_bin" test --manifest lyric-grpc/lyric.toml --target native
 # docs/73 S5 (D790): the shared HTTP server driver on native serves h2 over TLS (curl --http2, h2load, the scheduler checks).
 LYRIC="$lyric_bin" bash scripts/ci/h2-smoke.sh native
 # D207, D231, D272: the plugin runs with a native host or plugin (native and
