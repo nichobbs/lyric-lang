@@ -206,7 +206,7 @@ cat "$work/xi_census.txt"
 "$work/xi_ast" > "$work/xi_ast.out"
 "$work/xi_tir" > "$work/xi_tir.out"
 diff -u "$work/xi_ast.out" "$work/xi_tir.out"
-printf 'true\nfalse\ntrue\ntrue\ntrue\nfalse\n' | diff -u - "$work/xi_tir.out"
+printf 'true\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\n' | diff -u - "$work/xi_tir.out"
 if grep -q '^  fallback:' "$work/xi_census.txt"; then
   echo "::error::externinst.l has a TIR fallback"
   exit 1

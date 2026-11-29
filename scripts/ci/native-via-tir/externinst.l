@@ -48,9 +48,23 @@ func doubles(): Unit {
   println(toString(ds == es))
 }
 
+func slices(): Unit {
+  val a: List[Int] = newList()
+  a.add(1)
+  val b: List[Int] = newList()
+  b.add(1)
+  val s1: slice[Int] = a.toArray()
+  val s2: slice[Int] = b.toArray()
+  println(toString(s1 == s2))
+  b.add(2)
+  val s3: slice[Int] = b.toArray()
+  println(toString(s1 != s3))
+}
+
 func main(): Int {
   ints()
   strings()
   doubles()
+  slices()
   0
 }
