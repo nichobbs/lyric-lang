@@ -174,6 +174,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/id_tir.ll" lyric-rt/
 diff -u "$work/id_tir.out" "$work/id_asan.out"
 echo "identity record == under AddressSanitizer: clean"
 
+# A generic function instantiated at an extern generic type (docs/70 phase 4a, D897): the instance takes the AST monomorphiser's
+# name, so it and its callers lower from TIR; every function from TIR, the same output as the AST path, then under AddressSanitizer.
+xisrc=scripts/ci/native-via-tir/externinst.l
+"$lyric_bin" build --target native --no-via-tir "$xisrc" -o "$work/xi_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$xisrc" -o "$work/xi_tir" 2> "$work/xi_census.txt" >/dev/null
+cat "$work/xi_census.txt"
+"$work/xi_ast" > "$work/xi_ast.out"
+"$work/xi_tir" > "$work/xi_tir.out"
+diff -u "$work/xi_ast.out" "$work/xi_tir.out"
+printf 'true\nfalse\ntrue\ntrue\ntrue\nfalse\n' | diff -u - "$work/xi_tir.out"
+if grep -q '^  fallback:' "$work/xi_census.txt"; then
+  echo "::error::externinst.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/xi_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/xi_asan"
+"$work/xi_asan" > "$work/xi_asan.out"
+diff -u "$work/xi_tir.out" "$work/xi_asan.out"
+echo "extern generic instances under AddressSanitizer: clean"
+
 # Enums (docs/70 phase 4a): an enum is its ordinal and a case pattern compares it.
 esrc=scripts/ci/native-via-tir/enums.l
 "$lyric_bin" build --target native --no-via-tir "$esrc" -o "$work/e_ast" >/dev/null

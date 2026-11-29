@@ -973,6 +973,27 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
         }
       }
     }
+    case TExtern(h) -> {
+      // `List[Int]` and `Map[K, V]` are the extern `List<T>` and `Dictionary<K, V>`; the AST name spells the
+      // argument as the source did, the surface name and its arguments.
+      var acc = match h.name {
+        case "System.Collections.Generic.List`1" -> "List"
+        case "System.Collections.Generic.Dictionary`2" -> "Map"
+        case n -> {
+          val tick = match Str.indexOf(n, "`") { case Some(i) -> Str.substring(n, 0, i); case None -> n }
+          match Str.lastIndexOf(tick, ".") { case Some(i) -> Str.substring(tick, i + 1); case None -> tick }
+        }
+      }
+      for a in h.args {
+        match tirAstTypeKey(names, byInst, a) {
+          case Some(k) -> {
+            acc = acc + "_" + k
+          }
+          case None -> return None
+        }
+      }
+      Some(value = acc)
+    }
     case _ -> None
   }
 }
