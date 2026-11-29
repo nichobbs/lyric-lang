@@ -896,6 +896,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/ai_tir.ll" lyric-rt/
 diff -u "$work/ai_tir.out" "$work/ai_asan.out"
 echo "async interface methods under AddressSanitizer: clean"
 
+# `defer` inside a coroutine (docs/70 phase 4a, D894): the blocks run in reverse order at the fall-off, an early `return` and a
+# `break`, a block that awaits does so at each exit; every function from TIR, the same output as the AST path, then under AddressSanitizer.
+dasrc=scripts/ci/native-via-tir/deferasync.l
+"$lyric_bin" build --target native --no-via-tir "$dasrc" -o "$work/da_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$dasrc" -o "$work/da_tir" 2> "$work/da_census.txt" >/dev/null
+cat "$work/da_census.txt"
+"$work/da_ast" > "$work/da_ast.out"
+"$work/da_tir" > "$work/da_tir.out"
+diff -u "$work/da_ast.out" "$work/da_tir.out"
+printf 'body\nd2\nd1\n10\nearly sx\nflagged\nearly sx\nplain\ntick body\ntick deferred\nafter 1\n2\n3\nunit body\nunit done\n' | diff -u - "$work/da_tir.out"
+if grep -q '^  fallback:' "$work/da_census.txt"; then
+  echo "::error::deferasync.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/da_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/da_asan"
+"$work/da_asan" > "$work/da_asan.out"
+diff -u "$work/da_tir.out" "$work/da_asan.out"
+echo "defer in a coroutine under AddressSanitizer: clean"
+
 # Constructs the TIR lowering keeps on the AST path (docs/70 phase 4a, D859): the same output as the AST build, and
 # each fallback is reported with its reason, so a silent change of what the TIR path covers fails here.
 ksrc=scripts/ci/native-via-tir/keptast.l
