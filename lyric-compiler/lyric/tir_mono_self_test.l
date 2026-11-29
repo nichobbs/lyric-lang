@@ -599,3 +599,41 @@ test "the passes that run before mono keep the record __eq functions (D888)" {
   }
   assertEqualInt(n, 1, "mono adds it to the instances package")
 }
+
+func eqFnKeysContaining(m: in Mono, part: in String): List[String] {
+  val res: List[String] = newList()
+  for k in fnKeys(m) {
+    if k.contains(part) {
+      res.add(k)
+    }
+  }
+  res
+}
+
+test "the builder writes a generic __lyric_eq_ template for a generic record (D889)" {
+  val src = "package App\nrecord Box[T] { value: T }\nfunc main(): Int { 1 }\n"
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  assertEqualInt(pb.eqFns.count, 1, "Box has a template")
+  for k in mapKeys(pb.eqFns) {
+    match mapGet(pb.eqFns, k) {
+      case Some(fd) -> assertEqualInt(fd.typeParams.count, 1, "over the record's one parameter")
+      case None -> ()
+    }
+  }
+}
+
+test "== through a type parameter at an instance of a generic record calls the instantiated __lyric_eq_ (D889)" {
+  val m = monoOf(
+    "package App\nrecord Box[T] { value: T }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(Box(value = 1), Box(value = 1)) and same(Box(value = Box(value = 2)), Box(value = Box(value = 2))) and same(Box(value = 1.5), Box(value = 1.5)) { 1 } else { 0 }\n}\n"
+  )
+  assertClean(m, "== at generic record instances")
+  val eqs = eqFnKeysContaining(m, "__lyric_eq_Box__")
+  assertEqualInt(
+    eqs.count,
+    2,
+    "Box[Int] and Box[Box[Int]] have one, Box[Double] keeps IoEq: " + joinStrings(fnKeys(m), "; ")
+  )
+  assertEqualInt(intrinsicEqCountAtRecord(m), 1, "only the Box[Double] comparison is an IoEq at a record")
+}

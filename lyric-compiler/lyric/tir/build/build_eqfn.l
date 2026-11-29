@@ -38,9 +38,68 @@ pub func synthFnEntry(f: in TFnDecl): TSymEntry {
   ownFnEntry(f)
 }
 
-/// `__eq(a: R, b: R): Bool` for the non-generic record `decl` declared in `pkg`, when `==` on `R` is
-/// structural and the builder can read every leaf path.  The declarations the body reaches are
-/// added to `syms`; the function's own entry is `synthFnEntry`.  None for a generic record, a record with identity, or one with a function field.
+/// `t` with the parameters of `owner` replaced by `args`.
+func substOwnerTy(t: in Ty, owner: in SymbolId, args: in List[Ty]): Ty {
+  match t {
+    case TPrim(_) -> t
+    case TTuple(xs) -> TTuple(elems = substOwnerTys(xs, owner, args))
+    case TNullable(i) -> TNullable(inner = substOwnerTy(i, owner, args))
+    case TFunc(ps, r, asy) -> {
+      val nps: List[TParamTy] = newList()
+      for p in ps {
+        nps.add(TParamTy(mode = p.mode, ty = substOwnerTy(p.ty, owner, args)))
+      }
+      TFunc(params = nps, ret = substOwnerTy(r, owner, args), isAsync = asy)
+    }
+    case TArray(len, e) -> TArray(len = len, element = substOwnerTy(e, owner, args))
+    case TSlice(e) -> TSlice(element = substOwnerTy(e, owner, args))
+    case TNamed(sym, xs) -> TNamed(sym = sym, args = substOwnerTys(xs, owner, args))
+    case TParam(o, i) -> if symbolIdEq(o, owner) and i >= 0 and i < args.count { args[i] } else { t }
+    case TRefined(u, lo, hi, inc) -> TRefined(
+      underlying = substOwnerTy(u, owner, args),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc
+    )
+    case TLen(_) -> t
+    case TNever -> t
+    case TException -> t
+    case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = substOwnerTys(h.args, owner, args)))
+  }
+}
+
+func substOwnerTys(xs: in List[Ty], owner: in SymbolId, args: in List[Ty]): List[Ty] {
+  val res: List[Ty] = newList()
+  for x in xs {
+    res.add(substOwnerTy(x, owner, args))
+  }
+  res
+}
+
+/// The fields of the generic record `sym` read at the arguments `targs` of a value's type (D889): the declared field
+/// types converted with the record's own parameters bound to `sym`, then replaced by `targs`.  None when a field type
+/// cannot be converted.
+func recordFieldsAt(env: in BuildEnv, sym: in SymbolId, targs: in List[Ty]): Option[List[TFieldSig]] {
+  val tbl = env.ctx.tbl
+  val names = recordGenericNamesOf(tbl, sym)
+  if names.count != targs.count {
+    return None
+  }
+  val key = match symbolOfDefId(tbl, sym) { case Some(s) -> s.name; case None -> return None }
+  val own = newTyConvCtx(tbl)
+  tyConvBind(own, key, sym, names)
+  val res: List[TFieldSig] = newList()
+  for f in fieldsOfRecord(tbl, sym) {
+    val t0 = match tyOfType(own, f.ty) { case Ok(t) -> t; case Err(_) -> return None }
+    res.add(TFieldSig(name = f.name, ty = substOwnerTy(t0, sym, targs), mutable = f.isMutable))
+  }
+  Some(value = res)
+}
+
+/// `__lyric_eq_R(a: R, b: R): Bool` for the record `decl` declared in `pkg`, when `==` on `R` is structural and the
+/// builder can read every leaf path.  A generic record gets a generic function over the record's own parameters, which
+/// `Lyric.Tir.Mono` instantiates for arguments whose `==` is the plain one (D889).  The declarations the body reaches
+/// are added to `syms`; the function's own entry is `synthFnEntry`.  None for a record with identity or a function field.
 func buildRecordEqFn(
   ctx: in TyConvCtx,
   counter: in List[Int],
@@ -49,12 +108,17 @@ func buildRecordEqFn(
   decl: in RecordDecl,
   span: in Span,
 ): Option[TFnDecl] {
-  if isSome(decl.generics) or decl.isForeign {
+  if decl.isForeign or valueGenericNames(decl.generics).count > 0 {
     return None
   }
   val tbl = ctx.tbl
+  val names = extractGenericNames(decl.generics)
   val rsym = symTableTypeSymbolId(tbl, pkg, decl.name)
-  val rty = TyUser(id = rsym, name = decl.name, args = newList())
+  val cargs: List[Type] = newList()
+  for n in names {
+    cargs.add(TyParam(name = n, owner = decl.name))
+  }
+  val rty = TyUser(id = rsym, name = decl.name, args = cargs)
   if not isStructuralEqRecord(tbl, rty) {
     return None
   }
@@ -62,9 +126,15 @@ func buildRecordEqFn(
   val key = match defPathKeyOf(tbl.interner, rsym) { case Some(k) -> k; case None -> return None }
   val fkey = match recordEqFnKey(key) { case Some(k) -> k; case None -> return None }
   val fsym = internDefPathKey(tbl.interner, fkey)
-  val env = newBuildEnvSharing(ctx, counter)
+  // A generic record's parameters are bound to the function; the context is the function's own, so the binder
+  // is not left registered for the package's other bodies.
+  val ectx = if names.count > 0 { newTyConvCtx(tbl) } else { ctx }
+  if names.count > 0 {
+    tyConvBind(ectx, decl.name, fsym, names)
+  }
+  val env = newBuildEnvSharing(ectx, counter)
   pushScope(env)
-  val ty = match tyOfType(ctx, rty) { case Ok(t) -> t; case Err(_) -> return None }
+  val ty = match tyOfType(ectx, rty) { case Ok(t) -> t; case Err(_) -> return None }
   val ad = declareLocal(env, "a", ty, false)
   val bd = declareLocal(env, "b", ty, false)
   val at = Expr(kind = ETuple(exprs = newList()), span = span)
@@ -78,9 +148,13 @@ func buildRecordEqFn(
   val params: List[TParamDecl] = newList()
   params.add(TParamDecl(local = ad, mode = TMIn, dflt = None))
   params.add(TParamDecl(local = bd, mode = TMIn, dflt = None))
+  val tps: List[TTypeParam] = newList()
+  for n in names {
+    tps.add(TTypeParam(name = n, bounds = newList(), valueTy = None))
+  }
   val fd = TFnDecl(
     sym = fsym,
-    typeParams = newList(),
+    typeParams = tps,
     params = params,
     ret = tyBool(),
     isAsync = false,

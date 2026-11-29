@@ -298,11 +298,138 @@ func mStmt(c: in MCtx, s: in Subst, st: in TStmt): TStmt {
   TStmt(id = nid(c, s, st.id), span = st.span, kind = k)
 }
 
-/// `a == b` or `a != b` whose operands, once a type parameter is replaced, are a record with a structural `__eq`
-/// (`Lyric.Tir.Build.buildRecordEqFn`, D888): a call of that function, negated for `!=`.  The builder expanded the
-/// comparison where the operands were a record already, so a generic body is the one place an `IoEq` meets one; a
-/// record the builder wrote no function for (identity, generic, a function field) keeps the `IoEq`.  The function is
-/// added to the output the first time it is called.
+/// The instance `inst` of a generic type, if the pass made one.
+func instanceInfoOf(c: in MCtx, inst: in SymbolId): Option[InstanceInfo] {
+  for i in c.instList {
+    if symbolIdEq(i.inst, inst) {
+      return Some(value = i)
+    }
+  }
+  None
+}
+
+/// Whether `==` at `t` is the plain comparison wherever a generic record's structural `==` meets it as a field of a
+/// type argument (D889): a scalar other than `Float`/`Double` (whose `NaN` rule, D172, the record's own site states), a
+/// record with an `__lyric_eq_` function, or an instance of a generic record whose arguments are all such.  An array, a
+/// tuple, a union or a distinct type holding one is compared by shape, so those keep the built-in `IoEq`.
+func eqPlainAt(c: in MCtx, t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> match k { case TPFloat -> false; case TPDouble -> false; case _ -> true }
+    case TNamed(sym, targs) -> {
+      if targs.count > 0 {
+        return false
+      }
+      match mapGet(c.eqFns, sym.id) {
+        case Some(fd) -> return fd.typeParams.count == 0
+        case None -> ()
+      }
+      match instanceInfoOf(c, sym) {
+        case Some(info) -> match mapGet(c.eqFns, info.origin.id) {
+          case Some(tmpl) -> {
+            if tmpl.typeParams.count != info.args.count {
+              return false
+            }
+            for a in info.args {
+              if not eqPlainAt(c, a) {
+                return false
+              }
+            }
+            true
+          }
+          case None -> false
+        }
+        case None -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
+/// `key` with every character that is not a letter or a digit replaced by `_`.
+func sanitizedKey(key: in String): String {
+  var res = ""
+  var i = 0
+  while i < key.length {
+    val ch = key.substring(i, 1)
+    val keep = (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9")
+    res = res + (if keep { ch } else { "_" })
+    i = i + 1
+  }
+  res
+}
+
+/// The symbol of the equality function of the record instance `info`: the generic one's key with the arguments in its
+/// name (`Pkg::__lyric_eq_Box__Int(Box,Box)`), a top-level function key.  None for a key of another shape.
+func eqInstSym(c: in MCtx, tmpl: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
+  val base = symKey(c, tmpl.sym)
+  val sep = match base.indexOf("::") { case Some(i) -> i; case None -> return None }
+  val open = match base.indexOf("(") { case Some(i) -> i; case None -> return None }
+  if open <= sep + 2 {
+    return None
+  }
+  val key = base.substring(0, open) + "__" + sanitizedKey(tyKeys(c, args)) + base.substring(open, base.length - open)
+  Some(value = internDefPathKey(c.interner, key))
+}
+
+/// `emitted` added to the output once, with its signature entry, under the name `sym`.
+func addEqFn(c: in MCtx, sym: in SymbolId, s: in Subst, d: in TFnDecl): Unit {
+  c.eqUsed.add(sym.id, true)
+  // `cur` is the symbol whose body is being rewritten; writing this function changes it, and an unresolved generic met
+  // after this call must still be charged to the function the call is in.
+  val here = c.cur[0]
+  val emitted = mFnDecl(c, s, sym, d)
+  c.cur[0] = here
+  val ps: List[TParamTy] = newList()
+  for p in emitted.params {
+    ps.add(TParamTy(mode = p.mode, ty = p.local.ty))
+  }
+  c.outFns.add(emitted)
+  c.outSyms.add(
+    TSymEntry(
+      sym = sym,
+      kind = TSkFunc,
+      typeParamCount = 0,
+      sig = Some(value = TSig(typeParamCount = 0, params = ps, ret = emitted.ret, isAsync = false)),
+      fields = newList(),
+      ty = None,
+      mutable = false
+    )
+  )
+  c.outNames.add(sym.id, symKey(c, sym))
+}
+
+/// The equality function a record type `rec` has, as the symbol to call: the record's own `__lyric_eq_` function, or,
+/// for an instance of a generic record whose arguments compare plainly, that function instantiated at them (D889).
+func eqFnOf(c: in MCtx, rec: in SymbolId): Option[SymbolId] {
+  match mapGet(c.eqFns, rec.id) {
+    case Some(fd) -> {
+      if fd.typeParams.count > 0 {
+        return None
+      }
+      if not c.eqUsed.containsKey(fd.sym.id) {
+        addEqFn(c, fd.sym, Subst(owner = fd.sym, args = newList(), fresh = true), fd)
+      }
+      return Some(value = fd.sym)
+    }
+    case None -> ()
+  }
+  val info = match instanceInfoOf(c, rec) { case Some(i) -> i; case None -> return None }
+  val tmpl = match mapGet(c.eqFns, info.origin.id) { case Some(t) -> t; case None -> return None }
+  if tmpl.typeParams.count != info.args.count or not eqPlainAt(c, TNamed(sym = rec, args = newList())) {
+    return None
+  }
+  val fsym = match eqInstSym(c, tmpl, info.args) { case Some(f) -> f; case None -> return None }
+  if not c.eqUsed.containsKey(fsym.id) {
+    addEqFn(c, fsym, Subst(owner = tmpl.sym, args = info.args, fresh = true), tmpl)
+  }
+  Some(value = fsym)
+}
+
+/// `a == b` or `a != b` whose operands, once a type parameter is replaced, are a record with a structural
+/// `__lyric_eq_` function (`Lyric.Tir.Build.buildRecordEqFn`, D888, D889): a call of that function, negated for `!=`.
+/// The builder expanded the comparison where the operands were a record already, so a generic body is the one place an
+/// `IoEq` meets one; a record the builder wrote no function for (identity, a function field) keeps the `IoEq`.  The
+/// function is added to the output the first time it is called.
 func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Option[TExprKind] {
   val negate = match callee {
     case Intrinsic(op) -> match op { case IoEq -> false; case IoNeq -> true; case _ -> return None }
@@ -317,17 +444,8 @@ func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg])
     case TNamed(sym, targs) -> if targs.count == 0 and tyEq(a.ty, b.ty) { sym } else { return None }
     case _ -> return None
   }
-  val fd = match mapGet(c.eqFns, rec.id) { case Some(f) -> f; case None -> return None }
-  if not c.eqUsed.containsKey(fd.sym.id) {
-    c.eqUsed.add(fd.sym.id, true)
-    val here = c.cur[0]
-    val emitted = mFnDecl(c, Subst(owner = fd.sym, args = newList(), fresh = true), fd.sym, fd)
-    c.cur[0] = here
-    c.outFns.add(emitted)
-    c.outSyms.add(synthFnEntry(fd))
-    c.outNames.add(fd.sym.id, symKey(c, fd.sym))
-  }
-  val call = XCall(callee = Direct(sym = fd.sym, typeArgs = newList()), args = args)
+  val fsym = match eqFnOf(c, rec) { case Some(f) -> f; case None -> return None }
+  val call = XCall(callee = Direct(sym = fsym, typeArgs = newList()), args = args)
   if not negate {
     return Some(value = call)
   }

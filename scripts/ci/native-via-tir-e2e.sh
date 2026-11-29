@@ -145,7 +145,7 @@ cat "$work/q_census.txt"
 "$work/q_ast" > "$work/q_ast.out"
 "$work/q_tir" > "$work/q_tir.out"
 diff -u "$work/q_ast.out" "$work/q_tir.out"
-printf 'true\nfalse\ntrue\ntrue\nfalse\ntrue\n' | diff -u - "$work/q_tir.out"
+printf 'true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n' | diff -u - "$work/q_tir.out"
 if grep -q '^  fallback:' "$work/q_census.txt"; then
   echo "::error::recordeqgeneric.l has a TIR fallback"
   exit 1
