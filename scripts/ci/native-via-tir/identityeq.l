@@ -1,4 +1,4 @@
-//! identityeq.l - `==` and `!=` on a record with identity (docs/70 phase 4a, D895): a record with a `var` field
+//! identityeq.l - `==` and `!=` on a record with identity (docs/70 phase 4a, D895): a `ref record` (or one with a `var` field)
 //! compares by pointer (D157), written directly or at a type parameter bound to it. Two records with equal fields
 //! are different, an alias of one is the same. `native-via-tir-e2e.sh` requires every function from TIR, the same
 //! output as the AST path, and a clean AddressSanitizer run.
@@ -7,7 +7,7 @@ package IdentityEqViaTir
 import Std.Core
 import Std.Console as Console
 
-record Cell {
+ref record Cell {
   var n: Int
   tag: String
 }
