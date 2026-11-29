@@ -28,6 +28,7 @@ import Lyric.LlvmIr
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Mono as TirMono
+import Lyric.Tir.Walk as TirWalk
 
 /// Whether the TIR lowering is on: it is the default (docs/70 phase 4a, D859), each function it does not cover
 /// staying on the AST path; `lyric build --target native --no-via-tir` or `LYRIC_NATIVE_VIA_TIR=0` turns it off
@@ -3439,6 +3440,78 @@ func coroAttrs(coro: in Bool): List[String] {
   xs
 }
 
+/// Whether the place writes the local `id` itself: an assignment to it, or to an element of the buffer it
+/// holds, which may replace the variable's buffer (copy on write).  A field write goes through the object
+/// the capture shares, which a by-value capture keeps.
+func placeWritesLocal(p: in TPlace, id: in Int): Bool {
+  match p.kind {
+    case PlLocal(l) -> l.id == id
+    case PlIndex(recv, _, how) -> match how {
+      case IkBuffer -> match recv.kind {
+        case XLocal(l) -> l.id == id
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// Whether a lambda body writes the captured local `id`.  Native closures capture by value (the AST path
+/// rejects such a lambda), so a lambda that writes one stays unsupported; one that only reads a `var` is a
+/// by-value capture of its current value.
+func lambdaWritesLocal(body: in TExpr, id: in Int): Bool {
+  val hit: List[Bool] = newList()
+  val w = TirWalk.newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XAssign(place, _, _) -> {
+          if placeWritesLocal(place, id) {
+            hit.add(true)
+          }
+        }
+        case XCall(callee, args) -> {
+          for a in args {
+            match a {
+              case TArgOut(pl) -> {
+                if placeWritesLocal(pl, id) {
+                  hit.add(true)
+                }
+              }
+              case TArgInout(pl) -> {
+                if placeWritesLocal(pl, id) {
+                  hit.add(true)
+                }
+              }
+              case TArgIn(v) -> {
+                match callee {
+                  case Intrinsic(op) -> match op {
+                    case IoBuiltin(nm) -> match v.kind {
+                      case XLocal(l) -> {
+                        if nm == "withMutPointer" and l.id == id {
+                          hit.add(true)
+                        }
+                      }
+                      case _ -> ()
+                    }
+                    case _ -> ()
+                  }
+                  case _ -> ()
+                }
+              }
+            }
+          }
+        }
+        case _ -> ()
+      }
+      None
+    },
+    { e: TExpr -> e }
+  )
+  val _ = TirWalk.walkExpr(w, body)
+  hit.count > 0
+}
+
 /// A lambda: a closure object holding the function pointer and the captured values (by
 /// value; a reference is retained, and released by the object's destructor).  The body is a
 /// function of its own, lowered like any other with the captures read from the environment.
@@ -3461,7 +3534,9 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   for cap in captures {
     match cap.mode {
       case CmByValue -> ()
-      case CmByRef -> return unsupported(c, "a lambda that mutates a captured variable")
+      case CmByRef -> if lambdaWritesLocal(body, cap.local.id) {
+        return unsupported(c, "a lambda that mutates a captured variable")
+      }
     }
     match mapGet(c.slots, cap.local.id) {
       case Some(sl) -> {
@@ -3762,6 +3837,33 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     }
     c.insns.add(NBr(label = okL))
     startBlock(c, okL)
+    return unitVal()
+  }
+  // `nativeLoadByte(p, offset)` and `nativeStoreByte(p, offset, value)` (D161): the byte at `p + offset`.
+  if (name == "nativeLoadByte" and ins.count == 2) or (name == "nativeStoreByte" and ins.count == 3) {
+    val p = borrow(c, lowerExpr(c, ins[0]))
+    if nTypeToIrString(p.ty) != nTypeToIrString(NPtr(pointee = NI8)) {
+      return unsupported(c, name + " on a pointer that is not a NativePtr[Byte]")
+    }
+    val off = borrow(c, lowerExpr(c, ins[1]))
+    val wideOff = if isI64N(off.ty) {
+      off.value
+    } else {
+      val w = tmp(c)
+      c.insns.add(NSExt(dest = w, fromTy = off.ty, value = off.value, toTy = NI64))
+      NLocal(name = w)
+    }
+    val addr = tmp(c)
+    val gi: List[NArg] = newList()
+    gi.add(NArg(ty = NI64, value = wideOff))
+    c.insns.add(NGEP(dest = addr, ty = NI8, ptr = p.value, indices = gi))
+    if name == "nativeLoadByte" {
+      val d = tmp(c)
+      c.insns.add(NLoad(dest = d, ty = NI8, ptr = NLocal(name = addr)))
+      return Val(ty = NI8, value = NLocal(name = d))
+    }
+    val v = borrow(c, lowerExpr(c, ins[2]))
+    c.insns.add(NStore(ty = NI8, value = v.value, ptr = NLocal(name = addr)))
     return unitVal()
   }
   // The C NULL pointer as a `NativePtr[Byte]` (docs/native-plan N4.5).  Where it may be written is the mode
