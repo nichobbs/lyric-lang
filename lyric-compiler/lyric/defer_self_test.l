@@ -109,6 +109,29 @@ func deferInValueBlock(log: in List[Int]): Int {
   r
 }
 
+// `defer` inside an `async` function: the block runs on fall-off, on an early
+// `return` (D894).
+async func asyncDeferFallOff(log: in List[Int]): Int {
+  defer {
+    log.add(2)
+  }
+  defer {
+    log.add(1)
+  }
+  log.add(0)
+  10
+}
+
+async func asyncDeferEarly(log: in List[Int], flag: in Bool): Int {
+  defer {
+    log.add(9)
+  }
+  if flag {
+    return 5
+  }
+  6
+}
+
 test "multiple defers run in reverse declaration order on fall-off" {
   val log: List[Int] = newList()
   reverseOrder(log)
@@ -164,4 +187,24 @@ test "defer inside a value-producing block runs on block exit, value preserved" 
   assertEqualInt(r, 7, "branch value preserved across the deferred block")
   assertEqualInt(log.count, 1, "defer ran on block exit")
   assertEqualInt(log[0], 5, "deferred append")
+}
+
+test "defer runs in an async function on fall-off, in reverse order" {
+  val log: List[Int] = newList()
+  val r = await asyncDeferFallOff(log)
+  assertEqualInt(r, 10, "value")
+  assertEqualInt(log.count, 3, "three appends")
+  assertEqualInt(log[0], 0, "body first")
+  assertEqualInt(log[1], 1, "second defer first")
+  assertEqualInt(log[2], 2, "first defer last")
+}
+
+test "defer runs in an async function on an early return" {
+  val log1: List[Int] = newList()
+  assertEqualInt(await asyncDeferEarly(log1, true), 5, "early value")
+  assertEqualInt(log1.count, 1, "defer ran on return")
+  assertEqualInt(log1[0], 9, "deferred append")
+  val log2: List[Int] = newList()
+  assertEqualInt(await asyncDeferEarly(log2, false), 6, "fall-through value")
+  assertEqualInt(log2[0], 9, "defer ran on fall-through")
 }

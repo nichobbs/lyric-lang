@@ -3326,8 +3326,14 @@ func assembleFn(
   }
   val all: List[NInsn] = newList()
   all.add(NLabel(name = "entry"))
+  // A deferred block is lowered once per exit of its scope, so its locals are declared again with the
+  // same slot name; the copies never run together, and one slot serves them.
+  val declared: Map[String, Bool] = newMap()
   for a in c.allocas {
-    all.add(a)
+    match a {
+      case NAlloca(dest, _) -> if not declared.containsKey(dest) { declared.add(dest, true); all.add(a) }
+      case _ -> all.add(a)
+    }
   }
   for s in stores {
     all.add(s)
@@ -7017,9 +7023,7 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
     case TsFor(label, pat, iter, body) -> lowerFor(c, label, pat, iter, body)
     case TsBreak(label) -> jumpLoop(c, label, true)
     case TsContinue(label) -> jumpLoop(c, label, false)
-    case TsDefer(body) -> if c.coro {
-      c.problems.add("a defer in a coroutine")
-    } else {
+    case TsDefer(body) -> {
       c.defers[c.defers.count - 1].add(body)
     }
     case _ -> {
