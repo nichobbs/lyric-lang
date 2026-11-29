@@ -77,6 +77,14 @@ or TLS: register Lyric handlers with `addUnary` / `addServerStreaming`, then
 `startHandleTlsAt` with a `TlsServerConfig`. The server decodes gzip requests,
 enforces `grpc-timeout` (`DeadlineExceeded`; handlers read the time left with
 `requestTimeoutMs`) and ends a call whose handler panics with `Internal`.
+Client-streaming and bidirectional calls (docs/72 slice 9) use one handle:
+`openCall` starts the call, `sendMessage` and `halfClose` write the request,
+`receiveMessage` reads responses while sending continues, `finishClientStream`
+reads the single response of a client-streaming call, and `cancelCall` /
+`closeCall` end it. On the server, `addClientStreaming` and `addBidiStreaming`
+handlers read requests with `next()` and answer through `emit`. Both directions
+are flow controlled by the HTTP/2 windows, so neither side buffers more than its
+window.
 
 ```toml
 [dependencies]
@@ -527,7 +535,7 @@ This matrix summarises which backends are real on which target; each library's R
 | Library | Stability | .NET | JVM | Status |
 |---|---|---|---|---|
 | lyric-proto | stable | stable | stable (suite in the JVM ecosystem CI job) | D067 |
-| lyric-grpc | experimental | client + server (unary, server streaming, metadata, deadlines) + rate limiting real | client + server + rate limiting real | D068, D281, D287, D802, D804, D806 |
+| lyric-grpc | experimental | client + server (unary, server, client and bidirectional streaming, metadata, deadlines) + rate limiting real | client + server + rate limiting real | D068, D281, D287, D802, D804, D805, D806 |
 | lyric-otel | experimental | recording + OTLP/HTTP export (traces, metrics) real | recording + OTLP/HTTP export (traces, metrics) real | D055, D069 |
 | lyric-mq | experimental | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | D056, D552 |
 | lyric-mail | stable | `smtp`, `ses`, `sendgrid` real | `smtp`, `ses`, `sendgrid` real | D062; `targets = ["dotnet", "jvm"]` |

@@ -1,6 +1,8 @@
 //! Grpc — gRPC client and server API.
 //! Stability: @experimental. The client (openChannel/openChannelWith/closeChannel,
-//! callUnary, openServerStream/nextMessage/closeStream, checkRateLimit) is real
+//! callUnary, openServerStream/nextMessage/closeStream, and the client-streaming and
+//! bidirectional calls openCall/sendMessage/halfClose/receiveMessage/finishClientStream/
+//! cancelCall/closeCall/callClientStreaming, checkRateLimit) is real
 //! on both targets and tested end to end against in-process gRPC servers. Server hosting
 //! (start/startTls/startHandle/startHandleAt/startHandleTlsAt/stop) is pure Lyric on
 //! both targets (`Grpc.Server`, docs/72 slice 8).
@@ -223,6 +225,87 @@ ref record RateTable {
   entries: Map[String, RateEntry]
 }
 
+// ─── Client: client-streaming and bidirectional calls ────────────────────────
+/// Start a client-streaming or bidirectional call (the same handle serves
+/// both): the request headers are sent now, the request stays open until
+/// `halfClose`, and the response is read with `receiveMessage` while messages
+/// are still being sent. `opts.timeoutMs` is the deadline for the whole call.
+///
+///   val call = Grpc.openCall(ch, "svc.Name", "Chat", Grpc.defaultOptions()).unwrap()
+///   Grpc.sendMessage(call, hello)         // Ok(true): written
+///   Grpc.receiveMessage(call)             // a response, while the request is open
+///   Grpc.halfClose(call)                  // no more requests
+///   Grpc.receiveMessage(call)             // ... until Ok(None), the clean end
+///   Grpc.closeCall(call)                  // always
+///
+/// A client-streaming call is the same with one response: `finishClientStream`
+/// half-closes and returns it. Sending and receiving may be two threads (one
+/// sender and one receiver at a time); `cancelCall` and `closeCall` may be
+/// called from any thread. Sends block on the server's flow-control window and
+/// reads on the server; the call's deadline, `cancelCall` and a lost
+/// connection end both. A call with a streamed request is never retried.
+@stable(since = "0.2")
+pub func openCall(
+  channel: in GrpcChannel, service: in String, method: in String, opts: in GrpcCallOptions
+): Result[GrpcCall, GrpcStatus] {
+  return Grpc.Client.openCall(channel, service, method, opts)
+}
+
+/// Send one request message. `Ok(true)`: written. `Ok(false)`: the call has
+/// already ended (the server answered early or failed it, it was cancelled or
+/// timed out): stop sending and read `receiveMessage` for the final status.
+/// `Err`: a send after `halfClose`, or on a closed call.
+@stable(since = "0.2")
+pub func sendMessage(call: in GrpcCall, payload: in slice[Byte]): Result[Bool, GrpcStatus] {
+  return Grpc.Client.sendMessage(call, payload)
+}
+
+/// End the request stream; the response is still read. Idempotent.
+@stable(since = "0.2")
+pub func halfClose(call: in GrpcCall): Unit {
+  Grpc.Client.halfClose(call)
+}
+
+/// The next response message: `Ok(Some)` per message, `Ok(None)` at a clean
+/// end, `Err` with the final status otherwise (once; later reads are `Ok(None)`).
+@stable(since = "0.2")
+pub func receiveMessage(call: in GrpcCall): Result[Option[slice[Byte]], GrpcStatus] {
+  return Grpc.Client.receiveMessage(call)
+}
+
+/// Half-close the request and return the one response message of a
+/// client-streaming call, or its failure.
+@stable(since = "0.2")
+pub func finishClientStream(call: in GrpcCall): Result[slice[Byte], GrpcStatus] {
+  return Grpc.Client.finishClientStream(call)
+}
+
+/// Cancel the call from any thread; reads then return `Cancelled`.
+@stable(since = "0.2")
+pub func cancelCall(call: in GrpcCall): Unit {
+  Grpc.Client.cancelCall(call)
+}
+
+/// Cancel (if still running) and release the call. Always call it when done.
+@stable(since = "0.2")
+pub func closeCall(call: in GrpcCall): Unit {
+  Grpc.Client.closeCall(call)
+}
+
+/// A blocking client-streaming call: send every message of `requests`, half-close
+/// and return the one response.
+@stable(since = "0.2")
+pub func callClientStreaming(
+  channel: in GrpcChannel,
+  service: in String,
+  method: in String,
+  requests: in slice[slice[Byte]],
+  opts: in GrpcCallOptions,
+): Result[slice[Byte], GrpcStatus] {
+  return Grpc.Client.callClientStreaming(channel, service, method, requests, opts)
+}
+
+// ─── Server: rate-limit wrapper ───────────────────────────────────────────────
 val rateTable: RateTable = RateTable(guard = newMutex(), entries = newMap())
 
 // Keyed on the whole configuration, not the method alone: two instantiations
@@ -397,6 +480,44 @@ pub func addServerStreaming(
   requires: not hasRoute(registry, service, method)
 {
   val route = GrpcRoute(service = service, method = method, handler = GrpcHandler.ServerStreaming(handle = handler))
+  return ServiceRegistry(routes = concat(registry.routes, [route]))
+}
+
+/// Register a client-streaming RPC method: `handler` reads the request stream
+/// with `next` (`Ok(None)` once the client half-closed, `Err` when the call can
+/// no longer be read) and returns the one response message or the status to
+/// fail with. See `GrpcHandler` for the exact rules.
+@stable(since = "0.2")
+pub func addClientStreaming(
+  registry: in ServiceRegistry,
+  service: in String,
+  method: in String,
+  handler: in (() -> Result[Option[slice[Byte]], GrpcStatus], slice[GrpcMetadataEntry]) -> Result[slice[Byte], GrpcStatus],
+): ServiceRegistry
+  requires: service.length > 0
+  requires: method.length > 0
+  requires: not hasRoute(registry, service, method)
+{
+  val route = GrpcRoute(service = service, method = method, handler = GrpcHandler.ClientStreaming(handle = handler))
+  return ServiceRegistry(routes = concat(registry.routes, [route]))
+}
+
+/// Register a bidirectional-streaming RPC method: `handler` reads the request
+/// stream with `next` and sends response messages through `emit` (`false` once
+/// the call is over), in any interleaving, and returns `Ok(())` to finish or the
+/// status to fail with. See `GrpcHandler` for the exact rules.
+@stable(since = "0.2")
+pub func addBidiStreaming(
+  registry: in ServiceRegistry,
+  service: in String,
+  method: in String,
+  handler: in (() -> Result[Option[slice[Byte]], GrpcStatus], slice[GrpcMetadataEntry], (slice[Byte]) -> Bool) -> Result[Unit, GrpcStatus],
+): ServiceRegistry
+  requires: service.length > 0
+  requires: method.length > 0
+  requires: not hasRoute(registry, service, method)
+{
+  val route = GrpcRoute(service = service, method = method, handler = GrpcHandler.Bidi(handle = handler))
   return ServiceRegistry(routes = concat(registry.routes, [route]))
 }
 
