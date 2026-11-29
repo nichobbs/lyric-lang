@@ -93,11 +93,15 @@ ref record Rpc {
   base: List[HeaderField]
   framed: slice[Byte]
   deadlineNanos: Long
+  requestStreaming: Bool
+  compress: Bool
+  sendGuard: Mutex
   var call: Option[H2Call]
   var rs: RespState
   var attempts: Int
   var delivered: Int
   var finished: Bool
+  var sendClosed: Bool
 }
 
 ref record Registry {
@@ -621,6 +625,9 @@ func startAttempt(rpc: in Rpc): Unit {
     }
     case AcquiredCall(call) -> {
       rpc.call = Some(value = call)
+      if rpc.requestStreaming {
+        return
+      }
       match h2SendBody(call, rpc.framed, true) {
         case Ok(_) -> ()
         case Err(H2BodyCallFailed(f)) -> failRpc(rpc, f)
@@ -692,7 +699,13 @@ union Step {
 
 func canRetry(rpc: in Rpc): Bool {
   match rpc.rs.failure {
-    case Some(f) -> h2FailureIsRetrySafe(f) and rpc.attempts < 2 and rpc.delivered == 0 and not rpc.finished
+    case Some(f) -> {
+      if rpc.requestStreaming {
+        false
+      } else {
+        h2FailureIsRetrySafe(f) and rpc.attempts < 2 and rpc.delivered == 0 and not rpc.finished
+      }
+    }
     case None -> false
   }
 }
@@ -822,6 +835,7 @@ func newRpc(
   method: in String,
   payload: in slice[Byte],
   opts: in GrpcCallOptions,
+  requestStreaming: in Bool,
 ): Result[Rpc, GrpcStatus] {
   val base: List[HeaderField] = match buildBase(pool, service, method, opts) {
     case Ok(b) -> b
@@ -845,11 +859,15 @@ func newRpc(
       base = base,
       framed = framed,
       deadlineNanos = deadline,
+      requestStreaming = requestStreaming,
+      compress = opts.compression == GrpcCompression.Gzip,
+      sendGuard = newMutex(),
       call = None,
       rs = newRespState(pool.opts.maxReceiveMessageBytes),
       attempts = 0,
       delivered = 0,
-      finished = false
+      finished = false,
+      sendClosed = false
     )
   )
 }
@@ -867,12 +885,20 @@ pub func callUnary(
     case Some(p) -> p
     case None -> return Err(error = closedStatus())
   }
-  val rpc: Rpc = match newRpc(pool, service, method, payload, opts) {
+  val rpc: Rpc = match newRpc(pool, service, method, payload, opts, false) {
     case Ok(r) -> r
     case Err(st) -> return Err(error = st)
   }
   startAttempt(rpc)
-  val outcome: Result[slice[Byte], GrpcStatus] = match rpcNext(rpc) {
+  val outcome = unaryOutcome(rpc)
+  releaseRpc(rpc)
+  outcome
+}
+
+// The one response message of a call that must have exactly one, or the call's
+// failure; shared by unary and client-streaming calls.
+func unaryOutcome(rpc: in Rpc): Result[slice[Byte], GrpcStatus] {
+  match rpcNext(rpc) {
     case StepMessage(first) -> match rpcNext(rpc) {
       case StepMessage(_) -> {
         finishRpc(rpc, status(GrpcStatusCode.Internal, "the server sent more than one response message"))
@@ -894,8 +920,6 @@ pub func callUnary(
       }
     }
   }
-  releaseRpc(rpc)
-  outcome
 }
 
 // ─── Server streaming ────────────────────────────────────────────────────────
@@ -913,7 +937,7 @@ pub func openServerStream(
     case Some(p) -> p
     case None -> return Err(error = closedStatus())
   }
-  val rpc: Rpc = match newRpc(pool, service, method, payload, opts) {
+  val rpc: Rpc = match newRpc(pool, service, method, payload, opts, false) {
     case Ok(r) -> r
     case Err(st) -> return Err(error = st)
   }
@@ -983,4 +1007,209 @@ pub func channelConnectionCount(channel: in GrpcChannel): Int {
       n
     }
   }
+}
+
+// ─── Client-streaming and bidirectional calls ───────────────────────────────
+// One handle, `GrpcCall`, serves both: on the wire they are the same (HEADERS,
+// then DATA both ways, then each side's end of stream); a client-streaming call
+// is the one that reads a single response message. The sender and the receiver
+// may be two threads: `sendMessage`/`halfClose` take `sendGuard` (one sender at
+// a time, in order), `receiveMessage` is read by one thread at a time, and
+// `cancelCall`/`closeCall` may be called from any thread.
+//
+// Backpressure both ways comes from the HTTP/2 driver: a send blocks while the
+// server's windows are empty, and the server is stalled at the stream window
+// (`H2ClientOptions.streamWindow`, 1 MiB) while `receiveMessage` is not called.
+// A call with a streamed request is never retried: its earlier messages cannot
+// be replayed.
+func lookupCallRpc(call: in GrpcCall): Option[Rpc] {
+  lock(registry.guard)
+  val found = mapGet(registry.streams, Types.callHandleId(call))
+  unlock(registry.guard)
+  found
+}
+
+func callClosed(): GrpcStatus {
+  status(GrpcStatusCode.FailedPrecondition, "the call is closed")
+}
+
+/// Start a client-streaming or bidirectional call: the request headers go out
+/// now and the request stays open until `halfClose`. A failure that only shows
+/// once the server is involved (an unreachable server, a deadline) comes from
+/// `sendMessage` (as `false`) and from `receiveMessage`. `opts.timeoutMs` is
+/// the deadline for the whole call, sends included.
+pub func openCall(
+  channel: in GrpcChannel, service: in String, method: in String, opts: in GrpcCallOptions
+): Result[GrpcCall, GrpcStatus] {
+  val pool: ChannelState = match lookupPool(channel) {
+    case Some(p) -> p
+    case None -> return Err(error = closedStatus())
+  }
+  val none: slice[Byte] = []
+  val rpc: Rpc = match newRpc(pool, service, method, none, opts, true) {
+    case Ok(r) -> r
+    case Err(st) -> return Err(error = st)
+  }
+  startAttempt(rpc)
+  lock(registry.guard)
+  registry.nextId = registry.nextId + 1
+  val id = registry.nextId
+  registry.streams.add(id, rpc)
+  unlock(registry.guard)
+  Ok(value = Types.wrapCallHandle(id))
+}
+
+/// Send one request message. `Ok(true)`: the message was written (it may still
+/// be in flight). Blocks while the server's flow-control window is empty.
+/// `Ok(false)`: the call has already ended (the server answered early, it was
+/// cancelled, its deadline passed or the connection was lost): stop sending
+/// and read `receiveMessage` for the call's final status. `Err`: the caller's
+/// mistake, a closed call or a send after `halfClose`.
+pub func sendMessage(call: in GrpcCall, payload: in slice[Byte]): Result[Bool, GrpcStatus] {
+  val rpc: Rpc = match lookupCallRpc(call) { case Some(r) -> r; case None -> return Err(error = callClosed()) }
+  lock(rpc.sendGuard)
+  defer {
+    unlock(rpc.sendGuard)
+  }
+  if rpc.sendClosed {
+    return Err(error = status(GrpcStatusCode.FailedPrecondition, "the request stream is half-closed"))
+  }
+  if rpc.finished {
+    return Ok(value = false)
+  }
+  val framed = if rpc.compress { frameMessage(compressMessage(payload), true) } else { frameMessage(payload, false) }
+  match rpc.call {
+    case None -> Ok(value = false)
+    case Some(c) -> match h2SendBody(c, framed, false) {
+      case Ok(_) -> Ok(value = true)
+      case Err(_) -> Ok(value = false)
+    }
+  }
+}
+
+/// End the request stream: the server sees the end of the request after the
+/// messages already sent. Idempotent; the response is still read afterwards.
+pub func halfClose(call: in GrpcCall): Unit {
+  match lookupCallRpc(call) {
+    case None -> ()
+    case Some(rpc) -> {
+      lock(rpc.sendGuard)
+      if not rpc.sendClosed {
+        rpc.sendClosed = true
+        if not rpc.finished {
+          match rpc.call {
+            case None -> ()
+            case Some(c) -> {
+              val empty: slice[Byte] = []
+              val _ = h2SendBody(c, empty, true)
+            }
+          }
+        }
+      }
+      unlock(rpc.sendGuard)
+    }
+  }
+}
+
+/// The next response message: `Ok(Some)` per message, `Ok(None)` at a clean
+/// end, `Err` with the call's final status otherwise (once; later reads are
+/// `Ok(None)`). Blocks until a message, the end or a failure arrives, which a
+/// deadline, `cancelCall` and a lost connection all guarantee.
+pub func receiveMessage(call: in GrpcCall): Result[Option[slice[Byte]], GrpcStatus] {
+  match lookupCallRpc(call) {
+    case None -> Ok(value = None)
+    case Some(rpc) -> {
+      if rpcFinished(rpc) {
+        return Ok(value = None)
+      }
+      match rpcNext(rpc) {
+        case StepMessage(m) -> Ok(value = Some(value = m))
+        case StepEnd(st) -> {
+          releaseRpc(rpc)
+          if st.code == GrpcStatusCode.Ok {
+            Ok(value = None)
+          } else {
+            Err(error = st)
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Half-close the request and read the single response message of a
+/// client-streaming call: `Ok(message)`, or the call's failure (a server that
+/// sends no message or more than one is `Internal`).
+pub func finishClientStream(call: in GrpcCall): Result[slice[Byte], GrpcStatus] {
+  match lookupCallRpc(call) {
+    case None -> Err(error = callClosed())
+    case Some(rpc) -> {
+      halfClose(call)
+      if rpcFinished(rpc) {
+        return Err(error = status(GrpcStatusCode.FailedPrecondition, "the call's response was already read"))
+      }
+      val outcome = unaryOutcome(rpc)
+      releaseRpc(rpc)
+      outcome
+    }
+  }
+}
+
+/// Cancel the call from any thread (RST_STREAM CANCEL): a blocked
+/// `sendMessage` returns `Ok(false)` and `receiveMessage` returns `Cancelled`.
+/// The handle stays valid until `closeCall`.
+pub func cancelCall(call: in GrpcCall): Unit {
+  match lookupCallRpc(call) {
+    case None -> ()
+    case Some(rpc) -> {
+      match rpc.call {
+        case Some(c) -> h2Cancel(c)
+        case None -> ()
+      }
+    }
+  }
+}
+
+/// Cancel (if still running) and release the call; closing twice is a no-op.
+pub func closeCall(call: in GrpcCall): Unit {
+  lock(registry.guard)
+  val found = mapGet(registry.streams, Types.callHandleId(call))
+  val _ = registry.streams.remove(Types.callHandleId(call))
+  unlock(registry.guard)
+  match found {
+    case Some(rpc) -> releaseRpc(rpc)
+    case None -> ()
+  }
+}
+
+/// A blocking client-streaming call: send every message of `requests`, end the
+/// request and read the one response.
+pub func callClientStreaming(
+  channel: in GrpcChannel,
+  service: in String,
+  method: in String,
+  requests: in slice[slice[Byte]],
+  opts: in GrpcCallOptions,
+): Result[slice[Byte], GrpcStatus] {
+  val call: GrpcCall = match openCall(channel, service, method, opts) {
+    case Ok(c) -> c
+    case Err(st) -> return Err(error = st)
+  }
+  var open = true
+  var i = 0
+  while open and i < requests.length {
+    match sendMessage(call, requests[i]) {
+      case Ok(sent) -> {
+        open = sent
+      }
+      case Err(st) -> {
+        closeCall(call)
+        return Err(error = st)
+      }
+    }
+    i = i + 1
+  }
+  val outcome = finishClientStream(call)
+  closeCall(call)
+  outcome
 }

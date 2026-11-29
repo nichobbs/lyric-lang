@@ -5541,7 +5541,16 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
   }
   match mapGet(tbl.methodCallByNode, e.nodeId) {
     case Some(site) -> match mapGet(tbl.calleeByNode, e.nodeId) {
-      case Some(sym) -> return buildMethodCall(env, e, ty, sym, site, fn, args)
+      case Some(sym) -> {
+        // `m.map[Int](5)`: the type arguments are read from the checker's record of the call
+        // (`genericArgsByNode`), so the member is the callee (#9517).
+        val member: Expr = match fn.kind {
+          case EIndex(inner, _) -> if isMemberExpr(inner) { inner } else { fn }
+          case ETypeApp(inner, _) -> if isMemberExpr(inner) { inner } else { fn }
+          case _ -> fn
+        }
+        return buildMethodCall(env, e, ty, sym, site, member, args)
+      }
       case None -> ()
     }
     case None -> ()
