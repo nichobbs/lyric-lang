@@ -878,6 +878,44 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/cb_tir.ll" lyric-rt/
 diff -u "$work/cb_tir.out" "$work/cb_asan.out"
 echo "callbacks under AddressSanitizer: clean"
 
+# `==` and `!=` on unions (docs/70 phase 4a, D892): through the synthesised `<union>.eq` the AST path uses; every function from
+# TIR, the same output as the AST path, then under AddressSanitizer (a heap union holds a `String`).
+uesrc=scripts/ci/native-via-tir/unioneq.l
+"$lyric_bin" build --target native --no-via-tir "$uesrc" -o "$work/ue_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$uesrc" -o "$work/ue_tir" 2> "$work/ue_census.txt" >/dev/null
+cat "$work/ue_census.txt"
+"$work/ue_ast" > "$work/ue_ast.out"
+"$work/ue_tir" > "$work/ue_tir.out"
+diff -u "$work/ue_ast.out" "$work/ue_tir.out"
+printf 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\n' | diff -u - "$work/ue_tir.out"
+if grep -q '^  fallback:' "$work/ue_census.txt"; then
+  echo "::error::unioneq.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/ue_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/ue_asan"
+"$work/ue_asan" > "$work/ue_asan.out"
+diff -u "$work/ue_tir.out" "$work/ue_asan.out"
+echo "union equality under AddressSanitizer: clean"
+
+# A call of an `async` interface method (docs/70 phase 4a, D893): the vtable slot returns the task, awaited at the call from a
+# synchronous function and from a coroutine; every function from TIR, the same output as the AST path, then under AddressSanitizer.
+aisrc=scripts/ci/native-via-tir/asynciface.l
+"$lyric_bin" build --target native --no-via-tir "$aisrc" -o "$work/ai_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$aisrc" -o "$work/ai_tir" 2> "$work/ai_census.txt" >/dev/null
+cat "$work/ai_census.txt"
+"$work/ai_ast" > "$work/ai_ast.out"
+"$work/ai_tir" > "$work/ai_tir.out"
+diff -u "$work/ai_ast.out" "$work/ai_tir.out"
+printf 'hi a\nnote c\nhi b42\n' | diff -u - "$work/ai_tir.out"
+if grep -q '^  fallback:' "$work/ai_census.txt"; then
+  echo "::error::asynciface.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/ai_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/ai_asan"
+"$work/ai_asan" > "$work/ai_asan.out"
+diff -u "$work/ai_tir.out" "$work/ai_asan.out"
+echo "async interface methods under AddressSanitizer: clean"
+
 # Constructs the TIR lowering keeps on the AST path (docs/70 phase 4a, D859): the same output as the AST build, and
 # each fallback is reported with its reason, so a silent change of what the TIR path covers fails here.
 ksrc=scripts/ci/native-via-tir/keptast.l
@@ -988,19 +1026,21 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/gg_tir.ll" lyric-rt/
 diff -u "$work/gg_tir.out" "$work/gg_asan.out"
 echo "generic interface impl for a generic record under AddressSanitizer: clean"
 
-# An impl of a generic interface whose target is not a generic record applied to the impl's own parameters
-# (`impl[T] Holder[T] for Wrap[T]` over a generic union) is not laid out: the build stops with N0105 rather than producing a
-# program whose interface calls have no vtable.
-if "$lyric_bin" build --target native "scripts/ci/native-via-tir/genericifaces_unsupported_impl.l" -o "$work/gi_bad" 2> "$work/gi_bad.txt" >/dev/null; then
-  echo "::error::an impl of a generic interface for an unsupported generic target built on native"
-  exit 1
-fi
-grep -q 'N0105' "$work/gi_bad.txt" || {
-  echo "::error::expected N0105 for an impl of a generic interface for an unsupported generic target"
-  cat "$work/gi_bad.txt"
-  exit 1
-}
-echo "generic interface impl for an unsupported generic target: N0105"
+# An impl of a generic interface over a generic union (`impl[T] Holder[T] for Wrap[T]`, D891): the union is a heap object, its
+# vtable is laid out per instance as a generic record's is.  Called through the interface at two instantiations, on the
+# union value and as an inherited default; the same output from both paths, then under AddressSanitizer.
+guisrc=scripts/ci/native-via-tir/genericifaces_union_impl.l
+"$lyric_bin" build --target native --no-via-tir "$guisrc" -o "$work/gu_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$guisrc" -o "$work/gu_tir" 2> "$work/gu_census.txt" >/dev/null
+cat "$work/gu_census.txt"
+"$work/gu_ast" > "$work/gu_ast.out"
+"$work/gu_tir" > "$work/gu_tir.out"
+diff -u "$work/gu_ast.out" "$work/gu_tir.out"
+printf '4\n9\n14\nab!\n4\n' | diff -u - "$work/gu_tir.out"
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/gu_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/gu_asan"
+"$work/gu_asan" > "$work/gu_asan.out"
+diff -u "$work/gu_tir.out" "$work/gu_asan.out"
+echo "generic interface impl for a generic union under AddressSanitizer: clean"
 
 # A by-value record (all-scalar fields) used as an interface it implements (#9477): copied into a `__box<R>` the
 # interface value owns, whose vtable slots are thunks.  Plain and generic interfaces, called through the interface and

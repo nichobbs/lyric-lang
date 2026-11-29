@@ -429,6 +429,8 @@ pub record TirIfaceMethod {
   paramTys: List[NType]
   retTy: NType
   plain: Bool
+  /// The result type of an `async` method: its vtable slot returns the task handle, awaited at the call.
+  asyncElem: Option[NType] = None
 }
 
 /// An interface as the code generator laid it out: the heap box pointer (`{ header, obj,
@@ -586,6 +588,9 @@ record LCtx {
   globalPrefix: String
   /// The reference locals live in each open lexical scope, released when it closes.
   refScopes: List[List[Slot]]
+  /// The `defer` blocks registered in each open lexical scope (parallel to `refScopes`), run in reverse
+  /// order at every exit from the scope before its references are released.
+  defers: List[List[TExpr]]
   /// The owned references passed on as borrowed operands in each open statement, released
   /// when it ends.
   temps: List[List[Val]]
@@ -842,6 +847,30 @@ func borrow(c: in LCtx, v: in Val): Val {
 
 func pushRefScope(c: in LCtx): Unit {
   c.refScopes.add(newList())
+  c.defers.add(newList())
+}
+
+/// Run scope `idx`'s pending `defer` blocks in reverse declaration order, before the scope's references
+/// are released.  A panic aborts without running them (no unwinding on native, D-N-003).
+func runScopeDefers(c: in LCtx, idx: in Int): Unit {
+  // The scope's list is emptied while its blocks run, so a `return`, `break` or `continue` inside a deferred
+  // block leaves through the same exits without running the block it is in again; the list is put back for
+  // the scope's later exits.
+  val ds: List[TExpr] = newList()
+  for d in c.defers[idx] {
+    ds.add(d)
+  }
+  c.defers[idx].clear()
+  var i = ds.count - 1
+  while i >= 0 {
+    pushTemps(c)
+    discard(c, lowerExpr(c, ds[i]))
+    popTemps(c)
+    i = i - 1
+  }
+  for d in ds {
+    c.defers[idx].add(d)
+  }
 }
 
 func releaseSlot(c: in LCtx, slot: in Slot): Unit {
@@ -851,6 +880,7 @@ func releaseSlot(c: in LCtx, slot: in Slot): Unit {
 }
 
 func popRefScope(c: in LCtx): Unit {
+  runScopeDefers(c, c.defers.count - 1)
   val top = c.refScopes[c.refScopes.count - 1]
   var i = top.count - 1
   while i >= 0 {
@@ -858,6 +888,7 @@ func popRefScope(c: in LCtx): Unit {
     i = i - 1
   }
   c.refScopes.removeAt(c.refScopes.count - 1)
+  c.defers.removeAt(c.defers.count - 1)
 }
 
 /// Release, without closing them, every temporary and local opened since the given depths:
@@ -875,6 +906,7 @@ func releaseDownTo(c: in LCtx, scopeDepth: in Int, tempDepth: in Int): Unit {
   }
   var s = c.refScopes.count - 1
   while s >= scopeDepth {
+    runScopeDefers(c, s)
     val ss = c.refScopes[s]
     var k = ss.count - 1
     while k >= 0 {
@@ -1341,7 +1373,7 @@ pub func tirMapKeyOk(nt: in NType): Bool {
 
 func listElemOk(nt: in NType): Bool {
   match nt {
-    case NVoid -> false
+    case NVoid -> true
     case _ -> isScalarN(nt) or isRefN(nt) or isAggN(nt)
   }
 }
@@ -3021,7 +3053,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           return lowerStringBinary(c, op, a, b)
         }
         match tyToN(c.env, ins[0].ty) {
-          case Some(nt) -> if isStructN(nt) or isRefN(nt) {
+          case Some(nt) -> if (isStructN(nt) or isRefN(nt)) and isEqualityOp(op) and isSome(unionOfTy(c, ins[0].ty)) {
+            lowerUnionEq(c, op, ins[0].ty, a, b)
+          } else if isStructN(nt) or isRefN(nt) {
             unsupported(c, "an operator on " + renderTy(ins[0].ty))
           } else if nTypeToIrString(a.ty) != nTypeToIrString(b.ty) {
             unsupported(
@@ -3391,6 +3425,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     retTy = retTy,
     globalPrefix = ".tcstr." + bodyName + ".",
     refScopes = newList(),
+    defers = newList(),
     temps = newList(),
     fnName = bodyName,
     extraFns = c.extraFns,
@@ -4266,6 +4301,7 @@ func slotOf(c: in LCtx, v: in Val): NValue {
     case NI32 -> c.insns.add(NSExt(dest = d, fromTy = NI32, value = v.value, toTy = NI64))
     case NI8 -> c.insns.add(NZExt(dest = d, fromTy = NI8, value = v.value, toTy = NI64))
     case NI1 -> c.insns.add(NZExt(dest = d, fromTy = NI1, value = v.value, toTy = NI64))
+    case NVoid -> return NLitInt(v = 0i64, ty = NI64)
     case NStruct(_, _) -> return slotOfAgg(c, v)
     case NArray(_, _) -> return slotOfAgg(c, v)
     case _ -> c.insns.add(NPtrToInt(dest = d, fromTy = v.ty, value = v.value, toTy = NI64))
@@ -4304,6 +4340,7 @@ func fromBoxSlot(c: in LCtx, slot: in NValue, nt: in NType): Val {
 func fromSlot(c: in LCtx, slot: in NValue, nt: in NType): Val {
   val d = tmp(c)
   match nt {
+    case NVoid -> return unitVal()
     case NI64 -> return Val(ty = nt, value = slot)
     case NDouble -> c.insns.add(NBitcast(dest = d, fromTy = NI64, value = slot, toTy = NDouble))
     case NFloat -> {
@@ -5524,6 +5561,50 @@ func lowerBitwise(c: in LCtx, from: in String, method: in String, ins: in List[T
   Val(ty = ty, value = NLocal(name = d))
 }
 
+func isEqualityOp(op: in IntrinsicOp): Bool {
+  match op {
+    case IoEq -> true
+    case IoNeq -> true
+    case _ -> false
+  }
+}
+
+/// `a == b` and `a != b` on two borrowed values of a union: the code generator's synthesised
+/// `<union>.eq(i8*, i8*)` (the same instance, or the same case with each payload field equal by its
+/// own type's `==`), called with the operands' objects; an inline union is spilled to a stack slot
+/// first.  The function is recorded in `env.needScans` (kind `unionEq`) until the code generator
+/// has synthesised it.
+func lowerUnionEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val): Val {
+  val ul = match unionOfTy(c, ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "an equality on " + renderTy(ty))
+  }
+  val fn = match scanFnOf(c, "unionEq", ty, ul.ty) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "an equality on " + renderTy(ty) + " not yet synthesised")
+  }
+  val sa = openUnion(c, ul, a)
+  val sb = openUnion(c, ul, b)
+  val ptrTy = if ul.inline { NPtr(pointee = ul.structTy) } else { ul.ty }
+  val ra = tmp(c)
+  c.insns.add(NBitcast(dest = ra, fromTy = ptrTy, value = sa.base, toTy = i8ptr()))
+  val rb = tmp(c)
+  c.insns.add(NBitcast(dest = rb, fromTy = ptrTy, value = sb.base, toTy = i8ptr()))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = NLocal(name = ra)))
+  args.add(NArg(ty = i8ptr(), value = NLocal(name = rb)))
+  val eq = tmp(c)
+  c.insns.add(NCall(dest = eq, retTy = NI1, fn = NGlobal(name = fn), args = args))
+  match op {
+    case IoNeq -> {
+      val ne = tmp(c)
+      c.insns.add(NXor(dest = ne, ty = NI1, a = NLocal(name = eq), b = NLitInt(v = 1i64, ty = NI1)))
+      Val(ty = NI1, value = NLocal(name = ne))
+    }
+    case _ -> Val(ty = NI1, value = NLocal(name = eq))
+  }
+}
+
 /// `+`, `==`, `!=` and the orderings on two borrowed strings.
 func lowerStringBinary(c: in LCtx, op: in IntrinsicOp, a: in Val, b: in Val): Val {
   val sTy = lyricStringNType()
@@ -5755,6 +5836,22 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, args: in List[
   while k < vals.count {
     callArgs.add(NArg(ty = vals[k].ty, value = vals[k].value))
     k = k + 1
+  }
+  match m.asyncElem {
+    case Some(elem) -> {
+      // An `async` method: the slot returns the task handle, awaited here as at a direct async call.
+      val tt = match tyToN(c.env, TNamed(sym = SymbolId(id = -1), args = singleTy(e.ty))) {
+        case Some(t) -> t
+        case None -> return unsupported(c, "a task of " + renderTy(e.ty))
+      }
+      val d = tmp(c)
+      c.insns.add(NCall(dest = d, retTy = m.retTy, fn = NLocal(name = fnTyped), args = callArgs))
+      val cast = tmp(c)
+      c.insns.add(NBitcast(dest = cast, fromTy = m.retTy, value = NLocal(name = d), toTy = tt))
+      val task = borrow(c, Val(ty = tt, value = NLocal(name = cast), owned = true))
+      return unwrapTask(c, task, elem)
+    }
+    case None -> ()
   }
   match m.retTy {
     case NVoid -> {
@@ -6920,6 +7017,11 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
     case TsFor(label, pat, iter, body) -> lowerFor(c, label, pat, iter, body)
     case TsBreak(label) -> jumpLoop(c, label, true)
     case TsContinue(label) -> jumpLoop(c, label, false)
+    case TsDefer(body) -> if c.coro {
+      c.problems.add("a defer in a coroutine")
+    } else {
+      c.defers[c.defers.count - 1].add(body)
+    }
     case _ -> {
       c.problems.add("statement " + stmtKindName(s.kind))
     }
@@ -7024,6 +7126,7 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     retTy = retTy,
     globalPrefix = ".tcstr." + irName + ".",
     refScopes = newList(),
+    defers = newList(),
     temps = newList(),
     fnName = irName,
     extraFns = newList(),
