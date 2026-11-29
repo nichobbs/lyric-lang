@@ -133,6 +133,24 @@ func mCallee(c: in MCtx, s: in Subst, callee: in Callee): Callee {
   }
 }
 
+/// A call through an interface method at closed type arguments is noted for `instantiateIfaceMethods` (D901).
+func noteIfaceCallee(c: in MCtx, callee: in Callee): Unit {
+  match callee {
+    case Interface(iface, ifaceArgs, method, targs) -> {
+      if targs.count == 0 or ifaceArgs.count > 0 or anyParam(targs) {
+        return
+      }
+      val key = tyKeys(c, targs)
+      val ck = toString(iface.id) + "." + toString(method.id) + "[" + key + "]"
+      if not c.ifaceCallKeys.containsKey(ck) {
+        c.ifaceCallKeys.add(ck, true)
+        c.ifaceCalls.add(IfaceCallInfo(iface = iface, method = method, typeArgs = targs, key = key))
+      }
+    }
+    case _ -> ()
+  }
+}
+
 func mArg(c: in MCtx, s: in Subst, a: in TArg): TArg {
   match a {
     case TArgIn(v) -> TArgIn(value = mExpr(c, s, v))
@@ -576,6 +594,7 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
         argList.add(mArg(c, s, a))
       }
       val mc = mCallee(c, s, callee)
+      noteIfaceCallee(c, mc)
       match eqAtRecord(c, e, mc, argList) {
         case Some(rewritten) -> rewritten
         case None -> XCall(callee = mc, args = argList)
