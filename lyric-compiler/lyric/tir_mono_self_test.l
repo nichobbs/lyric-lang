@@ -672,14 +672,14 @@ func implMethodRows(m: in Mono): List[String] {
 
 test "an impl method with type parameters of its own is instantiated for each call through the interface (D901)" {
   val m = monoOf(
-    "package App\ninterface Mapper { func map[U](self: in Self, d: in U): U }\nrecord A { n: Int }\nrecord B { s: String }\nimpl Mapper for A { func map[U](self: in A, d: in U): U = d }\nimpl Mapper for B { func map[U](self: in B, d: in U): U = d }\nfunc run(m: in Mapper): Int = m.map[Int](5)\nfunc main(): Int = run(A(n = 1))\n"
+    "package App\ninterface Mapper { func map[U](self: in Self, d: in U): U }\nrecord A { n: Int }\nrecord B { s: String }\nimpl Mapper for A { func map[U](self: in A, d: in U): U = d }\nimpl Mapper for B { func map[U](self: in B, d: in U): U = d }\nfunc run(m: in Mapper): Int = m.map(5)\nfunc main(): Int = run(A(n = 1))\n"
   )
   assertEqualInt(m.diagnostics, 0, "the source checks")
   assertEqualInt(m.r.diags.count, 0, "no mono diagnostic")
   val rows = implMethodRows(m)
   assertEqualInt(rows.count, 2, "one row per implementor of the called method at Int: " + joinStrings(rows, "; "))
   for r in m.r.implMethodInsts {
-    assertEqualString(r.key, "Int", "the row's key is the canonical text of the type arguments")
+    assertTrue(r.key == "Int", "the row's key is the canonical text of the type arguments: " + r.key)
     assertEqualInt(r.typeArgs.count, 1, "one type argument")
   }
   assertEqualInt(
@@ -691,7 +691,7 @@ test "an impl method with type parameters of its own is instantiated for each ca
 
 test "a call met inside an instantiated impl method adds rows for its own arguments (D901)" {
   val m = monoOf(
-    "package App\ninterface Mapper { func map[U](self: in Self, d: in U): U }\nrecord A { n: Int }\nrecord B { s: String }\nfunc other(): Mapper = B(s = \"b\")\nimpl Mapper for A { func map[U](self: in A, d: in U): U {\n  val _ = other().map[String](\"s\")\n  d\n} }\nimpl Mapper for B { func map[U](self: in B, d: in U): U = d }\nfunc run(m: in Mapper): Int = m.map[Int](5)\nfunc main(): Int = run(A(n = 1))\n"
+    "package App\ninterface Mapper { func map[U](self: in Self, d: in U): U }\nrecord A { n: Int }\nrecord B { s: String }\nfunc other(): Mapper = B(s = \"b\")\nimpl Mapper for A { func map[U](self: in A, d: in U): U {\n  val _ = other().map(\"s\")\n  d\n} }\nimpl Mapper for B { func map[U](self: in B, d: in U): U = d }\nfunc run(m: in Mapper): Int = m.map(5)\nfunc main(): Int = run(A(n = 1))\n"
   )
   assertEqualInt(m.diagnostics, 0, "the source checks")
   val rows = implMethodRows(m)

@@ -160,13 +160,22 @@ func mImpl(c: in MCtx, im: in TImplDecl): TImplDecl {
       case None -> noteUnresolved(c, "generic interface impl")
     }
   }
+  // A member with type parameters of its own is replaced by its instances (one per call, D514, D901), so the block no
+  // longer declares it.
+  val kept: List[SymbolId] = newList()
+  for m in im.members {
+    val generic = match mapGet(c.decls, m.id) { case Some(d) -> d.typeParams.count > 0; case None -> false }
+    if not generic {
+      kept.add(m)
+    }
+  }
   TImplDecl(
     sym = im.sym,
     typeParams = im.typeParams,
     target = mTy(c, s, im.target),
     iface = iface,
     ifaceArgs = args,
-    members = im.members,
+    members = kept,
     span = im.span
   )
 }
