@@ -18,6 +18,7 @@ import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Verify
 import Lyric.Tir.Mono
+import Lyric.Tir.Contracts
 import Lyric.Tir.Walk
 
 record Mono {
@@ -513,4 +514,24 @@ test "a record's __eq is added once however many instances call it (D888)" {
     }
   }
   assertEqualInt(n, 1, "one declaration")
+}
+
+test "the passes that run before mono keep the record __eq functions (D888)" {
+  val src = "package App\nrecord P { x: Int, y: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) { 1 } else { 0 }\n}\n"
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  assertEqualInt(pb.eqFns.count, 1, "the builder writes P's __eq")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  val elaborated = elaborateBundle(cr.symbols.interner, bundle, true)
+  assertEqualInt(elaborated[0].eqFns.count, 1, "the contracts pass keeps it")
+  val r = monoBundle(cr.symbols.interner, elaborated)
+  var n = 0
+  for f in r.pkgs[r.pkgs.count - 1].pkg.funcs {
+    if keyOf(Mono(r = r, built = 0, total = 0, diagnostics = 0, interner = cr.symbols.interner), f.sym) == "App::P::__eq" {
+      n = n + 1
+    }
+  }
+  assertEqualInt(n, 1, "mono adds it to the instances package")
 }
