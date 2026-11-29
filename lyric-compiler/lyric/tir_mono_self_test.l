@@ -640,7 +640,7 @@ test "== through a type parameter at an instance of a generic record calls the i
 
 test "each instance of a generic record gets its own equality function name (D889)" {
   val m = monoOf(
-    "package App\nrecord Box[T] { value: T }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(Box(value = 1), Box(value = 1)) and same(Box(value = 1L), Box(value = 1L)) and same(Box(value = \"a\"), Box(value = \"a\")) and same(Box(value = Box(value = 2)), Box(value = Box(value = 2))) { 1 } else { 0 }\n}\n"
+    "package App\nrecord Box[T] { value: T }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(Box(value = 1), Box(value = 1)) and same(Box(value = 1i64), Box(value = 1i64)) and same(Box(value = \"a\"), Box(value = \"a\")) and same(Box(value = Box(value = 2)), Box(value = Box(value = 2))) { 1 } else { 0 }\n}\n"
   )
   assertClean(m, "four instances")
   val eqs = eqFnKeysContaining(m, "__lyric_eq_Box__")
