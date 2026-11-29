@@ -1004,6 +1004,30 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
         }
       }
     }
+    case TExtern(h) -> {
+      // `List[Int]` and `Map[K, V]` are the extern `List<T>` and `Dictionary<K, V>`; the AST name spells the
+      // argument as the source did, the surface name and its arguments.
+      var acc = match h.name {
+        case "System.Collections.Generic.List`1" -> "List"
+        case "System.Collections.Generic.Dictionary`2" -> "Map"
+        case n -> {
+          val tick = match Str.indexOf(n, "`") { case Some(i) -> Str.substring(n, 0, i); case None -> n }
+          match Str.lastIndexOf(tick, ".") {
+            case Some(i) -> Str.substring(tick, i + 1)
+            case None -> tick
+          }
+        }
+      }
+      for a in h.args {
+        match tirAstTypeKey(names, byInst, a) {
+          case Some(k) -> {
+            acc = acc + "_" + k
+          }
+          case None -> return None
+        }
+      }
+      Some(value = acc)
+    }
     case _ -> None
   }
 }
@@ -3119,6 +3143,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             val d = tmp(c)
             c.insns.add(NICmp(dest = d, pred = if isEqOp(op) { IEq } else { INe }, ty = a.ty, a = a.value, b = b.value))
             Val(ty = NI1, value = NLocal(name = d))
+          } else if isEqualityOp(op) and listEqOperand(c, ins[0].ty) {
+            lowerListEq(c, op, ins[0].ty, a, b)
           } else if isStructN(nt) or isRefN(nt) {
             unsupported(c, "an operator on " + renderTy(ins[0].ty))
           } else if nTypeToIrString(a.ty) != nTypeToIrString(b.ty) {
@@ -6002,6 +6028,47 @@ func isEqualityOp(op: in IntrinsicOp): Bool {
     case IoEq -> true
     case IoNeq -> true
     case _ -> false
+  }
+}
+
+/// Whether `t` is a list or slice of scalars or strings: `==` on two of them compares element by element (D172).
+func listEqOperand(c: in LCtx, t: in Ty): Bool {
+  match listElemTy(t) {
+    case Some(el) -> match tyToN(c.env, el) {
+      case Some(n) -> (isScalarN(n) or isStringN(n)) and tyLowers(c.env, t)
+      case None -> false
+    }
+    case None -> false
+  }
+}
+
+/// `a == b` and `a != b` on two borrowed lists: the code generator's synthesised element-wise `i1 eq(i8*, i8*)`
+/// (a `Double` element follows D172), recorded in `env.needScans` (kind `listEq`) until it exists.
+func lowerListEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val): Val {
+  val el = match listElemTy(ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "an equality on " + renderTy(ty))
+  }
+  val elN = match tyToN(c.env, el) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "an equality on " + renderTy(ty))
+  }
+  val fn = match scanFnOf(c, "listEq", el, elN) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "a list equality not yet synthesised")
+  }
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, a)))
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, b)))
+  val eq = tmp(c)
+  c.insns.add(NCall(dest = eq, retTy = NI1, fn = NGlobal(name = fn), args = args))
+  match op {
+    case IoNeq -> {
+      val ne = tmp(c)
+      c.insns.add(NXor(dest = ne, ty = NI1, a = NLocal(name = eq), b = NLitInt(v = 1i64, ty = NI1)))
+      Val(ty = NI1, value = NLocal(name = ne))
+    }
+    case _ -> Val(ty = NI1, value = NLocal(name = eq))
   }
 }
 
