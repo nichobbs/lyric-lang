@@ -3860,6 +3860,22 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     startBlock(c, okL)
     return unitVal()
   }
+  // `nativeKeepCallback(f)` and `nativeReleaseCallback(p)` (D229): a closure is its own userdata pointer on
+  // native, so keeping one is a retain that holds it for a C API that stores the callback, and releasing it
+  // is the matching release.
+  if name == "nativeKeepCallback" and ins.count == 1 {
+    val f = borrow(c, lowerExpr(c, ins[0]))
+    if not isRefN(f.ty) {
+      return unsupported(c, "nativeKeepCallback of a value that is no closure")
+    }
+    retainRef(c, f.ty, f.value)
+    return Val(ty = i8ptr(), value = asI8(c, f.ty, f.value))
+  }
+  if name == "nativeReleaseCallback" and ins.count == 1 {
+    val p = borrow(c, lowerExpr(c, ins[0]))
+    callRtVoid(c, "lyric_release", arg1(i8ptr(), p.value))
+    return unitVal()
+  }
   // `nativeLoadByte(p, offset)` and `nativeStoreByte(p, offset, value)` (D161): the byte at `p + offset`.
   if (name == "nativeLoadByte" and ins.count == 2) or (name == "nativeStoreByte" and ins.count == 3) {
     val p = borrow(c, lowerExpr(c, ins[0]))
@@ -6422,6 +6438,13 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
   }
 }
 
+func isNativeUserdataTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> h.name == "lyric.native.NativeUserdata"
+    case _ -> false
+  }
+}
+
 /// A closure passed as a C callback (docs/01 section 11.6): the value is the address of a ccc
 /// trampoline that takes the callback's raw parameters, with the userdata slot holding the closure,
 /// reloads the closure's code pointer and calls it with the closure and the other parameters.  The
@@ -6446,13 +6469,22 @@ func lowerCallback(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
     case None -> return unsupported(c, "a callback returning " + renderTyIn(c.env, retTy))
   }
   val rawParams: List[NType] = newList()
+  // The slot that carries the closure: the first `NativeUserdata`, else the trailing `NativePtr[Byte]` (the older
+  // spelling), as the AST path picks it; a `NativePtr[Byte]` before the end is an ordinary pointer argument.
   var udIdx = -1
+  var k = 0
+  for p in cbParams {
+    if udIdx < 0 and isNativeUserdataTy(p.ty) {
+      udIdx = k
+    }
+    k = k + 1
+  }
+  if udIdx < 0 and cbParams.count > 0 and isUserdataSlotTy(cbParams[cbParams.count - 1].ty) {
+    udIdx = cbParams.count - 1
+  }
   var i = 0
   for p in cbParams {
-    if isUserdataSlotTy(p.ty) {
-      if udIdx < 0 {
-        udIdx = i
-      }
+    if i == udIdx {
       rawParams.add(i8ptr())
     } else {
       match tyToN(c.env, p.ty) {
