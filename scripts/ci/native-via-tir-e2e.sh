@@ -155,6 +155,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/q_tir.ll" lyric-rt/b
 diff -u "$work/q_tir.out" "$work/q_asan.out"
 echo "record == through a type parameter under AddressSanitizer: clean"
 
+# `==` and `!=` on a record with identity (docs/70 phase 4a, D895): a pointer compare, written directly and at a type parameter;
+# every function from TIR, the same output as the AST path, then under AddressSanitizer.
+idsrc=scripts/ci/native-via-tir/identityeq.l
+"$lyric_bin" build --target native --no-via-tir "$idsrc" -o "$work/id_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$idsrc" -o "$work/id_tir" 2> "$work/id_census.txt" >/dev/null
+cat "$work/id_census.txt"
+"$work/id_ast" > "$work/id_ast.out"
+"$work/id_tir" > "$work/id_tir.out"
+diff -u "$work/id_ast.out" "$work/id_tir.out"
+printf 'false\ntrue\nfalse\ntrue\ntrue\nfalse\n5\n' | diff -u - "$work/id_tir.out"
+if grep -q '^  fallback:' "$work/id_census.txt"; then
+  echo "::error::identityeq.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/id_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/id_asan"
+"$work/id_asan" > "$work/id_asan.out"
+diff -u "$work/id_tir.out" "$work/id_asan.out"
+echo "identity record == under AddressSanitizer: clean"
+
 # Enums (docs/70 phase 4a): an enum is its ordinal and a case pattern compares it.
 esrc=scripts/ci/native-via-tir/enums.l
 "$lyric_bin" build --target native --no-via-tir "$esrc" -o "$work/e_ast" >/dev/null
