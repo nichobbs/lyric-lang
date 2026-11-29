@@ -741,6 +741,8 @@ func noteFieldDefaultExprs(
             }
           }
           val w = match want { case Some(x) -> x; case None -> return }
+          // A bare `None` or `[]` default has no type of its own: the field's type settles it.
+          settleHole(env, dx, w)
           val built = match buildExpr(env, dx) { case Some(t) -> t; case None -> return }
           val fitted = if tyEq(built.ty, w) {
             built

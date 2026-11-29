@@ -431,6 +431,17 @@ test "T.default() at a record with a non-literal default is the construction wit
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
+test "T.default() at a record whose default is a bare None is the construction (D902)" {
+  val m = genericDefaultOf(
+    "record Opt {\n  o: Option[Int] = None\n  n: Int = seven()\n}",
+    "Opt(o = Some(value = 1), n = 2)"
+  )
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(countBuiltinNamed(m, "default"), 0, "constructed, not left as the built-in")
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
 test "T.default() at a record mixing a literal default, an expression default and no default (D902)" {
   val m = genericDefaultOf(
     "record Mix {\n  a: Int = 5\n  b: Int = seven()\n  label: String\n  flag: Bool\n}",
