@@ -431,10 +431,10 @@ test "T.default() at a record with a non-literal default is the construction wit
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
-test "T.default() at a record whose default is a bare None is the construction (D902)" {
+test "T.default() at a record whose default is a bare generic union case is the construction (D902)" {
   val m = genericDefaultOf(
-    "record Opt {\n  o: Option[Int] = None\n  n: Int = seven()\n}",
-    "Opt(o = Some(value = 1), n = 2)"
+    "union Maybe[T] {\n  case Nada\n  case Got(v: T)\n}\nrecord Opt {\n  o: Maybe[Int] = Nada\n  n: Int = seven()\n}",
+    "Opt(o = Got(v = 1), n = 2)"
   )
   assertEqualInt(m.built, m.total, "every body builds")
   assertEqualInt(countBuiltinNamed(m, "default"), 0, "constructed, not left as the built-in")
