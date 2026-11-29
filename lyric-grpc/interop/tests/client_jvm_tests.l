@@ -1,11 +1,11 @@
 //! tests/client_jvm_tests.l — the gRPC client against a real server on
 //! `--target jvm` (#8527, #5409).
 //!
-//! The JVM twin of `client_dotnet_tests.l`: every test drives the public
-//! `Grpc.*` client API (`Grpc.Kernel.Jvm`'s grpc-java binding) over loopback
-//! to an in-process grpc-java `Server` built here from the same grpc-java
-//! classes the client uses, with a pass-through marshaller so the wire bytes
-//! are exactly what the test sends. Declaring `extern`s in a test file is a
+//! The JVM twin of `client_dotnet_tests.l`: every test drives the public `Grpc.*`
+//! client API (the pure-Lyric `Grpc.Client`, D802) over loopback to an
+//! in-process grpc-java `Server` built here from grpc-java classes, with a
+//! pass-through marshaller so the wire bytes are exactly what the test sends:
+//! grpc-java is the independent peer. Declaring `extern`s in a test file is a
 //! documented test-only exception to the `_kernel/`-only extern rule for
 //! driving the opposite side of a real protocol.
 //!

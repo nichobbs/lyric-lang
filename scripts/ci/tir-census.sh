@@ -351,21 +351,21 @@ done
 fi
 
 if [[ "$AREAS" == *" self-tests "* ]]; then
-# The JVM kernel of lyric-grpc calls grpc-java classes through `[maven]` dependencies, and a self-test
-# that builds it (`jvm_auto_ffi_bridge_self_test.l` builds the real `lyric-grpc/lyric.toml`) resolves those
+# The JVM kernel of the lyric-grpc interop project calls grpc-java classes through `[maven]` dependencies, and a
+# self-test that builds it (`jvm_auto_ffi_bridge_self_test.l` builds the real `lyric-grpc/interop/lyric.toml`) resolves those
 # calls from the restored classpath, as a real `--target jvm` build does.  Without a restore the host metadata
 # cannot resolve them and their bodies count as unbuilt for want of a jar, not for a builder gap.  The restore needs
 # the Maven resolver (`make maven-resolver`) and network access to Maven Central; where either is missing the
 # census says so and counts those bodies as it did before.
 resolver="${LYRIC_MAVEN_RESOLVER:-$REPO_ROOT/resolver/target/lyric-resolver.jar}"
 if [[ -f "$resolver" ]]; then
-  for m in lyric-grpc; do
-    if ! LYRIC_MAVEN_RESOLVER="$resolver" "$LYRIC" restore --manifest "$REPO_ROOT/$m/lyric.toml" >"$OUT/restore-$m.txt" 2>&1; then
-      echo "NOTICE: the Maven restore of $m failed; its grpc-java bodies count as unbuilt (see below)"; tail -n 3 "$OUT/restore-$m.txt"
+  for m in lyric-grpc/interop; do
+    if ! LYRIC_MAVEN_RESOLVER="$resolver" "$LYRIC" restore --manifest "$REPO_ROOT/$m/lyric.toml" >"$OUT/restore-${m//\//-}.txt" 2>&1; then
+      echo "NOTICE: the Maven restore of $m failed; its grpc-java bodies count as unbuilt (see below)"; tail -n 3 "$OUT/restore-${m//\//-}.txt"
     fi
   done
 else
-  echo "NOTICE: no Maven resolver at $resolver (make maven-resolver); the grpc-java bodies of lyric-grpc count as unbuilt"
+  echo "NOTICE: no Maven resolver at $resolver (make maven-resolver); the grpc-java bodies of lyric-grpc/interop count as unbuilt"
 fi
 # The compiler's self-tests, one program each.
 while IFS= read -r f; do

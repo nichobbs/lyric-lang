@@ -1,32 +1,26 @@
-//! Grpc.Kernel.Jvm — JVM extern boundary for the gRPC client (grpc-java).
+//! Grpc.Interop.Jvm — the grpc-java SDK client, an independent peer for the
+//! interop tests (docs/72 slice 10, D806). Not part of lyric-grpc.
 //!
-//! Mirrors `Grpc.Kernel.Net`: a pass-through `byte[]` marshaller over
+//! Mirrors `Grpc.Interop.Net`: a pass-through `byte[]` marshaller over
 //! `io.grpc.MethodDescriptor`, `io.grpc.stub.ClientCalls` for unary and
 //! server-streaming calls, and an `io.grpc.ManagedChannel` registry keyed by
-//! the `Int` handle the platform-neutral `GrpcChannel` wraps. Every binding is
+//! the `Int` handle `netOpenChannel` returns. Every binding is
 //! an `extern type` plus JVM auto-FFI (descriptors resolved from the grpc-java
 //! JARs at compile time); there is no `extern package` block here — that form
 //! has no lowering on any target (decision D281).
 //!
-//! Server hosting is not here: `Grpc.Server` is pure Lyric on every target
-//! (docs/72 slice 8, D804), and the grpc-java `Server` this file once built is
-//! gone. grpc-java stays as a client, and as the independent peer the server
-//! tests drive. `checkRateLimit` is the pure-Lyric token bucket from `Lyric.Resilience`
-//! (the same algorithm `Web.Kernel.Runtime` uses on this target).
-//!
-//! Only active when compiled with feature = "jvm".
+//! `Grpc.Server` (lyric-grpc) is the server under test; this client is the
+//! independent peer that drives it. Only active on `--target jvm`.
 //! See docs/14-native-stdlib-plan.md for the kernel boundary contract.
-@cfg(feature = "jvm")
+@cfg(target = "jvm")
 @io
-package Grpc.Kernel.Jvm
+package Grpc.Interop.Jvm
 
 import Grpc.Types
 import Std.Core
 import Std.Collections
 import Std.String as Str
-import Std.Time
 import Std.Encoding
-import Resilience
 
 // ─── Opaque JVM types ─────────────────────────────────────────────────────────
 extern type JObject = "java.lang.Object"
@@ -181,7 +175,7 @@ func channelBuilderForTarget(target: in String): JManagedChannelBuilder = ()
 /// `https://host:port` = TLS). Like `GrpcChannel.ForAddress` on .NET this is
 /// lazy: the connection is made by the first RPC, so only a malformed address
 /// fails here.
-pub func netOpenChannel(address: in String): Result[GrpcChannel, String] {
+pub func netOpenChannel(address: in String): Result[Int, String] {
   match Types.parseAddress(address) {
     case Err(msg) -> Err(msg)
     case Ok(parsed) -> {
@@ -193,7 +187,7 @@ pub func netOpenChannel(address: in String): Result[GrpcChannel, String] {
         val ch = builder.build()
         val id = nextHandleId()
         cdPut(channelRegistry, id.toString(), ch)
-        Std.Core.Ok(Types.wrapChannelHandle(id))
+        Std.Core.Ok(id)
       } catch Bug as b {
         Err(b.message)
       }
@@ -203,15 +197,15 @@ pub func netOpenChannel(address: in String): Result[GrpcChannel, String] {
 
 /// Shut the channel down. A double close, or a handle from another run, is a
 /// no-op (the registry lookup misses).
-pub func netCloseChannel(channel: in GrpcChannel): Unit {
+pub func netCloseChannel(channel: in Int): Unit {
   var ch: JManagedChannel = default()
-  if cdRemove(channelRegistry, Types.channelHandleId(channel).toString(), ch) {
+  if cdRemove(channelRegistry, channel.toString(), ch) {
     val _ = ch.shutdownNow()
   }
 }
 
-func tryLookupChannel(channel: in GrpcChannel, ch: out JManagedChannel): Bool {
-  cdTryGetValue(channelRegistry, Types.channelHandleId(channel).toString(), ch)
+func tryLookupChannel(channel: in Int, ch: out JManagedChannel): Bool {
+  cdTryGetValue(channelRegistry, channel.toString(), ch)
 }
 
 // ─── Call plumbing ────────────────────────────────────────────────────────────
@@ -273,7 +267,7 @@ func blockingServerStreamingCall(call: in JClientCall, req: in JInputStream): JI
 /// Unary RPC. `service`/`method` are the proto names (`pkg.Service`,
 /// `Method`); a `timeoutMs` of 0 means no deadline.
 pub func netCallUnary(
-  channel: in GrpcChannel,
+  channel: in Int,
   service: in String,
   method: in String,
   payload: in slice[Byte],
@@ -296,13 +290,13 @@ pub func netCallUnary(
 
 // ─── Client: server-streaming calls ───────────────────────────────────────────
 pub func netOpenServerStream(
-  channel: in GrpcChannel,
+  channel: in Int,
   service: in String,
   method: in String,
   payload: in slice[Byte],
   timeoutMs: in Int,
   metadata: in String,
-): Result[GrpcStream, GrpcStatus] {
+): Result[Int, GrpcStatus] {
   var ch: JManagedChannel = default()
   if not tryLookupChannel(channel, ch) {
     return Err(GrpcStatus(code = GrpcStatusCode.FailedPrecondition, message = "gRPC channel is closed"))
@@ -313,7 +307,7 @@ pub func netOpenServerStream(
     val responses = blockingServerStreamingCall(call, bytesToStream(payload))
     val id = nextHandleId()
     cdPut(streamRegistry, id.toString(), StreamState(call = call, responses = responses))
-    Std.Core.Ok(Types.wrapStreamHandle(id))
+    Std.Core.Ok(id)
   } catch Bug as b {
     Err(statusFromException(b.typeName, b.message))
   }
@@ -321,9 +315,9 @@ pub func netOpenServerStream(
 
 /// Next message: `Ok(Some(bytes))`, `Ok(None)` at end of stream, `Err(status)`
 /// when the call failed. A closed or unknown stream reads as end of stream.
-pub func netNextStreamMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcStatus] {
+pub func netNextStreamMessage(stream: in Int): Result[Option[slice[Byte]], GrpcStatus] {
   var state: StreamState = default()
-  if not cdTryGetValue(streamRegistry, Types.streamHandleId(stream).toString(), state) {
+  if not cdTryGetValue(streamRegistry, stream.toString(), state) {
     return Std.Core.Ok(None)
   }
   try {
@@ -343,59 +337,10 @@ func nextMessage(it: in JIterator): JInputStream {
 
 /// Cancel the call if it is still running and drop it. Closing twice, or a
 /// stream from another run, is a no-op.
-pub func netCloseStream(stream: in GrpcStream): Unit {
+pub func netCloseStream(stream: in Int): Unit {
   var state: StreamState = default()
-  if cdRemove(streamRegistry, Types.streamHandleId(stream).toString(), state) {
+  if cdRemove(streamRegistry, stream.toString(), state) {
     val noCause: JThrowable = default()
     state.call.cancel("stream closed by client", noCause)
   }
-}
-
-// ─── Server: rate limiting ────────────────────────────────────────────────────
-ref record RateEntry {
-  var scaledTokens: Long = 0i64
-  var lastRefillMs: Long = 0i64
-}
-
-val rateLock: JLock = newLock()
-
-val rateLimitMap: JvmConcurrentDict[String, RateEntry] = newConcurrentDict[String, RateEntry]()
-
-/// Keyed on the whole configuration, not the method alone: two
-/// instantiations of the aspect over one method, or a changed environment
-/// value, must not inherit the limits of whichever created the entry first
-/// (#7247).
-func limiterKey(method: in String, requestsPerMinute: in Int, burstSize: in Int): String {
-  method + "|" + requestsPerMinute.toString() + "|" + burstSize.toString()
-}
-
-/// Consume one permit from the token bucket for `method`: it holds
-/// `requestsPerMinute + burstSize` permits, starts full and refills at
-/// `requestsPerMinute` a minute (`Resilience.takeToken`). Returns `false` when
-/// the bucket is empty.
-pub func checkRateLimit(method: in String, requestsPerMinute: in Int, burstSize: in Int): Bool
-  requires: requestsPerMinute > 0
-  requires: burstSize > 0
-{
-  val nowMs = Time.nowEpochMillis()
-  rateLock.lock()
-  defer {
-    rateLock.unlock()
-  }
-  val key = limiterKey(method, requestsPerMinute, burstSize)
-  var entry: RateEntry = default()
-  if not cdTryGetValue(rateLimitMap, key, entry) {
-    val fresh = Resilience.newTokenBucket(requestsPerMinute, burstSize, nowMs)
-    entry = RateEntry(scaledTokens = fresh.scaledTokens, lastRefillMs = fresh.lastRefillMs)
-    cdPut(rateLimitMap, key, entry)
-  }
-  val take = Resilience.takeToken(
-    Resilience.TokenBucket(scaledTokens = entry.scaledTokens, lastRefillMs = entry.lastRefillMs),
-    requestsPerMinute,
-    burstSize,
-    nowMs
-  )
-  entry.scaledTokens = take.bucket.scaledTokens
-  entry.lastRefillMs = take.bucket.lastRefillMs
-  take.allowed
 }

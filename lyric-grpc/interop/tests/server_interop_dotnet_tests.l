@@ -1,14 +1,14 @@
-//! tests/server_interop_jvm_tests.l — `Grpc.Server`, the pure-Lyric server,
-//! driven by grpc-java (docs/72 slice 8, D804).
+//! tests/server_interop_dotnet_tests.l — `Grpc.Server`, the pure-Lyric server,
+//! driven by `Grpc.Net.Client` (docs/72 slice 8, D804).
 //!
 //! The server shares no code with this client: it is the independent peer that
 //! checks the server's HTTP/2 framing, trailers, status mapping, flow control
 //! and deadline handling against a mature implementation. The client is
-//! `Grpc.Kernel.Jvm`'s binding (the `legacy-client` kernel, kept until slice 10), called
-//! directly, whatever the public `Grpc.callUnary` is built on.
-@cfg(target = "jvm")
+//! `Grpc.Interop.Net`'s binding of the SDK client, called directly: lyric-grpc's own
+//! client is not involved.
+@cfg(target = "dotnet")
 @test_module
-package Grpc.ServerInteropJvmTests
+package Grpc.ServerInteropDotnetTests
 
 import Std.Core
 import Std.Collections
@@ -17,7 +17,7 @@ import Std.Testing
 import Std.Time
 import Grpc
 import Grpc.Types
-import Grpc.Kernel.Jvm
+import Grpc.Interop.Net
 
 func bytesOf(xs: in List[Int]): slice[Byte] {
   val acc: List[Byte] = newList()
@@ -99,24 +99,24 @@ func startServer(): GrpcServerHandle {
   Grpc.startHandleAt(r, "127.0.0.1", 0)
 }
 
-func open(server: in GrpcServerHandle): GrpcChannel {
-  match Grpc.Kernel.Jvm.netOpenChannel("http://127.0.0.1:" + Grpc.serverPort(server).toString()) {
+func open(server: in GrpcServerHandle): Int {
+  match Grpc.Interop.Net.netOpenChannel("http://127.0.0.1:" + Grpc.serverPort(server).toString()) {
     case Std.Core.Ok(ch) -> ch
     case Std.Core.Err(m) -> panic("netOpenChannel failed: " + m)
   }
 }
 
 func unary(
-  ch: in GrpcChannel, method: in String, payload: in slice[Byte], timeoutMs: in Int, metadata: in String
+  ch: in Int, method: in String, payload: in slice[Byte], timeoutMs: in Int, metadata: in String
 ): Result[slice[Byte], GrpcStatus] {
-  Grpc.Kernel.Jvm.netCallUnary(ch, "test.Echo", method, payload, timeoutMs, metadata)
+  Grpc.Interop.Net.netCallUnary(ch, "test.Echo", method, payload, timeoutMs, metadata)
 }
 
 func code(st: in GrpcStatus): Int {
   statusCodeToInt(st.code)
 }
 
-test "grpc-java client: a message round-trips byte for byte, empty and larger than the flow-control window" {
+test "Grpc.Net.Client: a message round-trips byte for byte, empty and larger than the flow-control window" {
   val server = startServer()
   val ch = open(server)
   match unary(ch, "Echo", bytesOf([1, 2, 3]), 0, "") {
@@ -136,22 +136,22 @@ test "grpc-java client: a message round-trips byte for byte, empty and larger th
     }
     case Std.Core.Err(st) -> assertTrue(false, "big: " + st.message)
   }
-  Grpc.Kernel.Jvm.netCloseChannel(ch)
+  Grpc.Interop.Net.netCloseChannel(ch)
   Grpc.stop(server, 1000)
 }
 
-test "grpc-java client: request metadata reaches the handler" {
+test "Grpc.Net.Client: request metadata reaches the handler" {
   val server = startServer()
   val ch = open(server)
   match unary(ch, "Trace", bytesOf([1]), 0, "x-trace:abc123") {
     case Std.Core.Ok(r) -> assertEqualInt(r.length, 6, "x-trace is abc123")
     case Std.Core.Err(st) -> assertTrue(false, "trace: " + st.message)
   }
-  Grpc.Kernel.Jvm.netCloseChannel(ch)
+  Grpc.Interop.Net.netCloseChannel(ch)
   Grpc.stop(server, 1000)
 }
 
-test "grpc-java client: an error status, an unknown method and a handler panic map to their codes" {
+test "Grpc.Net.Client: an error status, an unknown method and a handler panic map to their codes" {
   val server = startServer()
   val ch = open(server)
   match unary(ch, "Fail", bytesOf([1]), 0, "") {
@@ -176,11 +176,11 @@ test "grpc-java client: an error status, an unknown method and a handler panic m
     case Std.Core.Ok(_) -> ()
     case Std.Core.Err(st) -> assertTrue(false, "the server stopped serving after a panic: " + st.message)
   }
-  Grpc.Kernel.Jvm.netCloseChannel(ch)
+  Grpc.Interop.Net.netCloseChannel(ch)
   Grpc.stop(server, 1000)
 }
 
-test "grpc-java client: a deadline shorter than the handler is DEADLINE_EXCEEDED, and the channel stays usable" {
+test "Grpc.Net.Client: a deadline shorter than the handler is DEADLINE_EXCEEDED, and the channel stays usable" {
   val server = startServer()
   val ch = open(server)
   val started = Std.Time.nowEpochMillis()
@@ -193,20 +193,20 @@ test "grpc-java client: a deadline shorter than the handler is DEADLINE_EXCEEDED
     case Std.Core.Ok(_) -> ()
     case Std.Core.Err(st) -> assertTrue(false, "the channel is unusable after a deadline: " + st.message)
   }
-  Grpc.Kernel.Jvm.netCloseChannel(ch)
+  Grpc.Interop.Net.netCloseChannel(ch)
   Grpc.stop(server, 2000)
 }
 
-test "grpc-java client: server-streamed messages arrive in order, then end of stream; a failure surfaces after them" {
+test "Grpc.Net.Client: server-streamed messages arrive in order, then end of stream; a failure surfaces after them" {
   val server = startServer()
   val ch = open(server)
-  match Grpc.Kernel.Jvm.netOpenServerStream(ch, "test.Echo", "Count", bytesOf([4]), 0, "") {
+  match Grpc.Interop.Net.netOpenServerStream(ch, "test.Echo", "Count", bytesOf([4]), 0, "") {
     case Std.Core.Err(st) -> assertTrue(false, "open: " + st.message)
     case Std.Core.Ok(stream) -> {
       var seen = 0
       var running = true
       while running {
-        match Grpc.Kernel.Jvm.netNextStreamMessage(stream) {
+        match Grpc.Interop.Net.netNextStreamMessage(stream) {
           case Std.Core.Ok(Some(m)) -> {
             assertEqualInt(m[0].toInt(), seen, "message " + seen.toString())
             seen = seen + 1
@@ -221,17 +221,17 @@ test "grpc-java client: server-streamed messages arrive in order, then end of st
         }
       }
       assertEqualInt(seen, 4, "four messages")
-      Grpc.Kernel.Jvm.netCloseStream(stream)
+      Grpc.Interop.Net.netCloseStream(stream)
     }
   }
-  match Grpc.Kernel.Jvm.netOpenServerStream(ch, "test.Echo", "CountThenFail", bytesOf([0]), 0, "") {
+  match Grpc.Interop.Net.netOpenServerStream(ch, "test.Echo", "CountThenFail", bytesOf([0]), 0, "") {
     case Std.Core.Err(st) -> assertTrue(false, "open: " + st.message)
     case Std.Core.Ok(stream) -> {
       var seen = 0
       var failed = -1
       var running = true
       while running {
-        match Grpc.Kernel.Jvm.netNextStreamMessage(stream) {
+        match Grpc.Interop.Net.netNextStreamMessage(stream) {
           case Std.Core.Ok(Some(_)) -> {
             seen = seen + 1
           }
@@ -246,27 +246,27 @@ test "grpc-java client: server-streamed messages arrive in order, then end of st
       }
       assertEqualInt(seen, 2, "two messages before the failure")
       assertEqualInt(failed, 13, "then INTERNAL")
-      Grpc.Kernel.Jvm.netCloseStream(stream)
+      Grpc.Interop.Net.netCloseStream(stream)
     }
   }
-  Grpc.Kernel.Jvm.netCloseChannel(ch)
+  Grpc.Interop.Net.netCloseChannel(ch)
   Grpc.stop(server, 1000)
 }
 
-test "grpc-java client: a client that cancels a stream leaves the server serving" {
+test "Grpc.Net.Client: a client that cancels a stream leaves the server serving" {
   val server = startServer()
   val ch = open(server)
-  match Grpc.Kernel.Jvm.netOpenServerStream(ch, "test.Echo", "Count", bytesOf([200]), 0, "") {
+  match Grpc.Interop.Net.netOpenServerStream(ch, "test.Echo", "Count", bytesOf([200]), 0, "") {
     case Std.Core.Err(st) -> assertTrue(false, "open: " + st.message)
     case Std.Core.Ok(stream) -> {
-      val _ = Grpc.Kernel.Jvm.netNextStreamMessage(stream)
-      Grpc.Kernel.Jvm.netCloseStream(stream)
+      val _ = Grpc.Interop.Net.netNextStreamMessage(stream)
+      Grpc.Interop.Net.netCloseStream(stream)
     }
   }
   match unary(ch, "Echo", bytesOf([1]), 0, "") {
     case Std.Core.Ok(_) -> ()
     case Std.Core.Err(st) -> assertTrue(false, "after a cancelled stream: " + st.message)
   }
-  Grpc.Kernel.Jvm.netCloseChannel(ch)
+  Grpc.Interop.Net.netCloseChannel(ch)
   Grpc.stop(server, 1000)
 }

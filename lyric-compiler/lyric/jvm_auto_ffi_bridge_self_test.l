@@ -37,9 +37,9 @@
 //! Run in CI by the "JVM auto-FFI bridge self-test" step of
 //! `compiler-self-tests-jvm-b`.  Most tests in this file are hermetic and need
 //! nothing beyond `java`, but the #6565 acceptance-criterion test
-//! (`Cli.buildProject` against the real `lyric-grpc/lyric.toml`) needs a
+//! (`Cli.buildProject` against the real `lyric-grpc/interop/lyric.toml`) needs a
 //! restored Maven classpath for grpc-java (`lyric restore --manifest
-//! lyric-grpc/lyric.toml`, `LYRIC_MAVEN_RESOLVER` set, network access to Maven
+//! lyric-grpc/interop/lyric.toml`, `LYRIC_MAVEN_RESOLVER` set, network access to Maven
 //! Central); the CI step restores it first, and a local run has to do the same.
 //!
 //! Run via:
@@ -579,18 +579,19 @@ test "findBestInstanceMethod never selects a same-named STATIC method over a gen
 // half of the fix) and `.toString()`'s return type also fell back to the
 // untyped `()Object` guess (the codegen half).  The case was first reported
 // against lyric-web's former Maven-backed HTTP kernel, which docs/73 S6 deleted, so this test
-// drives lyric-grpc, whose JVM kernel is the remaining library built on
-// Maven-sourced extern types (grpc-java).
+// drives the lyric-grpc interop project (docs/72 slice 10), whose
+// `Grpc.Interop.Jvm` kernel is the one package left built on Maven-sourced
+// extern types (grpc-java); lyric-grpc itself has no Maven dependency.
 //
 // Drives the exact CLI entry point (`Lyric.Cli.buildProject`, what
 // `lyric build --manifest ... --target jvm` itself calls) against the real
-// on-disk `lyric-grpc/lyric.toml`, run from the repo root (`lyric test`'s own
-// working directory) with the `jvm` feature selected.
+// on-disk `lyric-grpc/interop/lyric.toml`, run from the repo root (`lyric test`'s own
+// working directory) (the project declares no features).
 //
 // IMPORTANT: this is an environment-dependent SMOKE test, not a hermetic
 // regression guard for #6565's exact failure mode.  It requires a restored
 // Maven classpath for grpc-java (`lyric restore --manifest
-// lyric-grpc/lyric.toml` with `LYRIC_MAVEN_RESOLVER` set, network access to
+// lyric-grpc/interop/lyric.toml` with `LYRIC_MAVEN_RESOLVER` set, network access to
 // Maven Central) to get past the static-constructor auto-FFI resolution
 // elsewhere in the same package; without it the test fails on an unrelated,
 // already-correct diagnostic ("class 'io.grpc.ManagedChannelBuilder' not found
@@ -601,17 +602,16 @@ test "findBestInstanceMethod never selects a same-named STATIC method over a gen
 // metadata-unresolvable extern methods) and `auto_ffi_jvm_self_test.l`'s
 // "for-loop over an extern generic collection" test are the hermetic
 // regression guards for #6565's two root causes.
-test "Cli.buildProject: lyric-grpc --manifest --target jvm succeeds end-to-end (acceptance criterion for #6565, requires a restored Maven classpath, see comment above)" {
-  val jvmFeature: List[String] = newList()
-  jvmFeature.add("jvm")
+test "Cli.buildProject: lyric-grpc/interop --manifest --target jvm succeeds end-to-end (acceptance criterion for #6565, requires a restored Maven classpath, see comment above)" {
+  val noFeatures: List[String] = newList()
   val noDefines: List[String] = newList()
   val noPre: Option[Cli.ResolvedManifestDeps] = None
   val rc = Cli.buildProject(
-    "lyric-grpc/lyric.toml",
+    "lyric-grpc/interop/lyric.toml",
     None,
     Emitter.Jvm,
-    jvmFeature,
-    true,
+    noFeatures,
+    false,
     false,
     false,
     None,
@@ -621,7 +621,7 @@ test "Cli.buildProject: lyric-grpc --manifest --target jvm succeeds end-to-end (
   assertEqualInt(
     rc,
     0,
-    "lyric build --manifest lyric-grpc/lyric.toml --target jvm --no-default-features --features jvm must succeed " +
+    "lyric build --manifest lyric-grpc/interop/lyric.toml --target jvm must succeed " +
       "(#6565: a chained .toString().toLower() on a Maven-sourced extern type used to fail with " +
       "'JVM auto-FFI: no matching instance or inherited method for java.lang.Object.toLower()')"
   )

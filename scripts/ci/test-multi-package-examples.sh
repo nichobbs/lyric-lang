@@ -12,16 +12,15 @@ if [ ! -x "$lyric_bin" ]; then
   echo "::warning::AOT binary not found; skipping example tests"
   exit 0
 fi
-# Build dependency libraries. lyric-grpc's dotnet kernel (Grpc.Net.Client,
-# Grpc.AspNetCore, System.Threading.RateLimiting) and lyric-db's
-# (Npgsql, Microsoft.Data.Sqlite) both have mandatory NuGet deps
-# whose extern types/ctors resolve from package metadata at compile
-# time -- restore first, like the dedicated "Run tests (grpc)" /
-# "Run tests (db)" ecosystem-tests steps do. Reproduced empirically:
-# a `lyric build` against a clean (no obj/) checkout of either
+# Build dependency libraries. lyric-db's dotnet kernel (Npgsql,
+# Microsoft.Data.Sqlite) has mandatory NuGet deps whose extern types/ctors
+# resolve from package metadata at compile time -- restore first, like the
+# dedicated "Run tests (db)" ecosystem-tests step does. Reproduced
+# empirically: a `lyric build` against a clean (no obj/) checkout
 # throws the same "cannot be resolved to any indexed reference
-# assembly" FFI exception without restore first (#6582).
-nuget_libs="lyric-db lyric-grpc"
+# assembly" FFI exception without restore first (#6582). lyric-grpc is pure
+# Lyric (docs/72 slice 10) and needs none.
+nuget_libs="lyric-db"
 libs="lyric-logging lyric-auth lyric-resilience lyric-otel lyric-db lyric-ws lyric-web lyric-health lyric-grpc"
 for lib in $libs; do
   case " $nuget_libs " in

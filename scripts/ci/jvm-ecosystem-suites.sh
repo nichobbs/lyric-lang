@@ -61,12 +61,14 @@
 #   otel        OTLP/HTTP export through the JVM kernel (java.net.http) against
 #               an in-process ServerSocket collector: path, content type,
 #               headers, byte-exact protobuf body, 503 retry, deadline (#8953)
-#   grpc        the client against an in-process grpc-java server (unary,
-#               server streaming, metadata, deadlines, status mapping,
-#               early stream cancel, #8527 / #5409) and the Resilience-backed
-#               rate limiter; grpc-java is Maven-restored first. The pure-Lyric
-#               server (Grpc.Server, docs/72 slice 8) runs h2c and TLS tests
-#               and is driven by grpc-java as an independent client.
+#   grpc        the pure-Lyric client and server (Grpc.Client, Grpc.Server,
+#               docs/72 slices 6 and 8) over h2c and TLS and the Resilience-backed
+#               rate limiter; lyric-grpc has no Maven dependency
+#   grpc-interop  lyric-grpc/interop (docs/72 slice 10): the client against an
+#               in-process grpc-java server (unary, server streaming, metadata,
+#               deadlines, status mapping, early stream cancel, #8527 / #5409)
+#               and the server driven by grpc-java as an independent client;
+#               grpc-java is Maven-restored first
 #
 # Replaces one ci.yml step per library (ci.yml is at its size ceiling,
 # scripts/ci/check-workflow-size.sh). Every suite runs even after a failure;
@@ -89,21 +91,25 @@ if ! [[ "$max_jobs" =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::LYRIC_JVM_SUITE_JOBS must be a positive integer, got '$max_jobs'" >&2
   exit 1
 fi
-libs=(storage resilience mcp health generator-sdk web i18n cache feature-flags mail mq proto docker grpc search jobs session auth ws logging db otel)
+libs=(storage resilience mcp health generator-sdk web i18n cache feature-flags mail mq proto docker grpc grpc-interop search jobs session auth ws logging db otel)
 log_dir="$(mktemp -d)"
 trap 'rm -rf "$log_dir"' EXIT
 
 run_suite() {
   local lib="$1"
-  # `mail` (Jakarta Mail, #7462), `grpc` (grpc-java) and `db`
+  # `mail` (Jakarta Mail, #7462), `grpc-interop` (grpc-java) and `db`
   # (sqlite-jdbc, PostgreSQL JDBC) need
   # their Maven dependencies restored first; the shared helper
   # installs mvn if missing, builds the resolver under the same lock as the
   # other Maven call sites (#7108), restores, then runs the suite.
-  local runner=(bash scripts/ci/self-test.sh --manifest "lyric-$lib/lyric.toml")
+  local manifest="lyric-$lib/lyric.toml"
+  if [ "$lib" = "grpc-interop" ]; then
+    manifest="lyric-grpc/interop/lyric.toml"
+  fi
+  local runner=(bash scripts/ci/self-test.sh --manifest "$manifest")
   case "$lib" in
-    mail|grpc|db)
-      runner=(bash scripts/ci/manifest-jvm-maven-test.sh "lyric-$lib/lyric.toml")
+    mail|grpc-interop|db)
+      runner=(bash scripts/ci/manifest-jvm-maven-test.sh "$manifest")
       ;;
   esac
   local suite_args=()
@@ -124,7 +130,7 @@ run_suite() {
   # A manifest with no `[features]` table declares no feature to select
   # (`--features` naming one is F0050, #8362).
   local feature_args=(--no-default-features --features "$features")
-  if ! grep -q '^\[features\]' "lyric-$lib/lyric.toml"; then
+  if ! grep -q '^\[features\]' "$manifest"; then
     feature_args=()
   fi
   # `search`'s features pick a backend (`elasticsearch` by default), not a

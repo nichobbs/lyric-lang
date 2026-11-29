@@ -4,24 +4,26 @@
 
 General-purpose gRPC client for [Lyric](https://github.com/nichobbs/lyric-lang). Ships low-level RPC invocation, message framing, and protocol handling for calling gRPC services from Lyric applications.
 
-> **Status**: @experimental. The **client** is pure Lyric (`Grpc.Client` over `Std.HttpEngine.H2Client`, docs/72 slice 6, D802) on both targets, pooled and multiplexed, with gzip, `openChannelWith` (TLS trust and identity, limits, keepalive, idle timeout, reconnect backoff) and one transparent retry of unprocessed streams; the `legacy-client` feature selects the former SDK kernels until slice 10. It is covered by end-to-end tests against in-process gRPC servers: `openChannel`/`closeChannel`, `callUnary`, `openServerStream`/`nextMessage`/`closeStream`, call metadata, deadlines, status mapping, and `checkRateLimit`. **Server hosting** (`addUnary`, `addServerStreaming`, `start`, `startTls`, `startHandle`, `startHandleAt`, `startHandleTlsAt`, `stop`) is pure Lyric on both targets (`Grpc.Server` over `Std.HttpEngine.H2Conn`, docs/72 slice 8, D804): unary and server-streaming methods over h2c and TLS, gzip request decode, `grpc-timeout` enforcement and handler panic isolation, covered by `tests/server_tests.l`, `tests/server_h2_tests.l` and, against independent clients, `tests/server_interop_dotnet_tests.l` (`Grpc.Net.Client`) and `tests/server_interop_jvm_tests.l` (grpc-java). The aspect templates in `Grpc.Aspects` are `dotnet` only.
+> **Status**: @experimental. The **client** is pure Lyric (`Grpc.Client` over `Std.HttpEngine.H2Client`, docs/72 slice 6, D802) on both targets, pooled and multiplexed, with gzip, `openChannelWith` (TLS trust and identity, limits, keepalive, idle timeout, reconnect backoff) and one transparent retry of unprocessed streams; there is no SDK behind it. It is covered by end-to-end tests against in-process gRPC servers: `openChannel`/`closeChannel`, `callUnary`, `openServerStream`/`nextMessage`/`closeStream`, call metadata, deadlines, status mapping, and `checkRateLimit`. **Server hosting** (`addUnary`, `addServerStreaming`, `start`, `startTls`, `startHandle`, `startHandleAt`, `startHandleTlsAt`, `stop`) is pure Lyric on both targets (`Grpc.Server` over `Std.HttpEngine.H2Conn`, docs/72 slice 8, D804): unary and server-streaming methods over h2c and TLS, gzip request decode, `grpc-timeout` enforcement and handler panic isolation, covered by `tests/server_tests.l`, `tests/server_h2_tests.l` and, against independent clients, `interop/tests/server_interop_dotnet_tests.l` (`Grpc.Net.Client`) and `interop/tests/server_interop_jvm_tests.l` (grpc-java). The aspect templates in `Grpc.Aspects` are `dotnet` only.
+
+**Dependencies (docs/72 slice 10, D806):** the manifest has no `[nuget]` or `[maven]` table and no feature flags. `Grpc.Net.Client` and grpc-java are not dependencies of the library; they are the independent peers the interop tests drive, and live in the separate `interop/` project (below).
 
 ## Platform parity
 
-The client below is `Grpc.Client` unless built with `--features legacy-client`. Its tests are target neutral: `tests/client_h2_tests.l` (a scripted `H2Conn` peer: Trailers-Only, non-200, bad content type, status tables, large messages, `MAX_CONCURRENT_STREAMS`, GOAWAY, retry, idle close, TLS) and `tests/wire_tests.l`; `tests/client_dotnet_tests.l` runs it against a pure-Lyric peer on dotnet, `tests/client_jvm_tests.l` against a grpc-java server on the JVM, and `tests/server_tests.l` against the pure-Lyric server on both.
+The client is `Grpc.Client`. Its tests are target neutral: `tests/client_h2_tests.l` (a scripted `H2Conn` peer: Trailers-Only, non-200, bad content type, status tables, large messages, `MAX_CONCURRENT_STREAMS`, GOAWAY, retry, idle close, TLS) and `tests/wire_tests.l`; `interop/tests/client_dotnet_tests.l` runs it against a pure-Lyric peer on dotnet, `interop/tests/client_jvm_tests.l` against a grpc-java server on the JVM, and `tests/server_tests.l` against the pure-Lyric server on both.
 
-Behaviour to know: one HTTP/2 connection per channel by default (`ChannelOptions.maxConnections`), calls beyond the server's `MAX_CONCURRENT_STREAMS` queue first-in first-out; a failed dial makes calls fail `Unavailable` until a jittered backoff elapses; a call refused or above a GOAWAY's last-stream-id is sent once more, nothing else is retried; responses over `maxReceiveMessageBytes` (4 MiB, also decompressed) are `ResourceExhausted`; `grpc-status-details-bin` is not parsed; error text differs from Grpc.Net and grpc-java, so do not match on it. **Native (D803):** the client builds and passes `grpc_types_tests.l`, `wire_tests.l` and `client_h2_tests.l` on `--target native` (`lyric test --manifest lyric-grpc/lyric.toml --target native --no-default-features --features native`); the server (`start`, `startHandle`, `stop`, `serverPort`), `checkRateLimit` and the aspect templates are not built there until the portable server of docs/72 slice 8.
+Behaviour to know: one HTTP/2 connection per channel by default (`ChannelOptions.maxConnections`), calls beyond the server's `MAX_CONCURRENT_STREAMS` queue first-in first-out; a failed dial makes calls fail `Unavailable` until a jittered backoff elapses; a call refused or above a GOAWAY's last-stream-id is sent once more, nothing else is retried; responses over `maxReceiveMessageBytes` (4 MiB, also decompressed) are `ResourceExhausted`; `grpc-status-details-bin` is not parsed; error text differs from Grpc.Net and grpc-java, so do not match on it. **Native (D803):** the client builds and passes `grpc_types_tests.l`, `wire_tests.l` and `client_h2_tests.l` on `--target native` (`lyric test --manifest lyric-grpc/lyric.toml --target native`); the server tests are gated off native (no exception unwinding, D-N-003: the per-call handler panic isolation cannot hold, #9408) and `startHandle` is not built there.
 
-| Feature flag | Backend | Client | Server hosting | Tests |
+| Target | Client | Server hosting | Rate limiter | Tests |
 |---|---|---|---|---|
-| `dotnet` | `Grpc.Net.Client` / `Grpc.Core.Api` via `Grpc.Kernel.Net` | unary, server streaming, metadata, deadlines, `checkRateLimit` | unary, server streaming (`Grpc.Server`, h2c and TLS) | `tests/server_tests.l`, `tests/server_h2_tests.l`, `tests/server_interop_dotnet_tests.l`, `tests/client_dotnet_tests.l` (pure-Lyric h2c test peer on `Std.HttpEngine.H2Conn`), `tests/rate_limit_tests.l`, `tests/channel_lifecycle_tests.l` |
-| `jvm` | `io.grpc:grpc-netty-shaded` / `grpc-stub` via `Grpc.Kernel.Jvm` | unary, server streaming, metadata, deadlines, `checkRateLimit` | unary, server streaming (`Grpc.Server`, h2c and TLS) | `tests/server_tests.l`, `tests/server_h2_tests.l`, `tests/server_interop_jvm_tests.l` (grpc-java client), `tests/client_jvm_tests.l` (grpc-java `Server` test peer), `tests/rate_limit_jvm_tests.l` |
+| `dotnet` | `Grpc.Client` | unary, server streaming (`Grpc.Server`, h2c and TLS) | `checkRateLimit` | `tests/server_tests.l`, `tests/server_h2_tests.l`, `tests/client_h2_tests.l`, `tests/rate_limit_tests.l`, `tests/channel_lifecycle_tests.l`; interop: `interop/tests/server_interop_dotnet_tests.l` (`Grpc.Net.Client`), `interop/tests/client_dotnet_tests.l` |
+| `jvm` | `Grpc.Client` | unary, server streaming (`Grpc.Server`, h2c and TLS) | `checkRateLimit` | the same suites; interop: `interop/tests/server_interop_jvm_tests.l` (grpc-java client), `interop/tests/client_jvm_tests.l` (grpc-java `Server` test peer) |
 
 Differences to know about:
 
-- **Addresses.** `.NET` accepts any absolute `http(s)` URI `GrpcChannel.ForAddress` accepts. The JVM accepts `http://host[:port]` (plaintext) or `https://host[:port]` (TLS) with no path, query or whitespace (`Grpc.Types.parseAddress`), because a grpc-java target carries none.
-- **Rate limiting.** `.NET` composes a 60 s sliding window at `requestsPerMinute` with a 1 s window at `burstSize`. The JVM uses the `Lyric.Resilience` token bucket: `requestsPerMinute + burstSize` permits, refilled at `requestsPerMinute` a minute. Both return `false` when the method's budget is spent; the margins differ.
-- **Errors.** A failed call is `Err(GrpcStatus)` with the server's code and message (`Grpc.Types.statusFromException` reads grpc-dotnet's `Status(StatusCode="...", Detail="...")` and grpc-java's `CODE: description`). A closed channel is `FailedPrecondition`; no server is `Unavailable`; an expired `withTimeout` is `DeadlineExceeded`. Server-streaming failures arrive from `nextMessage`, not from `openServerStream`, because a call that has not started reading has not failed yet.
+- **Addresses.** `http://host[:port]` (plaintext) or `https://host[:port]` (TLS) with no path, query or whitespace (`Grpc.Types.parseAddress`), on both targets.
+- **Rate limiting.** One implementation on both targets: the `Lyric.Resilience` token bucket, `requestsPerMinute + burstSize` permits, refilled at `requestsPerMinute` a minute, returning `false` when the method's budget is spent. D806 replaced the dotnet-only `System.Threading.RateLimiting` pair of sliding windows (60 s at `requestsPerMinute`, 1 s at `burstSize`) with it, so the dotnet limiter now has the JVM's margins, and the manifest lost its `System.Threading.RateLimiting` NuGet entry.
+- **Errors.** A failed call is `Err(GrpcStatus)` with the server's code and message. A closed channel is `FailedPrecondition`; no server is `Unavailable`; an expired `withTimeout` is `DeadlineExceeded`. Server-streaming failures arrive from `nextMessage`, not from `openServerStream`, because a call that has not started reading has not failed yet.
 - **Handles.** A `GrpcStream` that is dropped without `closeStream` keeps its call alive until the call's deadline or the server ends it: always close streams, as with channels.
 - **Payloads** are raw `slice[Byte]` (protobuf bytes) on both targets: compose with `lyric-proto`.
 
@@ -32,20 +34,18 @@ Differences to know about:
 | `Grpc` | Core: RPC calls, channel management, metadata |
 | `Grpc.Client` | Pure-Lyric client over `Std.HttpEngine.H2Client` (default) |
 | `Grpc.Wire` | gRPC-over-HTTP/2 framing, gzip, `grpc-timeout`, status mapping |
-| `Grpc.Kernel.Net` | .NET extern boundary (ASP.NET Core gRPC) |
-| `Grpc.Kernel.Jvm` | JVM extern boundary (grpc-java) |
+| `Grpc.Server` | Pure-Lyric server over `Std.HttpEngine.H2Conn` (h2c and TLS) |
+| `Grpc.Types` | Platform-neutral types, metadata and address handling |
+| `Grpc.Aspects` | Auth, role, rate-limit and circuit-breaker aspect templates |
 
 ## Installation
 
 ```toml
 [dependencies]
 "Lyric.Grpc" = { path = "../lyric-grpc" }
-
-[features]
-dotnet = []    # rate limit and SDK dependencies (.NET)
-jvm = []       # the same for the JVM
-legacy-client = []  # use the SDK client kernels instead of Grpc.Client (removed in slice 10)
 ```
+
+lyric-grpc has no feature flags and restores no NuGet or Maven package.
 
 ## Quick start
 
@@ -532,7 +532,7 @@ grpc-java `Server` the JVM used, and lifted three of D287's limits.
   compression, HTTP/2 only (no gRPC-web).
 - **Panics.** A panicking handler, unary or streaming, ends its call with `Internal`
   and no detail (tested on both targets); the connection and server carry on.
-- **Aspects** (`Grpc.Aspects`) are dotnet only.
+- **Aspects** (`Grpc.Aspects`) are dotnet only (`@cfg(target = "dotnet")`).
 
 ### Server types
 
@@ -556,13 +556,12 @@ lyric-grpc/
     client.l                  Grpc.Client  (pure-Lyric client over Std.HttpEngine.H2Client)
     server.l                  Grpc.Server  (pure-Lyric server over Std.HttpEngine.H2Conn, h2c and TLS)
     wire.l                    Grpc.Wire  (framing, gzip, timeouts, status tables)
-    _kernel/
-      net/
-        grpc_kernel.l         Grpc.Kernel.Net  (.NET extern boundary: legacy client, rate limiter)
-      jvm/
-        grpc_kernel.l         Grpc.Kernel.Jvm  (JVM extern boundary: legacy client, rate limiter)
   tests/
-    *_tests.l                 test modules
+    *_tests.l                 test modules (pure Lyric, no SDK)
+  interop/                    separate project (own lyric.toml with [nuget] and [maven])
+    src/_kernel/net/          Grpc.Interop.Net  (Grpc.Net.Client, the independent .NET peer)
+    src/_kernel/jvm/          Grpc.Interop.Jvm  (grpc-java, the independent JVM peer)
+    tests/                    server_interop_{dotnet,jvm}_tests.l, client_{dotnet,jvm}_tests.l
 ```
 
 ## Authentication aspects
@@ -605,3 +604,14 @@ and lengthen the secret if it is under 32 bytes.
 - [gRPC documentation](https://grpc.io) (external reference)
 - `docs/37-grpc-proto-sketch.md` — exploratory design sketch for gRPC and Protobuf; unbacked (Q-G-001–Q-G-007 open)
 - `docs/03-decision-log.md` D068 — design decisions for this library
+
+## Interop project
+
+`interop/` is a separate project (`lyric-grpc/interop/lyric.toml`, depending on lyric-grpc by path) that holds the SDK peers: `Grpc.Net.Client` 2.65.0 on dotnet, `io.grpc` grpc-netty-shaded, grpc-protobuf and grpc-stub 1.65.0 on the JVM. They check the pure-Lyric client and server against mature implementations (docs/72 OQ-12) and are not a dependency of lyric-grpc or of any consumer. Its two kernels return plain `Int` handles, because the opaque handle constructors of `Grpc.Types` are `internal`.
+
+```sh
+lyric restore --manifest lyric-grpc/interop/lyric.toml --target dotnet && lyric test --manifest lyric-grpc/interop/lyric.toml
+lyric restore --manifest lyric-grpc/interop/lyric.toml --target jvm    && lyric test --manifest lyric-grpc/interop/lyric.toml --target jvm
+```
+
+CI runs them through `scripts/ci/grpc-interop.sh` (dotnet) and `scripts/ci/jvm-ecosystem-suites.sh` (`grpc-interop`, JVM).

@@ -8,13 +8,12 @@
 //! to produce what a conforming server never would (a non-200 response, a
 //! wrong content type, a RST_STREAM with a chosen code, a GOAWAY with a chosen
 //! last-stream-id, a limit of two concurrent streams), which is the point.
-//! Interop with independent servers is in `client_dotnet_tests.l`,
-//! `client_jvm_tests.l` (grpc-java on the JVM) and `server_tests.l` (the
-//! pure-Lyric `Grpc.Server`, both targets).
+//! Interop with independent servers is in `interop/tests/client_dotnet_tests.l`,
+//! `interop/tests/client_jvm_tests.l` (grpc-java on the JVM) and `server_tests.l`
+//! (the pure-Lyric `Grpc.Server`, both targets).
 //!
 //! Every wait is bounded, so a misbehaving peer fails the suite instead of
 //! hanging it. Listeners bind port 0.
-@cfg(not(feature = "legacy-client"))
 @test_module
 package Grpc.ClientH2Tests
 

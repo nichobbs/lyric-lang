@@ -28,7 +28,7 @@ import Std.Tls
 /// `lyric-jobs` / `lyric-mq` kernels already use), and this type just wraps
 /// that key. `wrapChannelHandle` / `channelHandleId` are the "authoring
 /// functions" the language reference (docs/01 §2.8) calls for, reachable
-/// from `Grpc.Kernel.Net` / `Grpc.Kernel.Jvm` (same project).
+/// from `Grpc.Client` and from the SDK kernels of the interop project.
 pub opaque type GrpcChannel {
   handle: Int
 }
