@@ -7017,9 +7017,7 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
     case TsFor(label, pat, iter, body) -> lowerFor(c, label, pat, iter, body)
     case TsBreak(label) -> jumpLoop(c, label, true)
     case TsContinue(label) -> jumpLoop(c, label, false)
-    case TsDefer(body) -> if c.coro {
-      c.problems.add("a defer in a coroutine")
-    } else {
+    case TsDefer(body) -> {
       c.defers[c.defers.count - 1].add(body)
     }
     case _ -> {
