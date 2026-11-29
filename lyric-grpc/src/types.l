@@ -165,6 +165,25 @@ internal func streamHandleId(s: in GrpcStream): Int {
   s.handle
 }
 
+/// An open client-streaming or bidirectional call: the client sends request
+/// messages (`Grpc.sendMessage`), half-closes (`Grpc.halfClose`) and reads
+/// response messages (`Grpc.receiveMessage`) on the same call. Created by
+/// `Grpc.openCall`; released by `Grpc.closeCall`. Same registry-key
+/// representation as `GrpcChannel`; see its doc comment.
+pub opaque type GrpcCall {
+  handle: Int
+}
+
+/// Wrap a platform kernel's registry key as a `GrpcCall`. Kernel-only.
+internal func wrapCallHandle(id: in Int): GrpcCall {
+  GrpcCall(handle = id)
+}
+
+/// Recover the platform kernel's registry key from a `GrpcCall`. Kernel-only.
+internal func callHandleId(c: in GrpcCall): Int {
+  c.handle
+}
+
 /// A handle to a running gRPC server.
 /// Created by Grpc.startHandle; passed to Grpc.stop for graceful shutdown.
 /// Same registry-key representation as `GrpcChannel`; see its doc comment.
@@ -289,10 +308,12 @@ pub func statusCodeToInt(code: in GrpcStatusCode): Int {
   }
 }
 
-/// A server-side RPC handler. Both kinds receive the single request message
-/// (raw protobuf bytes) and the request metadata (lowercase keys; HTTP/2
-/// pseudo-headers and the reserved `content-type`, `te`, `user-agent` and
-/// `grpc-*` headers are not included).
+/// A server-side RPC handler. Every kind receives the request metadata
+/// (lowercase keys; HTTP/2 pseudo-headers and the reserved `content-type`,
+/// `te`, `user-agent` and `grpc-*` headers are not included).
+///
+/// Unary and server-streaming handlers receive the single request message (raw
+/// protobuf bytes):
 ///
 ///   - `Unary` returns the one response message, or the status to fail with.
 ///   - `ServerStreaming` sends each response message through `emit`, which
@@ -300,11 +321,37 @@ pub func statusCodeToInt(code: in GrpcStatusCode): Int {
 ///     producing then), and returns `Ok(())` to finish the call or the status
 ///     to fail it with after the messages already sent.
 ///
+/// Client-streaming and bidirectional handlers run as soon as the request
+/// headers arrive and read the request through `next`:
+///
+///   - `next()` blocks until the next request message and returns
+///     `Ok(Some(message))`, `Ok(None)` once the client has half-closed (every
+///     message was delivered), or `Err(status)` when the call can no longer
+///     be read: the client cancelled or went away (`Cancelled`), the deadline
+///     passed (`DeadlineExceeded`), or a message was malformed, too large or
+///     compressed with an unsupported encoding. The error repeats on every
+///     later call. A message is delivered whole, in order, at most 4 MiB.
+///     At most one thread may call `next` at a time.
+///   - `ClientStreaming` returns the one response message, or the status to
+///     fail with. It need not read the whole request: returning early ends the
+///     call and the client's remaining messages are discarded.
+///   - `Bidi` sends response messages through `emit` (as `ServerStreaming`
+///     does) and may do so while it is still reading with `next`, from the same
+///     thread or another one it starts itself. It returns `Ok(())` to finish the
+///     call or the status to fail it with.
+///
+/// Flow control is the client's window: the server grants more stream window
+/// only as `next` takes messages out, so a handler that does not read stalls the
+/// client at 64 KiB of request data, and a client that does not read stalls
+/// `emit`.
+///
 /// A handler that panics fails its call with `Internal`; it never takes the
 /// server down.
 pub union GrpcHandler {
   case Unary(handle: (slice[Byte], slice[GrpcMetadataEntry]) -> Result[slice[Byte], GrpcStatus])
   case ServerStreaming(handle: (slice[Byte], slice[GrpcMetadataEntry], (slice[Byte]) -> Bool) -> Result[Unit, GrpcStatus])
+  case ClientStreaming(handle: (() -> Result[Option[slice[Byte]], GrpcStatus], slice[GrpcMetadataEntry]) -> Result[slice[Byte], GrpcStatus])
+  case Bidi(handle: (() -> Result[Option[slice[Byte]], GrpcStatus], slice[GrpcMetadataEntry], (slice[Byte]) -> Bool) -> Result[Unit, GrpcStatus])
 }
 
 /// One registered RPC method: proto service name, proto method name, handler.

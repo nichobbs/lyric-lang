@@ -15,7 +15,15 @@ server (`Grpc.Server`, D804) are pure Lyric over `Std.HttpEngine` on dotnet and
 the JVM, and since D806 the library has no SDK dependency at all: no
 `Grpc.Net.Client`, no grpc-java, no `[nuget]` or `[maven]` table. Those two SDKs
 survive only as independent interop peers in `lyric-grpc/interop/`. Everything in
-§§2-7 below, and client/bidirectional streaming, remain design.
+§§2-7 below remain design.
+
+**Streaming status (D805).** Client-streaming and bidirectional calls shipped
+without `Stream[T]` or `async`: a blocking handle on the client
+(`Grpc.openCall`, `sendMessage`, `halfClose`, `receiveMessage`,
+`finishClientStream`, `cancelCall`, `closeCall`) and `next()`/`emit` closures on
+the server (`Grpc.addClientStreaming`, `Grpc.addBidiStreaming`), over the same
+raw `slice[Byte]` payloads. §5's `Stream[T]` signatures remain the design for a
+typed layer on top; Q-G-003 (per-element aspect interception) is untouched.
 
 ---
 

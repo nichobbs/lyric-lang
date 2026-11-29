@@ -10,6 +10,8 @@
 #
 # Tests (never published, never a dependency of anything):
 #   server_interop_{dotnet,jvm}_tests.l  Grpc.Server driven by the SDK clients
+#   streaming_interop_{dotnet,jvm}_tests.l  client-streaming and bidirectional calls: Grpc.Server
+#                                        driven by the SDK clients, and (JVM) Grpc.Client against grpc-java
 #   client_dotnet_tests.l                Grpc.Client against a hand-written h2c peer
 #   client_jvm_tests.l                   Grpc.Client against an in-process grpc-java server
 #
@@ -40,6 +42,8 @@ output_assembly = "Lyric.Grpc.Interop.dll"
 "Grpc.ClientJvmTests" = "tests/client_jvm_tests.l"
 "Grpc.ServerInteropDotnetTests" = "tests/server_interop_dotnet_tests.l"
 "Grpc.ServerInteropJvmTests" = "tests/server_interop_jvm_tests.l"
+"Grpc.StreamingInteropDotnetTests" = "tests/streaming_interop_dotnet_tests.l"
+"Grpc.StreamingInteropJvmTests" = "tests/streaming_interop_jvm_tests.l"
 
 [dependencies]
 "Lyric.Grpc" = { path = ".." }
