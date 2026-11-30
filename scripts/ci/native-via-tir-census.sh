@@ -64,6 +64,17 @@ for t in \
   lyric-stdlib/tests/annotation_meta_native_tests.l \
   lyric-stdlib/tests/linalg_tests.l ; do
   echo "=== $t (--target native, via TIR) ==="
-  "$lyric_bin" test --target native "$t"
+  "$lyric_bin" test --target native "$t" 2>&1 | tee "$census_out"
+  # Strict (D909): a function left on the AST path is an error.  `String.normalize` is a documented native refusal
+  # (docs/01), the one reason never counted; `Box::into[Int]` of inout_receiver_self_test.l is the one known
+  # fallback, a generic instance named by the AST path's own spelling, and goes with the AST path (docs/70 §13).
+  extra='cat'
+  if [ "$t" = "lyric-compiler/lyric/inout_receiver_self_test.l" ]; then
+    extra='grep -v Box::into\[Int\]'
+  fi
+  if grep -E '^  fallback: ' "$census_out" | grep -v 'builtin String.normalize' | $extra | grep -q .; then
+    echo "::error::$t has functions on the AST path"
+    exit 1
+  fi
 done
 echo "native-via-tir-census: ok"
