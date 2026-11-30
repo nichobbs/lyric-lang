@@ -216,11 +216,18 @@ func armDeadlineTick(onDeadline: in () -> Unit, stop: in BclCancellationTokenSou
   if left <= 0 {
     onDeadline()
   } else {
-    val tick = BclCancellationTokenSource.new(left)
-    val onTick: () -> Unit = { -> onDeadlineTick(onDeadline, stop, deadlineNanos, tick) }
-    val _a = tokenRegister(tick.Token, onTick)
-    val onStop: () -> Unit = { -> disposeQuietly(tick) }
-    val _b = tokenRegister(stop.Token, onStop)
+    // `stop` can be disposed at any moment (`disposeSource`, `cancelDelay`), and reading
+    // `stop.Token` then throws; this runs on a timer thread, where an escaping exception
+    // ends the process, so a disposed `stop` ends the chain instead.
+    try {
+      val tick = BclCancellationTokenSource.new(left)
+      val onTick: () -> Unit = { -> onDeadlineTick(onDeadline, stop, deadlineNanos, tick) }
+      val _a = tokenRegister(tick.Token, onTick)
+      val onStop: () -> Unit = { -> disposeQuietly(tick) }
+      val _b = tokenRegister(stop.Token, onStop)
+    } catch Exception {
+      val _ = 0
+    }
   }
 }
 

@@ -388,6 +388,22 @@ func testRunWithinNeverTimesOutEarly(): Unit {
   assertEqualInt(early, 0, "no runWithin timeout was reported before its budget")
 }
 
+// `disposeSource` racing a deadline tick must never take the process down: the
+// tick re-arms on a timer thread and reads the stop source being disposed.
+func testDisposeRacingDeadlineTicks(): Unit {
+  var i = 0
+  while i < 3000 {
+    val src = makeCancelSourceTimeout(2 + (i % 3))
+    if i % 2 == 0 {
+      sleepMillis(1)
+    }
+    disposeSource(src)
+    i = i + 1
+  }
+  val d = await delay(10)
+  assertTrue(true, "disposing deadline sources while their ticks fire does not crash")
+}
+
 func panicIntoRunWithin(): Int {
   panic("runWithin panic test: boom")
 }
@@ -427,6 +443,7 @@ func main(): Int {
   testRunWithinPropagatesAPanicObservedBeforeTheDeadline()
   testDeadlineNeverFiresEarly()
   testCancelledDeadlineSourceStaysCancelled()
+  testDisposeRacingDeadlineTicks()
   testNonPositiveDeadlineIsAlreadyElapsed()
   testDelayNeverReturnsEarly()
   testRunWithinNeverTimesOutEarly()
