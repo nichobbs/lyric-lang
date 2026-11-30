@@ -9,12 +9,13 @@
 # native build print its census, and the wrapper ends with the distinct
 # "fallback:" reasons and their counts (also written to the job summary).
 #
-# Report-only by default: the wrapped script's exit status is the wrapper's.
-# `LYRIC_TIR_FALLBACK_STRICT=1` makes a fallback an error, the gate that
-# precedes making the TIR lowering unconditional.  `String.normalize` is a
-# deliberate native refusal (docs/01) and is never counted.
+# Strict by default (D909): a fallback is an error, the gate that precedes making
+# the TIR lowering unconditional (docs/70 section 13, phase 4a).
+# `LYRIC_TIR_FALLBACK_STRICT=0` reports without failing, for investigating a new
+# fallback.  `String.normalize` is a deliberate native refusal (docs/01) and is
+# the only reason that is never counted.
 #
-# Usage: [LYRIC_TIR_FALLBACK_STRICT=1] bash scripts/ci/native-fallback-report.sh <script> [args...]
+# Usage: [LYRIC_TIR_FALLBACK_STRICT=0] bash scripts/ci/native-fallback-report.sh <script> [args...]
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
@@ -56,7 +57,7 @@ fi
 if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
-if [ -n "$report" ] && [ "${LYRIC_TIR_FALLBACK_STRICT:-0}" = "1" ]; then
+if [ -n "$report" ] && [ "${LYRIC_TIR_FALLBACK_STRICT:-1}" = "1" ]; then
   echo "::error::$1 has functions on the AST path (LYRIC_TIR_FALLBACK_STRICT=1)"
   exit 1
 fi
