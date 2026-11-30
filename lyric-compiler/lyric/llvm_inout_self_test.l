@@ -509,6 +509,28 @@ func selfIfaceSource(recordDecl: in String, ctor: in String, mainBody: in String
     "}\n"
 }
 
+test "a by-value Self parameter and a Self result through an interface value, by-value and heap implementers (ASan)" {
+  val src = "package T\n" + "interface Dup {\n" + "  func dup(self: in Self): Self\n" +
+    "  func combine(self: in Self, other: in Self): Int\n" +
+    "  func weight(self: in Self): Int\n" +
+    "}\n" +
+    "record Box {\n  w: Int\n}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "impl Dup for Box {\n" +
+    "  func dup(self: in Self): Self {\n    Box(w = self.w + 1)\n  }\n" +
+    "  func combine(self: in Self, other: in Self): Int {\n    self.w + other.w\n  }\n" +
+    "  func weight(self: in Self): Int {\n    self.w\n  }\n" +
+    "}\n" +
+    "impl Dup for Cell {\n" +
+    "  func dup(self: in Self): Self {\n    Cell(w = self.w + 10)\n  }\n" +
+    "  func combine(self: in Self, other: in Self): Int {\n    self.w * other.w\n  }\n" +
+    "  func weight(self: in Self): Int {\n    self.w\n  }\n" +
+    "}\n" +
+    "func run(d: in Dup): Int {\n  val e = d.dup()\n  d.combine(e) + e.weight()\n}\n" +
+    "func main(): Int {\n  run(Box(w = 3)) + run(Cell(w = 2))\n}\n"
+  assertEqualInt(compileAndRunAsan(src).exitCode, 47, "11 for the by-value implementer, 36 for the heap one, leak-free")
+}
+
 test "an out/inout Self parameter through an interface value, by-value implementer (#8252)" {
   val decl = "record A {\n  n: Int\n}\n"
   val inoutCall = selfIfaceSource(
