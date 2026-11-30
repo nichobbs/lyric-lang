@@ -645,31 +645,43 @@ test "frame codec: random valid frames round-trip and decode identically under a
   }
 }
 
+func frameMutationCase(seed: in Int): Unit {
+  runCase(
+    "frame mutation",
+    seed,
+    { ->
+      val r = newRng(seed)
+      val n = 1 + rnd(r, 10)
+      val all = newBytesList()
+      var i = 0
+      while i < n {
+        appendAll(all, serializeFrame(rndValidFrame(r)))
+        i = i + 1
+      }
+      val input = if rnd(r, 3) == 0 { genRawFrames(r, false) } else { mutate(r, all.toArray()) }
+      val whole = decodeTrace(r, input, 0, false)
+      assertEqual(decodeTrace(r, input, 1, false), whole, "byte at a time")
+      assertEqual(decodeTrace(r, input, 2, false), whole, "random small chunks")
+      assertEqual(decodeTrace(r, input, 3, false), whole, "random large chunks")
+    }
+  )
+}
+
 test "frame codec: mutated and random frame streams never panic and decode identically under any chunking" {
   var it = 0
   while it < iterations() {
-    val seed = baseSeed() + 1000 + it
-    runCase(
-      "frame mutation",
-      seed,
-      { ->
-        val r = newRng(seed)
-        val n = 1 + rnd(r, 10)
-        val all = newBytesList()
-        var i = 0
-        while i < n {
-          appendAll(all, serializeFrame(rndValidFrame(r)))
-          i = i + 1
-        }
-        val input = if rnd(r, 3) == 0 { genRawFrames(r, false) } else { mutate(r, all.toArray()) }
-        val whole = decodeTrace(r, input, 0, false)
-        assertEqual(decodeTrace(r, input, 1, false), whole, "byte at a time")
-        assertEqual(decodeTrace(r, input, 2, false), whole, "random small chunks")
-        assertEqual(decodeTrace(r, input, 3, false), whole, "random large chunks")
-      }
-    )
+    frameMutationCase(baseSeed() + 1000 + it)
     it = it + 1
   }
+}
+
+// Seeds the nightly long run (LYRIC_H2_FUZZ_ITERS=3000) found failing: a
+// mutated PUSH_PROMISE decoded with promised stream id 0, which
+// `serializeFrame` then rejected (#9481, #9548). The decoder now fails the
+// connection, so these replay as fixed cases on every run.
+test "frame codec: seeds that once decoded a PUSH_PROMISE promising stream 0 now fail the connection" {
+  frameMutationCase(33201892)
+  frameMutationCase(33401696)
 }
 
 test "frame codec: an oversized declared length is rejected from the header alone" {
