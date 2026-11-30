@@ -27,6 +27,11 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
+import Lyric.Parser
+import Lyric.LlvmTypes
+import Lyric.LlvmIr
+import Lyric.LlvmCodegen
+import Lyric.LlvmLowering
 import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
