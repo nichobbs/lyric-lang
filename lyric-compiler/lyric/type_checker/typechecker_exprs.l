@@ -5213,6 +5213,7 @@ func reportInoutSelfThroughInterface(
   diag: in List[Diagnostic],
   recv: in Type,
   name: in String,
+  args: in List[CallArg],
   argTypes: in List[Type],
   span: in Span,
 ): Unit {
@@ -5222,11 +5223,20 @@ func reportInoutSelfThroughInterface(
         case DKInterface(_, _) -> {
           for entry in symTableMethodSigs(tbl, tid, name) {
             val offset = if entry.sig.params.count > 0 and entry.sig.params[0].name == "self" { 1 } else { 0 }
+            // An argument is paired with its parameter by name when it is named (#9531).
+            val paramNames: List[String] = newList()
+            var pn = offset
+            while pn < entry.sig.params.count {
+              paramNames.add(entry.sig.params[pn].name)
+              pn = pn + 1
+            }
+            val srcIdx = argIndicesInParamOrder(args, paramNames)
             var j = 0
             while j < entry.sig.params.count {
               val p = entry.sig.params[j]
               val byRef = match p.mode { case PMIn -> false; case _ -> true }
-              val ai = j - offset
+              val pi = j - offset
+              val ai = if pi >= 0 and pi < srcIdx.count { srcIdx[pi] } else { -1 }
               if byRef and tyMentionsSelf(p.ty) and ai >= 0 and ai < argTypes.count {
                 val ofInterface = match unrefine(argTypes[ai]) {
                   case TyUser(aid, _, _) -> symbolIdEq(aid, tid)
@@ -21315,7 +21325,7 @@ func inferExprCore(
                   case None -> ()
                 }
                 if methodPick.isSome() {
-                  reportInoutSelfThroughInterface(tbl, diag, rt3, memberName, argTypes, e.span)
+                  reportInoutSelfThroughInterface(tbl, diag, rt3, memberName, args, argTypes, e.span)
                 }
               }
               case None -> {
@@ -24697,6 +24707,20 @@ func instantiateSigOrdered(sig: in ResolvedSignature, ordered: in List[Type]): R
 
 // Check each argument against the parameter `srcIdx` pairs it with
 // (`srcIdx[k]` is the argument for parameter k, or -1).
+// True when the numeric argument type differs from the numeric parameter type of an
+// `out`/`inout` parameter, so the call would need a width conversion through a place.
+func byRefNeedsWidening(paramTy: in Type, argTy: in Type): Bool {
+  val pt = unrefine(paramTy)
+  val at = unrefine(argTy)
+  match pt {
+    case TyPrim(pp) -> match at {
+      case TyPrim(ap) -> not primEq(pp, ap) and isNumericType(pt) and isNumericType(at)
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 func checkPairedCallArgs(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -24730,11 +24754,23 @@ func checkPairedCallArgs(
         checkManagedCallbackCrossPackage(tbl, diag, sig, p.ty, argTy, callArgExpr(args[ai]).span)
       }
       val rigidClash = not sig.isExternFunc and rigidVarClash(tbl, p.ty, argTy, sc.genericNames)
-      if (not satisfied and not literalArgSatisfiesParam(tbl, p.ty, argTy, callArgExpr(args[ai]))) or rigidClash {
+      // An `out`/`inout` argument is a place the callee writes through, so a numeric
+      // width conversion cannot apply to it: the callee would write a `Long` through
+      // an `Int` slot (#9530).
+      val widenedByRef = not sig.isExternFunc and modeNeedsLValue(p.mode) and byRefNeedsWidening(p.ty, argTy)
+      if (not satisfied and not literalArgSatisfiesParam(tbl, p.ty, argTy, callArgExpr(args[ai]))) or rigidClash or widenedByRef {
         diag.add(
           errorDiagnostic(
             "T0043",
             argTypeMismatchSubject(argTy, args, ai) + " does not match parameter type " + renderOptTypeExpr(p.tyExpr, p.ty) +
+              (
+                if widenedByRef {
+                  "; an `" + (match p.mode { case PMOut -> "out"; case _ -> "inout" }) +
+                    "` argument must have the parameter's exact type, as a numeric conversion cannot be written back"
+                } else {
+                  ""
+                }
+              ) +
               externCallbackHint(tbl, sig, p.ty) +
               typeMismatchHint(tbl, p.ty, argTy),
             span

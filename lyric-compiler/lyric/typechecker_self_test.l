@@ -16219,3 +16219,35 @@ test "an inout Self parameter on the implementing type, in Self through the inte
   val ofInterface = inoutSelfSource("val a: Absorber = Box(n = 3)\n  var o: Absorber = Box(n = 7)\n  a.absorb(o)")
   assertTrue(not hasDiagCode(parseCheck(ofInterface), "T0232"), "an interface-typed argument is allowed")
 }
+
+func namedOutSelfSource(call: in String): String {
+  "package App\nrecord A {\n  n: Int\n}\ninterface Sw {\n  func mk(self: in Self, j: in Int, other: out Self): Unit\n  func total(self: in Self): Int\n}\nimpl Sw for A {\n  func mk(self: in Self, j: in Int, other: out Self): Unit {\n    other = A(n = self.n + j)\n  }\n  func total(self: in Self): Int {\n    self.n\n  }\n}\nfunc f(): Int {\n  val k: Sw = A(n = 1)\n  var o: Sw = A(n = 2)\n  var c = A(n = 5)\n  " +
+    call +
+    "\n  0\n}\n"
+}
+
+test "an out Self argument is paired by name, so named arguments are not T0232 for an interface-typed argument (#9531)" {
+  assertTrue(not hasDiagCode(parseCheck(namedOutSelfSource("k.mk(other = o, j = 3)")), "T0232"), "named, reordered")
+  assertTrue(not hasDiagCode(parseCheck(namedOutSelfSource("k.mk(j = 3, other = o)")), "T0232"), "named, in order")
+  assertTrue(not hasDiagCode(parseCheck(namedOutSelfSource("k.mk(3, o)")), "T0232"), "positional")
+}
+
+test "an out Self argument that is not of the interface type is T0232 however it is spelled (#9531)" {
+  assertTrue(hasDiagCode(parseCheck(namedOutSelfSource("k.mk(3, c)")), "T0232"), "positional")
+  assertTrue(hasDiagCode(parseCheck(namedOutSelfSource("k.mk(other = c, j = 3)")), "T0232"), "named, reordered")
+  assertTrue(hasDiagCode(parseCheck(namedOutSelfSource("k.mk(j = 3, other = c)")), "T0232"), "named, in order")
+}
+
+func byRefWidthSource(call: in String): String {
+  "package App\nfunc bump(x: inout Long): Unit {\n  x = x + 1\n}\nfunc fill(x: out Long): Unit {\n  x = 7\n}\nfunc read(x: in Long): Long {\n  x\n}\nfunc f(): Int {\n  var n: Int = 5\n  var w: Long = 5\n  " +
+    call +
+    "\n  0\n}\n"
+}
+
+test "an out or inout argument needs the parameter's exact numeric type (#9530)" {
+  assertTrue(hasDiagCode(parseCheck(byRefWidthSource("bump(n)")), "T0043"), "an Int for inout Long")
+  assertTrue(hasDiagCode(parseCheck(byRefWidthSource("fill(n)")), "T0043"), "an Int for out Long")
+  assertTrue(not hasDiagCode(parseCheck(byRefWidthSource("bump(w)")), "T0043"), "a Long for inout Long")
+  assertTrue(not hasDiagCode(parseCheck(byRefWidthSource("fill(w)")), "T0043"), "a Long for out Long")
+  assertTrue(not hasDiagCode(parseCheck(byRefWidthSource("read(n)")), "T0043"), "an in parameter still widens")
+}

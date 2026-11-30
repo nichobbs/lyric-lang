@@ -75,7 +75,7 @@ divmod(17, 5, quotient, remainder)
 // quotient is now 3, remainder is now 2
 ```
 
-The argument must be a writable l-value — a `var` local, another `out`/`inout` parameter, or a mutable field access (`obj.field`), whatever the parameter's type. You cannot pass an immutable binding (`val`/`let`/`in`), a literal, or a call result to an `out` or `inout` parameter (`T0085`).
+The argument must be a writable l-value — a `var` local, another `out`/`inout` parameter, or a mutable field access (`obj.field`), whatever the parameter's type. You cannot pass an immutable binding (`val`/`let`/`in`), a literal, or a call result to an `out` or `inout` parameter (`T0085`). The argument also has the parameter's own numeric type: an `Int` variable for an `inout Long` is `T0043`, because the callee would write a `Long` back through an `Int` place (an `in` parameter still widens).
 
 ### `inout` — read and write
 

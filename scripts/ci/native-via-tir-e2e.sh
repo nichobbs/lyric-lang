@@ -325,6 +325,23 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/i_tir.ll" lyric-rt/b
 diff -u "$work/i_tir.out" "$work/i_asan.out"
 echo "inout under AddressSanitizer: clean"
 
+# Methods with type parameters of their own called through an interface (docs/70 phase 4a, N0007, D908): one
+# vtable slot per closed argument list, filled with the impl member `Lyric.Tir.Mono` instantiated for it.  The AST
+# path has no lowering for them, so the output is the program's specified one; then the same IR under ASan.
+gsrc=scripts/ci/native-via-tir/ifacegenericmethods.l
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$gsrc" -o "$work/g_tir" 2> "$work/g_census.txt" >/dev/null
+cat "$work/g_census.txt"
+"$work/g_tir" > "$work/g_tir.out"
+printf '5\n5\nx\nx\nt\n20\n9\n' | diff -u - "$work/g_tir.out"
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/g_census.txt" || {
+  echo "::error::expected every function of ifacegenericmethods.l to be lowered from TIR"
+  exit 1
+}
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/g_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/g_asan"
+"$work/g_asan" > "$work/g_asan.out"
+diff -u "$work/g_tir.out" "$work/g_asan.out"
+echo "interface generic methods under AddressSanitizer: clean"
+
 # Project builds (docs/70 phase 4a): every own package is lowered from TIR, including a call, a
 # record, a union and a generic function (D533) that cross the package boundary.
 pmf=scripts/ci/native-via-tir/project/lyric.toml
@@ -339,6 +356,20 @@ grep -q '^native via-TIR: 5 of 5 functions lowered from TIR' "$work/p_census.txt
   echo "::error::expected every function of the two-package project to be lowered from TIR"
   exit 1
 }
+
+# Instance naming (docs/70 phase 4a, D907): two packages declare a `Msg` of different layouts and pass
+# it to one generic function.  The AST monomorphiser names both instances `hold__Msg`; the TIR
+# lowering must give each its own copy, and no function may fall back.
+imf=scripts/ci/native-via-tir/instnames/lyric.toml
+"$lyric_bin" build --manifest "$imf" --target native --no-via-tir -o "$work/n_ast" >/dev/null
+"$lyric_bin" build --manifest "$imf" --target native --via-tir -o "$work/n_tir" 2> "$work/n_census.txt" >/dev/null
+cat "$work/n_census.txt"
+"$work/n_tir" > "$work/n_tir.out"
+printf 'text:hi\nping\nb:7:2\n' | diff -u - "$work/n_tir.out"
+if grep -q '^  fallback:' "$work/n_census.txt"; then
+  echo "::error::the instance-naming project has a TIR fallback"
+  exit 1
+fi
 
 # Generic records, unions and functions (docs/70 phase 4a part 6): the bundle's TIR is monomorphised
 # (`Lyric.Tir.Mono`, D500), the instances of `Box[Int]`, `Maybe[Int]` and `ident[Int]` take the layouts
