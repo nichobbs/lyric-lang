@@ -1,7 +1,7 @@
 //! llvm_self_test_n3.l — end-to-end self-test for N3.2 interface vtable
 //! dispatch on the native (LLVM) backend.  Parses small programs with
-//! `interface` / `impl` declarations, lowers them via `codegenNativePackage`
-//! + `lowerNativePackage`, clang-compiles against `lyric-rt/build/lyric_rt.a`,
+//! `interface` / `impl` declarations, builds them through the native bridge pipeline
+//! , clang-compiles against `lyric-rt/build/lyric_rt.a`,
 //! runs the binary, and asserts its exit code / stdout.  The ARC cases
 //! build with `-fsanitize=address` (LeakSanitizer on), so a leaked or
 //! double-released interface box or implementing object fails the run.
@@ -21,11 +21,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -38,29 +34,18 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-n3-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -72,15 +57,6 @@ func compileAndRun(source: in String): RunOutcome {
 
 func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
-}
-
-func printlnShim(): String {
-  "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -125,8 +101,7 @@ test "interface dispatch: upcast at a return position" {
 }
 
 test "interface dispatch: String-returning method prints" {
-  val src = "package T\n" + printlnShim() + "interface Named {\n  func label(): String\n}\n" +
-    "record Person {\n  name: String\n}\n" +
+  val src = "package T\n" + "interface Named {\n  func label(): String\n}\n" + "record Person {\n  name: String\n}\n" +
     "impl Named for Person {\n  func label(): String {\n    self.name\n  }\n}\n" +
     "func show(n: in Named): Unit {\n  println(n.label())\n}\n" +
     "func main(): Unit {\n  show(Person(name = \"ivy\"))\n}\n"
@@ -163,8 +138,7 @@ test "interface ARC: many upcasts in a loop stay leak-free under ASan" {
 // A Unit-returning interface method exercises the `void` ABI branch of
 // lowerIfaceDispatch (distinct from the value-returning path) (#4901).
 test "interface dispatch: Unit-returning method (void ABI)" {
-  val src = "package T\n" + printlnShim() + "interface Sink {\n  func emit(): Unit\n}\n" +
-    "record Logger {\n  tag: String\n}\n" +
+  val src = "package T\n" + "interface Sink {\n  func emit(): Unit\n}\n" + "record Logger {\n  tag: String\n}\n" +
     "impl Sink for Logger {\n  func emit(): Unit {\n    println(self.tag)\n  }\n}\n" +
     "func drive(s: in Sink): Unit {\n  s.emit()\n}\n" +
     "func main(): Unit {\n  drive(Logger(tag = \"tick\"))\n}\n"

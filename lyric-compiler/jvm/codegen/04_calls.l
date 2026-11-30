@@ -6508,6 +6508,28 @@ func lowerMethodCall(
     }
   }
 
+  // `xs.toList()` on a `List` receiver is a shallow copy: a fresh `ArrayList` of its elements
+  // (a slice receiver, a `JArray`, is copied below, #9541).
+  if memberName == "toList" and args.count == 0 {
+    val isListCopyRecv = match recvTy {
+      case JRef(c) -> c == "java/lang/Object" or c == "java/util/ArrayList" or c == "java/util/List"
+      case _ -> false
+    }
+    val recvIsLit = match stripExprParens(recv).kind { case EList(_) -> true; case _ -> false }
+    if isListCopyRecv and not recvIsLit {
+      insns.add(LCheckcast(className = "java/util/Collection"))
+      val srcSlot = allocSlot(ctx, "__tolist_src_" + freshLabel(ctx), JRef(className = "java/util/Collection"))
+      insns.add(LAstore(slot = srcSlot))
+      insns.add(LNew(className = "java/util/ArrayList"))
+      insns.add(LDup)
+      insns.add(LAload(slot = srcSlot))
+      val cps: List[JvmType] = newList()
+      cps.add(JRef(className = "java/util/Collection"))
+      insns.add(LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = cps, ret = JVoid))
+      return JRef(className = "java/util/ArrayList")
+    }
+  }
+
   // `xs.toArray()` on a List receiver — including one erased to `Object`
   // (a generic `in List[T]` parameter): the Lyric runtime List is always
   // `java/util/ArrayList`, so checkcast + `toArray()[Ljava/lang/Object;`

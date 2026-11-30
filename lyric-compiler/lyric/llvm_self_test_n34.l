@@ -1,6 +1,6 @@
 //! llvm_self_test_n34.l — end-to-end self-test for N3.4 protected types on
 //! the native (LLVM) backend.  Parses small programs with `protected type`
-//! declarations, lowers them via `codegenNativePackage` + `lowerNativePackage`,
+//! declarations, builds them through the native bridge pipeline,
 //! clang-compiles against `lyric-rt/build/lyric_rt.a`, runs the binary, and
 //! asserts its exit code.  The ASan case proves the destructor releases a
 //! ref-typed user field and frees the runtime-sized mutex buffer with no
@@ -21,11 +21,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -38,29 +34,18 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-n34-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }

@@ -68,13 +68,9 @@ import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
 import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
 import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
-import Lyric.ContractElaborator
-import Lyric.Emitter
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Harness (mirrors llvm_heap_self_test.l's ASan-capable variant).
@@ -85,35 +81,18 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  // `impl Iface for ProtectedType` methods are moved into the protected
-  // type as locked entries by the contract elaborator BEFORE codegen ever
-  // sees them (D-progress-1009/#7457) — run it here since this harness
-  // drives `codegenNativePackage` directly on the parsed AST, bypassing
-  // the full `Lyric.Pipeline` sequence `lyric build`/`lyric test` uses.
-  val elaborated = elaborateFile(pr.file)
-  val pkg = codegenNativePackage(elaborated, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-self-iface-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -283,7 +262,7 @@ test "Self nested inside a generic type argument fails the full native build cle
   // unhandled `System.Exception` with a `Lyric.LlvmCodegen` stack trace).
   val dir = nativeScratchDir("lyric-self-iface-nested-diag-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   if stdlib.count == 0 {
     panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }

@@ -19317,7 +19317,11 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
     var anySelf = info.methodRetIsSelf[i]
     for b in info.methodParamIsSelf[i] {
       if b {
+<<<<<<< HEAD
         anySelf = true
+=======
+        plain = false
+>>>>>>> origin/main
       }
     }
     for b in info.methodParamSelfByRef[i] {
@@ -19332,6 +19336,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
       }
     }
     match info.methodAsyncElem[i] {
+<<<<<<< HEAD
       case Some(_) -> if anyByRef or anySelf {
         plain = false
       }
@@ -19341,6 +19346,11 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
     for b in info.methodParamIsSelf[i] {
       selfParams.add(b)
     }
+=======
+      case Some(_) -> if anyByRef { plain = false }
+      case None -> ()
+    }
+>>>>>>> origin/main
     ms.add(
       LlvmTir.TirIfaceMethod(
         name = info.methodNames[i],
@@ -19348,8 +19358,11 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
         retTy = info.methodRetTys[i],
         plain = plain,
         byRef = if anyByRef { info.methodParamByRef[i] } else { newList() },
+<<<<<<< HEAD
         selfParams = if anySelf { selfParams } else { newList() },
         retIsSelf = info.methodRetIsSelf[i],
+=======
+>>>>>>> origin/main
         asyncElem = info.methodAsyncElem[i]
       )
     )
