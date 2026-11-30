@@ -29,11 +29,6 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
 import Lyric.Emitter
 import Lyric.LlvmBridge
 
@@ -46,39 +41,22 @@ record RunOutcome {
   stderr: String
 }
 
-func parseOrPanic(source: in String): SourceFile {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  pr.file
-}
-
-/// The `.ll` text a program lowers to.
-func lowerToLl(source: in String): String {
-  val pkg = codegenNativePackage(parseOrPanic(source), "")
-  lowerNativePackage(pkg)
-}
-
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val ll = lowerToLl(source)
+  val stdlib = findStdlibSourcesNative()
+  if stdlib.count == 0 {
+    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
+  }
   val dir = nativeScratchDir("lyric-llvm-buffer-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for a buffer self-test program")
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -95,33 +73,6 @@ func printlnShim(): String {
     "  consoleWriteFd(1, s)\n" +
     "  consoleNewlineFd(1)\n" +
     "}\n"
-}
-
-/// The `.ll` text a multi-package bundle lowers to (`sources[0]` is the entry package).
-func lowerBundleToLl(sources: in List[String]): String {
-  val units: List[CodegenUnit] = newList()
-  for src in sources {
-    val file = parseOrPanic(src)
-    units.add(unitOfFile(dottedPkgName(file), file))
-  }
-  lowerNativePackage(codegenNativeBundle(units, nativeHostCodegenTriple()))
-}
-
-func runLl(ll: in String): RunOutcome {
-  val dir = nativeScratchDir("lyric-llvm-buffer-selftest")
-  val stem = Path.join(dir, "b_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
-  }
-  val exe = match linkNativeIr(llPath, stem, true, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
-  val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
-    case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
-    case Err(e) -> panic("binary could not be started: " + e)
-  }
 }
 
 /// The text of the function `@name` in `ll`: from its `define` line to the
