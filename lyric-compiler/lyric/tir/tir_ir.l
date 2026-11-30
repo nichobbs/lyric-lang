@@ -173,6 +173,13 @@ pub union ConvKind {
   /// no range check and no rounding, so it is the identity on the value's representation (D508).  The operand
   /// and the node are `Int`/`UInt` or `Long`/`ULong`, one each.
   case CvReinterpret
+  /// A value written to an erased slot: the JVM's `Object` slot of a generic type, whose declared type is a bare
+  /// type parameter (`Lyric.Tir.Erase`, docs/70 section 7.3, D930).  The node has its operand's type; the backend
+  /// boxes a primitive and leaves a reference as it is.
+  case CvErase
+  /// A value read from an erased slot, at the type the use gives it: the backend casts (or unboxes) the `Object` it
+  /// finds there to the class of that type's erasure.  The node has its operand's type.
+  case CvUnerase
 }
 
 pub union ShortOp {
