@@ -6,11 +6,14 @@
 
 A `requires:` or `ensures:` clause on a generic function declared in another package (the same project, a restored package or the standard library) was dropped on `--target dotnet` and `--target jvm`. The contract elaborator runs on a package before mono, and a consumer specialises another package's generic from its source as parsed, so the specialised copy carried the `contracts` list but no check. The same function called from its own package was enforced, and so was a non-generic function of another package.
 
-docs/70 §10 and D267 put a callee's contract on the callee's side of the call, so the check must live in the specialisation itself, with the caller blamed for a broken precondition. The AST middle end does it the way its own functions are done: `Lyric.Pipeline.elaborateForeignSpecs` runs `ContractElaborator.elaborateFunctionOwned` over every foreign specialisation that carries clauses, after mono has made it a plain function and before its `?` is lowered (the order a package's own functions get). The owner in the message is the declaring package (`Gc.Lib.firstPositive`), as it is for the non-generic function, not the consumer's specialised name.
+docs/70 §10 and D267 put a callee's contract on the callee's side of the call, so the check must live in the specialisation itself, with the caller blamed for a broken precondition. Two changes make that so on the AST middle end:
+
+1. **Elaborate carried generics before mono.** `Lyric.Pipeline.elaborateImportedGenerics` runs `ContractElaborator.elaborateFunctionOwned` over each imported generic that has clauses before `Lyric.Mono` sees it, named for the declaring package (`Gc.Lib.firstPositive`, as for the non-generic function). The checks are then part of the body mono specialises, so a clause's own generic calls (`requires: isSome(o)` on `unwrapOption`) are specialised like any call in the body. (Elaborating the specialisation after mono failed the stdlib build with T0123 on exactly that clause.)
+2. **Carry the clauses in contract metadata.** A package restored from a DLL (and the test entries of a project, which build the library first) specialise a generic from its contract metadata, whose `repr` is the signature and whose `body` was the block only, so the `requires:`/`ensures:` clauses never reached the consumer. `ContractMeta.funcDecl` now writes them in front of the body text (`withContractClauses`).
 
 - Applies where the consumer's contracts are enabled (the profile, or a `@proof_required` file), exactly as for its own functions.
-- Native is left alone: it instantiates generics itself from the package's elaborated items, which already carry their checks, so elaborating the specialisation too would assert twice.
-- The TIR backends (docs/70 phases 4b and 4c) elaborate the monomorphised bundle, where every specialisation is covered; this pass goes when the AST path does.
+- Native is left alone: it instantiates generics itself from the package's elaborated items, which already carry their checks, so elaborating again would assert twice.
+- The TIR backends (docs/70 phases 4b and 4c) elaborate the monomorphised bundle, where every specialisation is covered; this goes when the AST path does.
 
 #9466's invariant boundary on a generic function (`readCell[T]`) also needed this: the elaborator's entry check on the generic body now survives into the consumer's copy once the elaborator inserts it; the elaborator side of #9466 stays open.
 
