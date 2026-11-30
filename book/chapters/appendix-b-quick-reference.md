@@ -1052,7 +1052,8 @@ lyric build --target native --triple x86_64-pc-windows-msvc <file.l>  # Windows 
                                        # closure-as-C-callback trampolines) only in @unsafe_ffi
                                        # functions / _kernel_native packages (N0100).
                                        # Not yet lowered (build fails naming the construct):
-                                       # interface default/generic methods, generic protected
+                                       # interface methods with type parameters of their own
+                                       # on a by-value or protected implementer, generic protected
                                        # types, when: barriers, invariant re-checking,
                                        # async generators (yield in async func), a defer that
                                        # must run during a panic

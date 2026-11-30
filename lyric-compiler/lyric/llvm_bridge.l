@@ -3369,6 +3369,7 @@ func monoTirInputs(
     census = LlvmTir.newTirCensus(),
     instances = r.instances,
     instCases = last.cases,
+    implMethodInsts = r.implMethodInsts,
     sharedFuncs = shared
   )
   var i = 0
