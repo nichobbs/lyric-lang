@@ -3300,3 +3300,27 @@ test "an explicit alias type argument specialises on the alias target (#8562)" {
   assertEqualInt(diagCountCode(res.diagnostics, "M0002"), 0, "no M0002 for the alias argument")
   assertTrue(hasFunc(res.file, "sum2__Int"), "sum2__Int specialisation emitted for sum2[Count]")
 }
+
+func funcNamesWithPrefix(file: in SourceFile, prefix: in String): List[String] {
+  val names: List[String] = newList()
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> if decl.name.startsWith(prefix) { names.add(decl.name) }
+      case _ -> ()
+    }
+  }
+  names
+}
+
+// A non-generic function overloaded with a generic one of the same name: a call only the generic overload can
+// take (`gen("a")`, the String does not fit `gen(x: Int)`) is specialised from the generic one, and a call both
+// fit (`gen(5)`) still binds the non-generic one, which fills the fewest defaults (#9444).
+test "a call only the generic overload of a mixed overload set takes is specialised from it (#9444)" {
+  val src = "package App\nfunc gen(x: in Int): Int { 77 }\nfunc gen[T](x: in T, y: in Int = 1): Int { y * 100 }\nfunc main(): Int {\n  val a = gen(\"a\")\n  val b = gen(5)\n  a + b\n}\n"
+  val res = runMono(src)
+  val specs = funcNamesWithPrefix(res.file, "gen__o1")
+  assertTrue(specs.count > 0, "gen(\"a\") is specialised from the generic overload: " + joinStrings(specs, ","))
+  for sp in specs {
+    assertTrue(sp.contains("String"), "the generic overload is specialised at String only: " + sp)
+  }
+}
