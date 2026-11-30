@@ -19738,17 +19738,33 @@ func registerTirInstanceFns(
   for ii in inst.instances {
     byInst.add(ii.inst.id, ii)
   }
-  // The AST monomorphiser names a specialisation after the bare spelling of its arguments, so two
-  // instances over same-named types of different packages (`heading[A.Msg]`, `heading[B.Msg]`) get one
-  // name and share one AST copy.  Such a name stands for neither instance: both are instantiated on
-  // demand under names built from the full type layouts (`ensureFnInst`), which differ.
+  // The AST monomorphiser names a specialisation after the bare spelling of its arguments (`heading__Msg`) and
+  // puts the copy in the package that asks for it, so two instances over same-named types of different packages
+  // share a name and each package has its own copy.  A unit's copy is lowered from the instance the unit's own
+  // code calls: with one such instance the name stands for it, with none the name is harmless, and with two (a real
+  // collision inside one package) it stands for neither.
+  val unitCalls: Map[Int, Bool] = newMap()
+  for uf in inputs[0].pkg.funcs {
+    match uf.body {
+      case Some(b) -> {
+        for cid in LlvmTir.tirDirectCalleeIds(b) {
+          if not unitCalls.containsKey(cid) {
+            unitCalls.add(cid, true)
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
   val nameUses: Map[String, Int] = newMap()
   for f in inst.pkg.funcs {
     match mapGet(byInst, f.sym.id) {
       case None -> ()
-      case Some(ii) -> match tirAstInstName(names, byInst, inst.names, f, ii) {
-        case None -> ()
-        case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
+      case Some(ii) -> if unitCalls.containsKey(f.sym.id) {
+        match tirAstInstName(names, byInst, inst.names, f, ii) {
+          case None -> ()
+          case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
+        }
       }
     }
   }
@@ -19784,7 +19800,7 @@ func registerTirInstanceFns(
                   }
                 }
                 val uses = match mapGet(nameUses, astName + "/" + f.params.count.toString()) { case Some(c) -> c; case None -> 0 }
-                if uses != 1 {
+                if uses > 1 or (uses == 1 and not unitCalls.containsKey(f.sym.id)) {
                   ok = false
                 }
                 if ok {
@@ -19828,6 +19844,56 @@ func registerTirInstanceFns(
                 }
               }
             }
+          }
+        }
+      }
+    }
+  }
+  // An AST copy whose name the spelling above does not reproduce (`start__in__Ui_Grid__Customer` for `start[Customer]`):
+  // an unnamed instance the unit calls takes the one unit-package copy of its generic that no instance claimed, when
+  // no other unnamed instance of that name and arity competes for it.
+  val unclaimed: Map[String, List[Tir.TFnDecl]] = newMap()
+  for f in inst.pkg.funcs {
+    if unitCalls.containsKey(f.sym.id) and byInst.containsKey(f.sym.id) and not f.isAsync and not fnNames.containsKey(f.sym.id) {
+      match mapGet(inst.names, f.sym.id) {
+        case None -> ()
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> ()
+          case Some(sep) -> match Str.indexOf(key, "[") {
+            case None -> ()
+            case Some(b) -> if b > sep + 2 {
+              val k = unitPkg + "." + Str.substring(key, sep + 2, b - sep - 2) + "/" + f.params.count.toString()
+              match mapGet(unclaimed, k) {
+                case Some(l) -> l.add(f)
+                case None -> {
+                  val l: List[Tir.TFnDecl] = newList()
+                  l.add(f)
+                  unclaimed.add(k, l)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for k in mapKeys(unclaimed) {
+    match mapGet(unclaimed, k) {
+      case None -> ()
+      case Some(fs) -> if fs.count == 1 {
+        val dot = match Str.lastIndexOf(k, "/") { case Some(i) -> i; case None -> k.length }
+        val prefix = Str.substring(k, 0, dot) + "__"
+        val arity = Str.substring(k, dot)
+        val found: List[String] = newList()
+        for sk in mapKeys(sigs) {
+          if Str.startsWith(sk, prefix) and Str.endsWith(sk, arity) and not instFns.containsKey(sk) {
+            found.add(sk)
+          }
+        }
+        if found.count == 1 {
+          match mapGet(sigs, found[0]) {
+            case Some(sg) -> if not sg.isAsync { fnNames.add(fs[0].sym.id, sg.irName); instFns.add(found[0], fs[0]) }
+            case None -> ()
           }
         }
       }
