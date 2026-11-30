@@ -230,11 +230,9 @@ func skipMarked(e: in TExpr): Option[TExpr] {
   }
 }
 
-/// `d` with every crossing of an erased slot marked.
-pub func eraseFn(entries: in Map[Int, TSymEntry], d: in TFnDecl): TFnDecl {
+/// `d` with every crossing of an erased slot marked; `nn` holds the next fresh node id of the package, shared by its functions.
+pub func eraseFn(entries: in Map[Int, TSymEntry], nn: in List[Int], d: in TFnDecl): TFnDecl {
   val body = match d.body { case Some(b) -> b; case None -> return d }
-  val nn: List[Int] = newList()
-  nn.add(firstEraseNodeId())
   val c = ECtx(entries = entries, nextNode = nn)
   val w = newWalker(pre = { e: TExpr -> skipMarked(e) }, post = { e: TExpr -> eraseNode(c, e) })
   d.copy(body = Some(value = walkExpr(w, body)))
@@ -256,9 +254,11 @@ pub func eraseBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
   val entries = bundleEntries(bundle)
   val res: List[PackageBuild] = newList()
   for pb in bundle {
+    val nn: List[Int] = newList()
+    nn.add(firstEraseNodeId())
     val fns: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
-      fns.add(eraseFn(entries, f))
+      fns.add(eraseFn(entries, nn, f))
     }
     res.add(
       PackageBuild(

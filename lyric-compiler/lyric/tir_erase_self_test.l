@@ -104,8 +104,8 @@ test "reading a field of a generic record marks the read" {
 
 test "a field that only mentions a type parameter is not an erased slot" {
   val l = eraseOf(
-    "package App\nrecord Bag[T] {\n  items: List[T]\n  n: Int\n}\nfunc size(b: in Bag[Int]): Int { b.n }\n" +
-      "func items(b: in Bag[Int]): List[Int] { b.items }\n"
+    BOX + "record Wrap[T] {\n  inner: Box[T]\n  n: Int\n}\nfunc size(w: in Wrap[Int]): Int { w.n }\n" +
+      "func inner(w: in Wrap[Int]): Box[Int] { w.inner }\n"
   )
   assertErased(l, "mention only")
   val m = marks(l.pb)
@@ -120,7 +120,7 @@ test "a record copy marks the replaced erased field" {
 
 test "assigning an erased field marks the value written" {
   val l = eraseOf(
-    "package App\nrecord Cell[T] {\n  var value: T\n}\nfunc set(c: in Cell[Int], n: in Int): Unit { c.value = n }\n"
+    "package App\nref record Cell[T] {\n  var value: T\n}\nfunc set(c: inout Cell[Int], n: in Int): Unit { c.value = n }\n"
   )
   assertErased(l, "assign")
   assertEqualInt(marks(l.pb)[0], 1, "one erase")
