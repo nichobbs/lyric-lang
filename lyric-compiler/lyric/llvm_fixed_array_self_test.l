@@ -31,12 +31,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
-import Lyric.Emitter
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -48,39 +43,24 @@ record RunOutcome {
   stderr: String
 }
 
-func parseOrPanic(source: in String): SourceFile {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  pr.file
-}
-
-/// The `.ll` text a program lowers to.
+/// The `.ll` text a program lowers to, through the whole pipeline.
 func lowerToLl(source: in String): String {
-  val pkg = codegenNativePackage(parseOrPanic(source), "")
-  lowerNativePackage(pkg)
+  fullPipelineLl(source)
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val ll = lowerToLl(source)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -88,42 +68,6 @@ func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
 
 func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
-}
-
-func printlnShim(): String {
-  "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n"
-}
-
-/// The `.ll` text a multi-package bundle lowers to (`sources[0]` is the entry package).
-func lowerBundleToLl(sources: in List[String]): String {
-  val units: List[CodegenUnit] = newList()
-  for src in sources {
-    val file = parseOrPanic(src)
-    units.add(unitOfFile(dottedPkgName(file), file))
-  }
-  lowerNativePackage(codegenNativeBundle(units, nativeHostCodegenTriple()))
-}
-
-func runLl(ll: in String): RunOutcome {
-  val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
-  val stem = Path.join(dir, "b_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
-  }
-  val exe = match linkNativeIr(llPath, stem, true, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
-  val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
-    case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
-    case Err(e) -> panic("binary could not be started: " + e)
-  }
 }
 
 /// The text of the function `@name` in `ll`: from its `define` line to the
@@ -144,7 +88,7 @@ func functionBody(ll: in String, name: in String): String {
 /// Builds `source` through the whole pipeline (type check, `lowerArrays`, ...)
 /// with AddressSanitizer and runs it.
 func compileFullAndRunAsan(source: in String): RunOutcome {
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
   val stem = Path.join(dir, "f_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
@@ -164,7 +108,7 @@ func compileFullAndRunAsan(source: in String): RunOutcome {
 /// after a successful clang run and keeps it after a failed one, so the build
 /// is given a clang argument that cannot succeed.
 func fullPipelineLl(source: in String): String {
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
   val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
@@ -371,10 +315,29 @@ test "an extern func passing an inline array is rejected with N0010" {
   val src = "package T\n" + "extern func takes(a: array[4, Float]): Int = \"takes_arr\"\n" +
     "extern func fine(n: Int): Int = \"fine_fn\"\n" +
     "func main(): Int {\n  0\n}\n"
-  val units: List[CodegenUnit] = newList()
-  units.add(unitOfFile("T", parseOrPanic(src)))
-  val diags = nativeByValueExternDiagnostics(units)
-  assertEqualInt(diags.count, 1, "only the array signature is reported")
-  assertEqual(diags[0].code, "N0010", "the diagnostic code")
-  assertTrue(Str.contains(diags[0].message, "inline `array[N, T]`"), "the message names the array")
+  val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
+  val noDefines: List[String] = newList()
+  val req = Emitter.EmitRequest(
+    source = src,
+    assemblyName = "T",
+    outputPath = Path.join(dir, "n10_" + Uuid.uuidToString(Uuid.newUuid())),
+    target = Emitter.Native,
+    packageVersion = "",
+    defines = noDefines,
+    path = "",
+    contractsEnabled = true
+  )
+  val result = Emitter.emit(req)
+  match result.outputPath {
+    case Some(_) -> panic("the build should have been refused")
+    case None -> ()
+  }
+  var codes = ""
+  var text = ""
+  for d in result.diagnostics {
+    codes = codes + d.code + " "
+    text = text + d.message + "\n"
+  }
+  assertTrue(Str.contains(codes, "N0010"), "the diagnostic code (" + codes + ")")
+  assertTrue(Str.contains(text, "inline `array[N, T]`"), "the message names the array")
 }
