@@ -3359,7 +3359,8 @@ func monoTirInputs(
     names = allNames,
     census = LlvmTir.newTirCensus(),
     instances = r.instances,
-    instCases = last.cases
+    instCases = last.cases,
+    implMethodInsts = r.implMethodInsts
   )
   var i = 0
   while i < r.pkgs.count - 1 {
