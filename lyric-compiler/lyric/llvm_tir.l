@@ -457,13 +457,16 @@ pub record TirMapNeed {
 }
 
 /// One method of an interface as the code generator laid it out: its vtable slot, the types of
-/// the erased call (receiver aside) and whether it is a plain method (no `Self`, no by-reference
-/// parameter, not async), the only kind this lowering dispatches.
+/// the erased call (receiver aside) and whether it is a plain method (no `Self` in a parameter or the
+/// result, and no by-reference parameter of an `async` method), the only kind this lowering dispatches.
 pub record TirIfaceMethod {
   name: String
   paramTys: List[NType]
   retTy: NType
   plain: Bool
+  /// True for each `out`/`inout` parameter other than a bare `Self`: its slot in `paramTys` is a pointer to
+  /// the declared type, and a call passes the argument's place.  Empty when no parameter is by reference.
+  byRef: List[Bool] = newList()
   /// The result type of an `async` method: its vtable slot returns the task handle, awaited at the call.
   asyncElem: Option[NType] = None
   /// The vtable slot of a method with type parameters at one argument list, when `methods` does not hold it.
@@ -6432,15 +6435,45 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     return unsupported(c, "the interface method " + m.name + " with " + toString(args.count) + " arguments")
   }
   val slotIdx = if m.slotOverride >= 0 { m.slotOverride } else { mr.slot }
-  val vals: List[Val] = newList()
+  // A by-reference argument passes its place, as a direct call does; a reference passed `in` beside one is held
+  // for the call, so a write through the place cannot free what the method still reads (the receiver's box too).
+  var anyByRef = false
   for a in args {
     match a {
-      case TArgIn(v) -> vals.add(borrow(c, lowerExpr(c, v)))
+      case TArgIn(_) -> ()
       case _ -> {
-        c.problems.add("an out argument of an interface method")
-        return unitVal()
+        anyByRef = true
       }
     }
+  }
+  val held: List[Val] = newList()
+  val copyOuts: List[CopyOut] = newList()
+  val vals: List[NArg] = newList()
+  var argIdx = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        val av = borrow(c, lowerExpr(c, v))
+        if anyByRef and isRefN(av.ty) {
+          retainRef(c, av.ty, av.value)
+          held.add(av)
+        }
+        vals.add(NArg(ty = av.ty, value = av.value))
+      }
+      case TArgOut(place) -> {
+        if argIdx == 0 or argIdx > m.byRef.count or not m.byRef[argIdx - 1] {
+          return unsupported(c, "an out argument of the interface method " + m.name)
+        }
+        vals.add(byRefArgCopy(c, place, false, copyOuts))
+      }
+      case TArgInout(place) -> {
+        if argIdx == 0 or argIdx > m.byRef.count or not m.byRef[argIdx - 1] {
+          return unsupported(c, "an inout argument of the interface method " + m.name)
+        }
+        vals.add(byRefArgCopy(c, place, true, copyOuts))
+      }
+    }
+    argIdx = argIdx + 1
   }
   val recv = vals[0]
   if nTypeToIrString(recv.ty) != nTypeToIrString(il.boxTy) {
@@ -6498,6 +6531,9 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
   }
   match m.asyncElem {
     case Some(elem) -> {
+      if anyByRef {
+        return unsupported(c, "a by-reference argument of the async interface method " + m.name)
+      }
       // An `async` method: the slot returns the task handle, awaited here as at a direct async call.
       val tt = match tyToN(c.env, TNamed(sym = SymbolId(id = -1), args = singleTy(e.ty))) {
         case Some(t) -> t
@@ -6512,7 +6548,7 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     }
     case None -> ()
   }
-  match m.retTy {
+  val result = match m.retTy {
     case NVoid -> {
       c.insns.add(NCallVoid(fn = NLocal(name = fnTyped), args = callArgs))
       unitVal()
@@ -6523,6 +6559,15 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       Val(ty = rt, value = NLocal(name = d), owned = isRefN(rt))
     }
   }
+  for co in copyOuts {
+    val back = tmp(c)
+    c.insns.add(NLoad(dest = back, ty = co.ty, ptr = NLocal(name = co.temp)))
+    c.insns.add(NStore(ty = co.ty, value = NLocal(name = back), ptr = co.target))
+  }
+  for h in held {
+    releaseRef(c, h.ty, h.value)
+  }
+  result
 }
 
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Val {

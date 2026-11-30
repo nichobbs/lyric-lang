@@ -19319,15 +19319,20 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
         plain = false
       }
     }
-    for b in info.methodParamByRef[i] {
-      if b {
-        plain = false
-      }
-    }
     for b in info.methodParamSelfByRef[i] {
       if b {
         plain = false
       }
+    }
+    var anyByRef = false
+    for b in info.methodParamByRef[i] {
+      if b {
+        anyByRef = true
+      }
+    }
+    match info.methodAsyncElem[i] {
+      case Some(_) -> if anyByRef { plain = false }
+      case None -> ()
     }
     ms.add(
       LlvmTir.TirIfaceMethod(
@@ -19335,6 +19340,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
         paramTys = info.methodParamTys[i],
         retTy = info.methodRetTys[i],
         plain = plain,
+        byRef = if anyByRef { info.methodParamByRef[i] } else { newList() },
         asyncElem = info.methodAsyncElem[i]
       )
     )
