@@ -39,3 +39,13 @@ test "an ensures clause on a generic holds in each instance" {
     { -> val _ = echoed("s", false) }
   )
 }
+
+test "a precondition on a standard library generic is enforced in the consumer" {
+  val some: Option[Int] = Some(value = 3)
+  assertEqualInt(unwrapOption(some), 3, "present")
+  assertPanicsWith(
+    "unwrapOption of None",
+    "PreconditionViolated: Std.Core.unwrapOption requires isSome(o)",
+    { -> val none: Option[Int] = None; val _ = unwrapOption(none) }
+  )
+}
