@@ -30,7 +30,7 @@ import Lyric.LlvmTypes
 import Lyric.LlvmIr
 import Lyric.LlvmCodegen
 import Lyric.LlvmLowering
-import Lyric.Emitter
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -59,25 +59,39 @@ func parseOrPanic(source: in String): SourceFile {
   pr.file
 }
 
-/// The `.ll` text a program lowers to.
+/// The `.ll` text a program lowers to, through the whole pipeline.  The bridge deletes the `.ll` after a
+/// successful clang run and keeps it after a failed one, so the build is given a clang argument that cannot succeed.
 func lowerToLl(source: in String): String {
-  val pkg = codegenNativePackage(parseOrPanic(source), "")
-  lowerNativePackage(pkg)
+  lowerToLlFor(source, "")
+}
+
+func lowerToLlFor(source: in String, triple: in String): String {
+  val stdlib = Emitter.findStdlibSourcesNative()
+  val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
+  val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
+  val flags: List[String] = newList()
+  flags.add("/lyric-nonexistent-ir-capture.c")
+  val built = compileToNativeWithFlags(source, stem, stdlib, triple, "0", flags, newList(), "", true)
+  assertTrue(not built, "the capture build is meant to fail after writing the IR")
+  match File.readText(stem + ".ll") {
+    case Ok(text) -> text
+    case Err(_) -> panic("the IR was not kept at " + stem + ".ll")
+  }
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val ll = lowerToLl(source)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -96,28 +110,62 @@ func printlnShim(): String {
     "}\n"
 }
 
-/// The `.ll` text a multi-package bundle lowers to (`sources[0]` is the entry package).
-func lowerBundleToLl(sources: in List[String]): String {
-  val units: List[CodegenUnit] = newList()
+func projectPackages(sources: in List[String]): List[NativeSourcePackage] {
+  val packages: List[NativeSourcePackage] = newList()
   for src in sources {
-    val file = parseOrPanic(src)
-    units.add(unitOfFile(dottedPkgName(file), file))
+    val one: List[String] = newList()
+    one.add(src)
+    packages.add(NativeSourcePackage(name = packageNameOf(src), sources = one))
   }
-  lowerNativePackage(codegenNativeBundle(units, nativeHostCodegenTriple()))
+  packages
 }
 
-func runLl(ll: in String): RunOutcome {
+func packageNameOf(source: in String): String {
+  val file = parseOrPanic(source)
+  dottedPkgName(file)
+}
+
+/// The `.ll` a multi-package bundle lowers to (`sources[0]` is the entry package).
+func lowerBundleToLl(sources: in List[String]): String {
+  val stdlib = Emitter.findStdlibSourcesNative()
+  val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
+  val stem = Path.join(dir, "bir_" + Uuid.uuidToString(Uuid.newUuid()))
+  val flags: List[String] = newList()
+  flags.add("/lyric-nonexistent-ir-capture.c")
+  val noFeatures: List[String] = newList()
+  val built = compileProjectToNativeWithFlags(
+    projectPackages(sources),
+    stem,
+    stdlib,
+    "",
+    "0",
+    flags,
+    newList(),
+    noFeatures,
+    noFeatures,
+    "",
+    true
+  )
+  assertTrue(not built, "the capture build is meant to fail after writing the IR")
+  match File.readText(stem + ".ll") {
+    case Ok(text) -> text
+    case Err(_) -> panic("the IR was not kept at " + stem + ".ll")
+  }
+}
+
+/// Builds and runs a multi-package bundle under AddressSanitizer.
+func runBundle(sources: in List[String]): RunOutcome {
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
   val stem = Path.join(dir, "b_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  flags.add("-fsanitize=address")
+  val noFeatures: List[String] = newList()
+  if not compileProjectToNativeWithFlags(projectPackages(sources), stem, stdlib, "", "0", flags, newList(), noFeatures, noFeatures, "", true) {
+    panic("native project compilation failed")
   }
-  val exe = match linkNativeIr(llPath, stem, true, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -322,7 +370,7 @@ test "inline unions in a List, a Map, and through toList and slice (ASan)" {
     "  xs.add(Nope)\n" +
     "  xs.add(Has(v = 8))\n" +
     "  xs[1] = Has(v = 16)\n" +
-    "  val copy = xs.toList()\n" +
+    "  val copy = xs.toArray()\n" +
     "  val m: Map[Int, Opt[Int]] = newMap()\n" +
     "  m.add(1, Has(v = 1))\n" +
     "  m.add(1, Nope)\n" +
@@ -405,7 +453,7 @@ test "a package-local inline union is not shadowed by another package's enum of 
   sources.add(lib)
   val ll = lowerBundleToLl(sources)
   assertTrue(Str.contains(ll, "%T.Rec = type { %T.LogLevel, i32 }"), "Rec embeds the local union, not an i32 enum")
-  val r = runLl(ll)
+  val r = runBundle(sources)
   assertEqualInt(r.exitCode, 42, "the union field is read as the union")
 }
 
@@ -466,7 +514,7 @@ test "a generic inline union in an extern signature is N0010, through the real b
   assertTrue(Str.contains(diags[0].message, "union 'T.Opt<i32>'"), "names the union instantiation")
   assertTrue(Str.contains(diags[0].message, "reference payload"), "a union's own remedy")
   assertTrue(not Str.contains(diags[0].message, "`var` field"), "no record remedy")
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   val stem = Path.join(Path.join(tempBase(), "lyric-llvm-byvalue-selftest"), "iu_" + Uuid.uuidToString(Uuid.newUuid()))
   val _ = File.createDir(Path.dirname(stem))
   val built = compileToNativeWithFlags(src, stem, stdlib, "", "0", newList(), newList(), "", true)
@@ -523,8 +571,7 @@ test "a Float payload and a Double payload share one inline union" {
 test "the wasm32 layout of an inline union and a record holding one" {
   val src = "package T\n" + optDecl + "record Holder {\n  o: Opt[Long]\n  n: Int\n}\n" +
     "func main(): Int {\n  val h = Holder(o = Has(v = 5), n = 1)\n  h.n\n}\n"
-  val pkg = codegenNativePackage(parseOrPanic(src), "wasm32-unknown-wasi")
-  val ll = lowerNativePackage(pkg)
+  val ll = lowerToLlFor(src, "wasm32-unknown-wasi")
   assertTrue(Str.contains(ll, "target triple = \"wasm32-unknown-wasi\""), "wasm32 triple")
   assertTrue(
     Str.contains(ll, "\"T.Opt<i64>\" = type { i32, i32, [1 x i64] }"),
@@ -539,12 +586,12 @@ test "NaN payloads compare equal under x == x for heap and inline unions alike (
     "func main(): Int {\n" +
     "  val zero = 0.0\n" +
     "  val nan = zero / zero\n" +
-    "  val i = V(d = nan)\n" +
+    "  val i = Inl.V(d = nan)\n" +
     "  val h = Hp.V(d = nan, s = \"s\")\n" +
     "  var r = 0\n" +
     "  if i == i { r = r + 1 }\n" +
     "  if h == h { r = r + 10 }\n" +
-    "  if V(d = 1.0) == V(d = 1.0) { r = r + 100 }\n" +
+    "  if Inl.V(d = 1.0) == Inl.V(d = 1.0) { r = r + 100 }\n" +
     "  r\n" +
     "}\n"
   val r = compileAndRunAsan(src)
@@ -552,10 +599,10 @@ test "NaN payloads compare equal under x == x for heap and inline unions alike (
 }
 
 test "classification is the same in a multi-package bundle" {
-  val lib = "package Lib\n" + "union Opt[T] {\n  case Has(v: T)\n  case Nope\n}\n" +
-    "record Slot {\n  o: Opt[Int]\n  k: Int\n}\n" +
-    "func mk(): Slot {\n  Slot(o = Has(v = 41), k = 1)\n}\n"
-  val app = "package T\n" + "func main(): Int {\n  val s = Lib.mk()\n  s.k\n}\n"
+  val lib = "package Lib\n" + "pub union Opt[T] {\n  case Has(v: T)\n  case Nope\n}\n" +
+    "pub record Slot {\n  o: Opt[Int]\n  k: Int\n}\n" +
+    "pub func mk(): Slot {\n  Slot(o = Has(v = 41), k = 1)\n}\n"
+  val app = "package T\n" + "import Lib\n" + "func main(): Int {\n  val s = mk()\n  s.k\n}\n"
   val sources: List[String] = newList()
   sources.add(app)
   sources.add(lib)
