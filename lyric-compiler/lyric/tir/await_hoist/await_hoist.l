@@ -11,7 +11,7 @@
 //! A short-circuit right-hand side, a branch of an `if` or `match` and a guard evaluate conditionally, so their
 //! own preludes stay inside them (as blocks).  A `while` condition containing an `await` becomes a `loop` that
 //! evaluates it on each turn.  An assignment to a field or an element binds the target's operands, then the
-//! value.  A lambda or `spawn` body is a deferred computation and is not entered.
+//! value.  A lambda or `spawn` body is a deferred computation and is not entered; a quantifier's `where` and body are never evaluated.
 package Lyric.Tir.AwaitHoist
 
 import Std.Core
@@ -47,7 +47,8 @@ func hLocal(c: in HCtx, ty: in Ty): LocalDecl {
   LocalDecl(id = LocalId(id = n), name = "__lyric_hoist_" + toString(n), ty = ty, mutable = false)
 }
 
-/// Whether `e` contains an `await` that runs as part of evaluating it: not inside a lambda or a `spawn`.
+/// Whether `e` contains an `await` that runs as part of evaluating it: not inside a lambda or a `spawn`, and not inside a
+/// quantifier, which ranges over a type and is never evaluated as code (docs/01, W0002).
 func hasAwait(e: in TExpr): Bool {
   val found: List[Bool] = newList()
   found.add(false)
@@ -60,6 +61,8 @@ func awaitPre(x: in TExpr): Option[TExpr] {
   match x.kind {
     case XLambda(_, _, _) -> Some(value = x)
     case XSpawn(_) -> Some(value = x)
+    case XForall(_, _, _) -> Some(value = x)
+    case XExists(_, _, _) -> Some(value = x)
     case _ -> None
   }
 }

@@ -62,7 +62,7 @@ func assertHoisted(h: in Hoisted, what: in String): Unit {
 func stackedAwaits(pb: in PackageBuild): Int {
   val acc: List[Int] = newList()
   acc.add(0)
-  val w = newWalker(pre = { e: TExpr -> None }, post = { e: TExpr -> countStacked(acc, e) })
+  val w = newWalker(pre = { e: TExpr -> skipQuantifier(e) }, post = { e: TExpr -> countStacked(acc, e) })
   for f in pb.pkg.funcs {
     match f.body {
       case Some(b) -> {
@@ -72,6 +72,15 @@ func stackedAwaits(pb: in PackageBuild): Int {
     }
   }
   acc[0]
+}
+
+/// A quantifier is never evaluated as code, so its awaits are not stacked ones.
+func skipQuantifier(e: in TExpr): Option[TExpr] {
+  match e.kind {
+    case XForall(_, _, _) -> Some(value = e)
+    case XExists(_, _, _) -> Some(value = e)
+    case _ -> None
+  }
 }
 
 func isAwait(e: in TExpr): Bool {
