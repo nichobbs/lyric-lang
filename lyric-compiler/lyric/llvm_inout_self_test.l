@@ -301,7 +301,7 @@ test "arc: inout record with a ref-typed field, mutated and wholesale-replaced" 
 // Scope cut: a loud diagnostic for an unsupported by-ref argument shape.
 // ─────────────────────────────────────────────────────────────────────────────
 test "an index-expression out/inout argument is a loud diagnostic, not a miscompile" {
-  val src = "package T\n" + "func bump(x: inout Int): Unit {\n" + "  x = x + 1\n" + "}\n" + "func main(): Int {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func bump(x: inout Int): Unit {\n" + "  x = x + 1\n" + "}\n" + "func main(): Int {\n" +
     "  var xs: List[Int] = newList()\n" +
     "  xs.add(1)\n" +
     "  bump(xs[0])\n" +
@@ -606,15 +606,15 @@ test "out/inout heap arguments to protected entries, funcs and interface impls (
     "    other = Box(name = \"fresh\" + \"!\")\n" +
     "    n = n + 1\n" +
     "  }\n" +
-    "  entry fill(self: in Self, k: out Int, s: inout String, t: inout Tag): Int {\n" +
+    "}\n" +
+    "impl Sink for Box {\n" +
+    "  func fill(self: in Self, k: out Int, s: inout String, t: inout Tag): Int {\n" +
     "    n = n + 1\n" +
     "    k = n\n" +
     "    s = s + \"f\"\n" +
     "    t = Tag(s = t.s + \"h\")\n" +
     "    n * 2\n" +
     "  }\n" +
-    "}\n" +
-    "impl Sink for Box {\n" +
     "}\n" +
     "func via(z: in Sink, s: inout String, t: inout Tag): Int {\n" +
     "  var k = 0\n" +
