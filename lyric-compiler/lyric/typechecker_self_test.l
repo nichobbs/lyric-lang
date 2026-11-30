@@ -16271,6 +16271,7 @@ test "an element of a foreign record's array field is not written through an in 
     decl + "func f(): Unit {\n  val d = Desc(w = 0, flags = [0u8, 0u8, 0u8, 0u8])\n  d.flags[1] = 9u8\n}\n"
   )
   assertTrue(hasDiagCode(viaVal, "T0157") or hasDiagCode(viaVal, "T0180"), "a val: " + diagCodesOf(viaVal))
+}
 
 func enumUnionCaseSource(body: in String): String {
   "package App\nenum Status {\n  case Ready\n  case Done\n}\nunion Wrapper {\n  case Ready\n  case Pending\n}\nfunc statusToInt(s: in Status): Int {\n  match s {\n    case Status.Ready -> 1\n    case Status.Done -> 2\n  }\n}\nfunc wrapperToInt(w: in Wrapper): Int {\n  match w {\n    case Wrapper.Ready -> 1\n    case Wrapper.Pending -> 2\n  }\n}\nfunc f(): Int {\n" +
