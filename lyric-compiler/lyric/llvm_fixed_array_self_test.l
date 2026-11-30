@@ -31,6 +31,8 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
+import Lyric.Parser
+import Lyric.LlvmCodegen
 import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
@@ -41,6 +43,20 @@ record RunOutcome {
   exitCode: Int
   stdout: String
   stderr: String
+}
+
+func parseOrPanic(source: in String): SourceFile {
+  val pr = parse(source)
+  if pr.diagnostics.count > 0 {
+    var msg = "test source has parse diagnostics:"
+    var i = 0
+    while i < pr.diagnostics.count {
+      msg = msg + " " + pr.diagnostics[i].code
+      i = i + 1
+    }
+    panic(msg)
+  }
+  pr.file
 }
 
 /// The `.ll` text a program lowers to, through the whole pipeline.
@@ -315,29 +331,10 @@ test "an extern func passing an inline array is rejected with N0010" {
   val src = "package T\n" + "extern func takes(a: array[4, Float]): Int = \"takes_arr\"\n" +
     "extern func fine(n: Int): Int = \"fine_fn\"\n" +
     "func main(): Int {\n  0\n}\n"
-  val control = "package T\n" + "extern func fine(n: Int): Int = \"fine_fn\"\n" + "func main(): Int {\n  0\n}\n"
-  assertTrue(not emitAccepted(src), "an extern passing array[4, Float] by value is refused (N0010 on stderr)")
-  assertTrue(emitAccepted(control), "the same program without the array signature is accepted")
-}
-
-/// Whether the native emitter accepts `source`.  The bridge reports a refusal such as N0010 on stderr and
-/// returns a generic B0001, so only acceptance is observable in process.
-func emitAccepted(source: in String): Bool {
-  val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
-  val noDefines: List[String] = newList()
-  val req = Emitter.EmitRequest(
-    source = source,
-    assemblyName = "T",
-    outputPath = Path.join(dir, "n10_" + Uuid.uuidToString(Uuid.newUuid())),
-    target = Emitter.Native,
-    packageVersion = "",
-    defines = noDefines,
-    path = "",
-    contractsEnabled = true
-  )
-  val result = Emitter.emit(req)
-  match result.outputPath {
-    case Some(_) -> true
-    case None -> false
-  }
+  val units: List[CodegenUnit] = newList()
+  units.add(unitOfFile("T", parseOrPanic(src)))
+  val diags = nativeByValueExternDiagnostics(units)
+  assertEqualInt(diags.count, 1, "only the array signature is reported")
+  assertEqual(diags[0].code, "N0010", "the diagnostic code")
+  assertTrue(Str.contains(diags[0].message, "inline `array[N, T]`"), "the message names the array")
 }
