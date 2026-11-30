@@ -549,8 +549,8 @@ func recordDeclFieldIsVar(rd: in RecordDecl, name: in String): Option[Bool] {
 
 // What owns the storage `place` denotes: 0 an immutable place (a `val`, an
 // `in` parameter, a non-`var` field, a collection element), 1 a writable one
-// (a `var` local, an `out`/`inout` parameter, a `var` field, an element of a
-// writable array), 2 one the checker cannot resolve.
+// (a `var` local, an `out`/`inout` parameter, a `var` field, a field of a
+// foreign record in a writable place, an element of a writable array), 2 one the checker cannot resolve.
 func placeClass(sc: in Scope, tbl: in SymbolTable, sigs: in Map[String, ResolvedSignature], place: in Expr): Int {
   match place.kind {
     case EParen(inner) -> placeClass(sc, tbl, sigs, inner)
@@ -566,6 +566,11 @@ func placeClass(sc: in Scope, tbl: in SymbolTable, sigs: in Map[String, Resolved
     case EMember(recv, name) -> {
       val scratch: List[Diagnostic] = newList()
       val rt = inferExpr(sc, tbl, sigs, scratch, recv)
+      // A field of a `foreign record` is part of the struct its receiver names and carries no `var`:
+      // it is written wherever the receiver is a writable place, which T0180 judges (#9535).
+      if isForeignRecordType(tbl, rt) {
+        return placeClass(sc, tbl, sigs, recv)
+      }
       match fieldIsVar(tbl, rt, name) {
         case Some(isVar) -> if isVar { 1 } else { 0 }
         case None -> 2

@@ -1046,6 +1046,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Mono (D901): each impl's generic method is instantiated for every closed `(interface method, type arguments)` called through the interface, to a fixpoint, and exposed as `MonoResult.implMethodInsts` (one row per implementor) for the native vtable of an interface method with type parameters of its own.
   - Explicit type arguments on a method call (D903): `recv.m[T](args)` records its callee and the written arguments like the inferred form, so it builds in TIR and its impl-method instances (D901) are the same.
   - By-reference argument checks (D916, D917): an `out`/`inout` argument has the parameter's exact numeric type (T0043, not an I0003 from the builder), and T0232 pairs named arguments with their parameters.
+  - A foreign record's fields (D926): V0015 and T0157 follow docs/01's rule that its in-place writes are judged by T0180, so `d.w = 1` and `d.flags[1] = 9u8` through a `var` local have an accepted spelling.
   - A case name an enum and a union of one package share (D919): typed from the expected type like a name two enums share, so it no longer reads as the union where the enum is expected.
   - `List[T].toList()` (D918): the checker types it as a `List[T]` shallow copy and every backend lowers it, so it builds in TIR (it was I0002 on every target).
   - Mono (D902): the zero value of a record whose field defaults are expressions (`lock: WsLock = newWsLock()`) is built from those defaults, carried per record by the builder (`PackageBuild.fieldDefaults`).
@@ -1082,6 +1083,8 @@ Release after; republish the ecosystem.
   (§10.3); V0001/V0002 per function.
 
 6a and 6b run in parallel. Release after.
+
+  Status of 4b: planned in D930 (no JVM TIR code yet). The lowering is `Jvm.TirLower` (`lyric-compiler/jvm/tir_lower.l`), tried per function before the AST lowering behind `--via-tir` / `LYRIC_JVM_VIA_TIR=1`, with the native census and fallback report as its template (D520, D859, D898, D909); the JVM runs `Tir.Mono` under a policy that instantiates generic functions and keeps generic records, unions and interfaces as erased classes, then the `Lyric.Tir.Erase` pass, which inserts `XConvert(CvErase)` and `XConvert(CvUnerase)` so every `checkcast` for an erased slot is decided from a type on a node.
 
 ### Exit criteria
 
