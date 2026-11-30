@@ -19614,6 +19614,12 @@ func tirBareFnName(key: in String, from: in Int): String {
   Str.substring(key, from, stop - from)
 }
 
+func bumpNameUse(uses: in Map[String, Int], k: in String): Unit {
+  val c = match mapGet(uses, k) { case Some(x) -> x; case None -> 0 }
+  uses.remove(k)
+  uses.add(k, c + 1)
+}
+
 /// The name the AST monomorphiser gives the specialisation `ii` of the generic function `f` (see
 /// `registerTirInstanceFns`), or None when the name cannot be derived.
 func tirAstInstName(
@@ -19706,16 +19712,7 @@ func registerTirInstanceFns(
       case None -> ()
       case Some(ii) -> match tirAstInstName(names, byInst, inst.names, f, ii) {
         case None -> ()
-        case Some(n) -> {
-          val k = n + "/" + f.params.count.toString()
-          match mapGet(nameUses, k) {
-            case Some(c) -> {
-              nameUses.remove(k)
-              nameUses.add(k, c + 1)
-            }
-            case None -> nameUses.add(k, 1)
-          }
-        }
+        case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
       }
     }
   }
@@ -19750,10 +19747,7 @@ func registerTirInstanceFns(
                     }
                   }
                 }
-                val uses = match mapGet(nameUses, astName + "/" + f.params.count.toString()) {
-                  case Some(c) -> c
-                  case None -> 0
-                }
+                val uses = match mapGet(nameUses, astName + "/" + f.params.count.toString()) { case Some(c) -> c; case None -> 0 }
                 if uses != 1 {
                   ok = false
                 }
