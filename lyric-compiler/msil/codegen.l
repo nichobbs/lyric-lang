@@ -22397,6 +22397,14 @@ func emitSliceCopyLoopMsil(
   insns.add(MLabel(id = afterL))
 }
 
+// A genuine `List<e>` receiver, which `.toList()` copies as it copies a slice (#9541).
+func isConcreteListRecvMsil(ty: in MsilType): Bool {
+  match ty {
+    case MConcreteList(_) -> true
+    case _ -> false
+  }
+}
+
 // True when `ty` is the lowered static type of `slice[T]` — gates the
 // `.append`/`.concat`/`.slice` dispatch in `lowerMethodCallMsil` so a future
 // non-slice receiver reaching that fallback with a same-named,
@@ -22692,7 +22700,7 @@ func lowerSliceToListMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   emitListGetCount(cctx, insns, recvTy)
   val cntSlot = allocSlotMsil(fctx, "__slicetolist_cnt_" + toString(fctx.slotTicker.count), MInt)
   emitStoreSlot(insns, cntSlot, fctx.paramCount)
-  val e = match recvTy { case MArray(ee) -> ee; case _ -> MObject }
+  val e = match recvTy { case MArray(ee) -> ee; case MConcreteList(ee) -> ee; case _ -> MObject }
   insns.add(MListOp(op = LoCtor, elemTy = e))
   val newSlot = allocSlotMsil(fctx, "__slicetolist_new_" + toString(fctx.slotTicker.count), MConcreteList(elemTy = e))
   emitStoreSlot(insns, newSlot, fctx.paramCount)
@@ -22711,7 +22719,10 @@ func lowerSliceToListMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   emitListCastRecv(cctx, insns, recvTy)
   emitLoadSlot(insns, iSlot, fctx.paramCount)
   emitListGetItem(cctx, insns, recvTy)
-  castObjectToMsil(cctx, insns, e)
+  // A slice is read as an `object` through `IList`; a concrete `List<e>` already gives its `e`.
+  if not isConcreteListRecvMsil(recvTy) {
+    castObjectToMsil(cctx, insns, e)
+  }
   insns.add(MListOp(op = LoAdd, elemTy = e))
   emitLoadSlot(insns, iSlot, fctx.paramCount)
   insns.add(MLdcI4(v = 1))
@@ -24382,7 +24393,7 @@ func lowerMethodCallMsil(
     lowerSliceConcatMsil(cctx, fctx, insns, recvTy, args)
   } else if memberName == "slice" and args.count == 2 and isSliceRecvMsil(recvTy) {
     lowerSliceSliceMsil(cctx, fctx, insns, recvTy, args)
-  } else if memberName == "toList" and args.count == 0 and isSliceRecvMsil(recvTy) {
+  } else if memberName == "toList" and args.count == 0 and (isSliceRecvMsil(recvTy) or isConcreteListRecvMsil(recvTy)) {
     lowerSliceToListMsil(cctx, fctx, insns, recvTy)
   } else {
     match recvTy {

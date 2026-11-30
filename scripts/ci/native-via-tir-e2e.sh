@@ -155,6 +155,25 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/q_tir.ll" lyric-rt/b
 diff -u "$work/q_tir.out" "$work/q_asan.out"
 echo "record == through a type parameter under AddressSanitizer: clean"
 
+# `List[T].toList()` (docs/70 phase 3c, D918): a shallow copy lowered from TIR, so later writes to either list do not reach the
+# other, then the same IR under AddressSanitizer.
+lsrc=scripts/ci/native-via-tir/listtolist.l
+"$lyric_bin" build --target native --no-via-tir "$lsrc" -o "$work/l_ast" >/dev/null
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$lsrc" -o "$work/l_tir" 2> "$work/l_census.txt" >/dev/null
+cat "$work/l_census.txt"
+"$work/l_ast" > "$work/l_ast.out"
+"$work/l_tir" > "$work/l_tir.out"
+diff -u "$work/l_ast.out" "$work/l_tir.out"
+printf '3\n3\n2\n1\n' | diff -u - "$work/l_tir.out"
+if grep -q '^  fallback:' "$work/l_census.txt"; then
+  echo "::error::listtolist.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/l_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/l_asan"
+"$work/l_asan" > "$work/l_asan.out"
+diff -u "$work/l_tir.out" "$work/l_asan.out"
+echo "List.toList under AddressSanitizer: clean"
+
 # By-value records at the C boundary (docs/70 phase 4a, D896): calls of `extern func`s that take and return records and closures
 # C calls back with records, in the platform's C ABI form, against a helper library built here; every function from TIR, the same
 # output as the AST path, then under AddressSanitizer.

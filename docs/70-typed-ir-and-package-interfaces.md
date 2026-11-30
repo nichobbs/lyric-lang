@@ -1046,6 +1046,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Mono (D901): each impl's generic method is instantiated for every closed `(interface method, type arguments)` called through the interface, to a fixpoint, and exposed as `MonoResult.implMethodInsts` (one row per implementor) for the native vtable of an interface method with type parameters of its own.
   - Explicit type arguments on a method call (D903): `recv.m[T](args)` records its callee and the written arguments like the inferred form, so it builds in TIR and its impl-method instances (D901) are the same.
   - By-reference argument checks (D916, D917): an `out`/`inout` argument has the parameter's exact numeric type (T0043, not an I0003 from the builder), and T0232 pairs named arguments with their parameters.
+  - `List[T].toList()` (D918): the checker types it as a `List[T]` shallow copy and every backend lowers it, so it builds in TIR (it was I0002 on every target).
   - Mono (D902): the zero value of a record whose field defaults are expressions (`lock: WsLock = newWsLock()`) is built from those defaults, carried per record by the builder (`PackageBuild.fieldDefaults`).
 
 3b can run in parallel with 3a; 3c needs 3a.
