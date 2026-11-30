@@ -62,6 +62,8 @@ check_fixture patterns "9 of 9" '7\n300\n7\nR4\nleaf!\nleaf2\n42\nok 3\nerr odd\
 check_fixture control "4 of 4" '5\n-1\nfine\ncaught\n23\n'
 # Unsigned arithmetic and module-level vals (D940).
 check_fixture numeric "8 of 8" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446744073709551615\ntrue\n4000000000\n'
+# `async func` and `await` as the synchronous methods the JVM has (D942).
+check_fixture asyncs "6 of 6" '42\nhello ann!\n48\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

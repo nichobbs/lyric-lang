@@ -12,3 +12,5 @@
 - **Slice 8 (D939).** `requires:`/`ensures:` as asserts from `Tir.Contracts`; the `assert` builtin.
 - **Slice 9 (D940).** `UInt`/`ULong` arithmetic and comparison, module-level `val`s, and the unreachable tail after an all-returning `if`.
 - **Slice 10 (D941).** Integer overflow panics (D163) for `Int`, `Long`, `UInt`, `ULong`, with the AST path's messages; found by sweeping the JVM self-tests with the TIR path on.
+- **Slice 11 (D942).** `async func` as the synchronous methods the JVM has, `await` of a call, records of other packages.
+- **Fallback report (D943).** `scripts/ci/jvm-fallback-report.sh`, the JVM form of D898: report-only until the inventory is empty.

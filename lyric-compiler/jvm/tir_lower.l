@@ -370,9 +370,11 @@ func dottedToPath(dotted: in String): String {
 func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   match mapGet(env.entries, sym.id) {
     case None -> None
-    case Some(en) -> if not en.isRecord {
-      None
-    } else {
+    case Some(en) -> {
+      val isType = match en.kind { case TSkType -> true; case _ -> false }
+      if not isType {
+        return None
+      }
       match keyOfSym(env, sym) {
         case None -> None
         case Some(key) -> match Str.indexOf(key, "::") {
@@ -384,9 +386,17 @@ func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
             }
             val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name
             if env.lookups.isOpaque(cls) {
-              None
-            } else {
+              return None
+            }
+            // A record of the unit is one; a type of another package is one when the code generator laid out a class
+            // with fields for it (a union's base class, an enum and a distinct type have none).
+            if en.isRecord {
               Some(value = cls)
+            } else {
+              match env.lookups.layout(cls) {
+                case Some(_) -> Some(value = cls)
+                case None -> None
+              }
             }
           }
         }
@@ -1152,6 +1162,17 @@ func concatStrings(c: in LCtx): Unit {
   val ps: List[JvmType] = newList()
   ps.add(stringJvm())
   stringCall(c, "concat", ps, stringJvm())
+}
+
+/// `await e`: an `async func` is a synchronous method on the JVM (docs/44: no suspend point), so its call already
+/// leaves the result and awaiting it is that value; a `Task[T]` handle is joined by the package's `__lyric_await`
+/// helper, which the spawn slice brings.
+func lowerAwait(c: in LCtx, inner: in TExpr): Unit {
+  match inner.ty {
+    case TNamed(sym, _) -> if isBuiltinSymbol(sym) { fail(c, "an await of a task handle"); return }
+    case _ -> ()
+  }
+  lowerExpr(c, inner)
 }
 
 func lowerInterp(c: in LCtx, parts: in List[TExpr]): Unit {
@@ -2539,6 +2560,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
+    case XAwait(inner) -> lowerAwait(c, inner)
     case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, sym, typeArgs)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XField(recv, f) -> lowerField(c, e, recv, f)
@@ -2600,8 +2622,8 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
   if fn.typeParams.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
   }
-  if fn.isAsync or fn.isGenerator {
-    return Err(error = TirFallback(sym = fn.sym, reason = "an async function"))
+  if fn.isGenerator {
+    return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
   if hasBarrier(fn) or (hasClauses and not env.contractsElaborated) {
