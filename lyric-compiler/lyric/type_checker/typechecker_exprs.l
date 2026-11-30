@@ -8865,7 +8865,15 @@ func resolveExprPath(
       checkImportedVisibility(tbl, sym, span, diag)
       symTableNoteBareUse(tbl, sym, span)
       match sym.kind {
-        case DKUnionCase(_, _) -> {
+        case DKUnionCase(_, ucase) -> {
+          // A payload-less case name an enum of the same package also declares is
+          // told apart by the expected type, like a name two enums share (#9544).
+          if ucase.fields.count == 0 {
+            val mixed = mixedEnumUnionCaseOwners(tbl, name, sym.originPackage)
+            if mixed.count > 0 {
+              return tyErrorSharedCase(tbl, mixed)
+            }
+          }
           // A bare constructor reference like `Some` without call args infers as the
           // parent union with TyError type-args (uninferable without arguments).
           // The enclosing ECall arm re-infers with actual arg types and wins.
@@ -8893,6 +8901,12 @@ func resolveExprPath(
         // two enums sharing a case name are told apart by the scrutinee or the
         // expected type, which this site cannot see.
         case DKEnumCase(pid, _) -> {
+          // An enum case and a payload-less union case of the package share the name:
+          // the expected type decides (#9544).
+          val mixedOwners = mixedEnumUnionCaseOwners(tbl, name, sym.originPackage)
+          if mixedOwners.count > 0 {
+            return tyErrorSharedCase(tbl, mixedOwners)
+          }
           var unshared = true
           var onlyEnums = true
           val sharedOwners: List[SymbolId] = newList()
@@ -9016,6 +9030,32 @@ func qualifiedEnumCaseType(sc: in Scope, tbl: in SymbolTable, recv: in Expr, nam
   }
 }
 
+// The types of `pkg` that declare a case named `name` when an enum and a union of the
+// package both do (the union's case payload-less): their symbol ids, enums first; empty
+// otherwise, so two enums sharing a name, and a union case another package's enum
+// shares, keep their own rules (#9544).
+func mixedEnumUnionCaseOwners(tbl: in SymbolTable, name: in String, pkg: in String): List[SymbolId] {
+  val owners: List[SymbolId] = newList()
+  var enums = 0
+  var unions = 0
+  for cand in symTableTryFindAllNamed(tbl, name) {
+    if cand.originPackage == pkg {
+      match cand.kind {
+        case DKEnumCase(pid, _) -> {
+          owners.add(pid)
+          enums = enums + 1
+        }
+        case DKUnionCase(pid, ucase) -> if ucase.fields.count == 0 { owners.add(pid); unions = unions + 1 }
+        case _ -> ()
+      }
+    }
+  }
+  if enums == 0 or unions == 0 {
+    owners.clear()
+  }
+  owners
+}
+
 // Record the case `Enum.Case` read as a value names, under the member expression's
 // `NodeId` (`refByNode`, D477): the typed IR builds the member as the case, not as a
 // read of a field of the type's name.
@@ -9025,6 +9065,7 @@ func recordQualifiedEnumCaseRef(tbl: in SymbolTable, node: in Int, enumTy: in Ty
       for cand in symTableTryFindAllNamed(tbl, name) {
         match cand.kind {
           case DKEnumCase(pid, _) -> if symbolIdEq(pid, eid) { recordRefNode(tbl, node, cand); return }
+          case DKUnionCase(pid, _) -> if symbolIdEq(pid, eid) { recordRefNode(tbl, node, cand); return }
           case _ -> ()
         }
       }
