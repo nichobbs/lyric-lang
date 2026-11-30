@@ -12,10 +12,17 @@ interface Mapper {
   func plain(self: in Self): Int
 }
 
-record A { var n: Int }
-record B { var s: String }
+record A {
+  var n: Int
+}
 
-record Tag { label: String }
+record B {
+  var s: String
+}
+
+record Tag {
+  label: String
+}
 
 impl Mapper for A {
   func map[U](self: in A, d: in U): U = d
@@ -30,8 +37,11 @@ impl Mapper for B {
 }
 
 func viaInt(m: in Mapper): Int = m.map(5)
+
 func viaString(m: in Mapper): String = m.map[String]("x")
+
 func viaTag(m: in Mapper): String = m.map(Tag(label = "t")).label
+
 func both(m: in Mapper): Int = m.twice(1, 2) + m.twice("a", "b") + m.plain()
 
 func main(): Unit {

@@ -20520,7 +20520,10 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
         val bare = match Str.indexOf(mk, "(") { case Some(o) -> Str.substring(mk, 0, o); case None -> mk }
         val mname = match Str.lastIndexOf(bare, "::") { case Some(i) -> Str.substring(bare, i + 2); case None -> bare }
         val tgt = match r.target {
-          case TNamed(sym, _) -> match mapGet(ti.names, sym.id) { case Some(k) -> Str.replace(k, "::", "."); case None -> "" }
+          case TNamed(sym, _) -> match mapGet(ti.names, sym.id) {
+            case Some(k) -> Str.replace(k, "::", ".")
+            case None -> ""
+          }
           case _ -> ""
         }
         if ik == info.key and tgt == pv.recIr and LlvmTir.tirGenericSlotKey(mname, r.typeArgs) == gs {
@@ -20532,7 +20535,12 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
           }
           val d = match decl {
             case Some(x) -> x
-            case None -> panic("error[N0007]: native codegen failed: the instance of " + pv.ifaceName + "." + mname + " for " + pv.recordName + " has no TIR body")
+            case None -> panic(
+              "error[N0007]: native codegen failed: the instance of " + pv.ifaceName + "." + mname +
+                " for " +
+                pv.recordName +
+                " has no TIR body"
+            )
           }
           val maps = match mapGet(mapsByPkg, pv.pkg) {
             case Some(m) -> m
@@ -20544,7 +20552,10 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
             maps.fnNames.add(d.sym.id, fname)
           }
           match lowerWithTuples(ctx, maps, d) {
-            case Err(f) -> panic("error[N0007]: native codegen failed: the instance " + gs + " of " + pv.recIr + " does not lower: " + f.reason)
+            case Err(f) -> panic(
+              "error[N0007]: native codegen failed: the instance " + gs + " of " + pv.recIr + " does not lower: " +
+                f.reason
+            )
             case Ok(l) -> {
               for g in l.globals {
                 ctx.globals.add(g)
@@ -20573,7 +20584,8 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
               for pp in l.fn.params {
                 pts.add(pp.ty)
               }
-              slotStr = "i8* bitcast (" + nTypeToIrString(NFnPtr(params = pts, ret = l.fn.retTy)) + " @" + quoteIrIdent(fname) + " to i8*)"
+              slotStr = "i8* bitcast (" + nTypeToIrString(NFnPtr(params = pts, ret = l.fn.retTy)) + " @" + quoteIrIdent(fname) +
+                " to i8*)"
             }
           }
         }
@@ -24229,7 +24241,10 @@ func registerInterfaceNames(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
             methodParamSelfByRef = newList(),
             methodParamNames = mparamNames,
             methodParamDefaults = mparamDefaults,
-            genericSlots = match mapGet(ctx.genericIfaceSlots, qualified) { case Some(l) -> l; case None -> newList() }
+            genericSlots = match mapGet(ctx.genericIfaceSlots, qualified) {
+              case Some(l) -> l
+              case None -> newList()
+            }
           )
           registerIfaceInfo(ctx, u.pkgName, idecl.name, info)
         }
@@ -24794,7 +24809,10 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                       if info.genericSlots.count > 0 {
                         if ri.byValue or ctx.protectedRecNames.containsKey(u.pkgName + "." + recordName) {
                           panic(
-                            "error[N0007]: native codegen failed: the interface '" + info.key + "' has methods with type parameters of their own, which a by-value or protected implementer ('" + recordName + "') does not support yet for --target native"
+                            "error[N0007]: native codegen failed: the interface '" + info.key +
+                              "' has methods with type parameters of their own, which a by-value or protected implementer ('" +
+                              recordName +
+                              "') does not support yet for --target native"
                           )
                         }
                         if not ctx.ifaceVtables.containsKey(ri.irName + "|" + info.key) {
