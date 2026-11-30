@@ -231,6 +231,7 @@ pub func openChannel(address: in String, options: in ChannelOptions): Result[Grp
   val id = registry.nextId
   registry.channels.add(id, pool)
   unlock(registry.guard)
+  ensureThreadCapacity(1)
   if pool.opts.idleTimeoutMs > 0 {
     startTask({ -> janitor(pool) })
   }
