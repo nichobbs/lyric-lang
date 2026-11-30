@@ -90,11 +90,7 @@ import Std.Path as Path
 import Std.Process as Process
 import Std.Environment as Environment
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -106,29 +102,21 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
+  val stdlib = Emitter.findStdlibSourcesNative()
+  if stdlib.count == 0 {
+    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
   val dir = nativeScratchDir("lyric-llvm-inout-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for an inout self-test program")
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -145,15 +133,32 @@ func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
 }
 
-/// Compile only, discarding the codegen result — used by the diagnostic
-/// case, which must panic before `lowerNativePackage`/clang ever run.
+/// Compile only, for the diagnostic cases: the pipeline contains a codegen refusal as a diagnostic, and
+/// this panics with its text so `assertPanicsWith` can match the code and position.
 func codegenOnly(source: in String): Unit {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    panic("test source has parse diagnostics")
+  val dir = nativeScratchDir("lyric-llvm-inout-diag")
+  val noDefines: List[String] = newList()
+  val req = Emitter.EmitRequest(
+    source = source,
+    assemblyName = "InoutDiag",
+    outputPath = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid())),
+    target = Emitter.Native,
+    packageVersion = "",
+    defines = noDefines,
+    path = "",
+    contractsEnabled = true
+  )
+  val result = Emitter.emit(req)
+  match result.outputPath {
+    case Some(_) -> ()
+    case None -> {
+      var text = ""
+      for d in result.diagnostics {
+        text = text + d.message + "\n"
+      }
+      panic(text)
+    }
   }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val _ = lowerNativePackage(pkg)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
