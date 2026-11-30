@@ -58,6 +58,6 @@ if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 if [ -n "$report" ] && [ "${LYRIC_TIR_FALLBACK_STRICT:-1}" = "1" ]; then
-  echo "::error::$1 has functions on the AST path (LYRIC_TIR_FALLBACK_STRICT=1)"
+  echo "::error::$1 has functions on the AST path (strict mode, D909; set LYRIC_TIR_FALLBACK_STRICT=0 to report without failing)"
   exit 1
 fi
