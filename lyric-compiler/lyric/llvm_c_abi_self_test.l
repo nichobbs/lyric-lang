@@ -54,6 +54,7 @@ func lowerFor(source: in String, triple: in String): String {
   val dir = nativeScratchDir("lyric-llvm-cabi-selftest")
   val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
   val noFlags: List[String] = newList()
+  Environment.setVar("LYRIC_KEEP_LL", "1")
   val _linked = compileToNativeWithFlags(source, stem, stdlib, triple, "0", noFlags, newList(), "", true)
   match File.readText(stem + ".ll") {
     case Ok(text) -> text
@@ -195,8 +196,8 @@ test "a foreign record is a C struct written in place and shared with C, under A
     "double desc_area(Desc d) { return d.w * d.h * d.scale + d.flags[1] + (d.user != 0 ? 1000 : 0); }\n" +
     "int desc_ptr_sum(const Desc* d) { return d->w + d->h + d->flags[3]; }\n" +
     "static int token_target;\nvoid* desc_token(void) { return &token_target; }\n"
-  val src = "package T\n" +
-    "foreign record Desc {\n  w: Int\n  h: Int\n  scale: Double\n  flags: array[4, Byte]\n  user: NativePtr[Byte]\n}\n" +
+  val src = "@unsafe_ffi\n" + "package T\n" +
+    "foreign record Desc {\n  w: Int\n  h: Int\n  scale: Double\n  var flags: array[4, Byte]\n  user: NativePtr[Byte]\n}\n" +
     "extern func desc_fill(d: NativePtr[Desc]): Unit = \"desc_fill\"\n" +
     "extern func desc_area(d: Desc): Double = \"desc_area\"\n" +
     "extern func desc_ptr_sum(d: NativePtr[Desc]): Int = \"desc_ptr_sum\"\n" +
@@ -261,7 +262,7 @@ test "a foreign record's callback field takes a closure and C calls it back, und
   val c = "typedef struct { int mode; int (*cb)(int v, void* ud); void* ud; } Info;\n" +
     "int run_info(Info i, int n) { return i.cb(n, i.ud); }\n" +
     "int run_info_ptr(const Info* i, int n) { return i->cb(n, i->ud) + i->mode; }\n"
-  val src = "package T\n" +
+  val src = "@unsafe_ffi\n" + "package T\n" +
     "foreign record Info {\n  mode: Int\n  cb: (Int, NativeUserdata) -> Int\n  ud: NativeUserdata\n}\n" +
     "extern func run_info(i: Info, n: Int): Int = \"run_info\"\n" +
     "extern func run_info_ptr(i: NativePtr[Info], n: Int): Int = \"run_info_ptr\"\n" +
