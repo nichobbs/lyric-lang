@@ -4,7 +4,7 @@
 //! `Std.Collections` accessors (`newList` / `newMap` / `mapGet` /
 //! `dictGetKeys` / `dictGetValues`).
 //!
-//! Every case compiles a real program (parse → codegen → clang → run)
+//! Every case compiles a real program (the native bridge pipeline → clang → run)
 //! and asserts its exit code; the ARC-sensitive cases build with
 //! `-fsanitize=address`, so a container that under- or over-releases a
 //! ref-typed element (String elements, record elements, map values,
@@ -25,11 +25,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,29 +37,21 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
+  val stdlib = findStdlibSourcesNative()
+  if stdlib.count == 0 {
+    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
   val dir = nativeScratchDir("lyric-llvm-coll-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for a collections self-test program")
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -84,7 +72,8 @@ func optionDecl(): String {
 // Tests.
 // ─────────────────────────────────────────────────────────────────────────────
 test "list of Int: add, for, count" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" + "  xs.add(7)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" +
+    "  xs.add(7)\n" +
     "  xs.add(35)\n" +
     "  var sum = 0\n" +
     "  for x in xs {\n" +
@@ -97,7 +86,8 @@ test "list of Int: add, for, count" {
 }
 
 test "list indexing and set" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" + "  xs.add(1)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" +
+    "  xs.add(1)\n" +
     "  xs.add(2)\n" +
     "  xs.add(3)\n" +
     "  xs.set(1, 40)\n" +
@@ -108,7 +98,8 @@ test "list indexing and set" {
 }
 
 test "list insert: add(index, item) prepends, inserts and appends (#7800)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" + "  xs.add(20)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" +
+    "  xs.add(20)\n" +
     "  xs.add(0, 10)\n" +
     "  xs.add(2, 40)\n" +
     "  xs.add(2, 30)\n" +
@@ -123,7 +114,8 @@ test "list insert: add(index, item) prepends, inserts and appends (#7800)" {
 }
 
 test "list insert of String elements is ARC-checked (#7800)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[String] = newList()\n" + "  xs.add(\"b\")\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[String] = newList()\n" +
+    "  xs.add(\"b\")\n" +
     "  xs.add(0, \"a\")\n" +
     "  xs.add(1, \"xx\")\n" +
     "  var total = 0\n" +
@@ -137,7 +129,8 @@ test "list insert of String elements is ARC-checked (#7800)" {
 }
 
 test "list insert past the end panics (#7800)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" + "  xs.add(1)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[Int] = newList()\n" +
+    "  xs.add(1)\n" +
     "  xs.add(5, 9)\n" +
     "  0\n" +
     "}\n"
@@ -147,7 +140,8 @@ test "list insert past the end panics (#7800)" {
 
 // ── list literals `[...]` (EList lowering, #5977) ─────────────────────────────
 test "list literal of Int (expected type from annotation)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[Int] = [7, 35]\n" + "  var sum = 0\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[Int] = [7, 35]\n" +
+    "  var sum = 0\n" +
     "  for x in xs {\n" +
     "    sum = sum + x\n" +
     "  }\n" +
@@ -158,7 +152,8 @@ test "list literal of Int (expected type from annotation)" {
 }
 
 test "list literal of String elements (ARC-checked)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[String] = [\"a\", \"bb\", \"ccc\"]\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" +
+    "  val xs: List[String] = [\"a\", \"bb\", \"ccc\"]\n" +
     "  var total = 0\n" +
     "  for s in xs {\n" +
     "    total = total + s.length\n" +
@@ -170,7 +165,8 @@ test "list literal of String elements (ARC-checked)" {
 }
 
 test "empty list literal with an annotation" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[Int] = []\n" + "  xs.add(9)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[Int] = []\n" +
+    "  xs.add(9)\n" +
     "  xs.count + xs[0]\n" +
     "}\n"
   val r = compileAndRunAsan(src)
@@ -178,7 +174,8 @@ test "empty list literal with an annotation" {
 }
 
 test "bare list literal (element type inferred from the first element)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  var sum = 0\n" + "  for x in [10, 20, 12] {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  var sum = 0\n" +
+    "  for x in [10, 20, 12] {\n" +
     "    sum = sum + x\n" +
     "  }\n" +
     "  sum\n" +
@@ -188,7 +185,8 @@ test "bare list literal (element type inferred from the first element)" {
 }
 
 test "explicit type arguments construct without an annotation" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs = newList[Long]()\n" + "  xs.add(20)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs = newList[Long]()\n" +
+    "  xs.add(20)\n" +
     "  xs.add(22)\n" +
     "  var sum = 0\n" +
     "  for x in xs {\n" +
@@ -201,7 +199,8 @@ test "explicit type arguments construct without an annotation" {
 }
 
 test "newListWithCapacity: explicit type arguments, capacity evaluates for effect" {
-  val src = "package T\n" + "record Counter {\n" + "  var n: Int\n" + "}\n" + "func bump(c: in Counter): Int {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "ref record Counter {\n" + "  var n: Int\n" + "}\n" +
+    "func bump(c: in Counter): Int {\n" +
     "  c.n = c.n + 1\n" +
     "  4\n" +
     "}\n" +
@@ -221,7 +220,8 @@ test "newListWithCapacity: explicit type arguments, capacity evaluates for effec
 }
 
 test "list of String releases its elements (ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: List[String] = newList()\n" + "  var i = 0\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val xs: List[String] = newList()\n" +
+    "  var i = 0\n" +
     "  while i < 100 {\n" +
     "    xs.add(\"item-\" + i.toString())\n" +
     "    i = i + 1\n" +
@@ -238,7 +238,8 @@ test "list of String releases its elements (ASan)" {
 }
 
 test "list of records: churn, break, continue (ASan)" {
-  val src = "package T\n" + "record Box {\n" + "  label: String\n" + "  n: Int\n" + "}\n" + "func main(): Int {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "record Box {\n" + "  label: String\n" + "  n: Int\n" + "}\n" +
+    "func main(): Int {\n" +
     "  val xs: List[Box] = newList()\n" +
     "  var i = 0\n" +
     "  while i < 50 {\n" +
@@ -264,7 +265,8 @@ test "list of records: churn, break, continue (ASan)" {
 }
 
 test "list as a record field survives the record dtor (ASan)" {
-  val src = "package T\n" + "record Holder {\n" + "  items: List[String]\n" + "}\n" + "func makeHolder(): Holder {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "record Holder {\n" + "  items: List[String]\n" + "}\n" +
+    "func makeHolder(): Holder {\n" +
     "  val xs: List[String] = newList()\n" +
     "  xs.add(\"aa\")\n" +
     "  xs.add(\"bbb\")\n" +
@@ -279,7 +281,8 @@ test "list as a record field survives the record dtor (ASan)" {
 }
 
 test "map with scalar keys" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val m: Map[Int, Int] = newMap()\n" + "  m.add(1, 10)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val m: Map[Int, Int] = newMap()\n" +
+    "  m.add(1, 10)\n" +
     "  m.add(2, 20)\n" +
     "  m.add(1, 11)\n" +
     "  var total = m.count\n" +
@@ -297,7 +300,8 @@ test "map with scalar keys" {
 }
 
 test "map with String keys, mapGet, key iteration (ASan)" {
-  val src = "package T\n" + optionDecl() + "func main(): Int {\n" + "  val m: Map[String, String] = newMap()\n" +
+  val src = "package T\n" + "import Std.Collections\n" + optionDecl() + "func main(): Int {\n" +
+    "  val m: Map[String, String] = newMap()\n" +
     "  m.add(\"alpha\", \"one\")\n" +
     "  m.add(\"beta\", \"three\")\n" +
     "  var total = 0\n" +
@@ -334,8 +338,9 @@ test "map with String keys, mapGet, key iteration (ASan)" {
   assertEqualInt(r.exitCode, 29, "map-string: 3+1+9+10+1+5")
 }
 
-test "dictGetValues snapshot outlives the map (ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  var total = 0\n" + "  val vs: List[String] = collect()\n" +
+test "mapValues snapshot outlives the map (ASan)" {
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  var total = 0\n" +
+    "  val vs: List[String] = collect()\n" +
     "  for v in vs {\n" +
     "    total = total + v.length\n" +
     "  }\n" +
@@ -345,14 +350,15 @@ test "dictGetValues snapshot outlives the map (ASan)" {
     "  val m: Map[Int, String] = newMap()\n" +
     "  m.add(1, \"aa\")\n" +
     "  m.add(2, \"bbbb\")\n" +
-    "  dictGetValues(m)\n" +
+    "  mapValues(m)\n" +
     "}\n"
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 6, "values-snapshot: 2+4")
 }
 
 test "missing map index panics with a named diagnostic" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val m: Map[Int, Int] = newMap()\n" + "  m.add(1, 10)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val m: Map[Int, Int] = newMap()\n" +
+    "  m.add(1, 10)\n" +
     "  m[2]\n" +
     "}\n"
   val r = compileAndRunWith(src, false)
@@ -360,7 +366,8 @@ test "missing map index panics with a named diagnostic" {
 }
 
 test "nested lists (ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val outer: List[List[Int]] = newList()\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" +
+    "  val outer: List[List[Int]] = newList()\n" +
     "  val a = newList[Int]()\n" +
     "  a.add(1)\n" +
     "  a.add(2)\n" +
@@ -381,7 +388,9 @@ test "nested lists (ASan)" {
 }
 
 test "list passed to and returned from functions (ASan)" {
-  val src = "package T\n" + "func fill(xs: in List[Int], n: Int): Unit {\n" + "  var i = 0\n" + "  while i < n {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func fill(xs: in List[Int], n: Int): Unit {\n" +
+    "  var i = 0\n" +
+    "  while i < n {\n" +
     "    xs.add(i)\n" +
     "    i = i + 1\n" +
     "  }\n" +
@@ -415,7 +424,7 @@ test "list passed to and returned from functions (ASan)" {
 // retain count on the fresh slice's String elements (over- or
 // under-release) fails the run.
 test "slice[String].slice returns a fresh subslice, source untouched (ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" +
     "  val xs: slice[String] = [\"a\", \"bb\", \"ccc\", \"dddd\", \"eeeee\"]\n" +
     "  val sub = xs.slice(1, 4)\n" +
     "  val subLen = sub.length\n" +
@@ -428,7 +437,8 @@ test "slice[String].slice returns a fresh subslice, source untouched (ASan)" {
 }
 
 test "slice[String].concat returns a fresh merged slice, both sources untouched (ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val a: slice[String] = [\"a\", \"bb\", \"ccc\"]\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" +
+    "  val a: slice[String] = [\"a\", \"bb\", \"ccc\"]\n" +
     "  val b: slice[String] = [\"dddd\", \"eeeee\"]\n" +
     "  val merged = a.concat(b)\n" +
     "  val mergedLen = merged.length\n" +
@@ -446,7 +456,8 @@ test "slice[String].concat returns a fresh merged slice, both sources untouched 
 }
 
 test "slice[String].append returns a fresh extended slice, source untouched (ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val xs: slice[String] = [\"a\", \"bb\"]\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" +
+    "  val xs: slice[String] = [\"a\", \"bb\"]\n" +
     "  val extended = xs.append(\"ccc\")\n" +
     "  val extendedLen = extended.length\n" +
     "  val origLen = xs.length\n" +
@@ -470,7 +481,7 @@ func tuplePairDecls(): String {
 }
 
 test "a list literal of tuples holding None against an annotated slice and List (ASan)" {
-  val src = "package T\n" + tuplePairDecls() + "func main(): Int {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + tuplePairDecls() + "func main(): Int {\n" +
     "  val xs: slice[(Option[String], Int)] = [(None, 1), (Some(\"ab\"), 3)]\n" +
     "  val ys: List[(Option[String], Int)] = [(None, 10)]\n" +
     "  ys.add((Some(\"abc\"), 20))\n" +
@@ -488,7 +499,9 @@ test "a list literal of tuples holding None against an annotated slice and List 
 }
 
 test "a tuple holding None as a return value, argument, binding and nested tuple (ASan)" {
-  val src = "package T\n" + tuplePairDecls() + "func noneFirst(w: in Int): (Option[String], Int) {\n" + "  (None, w)\n" +
+  val src = "package T\n" + "import Std.Collections\n" + tuplePairDecls() +
+    "func noneFirst(w: in Int): (Option[String], Int) {\n" +
+    "  (None, w)\n" +
     "}\n" +
     "func pick(useSome: in Bool): (Option[String], Int) {\n" +
     "  if useSome {\n" +
@@ -517,7 +530,7 @@ test "a tuple holding None as a return value, argument, binding and nested tuple
 // scalar by value, a `String` by text, a union and a value record
 // structurally.  Before, the call fell through to the `String` overload.
 test "List contains and indexOf over Long, String, union and record elements (ASan)" {
-  val src = "package T\n" + "union Shape {\n  case Dot\n  case Ring(r: Int)\n}\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "union Shape {\n  case Dot\n  case Ring(r: Int)\n}\n" +
     "record Pt {\n  x: Int\n  y: Int\n}\n" +
     "func flag(b: Bool): Int {\n  if b {\n    1\n  } else {\n    0\n  }\n}\n" +
     "func main(): Int {\n" +
@@ -553,7 +566,8 @@ test "List contains and indexOf over Long, String, union and record elements (AS
     85,
     "contains: 20 yes, 30 no, bc yes, z no, Ring(3) yes, Ring(4) no, Pt(3,4) yes, Pt(3,5) no"
   )
-  val idx = "package T\n" + "func main(): Int {\n" + "  val ss: List[String] = newList()\n" + "  ss.add(\"a\")\n" +
+  val idx = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val ss: List[String] = newList()\n" +
+    "  ss.add(\"a\")\n" +
     "  ss.add(\"bc\")\n" +
     "  ss.indexOf(\"bc\") * 10 + ss.indexOf(\"q\") + 1\n" +
     "}\n"
@@ -564,7 +578,8 @@ test "List contains and indexOf over Long, String, union and record elements (AS
 // #8330: a method called on a captured `List` inside a lambda.  The free
 // variable walk must see the receiver `log` of the dotted callee `log.add`.
 test "a lambda calling a method on a captured List and reading its count (#8330, ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val log: List[String] = newList()\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" +
+    "  val log: List[String] = newList()\n" +
     "  val f: () -> Unit = { -> log.add(\"x\") }\n" +
     "  f()\n" +
     "  f()\n" +
@@ -577,7 +592,8 @@ test "a lambda calling a method on a captured List and reading its count (#8330,
 
 // #8348: a tuple pattern in a `for` loop over a list of tuples.
 test "for (k, v) in a list of tuples destructures each element (#8348, ASan)" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val ps: List[(Int, String)] = newList()\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" +
+    "  val ps: List[(Int, String)] = newList()\n" +
     "  ps.add((1, \"aa\"))\n" +
     "  ps.add((2, \"bbb\"))\n" +
     "  var t = 0\n" +
@@ -593,7 +609,8 @@ test "for (k, v) in a list of tuples destructures each element (#8348, ASan)" {
 // #8167: a `Map` key that is a union, a value record or an array hashes and
 // compares by D172's relation, so an equal key built separately finds the entry.
 test "Map with union, record and array keys finds an equal key built elsewhere (ASan)" {
-  val src = "package T\n" + "union Shape {\n  case Dot\n  case Ring(r: Int)\n  case Label(s: String)\n}\n" +
+  val src = "package T\n" + "import Std.Collections\n" +
+    "union Shape {\n  case Dot\n  case Ring(r: Int)\n  case Label(s: String)\n}\n" +
     "record Pt {\n  x: Int\n  y: Int\n}\n" +
     "func flag(b: Bool): Int {\n  if b {\n    1\n  } else {\n    0\n  }\n}\n" +
     "func main(): Int {\n" +
@@ -627,7 +644,8 @@ test "Map with union, record and array keys finds an equal key built elsewhere (
 // #8439: `==` / `!=` on lists compares element by element under D172 (a
 // `Double` leaf is equal when `==` holds or both are `NaN`), not by pointer.
 test "== on lists compares elements: Double zero and NaN, String, length (ASan)" {
-  val src = "package T\n" + "func flag(b: Bool): Int {\n  if b {\n    1\n  } else {\n    0\n  }\n}\n" +
+  val src = "package T\n" + "import Std.Collections\n" +
+    "func flag(b: Bool): Int {\n  if b {\n    1\n  } else {\n    0\n  }\n}\n" +
     "func nanD(z: in Double): Double = z / z\n" +
     "func doubles(a: in Double, b: in Double): List[Double] {\n" +
     "  val xs: List[Double] = newList()\n  xs.add(a)\n  xs.add(b)\n  xs\n}\n" +
@@ -653,7 +671,8 @@ test "== on lists compares elements: Double zero and NaN, String, length (ASan)"
 // #8600: `==` / `!=` on maps compares size, keys and values under D172, and a
 // record with a list or map field hashes by contents, so it works as a key.
 test "== on maps and hashing of list and map fields (ASan)" {
-  val src = "package T\n" + optionDecl() + "func flag(b: Bool): Int {\n  if b {\n    1\n  } else {\n    0\n  }\n}\n" +
+  val src = "package T\n" + "import Std.Collections\n" + optionDecl() +
+    "func flag(b: Bool): Int {\n  if b {\n    1\n  } else {\n    0\n  }\n}\n" +
     "func nanD(z: in Double): Double = z / z\n" +
     "func dm(k: in Int, v: in Double): Map[Int, Double] {\n" +
     "  val m: Map[Int, Double] = newMap()\n  m.add(k, v)\n  m\n}\n" +
