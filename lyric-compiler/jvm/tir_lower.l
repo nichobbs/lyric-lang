@@ -19,6 +19,7 @@ import Std.Environment as Environment
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Erase
 import Jvm.Lowering
 
 /// Why a function stayed on the AST path.
@@ -60,11 +61,21 @@ pub record TirLowerEnv {
   callees: Map[Int, TirCallee]
   entries: Map[Int, TSymEntry]
   keys: Map[Int, String]
+  keyOf: (Int) -> Option[String]
+  cases: Map[Int, List[SymbolId]]
   lookups: TirLookups
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
-  TirLowerEnv(pkg = "", callees = newMap(), entries = newMap(), keys = newMap(), lookups = noTirLookups())
+  TirLowerEnv(
+    pkg = "",
+    callees = newMap(),
+    entries = newMap(),
+    keys = newMap(),
+    keyOf = { id: Int -> None },
+    cases = newMap(),
+    lookups = noTirLookups()
+  )
 }
 
 /// What came of lowering a unit's functions from TIR.
@@ -83,6 +94,11 @@ pub record TirUnitInput {
   pkg: TPackage
   names: Map[Int, String]
   census: TirCensus
+  /// Each union's and enum's case symbols in declaration order, by the type's symbol id.
+  cases: Map[Int, List[SymbolId]]
+  /// The DefPath key of any symbol of the compilation, a dependency's included (the interner the packages were
+  /// checked with); `names` answers for the unit's own.
+  keyOf: (Int) -> Option[String]
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -192,8 +208,60 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     callees = callees,
     entries = entries,
     keys = unit.names,
+    keyOf = unit.keyOf,
+    cases = unionCasesOf(unit),
     lookups = lookups
   )
+}
+
+/// The case symbols of each union the unit's TIR reaches, a dependency's included: the unit's own table, and every case
+/// entry by the union its result names.
+func unionCasesOf(unit: in TirUnitInput): Map[Int, List[SymbolId]] {
+  val res: Map[Int, List[SymbolId]] = newMap()
+  for id in mapKeys(unit.cases) {
+    match mapGet(unit.cases, id) {
+      case Some(cs) -> res.add(id, cs)
+      case None -> ()
+    }
+  }
+  for en in unit.pkg.symbols {
+    match en.kind {
+      case TSkCase -> match en.sig {
+        case Some(sg) -> match sg.ret {
+          case TNamed(u, _) -> match mapGet(res, u.id) {
+            case Some(cs) -> {
+              var known = false
+              for k in cs {
+                if k.id == en.sym.id {
+                  known = true
+                }
+              }
+              if not known {
+                cs.add(en.sym)
+              }
+            }
+            case None -> {
+              val cs: List[SymbolId] = newList()
+              cs.add(en.sym)
+              res.add(u.id, cs)
+            }
+          }
+          case _ -> ()
+        }
+        case None -> ()
+      }
+      case _ -> ()
+    }
+  }
+  res
+}
+
+/// The DefPath key of `sym`: the unit's own table first, then the interner's.
+func keyOfSym(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.keys, sym.id) {
+    case Some(k) -> Some(value = k)
+    case None -> env.keyOf(sym.id)
+  }
 }
 
 /// Whether the JVM TIR lowering is on: `lyric build --target jvm --via-tir` sets `LYRIC_JVM_VIA_TIR=1`.
@@ -284,7 +352,7 @@ func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
     case Some(en) -> if not en.isRecord {
       None
     } else {
-      match mapGet(env.keys, sym.id) {
+      match keyOfSym(env, sym) {
         case None -> None
         case Some(key) -> match Str.indexOf(key, "::") {
           case None -> None
@@ -306,6 +374,53 @@ func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
+/// The JVM class of a union case of the unit, `Pkg/Union$Case`, from the DefPath key `Pkg::Union::Case`.
+func caseClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match keyOfSym(env, sym) {
+    case None -> None
+    case Some(key) -> match Str.indexOf(key, "::") {
+      case None -> None
+      case Some(sep) -> {
+        val rest = Str.substring(key, sep + 2)
+        match Str.indexOf(rest, "::") {
+          case None -> None
+          case Some(sep2) -> {
+            val union = Str.substring(rest, 0, sep2)
+            val name = Str.substring(rest, sep2 + 2)
+            if Str.contains(name, "::") {
+              return None
+            }
+            Some(value = dottedToPath(Str.substring(key, 0, sep)) + "/" + union + "$" + name)
+          }
+        }
+      }
+    }
+  }
+}
+
+/// The JVM base class of a union of the unit, when the code generator laid out its first case (an enum has no case
+/// class), `Pkg/Union`.
+func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.cases, sym.id) {
+    case None -> None
+    case Some(cases) -> {
+      if cases.count == 0 {
+        return None
+      }
+      match caseClassOf(env, cases[0]) {
+        case None -> None
+        case Some(cls) -> match env.lookups.layout(cls) {
+          case None -> None
+          case Some(_) -> match Str.indexOf(cls, "$") {
+            case Some(d) -> Some(value = Str.substring(cls, 0, d))
+            case None -> None
+          }
+        }
+      }
+    }
+  }
+}
+
 /// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
 /// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
@@ -316,9 +431,25 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
       } else {
         Some(value = objectJvm())
       }
-      case None -> None
+      case None -> match unionBaseOf(env, sym) {
+        case Some(base) -> if args.count == 0 {
+          Some(value = JRef(className = base))
+        } else {
+          Some(value = objectJvm())
+        }
+        case None -> None
+      }
     }
     case _ -> jvmTypeOfTy(t)
+  }
+}
+
+/// The JVM type of the value `e` leaves on the stack: its type's, except that a `CvErase` marker leaves a boxed
+/// `Object` (D931).
+func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
+  match e.kind {
+    case XConvert(CvErase, _) -> Some(value = objectJvm())
+    case _ -> jvmTyOf(c.env, e.ty)
   }
 }
 
@@ -830,6 +961,29 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
 }
 
+/// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
+/// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
+/// parameter count must agree with the key's).
+func calleeFor(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+  match mapGet(c.env.callees, sym.id) {
+    case Some(cl) -> Some(value = cl)
+    case None -> match keyOfSym(c.env, sym) {
+      case None -> None
+      case Some(key) -> match tirTopLevelFn(key) {
+        case None -> None
+        case Some(n) -> if n.pkg == c.env.pkg {
+          None
+        } else {
+          match c.env.lookups.callee(dottedToPath(n.pkg) + "/" + n.name) {
+            case Some(cl) -> if cl.params.count == n.arity { Some(value = cl) } else { None }
+            case None -> None
+          }
+        }
+      }
+    }
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -838,8 +992,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call of a generic function")
         return
       }
-      match mapGet(c.env.callees, sym.id) {
-        case None -> fail(c, "a call of a function outside the unit")
+      match calleeFor(c, sym) {
+        case None -> fail(c, "a call of a function the code generator does not know")
         case Some(cl) -> {
           if cl.params.count != args.count {
             fail(c, "a call with defaulted or omitted arguments")
@@ -850,7 +1004,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             match a {
               case TArgIn(v) -> {
                 lowerExpr(c, v)
-                match jvmTyOf(c.env, v.ty) {
+                match exprJvmTy(c, v) {
                   case Some(jt) -> adaptTo(c, jt, cl.params[ai], "an argument")
                   case None -> fail(c, "an argument of type " + renderTy(v.ty))
                 }
@@ -936,7 +1090,7 @@ func emitNewRecord(c: in LCtx, info: in RecInfo, slots: in List[Int]): Unit {
 
 /// Lowers `value` for the slot of a field of JVM type `slotTy` and spills it to a fresh slot.
 func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in List[Int]): Unit {
-  match jvmTyOf(c.env, value.ty) {
+  match exprJvmTy(c, value) {
     case None -> fail(c, "a field value of type " + renderTy(value.ty))
     case Some(vt) -> {
       match vt {
@@ -955,8 +1109,33 @@ func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in 
   }
 }
 
+/// The class and fields of the union case `sym`, when the code generator has laid it out.
+func caseOf(c: in LCtx, sym: in SymbolId, what: in String): Option[RecInfo] {
+  match caseClassOf(c.env, sym) {
+    case None -> {
+      fail(c, what + " of a case outside the unit")
+      None
+    }
+    case Some(cls) -> match c.env.lookups.layout(cls) {
+      case None -> {
+        fail(c, what + " of " + cls + ", which has no layout")
+        None
+      }
+      case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = false))
+    }
+  }
+}
+
+func isCaseSym(c: in LCtx, sym: in SymbolId): Bool {
+  match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.kind { case TSkCase -> true; case _ -> false }
+    case None -> false
+  }
+}
+
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
-  val info = match recordOf(c, e.ty, "a construction") { case Some(i) -> i; case None -> return }
+  val infoOpt = if isCaseSym(c, sym) { caseOf(c, sym, "a construction") } else { recordOf(c, e.ty, "a construction") }
+  val info = match infoOpt { case Some(i) -> i; case None -> return }
   if info.fields.count != fields.count {
     fail(c, "a construction with " + toString(fields.count) + " of " + toString(info.fields.count) + " fields")
     return
@@ -969,6 +1148,14 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
   }
   if c.failures.count == 0 {
     emitNewRecord(c, info, slots)
+    // A case is built as its own class; the value has its union's type, so the stack says so (two branches of an `if`
+    // that build different cases join as the union, not as `Object`).
+    if isCaseSym(c, sym) {
+      match jvmTyOf(c.env, e.ty) {
+        case Some(JRef(base)) -> if base != "java/lang/Object" { emit(c, LCheckcast(className = base)) }
+        case _ -> ()
+      }
+    }
   }
 }
 
@@ -1037,7 +1224,7 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
   }
   val slotTy = info.fields[f.index].ty
   lowerRecordRecv(c, recv, info)
-  match jvmTyOf(c.env, value.ty) {
+  match exprJvmTy(c, value) {
     case None -> fail(c, "a field value of type " + renderTy(value.ty))
     case Some(vt) -> {
       lowerExpr(c, value)
@@ -1076,6 +1263,20 @@ func unboxOf(t: in JvmType): Option[(String, LInsn)] {
   }
 }
 
+/// The `Object` on the stack, taken as a value of JVM type `jt`: a primitive is checked and unboxed, a reference is cast.
+func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
+  match unboxOf(jt) {
+    case Some((cls, ub)) -> {
+      emit(c, LCheckcast(className = cls))
+      emit(c, ub)
+    }
+    case None -> match jt {
+      case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+      case _ -> ()
+    }
+  }
+}
+
 /// `CvErase` and `CvUnerase` (D931): the value of the node's type crosses an erased `Object` slot.  A primitive is
 /// boxed on the way in and checked and unboxed on the way out, a reference is cast to the class of its type on the way out.
 func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Unit {
@@ -1088,16 +1289,7 @@ func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Uni
         case None -> ()
       }
     } else {
-      match unboxOf(jt) {
-        case Some((cls, ub)) -> {
-          emit(c, LCheckcast(className = cls))
-          emit(c, ub)
-        }
-        case None -> match jt {
-          case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
-          case _ -> ()
-        }
-      }
+      emitUnerase(c, jt)
     }
   }
 }
@@ -1328,11 +1520,18 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
         case Some(i) -> lowerPatTest(c, i, slot, t, onFail)
         case None -> ()
       }
-      val bslot = allocSlot(c, decl.id, t)
-      emitLoad(c, slot, t)
-      emitStore(c, bslot, t)
+      match jvmTyOf(c.env, decl.ty) {
+        case None -> fail(c, "a binding of type " + renderTy(decl.ty))
+        case Some(bt) -> {
+          val bslot = allocSlot(c, decl.id, bt)
+          emitLoad(c, slot, t)
+          adaptTo(c, t, bt, "a pattern binding")
+          emitStore(c, bslot, bt)
+        }
+      }
     }
     case TpLit(lit) -> testPatLit(c, lit, slot, t, onFail)
+    case TpCtor(sym, args) -> lowerCtorPattern(c, pat, sym, args, slot, t, onFail)
     case TpRange(lo, hi, inclusive) -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
     case TpOr(alts) -> {
       val ok = freshLabel(c)
@@ -1349,6 +1548,77 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
   }
 }
 
+/// A union case pattern: `instanceof` the case class, then each sub-pattern against the field it names.  A field whose
+/// declared type is a bare type parameter holds an `Object` and is unerased to the sub-pattern's own type, from the
+/// declaration, never from the scrutinee's type arguments.
+func lowerCtorPattern(
+  c: in LCtx,
+  pat: in TPat,
+  sym: in SymbolId,
+  args: in List[TPat],
+  slot: in Int,
+  t: in JvmType,
+  onFail: in String,
+): Unit {
+  val info = match caseOf(c, sym, "a case pattern") { case Some(i) -> i; case None -> return }
+  val entryFields: List[TFieldSig] = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> en.fields
+    case None -> newList()
+  }
+  if args.count != info.fields.count or entryFields.count != info.fields.count {
+    fail(c, "a case pattern with " + toString(args.count) + " of " + toString(info.fields.count) + " fields")
+    return
+  }
+  emitLoad(c, slot, t)
+  emit(c, LInstanceof(className = info.cls))
+  emit(c, LIfeq(label = onFail))
+  val caseTy = JRef(className = info.cls)
+  var needsCase = false
+  for a in args {
+    match a.kind {
+      case TpWild -> ()
+      case _ -> {
+        needsCase = true
+      }
+    }
+  }
+  if not needsCase {
+    return
+  }
+  val caseSlot = allocTemp(c, caseTy)
+  emitLoad(c, slot, t)
+  emit(c, LCheckcast(className = info.cls))
+  emitStore(c, caseSlot, caseTy)
+  var i = 0
+  for a in args {
+    match a.kind {
+      case TpWild -> ()
+      case _ -> {
+        val fld = info.fields[i]
+        emitLoad(c, caseSlot, caseTy)
+        emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        var valueTy = fld.ty
+        if erasesToObject(entryFields[i].ty) {
+          match jvmTyOf(c.env, a.ty) {
+            case None -> {
+              fail(c, "a pattern over a field of type " + renderTy(a.ty))
+              return
+            }
+            case Some(pt) -> {
+              emitUnerase(c, pt)
+              valueTy = pt
+            }
+          }
+        }
+        val sub = allocTemp(c, valueTy)
+        emitStore(c, sub, valueTy)
+        lowerPatTest(c, a, sub, valueTy, onFail)
+      }
+    }
+    i = i + 1
+  }
+}
+
 func emitUnreachable(c: in LCtx): Unit {
   val ps: List[JvmType] = newList()
   ps.add(JRef(className = "java/lang/String"))
@@ -1360,8 +1630,11 @@ func emitUnreachable(c: in LCtx): Unit {
 }
 
 func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): Unit {
-  if not isStringTy(scrut.ty) {
-    val k = match primOf(c, scrut.ty, "a match") { case Some(k) -> k; case None -> return }
+  match scrut.ty {
+    case TPrim(_) -> if not isStringTy(scrut.ty) {
+      val k = match primOf(c, scrut.ty, "a match") { case Some(k) -> k; case None -> return }
+    }
+    case _ -> ()
   }
   val jt = match jvmTyOf(c.env, scrut.ty) { case Some(t) -> t; case None -> return }
   lowerExpr(c, scrut)

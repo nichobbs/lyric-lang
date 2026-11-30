@@ -5,3 +5,5 @@
 - **Slice 1 (D932).** Scalar functions (arithmetic, comparisons, `if`, `match` on scalars, `while`, `loop`, `for` over ranges, direct calls) are lowered from TIR with `lyric build --target jvm --via-tir`; the rest stay on the AST path and are counted with their reason. `scripts/ci/jvm-via-tir-e2e.sh` runs both builds under `java` and requires equal output.
 - **Slice 2 (D933).** `String` values: literals, `+`, interpolation, comparison, `length`, `match` on literals, `toString` of `Int`/`Long`/`Bool`/`Char`, `println` and `print`.
 - **Slice 3 (D934).** Records of the unit: construction, field reads, `.copy`, assignment to `var` fields, through the code generator's field layouts; `CvErase`/`CvUnerase` are lowered.
+- **Slice 4 (D935).** Unions of the unit: case construction, `match` with case patterns, bindings and guards, erased generic payloads unerased from the declaration.
+- **Slice 5 (D936).** Symbols of dependencies: keys through the shared interner, unions of other packages (`Option`, `Result`), functions of other packages by the registry.

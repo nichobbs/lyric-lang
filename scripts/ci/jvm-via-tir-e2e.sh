@@ -52,4 +52,8 @@ check_fixture strings "9 of 9" 'Hello, world\nabab\nneg\nzero\npos:7\n01234\nfal
 check_fixture text "5 of 5" 'n=7 s=q!\n2\n0\nok=true c=x big=9000000000\n-1\n0\n1\n'
 # Records (D934): construction, field reads, nested records, `.copy`, assignment to a `var` field.
 check_fixture records "8 of 8" '7\n17\nhi ann\n42\n14\n10\n'
+# Unions (D935): cases with and without payloads, `match` with bindings and guards, an erased generic payload.
+check_fixture unions "8 of 8" '12\n12\n9\n0\ncircle\nwide\nrect\nn\nempty\n5\n7\nhas x\nnone\n'
+# The unions of another package (D936): `Option` and `Result` of Std.Core.
+check_fixture xpkg "6 of 6" '5\n0\nok 3\nerr neg\nann\nnobody\n'
 echo "jvm via-TIR e2e: ok"

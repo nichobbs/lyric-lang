@@ -14,6 +14,7 @@ import Std.Path as Path
 import Std.File as File
 import Std.Zip as Zip
 import Lyric.Tir.Build as TirBuild
+import Lyric.Symbols
 import Lyric.BuildDefines as BD
 import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
@@ -827,6 +828,7 @@ func runMiddleEnd(
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   tirOut: in List[TirBuild.PackageBuild] = newList(),
+  tirInterner: in List[DefPathInterner] = newList(),
 ): Option[SourceFile] {
   val importedItems = flattenImportedItems(importedPkgs)
   val opts = jvmMiddleEndOptions(
@@ -846,7 +848,8 @@ func runMiddleEnd(
     calleesOut,
     depDefaults,
     TirLower.viaTirRequested(),
-    tirOut
+    tirOut,
+    tirInterner
   )
   // `@library` extern funcs become foreign-function downcall methods (D158).
   match pipeMiddleEnd(file0, importedPkgs, importedItems, stdlibGenFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
@@ -914,6 +917,7 @@ func jvmMiddleEndOptions(
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   wantTir: in Bool = false,
   tirOut: in List[TirBuild.PackageBuild] = newList(),
+  sharedInterner: in List[DefPathInterner] = newList(),
 ): MiddleEndOptions {
   // #7198: JVM's `async func` lowering is a synchronous stub with no suspend point, so F0045's
   // CLR-verifier-suspend-in-protected-region hazard (`awaitInTryIsHazard`) never fires on this target.
@@ -947,7 +951,8 @@ func jvmMiddleEndOptions(
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
     wantTir = wantTir,
-    tirOut = tirOut
+    tirOut = tirOut,
+    sharedInterner = sharedInterner
   )
 }
 
@@ -1852,12 +1857,24 @@ func refreshCaseFieldDefaultsJvm(
 // path).
 /// The TIR a package's functions are lowered from (docs/70 phase 4b, D930): the package's built TIR as the one unit
 /// `codegenPackageInto` is handed, or no unit when none was built (the switch is off, or the package did not check).
-func jvmTirUnits(built: in List[TirBuild.PackageBuild], census: in TirLower.TirCensus): List[TirLower.TirUnitInput] {
+func jvmTirUnits(
+  built: in List[TirBuild.PackageBuild],
+  census: in TirLower.TirCensus,
+  interner: in List[DefPathInterner],
+): List[TirLower.TirUnitInput] {
   val res: List[TirLower.TirUnitInput] = newList()
   if built.count > 0 {
     // The erasure pass (docs/70 section 7.3, D931) marks every crossing of an erased slot before the lowering.
     val erased = pipeEraseTir(built)
-    res.add(TirLower.TirUnitInput(pkg = erased[0].pkg, names = erased[0].names, census = census))
+    res.add(
+      TirLower.TirUnitInput(
+        pkg = erased[0].pkg,
+        names = erased[0].names,
+        census = census,
+        cases = erased[0].cases,
+        keyOf = { id: Int -> if interner.count > 0 { defPathKeyOf(interner[0], SymbolId(id = id)) } else { None } }
+      )
+    )
   }
   res
 }
@@ -4561,7 +4578,11 @@ pub func compileProjectToJarBundledWithRestored(
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
   val userTirOut: List[TirBuild.PackageBuild] = newList()
   val userTirCensus = TirLower.newTirCensus()
-  match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, userFile), importedPkgs, allMonoFuncs, allTemplates, true, userPkgLabel, userPkgFiles, userChecked, userRecvClasses, userCallArities, Some(value = weaveTypeIndex), unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""), contractsEnabled, false, sink, jvmIterResolver(hostIterIx), userIface, true, calleesOut = userCallees, depDefaults = projDepDefaults, tirOut = userTirOut) {
+  val userTirInterner: List[DefPathInterner] = newList()
+  if TirLower.viaTirRequested() {
+    userTirInterner.add(newDefPathInterner())
+  }
+  match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, userFile), importedPkgs, allMonoFuncs, allTemplates, true, userPkgLabel, userPkgFiles, userChecked, userRecvClasses, userCallArities, Some(value = weaveTypeIndex), unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""), contractsEnabled, false, sink, jvmIterResolver(hostIterIx), userIface, true, calleesOut = userCallees, depDefaults = projDepDefaults, tirOut = userTirOut, tirInterner = userTirInterner) {
     case Some(f) -> {
       // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
       // that call-site resolution in `codegenPackageInto` can find them.  The
@@ -4673,7 +4694,7 @@ pub func compileProjectToJarBundledWithRestored(
         ),
         userFileName,
         unsafeFieldLockNames,
-        jvmTirUnits(userTirOut, userTirCensus)
+        jvmTirUnits(userTirOut, userTirCensus, userTirInterner)
       )
       if TirLower.viaTirRequested() {
         for line in TirLower.tirCensusLines(userTirCensus) {
