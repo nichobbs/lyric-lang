@@ -3384,17 +3384,17 @@ func elaborateImportedGenerics(
   if opts.nativeIntrinsics or not enabled {
     return decls
   }
-  val out: List[FunctionDecl] = newList()
+  val elaborated: List[FunctionDecl] = newList()
   for d in decls {
     val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
     val origin = originPkgOf(d.annotations)
     if isGeneric and d.contracts.count > 0 and origin.length > 0 {
-      out.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
+      elaborated.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
     } else {
-      out.add(d)
+      elaborated.add(d)
     }
   }
-  out
+  elaborated
 }
 
 // The monomorphised file as the backend receives it: negated integer
