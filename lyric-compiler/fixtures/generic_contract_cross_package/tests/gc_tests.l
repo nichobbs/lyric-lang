@@ -30,3 +30,12 @@ test "a violated precondition panics in the consumer's specialisation" {
 test "a violated postcondition panics" {
   assertPanicsWith("ensures", "PostconditionViolated: Gc.Lib.padded ensures n > 0", { -> val _ = padded(-3, "x") })
 }
+
+test "an ensures clause on a generic holds in each instance" {
+  assertEqualInt(echoed(4, true), 4, "int")
+  assertPanicsWith(
+    "ensures on an instance",
+    "PostconditionViolated: Gc.Lib.echoed ensures ok",
+    { -> val _ = echoed("s", false) }
+  )
+}

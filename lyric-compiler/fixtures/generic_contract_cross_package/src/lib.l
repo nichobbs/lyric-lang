@@ -21,3 +21,9 @@ pub func atIndex[T](xs: in List[T], i: in Int): T
 {
   xs[i]
 }
+
+pub func echoed[T](x: in T, ok: in Bool): T
+  ensures: ok
+{
+  x
+}
