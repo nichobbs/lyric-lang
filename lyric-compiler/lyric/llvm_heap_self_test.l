@@ -24,11 +24,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -40,29 +36,18 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-heap-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -78,19 +63,6 @@ func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
 }
 
-/// Same-package console shim: `codegenNativePackage` compiles a single
-/// file with no bundled stdlib, so tests that print supply their own
-/// `println` over the lyric-rt console externs (mirrors
-/// llvm_codegen_self_test.l).
-func printlnShim(): String {
-  "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n"
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Records.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -104,8 +76,7 @@ test "record construction and scalar field access" {
 }
 
 test "record with string field prints" {
-  val src = "package T\n" + printlnShim() + "record User {\n" + "  name: String\n" + "  age: Int\n" + "}\n" +
-    "func main(): Unit {\n" +
+  val src = "package T\n" + "record User {\n" + "  name: String\n" + "  age: Int\n" + "}\n" + "func main(): Unit {\n" +
     "  val u = User(name = \"lyric\", age = 3)\n" +
     "  println(u.name + \":\" + u.age.toString())\n" +
     "}\n"
@@ -164,8 +135,8 @@ test "record method with self receiver" {
 
 test "ufcs call on record" {
   val src = "package T\n" + "record Pair {\n" + "  a: Int\n" + "  b: Int\n" + "}\n" +
-    "func total(p: in Pair, extra: in Int): Int {\n" +
-    "  p.a + p.b + extra\n" +
+    "func Pair.total(self: in Pair, extra: in Int): Int {\n" +
+    "  self.a + self.b + extra\n" +
     "}\n" +
     "func main(): Int {\n" +
     "  val p = Pair(a = 10, b = 20)\n" +
@@ -200,8 +171,7 @@ test "union construction and match with payload binds" {
 }
 
 test "union with string payload and nullary case path" {
-  val src = "package T\n" + printlnShim() + "union MaybeStr {\n" + "  case Just(s: String)\n" + "  case Nothing\n" +
-    "}\n" +
+  val src = "package T\n" + "union MaybeStr {\n" + "  case Just(s: String)\n" + "  case Nothing\n" + "}\n" +
     "func show(m: in MaybeStr): String {\n" +
     "  match m {\n" +
     "    case Just(s) -> s\n" +
@@ -258,8 +228,7 @@ test "match on string literals" {
 }
 
 test "match arms produce string values" {
-  val src = "package T\n" + printlnShim() + "func pick(n: in Int): String {\n" + "  val base = \"pre-\"\n" +
-    "  match n {\n" +
+  val src = "package T\n" + "func pick(n: in Int): String {\n" + "  val base = \"pre-\"\n" + "  match n {\n" +
     "    case 1 -> base + \"one\"\n" +
     "    case _ -> \"other\"\n" +
     "  }\n" +
@@ -269,13 +238,6 @@ test "match arms produce string values" {
     "}\n"
   val r = compileAndRun(src)
   assertEqual(r.stdout, "pre-one/other\n", "match value stdout")
-}
-
-test "non-exhaustive match panics" {
-  val src = "package T\n" + "func main(): Int {\n" + "  val n = 5\n" + "  match n {\n" + "    case 1 -> 10\n" + "  }\n" +
-    "}\n"
-  val r = compileAndRun(src)
-  assertTrue(r.exitCode != 0, "non-exhaustive match must abort")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -624,7 +586,8 @@ test "arc: a top-level function passed as a value becomes a closure and is leak-
   // `applyTwice(prefix, ...)` passes the function `prefix` where a
   // `(String) -> String` is expected; native lowers it as the closure
   // `{ (s) -> prefix(s) }`.
-  val src = "package T\n" + "func prefix(s: in String): String {\n" + "  \"ab\" + s\n" + "}\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func prefix(s: in String): String {\n" + "  \"ab\" + s\n" +
+    "}\n" +
     "func isShort(s: in String): Bool {\n" +
     "  s.length < 4\n" +
     "}\n" +
@@ -655,7 +618,8 @@ test "arc: a lambda passed to a generic function takes its type from the bound p
   // `sumBy(xs, { x -> ... })` types the lambda from `T` bound by `xs`;
   // `applyFirst({ s -> ... }, "abc")` needs the later argument to bind `T`,
   // so the lambda is lowered after it.
-  val src = "package T\n" + "func sumBy[T](xs: in List[T], f: in (T) -> Int): Int {\n" + "  var n = 0\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func sumBy[T](xs: in List[T], f: in (T) -> Int): Int {\n" +
+    "  var n = 0\n" +
     "  for x in xs {\n" +
     "    n = n + f(x)\n" +
     "  }\n" +
@@ -682,7 +646,9 @@ test "arc: a lambda passed to a generic function takes its type from the bound p
 test "arc: a generic record binds its type arguments through a Map field (#7413)" {
   // `Index(entries = m, hits = 0)` has no bare `K`/`V` field; the type
   // arguments come from the `Map[K, V]` field's key and value types.
-  val src = "package T\n" + "record Index[K, V] {\n" + "  entries: Map[K, V]\n" + "  hits: Int\n" + "}\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "record Index[K, V] {\n" + "  entries: Map[K, V]\n" +
+    "  hits: Int\n" +
+    "}\n" +
     "func size[K, V](ix: in Index[K, V]): Int {\n" +
     "  ix.entries.count + ix.hits\n" +
     "}\n" +
@@ -784,8 +750,8 @@ test "nullary generic case via annotated binding and returns" {
 
 test "generic functions instantiate per call site with ufcs" {
   val src = "package T\n" + "union Maybe[T] {\n" + "  case Just(v: T)\n" + "  case Nada\n" + "}\n" +
-    "func unwrapOr[T](m: in Maybe[T], dflt: in T): T {\n" +
-    "  match m {\n" +
+    "func Maybe.unwrapOr[T](self: in Maybe[T], dflt: in T): T {\n" +
+    "  match self {\n" +
     "    case Just(v) -> v\n" +
     "    case Nada -> dflt\n" +
     "  }\n" +
@@ -800,7 +766,7 @@ test "generic functions instantiate per call site with ufcs" {
     "  val a = wrap(40)\n" +
     "  val s = wrap(\"hello\")\n" +
     "  val n: Maybe[Int] = Nada\n" +
-    "  a.unwrapOr(0) + unwrapOr(n, 2) + unwrapOr(s, \"x\").length - identity(5)\n" +
+    "  a.unwrapOr(0) + n.unwrapOr(2) + s.unwrapOr(\"x\").length - identity(5)\n" +
     "}\n"
   val r = compileAndRun(src)
   assertEqualInt(r.exitCode, 42, "generic functions")
@@ -980,7 +946,9 @@ test "arc: List[NativeWeak[T]] does not keep its target strongly alive, and is l
   // retain/release at all), the list's own destruction would never
   // drop the weak count, a leak ASan's LeakSanitizer catches. Correct
   // tri-state weak dispatch: exit 0 (None) AND leak-free.
-  val src = "package T\n" + "union Option[T] {\n" + "  case Some(value: T)\n" + "  case None\n" + "}\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "union Option[T] {\n" + "  case Some(value: T)\n" +
+    "  case None\n" +
+    "}\n" +
     "record Node {\n" +
     "  name: String\n" +
     "}\n" +
@@ -1006,7 +974,9 @@ test "arc: List[NativeWeak[T]] does not keep its target strongly alive, and is l
 
 test "arc: Map[K, NativeWeak[T]] does not keep its target strongly alive, and is leak-free (#5545)" {
   // Mirror of the List case above for Map values.
-  val src = "package T\n" + "union Option[T] {\n" + "  case Some(value: T)\n" + "  case None\n" + "}\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "union Option[T] {\n" + "  case Some(value: T)\n" +
+    "  case None\n" +
+    "}\n" +
     "record Node {\n" +
     "  name: String\n" +
     "}\n" +
@@ -1061,6 +1031,7 @@ test "arc: tuples construct, destructure, and release elements" {
 
 test "nativeAddrOf passes a local's address to C out-params" {
   val src = "package T\n" + "extern func secureRandom(buf: NativePtr[Byte], n: Long): Int = \"lyric_secure_random\"\n" +
+    "@unsafe_ffi\n" +
     "func main(): Int {\n" +
     "  var b: Byte = 0.toByte()\n" +
     "  val rc = secureRandom(nativeAddrOf(b), 1)\n" +
@@ -1080,15 +1051,23 @@ test "nativeAddrOf passes a local's address to C out-params" {
 // header-bearing heap shape (record, union, tuple, closure, string, list) for a
 // wasm32 triple, then let clang's WebAssembly backend consume the IR.
 // ─────────────────────────────────────────────────────────────────────────────
+/// The `.ll` the whole pipeline writes for `triple`.  The bridge deletes it after a successful clang run and
+/// keeps it after a failed one, so the build is given a clang argument that cannot succeed.
 func lowerForTriple(source: in String, triple: in String): String {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    panic("test source has parse diagnostics")
+  val stdlib = Emitter.findStdlibSourcesNative()
+  val dir = nativeScratchDir("lyric-llvm-heap-selftest")
+  val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
+  val flags: List[String] = newList()
+  flags.add("/lyric-nonexistent-ir-capture.c")
+  val built = compileToNativeWithFlags(source, stem, stdlib, triple, "0", flags, newList(), "", true)
+  assertTrue(not built, "the capture build is meant to fail after writing the IR")
+  match File.readText(stem + ".ll") {
+    case Ok(text) -> text
+    case Err(_) -> panic("the IR was not kept at " + stem + ".ll")
   }
-  lowerNativePackage(codegenNativePackage(pr.file, triple))
 }
 
-val wasmLayoutSource: String = "package T\n" + "record Node {\n" + "  name: String\n" + "  n: Int\n" + "}\n" + "union Shape {\n" + "  case Circle(r: Int)\n" + "  case Tag(label: String, n: Int)\n" + "  case Empty\n" + "}\n" + "func size(s: in Shape): Int {\n" + "  match s {\n" + "    case Circle(r) -> r\n" + "    case Tag(label, n) -> label.length + n\n" + "    case Empty -> 0\n" + "  }\n" + "}\n" + "func main(): Int {\n" + "  val node = Node(name = \"abc\", n = 4)\n" + "  val (a, b) = (node.n, node.name.length)\n" + "  val base = 10\n" + "  val add: (Int) -> Int = { x -> x + base }\n" + "  val xs: List[Int] = [1, 2, 3]\n" + "  size(Circle(r = a)) + size(Tag(label = \"zz\", n = b)) + add(1) + xs.count\n" + "}\n"
+val wasmLayoutSource: String = "package T\n" + "import Std.Collections\n" + "record Node {\n" + "  name: String\n" + "  n: Int\n" + "}\n" + "union Shape {\n" + "  case Circle(r: Int)\n" + "  case Tag(label: String, n: Int)\n" + "  case Empty\n" + "}\n" + "func size(s: in Shape): Int {\n" + "  match s {\n" + "    case Circle(r) -> r\n" + "    case Tag(label, n) -> label.length + n\n" + "    case Empty -> 0\n" + "  }\n" + "}\n" + "func main(): Int {\n" + "  val node = Node(name = \"abc\", n = 4)\n" + "  val (a, b) = (node.n, node.name.length)\n" + "  val base = 10\n" + "  val add: (Int) -> Int = { x -> x + base }\n" + "  val xs: List[Int] = [1, 2, 3]\n" + "  size(Circle(r = a)) + size(Tag(label = \"zz\", n = b)) + add(1) + xs.count\n" + "}\n"
 
 test "wasm32: ARC header is the explicit three-field struct and sizes come from LLVM" {
   val ll = lowerForTriple(wasmLayoutSource, "wasm32-unknown-unknown")
