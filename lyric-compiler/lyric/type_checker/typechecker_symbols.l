@@ -621,6 +621,10 @@ pub record SymbolTable {
   /// of that type fits the parameters of the enums that own the case and no
   /// others (#8872).
   sharedCaseOwners: List[List[SymbolId]]
+  /// The type a bare case name an enum and a union of one package share was read as,
+  /// keyed by the node's `NodeId` (#9544): the pipeline writes the read as `Type.Case`, which
+  /// every backend resolves, where a bare name each would resolve by its own lookup.
+  qualifiedCaseReads: Map[Int, String]
   /// The function type the checker gave a built-in member call's callee (`s.substring`),
   /// keyed by the call's `NodeId`: its parameters are what the call's arguments meet.
   builtinFnTyByNode: Map[Int, Type]
@@ -1285,6 +1289,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     calleeByNode = newMap(),
     builtinByNode = newMap(),
     sharedCaseOwners = newList(),
+    qualifiedCaseReads = newMap(),
     builtinFnTyByNode = newMap(),
     indirectByNode = newMap(),
     callSigByNode = newMap(),

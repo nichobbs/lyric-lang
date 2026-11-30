@@ -440,7 +440,7 @@ enum Color {
 }
 ```
 
-Enums are unions with no payload. A bare case name with no expected type (`println(Green)`, `val c = Green`) is a value of its enum, so it renders by case name and is rejected where a `String` or an integer is required; a case name that two symbols share is typed from the expected type or scrutinee instead (#8652). Values are distinct from integers; explicit conversion is required to interoperate with numeric APIs. Ordinals are non-negative — `.toNat()` returns the zero-indexed ordinal as `Nat`, and `Color.fromNat(n): Option[Color]` converts back (returning `None` for out-of-range values). **Status: specified; compiler synthesis of `toNat`/`fromNat` is planned for v1.0 and not yet shipped.**
+Enums are unions with no payload. A bare case name with no expected type (`println(Green)`, `val c = Green`) is a value of its enum, so it renders by case name and is rejected where a `String` or an integer is required; a case name that two symbols share (two enums, or an enum and a payload-less union case of the same package) is typed from the expected type or scrutinee instead (#8652, D919). Values are distinct from integers; explicit conversion is required to interoperate with numeric APIs. Ordinals are non-negative — `.toNat()` returns the zero-indexed ordinal as `Nat`, and `Color.fromNat(n): Option[Color]` converts back (returning `None` for out-of-range values). **Status: specified; compiler synthesis of `toNat`/`fromNat` is planned for v1.0 and not yet shipped.**
 
 ### 2.7 Arrays and slices
 

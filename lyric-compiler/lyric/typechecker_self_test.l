@@ -16271,4 +16271,23 @@ test "an element of a foreign record's array field is not written through an in 
     decl + "func f(): Unit {\n  val d = Desc(w = 0, flags = [0u8, 0u8, 0u8, 0u8])\n  d.flags[1] = 9u8\n}\n"
   )
   assertTrue(hasDiagCode(viaVal, "T0157") or hasDiagCode(viaVal, "T0180"), "a val: " + diagCodesOf(viaVal))
+
+func enumUnionCaseSource(body: in String): String {
+  "package App\nenum Status {\n  case Ready\n  case Done\n}\nunion Wrapper {\n  case Ready\n  case Pending\n}\nfunc statusToInt(s: in Status): Int {\n  match s {\n    case Status.Ready -> 1\n    case Status.Done -> 2\n  }\n}\nfunc wrapperToInt(w: in Wrapper): Int {\n  match w {\n    case Wrapper.Ready -> 1\n    case Wrapper.Pending -> 2\n  }\n}\nfunc f(): Int {\n" +
+    body +
+    "\n  0\n}\n"
+}
+
+test "a case name an enum and a union of one package share is typed from the expected type (#9544)" {
+  val asEnum = check(
+    parse(enumUnionCaseSource("  var s: Status = Ready\n  val t: Status = Ready\n  val a = statusToInt(Ready)\n  val b = statusToInt(s)")).file
+  )
+  assertEqualInt(errorCount(asEnum), 0, "the enum's case where an enum is expected: " + diagCodesOf(asEnum))
+  val asUnion = check(parse(enumUnionCaseSource("  val w: Wrapper = Ready\n  val a = wrapperToInt(Ready)")).file)
+  assertEqualInt(errorCount(asUnion), 0, "the union's case where the union is expected: " + diagCodesOf(asUnion))
+}
+
+test "a shared enum and union case read against another type is still rejected (#9544)" {
+  val bad = check(parse(enumUnionCaseSource("  val n: Int = Ready")).file)
+  assertTrue(errorCount(bad) > 0, "an Int is neither the enum nor the union")
 }
