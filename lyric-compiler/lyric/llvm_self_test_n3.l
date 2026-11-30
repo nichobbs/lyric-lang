@@ -236,3 +236,30 @@ test "by-value implementer: an interface value outlives the record it was made f
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 0, "3 + 6 read through boxes held by a record")
 }
+
+test "an interface method with type parameters of its own, on by-value implementers (N0007, ASan)" {
+  val src = "package T\n" + "interface Mapper {\n" + "  func map[U](self: in Self, d: in U): U\n" +
+    "  func twice[U](self: in Self, a: in U, b: in U): Int\n" +
+    "  func plain(self: in Self): Int\n" +
+    "}\n" +
+    "record P {\n  n: Int\n}\n" +
+    "record Q {\n  a: Int\n  b: Int\n}\n" +
+    "impl Mapper for P {\n" +
+    "  func map[U](self: in P, d: in U): U = d\n" +
+    "  func twice[U](self: in P, a: in U, b: in U): Int = self.n * 2\n" +
+    "  func plain(self: in P): Int = self.n\n" +
+    "}\n" +
+    "impl Mapper for Q {\n" +
+    "  func map[U](self: in Q, d: in U): U = d\n" +
+    "  func twice[U](self: in Q, a: in U, b: in U): Int = self.a + self.b\n" +
+    "  func plain(self: in Q): Int = self.a\n" +
+    "}\n" +
+    "func viaInt(m: in Mapper): Int = m.map(5)\n" +
+    "func viaString(m: in Mapper): String = m.map[String](\"x\")\n" +
+    "func both(m: in Mapper): Int = m.twice(1, 2) + m.twice(\"a\", \"b\") + m.plain()\n" +
+    "func main(): Int {\n" +
+    "  viaInt(P(n = 1)) + viaInt(Q(a = 2, b = 3)) + both(P(n = 4)) + both(Q(a = 2, b = 3)) + viaString(P(n = 1)).length\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 43, "5 + 5 + 20 + 12 + 1, every slot reached through its thunk, leak-free")
+}
