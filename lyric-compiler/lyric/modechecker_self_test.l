@@ -1467,3 +1467,21 @@ test "v0038 qualified and aliased imported value-record types" {
     "selectively imported Outer nested write via canonical A.Sub.Inner: V0038"
   )
 }
+
+// A `foreign record`'s fields carry no `var`: the record is written in place through a writable place,
+// which the type checker judges as T0180, so the mode checker's V0015 does not apply (#9536).
+test "a field write on a foreign record held in a var is not V0015 (#9536)" {
+  val decl = "@unsafe_ffi\npackage P\nforeign record Desc {\n  w: Int\n  flags: array[4, Byte]\n}\n"
+  val viaVar = parseCheck(
+    decl +
+      "@unsafe_ffi\nfunc f(): Int {\n  var d = Desc(w = 0, flags = [0u8, 0u8, 0u8, 0u8])\n  d.w = 100\n  d.w\n}\n"
+  )
+  assertTrue(not hasDiagCode(viaVar, "V0015"), "a var local: no V0015")
+  val viaInout = parseCheck(decl + "@unsafe_ffi\nfunc g(d: inout Desc): Unit {\n  d.w = 5\n}\n")
+  assertTrue(not hasDiagCode(viaInout, "V0015"), "an inout parameter: no V0015")
+}
+
+test "a field write on an ordinary record is still V0015 beside a foreign one (#9536)" {
+  val src = "@unsafe_ffi\npackage P\nforeign record Desc {\n  w: Int\n}\nrecord Plain {\n  n: Int\n}\n@unsafe_ffi\nfunc f(): Int {\n  var p = Plain(n = 0)\n  p.n = 1\n  p.n\n}\n"
+  assertTrue(hasDiagCode(parseCheck(src), "V0015"), "an ordinary record's non-var field")
+}
