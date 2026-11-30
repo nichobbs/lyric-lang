@@ -60,4 +60,23 @@ check_fixture xpkg "6 of 6" '5\n0\nok 3\nerr neg\nann\nnobody\n'
 check_fixture patterns "9 of 9" '7\n300\n7\nR4\nleaf!\nleaf2\n42\nok 3\nerr odd\nerr odd\n5\n-1\n'
 # `try`/`catch`, uninitialised `var`, line markers (D938).
 check_fixture control "4 of 4" '5\n-1\nfine\ncaught\n23\n'
+# Contract clauses (D939): the same fixture with a violated precondition panics with the AST path's message.
+contracts_expected='5\n10\n0\n4\n'
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/contracts.l -o "$work/c.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/contracts.l -o "$work/c.tir.jar" 2> "$work/c.census.txt" >/dev/null
+cat "$work/c.census.txt"
+grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/c.census.txt" || {
+  echo "::error::expected every function of contracts.l to be lowered from TIR"
+  exit 1
+}
+java -jar "$work/c.ast.jar" > "$work/c.ast.out" 2> "$work/c.ast.err" || true
+java -jar "$work/c.tir.jar" > "$work/c.tir.out" 2> "$work/c.tir.err" || true
+diff -u "$work/c.ast.out" "$work/c.tir.out"
+printf "$contracts_expected" | diff -u - "$work/c.tir.out"
+# The violated clause (half(-4)): both builds panic with the same message.
+ast_msg="$(grep -m1 -E 'Exception|Error' "$work/c.ast.err" | grep -v 'Picked up' || true)"
+tir_msg="$(grep -m1 -E 'Exception|Error' "$work/c.tir.err" | grep -v 'Picked up' || true)"
+[ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated precondition"; exit 1; }
+[ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
+echo "contracts: outputs identical and the violation panics alike"
 echo "jvm via-TIR e2e: ok"

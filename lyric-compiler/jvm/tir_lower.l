@@ -62,6 +62,7 @@ pub record TirLowerEnv {
   entries: Map[Int, TSymEntry]
   keys: Map[Int, String]
   keyOf: (Int) -> Option[String]
+  contractsElaborated: Bool
   cases: Map[Int, List[SymbolId]]
   lookups: TirLookups
 }
@@ -73,6 +74,7 @@ pub func emptyTirLowerEnv(): TirLowerEnv {
     entries = newMap(),
     keys = newMap(),
     keyOf = { id: Int -> None },
+    contractsElaborated = false,
     cases = newMap(),
     lookups = noTirLookups()
   )
@@ -99,6 +101,10 @@ pub record TirUnitInput {
   /// The DefPath key of any symbol of the compilation, a dependency's included (the interner the packages were
   /// checked with); `names` answers for the unit's own.
   keyOf: (Int) -> Option[String]
+  /// Whether the unit went through `Lyric.Tir.Contracts` (docs/70 section 7.2, D502): its functions' `requires:` and
+  /// `ensures:` are asserts in the body.  False for TIR the pass has not seen, whose functions with clauses stay on the
+  /// AST path.
+  contractsElaborated: Bool
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -209,6 +215,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     entries = entries,
     keys = unit.names,
     keyOf = unit.keyOf,
+    contractsElaborated = unit.contractsElaborated,
     cases = unionCasesOf(unit),
     lookups = lookups
   )
@@ -929,6 +936,19 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
 }
 
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if name == "assert" {
+    if vals.count != 2 or not isStringTy(vals[1].ty) {
+      fail(c, "an assert that is not given a condition and a message")
+      return
+    }
+    // `if not cond { panic(msg) }`, as the AST lowering of `assert` has it.
+    val okL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    emit(c, LIfne(label = okL))
+    lowerBuiltin(c, "panic", [vals[1]])
+    emit(c, LLabel(name = okL))
+    return
+  }
   if name == "panic" {
     if vals.count != 1 or not isStringTy(vals[0].ty) {
       fail(c, "a panic that is not given one String")
@@ -2177,7 +2197,8 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
   if fn.isAsync or fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async function"))
   }
-  if fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0 or hasBarrier(fn) {
+  val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
+  if hasBarrier(fn) or (hasClauses and not env.contractsElaborated) {
     return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
   }
   val retTy = match jvmTyOf(env, fn.ret) {

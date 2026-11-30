@@ -1861,6 +1861,7 @@ func jvmTirUnits(
   built: in List[TirBuild.PackageBuild],
   census: in TirLower.TirCensus,
   interner: in List[DefPathInterner],
+  contractsEnabled: in Bool,
 ): List[TirLower.TirUnitInput] {
   val res: List[TirLower.TirUnitInput] = newList()
   if built.count > 0 {
@@ -1868,13 +1869,22 @@ func jvmTirUnits(
     // match, the `ULong` conversions become blocks over a reinterpret, loop invariants become asserts), then the
     // JVM's erasure pass (section 7.3, D931), which marks every crossing of an erased slot, so it sees the final nodes.
     val propagated = if interner.count > 0 { pipePropagateTir(interner[0], built).pkgs } else { built }
-    val erased = pipeEraseTir(pipeLoopsTir(pipeUnsignedTir(propagated)))
+    val looped = pipeLoopsTir(pipeUnsignedTir(propagated))
+    // The package's own `requires:` and `ensures:` become asserts in the bodies, when the manifest has contracts on.
+    val noVisible: List[TirBuild.PackageBuild] = newList()
+    val elaborated = if interner.count > 0 {
+      pipeContractsTir(interner[0], looped, contractsEnabled, noVisible)
+    } else {
+      looped
+    }
+    val erased = pipeEraseTir(elaborated)
     res.add(
       TirLower.TirUnitInput(
         pkg = erased[0].pkg,
         names = erased[0].names,
         census = census,
         cases = erased[0].cases,
+        contractsElaborated = interner.count > 0,
         keyOf = { id: Int -> if interner.count > 0 { defPathKeyOf(interner[0], SymbolId(id = id)) } else { None } }
       )
     )
@@ -4697,7 +4707,7 @@ pub func compileProjectToJarBundledWithRestored(
         ),
         userFileName,
         unsafeFieldLockNames,
-        jvmTirUnits(userTirOut, userTirCensus, userTirInterner)
+        jvmTirUnits(userTirOut, userTirCensus, userTirInterner, contractsEnabled)
       )
       if TirLower.viaTirRequested() {
         for line in TirLower.tirCensusLines(userTirCensus) {
