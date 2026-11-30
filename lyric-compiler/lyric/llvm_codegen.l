@@ -19202,6 +19202,19 @@ func synthCMain(
 }
 
 /// The signature the AST path gave `fn` and the one the TIR lowering gave it agree on.
+func nFuncSigText(f: in NFunc): String {
+  var s = "("
+  var i = 0
+  while i < f.params.count {
+    if i > 0 {
+      s = s + ", "
+    }
+    s = s + nTypeToIrString(f.params[i].ty)
+    i = i + 1
+  }
+  s + ") " + nTypeToIrString(f.retTy)
+}
+
 func sameSignature(a: in NFunc, b: in NFunc): Bool {
   if a.params.count != b.params.count or nTypeToIrString(a.retTy) != nTypeToIrString(b.retTy) {
     return false
@@ -19276,6 +19289,8 @@ record TirUnitMaps {
   /// the instantiation a call asks for (`instantiateTirFnInst`).
   instInfos: Map[Int, TirMono.InstanceInfo] = newMap()
   instDecls: Map[Int, Tir.TFnDecl] = newMap()
+  /// The original of each private helper a carried generic calls, keyed `<AST copy name>/<arity>` (D273).
+  privDecls: Map[String, Tir.TFnDecl] = newMap()
   instKeys: Map[Int, String] = newMap()
   symNames: Map[Int, String] = newMap()
   ifaces: Map[Int, LlvmTir.TirIfaceLayout] = newMap()
@@ -19544,7 +19559,7 @@ func registerTirInstances(
       } else if ctx.genericRecordDefs.containsKey(gkey) {
         match instantiateGenericRecordOpt(ctx, gkey, argTys) {
           case Some(ri) -> {
-            if not recHasCallbackField(ri) and not ctx.protectedRecNames.containsKey(ri.irName) {
+            if not ctx.protectedRecNames.containsKey(ri.irName) {
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -19787,19 +19802,6 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
   )
 }
 
-/// Whether a record has a callback-typed field (a `foreign record` that stores a closure's trampoline, D193): its
-/// construction stays on the AST path.  `fieldCallbackTys` has an entry per field of every foreign record, `None`
-/// for a plain one, so a foreign record of plain fields is laid out like any other by-value record.
-func recHasCallbackField(ri: in NRecInfo): Bool {
-  for cb in ri.fieldCallbackTys {
-    match cb {
-      case Some(_) -> return true
-      case None -> ()
-    }
-  }
-  false
-}
-
 func tirUnitMaps(
   ctx: in Ctx, sigs: in Map[String, NFuncSig], inputs: in List[LlvmTir.TirUnitInput], unitPkg: in String
 ): TirUnitMaps {
@@ -19892,7 +19894,14 @@ func tirUnitMaps(
           } else {
             fnNames.add(id, sg.irName)
           }
-          case None -> ()
+          // A private function of another package that a carried generic calls (D273) is copied into the asking
+          // package as `__priv_<Pkg>_<name>__copy`; the AST path rewrites the call, and the callee is that copy.
+          case None -> match mapGet(sigs, unitPkg + ".__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" + n.arity.toString()) {
+            case Some(sg) -> if not sg.isAsync {
+              fnNames.add(id, sg.irName)
+            }
+            case None -> ()
+          }
         }
         case None -> match Str.indexOf(key, "::") {
           case None -> ()
@@ -19911,7 +19920,7 @@ func tirUnitMaps(
                     id,
                     LlvmTir.TirRecLayout(ty = recPtrType(ri), fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
                   )
-                } else if not recHasCallbackField(ri) and not ctx.protectedRecNames.containsKey(ri.irName) {
+                } else if not ctx.protectedRecNames.containsKey(ri.irName) {
                   recs.add(
                     id,
                     LlvmTir.TirRecLayout(
@@ -20110,6 +20119,7 @@ func tirUnitMaps(
   val instFns: Map[String, Tir.TFnDecl] = newMap()
   val instInfos: Map[Int, TirMono.InstanceInfo] = newMap()
   val instDecls: Map[Int, Tir.TFnDecl] = newMap()
+  val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
     registerTirInstances(ctx, inputs[1], recs, unions, enums, distincts, cases)
@@ -20119,6 +20129,19 @@ func tirUnitMaps(
     }
     for fd in inputs[1].pkg.funcs {
       instDecls.add(fd.sym.id, fd)
+    }
+    for fd in inputs[1].sharedFuncs {
+      match mapGet(inputs[1].names, fd.sym.id) {
+        case Some(k) -> match LlvmTir.tirTopLevelFn(k) {
+          case Some(n) -> privDecls.add(
+            "__priv_" + Str.replace(n.pkg, ".", "_") + "_" + n.name + "__copy/" +
+              n.arity.toString(),
+            fd
+          )
+          case None -> ()
+        }
+        case None -> ()
+      }
     }
     for id in mapKeys(inputs[1].names) {
       match mapGet(inputs[1].names, id) {
@@ -20159,6 +20182,7 @@ func tirUnitMaps(
     instFns = instFns,
     instInfos = instInfos,
     instDecls = instDecls,
+    privDecls = privDecls,
     instKeys = instKeys,
     symNames = input.names,
     checkedArith = input.checkedArith,
@@ -20827,6 +20851,14 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
       case None -> ()
     }
   }
+  if not isSomeDecl(decl) and Str.startsWith(fn.name, "__priv_") {
+    match mapGet(maps.privDecls, fn.name + "/" + arity.toString()) {
+      case Some(d) -> {
+        decl = Some(value = d)
+      }
+      case None -> ()
+    }
+  }
   match decl {
     case None -> {
       census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
@@ -20849,6 +20881,9 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
         case Ok(l) -> {
           if not sameSignature(ast, l.fn) {
             census.fallbacks.add(fn.name + ": the TIR signature differs from the AST lowering's")
+            if LlvmTir.tirTraceRequested() {
+              Console.error("native via-TIR: " + fn.name + ": AST " + nFuncSigText(ast) + " TIR " + nFuncSigText(l.fn))
+            }
             None
           } else {
             for g in l.globals {

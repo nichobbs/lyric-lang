@@ -63,6 +63,7 @@ import Lyric.LlvmTir as LlvmTir
 import Lyric.Tir.Build as TirBuild
 import Lyric.Resolve as Resolve
 import Lyric.Symbols
+import Lyric.Tir as Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.WasmGlue
 import Lyric.ComponentGlue
@@ -3354,13 +3355,22 @@ func monoTirInputs(
       }
     }
   }
+  val shared: List[Tir.TFnDecl] = newList()
+  for pb in r.pkgs {
+    for f in pb.pkg.funcs {
+      if f.typeParams.count == 0 and not f.isAsync and not f.isGenerator and isSomeBody(f.body) {
+        shared.add(f)
+      }
+    }
+  }
   val instIn = LlvmTir.TirUnitInput(
     pkg = last.pkg,
     names = allNames,
     census = LlvmTir.newTirCensus(),
     instances = r.instances,
     instCases = last.cases,
-    implMethodInsts = r.implMethodInsts
+    implMethodInsts = r.implMethodInsts,
+    sharedFuncs = shared
   )
   var i = 0
   while i < r.pkgs.count - 1 {
@@ -3380,6 +3390,13 @@ func monoTirInputs(
     i = i + 1
   }
   byPkg
+}
+
+func isSomeBody(b: in Option[Tir.TExpr]): Bool {
+  match b {
+    case Some(_) -> true
+    case None -> false
+  }
 }
 
 /// Each bundled/own file's OWN direct import package names, keyed by its

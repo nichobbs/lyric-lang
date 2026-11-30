@@ -86,6 +86,10 @@ pub record TirUnitInput {
   /// On the same unit: the impl methods with type parameters of their own, one row per (interface instance, method,
   /// closed type arguments, implementor) (D901).  The vtable of an implementor has a slot for each row of its interface.
   implMethodInsts: List[TirMono.ImplMethodInst] = newList()
+  /// On the instances unit: the non-generic top-level functions of every package of the bundle, which a unit that
+  /// carries another package's generic (D273) lowers a private helper of from: the AST path copies the helper into the
+  /// asking package as `__priv_<Pkg>_<name>__copy`, and its TIR is the original function's.
+  sharedFuncs: List[TFnDecl] = newList()
 }
 
 /// A distinct type as the lowering reads it: its representation, the primitive it wraps (so the operators
@@ -2375,7 +2379,10 @@ func recLayout(c: in LCtx, sym: in SymbolId): Option[TirRecLayout] {
   match mapGet(c.env.recs, sym.id) {
     case Some(r) -> Some(value = r)
     case None -> {
-      c.problems.add("a record or union case (symbol #" + toString(sym.id) + ") that is not a registered record")
+      c.problems.add(
+        "a record or union case (symbol #" + toString(sym.id) + " " + renderGlobalName(c.env, sym) +
+          ") that is not a registered record"
+      )
       None
     }
   }
@@ -2391,6 +2398,23 @@ func insertField(c: in LCtx, lay: in TirRecLayout, agg: in NValue, i: in Int, v:
       c.insns.add(NInsertValue(dest = d, aggTy = lay.ty, agg = agg, elemTy = ft, elem = v.value, index = i))
       NLocal(name = d)
     }
+  }
+}
+
+/// A callback field of a `foreign record` is laid out as a plain pointer, and a closure converted to a callback
+/// (`CvCallback`) is the address of its trampoline, a function pointer: the same address, so it is stored as the
+/// layout's pointer.
+func fnPtrAsFieldPtr(c: in LCtx, lay: in TirRecLayout, i: in Int, v: in Val): Val {
+  match v.ty {
+    case NFnPtr(_, _) -> match lay.fieldTys[i] {
+      case NPtr(_) -> {
+        val d = tmp(c)
+        c.insns.add(NBitcast(dest = d, fromTy = v.ty, value = v.value, toTy = lay.fieldTys[i]))
+        Val(ty = lay.fieldTys[i], value = NLocal(name = d))
+      }
+      case _ -> v
+    }
+    case _ -> v
   }
 }
 
@@ -2554,7 +2578,7 @@ func constructWith(c: in LCtx, lay: in TirRecLayout, fields: in List[TExpr]): Va
   val vals: List[Val] = newList()
   var i = 0
   while i < fields.count {
-    val v = borrow(c, lowerExpr(c, fields[i]))
+    val v = fnPtrAsFieldPtr(c, lay, i, borrow(c, lowerExpr(c, fields[i])))
     if not fieldTypeOk(c, lay, i, v) {
       return unitVal()
     }
