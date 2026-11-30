@@ -1,0 +1,7 @@
+# The native by-value record suite builds through the bridge pipeline (docs/70 phase 4a, suite migration)
+
+## What shipped
+
+- `llvm_byvalue_record_self_test.l` no longer calls `codegenNativePackage` or `codegenNativeBundle`. Run cases use `compileToNativeWithFlags`, IR cases read the `.ll` the whole pipeline keeps, the two multi-package cases go through `compileProjectToNativeWithFlags`. The N0010 cases keep calling `nativeByValueExternDiagnostics` on `unitOfFile` units (that analysis reads `CodegenUnit`s, not the AST function lowering). All 38 cases pass.
+- A real TIR-lowering bug surfaced: `var p: Pt` (a by-value record, no initializer) lowered to `store %T.Pt 0`, which clang rejects, where the AST path emitted `zeroinitializer`. `lowerStmtInner` (`llvm_tir.l`) now stores `NZeroInit` for a by-value struct. The existing case "a var without an initializer starts as the zero record" is its regression test.
+- One case changed meaning. "a module-level val holding a by-value record is rejected like any non-literal module val" asserted a panic from the direct entry (`non-literal initializer`). The production pipeline initialises such a val at startup (`llvm_bridge.l`, module-level `val` with a non-literal initializer), so the case now asserts the program builds and returns the right value. The rejection it pinned was a limitation of the direct entry only, not of `lyric build --target native`.

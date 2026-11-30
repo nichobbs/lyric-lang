@@ -67,7 +67,7 @@ func lowerToLl(source: in String): String {
 
 func lowerToLlFor(source: in String, triple: in String): String {
   val stdlib = Emitter.findStdlibSourcesNative()
-  val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
+  val dir = nativeScratchDir("lyric-llvm-inlineunion-selftest")
   val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
   flags.add("/lyric-nonexistent-ir-capture.c")
@@ -81,7 +81,7 @@ func lowerToLlFor(source: in String, triple: in String): String {
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
   val stdlib = Emitter.findStdlibSourcesNative()
-  val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
+  val dir = nativeScratchDir("lyric-llvm-inlineunion-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
   if sanitize {
@@ -128,7 +128,7 @@ func packageNameOf(source: in String): String {
 /// The `.ll` a multi-package bundle lowers to (`sources[0]` is the entry package).
 func lowerBundleToLl(sources: in List[String]): String {
   val stdlib = Emitter.findStdlibSourcesNative()
-  val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
+  val dir = nativeScratchDir("lyric-llvm-inlineunion-selftest")
   val stem = Path.join(dir, "bir_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
   flags.add("/lyric-nonexistent-ir-capture.c")
@@ -156,7 +156,7 @@ func lowerBundleToLl(sources: in List[String]): String {
 /// Builds and runs a multi-package bundle under AddressSanitizer.
 func runBundle(sources: in List[String]): RunOutcome {
   val stdlib = Emitter.findStdlibSourcesNative()
-  val dir = nativeScratchDir("lyric-llvm-byvalue-selftest")
+  val dir = nativeScratchDir("lyric-llvm-inlineunion-selftest")
   val stem = Path.join(dir, "b_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
   flags.add("-fsanitize=address")
@@ -516,7 +516,7 @@ test "a generic inline union in an extern signature is N0010, through the real b
   assertTrue(Str.contains(diags[0].message, "reference payload"), "a union's own remedy")
   assertTrue(not Str.contains(diags[0].message, "`var` field"), "no record remedy")
   val stdlib = Emitter.findStdlibSourcesNative()
-  val stem = Path.join(Path.join(tempBase(), "lyric-llvm-byvalue-selftest"), "iu_" + Uuid.uuidToString(Uuid.newUuid()))
+  val stem = Path.join(Path.join(tempBase(), "lyric-llvm-inlineunion-selftest"), "iu_" + Uuid.uuidToString(Uuid.newUuid()))
   val _ = File.createDir(Path.dirname(stem))
   val built = compileToNativeWithFlags(src, stem, stdlib, "", "0", newList(), newList(), "", true)
   assertTrue(not built, "linkAndEmitNative stops the build")
