@@ -65,3 +65,29 @@ test "toList through a generic List[T] parameter copies too" {
   assertEqualInt(copy[1], 5, "copy second")
   assertEqualInt(xs.count, 3, "source count")
 }
+
+interface Listy {
+  func toList(self: in Self): Int
+}
+
+record Box {
+  n: Int
+}
+
+impl Listy for Box {
+  func toList(self: in Box): Int {
+    self.n + 40
+  }
+}
+
+func throughInterface(l: in Listy): Int {
+  l.toList()
+}
+
+test "a user type's own toList is not the List copy" {
+  val b = Box(n = 2)
+  val l: Listy = b
+  assertEqualInt(b.toList(), 42, "direct")
+  assertEqualInt(l.toList(), 42, "through the interface")
+  assertEqualInt(throughInterface(l), 42, "through a parameter")
+}

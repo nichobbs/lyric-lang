@@ -22397,12 +22397,6 @@ func emitSliceCopyLoopMsil(
   insns.add(MLabel(id = afterL))
 }
 
-// True when `ty` is the lowered static type of `slice[T]` — gates the
-// `.append`/`.concat`/`.slice` dispatch in `lowerMethodCallMsil` so a future
-// non-slice receiver reaching that fallback with a same-named,
-// same-arity method can't be silently mis-dispatched as a slice op
-// (mirroring the JVM lowering's `match recvTy { case JArray(_) -> ...}`
-// guard, #5256).
 // A genuine `List<e>` receiver, which `.toList()` copies as it copies a slice (#9541).
 func isConcreteListRecvMsil(ty: in MsilType): Bool {
   match ty {
@@ -22411,6 +22405,12 @@ func isConcreteListRecvMsil(ty: in MsilType): Bool {
   }
 }
 
+// True when `ty` is the lowered static type of `slice[T]` — gates the
+// `.append`/`.concat`/`.slice` dispatch in `lowerMethodCallMsil` so a future
+// non-slice receiver reaching that fallback with a same-named,
+// same-arity method can't be silently mis-dispatched as a slice op
+// (mirroring the JVM lowering's `match recvTy { case JArray(_) -> ...}`
+// guard, #5256).
 func isSliceRecvMsil(ty: in MsilType): Bool {
   match ty {
     case MArray(_) -> true
