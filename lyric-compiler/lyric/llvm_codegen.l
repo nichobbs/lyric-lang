@@ -19629,6 +19629,46 @@ func tirBareFnName(key: in String, from: in Int): String {
   Str.substring(key, from, stop - from)
 }
 
+func bumpNameUse(uses: in Map[String, Int], k: in String): Unit {
+  val c = match mapGet(uses, k) { case Some(x) -> x; case None -> 0 }
+  uses.remove(k)
+  uses.add(k, c + 1)
+}
+
+/// The name the AST monomorphiser gives the specialisation `ii` of the generic function `f` (see
+/// `registerTirInstanceFns`), or None when the name cannot be derived.
+func tirAstInstName(
+  names: in Map[Int, String],
+  byInst: in Map[Int, TirMono.InstanceInfo],
+  instNames: in Map[Int, String],
+  f: in Tir.TFnDecl,
+  ii: in TirMono.InstanceInfo,
+): Option[String] {
+  if f.isAsync {
+    return None
+  }
+  val key = match mapGet(instNames, f.sym.id) { case Some(k) -> k; case None -> return None }
+  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return None }
+  val b = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return None }
+  if b <= sep + 2 {
+    return None
+  }
+  val bare = Str.substring(key, sep + 2, b - sep - 2)
+  if Str.contains(bare, "::") {
+    return None
+  }
+  var astName = bare + tirOverloadMark(names, ii.origin.id)
+  for a in ii.args {
+    match LlvmTir.tirAstTypeKey(names, byInst, a) {
+      case Some(k) -> {
+        astName = astName + "__" + k
+      }
+      case None -> return None
+    }
+  }
+  Some(value = astName)
+}
+
 /// The instances of generic functions the AST monomorphiser also specialised (`name__Arg`): the IR
 /// name of the AST copy stands for the instance, so a call from TIR reaches it, and the copy is lowered
 /// from the instance's TIR body (`tirTry` finds it by `instFns`).  An instance whose AST copy is not
@@ -19677,6 +19717,20 @@ func registerTirInstanceFns(
   for ii in inst.instances {
     byInst.add(ii.inst.id, ii)
   }
+  // The AST monomorphiser names a specialisation after the bare spelling of its arguments, so two
+  // instances over same-named types of different packages (`heading[A.Msg]`, `heading[B.Msg]`) get one
+  // name and share one AST copy.  Such a name stands for neither instance: both are instantiated on
+  // demand under names built from the full type layouts (`ensureFnInst`), which differ.
+  val nameUses: Map[String, Int] = newMap()
+  for f in inst.pkg.funcs {
+    match mapGet(byInst, f.sym.id) {
+      case None -> ()
+      case Some(ii) -> match tirAstInstName(names, byInst, inst.names, f, ii) {
+        case None -> ()
+        case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
+      }
+    }
+  }
   for f in inst.pkg.funcs {
     match mapGet(byInst, f.sym.id) {
       case None -> ()
@@ -19707,6 +19761,10 @@ func registerTirInstanceFns(
                       ok = false
                     }
                   }
+                }
+                val uses = match mapGet(nameUses, astName + "/" + f.params.count.toString()) { case Some(c) -> c; case None -> 0 }
+                if uses != 1 {
+                  ok = false
                 }
                 if ok {
                   val suffix = astName + "/" + f.params.count.toString()

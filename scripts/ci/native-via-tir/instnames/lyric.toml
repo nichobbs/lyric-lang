@@ -1,0 +1,19 @@
+# A project for native-via-tir-e2e.sh (docs/70 phase 4a, D907): two packages declare a `Msg` of
+# different layouts and pass it to one generic function, so the AST monomorphiser's bare-name
+# specialisation (`keep__Msg`) names both instances alike.  The TIR lowering names each by its types.
+[package]
+name        = "Lyric.ViaTirInstNames"
+version     = "0.1.0"
+description = "Same-named types of two packages through one generic function."
+authors     = ["Lyric authors"]
+license     = "Apache-2.0"
+
+[project]
+name   = "Lyric.ViaTirInstNames"
+output = "single"
+
+[project.packages]
+"Util"  = "src/util.l"
+"MsgA"  = "src/msg_a.l"
+"MsgB"  = "src/msg_b.l"
+"App"   = "src/app.l"
