@@ -197,7 +197,7 @@ test "a foreign record is a C struct written in place and shared with C, under A
     "int desc_ptr_sum(const Desc* d) { return d->w + d->h + d->flags[3]; }\n" +
     "static int token_target;\nvoid* desc_token(void) { return &token_target; }\n"
   val src = "@unsafe_ffi\n" + "package T\n" +
-    "foreign record Desc {\n  w: Int\n  h: Int\n  scale: Double\n  var flags: array[4, Byte]\n  user: NativePtr[Byte]\n}\n" +
+    "foreign record Desc {\n  w: Int\n  h: Int\n  scale: Double\n  flags: array[4, Byte]\n  user: NativePtr[Byte]\n}\n" +
     "extern func desc_fill(d: NativePtr[Desc]): Unit = \"desc_fill\"\n" +
     "extern func desc_area(d: Desc): Double = \"desc_area\"\n" +
     "extern func desc_ptr_sum(d: NativePtr[Desc]): Int = \"desc_ptr_sum\"\n" +
@@ -209,8 +209,7 @@ test "a foreign record is a C struct written in place and shared with C, under A
     "  if d.w != 640 or d.h != 480 or d.scale != 1.5 or d.flags[2] != 7u8 {\n    return 1\n  }\n" +
     "  d.w = 100\n" +
     "  d.h += 2\n" +
-    "  d.flags[1] = 9u8\n" +
-    "  d.flags[3] = 4u8\n" +
+    "  d.flags = [d.flags[0], 9u8, d.flags[2], 4u8]\n" +
     "  if desc_area(d) != 100.0 * 482.0 * 1.5 + 9.0 {\n    return 2\n  }\n" +
     "  if desc_ptr_sum(nativeAddrOf(d)) != 100 + 482 + 4 {\n    return 3\n  }\n" +
     "  val copy = d\n" +
