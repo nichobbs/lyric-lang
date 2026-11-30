@@ -3319,7 +3319,7 @@ test "a call only the generic overload of a mixed overload set takes is speciali
   val src = "package App\nfunc gen(x: in Int): Int { 77 }\nfunc gen[T](x: in T, y: in Int = 1): Int { y * 100 }\nfunc main(): Int {\n  val a = gen(\"a\")\n  val b = gen(5)\n  a + b\n}\n"
   val res = runMono(src)
   val specs = funcNamesWithPrefix(res.file, "gen__o1")
-  assertTrue(specs.count > 0, "gen(\"a\") is specialised from the generic overload: " + joinStrings(specs, ","))
+  assertTrue(specs.count > 0, "gen(\"a\") is specialised from the generic overload")
   for sp in specs {
     assertTrue(sp.contains("String"), "the generic overload is specialised at String only: " + sp)
   }
