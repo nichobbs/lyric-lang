@@ -1,0 +1,23 @@
+//! A generic function whose contract another package must see enforced.
+package Gc.Lib
+
+import Std.Core
+import Std.Collections
+
+pub func firstPositive[T](n: in Int, x: in T): T
+  requires: n > 0
+{
+  x
+}
+
+pub func padded[T](n: in Int, x: in T): T
+  ensures: n > 0
+{
+  x
+}
+
+pub func atIndex[T](xs: in List[T], i: in Int): T
+  requires: i >= 0 and i < xs.count
+{
+  xs[i]
+}

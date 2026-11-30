@@ -3320,7 +3320,7 @@ pub func pipeCheckAndMono(
     }
   }
   if toRecheck.count == 0 {
-    return match finishValueRecords(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(monoRes0.file, foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), file0, importedPkgs, tcRes, opts) {
+    return match finishValueRecords(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(elaborateForeignSpecs(monoRes0.file, monoRes0.foreignSpecs, file0, opts), foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), file0, importedPkgs, tcRes, opts) {
       case Some(f) -> Some(value = finishMono(f, opts))
       case None -> None
     }
@@ -3361,10 +3361,54 @@ pub func pipeCheckAndMono(
   // A specialisation is lowered in the consuming file, so whether its
   // overflow checks apply follows the consumer's profile and package (the
   // marker on `file0`), not the file the generic was declared in.
-  match finishValueRecords(lowerSpecArrays(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(monoRes.file, foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), specArrays, opts.primitiveArrays, not opts.arraysAsLists, not hasWrappingArith(file0)), file0, importedPkgs, tcRes, opts) {
+  match finishValueRecords(lowerSpecArrays(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(elaborateForeignSpecs(monoRes.file, monoRes.foreignSpecs, file0, opts), foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), specArrays, opts.primitiveArrays, not opts.arraysAsLists, not hasWrappingArith(file0)), file0, importedPkgs, tcRes, opts) {
     case Some(f) -> Some(value = finishMono(f, opts))
     case None -> None
   }
+}
+
+/// The contracts of another package's generic function, enforced in each of its specialisations
+/// (D928, #9484).  The contract elaborator runs on a package before mono, and a consumer specialises
+/// the generic from its source as parsed, so the specialised copy carries the `contracts` list but no
+/// check.  A specialisation is a plain function by now, so it is elaborated as one, named for the
+/// package that declares it (`P.f`), before its `?` is lowered like any other function's.  A target
+/// that instantiates generics itself (native) elaborates them with their package and is left alone.
+func elaborateForeignSpecs(
+  file: in SourceFile,
+  specs: in List[UnsignedSpecRequest],
+  consumer: in SourceFile,
+  opts: in MiddleEndOptions,
+): SourceFile {
+  if opts.nativeIntrinsics or specs.count == 0 {
+    return file
+  }
+  val enabled = if ContractElaborator.isProofRequired(consumer.fileAnnotations) { true } else { opts.contractsEnabled }
+  if not enabled {
+    return file
+  }
+  val owners: Map[String, UnsignedSpecRequest] = newMap()
+  for sp in specs {
+    if sp.specDecl.contracts.count > 0 and not owners.containsKey(sp.specName) {
+      owners.add(sp.specName, sp)
+    }
+  }
+  if owners.count == 0 {
+    return file
+  }
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IFunc(fn) -> match mapGet(owners, fn.name) {
+        case Some(sp) -> {
+          val owner = if sp.originPkg.length > 0 { sp.originPkg + "." + sp.specDecl.name } else { sp.specDecl.name }
+          items.add(it.copy(kind = IFunc(decl = ContractElaborator.elaborateFunctionOwned(fn, owner, enabled))))
+        }
+        case None -> items.add(it)
+      }
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
 }
 
 // The monomorphised file as the backend receives it: negated integer
