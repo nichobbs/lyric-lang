@@ -59,7 +59,7 @@ check_fixture xpkg "6 of 6" '5\n0\nok 3\nerr neg\nann\nnobody\n'
 # Record patterns, destructuring `val`, `?` on Result and Option (D937).
 check_fixture patterns "9 of 9" '7\n300\n7\nR4\nleaf!\nleaf2\n42\nok 3\nerr odd\nerr odd\n5\n-1\n'
 # `try`/`catch`, uninitialised `var`, line markers (D938).
-check_fixture control "4 of 4" '5\n-1\nfine\ncaught\n23\n'
+check_fixture control "5 of 5" '5\n-1\nfine\ncaught\n23\nfine\nboom 7\n'
 # Unsigned arithmetic and module-level vals (D940).
 check_fixture numeric "8 of 8" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446744073709551615\ntrue\n4000000000\n'
 # `async func` and `await` as the synchronous methods the JVM has (D942).

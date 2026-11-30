@@ -8,7 +8,9 @@ Status: accepted; shipped. Slice 7 of the plan of D930.
 
 2. **`panic(msg)`** is `new RuntimeException(msg)` and `athrow`, as `emitPanicFromStack` has it.
 
-3. **A `var` with no initializer** takes the zero of its JVM type (`0`, `false`, `null`), as the AST lowering does.
+3. **`e.message` and `e.typeName`** of a caught exception are lowered as the AST lowering has them: a null `getMessage()` falls back to `toString()` (a Lyric `String` is never null), and the type name is `getClass().getSimpleName()`. A call whose result type is `Never` is followed by a trap, so a return after it finds no empty stack.
+
+3b. **A `var` with no initializer** takes the zero of its JVM type (`0`, `false`, `null`), as the AST lowering does.
 
 4. **Statements carry their line**: each statement the user wrote gets an `LLineMarker` (docs/63 band B2) from its span, and a statement a pass made (`isNoSourceSpan`, `isGeneratedSpan`) gets none, exactly as the AST lowering's `lowerStmt` decides, so a stack trace through a TIR-lowered function names the same lines (`jvm-line-numbers`).
 

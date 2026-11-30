@@ -45,10 +45,25 @@ func nested(n: in Int): Int {
   total
 }
 
+func reason(n: in Int): String {
+  var res = ""
+  try {
+    if n > 0 {
+      panic("boom " + n.toString())
+    }
+    res = "fine"
+  } catch Bug as b {
+    res = b.message
+  }
+  res
+}
+
 func main(): Unit {
   Console.println(safeDiv(10, 2).toString())
   Console.println(safeDiv(1, 0).toString())
   Console.println(guarded(3))
   Console.println(guarded(9))
   Console.println(nested(5).toString())
+  Console.println(reason(0))
+  Console.println(reason(7))
 }

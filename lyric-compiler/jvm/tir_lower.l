@@ -1285,7 +1285,43 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
   Some(value = xs)
 }
 
+/// `e.message` and `e.typeName` of a caught exception (`Ty::TException`), as the AST lowering has them: a null
+/// `getMessage()` (many JDK exceptions) falls back to `toString()`, since a Lyric `String` is never null.
+func lowerExceptionMember(c: in LCtx, member: in String, e: in TExpr): Unit {
+  val throwableTy = JRef(className = "java/lang/Throwable")
+  lowerExpr(c, e)
+  val noPs: List[JvmType] = newList()
+  if member == "message" {
+    val slot = allocTemp(c, throwableTy)
+    emitStore(c, slot, throwableTy)
+    emitLoad(c, slot, throwableTy)
+    emit(c, LInvokevirtual(owner = "java/lang/Throwable", name = "getMessage", params = noPs, ret = stringJvm()))
+    emitLoad(c, slot, throwableTy)
+    emit(c, LInvokevirtual(owner = "java/lang/Object", name = "toString", params = noPs, ret = stringJvm()))
+    val ps: List[JvmType] = newList()
+    ps.add(objectJvm())
+    ps.add(objectJvm())
+    emit(c, LInvokestatic(owner = "java/util/Objects", name = "requireNonNullElse", params = ps, ret = objectJvm()))
+    emit(c, LCheckcast(className = "java/lang/String"))
+  } else {
+    emit(
+      c,
+      LInvokevirtual(
+        owner = "java/lang/Object",
+        name = "getClass",
+        params = noPs,
+        ret = JRef(className = "java/lang/Class")
+      )
+    )
+    emit(c, LInvokevirtual(owner = "java/lang/Class", name = "getSimpleName", params = noPs, ret = stringJvm()))
+  }
+}
+
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
+    lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
+    return
+  }
   if name == "assert" {
     if vals.count != 2 or not isStringTy(vals[1].ty) {
       fail(c, "an assert that is not given a condition and a message")
@@ -2544,7 +2580,15 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
       }
       case None -> fail(c, "a read of a local with no slot")
     }
-    case XCall(callee, args) -> lowerCall(c, e, callee, args)
+    case XCall(callee, args) -> {
+      lowerCall(c, e, callee, args)
+      // A call that never returns (`: Never`) leaves nothing on the stack and control never reaches the next
+      // instruction: say so, or a following return finds an empty stack.
+      match e.ty {
+        case TNever -> if c.failures.count == 0 and not endsInJump(c) { emitUnreachable(c) }
+        case _ -> ()
+      }
+    }
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
     case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
