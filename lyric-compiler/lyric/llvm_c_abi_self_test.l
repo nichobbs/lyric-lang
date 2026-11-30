@@ -27,11 +27,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 func hostTriple(): String {
@@ -43,33 +39,46 @@ func hostTriple(): String {
   }
 }
 
+/// The `.ll` text the native pipeline lowers `source` to for `triple`.  The compile writes it before linking, so a
+/// triple the host cannot link (aarch64, wasm32, Windows) still yields it; a program that does not compile yields none.
 func lowerFor(source: in String, triple: in String): String {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    panic("test source has parse diagnostics: " + pr.diagnostics[0].code + " " + pr.diagnostics[0].message)
+  val stdlib = Emitter.findStdlibSourcesNative()
+  if stdlib.count == 0 {
+    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }
-  lowerNativePackage(codegenNativePackage(pr.file, triple))
+  val dir = nativeScratchDir("lyric-llvm-cabi-selftest")
+  val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
+  val noFlags: List[String] = newList()
+  val _linked = compileToNativeWithFlags(source, stem, stdlib, triple, "0", noFlags, newList(), "", true)
+  match File.readText(stem + ".ll") {
+    case Ok(text) -> text
+    case Err(_) -> panic("native compilation produced no IR for a C ABI self-test program")
+  }
 }
 
 // Builds `source` for the host with the C helper `cSource` linked in, runs
 // it, and returns its exit code.
 func runWithC(source: in String, cSource: in String, sanitize: in Bool): Int {
-  val ll = lowerFor(source, hostTriple())
+  val stdlib = Emitter.findStdlibSourcesNative()
+  if stdlib.count == 0 {
+    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
+  }
   val dir = nativeScratchDir("lyric-llvm-cabi-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  match File.writeText(stem + ".ll", ll) {
-    case Ok(_) -> ()
-    case Err(_) -> panic("cannot write " + stem + ".ll")
-  }
   match File.writeText(stem + ".c", cSource) {
     case Ok(_) -> ()
     case Err(_) -> panic("cannot write " + stem + ".c")
   }
-  val cFiles: List[String] = newList()
-  cFiles.add(stem + ".c")
-  val exe = match linkNativeIr(stem + ".ll", stem, sanitize, cFiles) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  val flags: List[String] = newList()
+  flags.add(stem + ".c")
+  if sanitize {
+    flags.add("-fsanitize=address")
+  }
+  if not compileToNativeWithFlags(source, stem, stdlib, hostTriple(), "0", flags, newList(), "", true) {
+    panic("native compilation failed for a C ABI self-test program")
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> res.exitCode
     case Err(e) -> panic("binary could not be started: " + e)
   }
