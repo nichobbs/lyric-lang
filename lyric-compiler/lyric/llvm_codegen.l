@@ -19322,9 +19322,12 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
         anySelf = true
       }
     }
+    val selfByRef: List[Bool] = newList()
+    var anySelfByRef = false
     for b in info.methodParamSelfByRef[i] {
+      selfByRef.add(b)
       if b {
-        plain = false
+        anySelfByRef = true
       }
     }
     var anyByRef = false
@@ -19334,9 +19337,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
       }
     }
     match info.methodAsyncElem[i] {
-      case Some(_) -> if anyByRef or anySelf {
-        plain = false
-      }
+      case Some(_) -> if anyByRef or anySelf or anySelfByRef { plain = false }
       case None -> ()
     }
     val selfParams: List[Bool] = newList()
@@ -19351,6 +19352,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
         plain = plain,
         byRef = if anyByRef { info.methodParamByRef[i] } else { newList() },
         selfParams = if anySelf { selfParams } else { newList() },
+        selfByRef = if anySelfByRef { selfByRef } else { newList() },
         retIsSelf = info.methodRetIsSelf[i],
         asyncElem = info.methodAsyncElem[i]
       )
@@ -20675,7 +20677,13 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
   for pv in ctx.pendingGenericVts {
     val info = pv.info
     var init = match pv.byValueRec {
-      case Some(bri) -> byValueVtableInitStr(ctx, nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info), bri, info, ctx.moduleFns)
+      case Some(bri) -> byValueVtableInitStr(
+        ctx,
+        nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info),
+        bri,
+        info,
+        ctx.moduleFns
+      )
       case None -> ifaceVtableInitStr(ctx, pv.pkg, pv.recordName, pv.selfPtrTy, pv.ifaceName, info)
     }
     init = Str.substring(init, 0, init.length - 2)
@@ -24588,7 +24596,12 @@ func ifaceVtableInitStr(
 /// The thunk of one generic slot of a by-value implementer (N0007): it takes the interface value's box as the erased
 /// `self`, reads the record out of it and calls the instance `target` with the record and the remaining arguments.
 func genericByValueThunk(
-  ctx: in Ctx, thunkName: in String, target: in String, instParams: in List[NParam], retTy: in NType, ri: in NRecInfo
+  ctx: in Ctx,
+  thunkName: in String,
+  target: in String,
+  instParams: in List[NParam],
+  retTy: in NType,
+  ri: in NRecInfo,
 ): NFunc {
   val recTy = recPtrType(ri)
   val boxTy = byValueBoxType(ctx, recTy)
