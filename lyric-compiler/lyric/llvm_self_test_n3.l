@@ -273,7 +273,11 @@ test "a generic interface method with a bare Self parameter is refused, not misc
     "}\n" +
     "func run(p: in Pairing, q: in Pairing): Int = p.pair(q, 7)\n" +
     "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3))\n}\n"
-  assertTrue(not compilesNatively(src), "refused (N0007 from the AST path), not built into a binary that returns 4")
+  assertPanicsWith(
+    "a generic method with a bare Self parameter",
+    "is not yet lowerable",
+    { -> val _ = compilesNatively(src) }
+  )
 }
 
 /// Whether the native pipeline builds `source` into a binary.
