@@ -22403,6 +22403,14 @@ func emitSliceCopyLoopMsil(
 // same-arity method can't be silently mis-dispatched as a slice op
 // (mirroring the JVM lowering's `match recvTy { case JArray(_) -> ...}`
 // guard, #5256).
+// A genuine `List<e>` receiver, which `.toList()` copies as it copies a slice (#9541).
+func isConcreteListRecvMsil(ty: in MsilType): Bool {
+  match ty {
+    case MConcreteList(_) -> true
+    case _ -> false
+  }
+}
+
 func isSliceRecvMsil(ty: in MsilType): Bool {
   match ty {
     case MArray(_) -> true
@@ -22692,7 +22700,7 @@ func lowerSliceToListMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   emitListGetCount(cctx, insns, recvTy)
   val cntSlot = allocSlotMsil(fctx, "__slicetolist_cnt_" + toString(fctx.slotTicker.count), MInt)
   emitStoreSlot(insns, cntSlot, fctx.paramCount)
-  val e = match recvTy { case MArray(ee) -> ee; case _ -> MObject }
+  val e = match recvTy { case MArray(ee) -> ee; case MConcreteList(ee) -> ee; case _ -> MObject }
   insns.add(MListOp(op = LoCtor, elemTy = e))
   val newSlot = allocSlotMsil(fctx, "__slicetolist_new_" + toString(fctx.slotTicker.count), MConcreteList(elemTy = e))
   emitStoreSlot(insns, newSlot, fctx.paramCount)
@@ -24382,7 +24390,7 @@ func lowerMethodCallMsil(
     lowerSliceConcatMsil(cctx, fctx, insns, recvTy, args)
   } else if memberName == "slice" and args.count == 2 and isSliceRecvMsil(recvTy) {
     lowerSliceSliceMsil(cctx, fctx, insns, recvTy, args)
-  } else if memberName == "toList" and args.count == 0 and isSliceRecvMsil(recvTy) {
+  } else if memberName == "toList" and args.count == 0 and (isSliceRecvMsil(recvTy) or isConcreteListRecvMsil(recvTy)) {
     lowerSliceToListMsil(cctx, fctx, insns, recvTy)
   } else {
     match recvTy {

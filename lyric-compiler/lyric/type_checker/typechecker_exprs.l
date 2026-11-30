@@ -3427,6 +3427,14 @@ func builtinMember(tbl: in SymbolTable, recvRaw: in Type, name: in String): Opti
           val noParams: List[Type] = newList()
           return Some(value = TyFunction(params = noParams, ret = TySlice(element = targs[0]), isAsync = false))
         }
+        // `xs.toList()` is a shallow copy: a `List` of the same element type (docs/01, the collection
+        // members), recorded as the built-in `List.toList` (#9541).
+        if name == "toList" {
+          val noParams: List[Type] = newList()
+          return Some(
+            value = TyFunction(params = noParams, ret = TyUser(id = tid, name = "List", args = targs), isAsync = false)
+          )
+        }
         if name == "count" {
           return Some(value = TyPrim(pt = PtInt))
         }

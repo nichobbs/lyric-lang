@@ -4957,7 +4957,7 @@ func lowerCollectionBuiltin(c: in LCtx, name: in String, ins: in List[TExpr]): O
   val isSet = name == "List.set" and ins.count == 3
   val isRemoveAt = name == "List.removeAt" and ins.count == 2
   val isClear = name == "List.clear" and ins.count == 1
-  val isCopy = (name == "List.toArray" or name == "slice.toList") and ins.count == 1
+  val isCopy = (name == "List.toArray" or name == "List.toList" or name == "slice.toList") and ins.count == 1
   val isSlice = name == "slice.slice" and ins.count == 3
   val isConcat = name == "slice.concat" and ins.count == 2
   val isAppend = name == "slice.append" and ins.count == 2
