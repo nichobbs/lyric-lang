@@ -226,10 +226,21 @@ pub func jvmTypeOfTy(t: in Ty): Option[JvmType] {
       case TPFloat -> Some(value = JFloat)
       case TPDouble -> Some(value = JDouble)
       case TPChar -> Some(value = JChar)
-      case TPString -> None
+      case TPString -> Some(value = stringJvm())
       case TPUnit -> Some(value = JVoid)
     }
     case _ -> None
+  }
+}
+
+func stringJvm(): JvmType {
+  JRef(className = "java/lang/String")
+}
+
+func isStringTy(t: in Ty): Bool {
+  match t {
+    case TPrim(TPString) -> true
+    case _ -> false
   }
 }
 
@@ -316,7 +327,7 @@ func emitStore(c: in LCtx, slot: in Int, t: in JvmType): Unit {
     case JLong -> emit(c, LLstore(slot = slot))
     case JDouble -> emit(c, LDstore(slot = slot))
     case JFloat -> emit(c, LFstore(slot = slot))
-    case JRef(_) -> emit(c, LAstore(slot = slot))
+    case JRef(cls) -> emit(c, LAstoreAs(slot = slot, className = cls))
     case JArray(_) -> emit(c, LAstore(slot = slot))
     case _ -> emit(c, LIstore(slot = slot))
   }
@@ -382,7 +393,7 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
     case TLChar(cp) -> emit(c, LIconst(v = cp))
     case TLBool(b) -> emit(c, LIconst(v = if b { 1 } else { 0 }))
     case TLUnit -> ()
-    case TLString(_) -> fail(c, "a string literal")
+    case TLString(text) -> emit(c, LPushString(s = text))
   }
 }
 
@@ -525,6 +536,92 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
   }
 }
 
+func stringCall(c: in LCtx, name: in String, params: in List[JvmType], ret: in JvmType): Unit {
+  emit(c, LInvokevirtual(owner = "java/lang/String", name = name, params = params, ret = ret))
+}
+
+func concatStrings(c: in LCtx): Unit {
+  val ps: List[JvmType] = newList()
+  ps.add(stringJvm())
+  stringCall(c, "concat", ps, stringJvm())
+}
+
+func lowerInterp(c: in LCtx, parts: in List[TExpr]): Unit {
+  if parts.count == 0 {
+    emit(c, LPushString(s = ""))
+    return
+  }
+  var i = 0
+  for p in parts {
+    if not isStringTy(p.ty) {
+      fail(c, "an interpolation part of type " + renderTy(p.ty))
+      return
+    }
+    lowerExpr(c, p)
+    if i > 0 {
+      concatStrings(c)
+    }
+    i = i + 1
+  }
+}
+
+/// `a == b`, `a < b` and the rest on two `String`s on the stack: ordinal, as `equals` and `compareTo` are.
+func lowerStringCompare(c: in LCtx, op: in IntrinsicOp): Unit {
+  match op {
+    case IoEq -> {
+      val ps: List[JvmType] = newList()
+      ps.add(JRef(className = "java/lang/Object"))
+      stringCall(c, "equals", ps, JBoolean)
+    }
+    case IoNeq -> {
+      val ps: List[JvmType] = newList()
+      ps.add(JRef(className = "java/lang/Object"))
+      stringCall(c, "equals", ps, JBoolean)
+      emit(c, LIconst(v = 1))
+      emit(c, LIxor)
+    }
+    case _ -> {
+      val ps: List[JvmType] = newList()
+      ps.add(stringJvm())
+      stringCall(c, "compareTo", ps, JInt)
+      emit(c, LIconst(v = 0))
+      lowerCompare(c, TPInt, op)
+    }
+  }
+}
+
+func scalarToStringParam(t: in Ty): Option[JvmType] {
+  match t {
+    case TPrim(TPInt) -> Some(value = JInt)
+    case TPrim(TPLong) -> Some(value = JLong)
+    case TPrim(TPBool) -> Some(value = JBoolean)
+    case TPrim(TPChar) -> Some(value = JChar)
+    case _ -> None
+  }
+}
+
+func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  val ps: List[JvmType] = newList()
+  if vals.count == 1 {
+    if not isStringTy(vals[0].ty) {
+      fail(c, name + " of " + renderTy(vals[0].ty))
+      return
+    }
+    lowerExpr(c, vals[0])
+    val tmp = allocTemp(c, stringJvm())
+    emitStore(c, tmp, stringJvm())
+    emit(c, LGetstatic(owner = "java/lang/System", name = "out", t = JRef(className = "java/io/PrintStream")))
+    emitLoad(c, tmp, stringJvm())
+    ps.add(stringJvm())
+  } else if vals.count == 0 {
+    emit(c, LGetstatic(owner = "java/lang/System", name = "out", t = JRef(className = "java/io/PrintStream")))
+  } else {
+    fail(c, "a malformed " + name)
+    return
+  }
+  emit(c, LInvokevirtual(owner = "java/io/PrintStream", name = name, params = ps, ret = JVoid))
+}
+
 /// The instructions of a numeric conversion method (`x.toLong()`), as the AST lowering emits them: `Float` and
 /// `Double` truncate toward zero and saturate (`f2i`, `d2l`), `Long.toInt` keeps the low 32 bits.
 func convBuiltin(name: in String): Option[List[LInsn]] {
@@ -560,6 +657,31 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
 }
 
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if name == "println" or name == "print" {
+    lowerPrint(c, name, vals)
+    return
+  }
+  if name == "String.length" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    stringCall(c, "length", newList(), JInt)
+    return
+  }
+  if (name == "toString" or Str.endsWith(name, ".toString")) and vals.count == 1 {
+    if isStringTy(vals[0].ty) {
+      lowerExpr(c, vals[0])
+      return
+    }
+    match scalarToStringParam(vals[0].ty) {
+      case Some(pt) -> {
+        lowerExpr(c, vals[0])
+        val ps: List[JvmType] = newList()
+        ps.add(pt)
+        emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = ps, ret = stringJvm()))
+      }
+      case None -> fail(c, "toString of " + renderTy(vals[0].ty))
+    }
+    return
+  }
   match convBuiltin(name) {
     case None -> fail(c, "builtin " + name)
     case Some(insns) -> {
@@ -578,6 +700,15 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
+    return
+  }
+  if isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    match op {
+      case IoAdd -> concatStrings(c)
+      case _ -> if compare { lowerStringCompare(c, op) } else { fail(c, "a String operator") }
+    }
     return
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
@@ -727,13 +858,13 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         }
       }
       val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
-      val k = match primOf(c, place.ty, "an assignment") { case Some(k) -> k; case None -> return }
       match op {
         case AkSet -> {
           requireSameTy(c, value.ty, place.ty, "an assignment")
           lowerExpr(c, value)
         }
         case _ -> {
+          val k = match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
           emitLoad(c, slot, t)
           lowerExpr(c, value)
           val aop = match op {
@@ -788,6 +919,7 @@ func pushPatLit(c: in LCtx, lit: in TLit, t: in JvmType): Unit {
     case TLInt(v) -> match t { case JLong -> emit(c, LLconst(v = v)); case _ -> emit(c, LIconst(v = v.toInt())) }
     case TLChar(cp) -> emit(c, LIconst(v = cp))
     case TLBool(b) -> emit(c, LIconst(v = if b { 1 } else { 0 }))
+    case TLString(text) -> emit(c, LPushString(s = text))
     case _ -> fail(c, "a literal pattern of this kind")
   }
 }
@@ -797,6 +929,12 @@ func testPatLit(c: in LCtx, lit: in TLit, slot: in Int, t: in JvmType, onFail: i
   emitLoad(c, slot, t)
   pushPatLit(c, lit, t)
   match t {
+    case JRef(_) -> {
+      val ps: List[JvmType] = newList()
+      ps.add(JRef(className = "java/lang/Object"))
+      stringCall(c, "equals", ps, JBoolean)
+      emit(c, LIfeq(label = onFail))
+    }
     case JLong -> {
       emit(c, LLcmp)
       emit(c, LIfne(label = onFail))
@@ -879,7 +1017,9 @@ func emitUnreachable(c: in LCtx): Unit {
 }
 
 func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): Unit {
-  val k = match primOf(c, scrut.ty, "a match") { case Some(k) -> k; case None -> return }
+  if not isStringTy(scrut.ty) {
+    val k = match primOf(c, scrut.ty, "a match") { case Some(k) -> k; case None -> return }
+  }
   val jt = match jvmTypeOfTy(scrut.ty) { case Some(t) -> t; case None -> return }
   lowerExpr(c, scrut)
   val slot = allocTemp(c, jt)
@@ -1129,6 +1269,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     }
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
+    case XInterp(parts) -> lowerInterp(c, parts)
     case _ -> fail(c, "expression " + exprKindName(e))
   }
 }
