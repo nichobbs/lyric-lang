@@ -1066,14 +1066,14 @@ All are provisional pending weaver integration.
 | `Std.HttpServerHost`     | `http_server_host.l`         | 1      | 0           |
 | `Std.Jvm`                | `jvm.l`                      | 0      | 1           |
 | `Std.JvmExceptionHost`   | `jvm_exception.l`            | 0      | 1           |
-| `Std.Task`               | `task.l`                     | 4      | 0           |
+| `Std.Task`               | `task.l`                     | 6      | 0           |
 | `Std.FfiHost`            | `ffi_host.l`                 | 1      | 0           |
 | `Std.BenchHost`          | `bench_host.l`               | 1      | 0           |
 | `Std.AnnotationMetaHost` | `annotation_meta_host.l`     | 1      | 0           |
 | `Std.ConfigOverrideHost` | `config_override_host.l`     | 1      | 0           |
 | `Std.PluginWasmBind`     | `plugin_wasm_bind.l`         | 1      | 0           |
 | `Std.PluginWasmLoad`     | `plugin_wasm_load.l`         | 1      | 0           |
-| **Total**                |                              | **40** | **2**       |
+| **Total**                |                              | **42** | **2**       |
 
 ### JVM kernel (`lyric-stdlib/std/_kernel_jvm/`)
 
@@ -1224,6 +1224,8 @@ spaces; consult the kernel file itself for the unfolded source.
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.Tasks.Task is safe to use from several threads at once, as its .NET documentation states |
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.CancellationToken is safe to use from several threads at once, as its .NET documentation states |
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.CancellationTokenSource is safe to use from several threads at once, as its .NET documentation states |
+| `dotnet` | `Std.Task` | `task.l` | System.Threading.Tasks.TaskCompletionSource is safe to use from several threads at once, as its .NET documentation states |
+| `dotnet` | `Std.Task` | `task.l` | System.Threading.CancellationTokenRegistration is a plain value the BCL hands back from Register |
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.Tasks.Task.Wait(int) — block the caller up to timeoutMs; returns false on timeout |
 | `dotnet` | `Std.TcpHost` | `tcp_host.l` | System.Net.Sockets and System.Net.Security operations conform to their documented .NET contracts |
 | `dotnet` | `Std.TimeHost` | `time_host.l` | System.DateTime / System.TimeSpan / System.DateTimeOffset / System.Threading.Thread conform to their documented .NET contracts |
