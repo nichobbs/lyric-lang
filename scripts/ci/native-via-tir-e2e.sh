@@ -340,6 +340,20 @@ grep -q '^native via-TIR: 5 of 5 functions lowered from TIR' "$work/p_census.txt
   exit 1
 }
 
+# Instance naming (docs/70 phase 4a, D907): two packages declare a `Msg` of different layouts and pass
+# it to one generic function.  The AST monomorphiser names both instances `hold__Msg`; the TIR
+# lowering must give each its own copy, and no function may fall back.
+imf=scripts/ci/native-via-tir/instnames/lyric.toml
+"$lyric_bin" build --manifest "$imf" --target native --no-via-tir -o "$work/n_ast" >/dev/null
+"$lyric_bin" build --manifest "$imf" --target native --via-tir -o "$work/n_tir" 2> "$work/n_census.txt" >/dev/null
+cat "$work/n_census.txt"
+"$work/n_tir" > "$work/n_tir.out"
+printf 'text:hi\nping\nb:7:2\n' | diff -u - "$work/n_tir.out"
+if grep -q '^  fallback:' "$work/n_census.txt"; then
+  echo "::error::the instance-naming project has a TIR fallback"
+  exit 1
+fi
+
 # Generic records, unions and functions (docs/70 phase 4a part 6): the bundle's TIR is monomorphised
 # (`Lyric.Tir.Mono`, D500), the instances of `Box[Int]`, `Maybe[Int]` and `ident[Int]` take the layouts
 # and names the AST path gives them, and every function lowers from TIR.  Output is the AST path's,
