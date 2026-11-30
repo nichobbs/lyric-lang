@@ -9,8 +9,8 @@ import Gc.Lib
 
 test "a satisfied precondition returns the value" {
   assertEqual(firstPositive(1, "ok"), "ok", "string")
-  assertEqual(firstPositive(2, 7), 7, "int")
-  assertEqual(atIndex([10, 20, 30], 1), 20, "list element")
+  assertEqualInt(firstPositive(2, 7), 7, "int")
+  assertEqualInt(atIndex([10, 20, 30], 1), 20, "list element")
 }
 
 test "a violated precondition panics in the consumer's specialisation" {

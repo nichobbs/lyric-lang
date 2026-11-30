@@ -3101,11 +3101,12 @@ pub func pipeCheckAndMono(
   fileIn: in SourceFile,
   importedPkgs: in List[ImportedPackage],
   deriveImports: in List[Item],
-  monoGenFuncs: in List[FunctionDecl],
+  monoGenFuncsIn: in List[FunctionDecl],
   monoIfaceDecls: in List[InterfaceDecl],
   monoRecordDecls: in List[RecordDecl],
   opts: in MiddleEndOptions,
 ): Option[SourceFile] {
+  val monoGenFuncs = elaborateImportedGenerics(monoGenFuncsIn, fileIn, opts)
   // Derives run first, so the checker sees (and checks) what they generate
   // like code the user wrote (D370).
   // `opts.sink` must be the sink every later gate of this build uses: the
@@ -3320,7 +3321,7 @@ pub func pipeCheckAndMono(
     }
   }
   if toRecheck.count == 0 {
-    return match finishValueRecords(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(elaborateForeignSpecs(monoRes0.file, monoRes0.foreignSpecs, file0, opts), foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), file0, importedPkgs, tcRes, opts) {
+    return match finishValueRecords(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(monoRes0.file, foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), file0, importedPkgs, tcRes, opts) {
       case Some(f) -> Some(value = finishMono(f, opts))
       case None -> None
     }
@@ -3361,7 +3362,7 @@ pub func pipeCheckAndMono(
   // A specialisation is lowered in the consuming file, so whether its
   // overflow checks apply follows the consumer's profile and package (the
   // marker on `file0`), not the file the generic was declared in.
-  match finishValueRecords(lowerSpecArrays(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(elaborateForeignSpecs(monoRes.file, monoRes.foreignSpecs, file0, opts), foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), specArrays, opts.primitiveArrays, not opts.arraysAsLists, not hasWrappingArith(file0)), file0, importedPkgs, tcRes, opts) {
+  match finishValueRecords(lowerSpecArrays(lowerForeignPropagate(rewriteForeignFuncValues(rewriteForeignDotCalls(endForeignUnitLambdas(monoRes.file, foreignUnitSites), foreignDotCalls), foreignFuncValues), foreignProp, opts), specArrays, opts.primitiveArrays, not opts.arraysAsLists, not hasWrappingArith(file0)), file0, importedPkgs, tcRes, opts) {
     case Some(f) -> Some(value = finishMono(f, opts))
     case None -> None
   }
@@ -3369,46 +3370,31 @@ pub func pipeCheckAndMono(
 
 /// The contracts of another package's generic function, enforced in each of its specialisations
 /// (D928, #9484).  The contract elaborator runs on a package before mono, and a consumer specialises
-/// the generic from its source as parsed, so the specialised copy carries the `contracts` list but no
-/// check.  A specialisation is a plain function by now, so it is elaborated as one, named for the
-/// package that declares it (`P.f`), before its `?` is lowered like any other function's.  A target
-/// that instantiates generics itself (native) elaborates them with their package and is left alone.
-func elaborateForeignSpecs(
-  file: in SourceFile,
-  specs: in List[UnsignedSpecRequest],
+/// the generic from its source as parsed, so the specialised copy carried the `contracts` list but no
+/// check.  Each imported generic with clauses is elaborated before mono sees it, named for the package
+/// that declares it (`P.f`), so its checks are part of the body mono specialises (the clause's own
+/// calls included, `requires: isSome(o)`).  A target that instantiates generics itself (native)
+/// elaborates them with their package and is left alone.
+func elaborateImportedGenerics(
+  decls: in List[FunctionDecl],
   consumer: in SourceFile,
   opts: in MiddleEndOptions,
-): SourceFile {
-  if opts.nativeIntrinsics or specs.count == 0 {
-    return file
-  }
+): List[FunctionDecl] {
   val enabled = if ContractElaborator.isProofRequired(consumer.fileAnnotations) { true } else { opts.contractsEnabled }
-  if not enabled {
-    return file
+  if opts.nativeIntrinsics or not enabled {
+    return decls
   }
-  val owners: Map[String, UnsignedSpecRequest] = newMap()
-  for sp in specs {
-    if sp.specDecl.contracts.count > 0 and not owners.containsKey(sp.specName) {
-      owners.add(sp.specName, sp)
+  val out: List[FunctionDecl] = newList()
+  for d in decls {
+    val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+    val origin = originPkgOf(d.annotations)
+    if isGeneric and d.contracts.count > 0 and origin.length > 0 {
+      out.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
+    } else {
+      out.add(d)
     }
   }
-  if owners.count == 0 {
-    return file
-  }
-  val items: List[Item] = newList()
-  for it in file.items {
-    match it.kind {
-      case IFunc(fn) -> match mapGet(owners, fn.name) {
-        case Some(sp) -> {
-          val owner = if sp.originPkg.length > 0 { sp.originPkg + "." + sp.specDecl.name } else { sp.specDecl.name }
-          items.add(it.copy(kind = IFunc(decl = ContractElaborator.elaborateFunctionOwned(fn, owner, enabled))))
-        }
-        case None -> items.add(it)
-      }
-      case _ -> items.add(it)
-    }
-  }
-  file.copy(items = items)
+  out
 }
 
 // The monomorphised file as the backend receives it: negated integer
