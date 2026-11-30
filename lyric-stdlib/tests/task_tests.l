@@ -279,6 +279,123 @@ func testRunWithinZeroTimeoutDoesNotWaitForever(): Unit {
   }
 }
 
+// A deadline source never reads as cancelled before its deadline on the
+// monotonic clock (#9419): the BCL's own timer runs on a millisecond tick
+// clock and fires up to a few ms early. 2000 sources with deadlines of 5 to
+// 29 ms are armed together, then swept every millisecond; each source's
+// elapsed time is taken from a clock read before it was created, so the
+// sweep's own latency can only make the observed time later, never earlier.
+func testDeadlineNeverFiresEarly(): Unit {
+  val total = 2000
+  val sources: List[CancellationTokenSource] = newList()
+  val starts: List[Long] = newList()
+  val deadlinesMs: List[Int] = newList()
+  var i = 0
+  while i < total {
+    val ms = 5 + (i % 25)
+    starts.add(monotonicNanos())
+    deadlinesMs.add(ms)
+    sources.add(makeCancelSourceTimeout(ms))
+    i = i + 1
+  }
+  var pending = total
+  var early = 0
+  var worstEarlyUs = 0i64
+  val seen: List[Bool] = newList()
+  i = 0
+  while i < total {
+    seen.add(false)
+    i = i + 1
+  }
+  val giveUp = monotonicNanos() + 30000000000i64
+  while pending > 0 and monotonicNanos() < giveUp {
+    var j = 0
+    while j < total {
+      if not seen[j] and isCancelled(sourceToken(sources[j])) {
+        val observed = monotonicNanos()
+        seen[j] = true
+        pending = pending - 1
+        val deadlineNanos = starts[j] + deadlinesMs[j].toLong() * 1000000i64
+        if observed < deadlineNanos {
+          early = early + 1
+          val earlyUs = (deadlineNanos - observed) / 1000i64
+          if earlyUs > worstEarlyUs {
+            worstEarlyUs = earlyUs
+          }
+        }
+      }
+      j = j + 1
+    }
+    sleepMillis(1)
+  }
+  var k = 0
+  while k < total {
+    disposeSource(sources[k])
+    k = k + 1
+  }
+  assertEqualInt(pending, 0, "every deadline source was cancelled")
+  assertEqualInt(
+    early,
+    0,
+    "no source read as cancelled before its deadline (worst " + worstEarlyUs.toString() + " us early)"
+  )
+}
+
+func testDisposedDeadlineSourceIsNeverCancelled(): Unit {
+  val src = makeCancelSourceTimeout(30)
+  val tok = sourceToken(src)
+  disposeSource(src)
+  sleepMillis(120)
+  assertFalse(isCancelled(tok), "a disposed deadline source does not cancel afterwards")
+}
+
+func testCancelledDeadlineSourceStaysCancelled(): Unit {
+  val src = makeCancelSourceTimeout(60000)
+  val tok = sourceToken(src)
+  assertFalse(isCancelled(tok), "a long deadline has not elapsed")
+  cancelSource(src)
+  assertTrue(isCancelled(tok), "cancelSource cancels a deadline source at once")
+  disposeSource(src)
+}
+
+func testNonPositiveDeadlineIsAlreadyElapsed(): Unit {
+  val src = makeCancelSourceTimeout(0)
+  assertTrue(isCancelled(sourceToken(src)), "a zero deadline reads as cancelled at once")
+  disposeSource(src)
+}
+
+// `delay` never returns before the requested time on the monotonic clock.
+func testDelayNeverReturnsEarly(): Unit {
+  var early = 0
+  var i = 0
+  while i < 600 {
+    val ms = 3 + (i % 10)
+    val start = monotonicNanos()
+    val r = await delay(ms)
+    if monotonicNanos() - start < ms.toLong() * 1000000i64 {
+      early = early + 1
+    }
+    i = i + 1
+  }
+  assertEqualInt(early, 0, "no delay ended before its duration")
+}
+
+// `runWithin` never reports a timeout before its budget has elapsed.
+func testRunWithinNeverTimesOutEarly(): Unit {
+  var early = 0
+  var i = 0
+  while i < 100 {
+    val ms = 3 + (i % 10)
+    val start = monotonicNanos()
+    val r = runWithin(ms, { -> sleepMillis(60); 1 })
+    if monotonicNanos() - start < ms.toLong() * 1000000i64 {
+      early = early + 1
+    }
+    i = i + 1
+  }
+  assertEqualInt(early, 0, "no runWithin timeout was reported before its budget")
+}
+
 func panicIntoRunWithin(): Int {
   panic("runWithin panic test: boom")
 }
@@ -316,6 +433,12 @@ func main(): Int {
   testRunWithinTimesOutOnAHangingClosure()
   testRunWithinZeroTimeoutDoesNotWaitForever()
   testRunWithinPropagatesAPanicObservedBeforeTheDeadline()
+  testDeadlineNeverFiresEarly()
+  testDisposedDeadlineSourceIsNeverCancelled()
+  testCancelledDeadlineSourceStaysCancelled()
+  testNonPositiveDeadlineIsAlreadyElapsed()
+  testDelayNeverReturnsEarly()
+  testRunWithinNeverTimesOutEarly()
   println("task tests: ok")
   return 0
 }
