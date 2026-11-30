@@ -9094,6 +9094,34 @@ func noteQualifiedCaseRead(tbl: in SymbolTable, node: in Int, cand: in Symbol, e
   tbl.qualifiedCaseReads.add(node, typeNameOfId(tbl, eid))
 }
 
+// A bare name read as a case of the type `t` where an enum and a union of one package share the name
+// (#9544): the expected type settled it without the shared-case marker, so it is noted here.
+func noteMixedBareCaseRead(tbl: in SymbolTable, e: in Expr, t: in Type): Unit {
+  match e.kind {
+    case EPath(p) -> if p.segments.count == 1 {
+      match unrefine(t) {
+        case TyUser(eid, _, _) -> {
+          for cand in symTableTryFindAllNamed(tbl, p.segments[0]) {
+            match cand.kind {
+              case DKEnumCase(pid, _) -> if symbolIdEq(pid, eid) {
+                noteQualifiedCaseRead(tbl, e.nodeId, cand, eid, p.segments[0])
+                return
+              }
+              case DKUnionCase(pid, _) -> if symbolIdEq(pid, eid) {
+                noteQualifiedCaseRead(tbl, e.nodeId, cand, eid, p.segments[0])
+                return
+              }
+              case _ -> ()
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
+    case _ -> ()
+  }
+}
+
 // An argument that is a shared case read, against the parameter it meets: the read is that type's case.
 func noteSharedCaseArg(tbl: in SymbolTable, arg: in Expr, argTy: in Type, paramTy: in Type): Unit {
   if sharedCaseOwnersOf(tbl, argTy).count == 0 {
@@ -23926,6 +23954,7 @@ pub func inferExprExpected(
       case _ -> ()
     }
   }
+  noteMixedBareCaseRead(tbl, e, t)
   noteValueUnionCaseExpected(sc, tbl, e, t, expected)
   // Some kinds are typed against the expected type without passing through
   // `inferExpr`; the type settled on is the node's type (D366).  An expression with
