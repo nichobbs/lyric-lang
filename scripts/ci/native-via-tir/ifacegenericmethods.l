@@ -12,8 +12,8 @@ interface Mapper {
   func plain(self: in Self): Int
 }
 
-record A { n: Int }
-record B { s: String }
+record A { var n: Int }
+record B { var s: String }
 
 record Tag { label: String }
 

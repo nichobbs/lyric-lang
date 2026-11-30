@@ -20506,7 +20506,7 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
     }
   }
   val ti = match inst { case Some(x) -> x; case None -> return }
-  val i8p = NPtr(pointee = NI8)
+  var genericVtFnCount = 0
   for pv in ctx.pendingGenericVts {
     val info = pv.info
     var init = ifaceVtableInitStr(ctx, pv.pkg, pv.recordName, pv.selfPtrTy, pv.ifaceName, info)
@@ -20538,6 +20538,11 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
             case Some(m) -> m
             case None -> panic("error[N0007]: native codegen failed: no TIR layout for the package " + pv.pkg)
           }
+          val fname = pv.recIr + "." + pv.ifaceName + "." + mname + "__g" + toString(genericVtFnCount)
+          genericVtFnCount = genericVtFnCount + 1
+          if not maps.fnNames.containsKey(d.sym.id) {
+            maps.fnNames.add(d.sym.id, fname)
+          }
           match lowerWithTuples(ctx, maps, d) {
             case Err(f) -> panic("error[N0007]: native codegen failed: the instance " + gs + " of " + pv.recIr + " does not lower: " + f.reason)
             case Ok(l) -> {
@@ -20553,7 +20558,6 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
                   ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
                 }
               }
-              val fname = pv.recIr + "." + pv.ifaceName + "." + mname + "__g" + toString(ctx.moduleFns.count)
               ctx.moduleFns.add(
                 NFunc(
                   name = fname,
