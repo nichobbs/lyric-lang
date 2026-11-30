@@ -1201,6 +1201,7 @@ func tirEnvOfPackage(
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   opaqueTypes: in Map[String, Bool],
+  moduleVals: in Map[String, JvmType],
 ): TirLower.TirLowerEnv {
   if tir.count == 0 {
     return TirLower.emptyTirLowerEnv()
@@ -1231,7 +1232,8 @@ func tirEnvOfPackage(
         case None -> None
       }
     },
-    isOpaque = { cls: String -> opaqueTypes.containsKey(cls) }
+    isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
+    global = { name: String -> mapGet(moduleVals, name) }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }
@@ -9833,7 +9835,7 @@ pub func codegenPackageWithSigsSeeded(
   val opaqueTypes: Map[String, Bool] = newMap()
   collectFileOpaque(file, pkgName, opaqueTypes)
   addSeededOpaqueClasses(externTypes, opaqueTypes)
-  val tirEnv = tirEnvOfPackage(tir, pkgName, funcSigs, caseFields, opaqueTypes)
+  val tirEnv = tirEnvOfPackage(tir, pkgName, funcSigs, caseFields, opaqueTypes, moduleVals)
 
   val fns: List[LFunc] = newList()
   val items: List[LPackageItem] = newList()

@@ -10,3 +10,5 @@
 - **Slice 6 (D937).** `?`, the `ULong` conversions and loop invariants run as TIR passes before lowering; record patterns and destructuring `val`.
 - **Slice 7 (D938).** `panic`, `try`/`catch` (without `finally`), `throw`, `var` without an initializer, and per-statement line markers.
 - **Slice 8 (D939).** `requires:`/`ensures:` as asserts from `Tir.Contracts`; the `assert` builtin.
+- **Slice 9 (D940).** `UInt`/`ULong` arithmetic and comparison, module-level `val`s, and the unreachable tail after an all-returning `if`.
+- **Slice 10 (D941).** Integer overflow panics (D163) for `Int`, `Long`, `UInt`, `ULong`, with the AST path's messages; found by sweeping the JVM self-tests with the TIR path on.

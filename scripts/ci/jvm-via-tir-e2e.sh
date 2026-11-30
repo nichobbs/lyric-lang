@@ -60,6 +60,25 @@ check_fixture xpkg "6 of 6" '5\n0\nok 3\nerr neg\nann\nnobody\n'
 check_fixture patterns "9 of 9" '7\n300\n7\nR4\nleaf!\nleaf2\n42\nok 3\nerr odd\nerr odd\n5\n-1\n'
 # `try`/`catch`, uninitialised `var`, line markers (D938).
 check_fixture control "4 of 4" '5\n-1\nfine\ncaught\n23\n'
+# Unsigned arithmetic and module-level vals (D940).
+check_fixture numeric "8 of 8" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446744073709551615\ntrue\n4000000000\n'
+# Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
+overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.tir.jar" 2> "$work/o.census.txt" >/dev/null
+cat "$work/o.census.txt"
+grep -q '^jvm via-TIR: 10 of 10 functions lowered from TIR' "$work/o.census.txt" || {
+  echo "::error::expected every function of overflow.l to be lowered from TIR"
+  exit 1
+}
+java -jar "$work/o.ast.jar" > "$work/o.ast.out" 2> "$work/o.ast.err" || true
+java -jar "$work/o.tir.jar" > "$work/o.tir.out" 2> "$work/o.tir.err" || true
+diff -u "$work/o.ast.out" "$work/o.tir.out"
+printf "$overflow_expected" | diff -u - "$work/o.tir.out"
+ast_msg="$(grep -m1 -E 'Exception|Error' "$work/o.ast.err" | grep -v 'Picked up' || true)"
+tir_msg="$(grep -m1 -E 'Exception|Error' "$work/o.tir.err" | grep -v 'Picked up' || true)"
+[ -n "$ast_msg" ] && [ "$ast_msg" = "$tir_msg" ] || { echo "::error::the uncaught overflow differs: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
+echo "overflow: outputs identical and the final overflow panics alike"
 # Contract clauses (D939): the same fixture with a violated precondition panics with the AST path's message.
 contracts_expected='5\n10\n0\n4\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/contracts.l -o "$work/c.ast.jar" >/dev/null

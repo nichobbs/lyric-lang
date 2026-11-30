@@ -48,10 +48,17 @@ pub record TirLookups {
   callee: (String) -> Option[TirCallee]
   layout: (String) -> Option[List[TirField]]
   isOpaque: (String) -> Bool
+  /// The JVM type of a module-level `val` of the unit's package, by its bare name (a `getstatic` of the package class).
+  global: (String) -> Option[JvmType]
 }
 
 pub func noTirLookups(): TirLookups {
-  TirLookups(callee = { k: String -> None }, layout = { k: String -> None }, isOpaque = { k: String -> false })
+  TirLookups(
+    callee = { k: String -> None },
+    layout = { k: String -> None },
+    isOpaque = { k: String -> false },
+    global = { k: String -> None }
+  )
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -63,6 +70,7 @@ pub record TirLowerEnv {
   keys: Map[Int, String]
   keyOf: (Int) -> Option[String]
   contractsElaborated: Bool
+  checkedArith: Bool
   cases: Map[Int, List[SymbolId]]
   lookups: TirLookups
 }
@@ -75,6 +83,7 @@ pub func emptyTirLowerEnv(): TirLowerEnv {
     keys = newMap(),
     keyOf = { id: Int -> None },
     contractsElaborated = false,
+    checkedArith = false,
     cases = newMap(),
     lookups = noTirLookups()
   )
@@ -105,6 +114,9 @@ pub record TirUnitInput {
   /// `ensures:` are asserts in the body.  False for TIR the pass has not seen, whose functions with clauses stay on the
   /// AST path.
   contractsElaborated: Bool
+  /// Whether `+`, `-`, `*` and unary `-` on `Int`, `Long`, `UInt` and `ULong` panic on overflow (D163: a user package
+  /// not marked as wrapping); false wraps (the standard library).
+  checkedArith: Bool
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -216,6 +228,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     keys = unit.names,
     keyOf = unit.keyOf,
     contractsElaborated = unit.contractsElaborated,
+    checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
     lookups = lookups
   )
@@ -552,6 +565,51 @@ func endsInJump(c: in LCtx): Bool {
   }
 }
 
+/// Whether some instruction jumps to `name`.
+func labelIsTargeted(c: in LCtx, name: in String): Bool {
+  for i in c.insns {
+    val target = match i {
+      case LGoto(l) -> l
+      case LIfeq(l) -> l
+      case LIfne(l) -> l
+      case LIflt(l) -> l
+      case LIfge(l) -> l
+      case LIfgt(l) -> l
+      case LIfle(l) -> l
+      case LIfnull(l) -> l
+      case LIfnonnull(l) -> l
+      case LIfIcmpeq(l) -> l
+      case LIfIcmpne(l) -> l
+      case LIfIcmplt(l) -> l
+      case LIfIcmpge(l) -> l
+      case LIfIcmpgt(l) -> l
+      case LIfIcmple(l) -> l
+      case LIfAcmpeq(l) -> l
+      case LIfAcmpne(l) -> l
+      case LTryCatch(_, _, h, _) -> h
+      case _ -> ""
+    }
+    if target == name {
+      return true
+    }
+  }
+  false
+}
+
+/// Removes the labels at the end of the code that nothing jumps to and that follow a jump: the code after an `if`
+/// whose branches all return is unreachable, and a frame there (or a label at the very end of the method) would be
+/// rejected.
+func trimDeadTail(c: in LCtx): Unit {
+  while c.insns.count >= 2 {
+    val last = c.insns[c.insns.count - 1]
+    val name = match last { case LLabel(n) -> n; case _ -> return }
+    if labelIsTargeted(c, name) {
+      return
+    }
+    c.insns.removeAt(c.insns.count - 1)
+  }
+}
+
 /// A jump to `label`, unless the code before it already ended in one.
 func jumpTo(c: in LCtx, label: in String): Unit {
   if not endsInJump(c) {
@@ -630,6 +688,8 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
     case TPrim(k) -> match k {
       case TPInt -> Some(value = k)
       case TPLong -> Some(value = k)
+      case TPUInt -> Some(value = k)
+      case TPULong -> Some(value = k)
       case TPDouble -> Some(value = k)
       case TPFloat -> Some(value = k)
       case TPBool -> Some(value = k)
@@ -659,7 +719,9 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
   match lit {
     case TLInt(v) -> match e.ty {
       case TPrim(TPInt) -> emit(c, LIconst(v = v.toInt()))
+      case TPrim(TPUInt) -> emit(c, LIconst(v = v.toInt()))
       case TPrim(TPLong) -> emit(c, LLconst(v = v))
+      case TPrim(TPULong) -> emit(c, LLconst(v = v))
       case TPrim(TPDouble) -> emit(c, LDconst(v = v.toDouble()))
       case TPrim(TPFloat) -> emit(c, LFconst(v = v.toDouble()))
       case _ -> fail(c, "an integer literal of type " + renderTy(e.ty))
@@ -677,12 +739,42 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
 }
 
 /// A comparison of two operands of kind `k` already on the stack, leaving 0 or 1: `op` picks the branch.
+/// The unsigned orderings: `Integer`/`Long.compareUnsigned` against zero, as the AST lowering does; `==` and `!=` are the
+/// signed instructions.
+func lowerUnsignedOrdering(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  val long = match k { case TPULong -> true; case _ -> false }
+  val cls = if long { "java/lang/Long" } else { "java/lang/Integer" }
+  val t = if long { JLong } else { JInt }
+  val ps: List[JvmType] = newList()
+  ps.add(t)
+  ps.add(t)
+  emit(c, LInvokestatic(owner = cls, name = "compareUnsigned", params = ps, ret = JInt))
+  emit(c, LIconst(v = 0))
+  lowerCompare(c, TPInt, op)
+}
+
+func isOrdering(op: in IntrinsicOp): Bool {
+  match op {
+    case IoLt -> true
+    case IoLte -> true
+    case IoGt -> true
+    case IoGte -> true
+    case _ -> false
+  }
+}
+
 func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  match k {
+    case TPUInt -> if isOrdering(op) { lowerUnsignedOrdering(c, k, op); return }
+    case TPULong -> if isOrdering(op) { lowerUnsignedOrdering(c, k, op); return }
+    case _ -> ()
+  }
   val yes = freshLabel(c)
   val done = freshLabel(c)
   var float = false
   match k {
     case TPLong -> emit(c, LLcmp)
+    case TPULong -> emit(c, LLcmp)
     case TPDouble -> {
       float = true
       match op {
@@ -701,7 +793,7 @@ func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
     }
     case _ -> ()
   }
-  val viaCmp = float or (match k { case TPLong -> true; case _ -> false })
+  val viaCmp = float or (match k { case TPLong -> true; case TPULong -> true; case _ -> false })
   match op {
     case IoEq -> if viaCmp { emit(c, LIfeq(label = yes)) } else { emit(c, LIfIcmpeq(label = yes)) }
     case IoNeq -> if viaCmp { emit(c, LIfne(label = yes)) } else { emit(c, LIfIcmpne(label = yes)) }
@@ -718,8 +810,233 @@ func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
   emit(c, LLabel(name = done))
 }
 
-func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+/// `/` and `%` on the unsigned kinds are `divideUnsigned` and `remainderUnsigned`; the other operators are the signed
+/// instructions (the same bits).
+func unsignedDivMod(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Bool {
+  val name = match op { case IoDiv -> "divideUnsigned"; case IoMod -> "remainderUnsigned"; case _ -> return false }
+  val long = match k { case TPULong -> true; case TPUInt -> false; case _ -> return false }
+  val t = if long { JLong } else { JInt }
+  val ps: List[JvmType] = newList()
+  ps.add(t)
+  ps.add(t)
+  emit(
+    c,
+    LInvokestatic(owner = if long { "java/lang/Long" } else { "java/lang/Integer" }, name = name, params = ps, ret = t)
+  )
+  true
+}
+
+func overflowTypeName(k: in TPrimKind): String {
   match k {
+    case TPInt -> "Int"
+    case TPLong -> "Long"
+    case TPUInt -> "UInt"
+    case TPULong -> "ULong"
+    case _ -> "Int"
+  }
+}
+
+func isCheckedKind(k: in TPrimKind): Bool {
+  match k {
+    case TPInt -> true
+    case TPLong -> true
+    case TPUInt -> true
+    case TPULong -> true
+    case _ -> false
+  }
+}
+
+func isCheckedOp(op: in IntrinsicOp): Bool {
+  match op {
+    case IoAdd -> true
+    case IoSub -> true
+    case IoMul -> true
+    case _ -> false
+  }
+}
+
+func emitPanicMessage(c: in LCtx, msg: in String): Unit {
+  val ps: List[JvmType] = newList()
+  ps.add(stringJvm())
+  emit(c, LNew(className = "java/lang/RuntimeException"))
+  emit(c, LDup)
+  emit(c, LPushString(s = msg))
+  emit(c, LInvokespecial(owner = "java/lang/RuntimeException", name = "<init>", params = ps, ret = JVoid))
+  emit(c, LAthrow)
+}
+
+func compareUnsignedCall(c: in LCtx, long: in Bool): Unit {
+  val t = if long { JLong } else { JInt }
+  val ps: List[JvmType] = newList()
+  ps.add(t)
+  ps.add(t)
+  emit(
+    c,
+    LInvokestatic(
+      owner = if long { "java/lang/Long" } else { "java/lang/Integer" },
+      name = "compareUnsigned",
+      params = ps,
+      ret = JInt
+    )
+  )
+}
+
+/// `a + b`, `a - b`, `a * b` with the overflow test of D163: the two operands on the stack are spilled, the wrapping
+/// result is computed and tested exactly as the AST path's rewrite tests it (the sign trick for the signed kinds, the
+/// carry, the borrow and the high word for the unsigned ones), and a failure panics with the same message on every
+/// target (`arithmetic overflow: Int addition`).
+func lowerCheckedArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  val long = match k { case TPLong -> true; case TPULong -> true; case _ -> false }
+  val unsigned = match k { case TPUInt -> true; case TPULong -> true; case _ -> false }
+  val t = if long { JLong } else { JInt }
+  val ta = allocTemp(c, t)
+  val tb = allocTemp(c, t)
+  val tr = allocTemp(c, t)
+  emitStore(c, tb, t)
+  emitStore(c, ta, t)
+  emitLoad(c, ta, t)
+  emitLoad(c, tb, t)
+  lowerArith(c, k, op)
+  emitStore(c, tr, t)
+  val okL = freshLabel(c)
+  val word = match op { case IoAdd -> "addition"; case IoSub -> "subtraction"; case _ -> "multiplication" }
+  match op {
+    case IoAdd -> if unsigned {
+      // A carry: the wrapped sum is below an operand.
+      emitLoad(c, tr, t)
+      emitLoad(c, ta, t)
+      compareUnsignedCall(c, long)
+      emit(c, LIfge(label = okL))
+    } else {
+      // Both operands have the sign the sum lacks: (a ^ r) & (b ^ r) < 0.
+      emitLoad(c, ta, t)
+      emitLoad(c, tr, t)
+      emit(c, if long { LLxor } else { LIxor })
+      emitLoad(c, tb, t)
+      emitLoad(c, tr, t)
+      emit(c, if long { LLxor } else { LIxor })
+      emit(c, if long { LLand } else { LIand })
+      if long {
+        emit(c, LLconst(v = 0i64))
+        emit(c, LLcmp)
+      }
+      emit(c, LIfge(label = okL))
+    }
+    case IoSub -> if unsigned {
+      // A borrow: a < b.
+      emitLoad(c, ta, t)
+      emitLoad(c, tb, t)
+      compareUnsignedCall(c, long)
+      emit(c, LIfge(label = okL))
+    } else {
+      // The operands differ in sign and the difference has the sign of b: (a ^ b) & (a ^ r) < 0.
+      emitLoad(c, ta, t)
+      emitLoad(c, tb, t)
+      emit(c, if long { LLxor } else { LIxor })
+      emitLoad(c, ta, t)
+      emitLoad(c, tr, t)
+      emit(c, if long { LLxor } else { LIxor })
+      emit(c, if long { LLand } else { LIand })
+      if long {
+        emit(c, LLconst(v = 0i64))
+        emit(c, LLcmp)
+      }
+      emit(c, LIfge(label = okL))
+    }
+    case _ -> if long {
+      val ps: List[JvmType] = newList()
+      ps.add(JLong)
+      ps.add(JLong)
+      if unsigned {
+        // The high word of the unsigned product must be zero.
+        emitLoad(c, ta, t)
+        emitLoad(c, tb, t)
+        emit(c, LInvokestatic(owner = "java/lang/Math", name = "unsignedMultiplyHigh", params = ps, ret = JLong))
+        emit(c, LLconst(v = 0i64))
+        emit(c, LLcmp)
+        emit(c, LIfeq(label = okL))
+      } else {
+        // The high word of the signed product must be the sign extension of the low word.
+        emitLoad(c, ta, t)
+        emitLoad(c, tb, t)
+        emit(c, LInvokestatic(owner = "java/lang/Math", name = "multiplyHigh", params = ps, ret = JLong))
+        emitLoad(c, tr, t)
+        emit(c, LIconst(v = 63))
+        emit(c, LLshr)
+        emit(c, LLcmp)
+        emit(c, LIfeq(label = okL))
+      }
+    } else if unsigned {
+      // (a & 0xFFFFFFFF) * (b & 0xFFFFFFFF) must not exceed 0xFFFFFFFF.
+      emitLoad(c, ta, t)
+      emit(c, LI2l)
+      emit(c, LLconst(v = 4294967295i64))
+      emit(c, LLand)
+      emitLoad(c, tb, t)
+      emit(c, LI2l)
+      emit(c, LLconst(v = 4294967295i64))
+      emit(c, LLand)
+      emit(c, LLmul)
+      emit(c, LLconst(v = 4294967295i64))
+      compareUnsignedCall(c, true)
+      emit(c, LIfle(label = okL))
+    } else {
+      // The 64-bit product must equal the sign extension of the 32-bit one.
+      emitLoad(c, ta, t)
+      emit(c, LI2l)
+      emitLoad(c, tb, t)
+      emit(c, LI2l)
+      emit(c, LLmul)
+      emitLoad(c, tr, t)
+      emit(c, LI2l)
+      emit(c, LLcmp)
+      emit(c, LIfeq(label = okL))
+    }
+  }
+  emitPanicMessage(c, "arithmetic overflow: " + overflowTypeName(k) + " " + word)
+  emit(c, LLabel(name = okL))
+  emitLoad(c, tr, t)
+}
+
+/// Unary minus: `Int.MIN` and `Long.MIN` have no negation.
+func lowerCheckedNeg(c: in LCtx, k: in TPrimKind): Unit {
+  val long = match k { case TPLong -> true; case _ -> false }
+  val t = if long { JLong } else { JInt }
+  val ta = allocTemp(c, t)
+  emitStore(c, ta, t)
+  val okL = freshLabel(c)
+  emitLoad(c, ta, t)
+  if long {
+    emit(c, LLconst(v = -9223372036854775807i64 - 1i64))
+    emit(c, LLcmp)
+    emit(c, LIfne(label = okL))
+  } else {
+    emit(c, LIconst(v = -2147483647 - 1))
+    emit(c, LIfIcmpne(label = okL))
+  }
+  emitPanicMessage(c, "arithmetic overflow: " + overflowTypeName(k) + " negation")
+  emit(c, LLabel(name = okL))
+  emitLoad(c, ta, t)
+  emit(c, if long { LLneg } else { LIneg })
+}
+
+/// An arithmetic operator: the overflow-checked form of D163 when the unit asks for it, the wrapping instruction
+/// otherwise.
+func lowerArithOp(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  if c.env.checkedArith and isCheckedKind(k) and isCheckedOp(op) {
+    lowerCheckedArith(c, k, op)
+  } else {
+    lowerArith(c, k, op)
+  }
+}
+
+func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  if unsignedDivMod(c, k, op) {
+    return
+  }
+  match k {
+    case TPULong -> lowerArith(c, TPLong, op)
+    case TPUInt -> lowerArith(c, TPInt, op)
     case TPLong -> match op {
       case IoAdd -> emit(c, LLadd)
       case IoSub -> emit(c, LLsub)
@@ -788,11 +1105,23 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
         return
       }
       val k = match primOf(c, vals[0].ty, "negation") { case Some(k) -> k; case None -> return }
+      match k {
+        case TPUInt -> {
+          fail(c, "negation of UInt")
+          return
+        }
+        case TPULong -> {
+          fail(c, "negation of ULong")
+          return
+        }
+        case _ -> ()
+      }
       lowerExpr(c, vals[0])
       match k {
-        case TPLong -> emit(c, LLneg)
+        case TPLong -> if c.env.checkedArith { lowerCheckedNeg(c, k) } else { emit(c, LLneg) }
         case TPDouble -> emit(c, LDneg)
         case TPFloat -> emit(c, LFneg)
+        case TPInt -> if c.env.checkedArith { lowerCheckedNeg(c, k) } else { emit(c, LIneg) }
         case _ -> emit(c, LIneg)
       }
     }
@@ -980,6 +1309,23 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
       lowerExpr(c, vals[0])
       return
     }
+    match vals[0].ty {
+      case TPrim(TPUInt) -> {
+        lowerExpr(c, vals[0])
+        val ps: List[JvmType] = newList()
+        ps.add(JInt)
+        emit(c, LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedString", params = ps, ret = stringJvm()))
+        return
+      }
+      case TPrim(TPULong) -> {
+        lowerExpr(c, vals[0])
+        val ps: List[JvmType] = newList()
+        ps.add(JLong)
+        emit(c, LInvokestatic(owner = "java/lang/Long", name = "toUnsignedString", params = ps, ret = stringJvm()))
+        return
+      }
+      case _ -> ()
+    }
     match scalarToStringParam(vals[0].ty) {
       case Some(pt) -> {
         lowerExpr(c, vals[0])
@@ -1030,7 +1376,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   if compare {
     lowerCompare(c, k, op)
   } else {
-    lowerArith(c, k, op)
+    lowerArithOp(c, k, op)
   }
 }
 
@@ -1207,6 +1553,51 @@ func isCaseSym(c: in LCtx, sym: in SymbolId): Bool {
   match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.kind { case TSkCase -> true; case _ -> false }
     case None -> false
+  }
+}
+
+/// The name and JVM type of a module-level `val` of the unit's own package, found through the code generator.
+func globalOf(c: in LCtx, sym: in SymbolId, what: in String): Option[(String, JvmType)] {
+  match keyOfSym(c.env, sym) {
+    case None -> {
+      fail(c, what + " of a global with no key")
+      None
+    }
+    case Some(key) -> match Str.indexOf(key, "::") {
+      case None -> {
+        fail(c, what + " of " + key)
+        None
+      }
+      case Some(sep) -> {
+        val name = Str.substring(key, sep + 2)
+        val isVal = match mapGet(c.env.entries, sym.id) {
+          case Some(en) -> match en.kind { case TSkVal -> true; case _ -> false }
+          case None -> false
+        }
+        if Str.substring(key, 0, sep) != c.env.pkg or Str.contains(name, "::") or not isVal {
+          fail(c, what + " of " + key + ", which is not a val of the unit")
+          return None
+        }
+        match c.env.lookups.global(name) {
+          case Some(t) -> Some(value = (name, t))
+          case None -> {
+            fail(c, what + " of " + key + ", which the code generator has no static for")
+            None
+          }
+        }
+      }
+    }
+  }
+}
+
+func lowerGlobalRead(c: in LCtx, sym: in SymbolId, typeArgs: in List[Ty]): Unit {
+  if typeArgs.count > 0 {
+    fail(c, "a read of a generic global")
+    return
+  }
+  match globalOf(c, sym, "a global read") {
+    case Some((name, t)) -> emit(c, LGetstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
+    case None -> ()
   }
 }
 
@@ -1486,12 +1877,26 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             case AkDiv -> IoDiv
             case _ -> IoMod
           }
-          lowerArith(c, k, aop)
+          lowerArithOp(c, k, aop)
         }
       }
       emitStore(c, slot, t)
     }
     case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
+    case PlGlobal(sym) -> match op {
+      case AkSet -> match globalOf(c, sym, "a global assignment") {
+        case Some((name, t)) -> {
+          lowerExpr(c, value)
+          match exprJvmTy(c, value) {
+            case Some(vt) -> adaptTo(c, vt, t, "a global value")
+            case None -> fail(c, "a global value of type " + renderTy(value.ty))
+          }
+          emit(c, LPutstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
+        }
+        case None -> ()
+      }
+      case _ -> fail(c, "a compound assignment to a global")
+    }
     case _ -> fail(c, "an assignment to an element or global")
   }
 }
@@ -2134,6 +2539,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
+    case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, sym, typeArgs)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XField(recv, f) -> lowerField(c, e, recv, f)
     case XCopy(base, updates) -> lowerCopy(c, e, base, updates)
@@ -2243,6 +2649,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
     return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
   }
   // The body's value is the function's result.
+  trimDeadTail(c)
   if not endsInJump(c) {
     if hasValue(body.ty) {
       emitReturn(c, retTy)

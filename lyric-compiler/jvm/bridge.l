@@ -1862,6 +1862,7 @@ func jvmTirUnits(
   census: in TirLower.TirCensus,
   interner: in List[DefPathInterner],
   contractsEnabled: in Bool,
+  checkedArith: in Bool,
 ): List[TirLower.TirUnitInput] {
   val res: List[TirLower.TirUnitInput] = newList()
   if built.count > 0 {
@@ -1885,6 +1886,7 @@ func jvmTirUnits(
         census = census,
         cases = erased[0].cases,
         contractsElaborated = interner.count > 0,
+        checkedArith = checkedArith,
         keyOf = { id: Int -> if interner.count > 0 { defPathKeyOf(interner[0], SymbolId(id = id)) } else { None } }
       )
     )
@@ -4707,7 +4709,7 @@ pub func compileProjectToJarBundledWithRestored(
         ),
         userFileName,
         unsafeFieldLockNames,
-        jvmTirUnits(userTirOut, userTirCensus, userTirInterner, contractsEnabled)
+        jvmTirUnits(userTirOut, userTirCensus, userTirInterner, contractsEnabled, not hasWrappingArith(userFile))
       )
       if TirLower.viaTirRequested() {
         for line in TirLower.tirCensusLines(userTirCensus) {
