@@ -263,3 +263,23 @@ test "an interface method with type parameters of its own, on by-value implement
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 43, "5 + 5 + 20 + 12 + 1, every slot reached through its thunk, leak-free")
 }
+
+test "a generic interface method with a bare Self parameter is refused, not miscompiled (#9551)" {
+  val src = "package T\n" + "interface Pairing {\n" + "  func pair[U](self: in Self, other: in Self, tag: in U): Int\n" +
+    "}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "impl Pairing for Cell {\n" +
+    "  func pair[U](self: in Cell, other: in Cell, tag: in U): Int = self.w * 10 + other.w\n" +
+    "}\n" +
+    "func run(p: in Pairing, q: in Pairing): Int = p.pair(q, 7)\n" +
+    "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3))\n}\n"
+  assertTrue(not compilesNatively(src), "refused (N0007 from the AST path), not built into a binary that returns 4")
+}
+
+/// Whether the native pipeline builds `source` into a binary.
+func compilesNatively(source: in String): Bool {
+  val stdlib = Emitter.findStdlibSourcesNative()
+  val dir = nativeScratchDir("lyric-llvm-n3-selftest")
+  val stem = Path.join(dir, "r_" + Uuid.uuidToString(Uuid.newUuid()))
+  compileToNativeWithFlags(source, stem, stdlib, "", "0", newList(), newList(), "", true)
+}
