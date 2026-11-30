@@ -12,3 +12,5 @@ D907 read the sharing of `heading__Msg` between `heading[Customers.List.Logic.Ms
 `registerTirInstanceFns` now binds the unit's copy to the instance the unit's own code calls (`LlvmTir.tirDirectCalleeIds` over the unit's functions). One called instance with that AST name: the name stands for it. None: harmless, as before. Two called instances in one package (a real collision, where the AST path itself shares one copy for two different types): the name stands for neither, as in D907.
 
 The `instnames` fixture (two packages, one `Msg` each, one generic) stays: it covers the per-package case that fell over.
+
+A second pass handles an AST copy whose name the spelling does not reproduce (`start__in__Ui_Grid__Customer` for `Grid.start[Customer]`, where the AST monomorphiser spells the argument with a mode prefix): an instance the unit calls that no copy was matched to takes the one unit-package copy of its generic that no instance claimed, when no other unmatched instance of that name and arity competes for it.

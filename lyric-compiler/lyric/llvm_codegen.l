@@ -19849,6 +19849,56 @@ func registerTirInstanceFns(
       }
     }
   }
+  // An AST copy whose name the spelling above does not reproduce (`start__in__Ui_Grid__Customer` for `start[Customer]`):
+  // an unnamed instance the unit calls takes the one unit-package copy of its generic that no instance claimed, when
+  // no other unnamed instance of that name and arity competes for it.
+  val unclaimed: Map[String, List[Tir.TFnDecl]] = newMap()
+  for f in inst.pkg.funcs {
+    if unitCalls.containsKey(f.sym.id) and byInst.containsKey(f.sym.id) and not f.isAsync and not fnNames.containsKey(f.sym.id) {
+      match mapGet(inst.names, f.sym.id) {
+        case None -> ()
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> ()
+          case Some(sep) -> match Str.indexOf(key, "[") {
+            case None -> ()
+            case Some(b) -> if b > sep + 2 {
+              val k = unitPkg + "." + Str.substring(key, sep + 2, b - sep - 2) + "/" + f.params.count.toString()
+              match mapGet(unclaimed, k) {
+                case Some(l) -> l.add(f)
+                case None -> {
+                  val l: List[Tir.TFnDecl] = newList()
+                  l.add(f)
+                  unclaimed.add(k, l)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for k in mapKeys(unclaimed) {
+    match mapGet(unclaimed, k) {
+      case None -> ()
+      case Some(fs) -> if fs.count == 1 {
+        val dot = match Str.lastIndexOf(k, "/") { case Some(i) -> i; case None -> k.length }
+        val prefix = Str.substring(k, 0, dot) + "__"
+        val arity = Str.substring(k, dot)
+        val found: List[String] = newList()
+        for sk in mapKeys(sigs) {
+          if Str.startsWith(sk, prefix) and Str.endsWith(sk, arity) and not instFns.containsKey(sk) {
+            found.add(sk)
+          }
+        }
+        if found.count == 1 {
+          match mapGet(sigs, found[0]) {
+            case Some(sg) -> if not sg.isAsync { fnNames.add(fs[0].sym.id, sg.irName); instFns.add(found[0], fs[0]) }
+            case None -> ()
+          }
+        }
+      }
+    }
+  }
 }
 
 /// `unit` with the names of the instances unit added (every package's names, `monoTirInputs`): a type an
