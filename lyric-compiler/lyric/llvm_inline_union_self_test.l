@@ -370,6 +370,7 @@ test "inline unions in a List, a Map, and through toList and slice (ASan)" {
     "  xs.add(Nope)\n" +
     "  xs.add(Has(v = 8))\n" +
     "  xs[1] = Has(v = 16)\n" +
+    // TODO(#9541): `xs.toList()` once the builder lowers it.
     "  val copy = xs.toArray()\n" +
     "  val m: Map[Int, Opt[Int]] = newMap()\n" +
     "  m.add(1, Has(v = 1))\n" +

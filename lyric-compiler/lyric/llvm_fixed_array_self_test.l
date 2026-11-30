@@ -10,8 +10,9 @@
 //! behind the `__lyric_unchecked` marker where the index's range proves the
 //! access; the backend checks only an access nothing has settled.
 //!
-//! The IR cases lower source directly (no shared lowering) and inspect the
-//! emitted `.ll`; the runtime cases compile with `-fsanitize=address`
+//! The IR cases build through the whole bridge pipeline (shared lowering
+//! included, so a settled access is a literal index) and inspect the kept
+//! `.ll`; the runtime cases compile with `-fsanitize=address`
 //! (LeakSanitizer is on by default on Linux), so a leaked slot or element, a
 //! premature release, or a double release exits non-zero and `exit 0` is a real
 //! ARC check.  The full-pipeline cases go through `compileToNativeWithFlags`.
