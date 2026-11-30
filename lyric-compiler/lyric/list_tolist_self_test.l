@@ -50,3 +50,18 @@ test "toList of a List of references copies the references" {
   val copy = xs.toList()
   assertTrue(copy[1] == "b", "element")
 }
+
+func duplicate[T](xs: in List[T]): List[T] {
+  xs.toList()
+}
+
+test "toList through a generic List[T] parameter copies too" {
+  val xs: List[Int] = newList()
+  xs.add(4)
+  xs.add(5)
+  val copy = duplicate(xs)
+  xs.add(6)
+  assertEqualInt(copy.count, 2, "copy count")
+  assertEqualInt(copy[1], 5, "copy second")
+  assertEqualInt(xs.count, 3, "source count")
+}
