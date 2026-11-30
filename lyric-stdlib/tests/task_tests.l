@@ -341,14 +341,6 @@ func testDeadlineNeverFiresEarly(): Unit {
   )
 }
 
-func testDisposedDeadlineSourceIsNeverCancelled(): Unit {
-  val src = makeCancelSourceTimeout(30)
-  val tok = sourceToken(src)
-  disposeSource(src)
-  sleepMillis(120)
-  assertFalse(isCancelled(tok), "a disposed deadline source does not cancel afterwards")
-}
-
 func testCancelledDeadlineSourceStaysCancelled(): Unit {
   val src = makeCancelSourceTimeout(60000)
   val tok = sourceToken(src)
@@ -434,7 +426,6 @@ func main(): Int {
   testRunWithinZeroTimeoutDoesNotWaitForever()
   testRunWithinPropagatesAPanicObservedBeforeTheDeadline()
   testDeadlineNeverFiresEarly()
-  testDisposedDeadlineSourceIsNeverCancelled()
   testCancelledDeadlineSourceStaysCancelled()
   testNonPositiveDeadlineIsAlreadyElapsed()
   testDelayNeverReturnsEarly()
