@@ -1,6 +1,6 @@
 //! llvm_self_test_async.l — end-to-end self-test for native `async func` /
 //! `await` / `spawn` (D-N-019, D-N-021, D-N-022).  Parses small programs,
-//! lowers them via `codegenNativePackage` + `lowerNativePackage`,
+//! builds them through the native bridge pipeline,
 //! clang-compiles against `lyric-rt/build/lyric_rt.a`, runs the binary, and
 //! asserts its exit code / stdout.
 //!
@@ -43,12 +43,8 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
 import Lyric.Emitter
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -70,33 +66,7 @@ func cooperativeScheduler(): Unit {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
-  val dir = nativeScratchDir("lyric-llvm-async-selftest")
-  val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
-  }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
-  cooperativeScheduler()
-  val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
-    case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
-    case Err(e) -> panic("binary could not be started: " + e)
-  }
+  compileAndRunBundledWith(source, sanitize)
 }
 
 func compileAndRun(source: in String): RunOutcome {
@@ -112,7 +82,7 @@ func compileAndRunAsan(source: in String): RunOutcome {
 // --target native`) — needed by the sleep-driven cases, whose sources
 // import `Std.Time`.
 func compileAndRunBundledWith(source: in String, sanitize: in Bool): RunOutcome {
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   if stdlib.count == 0 {
     panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }
@@ -141,21 +111,21 @@ func compileAndRunBundledAsan(source: in String): RunOutcome {
   compileAndRunBundledWith(source, true)
 }
 
-// Compiling a source that should FAIL at codegen (panic inside
-// codegenNativePackage/lowerNativePackage).  `Process.runCapture` isn't
-// involved here since the panic happens in-process; instead this drives
-// codegen directly and asserts it panics with the expected message
-// substring, mirroring how other self-tests assert negative diagnostics
-// without spawning a child process for an in-process failure.
+// Compiling a source that should FAIL in the native pipeline.  A refusal that panics in process surfaces to
+// `assertPanicsWith` with its message; a compile that returns false after reporting a diagnostic is raised as a
+// panic naming the source, so the label still fails loudly.
 func assertNativeCodegenPanics(source: in String, expectSubstring: in String, label: in String): Unit {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    panic("test source has parse diagnostics")
-  }
+  val stdlib = Emitter.findStdlibSourcesNative()
+  val dir = nativeScratchDir("lyric-llvm-async-selftest")
+  val stem = Path.join(dir, "p_" + Uuid.uuidToString(Uuid.newUuid()))
   assertPanicsWith(
     label,
     expectSubstring,
-    { -> val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple()); val _ = lowerNativePackage(pkg) }
+    { ->
+      if not compileToNativeWithFlags(source, stem, stdlib, "", "0", newList(), newList(), "", true) {
+        panic("native compilation refused the program")
+      }
+    }
   )
 }
 
@@ -405,10 +375,17 @@ test "String args and results across suspends are leak-free under ASan" {
 test "an un-awaited spawned task in a value position is a named diagnostic" {
   val src = "package T\n" + "async func f(): Int {\n  return 1\n}\n" + "func g(n: in Int): Int {\n  n\n}\n" +
     "func main(): Int {\n  scope {\n    val t = spawn f()\n    return g(t)\n  }\n}\n"
-  assertNativeCodegenPanics(
-    src,
-    "without being awaited",
-    "a task flowing into an Int-typed argument must name the missing await, not dump an IR type mismatch"
+  val noDefines: List[String] = newList()
+  val diags = checkSourceTypesNative(src, Emitter.findStdlibSourcesNative(), "", noDefines, "", noDefines, noDefines)
+  var codes = ""
+  for ld in diags {
+    codes = codes + ld.diagnostic.code + " "
+  }
+  assertTrue(
+    Str.contains(codes, "T0043"),
+    "a task flowing into an Int-typed argument is a named type diagnostic from the checker, not an IR mismatch (" +
+      codes +
+      ")"
   )
 }
 
@@ -486,7 +463,7 @@ test "F0045 (#7198): a direct async call's ? inside try/catch of an async func i
     "async func mayFail(n: in Int): Result[Int, String] {\n  if n < 0 {\n    Err(\"neg\")\n  } else {\n    Ok(n * 2)\n  }\n}\n" +
     "async func f(n: in Int): Result[Int, String] {\n  try {\n    val x = mayFail(n)?\n    Ok(x)\n  } catch Bug as b {\n    Err(b.message)\n  }\n}\n" +
     "func main(): Int {\n  match await f(3) {\n    case Ok(v) -> v\n    case Err(_) -> -1\n  }\n}\n"
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   if stdlib.count == 0 {
     panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }
