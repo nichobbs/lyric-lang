@@ -58,4 +58,6 @@ check_fixture unions "8 of 8" '12\n12\n9\n0\ncircle\nwide\nrect\nn\nempty\n5\n7\
 check_fixture xpkg "6 of 6" '5\n0\nok 3\nerr neg\nann\nnobody\n'
 # Record patterns, destructuring `val`, `?` on Result and Option (D937).
 check_fixture patterns "9 of 9" '7\n300\n7\nR4\nleaf!\nleaf2\n42\nok 3\nerr odd\nerr odd\n5\n-1\n'
+# `try`/`catch`, uninitialised `var`, line markers (D938).
+check_fixture control "4 of 4" '5\n-1\nfine\ncaught\n23\n'
 echo "jvm via-TIR e2e: ok"

@@ -8,3 +8,4 @@
 - **Slice 4 (D935).** Unions of the unit: case construction, `match` with case patterns, bindings and guards, erased generic payloads unerased from the declaration.
 - **Slice 5 (D936).** Symbols of dependencies: keys through the shared interner, unions of other packages (`Option`, `Result`), functions of other packages by the registry.
 - **Slice 6 (D937).** `?`, the `ULong` conversions and loop invariants run as TIR passes before lowering; record patterns and destructuring `val`.
+- **Slice 7 (D938).** `panic`, `try`/`catch` (without `finally`), `throw`, `var` without an initializer, and per-statement line markers.

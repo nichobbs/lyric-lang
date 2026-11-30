@@ -326,6 +326,7 @@ pub func jvmTypeOfTy(t: in Ty): Option[JvmType] {
       case TPString -> Some(value = stringJvm())
       case TPUnit -> Some(value = JVoid)
     }
+    case TException -> Some(value = JRef(className = "java/lang/Throwable"))
     case _ -> None
   }
 }
@@ -928,6 +929,23 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
 }
 
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if name == "panic" {
+    if vals.count != 1 or not isStringTy(vals[0].ty) {
+      fail(c, "a panic that is not given one String")
+      return
+    }
+    lowerExpr(c, vals[0])
+    val msg = allocTemp(c, stringJvm())
+    emitStore(c, msg, stringJvm())
+    val ps: List[JvmType] = newList()
+    ps.add(stringJvm())
+    emit(c, LNew(className = "java/lang/RuntimeException"))
+    emit(c, LDup)
+    emitLoad(c, msg, stringJvm())
+    emit(c, LInvokespecial(owner = "java/lang/RuntimeException", name = "<init>", params = ps, ret = JVoid))
+    emit(c, LAthrow)
+    return
+  }
   if name == "println" or name == "print" {
     lowerPrint(c, name, vals)
     return
@@ -1028,7 +1046,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         return
       }
       match calleeFor(c, sym) {
-        case None -> fail(c, "a call of a function the code generator does not know")
+        case None -> fail(
+          c,
+          "a call of a function the code generator does not know: " +
+            (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
+        )
         case Some(cl) -> {
           if cl.params.count != args.count {
             fail(c, "a call with defaulted or omitted arguments")
@@ -1870,7 +1892,86 @@ func lowerForRange(
   c.loops.removeAt(c.loops.count - 1)
 }
 
+/// The source line of a statement written in the source, for the line number table (docs/63 band B2); a statement a
+/// middle-end pass made has no row, so it inherits the line before it.
+func lineMark(c: in LCtx, s: in TStmt): Unit {
+  if not isNoSourceSpan(s.span) and not isGeneratedSpan(s.span) {
+    emit(c, LLineMarker(label = "__line_" + freshLabel(c), line = s.span.startPos.line))
+  }
+}
+
+func zeroOf(c: in LCtx, t: in JvmType): Unit {
+  match t {
+    case JLong -> emit(c, LLconst(v = 0i64))
+    case JDouble -> emit(c, LDconst(v = 0.0))
+    case JFloat -> emit(c, LFconst(v = 0.0))
+    case JRef(_) -> emit(c, LAconstNull)
+    case JArray(_) -> emit(c, LAconstNull)
+    case JVoid -> fail(c, "a Unit local")
+    case _ -> emit(c, LIconst(v = 0))
+  }
+}
+
+/// The JVM class a `catch` clause handles: `Bug` and `Exception` catch every panic, as the AST lowering has them.
+func catchClassOfName(c: in LCtx, name: in String): Option[String] {
+  if name == "Bug" or name == "Exception" {
+    Some(value = "java/lang/Throwable")
+  } else {
+    fail(c, "a catch of " + name)
+    None
+  }
+}
+
+/// `try { body } catch E { handler }`, as a statement: the body's range is protected by one exception-table entry per
+/// clause, each handler is entered with the exception on the stack and ends by jumping past the others.  A `finally`
+/// stays on the AST path, which replays it at every exit.
+func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], finallyBody: in Option[TExpr]): Unit {
+  match finallyBody {
+    case Some(_) -> {
+      fail(c, "a try with finally")
+      return
+    }
+    case None -> ()
+  }
+  if catches.count == 0 {
+    fail(c, "a try with no catch")
+    return
+  }
+  val startL = freshLabel(c)
+  val endL = freshLabel(c)
+  val afterL = freshLabel(c)
+  emit(c, LLabel(name = startL))
+  emit(c, LNop)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  emit(c, LLabel(name = endL))
+  jumpTo(c, afterL)
+  val entries: List[LInsn] = newList()
+  for cc in catches {
+    val cls = match catchClassOfName(c, cc.exceptionType) { case Some(k) -> k; case None -> return }
+    val handlerL = freshLabel(c)
+    emit(c, LLabel(name = handlerL))
+    val exTy = JRef(className = cls)
+    match cc.binding {
+      case Some(decl) -> {
+        val slot = allocSlot(c, decl.id, exTy)
+        emitStore(c, slot, exTy)
+      }
+      case None -> emit(c, LPop)
+    }
+    lowerExpr(c, cc.body)
+    popValue(c, cc.body.ty)
+    jumpTo(c, afterL)
+    entries.add(LTryCatch(startLabel = startL, endLabel = endL, handlerLabel = handlerL, catchClass = cls))
+  }
+  for en in entries {
+    emit(c, en)
+  }
+  emit(c, LLabel(name = afterL))
+}
+
 func lowerStmt(c: in LCtx, s: in TStmt): Unit {
+  lineMark(c, s)
   match s.kind {
     case TsLet(pat, init) -> lowerPatBind(c, pat, init)
     case TsVar(decl, init) -> {
@@ -1886,10 +1987,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
           lowerExpr(c, i)
         }
-        case None -> {
-          fail(c, "a var with no initializer")
-          return
-        }
+        case None -> zeroOf(c, jt)
       }
       val slot = allocSlot(c, decl.id, jt)
       emitStore(c, slot, jt)
@@ -1952,8 +2050,14 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       )
       case _ -> fail(c, "a for loop over a collection")
     }
-    case TsThrow(_) -> fail(c, "a throw")
-    case TsTry(_, _, _) -> fail(c, "a try")
+    case TsThrow(x) -> match x.ty {
+      case TException -> {
+        lowerExpr(c, x)
+        emit(c, LAthrow)
+      }
+      case _ -> fail(c, "a throw of " + renderTy(x.ty))
+    }
+    case TsTry(body, catches, finallyBody) -> lowerTry(c, body, catches, finallyBody)
     case TsDefer(_) -> fail(c, "a defer")
     case TsScope(_, _) -> fail(c, "a scope")
     case TsInvariant(_, _) -> fail(c, "a loop invariant")
