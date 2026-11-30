@@ -525,6 +525,32 @@ func freshLabel(c: in LCtx): String {
   "T" + toString(n)
 }
 
+/// Whether the instructions so far end where control cannot continue: a return, a throw or a jump.  Code after one is
+/// unreachable, and a jump emitted there would be checked against a frame that has no stack the jump's target expects.
+func endsInJump(c: in LCtx): Bool {
+  if c.insns.count == 0 {
+    return false
+  }
+  match c.insns[c.insns.count - 1] {
+    case LReturn -> true
+    case LIreturn -> true
+    case LLreturn -> true
+    case LDreturn -> true
+    case LFreturn -> true
+    case LAreturn -> true
+    case LAthrow -> true
+    case LGoto(_) -> true
+    case _ -> false
+  }
+}
+
+/// A jump to `label`, unless the code before it already ended in one.
+func jumpTo(c: in LCtx, label: in String): Unit {
+  if not endsInJump(c) {
+    emit(c, LGoto(label = label))
+  }
+}
+
 func emit(c: in LCtx, i: in LInsn): Unit {
   c.insns.add(i)
 }
@@ -538,6 +564,11 @@ func isWide(t: in JvmType): Bool {
 }
 
 func allocSlot(c: in LCtx, id: in LocalId, t: in JvmType): Int {
+  // The alternatives of an or-pattern bind the same locals (D930 TPat): they share the slot.
+  match mapGet(c.slots, id.id) {
+    case Some(existing) -> return existing
+    case None -> ()
+  }
   val s = c.nextSlot[0]
   c.nextSlot[0] = s + (if isWide(t) { 2 } else { 1 })
   c.slots.add(id.id, s)
@@ -943,6 +974,10 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     return
   }
   if isStringTy(vals[0].ty) {
+    if not isStringTy(vals[1].ty) {
+      fail(c, "a String operator with an operand of type " + renderTy(vals[1].ty))
+      return
+    }
     lowerExpr(c, vals[0])
     lowerExpr(c, vals[1])
     match op {
@@ -1310,6 +1345,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvFromNever -> lowerExpr(c, inner)
+    case CvReinterpret -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
     case _ -> fail(c, "a conversion")
@@ -1326,7 +1362,7 @@ func lowerIf(c: in LCtx, e: in TExpr, cond: in TExpr, thenB: in TExpr, elseB: in
   val endL = freshLabel(c)
   lowerCondJump(c, cond, elseL)
   lowerExpr(c, thenB)
-  emit(c, LGoto(label = endL))
+  jumpTo(c, endL)
   emit(c, LLabel(name = elseL))
   match elseB {
     case Some(b) -> lowerExpr(c, b)
@@ -1444,7 +1480,25 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       lowerExpr(c, init)
       popValue(c, init.ty)
     }
-    case _ -> fail(c, "a destructuring let")
+    case _ -> {
+      // A destructuring `val P { x, y } = p`: the value is matched like a `match` arm; the pattern is irrefutable, so
+      // its mismatch label leads to a trap.
+      match jvmTyOf(c.env, init.ty) {
+        case None -> fail(c, "a destructuring let of type " + renderTy(init.ty))
+        case Some(jt) -> {
+          lowerExpr(c, init)
+          val slot = allocTemp(c, jt)
+          emitStore(c, slot, jt)
+          val failL = freshLabel(c)
+          val okL = freshLabel(c)
+          lowerPatTest(c, pat, slot, jt, failL)
+          emit(c, LGoto(label = okL))
+          emit(c, LLabel(name = failL))
+          emitUnreachable(c)
+          emit(c, LLabel(name = okL))
+        }
+      }
+    }
   }
 }
 
@@ -1532,6 +1586,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
     }
     case TpLit(lit) -> testPatLit(c, lit, slot, t, onFail)
     case TpCtor(sym, args) -> lowerCtorPattern(c, pat, sym, args, slot, t, onFail)
+    case TpRecord(sym, fields) -> lowerRecordPattern(c, pat, sym, fields, slot, t, onFail)
     case TpRange(lo, hi, inclusive) -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
     case TpOr(alts) -> {
       val ok = freshLabel(c)
@@ -1619,6 +1674,75 @@ func lowerCtorPattern(
   }
 }
 
+/// A record pattern `Point(x = 0, y)`, or a case written with field names: the class is the type's (a case is tested
+/// with `instanceof` first), each named field is read and matched like a case pattern's payload.
+func lowerRecordPattern(
+  c: in LCtx,
+  pat: in TPat,
+  sym: in SymbolId,
+  fields: in List[TFieldPat],
+  slot: in Int,
+  t: in JvmType,
+  onFail: in String,
+): Unit {
+  val isCase = isCaseSym(c, sym)
+  val infoOpt = if isCase { caseOf(c, sym, "a record pattern") } else { recordOf(c, pat.ty, "a record pattern") }
+  val info = match infoOpt { case Some(i) -> i; case None -> return }
+  val entryFields: List[TFieldSig] = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> en.fields
+    case None -> newList()
+  }
+  if entryFields.count != info.fields.count {
+    fail(
+      c,
+      "a record pattern whose declaration has " + toString(entryFields.count) + " of " + toString(info.fields.count) +
+        " fields"
+    )
+    return
+  }
+  if isCase {
+    emitLoad(c, slot, t)
+    emit(c, LInstanceof(className = info.cls))
+    emit(c, LIfeq(label = onFail))
+  }
+  val clsTy = JRef(className = info.cls)
+  val clsSlot = allocTemp(c, clsTy)
+  emitLoad(c, slot, t)
+  emit(c, LCheckcast(className = info.cls))
+  emitStore(c, clsSlot, clsTy)
+  for fp in fields {
+    match fp.pat.kind {
+      case TpWild -> ()
+      case _ -> {
+        val i = fp.field.index
+        if i < 0 or i >= info.fields.count {
+          fail(c, "a record pattern field outside the layout")
+          return
+        }
+        val fld = info.fields[i]
+        emitLoad(c, clsSlot, clsTy)
+        emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        var valueTy = fld.ty
+        if erasesToObject(entryFields[i].ty) {
+          match jvmTyOf(c.env, fp.pat.ty) {
+            case None -> {
+              fail(c, "a pattern over a field of type " + renderTy(fp.pat.ty))
+              return
+            }
+            case Some(pt) -> {
+              emitUnerase(c, pt)
+              valueTy = pt
+            }
+          }
+        }
+        val sub = allocTemp(c, valueTy)
+        emitStore(c, sub, valueTy)
+        lowerPatTest(c, fp.pat, sub, valueTy, onFail)
+      }
+    }
+  }
+}
+
 func emitUnreachable(c: in LCtx): Unit {
   val ps: List[JvmType] = newList()
   ps.add(JRef(className = "java/lang/String"))
@@ -1652,7 +1776,7 @@ func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): 
       case None -> ()
     }
     lowerExpr(c, a.body)
-    emit(c, LGoto(label = endL))
+    jumpTo(c, endL)
     emit(c, LLabel(name = next))
   }
   emitUnreachable(c)
@@ -1741,7 +1865,7 @@ func lowerForRange(
     }
   }
   emitStore(c, declSlot, jt)
-  emit(c, LGoto(label = head))
+  jumpTo(c, head)
   emit(c, LLabel(name = done))
   c.loops.removeAt(c.loops.count - 1)
 }
@@ -1801,7 +1925,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       emit(c, LIfeq(label = done))
       lowerExpr(c, body)
       popValue(c, body.ty)
-      emit(c, LGoto(label = head))
+      jumpTo(c, head)
       emit(c, LLabel(name = done))
       c.loops.removeAt(c.loops.count - 1)
     }
@@ -1812,7 +1936,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       emit(c, LLabel(name = head))
       lowerExpr(c, body)
       popValue(c, body.ty)
-      emit(c, LGoto(label = head))
+      jumpTo(c, head)
       emit(c, LLabel(name = done))
       c.loops.removeAt(c.loops.count - 1)
     }
@@ -1994,10 +2118,12 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
     return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
   }
   // The body's value is the function's result.
-  if hasValue(body.ty) {
-    emitReturn(c, retTy)
-  } else {
-    emit(c, LReturn)
+  if not endsInJump(c) {
+    if hasValue(body.ty) {
+      emitReturn(c, retTy)
+    } else {
+      emit(c, LReturn)
+    }
   }
   Ok(
     value = LFunc(

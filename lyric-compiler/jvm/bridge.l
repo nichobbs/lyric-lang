@@ -1864,8 +1864,11 @@ func jvmTirUnits(
 ): List[TirLower.TirUnitInput] {
   val res: List[TirLower.TirUnitInput] = newList()
   if built.count > 0 {
-    // The erasure pass (docs/70 section 7.3, D931) marks every crossing of an erased slot before the lowering.
-    val erased = pipeEraseTir(built)
+    // The passes of docs/70 section 7.2 that do not depend on the target, in the order native runs them (`?` becomes a
+    // match, the `ULong` conversions become blocks over a reinterpret, loop invariants become asserts), then the
+    // JVM's erasure pass (section 7.3, D931), which marks every crossing of an erased slot, so it sees the final nodes.
+    val propagated = if interner.count > 0 { pipePropagateTir(interner[0], built).pkgs } else { built }
+    val erased = pipeEraseTir(pipeLoopsTir(pipeUnsignedTir(propagated)))
     res.add(
       TirLower.TirUnitInput(
         pkg = erased[0].pkg,

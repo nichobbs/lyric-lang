@@ -56,4 +56,6 @@ check_fixture records "8 of 8" '7\n17\nhi ann\n42\n14\n10\n'
 check_fixture unions "8 of 8" '12\n12\n9\n0\ncircle\nwide\nrect\nn\nempty\n5\n7\nhas x\nnone\n'
 # The unions of another package (D936): `Option` and `Result` of Std.Core.
 check_fixture xpkg "6 of 6" '5\n0\nok 3\nerr neg\nann\nnobody\n'
+# Record patterns, destructuring `val`, `?` on Result and Option (D937).
+check_fixture patterns "9 of 9" '7\n300\n7\nR4\nleaf!\nleaf2\n42\nok 3\nerr odd\nerr odd\n5\n-1\n'
 echo "jvm via-TIR e2e: ok"

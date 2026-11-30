@@ -7,3 +7,4 @@
 - **Slice 3 (D934).** Records of the unit: construction, field reads, `.copy`, assignment to `var` fields, through the code generator's field layouts; `CvErase`/`CvUnerase` are lowered.
 - **Slice 4 (D935).** Unions of the unit: case construction, `match` with case patterns, bindings and guards, erased generic payloads unerased from the declaration.
 - **Slice 5 (D936).** Symbols of dependencies: keys through the shared interner, unions of other packages (`Option`, `Result`), functions of other packages by the registry.
+- **Slice 6 (D937).** `?`, the `ULong` conversions and loop invariants run as TIR passes before lowering; record patterns and destructuring `val`.
