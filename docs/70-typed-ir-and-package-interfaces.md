@@ -1084,7 +1084,7 @@ Release after; republish the ecosystem.
 
 6a and 6b run in parallel. Release after.
 
-  Status of 4b: planned in D930 (no JVM TIR code yet). The lowering is `Jvm.TirLower` (`lyric-compiler/jvm/tir_lower.l`), tried per function before the AST lowering behind `--via-tir` / `LYRIC_JVM_VIA_TIR=1`, with the native census and fallback report as its template (D520, D859, D898, D909); the JVM runs `Tir.Mono` under a policy that instantiates generic functions and keeps generic records, unions and interfaces as erased classes, then the `Lyric.Tir.Erase` pass, which inserts `XConvert(CvErase)` and `XConvert(CvUnerase)` so every `checkcast` is decided from two types on the node.
+  Status of 4b: planned in D930 (no JVM TIR code yet). The lowering is `Jvm.TirLower` (`lyric-compiler/jvm/tir_lower.l`), tried per function before the AST lowering behind `--via-tir` / `LYRIC_JVM_VIA_TIR=1`, with the native census and fallback report as its template (D520, D859, D898, D909); the JVM runs `Tir.Mono` under a policy that instantiates generic functions and keeps generic records, unions and interfaces as erased classes, then the `Lyric.Tir.Erase` pass, which inserts `XConvert(CvErase)` and `XConvert(CvUnerase)` so every `checkcast` for an erased slot is decided from a type on a node.
 
 ### Exit criteria
 
