@@ -19331,9 +19331,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
       }
     }
     match info.methodAsyncElem[i] {
-      case Some(_) -> if anyByRef {
-        plain = false
-      }
+      case Some(_) -> if anyByRef { plain = false }
       case None -> ()
     }
     ms.add(
