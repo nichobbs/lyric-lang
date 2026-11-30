@@ -3139,7 +3139,10 @@ pub func pipeCheckAndMono(
     )
   )
 
-  val elaborated = stripMethodTypeApps(elaborated0, tcRes.symbols.typeArgCalleeSites)
+  val elaborated = stripMethodTypeApps(
+    qualifySharedCaseReads(elaborated0, tcRes.symbols.qualifiedCaseReads),
+    tcRes.symbols.typeArgCalleeSites
+  )
 
   // Lower `?` error-propagation into match-unwrap + early-return (#1475).
   // Runs after the elaborator so a propagated Err/None short-circuit is not
@@ -4947,6 +4950,36 @@ func lowerSpecArrays(
     imports = file.imports,
     items = items,
     span = file.span
+  )
+}
+
+// A bare case name an enum and a union of one package share (#9544) is the case of the type the
+// checker read it as, written `Type.Case`: the backends resolve a bare name by their own lookup,
+// which cannot see the expected type, and a qualified one is the same on every target.  The
+// node keeps its `NodeId`, so the case the checker recorded for it is still the node's.
+func qualifySharedCaseReads(file: in SourceFile, reads: in Map[Int, String]): SourceFile {
+  if reads.count == 0 {
+    return file
+  }
+  mapFileAndContracts(
+    file,
+    { e: Expr ->
+      match e.kind {
+        case EPath(p) -> match mapGet(reads, e.nodeId) {
+          case Some(typeName) -> if p.segments.count == 1 {
+            val recvSegs: List[String] = newList()
+            recvSegs.add(typeName)
+            val recv = Expr(kind = EPath(path = p.copy(segments = recvSegs)), span = e.span)
+            e.copy(kind = EMember(receiver = recv, memberName = p.segments[0]))
+          } else {
+            e
+          }
+          case None -> e
+        }
+        case _ -> e
+      }
+    },
+    { s: Statement -> s }
   )
 }
 
