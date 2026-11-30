@@ -467,6 +467,12 @@ pub record TirIfaceMethod {
   /// True for each `out`/`inout` parameter other than a bare `Self`: its slot in `paramTys` is a pointer to
   /// the declared type, and a call passes the argument's place.  Empty when no parameter is by reference.
   byRef: List[Bool] = newList()
+  /// True for each parameter that is a bare `Self` taken by value (its slot is the erased `i8*`: the object
+  /// pointer out of the argument's interface box).  Empty when no parameter is.
+  selfParams: List[Bool] = newList()
+  /// True when the declared result is a bare `Self`: the slot returns the erased `i8*`, reboxed with the
+  /// receiver's own vtable into a fresh interface value.
+  retIsSelf: Bool = false
   /// The result type of an `async` method: its vtable slot returns the task handle, awaited at the call.
   asyncElem: Option[NType] = None
   /// The vtable slot of a method with type parameters at one argument list, when `methods` does not hold it.
@@ -6378,6 +6384,30 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
   Val(ty = il.boxTy, value = box, owned = true)
 }
 
+/// The erased argument of a bare `Self` parameter: the object pointer out of the interface box the argument is
+/// (the call expression's `Self` is the interface, T0113), or the reference itself when it is a plain reference.
+func selfSlotArg(c: in LCtx, av: in Val): Option[NArg] {
+  val want = nTypeToIrString(av.ty)
+  for il in mapValues(c.env.ifaces) {
+    if nTypeToIrString(il.boxTy) == want {
+      val objSlot = tmp(c)
+      val oi: List[NArg] = newList()
+      oi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+      oi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
+      c.insns.add(NGEP(dest = objSlot, ty = il.structTy, ptr = av.value, indices = oi))
+      val obj = tmp(c)
+      c.insns.add(NLoad(dest = obj, ty = i8ptr(), ptr = NLocal(name = objSlot)))
+      return Some(value = NArg(ty = i8ptr(), value = NLocal(name = obj)))
+    }
+  }
+  if isRefN(av.ty) {
+    val cast = tmp(c)
+    c.insns.add(NBitcast(dest = cast, fromTy = av.ty, value = av.value, toTy = i8ptr()))
+    return Some(value = NArg(ty = i8ptr(), value = NLocal(name = cast)))
+  }
+  None
+}
+
 /// A call of a plain interface method: the erased object and the vtable come out of the box, the
 /// vtable slot holds the method, which takes the object as `i8*` and then the arguments.
 func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List[Ty], args: in List[TArg]): Val {
@@ -6458,7 +6488,14 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
           retainRef(c, av.ty, av.value)
           held.add(av)
         }
-        vals.add(NArg(ty = av.ty, value = av.value))
+        if argIdx > 0 and argIdx <= m.selfParams.count and m.selfParams[argIdx - 1] {
+          match selfSlotArg(c, av) {
+            case Some(na) -> vals.add(na)
+            case None -> return unsupported(c, "a Self argument of the interface method " + m.name + " that is not an interface value")
+          }
+        } else {
+          vals.add(NArg(ty = av.ty, value = av.value))
+        }
       }
       case TArgOut(place) -> {
         if argIdx == 0 or argIdx > m.byRef.count or not m.byRef[argIdx - 1] {
@@ -6556,7 +6593,20 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     case rt -> {
       val d = tmp(c)
       c.insns.add(NCall(dest = d, retTy = rt, fn = NLocal(name = fnTyped), args = callArgs))
-      Val(ty = rt, value = NLocal(name = d), owned = isRefN(rt))
+      if m.retIsSelf {
+        // The erased `Self` result is the same implementer as the receiver, so it is reboxed with the
+        // receiver's vtable into a fresh interface value the caller owns.
+        val nb = allocObject(c, il.boxTy, il.structTy, il.dtor)
+        val nObj = tmp(c)
+        c.insns.add(NGEP(dest = nObj, ty = il.structTy, ptr = nb, indices = oi))
+        c.insns.add(NStore(ty = i8ptr(), value = NLocal(name = d), ptr = NLocal(name = nObj)))
+        val nVt = tmp(c)
+        c.insns.add(NGEP(dest = nVt, ty = il.structTy, ptr = nb, indices = vi))
+        c.insns.add(NStore(ty = vtPtrTy, value = NLocal(name = vtbl), ptr = NLocal(name = nVt)))
+        Val(ty = il.boxTy, value = nb, owned = true)
+      } else {
+        Val(ty = rt, value = NLocal(name = d), owned = isRefN(rt))
+      }
     }
   }
   for co in copyOuts {
