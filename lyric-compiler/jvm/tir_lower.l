@@ -35,15 +35,36 @@ pub record TirCallee {
   ret: JvmType
 }
 
-/// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, and the
-/// unit's package as the DefPath keys spell it.
+/// A field of a record or union case class as the code generator laid it out: its name and JVM type.
+pub record TirField {
+  name: String
+  ty: JvmType
+}
+
+/// What the code generator answers from its own registries (docs/70 section 9.5): the invocation of a function by
+/// `<jvm package path>/<name>`, the fields of a class by its JVM name, and whether a class is an opaque type.
+pub record TirLookups {
+  callee: (String) -> Option[TirCallee]
+  layout: (String) -> Option[List[TirField]]
+  isOpaque: (String) -> Bool
+}
+
+pub func noTirLookups(): TirLookups {
+  TirLookups(callee = { k: String -> None }, layout = { k: String -> None }, isOpaque = { k: String -> false })
+}
+
+/// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
+/// unit's declarations, the DefPath key of each symbol and the code generator's lookups.
 pub record TirLowerEnv {
   pkg: String
   callees: Map[Int, TirCallee]
+  entries: Map[Int, TSymEntry]
+  keys: Map[Int, String]
+  lookups: TirLookups
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
-  TirLowerEnv(pkg = "", callees = newMap())
+  TirLowerEnv(pkg = "", callees = newMap(), entries = newMap(), keys = newMap(), lookups = noTirLookups())
 }
 
 /// What came of lowering a unit's functions from TIR.
@@ -130,9 +151,7 @@ func dottedOfJvmPath(path: in String): String {
 /// The callable symbols of the unit's package: each top-level function that no other of the same name overloads,
 /// looked up as `<jvm package path>/<name>` through `lookup`, which answers from the code generator's signature
 /// registry.
-pub func buildTirLowerEnv(
-  unit: in TirUnitInput, pkgPath: in String, lookup: in (String) -> Option[TirCallee]
-): TirLowerEnv {
+pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in TirLookups): TirLowerEnv {
   val counts: Map[String, Int] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -153,7 +172,7 @@ pub func buildTirLowerEnv(
         case Some(n) -> {
           val unique = match mapGet(counts, n.name) { case Some(k) -> k == 1; case None -> false }
           if unique {
-            match lookup(pkgPath + "/" + n.name) {
+            match lookups.callee(pkgPath + "/" + n.name) {
               case Some(cl) -> callees.add(f.sym.id, cl)
               case None -> ()
             }
@@ -164,7 +183,17 @@ pub func buildTirLowerEnv(
       case None -> ()
     }
   }
-  TirLowerEnv(pkg = dottedOfJvmPath(pkgPath), callees = callees)
+  val entries: Map[Int, TSymEntry] = newMap()
+  for en in unit.pkg.symbols {
+    entries.add(en.sym.id, en)
+  }
+  TirLowerEnv(
+    pkg = dottedOfJvmPath(pkgPath),
+    callees = callees,
+    entries = entries,
+    keys = unit.names,
+    lookups = lookups
+  )
 }
 
 /// Whether the JVM TIR lowering is on: `lyric build --target jvm --via-tir` sets `LYRIC_JVM_VIA_TIR=1`.
@@ -230,6 +259,86 @@ pub func jvmTypeOfTy(t: in Ty): Option[JvmType] {
       case TPUnit -> Some(value = JVoid)
     }
     case _ -> None
+  }
+}
+
+func dottedToPath(dotted: in String): String {
+  var res = ""
+  var i = 0
+  while i < dotted.length {
+    if dotted[i] == '.' {
+      res = res + "/"
+    } else {
+      res = res + dotted.substring(i, 1)
+    }
+    i = i + 1
+  }
+  res
+}
+
+/// The JVM class of a record of the unit, `Pkg/Name`, from the DefPath key `Pkg::Name`; `None` for a symbol that is not a
+/// record of the unit (a type of another package, a union, an enum, an opaque type).
+func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.entries, sym.id) {
+    case None -> None
+    case Some(en) -> if not en.isRecord {
+      None
+    } else {
+      match mapGet(env.keys, sym.id) {
+        case None -> None
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> None
+          case Some(sep) -> {
+            val name = Str.substring(key, sep + 2)
+            if Str.contains(name, "::") {
+              return None
+            }
+            val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name
+            if env.lookups.isOpaque(cls) {
+              None
+            } else {
+              Some(value = cls)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
+/// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
+pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
+  match t {
+    case TNamed(sym, args) -> match recordClassOf(env, sym) {
+      case Some(cls) -> if args.count == 0 {
+        Some(value = JRef(className = cls))
+      } else {
+        Some(value = objectJvm())
+      }
+      case None -> None
+    }
+    case _ -> jvmTypeOfTy(t)
+  }
+}
+
+func objectJvm(): JvmType {
+  JRef(className = "java/lang/Object")
+}
+
+/// A value of JVM type `from` where `to` is wanted: a reference passed where a class is wanted is cast to it (the
+/// types the nodes carry say the cast holds), a primitive must already be the same primitive.
+func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
+  if typeDescriptor(from) == typeDescriptor(to) {
+    return
+  }
+  match to {
+    case JRef(cls) -> match from {
+      case JRef(_) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+      case JArray(_) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+      case _ -> fail(c, what + " of a primitive where a reference is stored")
+    }
+    case _ -> fail(c, what + " whose representation is not the destination's")
   }
 }
 
@@ -740,13 +849,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           for a in args {
             match a {
               case TArgIn(v) -> {
-                match jvmTypeOfTy(v.ty) {
-                  case Some(jt) -> if typeDescriptor(jt) != typeDescriptor(cl.params[ai]) {
-                    fail(c, "an argument whose type is not the parameter's")
-                  }
+                lowerExpr(c, v)
+                match jvmTyOf(c.env, v.ty) {
+                  case Some(jt) -> adaptTo(c, jt, cl.params[ai], "an argument")
                   case None -> fail(c, "an argument of type " + renderTy(v.ty))
                 }
-                lowerExpr(c, v)
               }
               case _ -> fail(c, "an out or inout argument")
             }
@@ -759,6 +866,239 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     case Interface(_, _, _, _) -> fail(c, "an interface call")
     case Indirect(_) -> fail(c, "a call through a function value")
     case Extern(_) -> fail(c, "a host call")
+  }
+}
+
+/// The class and fields of the record a value of type `t` is an instance of, when it is a record of the unit the code
+/// generator has laid out.
+func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
+  match t {
+    case TNamed(sym, args) -> match recordClassOf(c.env, sym) {
+      case None -> {
+        fail(c, what + " of " + renderTy(t))
+        None
+      }
+      case Some(cls) -> match c.env.lookups.layout(cls) {
+        case None -> {
+          fail(c, what + " of " + cls + ", which has no layout")
+          None
+        }
+        case Some(fields) -> Some(
+          value = RecInfo(
+            cls = cls,
+            fields = fields,
+            applied = args.count > 0
+          )
+        )
+      }
+    }
+    case _ -> {
+      fail(c, what + " of " + renderTy(t))
+      None
+    }
+  }
+}
+
+record RecInfo {
+  cls: String
+  fields: List[TirField]
+  applied: Bool
+}
+
+func fieldDescriptors(fields: in List[TirField]): List[JvmType] {
+  val res: List[JvmType] = newList()
+  for f in fields {
+    res.add(unitStorageType(f.ty))
+  }
+  res
+}
+
+/// Lowers the receiver of a field access to the record class: a generic application is an `Object` on the stack.
+func lowerRecordRecv(c: in LCtx, recv: in TExpr, info: in RecInfo): Unit {
+  lowerExpr(c, recv)
+  if info.applied {
+    emit(c, LCheckcast(className = info.cls))
+  }
+}
+
+/// `new C(values)`: the field values are evaluated and spilled first, so no branch target falls between `new` and its
+/// constructor call.
+func emitNewRecord(c: in LCtx, info: in RecInfo, slots: in List[Int]): Unit {
+  emit(c, LNew(className = info.cls))
+  emit(c, LDup)
+  var i = 0
+  for f in info.fields {
+    emitLoad(c, slots[i], f.ty)
+    i = i + 1
+  }
+  emit(c, LInvokespecial(owner = info.cls, name = "<init>", params = fieldDescriptors(info.fields), ret = JVoid))
+}
+
+/// Lowers `value` for the slot of a field of JVM type `slotTy` and spills it to a fresh slot.
+func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in List[Int]): Unit {
+  match jvmTyOf(c.env, value.ty) {
+    case None -> fail(c, "a field value of type " + renderTy(value.ty))
+    case Some(vt) -> {
+      match vt {
+        case JVoid -> {
+          fail(c, "a Unit field")
+          return
+        }
+        case _ -> ()
+      }
+      lowerExpr(c, value)
+      adaptTo(c, vt, slotTy, "a field value")
+      val slot = allocTemp(c, slotTy)
+      emitStore(c, slot, slotTy)
+      slots.add(slot)
+    }
+  }
+}
+
+func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
+  val info = match recordOf(c, e.ty, "a construction") { case Some(i) -> i; case None -> return }
+  if info.fields.count != fields.count {
+    fail(c, "a construction with " + toString(fields.count) + " of " + toString(info.fields.count) + " fields")
+    return
+  }
+  val slots: List[Int] = newList()
+  var i = 0
+  for f in fields {
+    spillFieldValue(c, f, info.fields[i].ty, slots)
+    i = i + 1
+  }
+  if c.failures.count == 0 {
+    emitNewRecord(c, info, slots)
+  }
+}
+
+func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
+  val info = match recordOf(c, recv.ty, "a field read") { case Some(i) -> i; case None -> return }
+  if f.index < 0 or f.index >= info.fields.count {
+    fail(c, "a field read outside the layout")
+    return
+  }
+  lowerRecordRecv(c, recv, info)
+  emit(c, LGetfield(owner = info.cls, name = f.name, t = info.fields[f.index].ty))
+}
+
+func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
+  val info = match recordOf(c, e.ty, "a copy") { case Some(i) -> i; case None -> return }
+  lowerRecordRecv(c, base, info)
+  val baseTy = JRef(className = info.cls)
+  val baseSlot = allocTemp(c, baseTy)
+  emitStore(c, baseSlot, baseTy)
+  // The updates run in source order, after the base.
+  val updated: Map[Int, Int] = newMap()
+  for u in updates {
+    if u.field.index < 0 or u.field.index >= info.fields.count {
+      fail(c, "a copy of a field outside the layout")
+      return
+    }
+    val one: List[Int] = newList()
+    spillFieldValue(c, u.value, info.fields[u.field.index].ty, one)
+    if one.count == 1 {
+      updated.add(u.field.index, one[0])
+    }
+  }
+  val slots: List[Int] = newList()
+  var i = 0
+  for fld in info.fields {
+    match mapGet(updated, i) {
+      case Some(sl) -> slots.add(sl)
+      case None -> {
+        emitLoad(c, baseSlot, baseTy)
+        emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        val sl = allocTemp(c, fld.ty)
+        emitStore(c, sl, fld.ty)
+        slots.add(sl)
+      }
+    }
+    i = i + 1
+  }
+  if c.failures.count == 0 {
+    emitNewRecord(c, info, slots)
+  }
+}
+
+/// `recv.field = value`: the receiver is on the stack before the value, as `putfield` wants.
+func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr): Unit {
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      fail(c, "a compound assignment to a field")
+      return
+    }
+  }
+  val info = match recordOf(c, recv.ty, "a field assignment") { case Some(i) -> i; case None -> return }
+  if f.index < 0 or f.index >= info.fields.count {
+    fail(c, "a field assignment outside the layout")
+    return
+  }
+  val slotTy = info.fields[f.index].ty
+  lowerRecordRecv(c, recv, info)
+  match jvmTyOf(c.env, value.ty) {
+    case None -> fail(c, "a field value of type " + renderTy(value.ty))
+    case Some(vt) -> {
+      lowerExpr(c, value)
+      adaptTo(c, vt, slotTy, "a field value")
+      emit(c, LPutfield(owner = info.cls, name = f.name, t = slotTy))
+    }
+  }
+}
+
+func boxOf(t: in JvmType): Option[LInsn] {
+  match t {
+    case JInt -> Some(value = LBoxInt)
+    case JLong -> Some(value = LBoxLong)
+    case JFloat -> Some(value = LBoxFloat)
+    case JDouble -> Some(value = LBoxDouble)
+    case JBoolean -> Some(value = LBoxBool)
+    case JByte -> Some(value = LBoxByte)
+    case JChar -> Some(value = LBoxChar)
+    case JShort -> Some(value = LBoxShort)
+    case _ -> None
+  }
+}
+
+/// The boxed class and the unboxing instruction of a primitive.
+func unboxOf(t: in JvmType): Option[(String, LInsn)] {
+  match t {
+    case JInt -> Some(value = ("java/lang/Integer", LUnboxInt))
+    case JLong -> Some(value = ("java/lang/Long", LUnboxLong))
+    case JFloat -> Some(value = ("java/lang/Float", LUnboxFloat))
+    case JDouble -> Some(value = ("java/lang/Double", LUnboxDouble))
+    case JBoolean -> Some(value = ("java/lang/Boolean", LUnboxBool))
+    case JByte -> Some(value = ("java/lang/Byte", LUnboxByte))
+    case JChar -> Some(value = ("java/lang/Character", LUnboxChar))
+    case JShort -> Some(value = ("java/lang/Short", LUnboxShort))
+    case _ -> None
+  }
+}
+
+/// `CvErase` and `CvUnerase` (D931): the value of the node's type crosses an erased `Object` slot.  A primitive is
+/// boxed on the way in and checked and unboxed on the way out, a reference is cast to the class of its type on the way out.
+func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Unit {
+  lowerExpr(c, inner)
+  match jvmTyOf(c.env, e.ty) {
+    case None -> fail(c, "an erased value of type " + renderTy(e.ty))
+    case Some(jt) -> if erase {
+      match boxOf(jt) {
+        case Some(b) -> emit(c, b)
+        case None -> ()
+      }
+    } else {
+      match unboxOf(jt) {
+        case Some((cls, ub)) -> {
+          emit(c, LCheckcast(className = cls))
+          emit(c, ub)
+        }
+        case None -> match jt {
+          case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+          case _ -> ()
+        }
+      }
+    }
   }
 }
 
@@ -778,6 +1118,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvFromNever -> lowerExpr(c, inner)
+    case CvErase -> lowerErasure(c, e, true, inner)
+    case CvUnerase -> lowerErasure(c, e, false, inner)
     case _ -> fail(c, "a conversion")
   }
 }
@@ -840,7 +1182,7 @@ func hasValue(t: in Ty): Bool {
 
 func popValue(c: in LCtx, t: in Ty): Unit {
   if hasValue(t) {
-    match jvmTypeOfTy(t) {
+    match jvmTyOf(c.env, t) {
       case Some(jt) -> if isWide(jt) { emit(c, LPop2) } else { emit(c, LPop) }
       case None -> fail(c, "a value of type " + renderTy(t))
     }
@@ -879,7 +1221,8 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       }
       emitStore(c, slot, t)
     }
-    case _ -> fail(c, "an assignment to a field, element or global")
+    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
+    case _ -> fail(c, "an assignment to an element or global")
   }
 }
 
@@ -893,7 +1236,7 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
         }
         case None -> ()
       }
-      val jt = match jvmTypeOfTy(decl.ty) {
+      val jt = match jvmTyOf(c.env, decl.ty) {
         case Some(t) -> t
         case None -> {
           fail(c, "a local of type " + renderTy(decl.ty))
@@ -1020,7 +1363,7 @@ func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): 
   if not isStringTy(scrut.ty) {
     val k = match primOf(c, scrut.ty, "a match") { case Some(k) -> k; case None -> return }
   }
-  val jt = match jvmTypeOfTy(scrut.ty) { case Some(t) -> t; case None -> return }
+  val jt = match jvmTyOf(c.env, scrut.ty) { case Some(t) -> t; case None -> return }
   lowerExpr(c, scrut)
   val slot = allocTemp(c, jt)
   emitStore(c, slot, jt)
@@ -1134,7 +1477,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
   match s.kind {
     case TsLet(pat, init) -> lowerPatBind(c, pat, init)
     case TsVar(decl, init) -> {
-      val jt = match jvmTypeOfTy(decl.ty) {
+      val jt = match jvmTyOf(c.env, decl.ty) {
         case Some(t) -> t
         case None -> {
           fail(c, "a local of type " + renderTy(decl.ty))
@@ -1270,6 +1613,9 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
+    case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
+    case XField(recv, f) -> lowerField(c, e, recv, f)
+    case XCopy(base, updates) -> lowerCopy(c, e, base, updates)
     case _ -> fail(c, "expression " + exprKindName(e))
   }
 }
@@ -1333,7 +1679,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
   if fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0 or hasBarrier(fn) {
     return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
   }
-  val retTy = match jvmTypeOfTy(fn.ret) {
+  val retTy = match jvmTyOf(env, fn.ret) {
     case Some(t) -> t
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
   }
@@ -1356,7 +1702,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
       case TMIn -> ()
       case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter"))
     }
-    val jt = match jvmTypeOfTy(p.local.ty) {
+    val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
     }

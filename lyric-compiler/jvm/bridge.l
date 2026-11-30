@@ -1855,7 +1855,9 @@ func refreshCaseFieldDefaultsJvm(
 func jvmTirUnits(built: in List[TirBuild.PackageBuild], census: in TirLower.TirCensus): List[TirLower.TirUnitInput] {
   val res: List[TirLower.TirUnitInput] = newList()
   if built.count > 0 {
-    res.add(TirLower.TirUnitInput(pkg = built[0].pkg, names = built[0].names, census = census))
+    // The erasure pass (docs/70 section 7.3, D931) marks every crossing of an erased slot before the lowering.
+    val erased = pipeEraseTir(built)
+    res.add(TirLower.TirUnitInput(pkg = erased[0].pkg, names = erased[0].names, census = census))
   }
   res
 }

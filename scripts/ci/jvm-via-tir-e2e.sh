@@ -50,4 +50,6 @@ check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n600000000
 check_fixture strings "9 of 9" 'Hello, world\nabab\nneg\nzero\npos:7\n01234\nfallback\nfirst\nshort\nabcd!\ntrue\nfalse\n4,3,1,\n'
 # Interpolation, `match` on strings, `toString` of Bool, Char and Long, ordering (D933).
 check_fixture text "5 of 5" 'n=7 s=q!\n2\n0\nok=true c=x big=9000000000\n-1\n0\n1\n'
+# Records (D934): construction, field reads, nested records, `.copy`, assignment to a `var` field.
+check_fixture records "8 of 8" '7\n17\nhi ann\n42\n14\n10\n'
 echo "jvm via-TIR e2e: ok"
