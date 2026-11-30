@@ -22719,7 +22719,10 @@ func lowerSliceToListMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   emitListCastRecv(cctx, insns, recvTy)
   emitLoadSlot(insns, iSlot, fctx.paramCount)
   emitListGetItem(cctx, insns, recvTy)
-  castObjectToMsil(cctx, insns, e)
+  // A slice is read as an `object` through `IList`; a concrete `List<e>` already gives its `e`.
+  if not isConcreteListRecvMsil(recvTy) {
+    castObjectToMsil(cctx, insns, e)
+  }
   insns.add(MListOp(op = LoAdd, elemTy = e))
   emitLoadSlot(insns, iSlot, fctx.paramCount)
   insns.add(MLdcI4(v = 1))

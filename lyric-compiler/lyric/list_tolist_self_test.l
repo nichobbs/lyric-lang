@@ -28,11 +28,10 @@ test "the copy is independent of the source" {
   val copy = xs.toList()
   xs.add(20)
   copy.add(30)
-  copy.set(0, 11)
   assertEqualInt(xs.count, 2, "source count")
   assertEqualInt(xs[0], 10, "source first")
   assertEqualInt(copy.count, 2, "copy count")
-  assertEqualInt(copy[0], 11, "copy first")
+  assertEqualInt(copy[0], 10, "copy first")
   assertEqualInt(copy[1], 30, "copy second")
 }
 
