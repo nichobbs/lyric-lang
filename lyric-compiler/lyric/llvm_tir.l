@@ -83,6 +83,9 @@ pub record TirUnitInput {
   /// instances unit after its own, as `tir[1]`.
   instances: List[TirMono.InstanceInfo] = newList()
   instCases: Map[Int, List[SymbolId]] = newMap()
+  /// On the same unit: the impl methods with type parameters of their own, one row per (interface instance, method,
+  /// closed type arguments, implementor) (D901).  The vtable of an implementor has a slot for each row of its interface.
+  implMethodInsts: List[TirMono.ImplMethodInst] = newList()
   /// On the instances unit: the non-generic top-level functions of every package of the bundle, which a unit that
   /// carries another package's generic (D273) lowers a private helper of from: the AST path copies the helper into the
   /// asking package as `__priv_<Pkg>_<name>__copy`, and its TIR is the original function's.
@@ -463,6 +466,8 @@ pub record TirIfaceMethod {
   plain: Bool
   /// The result type of an `async` method: its vtable slot returns the task handle, awaited at the call.
   asyncElem: Option[NType] = None
+  /// The vtable slot of a method with type parameters at one argument list, when `methods` does not hold it.
+  slotOverride: Int = -1
 }
 
 /// An interface as the code generator laid it out: the heap box pointer (`{ header, obj,
@@ -473,11 +478,30 @@ pub record TirIfaceLayout {
   vtTy: NType
   dtor: String
   methods: List[TirIfaceMethod]
+  /// The vtable slots after `methods`, one per (method with type parameters, closed type arguments) the program calls
+  /// through the interface (N0007): `<method>|<arguments>`, see `tirGenericSlotKey`.
+  genericSlots: List[String] = newList()
+}
+
+/// The name of the vtable slot for the call of the interface method `method` at the closed type arguments `targs`.
+pub func tirGenericSlotKey(method: in String, targs: in List[Ty]): String {
+  var acc = method + "|"
+  var i = 0
+  while i < targs.count {
+    if i > 0 {
+      acc = acc + ","
+    }
+    acc = acc + renderTy(targs[i])
+    i = i + 1
+  }
+  acc
 }
 
 pub record TirIfaceMethodRef {
   ifaceId: Int
+  /// The method's vtable slot; -1 for a method with type parameters of its own, whose slots are `genericSlots`.
   slot: Int
+  name: String = ""
 }
 
 /// A list scan the lowering needs: its key in `TirLowerEnv.scans`, the kind (`indexOf`,
@@ -3349,10 +3373,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
     }
     case Indirect(fnValue) -> lowerIndirect(c, e, fnValue, args)
-    case Interface(_, ifaceArgs, method, targs) -> if ifaceArgs.count > 0 or targs.count > 0 {
+    case Interface(_, ifaceArgs, method, targs) -> if ifaceArgs.count > 0 {
       unsupported(c, "a generic interface method")
     } else {
-      lowerIfaceCall(c, e, method, args)
+      lowerIfaceCall(c, e, method, targs, args)
     }
     case _ -> unsupported(c, "a call through " + calleeKind(callee))
   }
@@ -6336,7 +6360,7 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
 
 /// A call of a plain interface method: the erased object and the vtable come out of the box, the
 /// vtable slot holds the method, which takes the object as `i8*` and then the arguments.
-func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, args: in List[TArg]): Val {
+func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List[Ty], args: in List[TArg]): Val {
   val mr = match mapGet(c.env.ifaceMethods, method.id) {
     case Some(x) -> x
     case None -> return unsupported(c, "an interface method with no slot")
@@ -6345,13 +6369,52 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, args: in List[
     case Some(x) -> x
     case None -> return unsupported(c, "an interface with no layout")
   }
-  val m = il.methods[mr.slot]
+  // A method with type parameters of its own has one slot per closed argument list the program calls it at (N0007);
+  // its parameter and result types are the call's, which equal the instance's (the verifier checks the call against
+  // the instantiated signature).
+  val m = if mr.slot >= 0 {
+    il.methods[mr.slot]
+  } else {
+    val gk = tirGenericSlotKey(mr.name, targs)
+    var gi = -1
+    var gj = 0
+    while gj < il.genericSlots.count {
+      if il.genericSlots[gj] == gk {
+        gi = gj
+      }
+      gj = gj + 1
+    }
+    if gi < 0 {
+      return unsupported(c, "the interface method " + gk + " has no vtable slot")
+    }
+    val pts: List[NType] = newList()
+    var ai = 1
+    while ai < args.count {
+      match args[ai] {
+        case TArgIn(v) -> match tyToN(c.env, v.ty) {
+          case Some(t) -> pts.add(t)
+          case None -> return unsupported(c, "an interface argument of " + renderTy(v.ty))
+        }
+        case _ -> return unsupported(c, "an out argument of an interface method")
+      }
+      ai = ai + 1
+    }
+    val rt = match e.ty {
+      case TPrim(TPUnit) -> NVoid
+      case _ -> match tyToN(c.env, e.ty) {
+        case Some(t) -> t
+        case None -> return unsupported(c, "an interface result of " + renderTy(e.ty))
+      }
+    }
+    TirIfaceMethod(name = mr.name, paramTys = pts, retTy = rt, plain = true, slotOverride = il.methods.count + gi)
+  }
   if not m.plain {
     return unsupported(c, "the interface method " + m.name)
   }
   if args.count != m.paramTys.count + 1 {
     return unsupported(c, "the interface method " + m.name + " with " + toString(args.count) + " arguments")
   }
+  val slotIdx = if m.slotOverride >= 0 { m.slotOverride } else { mr.slot }
   val vals: List[Val] = newList()
   for a in args {
     match a {
@@ -6391,7 +6454,7 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, args: in List[
   val fnSlot = tmp(c)
   val mi: List[NArg] = newList()
   mi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
-  mi.add(NArg(ty = NI32, value = NLitInt(v = mr.slot.toLong(), ty = NI32)))
+  mi.add(NArg(ty = NI32, value = NLitInt(v = slotIdx.toLong(), ty = NI32)))
   c.insns.add(NGEP(dest = fnSlot, ty = il.vtTy, ptr = NLocal(name = vtbl), indices = mi))
   val fnRaw = tmp(c)
   c.insns.add(NLoad(dest = fnRaw, ty = i8ptr(), ptr = NLocal(name = fnSlot)))

@@ -288,6 +288,20 @@ record NIfaceInfo {
   // omitted arguments (#7985).
   methodParamNames: List[List[String]]
   methodParamDefaults: List[List[Option[Expr]]]
+  // The vtable slots after the methods' own, one per (method with type parameters, closed type arguments) a
+  // call through the interface names (N0007), as `LlvmTir.tirGenericSlotKey`.
+  genericSlots: List[String] = newList()
+}
+
+/// A vtable whose generic-method slots are filled once the impl methods they name are lowered (N0007).
+record PendingGenericVt {
+  gname: String
+  pkg: String
+  recordName: String
+  recIr: String
+  selfPtrTy: NType
+  ifaceName: String
+  info: NIfaceInfo
 }
 
 /// Registered (non-generic) union type: cases plus the payload area
@@ -517,6 +531,10 @@ record Ctx {
   /// call into another unit, or from a function the monomorphised bundle does not list, finds its checker here.
   tirOnlyDecls: Map[Int, Tir.TFnDecl] = newMap()
   tirOnlyKeys: Map[Int, String] = newMap()
+  /// The vtable slots of each non-generic interface (by key) that stand for a method with type parameters of its
+  /// own at one argument list (N0007), and the vtables waiting to fill them.
+  genericIfaceSlots: Map[String, List[String]] = newMap()
+  pendingGenericVts: List[PendingGenericVt] = newList()
   genericDeclPkg: Map[String, String]
   caseToGenericUnion: Map[String, String]
   // Module accumulators for lazy instantiation: type definitions and
@@ -18169,6 +18187,8 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
     tirOnlyFns = mod.tirOnlyFns,
     tirOnlyDecls = mod.tirOnlyDecls,
     tirOnlyKeys = mod.tirOnlyKeys,
+    genericIfaceSlots = mod.genericIfaceSlots,
+    pendingGenericVts = mod.pendingGenericVts,
     genericDeclPkg = mod.genericDeclPkg,
     caseToGenericUnion = mod.caseToGenericUnion,
     moduleTypeDefs = mod.moduleTypeDefs,
@@ -19325,7 +19345,8 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
     structTy = ifaceBoxStructType(info),
     vtTy = ifaceVtStructType(info),
     dtor = ifaceBoxDtorName(info),
-    methods = ms
+    methods = ms,
+    genericSlots = info.genericSlots
   )
 }
 
@@ -20114,9 +20135,16 @@ func tirUnitMaps(
                   case Some(open) -> match mapGet(ifaceIdByName, pkg + "." + owner) {
                     case Some(ifaceId) -> match mapGet(ifaceInfoById, ifaceId) {
                       case Some(info) -> {
-                        val slot = ifaceMethodSlot(info, Str.substring(after, 0, open))
+                        val mname = Str.substring(after, 0, open)
+                        val slot = ifaceMethodSlot(info, mname)
                         if slot >= 0 {
                           ifaceMethods.add(id, LlvmTir.TirIfaceMethodRef(ifaceId = ifaceId, slot = slot))
+                        } else {
+                          for gs in info.genericSlots {
+                            if Str.startsWith(gs, mname + "|") and not ifaceMethods.containsKey(id) {
+                              ifaceMethods.add(id, LlvmTir.TirIfaceMethodRef(ifaceId = ifaceId, slot = -1, name = mname))
+                            }
+                          }
                         }
                       }
                       case None -> ()
@@ -20543,6 +20571,128 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   maps.fnNames.add(fsym, inst.irName)
   true
+}
+
+/// The vtables of the implementors of an interface with methods that have type parameters of their own (N0007): each
+/// slot after the methods' own holds the impl member `Tir.Mono` instantiated for that argument list, lowered here from
+/// its TIR under a name of the implementor, the interface, the method and the slot.  The slots' function types come
+/// from the lowered instance, so the constants are written after every function is lowered.
+func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: in Map[String, TirUnitMaps]): Unit {
+  if ctx.pendingGenericVts.count == 0 {
+    return
+  }
+  var inst: Option[LlvmTir.TirUnitInput] = None
+  for u in units {
+    if u.tir.count > 1 and u.tir[1].implMethodInsts.count > 0 and not isSomeInput(inst) {
+      inst = Some(value = u.tir[1])
+    }
+  }
+  val ti = match inst { case Some(x) -> x; case None -> return }
+  var genericVtFnCount = 0
+  for pv in ctx.pendingGenericVts {
+    val info = pv.info
+    var init = ifaceVtableInitStr(ctx, pv.pkg, pv.recordName, pv.selfPtrTy, pv.ifaceName, info)
+    init = Str.substring(init, 0, init.length - 2)
+    var first = info.methodNames.count == 0
+    for gs in info.genericSlots {
+      var slotStr = "i8* null"
+      for r in ti.implMethodInsts {
+        val ik = match mapGet(ti.names, r.iface.id) { case Some(k) -> Str.replace(k, "::", "."); case None -> "" }
+        val mk = match mapGet(ti.names, r.method.id) { case Some(k) -> k; case None -> "" }
+        val bare = match Str.indexOf(mk, "(") { case Some(o) -> Str.substring(mk, 0, o); case None -> mk }
+        val mname = match Str.lastIndexOf(bare, "::") { case Some(i) -> Str.substring(bare, i + 2); case None -> bare }
+        val tgt = match r.target {
+          case TNamed(sym, _) -> match mapGet(ti.names, sym.id) {
+            case Some(k) -> Str.replace(k, "::", ".")
+            case None -> ""
+          }
+          case _ -> ""
+        }
+        if ik == info.key and tgt == pv.recIr and LlvmTir.tirGenericSlotKey(mname, r.typeArgs) == gs {
+          var decl: Option[Tir.TFnDecl] = None
+          for fd in ti.pkg.funcs {
+            if fd.sym.id == r.fn.id {
+              decl = Some(value = fd)
+            }
+          }
+          val d = match decl {
+            case Some(x) -> x
+            case None -> panic(
+              "error[N0007]: native codegen failed: the instance of " + pv.ifaceName + "." + mname +
+                " for " +
+                pv.recordName +
+                " has no TIR body"
+            )
+          }
+          val maps = match mapGet(mapsByPkg, pv.pkg) {
+            case Some(m) -> m
+            case None -> panic("error[N0007]: native codegen failed: no TIR layout for the package " + pv.pkg)
+          }
+          val fname = pv.recIr + "." + pv.ifaceName + "." + mname + "__g" + toString(genericVtFnCount)
+          genericVtFnCount = genericVtFnCount + 1
+          if not maps.fnNames.containsKey(d.sym.id) {
+            maps.fnNames.add(d.sym.id, fname)
+          }
+          match lowerWithTuples(ctx, maps, d) {
+            case Err(f) -> panic(
+              "error[N0007]: native codegen failed: the instance " + gs + " of " + pv.recIr + " does not lower: " +
+                f.reason
+            )
+            case Ok(l) -> {
+              for g in l.globals {
+                ctx.globals.add(g)
+              }
+              for xf in l.extraFns {
+                ctx.moduleFns.add(xf)
+              }
+              for cd in l.closures {
+                ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
+                if cd.dtor.length > 0 {
+                  ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
+                }
+              }
+              ctx.moduleFns.add(
+                NFunc(
+                  name = fname,
+                  params = l.fn.params,
+                  retTy = l.fn.retTy,
+                  isPublic = false,
+                  isExtern = false,
+                  body = l.fn.body,
+                  attributes = l.fn.attributes
+                )
+              )
+              val pts: List[NType] = newList()
+              for pp in l.fn.params {
+                pts.add(pp.ty)
+              }
+              slotStr = "i8* bitcast (" + nTypeToIrString(NFnPtr(params = pts, ret = l.fn.retTy)) + " @" + quoteIrIdent(fname) +
+                " to i8*)"
+            }
+          }
+        }
+      }
+      init = init + (if first { " " } else { ", " }) + slotStr
+      first = false
+    }
+    init = init + " }"
+    ctx.globals.add(
+      NGlobalDef(
+        name = pv.gname,
+        linkage = "internal constant",
+        tyStr = nTypeToIrString(ifaceVtStructType(info)),
+        initStr = init,
+        align = 8
+      )
+    )
+  }
+}
+
+func isSomeInput(o: in Option[LlvmTir.TirUnitInput]): Bool {
+  match o {
+    case Some(_) -> true
+    case None -> false
+  }
 }
 
 /// Lower `d`; tuples are synthesised records, so a lowering that finds a tuple layout missing
@@ -21058,6 +21208,7 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
   var mainRet = NVoid
   var mainIr = ""
   var mainIsAsync = false
+  val mapsByPkg: Map[String, TirUnitMaps] = newMap()
   var ui = 0
   while ui < units.count {
     val u = units[ui]
@@ -21144,6 +21295,9 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
         None
       }
       fns.add(match viaTir { case Some(f) -> f; case None -> lowerFunction(ctx, u.pkgName, fn, irName) })
+      if not mapsByPkg.containsKey(u.pkgName) {
+        mapsByPkg.add(u.pkgName, tirMaps)
+      }
       if ui == 0 and fn.name == "main" and fn.params.count == 0 {
         mainRet = retTypeToNType(fn.ret)
         mainIr = irName
@@ -21153,6 +21307,7 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
     }
     ui = ui + 1
   }
+  finishGenericVtables(ctx, units, mapsByPkg)
   // The globals' ensure functions are referenced by every read, so they are
   // emitted for a library (no `main`) too.
   var initGlobalsIr = ""
@@ -23817,7 +23972,7 @@ pub func collectImplMethods(pkgName: in String, decl: in ImplDecl, fns: in List[
 func ifaceVtStructType(ii: in NIfaceInfo): NType {
   val fields: List[NType] = newList()
   var i = 0
-  while i < ii.methodNames.count {
+  while i < ii.methodNames.count + ii.genericSlots.count {
     fields.add(NPtr(pointee = NI8))
     i = i + 1
   }
@@ -24050,11 +24205,55 @@ func nonGenericVtableSigs(idecl: in InterfaceDecl): List[FunctionSig] {
   sigs
 }
 
+/// The vtable slots for the methods with type parameters of their own that the program calls through an interface
+/// (N0007): one per distinct `(method, closed type arguments)` row of `Tir.Mono`'s table, in the table's order,
+/// keyed by the interface.  A generic interface instance keeps none (its generic methods stay refused).
+func collectGenericIfaceSlots(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
+  for u in units {
+    if u.tir.count > 1 and u.tir[1].implMethodInsts.count > 0 {
+      val inst = u.tir[1]
+      for r in inst.implMethodInsts {
+        match mapGet(inst.names, r.iface.id) {
+          case None -> ()
+          case Some(ik) -> match mapGet(inst.names, r.method.id) {
+            case None -> ()
+            case Some(mk) -> if not Str.contains(ik, "[") {
+              val ifaceKey = Str.replace(ik, "::", ".")
+              val bare = match Str.indexOf(mk, "(") { case Some(o) -> Str.substring(mk, 0, o); case None -> mk }
+              val mname = match Str.lastIndexOf(bare, "::") { case Some(i) -> Str.substring(bare, i + 2); case None -> bare }
+              val slot = LlvmTir.tirGenericSlotKey(mname, r.typeArgs)
+              val have: List[String] = match mapGet(ctx.genericIfaceSlots, ifaceKey) {
+                case Some(l) -> l
+                case None -> {
+                  val fresh: List[String] = newList()
+                  ctx.genericIfaceSlots.add(ifaceKey, fresh)
+                  fresh
+                }
+              }
+              var seen = false
+              for h in have {
+                if h == slot {
+                  seen = true
+                }
+              }
+              if not seen {
+                have.add(slot)
+              }
+            }
+          }
+        }
+      }
+      return
+    }
+  }
+}
+
 /// Register interface box + vtable NAMES and method-name lists (phase A).
 /// Runs BEFORE records are registered so a record with an interface-typed
 /// field resolves the interface to its box type during layout (#4917), and
 /// before phase B so an interface-typed method parameter resolves there.
 func registerInterfaceNames(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
+  collectGenericIfaceSlots(ctx, units)
   var ua = 0
   while ua < units.count {
     val u = units[ua]
@@ -24134,7 +24333,11 @@ func registerInterfaceNames(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
             methodParamByRef = newList(),
             methodParamSelfByRef = newList(),
             methodParamNames = mparamNames,
-            methodParamDefaults = mparamDefaults
+            methodParamDefaults = mparamDefaults,
+            genericSlots = match mapGet(ctx.genericIfaceSlots, qualified) {
+              case Some(l) -> l
+              case None -> newList()
+            }
           )
           registerIfaceInfo(ctx, u.pkgName, idecl.name, info)
         }
@@ -24214,12 +24417,13 @@ func registerInterfaceTypes(
             methodParamByRef = pByRef,
             methodParamSelfByRef = pSelfByRef,
             methodParamNames = pre.methodParamNames,
-            methodParamDefaults = pre.methodParamDefaults
+            methodParamDefaults = pre.methodParamDefaults,
+            genericSlots = pre.genericSlots
           )
           registerIfaceInfo(ctx, u.pkgName, idecl.name, info)
           val vtFields: List[NType] = newList()
           var vf = 0
-          while vf < info.methodNames.count {
+          while vf < info.methodNames.count + info.genericSlots.count {
             vtFields.add(NPtr(pointee = NI8))
             vf = vf + 1
           }
@@ -24695,7 +24899,30 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                     case Some(ri) -> {
                       val selfPtrTy = recPtrType(ri)
                       val gname = ifaceVtableGlobalName(ri.irName, info)
-                      if not ctx.ifaceVtables.containsKey(ri.irName + "|" + info.key) {
+                      if info.genericSlots.count > 0 {
+                        if ri.byValue or ctx.protectedRecNames.containsKey(u.pkgName + "." + recordName) {
+                          panic(
+                            "error[N0007]: native codegen failed: the interface '" + info.key +
+                              "' has methods with type parameters of their own, which a by-value or protected implementer ('" +
+                              recordName +
+                              "') does not support yet for --target native"
+                          )
+                        }
+                        if not ctx.ifaceVtables.containsKey(ri.irName + "|" + info.key) {
+                          ctx.ifaceVtables.add(ri.irName + "|" + info.key, gname)
+                          ctx.pendingGenericVts.add(
+                            PendingGenericVt(
+                              gname = gname,
+                              pkg = u.pkgName,
+                              recordName = recordName,
+                              recIr = ri.irName,
+                              selfPtrTy = selfPtrTy,
+                              ifaceName = ifaceName,
+                              info = info
+                            )
+                          )
+                        }
+                      } else if not ctx.ifaceVtables.containsKey(ri.irName + "|" + info.key) {
                         val initStr = if ri.byValue {
                           byValueVtableInitStr(ctx, nonGenericImplIrs(u.pkgName, recordName, ifaceName, info), ri, info, fns)
                         } else {
