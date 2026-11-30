@@ -19738,17 +19738,33 @@ func registerTirInstanceFns(
   for ii in inst.instances {
     byInst.add(ii.inst.id, ii)
   }
-  // The AST monomorphiser names a specialisation after the bare spelling of its arguments, so two
-  // instances over same-named types of different packages (`heading[A.Msg]`, `heading[B.Msg]`) get one
-  // name and share one AST copy.  Such a name stands for neither instance: both are instantiated on
-  // demand under names built from the full type layouts (`ensureFnInst`), which differ.
+  // The AST monomorphiser names a specialisation after the bare spelling of its arguments (`heading__Msg`) and
+  // puts the copy in the package that asks for it, so two instances over same-named types of different packages
+  // share a name and each package has its own copy.  A unit's copy is lowered from the instance the unit's own
+  // code calls: with one such instance the name stands for it, with none the name is harmless, and with two (a real
+  // collision inside one package) it stands for neither.
+  val unitCalls: Map[Int, Bool] = newMap()
+  for uf in inputs[0].pkg.funcs {
+    match uf.body {
+      case Some(b) -> {
+        for cid in LlvmTir.tirDirectCalleeIds(b) {
+          if not unitCalls.containsKey(cid) {
+            unitCalls.add(cid, true)
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
   val nameUses: Map[String, Int] = newMap()
   for f in inst.pkg.funcs {
     match mapGet(byInst, f.sym.id) {
       case None -> ()
-      case Some(ii) -> match tirAstInstName(names, byInst, inst.names, f, ii) {
-        case None -> ()
-        case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
+      case Some(ii) -> if unitCalls.containsKey(f.sym.id) {
+        match tirAstInstName(names, byInst, inst.names, f, ii) {
+          case None -> ()
+          case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
+        }
       }
     }
   }
@@ -19784,7 +19800,7 @@ func registerTirInstanceFns(
                   }
                 }
                 val uses = match mapGet(nameUses, astName + "/" + f.params.count.toString()) { case Some(c) -> c; case None -> 0 }
-                if uses != 1 {
+                if uses > 1 or (uses == 1 and not unitCalls.containsKey(f.sym.id)) {
                   ok = false
                 }
                 if ok {

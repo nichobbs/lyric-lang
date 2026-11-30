@@ -3562,6 +3562,23 @@ func placeWritesLocal(p: in TPlace, id: in Int): Bool {
   }
 }
 
+/// The symbols a body calls directly (`Callee.Direct`), nested lambdas included.
+pub func tirDirectCalleeIds(body: in TExpr): List[Int] {
+  val ids: List[Int] = newList()
+  val w = TirWalk.newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XCall(callee, _) -> match callee { case Direct(sym, _) -> ids.add(sym.id); case _ -> () }
+        case _ -> ()
+      }
+      None
+    },
+    { e: TExpr -> e }
+  )
+  val _ = TirWalk.walkExpr(w, body)
+  ids
+}
+
 /// Whether a lambda body writes the captured local `id`.  Native closures capture by value (the AST path
 /// rejects such a lambda), so a lambda that writes one stays unsupported; one that only reads a `var` is a
 /// by-value capture of its current value.
