@@ -90,11 +90,8 @@ import Std.Path as Path
 import Std.Process as Process
 import Std.Environment as Environment
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Lexer
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -106,29 +103,21 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
+  val stdlib = Emitter.findStdlibSourcesNative()
+  if stdlib.count == 0 {
+    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
   val dir = nativeScratchDir("lyric-llvm-inout-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for an inout self-test program")
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -145,15 +134,56 @@ func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
 }
 
-/// Compile only, discarding the codegen result — used by the diagnostic
-/// case, which must panic before `lowerNativePackage`/clang ever run.
+/// Compile only, for the diagnostic cases: the front end's diagnostics (the type and mode checks) are read
+/// through `checkSourceTypesNative`, a codegen refusal through the contained `emit` diagnostic, and either is
+/// raised as a panic with its text so `assertPanicsWith` can match the code and message.
 func codegenOnly(source: in String): Unit {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    panic("test source has parse diagnostics")
+  val dir = nativeScratchDir("lyric-llvm-inout-diag")
+  val noDefines: List[String] = newList()
+  val req = Emitter.EmitRequest(
+    source = source,
+    assemblyName = "InoutDiag",
+    outputPath = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid())),
+    target = Emitter.Native,
+    packageVersion = "",
+    defines = noDefines,
+    path = "",
+    contractsEnabled = true
+  )
+  val checked = checkSourceTypesNative(
+    source,
+    Emitter.findStdlibSourcesNative(),
+    "",
+    noDefines,
+    "",
+    noDefines,
+    noDefines
+  )
+  if checked.count > 0 {
+    var text = ""
+    for ld in checked {
+      match ld.diagnostic.severity {
+        case DiagError -> {
+          text = text + "error[" + ld.diagnostic.code + "]: " + ld.diagnostic.message + "\n"
+        }
+        case _ -> ()
+      }
+    }
+    if text.length > 0 {
+      panic(text)
+    }
   }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val _ = lowerNativePackage(pkg)
+  val result = Emitter.emit(req)
+  match result.outputPath {
+    case Some(_) -> ()
+    case None -> {
+      var text = ""
+      for d in result.diagnostics {
+        text = text + d.message + "\n"
+      }
+      panic(text)
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -296,17 +326,14 @@ test "arc: inout record with a ref-typed field, mutated and wholesale-replaced" 
 // Scope cut: a loud diagnostic for an unsupported by-ref argument shape.
 // ─────────────────────────────────────────────────────────────────────────────
 test "an index-expression out/inout argument is a loud diagnostic, not a miscompile" {
-  val src = "package T\n" + "func bump(x: inout Int): Unit {\n" + "  x = x + 1\n" + "}\n" + "func main(): Int {\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func bump(x: inout Int): Unit {\n" + "  x = x + 1\n" + "}\n" +
+    "func main(): Int {\n" +
     "  var xs: List[Int] = newList()\n" +
     "  xs.add(1)\n" +
     "  bump(xs[0])\n" +
     "  xs[0]\n" +
     "}\n"
-  assertPanicsWith(
-    "index-expression inout argument",
-    "cannot pass this expression to an out/inout parameter",
-    { -> codegenOnly(src) }
-  )
+  assertPanicsWith("index-expression inout argument", "must be a mutable l-value", { -> codegenOnly(src) })
 }
 
 test "an Int local passed to an inout Long parameter is a loud diagnostic, not a silent width mismatch (#6813)" {
@@ -321,7 +348,7 @@ test "an Int local passed to an inout Long parameter is a loud diagnostic, not a
     "}\n"
   assertPanicsWith(
     "Int local against an inout Long parameter",
-    "must match the parameter's declared type exactly",
+    "must have the parameter's exact type",
     { -> codegenOnly(src) }
   )
 }
@@ -338,7 +365,7 @@ test "an Int local passed to an out Long parameter is a loud diagnostic, not a s
     "}\n"
   assertPanicsWith(
     "Int local against an out Long parameter",
-    "must match the parameter's declared type exactly",
+    "must have the parameter's exact type",
     { -> codegenOnly(src) }
   )
 }
@@ -354,7 +381,7 @@ test "a record field passed to a mismatched-type inout parameter is a loud diagn
     "}\n"
   assertPanicsWith(
     "Int field against an inout Long parameter",
-    "must match the parameter's declared type exactly",
+    "must have the parameter's exact type",
     { -> codegenOnly(src) }
   )
 }
@@ -536,7 +563,7 @@ test "an out/inout Self parameter through an interface value, heap implementer (
 test "an out/inout Self parameter through an interface value, other argument shapes (#8252)" {
   val decl = "record A {\n  n: Int\n}\n"
   val wrongType = selfIfaceSource(decl, "A", "  val k: Sw = A(n = 1)\n  var o = A(n = 2)\n  k.swapWith(o)\n  0\n")
-  assertPanicsWith("a place of the implementing type", "error[N0023] 24:14:", { -> codegenOnly(wrongType) })
+  assertPanicsWith("a place of the implementing type", "error[T0232]", { -> codegenOnly(wrongType) })
   val direct = selfIfaceSource(decl, "A", "  val k = A(n = 1)\n  var o = A(n = 2)\n  k.swapWith(o)\n  o.n\n")
   assertEqualInt(compileAndRunAsan(direct).exitCode, 3, "the same call on the implementing type")
 }
@@ -601,15 +628,15 @@ test "out/inout heap arguments to protected entries, funcs and interface impls (
     "    other = Box(name = \"fresh\" + \"!\")\n" +
     "    n = n + 1\n" +
     "  }\n" +
-    "  entry fill(self: in Self, k: out Int, s: inout String, t: inout Tag): Int {\n" +
+    "}\n" +
+    "impl Sink for Box {\n" +
+    "  func fill(self: in Self, k: out Int, s: inout String, t: inout Tag): Int {\n" +
     "    n = n + 1\n" +
     "    k = n\n" +
     "    s = s + \"f\"\n" +
     "    t = Tag(s = t.s + \"h\")\n" +
     "    n * 2\n" +
     "  }\n" +
-    "}\n" +
-    "impl Sink for Box {\n" +
     "}\n" +
     "func via(z: in Sink, s: inout String, t: inout Tag): Int {\n" +
     "  var k = 0\n" +
