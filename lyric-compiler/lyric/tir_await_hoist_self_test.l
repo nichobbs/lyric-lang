@@ -18,6 +18,7 @@ import Lyric.Tir.Build
 import Lyric.Tir.Verify
 import Lyric.Tir.Walk
 import Lyric.Tir.AwaitHoist
+import Lyric.Tir.Contracts
 
 record Hoisted {
   pb: PackageBuild
@@ -32,6 +33,17 @@ func hoistOf(src: in String): Hoisted {
   val bundle: List[PackageBuild] = newList()
   bundle.add(pb)
   Hoisted(pb = hoistAwaitsBundle(bundle)[0], before = pb, diagnostics = cr.diagnostics.count)
+}
+
+/// `src` built, its contracts lowered into the bodies, then hoisted: the order of the pipeline.
+func hoistedAfterContracts(src: in String): Hoisted {
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  val elaborated = elaborateBundle(cr.symbols.interner, bundle, true)
+  Hoisted(pb = hoistAwaitsBundle(elaborated)[0], before = elaborated[0], diagnostics = cr.diagnostics.count)
 }
 
 func assertHoisted(h: in Hoisted, what: in String): Unit {
@@ -130,4 +142,93 @@ test "a while condition with an await becomes a loop that evaluates it each turn
     "package App\nasync func more(): Bool { false }\nasync func f(): Int {\n  var n = 0\n  while await more() {\n    n = n + 1\n  }\n  n\n}\n"
   )
   assertHoisted(h, "while")
+}
+
+/// How many `await`s sit inside an `out`/`inout` argument's place: the hazard the call spine now enters.
+func awaitsInPlaces(pb: in PackageBuild): Int {
+  val acc: List[Int] = newList()
+  acc.add(0)
+  val w = newWalker(pre = { e: TExpr -> None }, post = { e: TExpr -> countPlaceAwaits(acc, e) })
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> {
+        walkExpr(w, b)
+      }
+      case None -> ()
+    }
+  }
+  acc[0]
+}
+
+func placeHasAwait(p: in TPlace): Bool {
+  match p.kind {
+    case PlField(recv, _) -> hasAwaitIn(recv)
+    case PlIndex(recv, idx, _) -> hasAwaitIn(recv) or hasAwaitIn(idx)
+    case _ -> false
+  }
+}
+
+func hasAwaitIn(e: in TExpr): Bool {
+  val found: List[Bool] = newList()
+  found.add(false)
+  val w = newWalker(pre = { x: TExpr -> None }, post = { x: TExpr -> markAwait(found, x) })
+  walkExpr(w, e)
+  found[0]
+}
+
+func markAwait(found: in List[Bool], x: in TExpr): TExpr {
+  if isAwait(x) {
+    found[0] = true
+  }
+  x
+}
+
+func countPlaceAwaits(acc: in List[Int], e: in TExpr): TExpr {
+  match e.kind {
+    case XCall(_, args) -> {
+      for a in args {
+        match a {
+          case TArgOut(p) -> if placeHasAwait(p) { acc[0] = acc[0] + 1 }
+          case TArgInout(p) -> if placeHasAwait(p) { acc[0] = acc[0] + 1 }
+          case _ -> ()
+        }
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+test "an await in an inout argument's index is bound ahead of the call (#9374)" {
+  val h = hoistOf(
+    "package App\nasync func idx(): Int { 1 }\nfunc bump(x: inout Int): Unit { x = x + 1 }\nasync func f(): Int {\n  var a: array[3, Int] = [1, 2, 3]\n  bump(a[await idx()])\n  a[1]\n}\n"
+  )
+  assertEqualInt(awaitsInPlaces(h.before), 1, "one await in a place before")
+  assertEqualInt(awaitsInPlaces(h.pb), 0, "none after")
+  assertHoisted(h, "inout index")
+}
+
+test "an inout place ahead of an awaiting argument has its operands bound in order (#9374)" {
+  val h = hoistOf(
+    "package App\nasync func g(): Int { 1 }\nfunc bump(x: inout Int, n: Int): Unit { x = x + n }\nasync func f(): Int {\n  var a: array[3, Int] = [1, 2, 3]\n  bump(a[0], await g())\n  a[0]\n}\n"
+  )
+  assertHoisted(h, "inout before await")
+}
+
+test "an await in an old(..) operand is evaluated once at entry, on an empty stack (#9374)" {
+  val h = hoistedAfterContracts(
+    "package App\n@pure\nasync func idx(): Int { 1 }\nasync func f(x: Int): Int\n  ensures: result == old(x + (await idx())) + 1\n{\n  x + 1 + 1\n}\n"
+  )
+  assertEqualInt(h.diagnostics, 0, "the source checks")
+  assertEqualInt(stackedAwaits(h.pb), 0, "no stacked await")
+  assertHoisted(h, "old operand")
+}
+
+test "an await inside a quantifier never reaches the body (#9374)" {
+  val h = hoistedAfterContracts(
+    "package App\n@pure\nasync func idx(): Int { 1 }\nasync func f(x: Int): Int\n  requires: forall (i: Int) where i == await idx() implies i >= 0\n{\n  x\n}\n"
+  )
+  assertEqualInt(h.diagnostics, 0, "the source checks")
+  assertEqualInt(stackedAwaits(h.pb), 0, "no stacked await")
+  assertHoisted(h, "quantifier")
 }

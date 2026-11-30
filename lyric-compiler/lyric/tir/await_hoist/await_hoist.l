@@ -110,7 +110,8 @@ func spineOf(e: in TExpr): Option[Spine] {
       for a in args {
         match a {
           case TArgIn(v) -> ops.add(v)
-          case _ -> ()
+          case TArgOut(p) -> addPlaceOps(ops, p)
+          case TArgInout(p) -> addPlaceOps(ops, p)
         }
       }
       Some(value = Spine(ops = ops, rebuild = { xs: List[TExpr] -> rebuildCall(callee, args, xs) }))
@@ -148,6 +149,34 @@ func spineOf(e: in TExpr): Option[Spine] {
   }
 }
 
+/// The sub-expressions a place evaluates ahead of the access, in order: a field's receiver, an element's receiver
+/// and index.  A local or a global has none.
+func addPlaceOps(ops: in List[TExpr], p: in TPlace): Unit {
+  match p.kind {
+    case PlField(recv, _) -> ops.add(recv)
+    case PlIndex(recv, idx, _) -> {
+      ops.add(recv)
+      ops.add(idx)
+    }
+    case _ -> ()
+  }
+}
+
+/// `p` with the operands `addPlaceOps` listed replaced by `xs` from `at`; the number it takes is added to `used`.
+func rebuildPlace(p: in TPlace, xs: in List[TExpr], at: in Int, used: in List[Int]): TPlace {
+  match p.kind {
+    case PlField(_, f) -> {
+      used[0] = used[0] + 1
+      TPlace(ty = p.ty, kind = PlField(recv = xs[at], field = f))
+    }
+    case PlIndex(_, _, how) -> {
+      used[0] = used[0] + 2
+      TPlace(ty = p.ty, kind = PlIndex(recv = xs[at], idx = xs[at + 1], how = how))
+    }
+    case _ -> p
+  }
+}
+
 func rebuildCall(callee: in Callee, args: in List[TArg], xs: in List[TExpr]): TExprKind {
   var i = 0
   val cl: Callee = match callee { case Indirect(_) -> { i = 1; Indirect(fnValue = xs[0]) }; case _ -> callee }
@@ -158,7 +187,18 @@ func rebuildCall(callee: in Callee, args: in List[TArg], xs: in List[TExpr]): TE
         res.add(TArgIn(value = xs[i]))
         i = i + 1
       }
-      case _ -> res.add(a)
+      case TArgOut(p) -> {
+        val used: List[Int] = newList()
+        used.add(0)
+        res.add(TArgOut(place = rebuildPlace(p, xs, i, used)))
+        i = i + used[0]
+      }
+      case TArgInout(p) -> {
+        val used: List[Int] = newList()
+        used.add(0)
+        res.add(TArgInout(place = rebuildPlace(p, xs, i, used)))
+        i = i + used[0]
+      }
     }
   }
   XCall(callee = cl, args = res)
