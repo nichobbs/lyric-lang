@@ -45,11 +45,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -61,31 +57,48 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-opaque-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
+  }
+}
+
+/// The text of the refusal when the native pipeline rejects `source`, "" when it accepts it.  A codegen refusal
+/// arrives as the contained `Emitter.emit` diagnostic, whose message carries the original code (N0101, N0104).
+func emitRejection(source: in String): String {
+  val dir = nativeScratchDir("lyric-llvm-opaque-selftest")
+  val noDefines: List[String] = newList()
+  val req = Emitter.EmitRequest(
+    source = source,
+    assemblyName = "T",
+    outputPath = Path.join(dir, "r_" + Uuid.uuidToString(Uuid.newUuid())),
+    target = Emitter.Native,
+    packageVersion = "",
+    defines = noDefines,
+    path = "",
+    contractsEnabled = true
+  )
+  val result = Emitter.emit(req)
+  match result.outputPath {
+    case Some(_) -> ""
+    case None -> {
+      var text = ""
+      for d in result.diagnostics {
+        text = text + d.message + "\n"
+      }
+      text
+    }
   }
 }
 
@@ -97,19 +110,6 @@ func compileAndRun(source: in String): RunOutcome {
 /// non-zero, so `exitCode == 0` verifies the emitted ARC protocol.
 func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
-}
-
-/// Same-package console shim: `codegenNativePackage` compiles a single
-/// file with no bundled stdlib, so tests that print supply their own
-/// `println` over the lyric-rt console externs (mirrors
-/// llvm_heap_self_test.l).
-func printlnShim(): String {
-  "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -125,7 +125,7 @@ test "opaque type construction and scalar field access" {
 }
 
 test "opaque type with string field prints" {
-  val src = "package T\n" + printlnShim() + "opaque type Handle {\n" + "  name: String\n" + "  id: Int\n" + "}\n" +
+  val src = "package T\n" + "opaque type Handle {\n" + "  name: String\n" + "  id: Int\n" + "}\n" +
     "func main(): Unit {\n" +
     "  val h = Handle(name = \"cert\", id = 7)\n" +
     "  println(h.name + \":\" + h.id.toString())\n" +
@@ -149,8 +149,9 @@ test "mutable opaque field assignment" {
 }
 
 test "ufcs call on opaque type" {
-  val src = "package T\n" + "opaque type Wrapped {\n" + "  n: Int\n" + "}\n" + "func doubled(w: in Wrapped): Int {\n" +
-    "  w.n * 2\n" +
+  val src = "package T\n" + "opaque type Wrapped {\n" + "  n: Int\n" + "}\n" +
+    "func Wrapped.doubled(self: in Wrapped): Int {\n" +
+    "  self.n * 2\n" +
     "}\n" +
     "func main(): Int {\n" +
     "  val w = Wrapped(n = 21)\n" +
@@ -192,17 +193,8 @@ test "@projectable opaque type is rejected at native codegen with N0101, not sil
   val src = "package T\n" + "opaque type Widget @projectable {\n" + "  label: String\n" + "}\n" + "func main(): Int {\n" +
     "  0\n" +
     "}\n"
-  val pr = parse(src)
-  assertEqualInt(pr.diagnostics.count, 0, "the source itself parses")
-  var rejected = false
-  var msg = ""
-  try {
-    val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-    val _ = lowerNativePackage(pkg)
-  } catch Bug as b {
-    rejected = true
-    msg = b.message
-  }
+  val msg = emitRejection(src)
+  val rejected = msg.length > 0
   assertTrue(
     rejected,
     "a @projectable opaque type must be rejected at native codegen, not silently compiled with lost semantics"
@@ -275,9 +267,17 @@ test "nativeDtor: an opaque type frees its raw handle when the last reference dr
 }
 
 func lowerToIr(src: in String): String {
-  val pr = parse(src)
-  assertEqualInt(pr.diagnostics.count, 0, "the source itself parses")
-  lowerNativePackage(codegenNativePackage(pr.file, nativeHostCodegenTriple()))
+  val stdlib = Emitter.findStdlibSourcesNative()
+  val dir = nativeScratchDir("lyric-llvm-opaque-selftest")
+  val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
+  val flags: List[String] = newList()
+  flags.add("/lyric-nonexistent-ir-capture.c")
+  val built = compileToNativeWithFlags(src, stem, stdlib, "", "0", flags, newList(), "", true)
+  assertTrue(not built, "the capture build is meant to fail after writing the IR")
+  match File.readText(stem + ".ll") {
+    case Ok(text) -> text
+    case Err(_) -> panic("the IR was not kept at " + stem + ".ll")
+  }
 }
 
 // LeakSanitizer is not available on every host (Windows AddressSanitizer has
@@ -324,15 +324,7 @@ test "nativeDtor: a destructor-only handle type with no ref fields still gets a 
 }
 
 func nativeDtorRejection(src: in String): String {
-  val pr = parse(src)
-  assertEqualInt(pr.diagnostics.count, 0, "the source itself parses")
-  try {
-    val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-    val _ = lowerNativePackage(pkg)
-  } catch Bug as b {
-    return b.message
-  }
-  ""
+  emitRejection(src)
 }
 
 test "nativeDtor: a malformed or unusable declaration is rejected with N0104" {
