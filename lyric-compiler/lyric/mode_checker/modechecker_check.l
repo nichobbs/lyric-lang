@@ -2887,7 +2887,10 @@ func fieldWriteCtorTypeName(e: in Expr): String {
   }
 }
 
-func recordFieldMutabilityMap(members: in List[RecordMember]): Map[String, Bool] {
+// `foreign` is a `foreign record`: a C struct written in place through a writable place, whose fields
+// carry no `var` (docs/01, the `var` fields paragraph); its writes are judged by T0180, so every field
+// reads as writable here (#9536).
+func recordFieldMutabilityMap(members: in List[RecordMember], foreign: in Bool): Map[String, Bool] {
   val m: Map[String, Bool] = newMap()
   var i = 0
   while i < members.count {
@@ -2896,7 +2899,7 @@ func recordFieldMutabilityMap(members: in List[RecordMember]): Map[String, Bool]
       // mutability; the check never throws on it (#8341).
       case RMField(field) -> {
         if not m.containsKey(field.name) {
-          m.add(field.name, field.isMutable)
+          m.add(field.name, field.isMutable or foreign)
         }
       }
       case _ -> {
@@ -2941,12 +2944,12 @@ func collectRecordFieldsOfFile(file: in SourceFile): Map[String, Map[String, Boo
     match file.items[i].kind {
       case IRecord(decl) -> {
         if not result.containsKey(decl.name) {
-          result.add(decl.name, recordFieldMutabilityMap(decl.members))
+          result.add(decl.name, recordFieldMutabilityMap(decl.members, decl.isForeign))
         }
       }
       case IExposedRec(decl) -> {
         if not result.containsKey(decl.name) {
-          result.add(decl.name, recordFieldMutabilityMap(decl.members))
+          result.add(decl.name, recordFieldMutabilityMap(decl.members, false))
         }
       }
       case IProtected(decl) -> {
@@ -5024,9 +5027,7 @@ func inWriteSeedItems(
 }
 
 func checkWritesThroughInParamsWithExtra(
-  file: in SourceFile,
-  extraItems: in List[Item],
-  diag: in List[Diagnostic],
+  file: in SourceFile, extraItems: in List[Item], diag: in List[Diagnostic]
 ): Unit {
   val fieldTypes: Map[String, Map[String, String]] = newMap()
   val valueRecords: Map[String, Map[String, Bool]] = newMap()
@@ -5144,9 +5145,7 @@ func checkWritesThroughInParams(file: in SourceFile, diag: in List[Diagnostic]):
 // §11. Public entry points.
 // ─────────────────────────────────────────────────────────────────────────────
 pub func checkFileWithImportsAndExtra(
-  file: in SourceFile,
-  imports: in List[ImportedMeta],
-  extraItems: in List[Item],
+  file: in SourceFile, imports: in List[ImportedMeta], extraItems: in List[Item]
 ): ModeCheckResult {
   val diag: List[Diagnostic] = newList()
   val fileLevel = levelOfFile(file, diag)

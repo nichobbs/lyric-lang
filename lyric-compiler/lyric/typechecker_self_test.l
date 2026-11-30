@@ -16252,6 +16252,27 @@ test "an out or inout argument needs the parameter's exact numeric type (#9530)"
   assertTrue(not hasDiagCode(parseCheck(byRefWidthSource("read(n)")), "T0043"), "an in parameter still widens")
 }
 
+test "an element of a foreign record's array field is written through a writable place (#9535)" {
+  val decl = "package P\nforeign record Desc {\n  w: Int\n  flags: array[4, Byte]\n}\n"
+  val okVar = parseCheck(
+    decl +
+      "func f(): Int {\n  var d = Desc(w = 0, flags = [0u8, 0u8, 0u8, 0u8])\n  d.flags[1] = 9u8\n  d.w\n}\n"
+  )
+  assertEqualInt(diagCount(okVar), 0, "a var local: " + diagCodesOf(okVar))
+  val okInout = parseCheck(decl + "func g(d: inout Desc): Unit {\n  d.flags[3] = 4u8\n}\n")
+  assertEqualInt(diagCount(okInout), 0, "an inout parameter: " + diagCodesOf(okInout))
+}
+
+test "an element of a foreign record's array field is not written through an in parameter or a val (#9535)" {
+  val decl = "package P\nforeign record Desc {\n  w: Int\n  flags: array[4, Byte]\n}\n"
+  val viaIn = parseCheck(decl + "func f(d: in Desc): Unit {\n  d.flags[1] = 9u8\n}\n")
+  assertTrue(hasDiagCode(viaIn, "T0157") or hasDiagCode(viaIn, "T0180"), "an in parameter: " + diagCodesOf(viaIn))
+  val viaVal = parseCheck(
+    decl + "func f(): Unit {\n  val d = Desc(w = 0, flags = [0u8, 0u8, 0u8, 0u8])\n  d.flags[1] = 9u8\n}\n"
+  )
+  assertTrue(hasDiagCode(viaVal, "T0157") or hasDiagCode(viaVal, "T0180"), "a val: " + diagCodesOf(viaVal))
+}
+
 func enumUnionCaseSource(body: in String): String {
   "package App\nenum Status {\n  case Ready\n  case Done\n}\nunion Wrapper {\n  case Ready\n  case Pending\n}\nfunc statusToInt(s: in Status): Int {\n  match s {\n    case Status.Ready -> 1\n    case Status.Done -> 2\n  }\n}\nfunc wrapperToInt(w: in Wrapper): Int {\n  match w {\n    case Wrapper.Ready -> 1\n    case Wrapper.Pending -> 2\n  }\n}\nfunc f(): Int {\n" +
     body +
