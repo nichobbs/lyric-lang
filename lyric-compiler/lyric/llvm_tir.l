@@ -7759,6 +7759,7 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
               }
               Val(ty = slot.ty, value = NZeroInit(ty = slot.ty))
             }
+            case NStruct(_, _) -> Val(ty = slot.ty, value = NZeroInit(ty = slot.ty))
             case _ -> {
               match decl.ty {
                 case TArray(_, _) -> c.problems.add("the zero value of " + renderTy(decl.ty))
