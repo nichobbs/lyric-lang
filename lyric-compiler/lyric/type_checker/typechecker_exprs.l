@@ -9064,12 +9064,44 @@ func recordQualifiedEnumCaseRef(tbl: in SymbolTable, node: in Int, enumTy: in Ty
     case TyUser(eid, _, _) -> {
       for cand in symTableTryFindAllNamed(tbl, name) {
         match cand.kind {
-          case DKEnumCase(pid, _) -> if symbolIdEq(pid, eid) { recordRefNode(tbl, node, cand); return }
-          case DKUnionCase(pid, _) -> if symbolIdEq(pid, eid) { recordRefNode(tbl, node, cand); return }
+          case DKEnumCase(pid, _) -> if symbolIdEq(pid, eid) {
+            recordRefNode(tbl, node, cand)
+            noteQualifiedCaseRead(tbl, node, cand, eid, name)
+            return
+          }
+          case DKUnionCase(pid, _) -> if symbolIdEq(pid, eid) {
+            recordRefNode(tbl, node, cand)
+            noteQualifiedCaseRead(tbl, node, cand, eid, name)
+            return
+          }
           case _ -> ()
         }
       }
     }
+    case _ -> ()
+  }
+}
+
+// A case name an enum and a union of the case's package share, read as `eid`'s case at `node`
+// (#9544): recorded so the pipeline writes the read as `Type.Case`.
+func noteQualifiedCaseRead(tbl: in SymbolTable, node: in Int, cand: in Symbol, eid: in SymbolId, name: in String): Unit {
+  if node <= 0 or mixedEnumUnionCaseOwners(tbl, name, cand.originPackage).count == 0 {
+    return
+  }
+  if tbl.qualifiedCaseReads.containsKey(node) {
+    tbl.qualifiedCaseReads.remove(node)
+  }
+  tbl.qualifiedCaseReads.add(node, typeNameOfId(tbl, eid))
+}
+
+// An argument that is a shared case read, against the parameter it meets: the read is that type's case.
+func noteSharedCaseArg(tbl: in SymbolTable, arg: in Expr, argTy: in Type, paramTy: in Type): Unit {
+  if sharedCaseOwnersOf(tbl, argTy).count == 0 {
+    return
+  }
+  val t = sharedEnumCaseAgainstExpected(tbl, argTy, paramTy)
+  match arg.kind {
+    case EPath(p) -> if p.segments.count == 1 { recordQualifiedEnumCaseRef(tbl, arg.nodeId, t, p.segments[0]) }
     case _ -> ()
   }
 }
@@ -24781,6 +24813,7 @@ func checkPairedCallArgs(
     if ai >= 0 {
       val argTy = if ai < argTypes.count { argTypes[ai] } else { tyErrorSilent() }
       noteExpectedFlow(sc, tbl, callArgExpr(args[ai]), p.ty)
+      noteSharedCaseArg(tbl, callArgExpr(args[ai]), argTy, p.ty)
       if (match p.mode { case PMIn -> true; case _ -> false }) {
         recordUnsignedWidening(tbl, p.ty, argTy, callArgExpr(args[ai]))
       }
