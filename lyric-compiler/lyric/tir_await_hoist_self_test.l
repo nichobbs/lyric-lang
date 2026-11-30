@@ -233,11 +233,10 @@ test "an await in an old(..) operand is evaluated once at entry, on an empty sta
   assertHoisted(h, "old operand")
 }
 
-test "an await inside a quantifier never reaches the body (#9374)" {
+test "an await inside a quantifier is left alone, as it is never evaluated (#9374)" {
   val h = hoistedAfterContracts(
     "package App\n@pure\nasync func idx(): Int { 1 }\nasync func f(x: Int): Int\n  requires: forall (i: Int) where i == await idx() implies i >= 0\n{\n  x\n}\n"
   )
   assertEqualInt(h.diagnostics, 0, "the source checks")
   assertEqualInt(stackedAwaits(h.pb), 0, "no stacked await")
-  assertHoisted(h, "quantifier")
 }

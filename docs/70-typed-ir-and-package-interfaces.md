@@ -1048,6 +1048,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - By-reference argument checks (D916, D917): an `out`/`inout` argument has the parameter's exact numeric type (T0043, not an I0003 from the builder), and T0232 pairs named arguments with their parameters.
   - A foreign record's fields (D926): V0015 and T0157 follow docs/01's rule that its in-place writes are judged by T0180, so `d.w = 1` and `d.flags[1] = 9u8` through a `var` local have an accepted spelling.
   - A returned value (D929, #9559): `return 7` in a function returning `Long` is the literal at `Long`, and `return x` with `x: Int` is a `CvWiden` node, as the tail is, so a backend that takes types from the node needs no fallback.
+  - Await hoisting (D956, #9374): an `await` in an `out`/`inout` argument's place is bound ahead of the call, an `old(..)` operand is hoisted as its entry snapshot, and a quantifier is left alone (never evaluated).
   - A case name an enum and a union of one package share (D919): typed from the expected type like a name two enums share, so it no longer reads as the union where the enum is expected.
   - `List[T].toList()` (D918): the checker types it as a `List[T]` shallow copy and every backend lowers it, so it builds in TIR (it was I0002 on every target).
   - Mono (D902): the zero value of a record whose field defaults are expressions (`lock: WsLock = newWsLock()`) is built from those defaults, carried per record by the builder (`PackageBuild.fieldDefaults`).
