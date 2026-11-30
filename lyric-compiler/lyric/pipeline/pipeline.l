@@ -3376,9 +3376,7 @@ pub func pipeCheckAndMono(
 /// calls included, `requires: isSome(o)`).  A target that instantiates generics itself (native)
 /// elaborates them with their package and is left alone.
 func elaborateImportedGenerics(
-  decls: in List[FunctionDecl],
-  consumer: in SourceFile,
-  opts: in MiddleEndOptions,
+  decls: in List[FunctionDecl], consumer: in SourceFile, opts: in MiddleEndOptions
 ): List[FunctionDecl] {
   val enabled = if ContractElaborator.isProofRequired(consumer.fileAnnotations) { true } else { opts.contractsEnabled }
   if opts.nativeIntrinsics or not enabled {

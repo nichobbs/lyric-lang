@@ -14,8 +14,16 @@ test "a satisfied precondition returns the value" {
 }
 
 test "a violated precondition panics in the consumer's specialisation" {
-  assertPanicsWith("requires", "PreconditionViolated: Gc.Lib.firstPositive requires n > 0", { -> val _ = firstPositive(-1, "bad") })
-  assertPanicsWith("requires on an int", "PreconditionViolated: Gc.Lib.firstPositive requires n > 0", { -> val _ = firstPositive(0, 5) })
+  assertPanicsWith(
+    "requires",
+    "PreconditionViolated: Gc.Lib.firstPositive requires n > 0",
+    { -> val _ = firstPositive(-1, "bad") }
+  )
+  assertPanicsWith(
+    "requires on an int",
+    "PreconditionViolated: Gc.Lib.firstPositive requires n > 0",
+    { -> val _ = firstPositive(0, 5) }
+  )
   assertPanicsWith("bounds", "PreconditionViolated: Gc.Lib.atIndex", { -> val _ = atIndex([1, 2], 2) })
 }
 

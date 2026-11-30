@@ -1456,12 +1456,20 @@ func withContractClauses(fn: in FunctionDecl, body: in Option[String]): Option[S
       var clauses = ""
       for c in fn.contracts {
         match c {
-          case CCRequires(e, _) -> clauses = clauses + "\n  requires: " + Fmt.exprInline(0, e)
-          case CCEnsures(e, _) -> clauses = clauses + "\n  ensures: " + Fmt.exprInline(0, e)
+          case CCRequires(e, _) -> {
+            clauses = clauses + "\n  requires: " + Fmt.exprInline(0, e)
+          }
+          case CCEnsures(e, _) -> {
+            clauses = clauses + "\n  ensures: " + Fmt.exprInline(0, e)
+          }
           case _ -> ()
         }
       }
-      if clauses.length == 0 { body } else { Some(value = clauses + "\n" + text) }
+      if clauses.length == 0 {
+        body
+      } else {
+        Some(value = clauses + "\n" + text)
+      }
     }
   }
 }
@@ -1483,7 +1491,11 @@ func funcDecl(
 ): ContractDecl {
   val isGeneric = match fn.generics { case Some(_) -> true; case None -> false }
   val isExternWrapper = hasExternTargetAnnotation(fn.annotations)
-  val bodyText = if (isGeneric or carriedCopy) and not isExternWrapper { withContractClauses(fn, funcBodyText(fn)) } else { None }
+  val bodyText = if (isGeneric or carriedCopy) and not isExternWrapper {
+    withContractClauses(fn, funcBodyText(fn))
+  } else {
+    None
+  }
   ContractDecl(
     kind = "func",
     name = fn.name,
