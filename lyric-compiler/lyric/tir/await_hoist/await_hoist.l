@@ -153,7 +153,8 @@ func spineOf(e: in TExpr): Option[Spine] {
 }
 
 /// The sub-expressions a place evaluates ahead of the access, in order: a field's receiver, an element's receiver
-/// and index.  A local or a global has none.
+/// and index.  A local or a global has none.  `rebuildPlace` takes the same operands in the same order and count: a
+/// new place kind needs an arm in both.
 func addPlaceOps(ops: in List[TExpr], p: in TPlace): Unit {
   match p.kind {
     case PlField(recv, _) -> ops.add(recv)

@@ -217,6 +217,15 @@ test "an await in an inout argument's index is bound ahead of the call (#9374)" 
   assertHoisted(h, "inout index")
 }
 
+test "an await in an out argument's index and in an inout field's receiver is bound ahead of the call (#9374)" {
+  val h = hoistOf(
+    "package App\nref record Cell { var n: Int }\nasync func idx(): Int { 1 }\nasync func cell(): Cell { Cell(n = 0) }\nfunc put(x: out Int): Unit { x = 5 }\nfunc add(k: Int, x: inout Int): Unit { x = x + k }\nasync func f(): Int {\n  var a: array[3, Int] = [1, 2, 3]\n  put(a[await idx()])\n  add(1, (await cell()).n)\n  a[1]\n}\n"
+  )
+  assertEqualInt(awaitsInPlaces(h.before), 2, "two awaits in places before")
+  assertEqualInt(awaitsInPlaces(h.pb), 0, "none after")
+  assertHoisted(h, "out index and inout field")
+}
+
 test "an inout place ahead of an awaiting argument has its operands bound in order (#9374)" {
   val h = hoistOf(
     "package App\nasync func g(): Int { 1 }\nfunc bump(x: inout Int, n: Int): Unit { x = x + n }\nasync func f(): Int {\n  var a: array[3, Int] = [1, 2, 3]\n  bump(a[0], await g())\n  a[0]\n}\n"
