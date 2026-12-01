@@ -236,3 +236,54 @@ test "by-value implementer: an interface value outlives the record it was made f
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 0, "3 + 6 read through boxes held by a record")
 }
+
+test "an interface method with type parameters of its own, on by-value implementers (N0007, ASan)" {
+  val src = "package T\n" + "interface Mapper {\n" + "  func map[U](self: in Self, d: in U): U\n" +
+    "  func twice[U](self: in Self, a: in U, b: in U): Int\n" +
+    "  func plain(self: in Self): Int\n" +
+    "}\n" +
+    "record P {\n  n: Int\n}\n" +
+    "record Q {\n  a: Int\n  b: Int\n}\n" +
+    "impl Mapper for P {\n" +
+    "  func map[U](self: in P, d: in U): U = d\n" +
+    "  func twice[U](self: in P, a: in U, b: in U): Int = self.n * 2\n" +
+    "  func plain(self: in P): Int = self.n\n" +
+    "}\n" +
+    "impl Mapper for Q {\n" +
+    "  func map[U](self: in Q, d: in U): U = d\n" +
+    "  func twice[U](self: in Q, a: in U, b: in U): Int = self.a + self.b\n" +
+    "  func plain(self: in Q): Int = self.a\n" +
+    "}\n" +
+    "func viaInt(m: in Mapper): Int = m.map(5)\n" +
+    "func viaString(m: in Mapper): String = m.map[String](\"x\")\n" +
+    "func both(m: in Mapper): Int = m.twice(1, 2) + m.twice(\"a\", \"b\") + m.plain()\n" +
+    "func main(): Int {\n" +
+    "  viaInt(P(n = 1)) + viaInt(Q(a = 2, b = 3)) + both(P(n = 4)) + both(Q(a = 2, b = 3)) + viaString(P(n = 1)).length\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 43, "5 + 5 + 20 + 12 + 1, every slot reached through its thunk, leak-free")
+}
+
+test "a generic interface method with a bare Self parameter is refused, not miscompiled (#9551)" {
+  val src = "package T\n" + "interface Pairing {\n" + "  func pair[U](self: in Self, other: in Self, tag: in U): Int\n" +
+    "}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "impl Pairing for Cell {\n" +
+    "  func pair[U](self: in Cell, other: in Cell, tag: in U): Int = self.w * 10 + other.w\n" +
+    "}\n" +
+    "func run(p: in Pairing, q: in Pairing): Int = p.pair(q, 7)\n" +
+    "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3))\n}\n"
+  assertPanicsWith(
+    "a generic method with a bare Self parameter",
+    "is not yet lowerable",
+    { -> val _ = compilesNatively(src) }
+  )
+}
+
+/// Whether the native pipeline builds `source` into a binary.
+func compilesNatively(source: in String): Bool {
+  val stdlib = Emitter.findStdlibSourcesNative()
+  val dir = nativeScratchDir("lyric-llvm-n3-selftest")
+  val stem = Path.join(dir, "r_" + Uuid.uuidToString(Uuid.newUuid()))
+  compileToNativeWithFlags(source, stem, stdlib, "", "0", newList(), newList(), "", true)
+}
