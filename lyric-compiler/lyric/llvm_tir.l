@@ -6722,6 +6722,8 @@ func convKindName(k: in ConvKind): String {
     case CvNeverFn -> "never function"
     case CvUserdataSlot -> "userdata slot"
     case CvReinterpret -> "reinterpret"
+    case CvErase -> "erase"
+    case CvUnerase -> "unerase"
   }
 }
 

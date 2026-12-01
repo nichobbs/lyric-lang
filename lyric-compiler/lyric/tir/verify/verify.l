@@ -944,6 +944,22 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
               ", which are not both spellings of a C callback's userdata slot"
           )
         }
+        case CvErase -> if not tyEq(inner.ty, e.ty) {
+          report(
+            c,
+            e.id,
+            "convert-type",
+            "CvErase takes " + renderTy(inner.ty) + " to " + renderTy(e.ty) + ", but keeps the operand's type"
+          )
+        }
+        case CvUnerase -> if not tyEq(inner.ty, e.ty) {
+          report(
+            c,
+            e.id,
+            "convert-type",
+            "CvUnerase takes " + renderTy(inner.ty) + " to " + renderTy(e.ty) + ", but keeps the operand's type"
+          )
+        }
         case CvReinterpret -> if not isReinterpretPair(inner.ty, e.ty) {
           report(
             c,
