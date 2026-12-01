@@ -21366,8 +21366,11 @@ func inferExprCore(
       // Try direct-sig lookup first.
       val ambiguousPick: List[ResolvedSignature] = newList()
       val directSig = findDirectSigPick(sc, tbl, sigs, fn, args, argTypes, ambiguousPick)
+      // A bare call resolved as a sibling method of the enclosing type is that method, even where a free function
+      // shares its name: the method wins (#6489), so the free function is not the call's callee (#9577).
+      val bareSiblingMethod = isMemberCallee and match fn.kind { case EPath(_) -> true; case _ -> false }
       match directSig {
-        case Some(ds) -> {
+        case Some(ds) -> if not bareSiblingMethod {
           noteBareCalleeFunc(tbl, fn, ds.originPackage)
           recordCalleeSite(tbl, fn, ds, e.nodeId)
         }
@@ -26963,14 +26966,6 @@ func reportAmbiguousDefaultCall(
 func recordCalleeSite(tbl: in SymbolTable, fn: in Expr, sig: in ResolvedSignature, callNode: in Int): Unit {
   if isNoSourceSpan(fn.span) {
     return
-  }
-  // A bare call resolved as a sibling method of the enclosing type is that method, even where a free function shares
-  // its name: the method wins (#6489), so the free function is not the call's callee (#9577).
-  match fn.kind {
-    case EPath(bare) -> if bare.segments.count == 1 and callNode > 0 and tbl.methodCallByNode.containsKey(callNode) {
-      return
-    }
-    case _ -> ()
   }
   var name = ""
   var allowArity = false
