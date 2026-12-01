@@ -1,4 +1,4 @@
-//! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D950):
+//! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981):
 //! a compound assignment to a list element and `indexOf`.  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
 //! output and a counted fallback with its reason for each, next to a function that does lower.
 package CollFallbacksViaTirJvm

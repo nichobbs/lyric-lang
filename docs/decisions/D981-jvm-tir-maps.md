@@ -1,4 +1,4 @@
-# D950: `Map` values are lowered from TIR on the JVM (docs/70 phase 4b, slice 18)
+# D981: `Map` values are lowered from TIR on the JVM (docs/70 phase 4b, slice 18)
 
 Status: accepted; shipped for maps. Slice 18 of the plan of D930; the machinery is D949's.
 

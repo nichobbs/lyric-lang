@@ -1,4 +1,4 @@
-//! maps.l - `Map` values lowered from TIR on the JVM (docs/70 phase 4b, D950): construction, `add`, `containsKey`,
+//! maps.l - `Map` values lowered from TIR on the JVM (docs/70 phase 4b, D981): construction, `add`, `containsKey`,
 //! `remove` (true when the key was present), `count`, indexing and assignment to an index, as the `HashMap` the JVM backend
 //! represents it as.
 package MapsViaTirJvm
