@@ -6573,9 +6573,35 @@ func finishSelfCells(c: in LCtx, il: in TirIfaceLayout, vtbl: in NValue, pending
   }
 }
 
+/// Whether a call through an interface method dispatches on an interface value the program holds.  A receiver that
+/// is a concrete value upcast for the call is bound to the implementing method directly by the AST path, so the
+/// refusals of a dispatch through an interface do not apply to it and the call stays a fallback.
+func recvIsIfaceValue(args: in List[TArg]): Bool {
+  if args.count == 0 {
+    return false
+  }
+  match args[0] {
+    case TArgIn(v) -> match v.kind {
+      case XConvert(kind, _) -> match kind { case CvUpcast(_) -> false; case _ -> true }
+      case _ -> true
+    }
+    case _ -> false
+  }
+}
+
+/// `refuse` when `hard` (a dispatch the AST path refuses too), else an ordinary fallback.
+func refuseVia(c: in LCtx, hard: in Bool, code: in String, sp: in Lex.Span, why: in String): Val {
+  if hard {
+    refuse(c, code, sp, why)
+  } else {
+    unsupported(c, why)
+  }
+}
+
 /// A call of a plain interface method: the erased object and the vtable come out of the box, the
 /// vtable slot holds the method, which takes the object as `i8*` and then the arguments.
 func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List[Ty], args: in List[TArg]): Val {
+  val viaIface = recvIsIfaceValue(args)
   val mr = match mapGet(c.env.ifaceMethods, method.id) {
     case Some(x) -> x
     case None -> return unsupported(c, "an interface method with no slot")
@@ -6627,8 +6653,9 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     val boxIr = nTypeToIrString(il.boxTy)
     for pt in pts {
       if nTypeToIrString(pt) == boxIr {
-        return refuse(
+        return refuseVia(
           c,
+          viaIface,
           "N0007",
           e.span,
           "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
@@ -6637,8 +6664,9 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       }
     }
     if nTypeToIrString(rt) == boxIr {
-      return refuse(
+      return refuseVia(
         c,
+        viaIface,
         "N0007",
         e.span,
         "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
@@ -6650,8 +6678,9 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
   var sbi = 0
   while sbi < m.selfByRef.count {
     if m.selfByRef[sbi] and isSome(m.asyncElem) {
-      return refuse(
+      return refuseVia(
         c,
+        viaIface,
         "N0023",
         e.span,
         selfByRefThroughIfaceMessage(
@@ -6705,10 +6734,12 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       }
       case TArgOut(place) -> {
         if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
+          val pBefore = c.problems.count
           match selfCellArg(c, il, place, selfCells) {
             case Some(na) -> vals.add(na)
-            case None -> return refuse(
+            case None -> return refuseVia(
               c,
+              viaIface and c.problems.count == pBefore,
               "N0023",
               e.span,
               selfByRefThroughIfaceMessage(
@@ -6728,10 +6759,12 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       }
       case TArgInout(place) -> {
         if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
+          val pBefore = c.problems.count
           match selfCellArg(c, il, place, selfCells) {
             case Some(na) -> vals.add(na)
-            case None -> return refuse(
+            case None -> return refuseVia(
               c,
+              viaIface and c.problems.count == pBefore,
               "N0023",
               e.span,
               selfByRefThroughIfaceMessage(

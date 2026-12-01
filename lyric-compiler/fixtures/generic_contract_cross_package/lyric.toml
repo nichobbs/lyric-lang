@@ -1,0 +1,14 @@
+[package]
+name        = "generic-contract-cross-package"
+version     = "0.1.0"
+description = "Cross-package regression fixture: a requires/ensures clause on a generic function declared in another package is enforced in the consumer's specialisation (D928, #9484)."
+
+[project]
+name   = "generic-contract-cross-package"
+output = "single"
+
+[project.packages]
+"Gc.Lib" = "src/lib.l"
+
+[project.tests]
+"Gc.Tests" = "tests/gc_tests.l"

@@ -2121,6 +2121,40 @@ static void test_condition_variable(void) {
     lyric_mutex_destroy(mu);
 }
 
+/* The process-wide gate (#9349): statically allocated, so there is nothing to
+ * create or free, and a critical section under it excludes other threads. */
+typedef struct {
+    int64_t counter;
+    int rounds;
+} gate_ctx_t;
+
+static void* gate_worker(void* arg) {
+    gate_ctx_t* ctx = (gate_ctx_t*)arg;
+    for (int i = 0; i < ctx->rounds; i++) {
+        lyric_gate_lock();
+        int64_t seen = ctx->counter;
+        sleep_ms(0);
+        ctx->counter = seen + 1;
+        lyric_gate_unlock();
+    }
+    return NULL;
+}
+
+static void test_gate(void) {
+    gate_ctx_t ctx = {0, 200};
+    int64_t tids[4];
+    for (int i = 0; i < 4; i++) {
+        tids[i] = test_spawn(gate_worker, &ctx);
+    }
+    for (int i = 0; i < 4; i++) {
+        CHECK(test_join(tids[i]) == 0);
+    }
+    CHECK(ctx.counter == 4 * 200);
+    /* Usable again from the main thread once every worker has left. */
+    lyric_gate_lock();
+    lyric_gate_unlock();
+}
+
 /* The mutex slot is a reentrant monitor: a protected type's `when:` barrier
  * waits on it with lyric_mutex_wait, releasing every nested level. */
 typedef struct {
@@ -4327,6 +4361,7 @@ int main(void) {
     test_semaphore();
     test_condition_variable();
     test_monitor();
+    test_gate();
     test_global_condition();
 #endif
     test_ok_variants();

@@ -1,0 +1,12 @@
+# Std.HttpServer: a pull or stop that begins as stopListener returns no longer touches a freed guard (#9349, #9351)
+
+The aarch64 and macOS `http_server_stop_tests.l` panic the coordinator asked about was found in the attempt-1 logs of re-run `Native platforms` runs (a failed attempt that passes on re-run leaves the run green, so it does not appear among failed runs): case 5 "a puller parked in tryNextContext is woken by stop (#6802)", `lyric panic at lyric_posix.c:479: pthread_mutex_unlock failed`, on linux-arm64 (2026-11-28) and macOS (2026-11-28, 2026-11-30). It is the stop/pull race of #9349, and #9351's one-off is the same failure (D996).
+
+- A process-wide gate (`lifetimeGateLock`/`lifetimeGateUnlock` in `Std.HttpServerHost`; `lyric_gate_lock`/`lyric_gate_unlock` in `lyric-rt` for native, with a unit test) is held while a caller reads `released` and registers, and while `releaseListener` marks the listener released. `tryNextContext` and `stopListener` register through `enterListener`; the guard is freed again once nothing is registered.
+- New case in `http_server_stop_tests.l`: pulls and extra stops that begin as the first stop returns (40 rounds).
+- The `stopListener` doc no longer lists the stop-return instant as a forbidden moment.
+- The first attempt, which simply never freed the guard, passed the stop tests but failed `llvm_http_server_self_test.l` (17 of 18 cases): its programs run under `-fsanitize=address` and LeakSanitizer reported the leaked 104-byte mutex. It was replaced by the gate; the reasoning is in D996.
+
+## Verification
+
+Installed toolchain, stdlib from this tree, runtime built from this tree. `http_server_stop_tests.l` 14 of 14 on native (and 30 consecutive runs of the binary), dotnet and the JVM; `http_server_tests.l` 35 of 35, `http_client_h2_native_tests.l` 10 of 10 and `http_server_host_tests.l` 16 of 16 on native; `make -C lyric-rt test` passes. A start, park, stop, join program built with `-fsanitize=address` exits 42 with no LeakSanitizer report, the same as on `main`; the first attempt reported the leak. The race was reproduced only by inserting a 40 ms sleep between the old bare `released` check and the lock, which made case 5 panic with `pthread_mutex_lock failed`; it did not reproduce in 150 unmodified x86 runs, so the new case is a contract pin and an aarch64 run is the real confirmation (not available here). Not run here: `llvm_http_server_self_test.l` itself (it needs the freshly built compiler packages), the Windows runtime (`lyric_win32.c`), the macOS job.

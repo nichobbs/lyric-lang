@@ -495,6 +495,15 @@ void lyric_mutex_lock(void* m);
 void lyric_mutex_unlock(void* m);
 void lyric_mutex_destroy(void* m);
 
+/* One process-wide lock, statically allocated: it is never created or freed,
+ * so a thread can always take it, however late.  It exists for the one
+ * question an object with a freed lock cannot answer about itself: is the
+ * object still there (Std.HttpServerHost.lifetimeGateLock, #9349).  Not
+ * reentrant; hold it only for a short, non-blocking critical section.  A
+ * no-op on single-threaded wasm32-wasi. */
+void lyric_gate_lock(void);
+void lyric_gate_unlock(void);
+
 /* The slot is a monitor (reentrant lock plus the condition a `when:` barrier
  * waits on).  lyric_mutex_wait, called with the lock held, releases it at
  * every level, blocks until another thread calls lyric_mutex_notify_all, and

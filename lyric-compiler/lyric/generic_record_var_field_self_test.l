@@ -176,3 +176,24 @@ test "generic record: compound String assignments all take effect" {
 test "generic record: compound Int assignment through a captured closure" {
   assertEqualInt(accumulateViaClosure(1), 21, "accumulateViaClosure(1)")
 }
+
+func setThroughInout(b: inout MyBox[String], v: in String): Unit {
+  b.value = v
+}
+
+func addThroughInout(b: inout MyBox[Int], n: in Int): Int {
+  b.value = b.value + n
+  b.value
+}
+
+test "generic record: a field write through an inout parameter reaches the caller (JVM NoSuchFieldError on Object)" {
+  var box = MyBox(value = "a")
+  setThroughInout(box, "z")
+  assertEqual(box.value, "z", "inout write")
+}
+
+test "generic record: a field read-modify-write through an inout parameter" {
+  var box = MyBox(value = 40)
+  assertEqualInt(addThroughInout(box, 2), 42, "returned")
+  assertEqualInt(box.value, 42, "caller's field")
+}
