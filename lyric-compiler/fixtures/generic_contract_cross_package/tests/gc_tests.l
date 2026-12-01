@@ -7,6 +7,7 @@ import Std.Collections
 import Std.Testing
 import Std.Buffer
 import Gc.Lib
+import Gc.BufLib
 
 test "a satisfied precondition returns the value" {
   assertEqual(firstPositive(1, "ok"), "ok", "string")
@@ -51,7 +52,7 @@ test "a buffer result's length is checked in a consumer's specialisation (#9571)
   assertEqualInt(b.length, 3, "length")
   assertPanicsWith(
     "ensures on a buffer result",
-    "PostconditionViolated: Gc.Lib.missized",
+    "PostconditionViolated: Gc.BufLib.missized",
     { -> val _ = missized(2, 5) }
   )
 }

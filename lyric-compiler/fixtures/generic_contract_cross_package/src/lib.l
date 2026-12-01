@@ -3,7 +3,6 @@ package Gc.Lib
 
 import Std.Core
 import Std.Collections
-import Std.Buffer
 
 pub func firstPositive[T](n: in Int, x: in T): T
   requires: n > 0
@@ -32,18 +31,3 @@ pub func echoed[T](x: in T, ok: in Bool): T
 pub func keep[T](n: in Int, x: in T): T
   requires: n > 0
   = x
-
-pub func sized[T](n: in Int, x: in T): buffer[T]
-  where T: Plain
-  requires: n >= 0
-  ensures: result.length == n
-{
-  filled(n, x)
-}
-
-pub func missized[T](n: in Int, x: in T): buffer[T]
-  where T: Plain
-  ensures: result.length == n + 1
-{
-  filled(n, x)
-}
