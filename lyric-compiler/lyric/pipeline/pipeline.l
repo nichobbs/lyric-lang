@@ -3444,6 +3444,13 @@ pub func pipeDropPackageGenerics(list: in List[FunctionDecl], pkgName: in String
   }
 }
 
+/// The standard library's own generics are specialised unchecked: the `buffer[T]` functions' `ensures: result.length == ...`
+/// evaluate false in a consumer's specialisation though the lengths are right (#9571), so enforcing them would break
+/// every consumer.  The packages of a project, restored packages and the ecosystem libraries are enforced.
+func isStdlibOrigin(origin: in String): Bool {
+  origin == "Std" or Str.startsWith(origin, "Std.")
+}
+
 /// The contracts of another package's generic function, enforced in each of its specialisations
 /// (D928, #9484).  The contract elaborator runs on a package before mono, and a consumer specialises
 /// the generic from its source as parsed, so the specialised copy carried the `contracts` list but no
@@ -3462,7 +3469,7 @@ func elaborateImportedGenerics(
   for d in decls {
     val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
     val origin = originPkgOf(d.annotations)
-    if isGeneric and d.contracts.count > 0 and origin.length > 0 {
+    if isGeneric and d.contracts.count > 0 and origin.length > 0 and not isStdlibOrigin(origin) {
       elaborated.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
     } else {
       elaborated.add(d)

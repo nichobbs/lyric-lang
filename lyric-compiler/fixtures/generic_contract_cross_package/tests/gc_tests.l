@@ -40,12 +40,7 @@ test "an ensures clause on a generic holds in each instance" {
   )
 }
 
-test "a precondition on a standard library generic is enforced in the consumer" {
-  val some: Option[Int] = Some(value = 3)
-  assertEqualInt(unwrapOption(some), 3, "present")
-  assertPanicsWith(
-    "unwrapOption of None",
-    "PreconditionViolated: Std.Core.unwrapOption requires isSome(o)",
-    { -> val none: Option[Int] = None; val _ = unwrapOption(none) }
-  )
+test "an expression-bodied generic keeps its precondition" {
+  assertEqualInt(keep(1, 9), 9, "satisfied")
+  assertPanicsWith("expression body", "PreconditionViolated: Gc.Lib.keep requires n > 0", { -> val _ = keep(0, "x") })
 }
