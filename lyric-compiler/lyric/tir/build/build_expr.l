@@ -5515,18 +5515,10 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
     case Some(r) -> return r
     case None -> ()
   }
-  // A bare call the checker resolved as a sibling method of the enclosing type is that method even where a free
-  // function of the same name exists: the method wins (#6489, #9577).
-  val bareSiblingMethod = match fn.kind {
-    case EPath(path) -> path.segments.count == 1 and tbl.methodCallByNode.containsKey(e.nodeId)
-    case _ -> false
-  }
   match mapGet(tbl.callSigByNode, e.nodeId) {
     case Some(sig) -> match mapGet(tbl.calleeByNode, e.nodeId) {
       case Some(sym) -> match fn.kind {
-        case EPath(_) -> if not bareSiblingMethod {
-          return buildDirectCall(env, e, ty, sym, sig, args)
-        }
+        case EPath(_) -> return buildDirectCall(env, e, ty, sym, sig, args)
         case EIndex(_, _) -> return buildDirectCall(env, e, ty, sym, sig, args)
         case ETypeApp(_, _) -> return buildDirectCall(env, e, ty, sym, sig, args)
         // `Pkg.f(x)` and `Type.f(x)`: a function the checker resolved by its qualified name.
