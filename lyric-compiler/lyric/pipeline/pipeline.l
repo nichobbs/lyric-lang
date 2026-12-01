@@ -3368,6 +3368,82 @@ pub func pipeCheckAndMono(
   }
 }
 
+func elaboratedGenericKey(d: in FunctionDecl): String {
+  d.name + "@" + toString(d.span.startPos.offset)
+}
+
+/// `checked` with each of its generic functions replaced by its elaborated form (contract checks, public-boundary
+/// invariant checks) from `elaborated`, and the generic functions only the elaborator wrote (a generic invariant type's
+/// checker) appended: the source another package specialises (D928, #9466).  Elaboration runs per package before mono, so
+/// a consumer that specialised the checked source got no check in its copy.
+pub func pipeWithElaboratedGenerics(checked: in SourceFile, elaborated: in List[Item]): SourceFile {
+  if elaborated.count == 0 {
+    return checked
+  }
+  val byKey: Map[String, Item] = newMap()
+  for e in elaborated {
+    match e.kind {
+      case IFunc(d) -> if not byKey.containsKey(elaboratedGenericKey(d)) { byKey.add(elaboratedGenericKey(d), e) }
+      case _ -> ()
+    }
+  }
+  val used: Map[String, Bool] = newMap()
+  val items: List[Item] = newList()
+  for it in checked.items {
+    match it.kind {
+      case IFunc(d) -> {
+        val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+        if isGeneric and byKey.containsKey(elaboratedGenericKey(d)) {
+          used.add(elaboratedGenericKey(d), true)
+          items.add(unwrapOr(mapGet(byKey, elaboratedGenericKey(d)), it))
+        } else {
+          items.add(it)
+        }
+      }
+      case _ -> items.add(it)
+    }
+  }
+  for e in elaborated {
+    match e.kind {
+      case IFunc(d) -> if not used.containsKey(elaboratedGenericKey(d)) {
+        used.add(elaboratedGenericKey(d), true)
+        items.add(e)
+      }
+      case _ -> ()
+    }
+  }
+  checked.copy(items = items)
+}
+
+/// The generic functions of a package as another package's mono specialises them, with their elaborated bodies
+/// (`pipeWithElaboratedGenerics`).  The checks are in the body, so the carried copies keep no clauses of their own for
+/// `elaborateImportedGenerics` to assert a second time.
+pub func pipeAddElaboratedGenericFuncs(
+  checked: in SourceFile,
+  elaborated: in List[Item],
+  pkgName: in String,
+  pkgImports: in List[String],
+  dest: in List[FunctionDecl],
+): Unit {
+  val carried: List[FunctionDecl] = newList()
+  pipeAddGenericFuncs(pipeWithElaboratedGenerics(checked, elaborated).items, pkgName, pkgImports, true, false, carried)
+  for d in carried {
+    dest.add(d.copy(contracts = newList()))
+  }
+}
+
+/// `list` without the generic functions the package `pkgName` declared, which its elaborated forms replace.
+pub func pipeDropPackageGenerics(list: in List[FunctionDecl], pkgName: in String): Unit {
+  var i = list.count - 1
+  while i >= 0 {
+    val isGeneric = match list[i].generics { case Some(_) -> true; case None -> false }
+    if isGeneric and originPkgOf(list[i].annotations) == pkgName {
+      list.removeAt(i)
+    }
+    i = i - 1
+  }
+}
+
 /// The contracts of another package's generic function, enforced in each of its specialisations
 /// (D928, #9484).  The contract elaborator runs on a package before mono, and a consumer specialises
 /// the generic from its source as parsed, so the specialised copy carried the `contracts` list but no

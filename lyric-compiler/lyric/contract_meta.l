@@ -1446,34 +1446,6 @@ func carriedPubFunc(carried: in CarriedGenerics, f: in FunctionDecl): FunctionDe
   f
 }
 
-// A specialised copy is rebuilt from `repr` and this text, so a function's `requires:` and `ensures:`
-// clauses travel in front of its body; without them another package's specialisation had no
-// contract to enforce (D928, #9484).
-func withContractClauses(fn: in FunctionDecl, body: in Option[String]): Option[String] {
-  match body {
-    case None -> None
-    case Some(text) -> {
-      var clauses = ""
-      for c in fn.contracts {
-        match c {
-          case CCRequires(e, _) -> {
-            clauses = clauses + "\n  requires: " + Fmt.exprInline(0, e)
-          }
-          case CCEnsures(e, _) -> {
-            clauses = clauses + "\n  ensures: " + Fmt.exprInline(0, e)
-          }
-          case _ -> ()
-        }
-      }
-      if clauses.length == 0 {
-        body
-      } else {
-        Some(value = clauses + "\n" + text)
-      }
-    }
-  }
-}
-
 // Build the `ContractDecl` for a `func` item.  A GENERIC function also
 // carries its real body (`funcBodyText`) so a restored consumer's
 // `Lyric.Mono.monoFileWithImports` can specialise a call site into a
@@ -1491,11 +1463,7 @@ func funcDecl(
 ): ContractDecl {
   val isGeneric = match fn.generics { case Some(_) -> true; case None -> false }
   val isExternWrapper = hasExternTargetAnnotation(fn.annotations)
-  val bodyText = if (isGeneric or carriedCopy) and not isExternWrapper {
-    withContractClauses(fn, funcBodyText(fn))
-  } else {
-    None
-  }
+  val bodyText = if (isGeneric or carriedCopy) and not isExternWrapper { funcBodyText(fn) } else { None }
   ContractDecl(
     kind = "func",
     name = fn.name,

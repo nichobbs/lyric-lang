@@ -1085,7 +1085,22 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     perPkgCalleeSites.add(projCalleeSites)
     perPkgRecvClasses.add(projOptsRecvOut)
     perPkgTypeArgCallees.add(projTypeArgCallees)
-    perPkgChecked.add(if projOptsCheckedOut.count > 0 { projOptsCheckedOut[0] } else { pp.file })
+    // The package's generics as another package specialises them carry its elaborated checks (D928, #9466): a
+    // later package of this bundle, and a restored consumer through the contract below.
+    val checkedForGenerics = if projOptsCheckedOut.count > 0 { projOptsCheckedOut[0] } else { pp.file }
+    val elaboratedDecls: List[FunctionDecl] = newList()
+    pipeAddElaboratedGenericFuncs(
+      checkedForGenerics,
+      projGenericItems,
+      pp.name,
+      pipeOriginImportsOf(pp.file.imports),
+      elaboratedDecls
+    )
+    pipeDropPackageGenerics(allImportedGenFuncs, pp.name)
+    for ed in elaboratedDecls {
+      allImportedGenFuncs.add(ed)
+    }
+    perPkgChecked.add(pipeWithElaboratedGenerics(checkedForGenerics, projGenericItems))
     perPkgIface.add(projIfaceOut)
     perPkgNames.add(pp.name)
 
