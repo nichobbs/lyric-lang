@@ -94,6 +94,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
+      - uses: ./.github/actions/stage0-cache
+
       # Same stage-0 acquisition ci.yml's build job uses (download from release).
       # This job's question is "can the self-hosted compiler correctly compile
       # itself", which is orthogonal to which seed produced stage 1 —
