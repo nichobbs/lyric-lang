@@ -1,0 +1,25 @@
+name: Maven cache
+description: >-
+  Cache the Maven local repository (~/.m2/repository) that `lyric restore
+  --target jvm` and the resolver build download into, so a job fetches from
+  Maven Central only what no earlier run has (#9552).
+
+# The key is scripts/ci/maven-cache-key.sh: resolver/pom.xml, every [maven]
+# table and every lyric.lock.  The restore key falls back to the newest cache
+# of the same OS, so a changed table downloads only the new coordinates.
+# Run it after the job's checkout (the key script reads tracked files).
+
+runs:
+  using: composite
+  steps:
+    - name: Compute the Maven cache key
+      id: key
+      shell: bash
+      run: echo "digest=$(bash scripts/ci/maven-cache-key.sh)" >> "$GITHUB_OUTPUT"
+    - name: Cache Maven artifacts
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.m2/repository
+        key: maven-m2-${{ runner.os }}-${{ steps.key.outputs.digest }}
+        restore-keys: |
+          maven-m2-${{ runner.os }}-

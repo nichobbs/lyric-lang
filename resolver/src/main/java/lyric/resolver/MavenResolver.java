@@ -13,6 +13,7 @@ import org.eclipse.aether.repository.LocalRepository;
 import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.resolution.ArtifactResult;
 import org.eclipse.aether.resolution.DependencyRequest;
+import org.eclipse.aether.resolution.DependencyResolutionException;
 import org.eclipse.aether.resolution.DependencyResult;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.supplier.SessionBuilderSupplier;
@@ -62,7 +63,26 @@ public class MavenResolver {
     public static void main(String[] args) throws Exception {
         String input = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
         JsonNode req = JSON.readTree(input);
+        try {
+            System.out.println(resolve(req, RetryPolicy.fromRequest(req.path("retry"))));
+        } catch (ResolutionFailure failure) {
+            System.err.println(failure.getMessage());
+            System.exit(1);
+        }
+    }
 
+    /**
+     * Resolve the request's coordinates and return the JSON result array.
+     *
+     * <p>Transient download failures (HTTP 429, 500, 502, 503, 504, connection
+     * resets and timeouts) are retried under {@code policy}: the whole
+     * resolution is re-run on a fresh session, which refetches only the
+     * artifacts the local repository does not hold yet.  A permanent failure
+     * (404, 401, 403, a checksum mismatch, a malformed POM) fails at once.
+     *
+     * @throws ResolutionFailure naming the coordinate and the HTTP status.
+     */
+    static String resolve(JsonNode req, RetryPolicy policy) throws Exception {
         // Parse request.
         List<Coordinate> coordinates = new ArrayList<>();
         for (JsonNode c : req.get("coordinates")) {
@@ -105,14 +125,6 @@ public class MavenResolver {
                 "central", "default", CENTRAL_URL).build());
         }
 
-        // Set up Maven Resolver.
-        RepositorySystem system = new RepositorySystemSupplier().get();
-        RepositorySystemSession.SessionBuilder sessionBuilder =
-            new SessionBuilderSupplier(system).get();
-        sessionBuilder.withLocalRepositories(new LocalRepository(new File(cacheDir)));
-        RepositorySystemSession session = sessionBuilder.build();
-
-        // Collect and resolve the full dependency graph.
         CollectRequest collectRequest = new CollectRequest();
         for (Coordinate c : coordinates) {
             collectRequest.addDependency(
@@ -125,8 +137,47 @@ public class MavenResolver {
             collectRequest.addRepository(r);
         }
 
-        DependencyRequest depRequest = new DependencyRequest(collectRequest, null);
-        DependencyResult depResult = system.resolveDependencies(session, depRequest);
+        // Set up Maven Resolver.  The transport's own retry (a short, linear
+        // wait that honours Retry-After up to the policy's cap) absorbs a brief
+        // rate limit; the policy's exponential backoff covers the rest.
+        RepositorySystem system = new RepositorySystemSupplier().get();
+        DependencyResult depResult = null;
+        int attempt = 1;
+        while (true) {
+            RepositorySystemSession.SessionBuilder sessionBuilder =
+                new SessionBuilderSupplier(system).get();
+            sessionBuilder.withLocalRepositories(new LocalRepository(new File(cacheDir)));
+            // The 2.x transport reads aether.transport.http.* (the older
+            // aether.connector.http.* keys of resolver/.mvn/maven.config are
+            // not consulted); config properties outrank -D system properties.
+            sessionBuilder.setConfigProperty("aether.transport.http.retryHandler.count", "2");
+            sessionBuilder.setConfigProperty(
+                "aether.transport.http.retryHandler.interval", Long.toString(policy.baseDelayMs));
+            sessionBuilder.setConfigProperty(
+                "aether.transport.http.retryHandler.intervalMax", Long.toString(policy.maxDelayMs));
+            sessionBuilder.setConfigProperty(
+                "aether.transport.http.retryHandler.serviceUnavailable", "429,500,502,503,504");
+            RepositorySystemSession session = sessionBuilder.build();
+            try {
+                depResult = system.resolveDependencies(
+                    session, new DependencyRequest(collectRequest, null));
+                break;
+            } catch (DependencyResolutionException ex) {
+                List<TransferFailure> failures = TransferFailure.collect(ex);
+                boolean transientOnly = !failures.isEmpty()
+                    && failures.stream().allMatch(TransferFailure::isTransient);
+                if (!transientOnly || attempt >= policy.maxAttempts) {
+                    throw new ResolutionFailure(
+                        TransferFailure.describe(ex, failures, attempt), ex);
+                }
+                long delay = policy.delayMs(attempt);
+                System.err.println("lyric-resolver: " + TransferFailure.summary(failures)
+                    + "; attempt " + attempt + " of " + policy.maxAttempts
+                    + ", retrying in " + delay + " ms");
+                Thread.sleep(delay);
+                attempt++;
+            }
+        }
 
         // Collect results and copy JARs to outputDir.
         ArrayNode output = JSON.createArrayNode();
@@ -171,7 +222,7 @@ public class MavenResolver {
             output.add(entry);
         }
 
-        System.out.println(JSON.writeValueAsString(output));
+        return JSON.writeValueAsString(output);
     }
 
     // -----------------------------------------------------------------------
