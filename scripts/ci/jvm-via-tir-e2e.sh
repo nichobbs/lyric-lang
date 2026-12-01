@@ -98,6 +98,8 @@ check_fixture impls "6 of 6" '12\n37\n22\n50\n'
 check_fixture unitok "4 of 4" 'ok\nbad\n'
 # Generic functions (D947): `Tir.Mono` under the JVM policy instantiates them; the instances are lowered from TIR.
 check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
+# `String` methods and integer bit operations (D948).
+check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23\n44\n200\n'
 # What stays on the AST path (D945, D946): a bare call a sibling method shadows (#9577).
 check_fallbacks shadows '2\n1\n205\n' 'sibling method shadows'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.

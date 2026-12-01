@@ -691,8 +691,16 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         }
       }
     }
+    case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
     case _ -> jvmTypeOfTy(t)
   }
+}
+
+/// The JVM class of a host type: its name without the arity suffix of a generic one (`java.util.ArrayList`1`), as a
+/// binary name.  The type arguments are erased on the JVM, so every instantiation is the same class.
+func hostClassOf(name: in String): String {
+  val bare = match Str.indexOf(name, "`") { case Some(i) -> Str.substring(name, 0, i); case None -> name }
+  dottedToPath(bare)
 }
 
 /// The JVM type of the value `e` leaves on the stack: its type's, except that a `CvErase` marker leaves a boxed
@@ -1590,6 +1598,107 @@ func lowerExceptionMember(c: in LCtx, member: in String, e: in TExpr): Unit {
   }
 }
 
+/// `String` methods, with the AST lowering's Java spellings: `trim` is `strip`, the case conversions take `Locale.ROOT` (as
+/// .NET's invariant ones do), `substring(start, count)` takes a length where Java takes an end index.  True when `name` is one.
+func lowerStringBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "String.") or vals.count == 0 or not isStringTy(vals[0].ty) {
+    return false
+  }
+  val m = Str.substring(name, 7)
+  val strTy = stringJvm()
+  val seqTy = JRef(className = "java/lang/CharSequence")
+  if vals.count == 2 and (m == "contains" or m == "startsWith" or m == "endsWith") and isStringTy(vals[1].ty) {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    stringCall(c, m, [if m == "contains" { seqTy } else { strTy }], JBoolean)
+    return true
+  }
+  if vals.count == 1 and (m == "trim" or m == "trimStart" or m == "trimEnd") {
+    lowerExpr(c, vals[0])
+    val jn = if m == "trim" { "strip" } else if m == "trimStart" { "stripLeading" } else { "stripTrailing" }
+    stringCall(c, jn, newList(), strTy)
+    return true
+  }
+  if vals.count == 1 and (m == "toUpper" or m == "toLower") {
+    lowerExpr(c, vals[0])
+    val localeTy = JRef(className = "java/util/Locale")
+    emit(c, LGetstatic(owner = "java/util/Locale", name = "ROOT", t = localeTy))
+    stringCall(c, if m == "toUpper" { "toUpperCase" } else { "toLowerCase" }, [localeTy], strTy)
+    return true
+  }
+  if vals.count == 3 and m == "replace" and isStringTy(vals[1].ty) and isStringTy(vals[2].ty) {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    lowerExpr(c, vals[2])
+    stringCall(c, "replace", [seqTy, seqTy], strTy)
+    return true
+  }
+  if vals.count == 2 and m == "substring" {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    stringCall(c, "substring", [JInt], strTy)
+    return true
+  }
+  if vals.count == 3 and m == "substring" {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    val start = allocTemp(c, JInt)
+    emitStore(c, start, JInt)
+    emitLoad(c, start, JInt)
+    lowerExpr(c, vals[2])
+    emitLoad(c, start, JInt)
+    emit(c, LIadd)
+    stringCall(c, "substring", [JInt, JInt], strTy)
+    return true
+  }
+  false
+}
+
+/// `and`, `or`, `xor`, `shl` and `shr` on the integers, and `toByte` of an `Int`: `shr` of an unsigned value is a logical
+/// shift, a `Long`'s shift count is an `Int`, and `toByte` keeps the low eight bits (a Lyric `Byte` is unsigned).  True when
+/// `name` is one.
+func lowerBitBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if name == "Byte.toInt" and vals.count == 1 {
+    // A `Byte` is the low eight bits in an `int`, unsigned: it already is the `Int`.
+    lowerExpr(c, vals[0])
+    return true
+  }
+  val dot = match Str.indexOf(name, ".") { case Some(i) -> i; case None -> return false }
+  val recvName = Str.substring(name, 0, dot)
+  val m = Str.substring(name, dot + 1)
+  val isLong = recvName == "Long" or recvName == "ULong"
+  val isInt = recvName == "Int" or recvName == "UInt"
+  if not (isLong or isInt) {
+    return false
+  }
+  val unsigned = recvName == "UInt" or recvName == "ULong"
+  if vals.count == 2 and (m == "and" or m == "or" or m == "xor" or m == "shl" or m == "shr") {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    if m == "and" {
+      emit(c, if isLong { LLand } else { LIand })
+    } else if m == "or" {
+      emit(c, if isLong { LLor } else { LIor })
+    } else if m == "xor" {
+      emit(c, if isLong { LLxor } else { LIxor })
+    } else if m == "shl" {
+      emit(c, if isLong { LLshl } else { LIshl })
+    } else if unsigned {
+      emit(c, if isLong { LLushr } else { LIushr })
+    } else {
+      emit(c, if isLong { LLshr } else { LIshr })
+    }
+    return true
+  }
+  if vals.count == 1 and m == "toByte" and isInt {
+    lowerExpr(c, vals[0])
+    emit(c, LIconst(v = 255))
+    emit(c, LIand)
+    return true
+  }
+  false
+}
+
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
     lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
@@ -1665,6 +1774,12 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
       }
       case None -> fail(c, "toString of " + showTy(c.env, vals[0].ty))
     }
+    return
+  }
+  if lowerStringBuiltin(c, name, vals) {
+    return
+  }
+  if lowerBitBuiltin(c, name, vals) {
     return
   }
   match convBuiltin(name) {
