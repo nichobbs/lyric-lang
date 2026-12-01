@@ -704,6 +704,9 @@ record LCtx {
   notify: Bool = false
   /// The receiver of such a member (filled once the parameters are declared).
   prot: List[ProtSelf] = newList()
+  /// `, in function '<name>' of package '<package>'`: where a diagnostic raised from the body is located (shared with
+  /// the lambdas nested in the function), as the AST lowering's `unsupportedAt` words it.
+  where_: String = ""
 }
 
 /// A protected member's receiver: its slot and the layout whose last field is the lock buffer.
@@ -3820,7 +3823,8 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     temps = newList(),
     fnName = bodyName,
     extraFns = c.extraFns,
-    closures = c.closures
+    closures = c.closures,
+    where_ = c.where_
   )
   ch.cur.add("entry")
   val bparams: List[NParam] = newList()
@@ -8270,10 +8274,35 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
     case TsDefer(body) -> {
       c.defers[c.defers.count - 1].add(body)
     }
+    case TsThrow(_) -> {
+      val _ = refuse(c, "N0007", s.span, "'throw' is not supported for --target native (D-N-003: panics abort)" + c.where_)
+    }
+    case TsTry(_, _, _) -> {
+      val _ = refuse(c, "N0007", s.span, "try/catch is not supported for --target native (D-N-003: no unwinding)" + c.where_)
+    }
     case _ -> {
       c.problems.add("statement " + stmtKindName(s.kind))
     }
   }
+}
+
+/// `, in function '<name>' of package '<package>'` for a function, from its DefPath key (`Pkg::Owner::name(..)`).
+func fnWhere(env: in TirLowerEnv, sym: in SymbolId): String {
+  val key = match mapGet(env.symNames, sym.id) { case Some(k) -> k; case None -> return "" }
+  val sep = match key.indexOf("::") { case Some(i) -> i; case None -> return "" }
+  val pkg = key.substring(0, sep)
+  var rest = key.substring(sep + 2, key.length - sep - 2)
+  var cut = rest.length
+  var i = 0
+  while i < rest.length {
+    val ch = rest.substring(i, 1)
+    if (ch == "(" or ch == "[") and cut == rest.length {
+      cut = i
+    }
+    i = i + 1
+  }
+  rest = rest.substring(0, cut)
+  ", in function '" + rest.replace("::", ".") + "' of package '" + pkg + "'"
 }
 
 func stmtKindName(k: in TStmtKind): String {
@@ -8383,7 +8412,8 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     closures = newList(),
     coro = fn.isAsync,
     barrier = fn.barrier,
-    notify = env.notifyFns.containsKey(fn.sym.id)
+    notify = env.notifyFns.containsKey(fn.sym.id),
+    where_ = fnWhere(env, fn.sym)
   )
   c.cur.add("entry")
   val coroParams: List[CoroParam] = newList()
