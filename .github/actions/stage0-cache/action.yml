@@ -1,0 +1,53 @@
+name: Stage-0 release cache
+description: >-
+  Cache the stage-0 seed that scripts/bootstrap.sh downloads from a GitHub
+  release (`.bootstrap/stage0-publish`), keyed by the release version, so a job
+  re-downloads it only when a new release is cut.  Bootstrap's own download
+  retries transient failures; this removes the download in the common case.
+
+# The version is resolved the way bootstrap.sh resolves it: the pinned
+# LYRIC_BOOTSTRAP_VERSION when set, otherwise the newest non-draft release.
+# The resolved version is exported as LYRIC_BOOTSTRAP_VERSION so a cache miss
+# downloads exactly the version the key names.  If the lookup fails the step
+# does nothing and bootstrap.sh resolves the version itself.  The cache is
+# never restored across versions (no restore-keys), and the archive's SHA-256
+# is verified before it is ever extracted into this directory.
+# Pass `dotnet-tool: '1'` in a job that sets LYRIC_BOOTSTRAP_USE_DOTNET_TOOL=1:
+# that layout (.store/) differs from the native one (lib/), so it caches apart.
+# Run it after the job's checkout, before `scripts/bootstrap.sh`.
+
+inputs:
+  dotnet-tool:
+    description: "'1' when bootstrap.sh will run with LYRIC_BOOTSTRAP_USE_DOTNET_TOOL=1."
+    required: false
+    default: '0'
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the stage-0 release version
+      id: version
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+      run: |
+        version="${LYRIC_BOOTSTRAP_VERSION:-}"
+        if [ -z "$version" ]; then
+          version="$(gh api "repos/${REPO}/releases?per_page=30" \
+            --jq '[.[] | select((.draft // false) != true)][0].tag_name // ""' 2>/dev/null || true)"
+        fi
+        version="${version#v}"
+        if [ -n "$version" ]; then
+          echo "LYRIC_BOOTSTRAP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "stage-0 release: v$version"
+        else
+          echo "::warning::could not resolve the stage-0 release version; bootstrap.sh will resolve it itself and the stage-0 cache is skipped"
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    - name: Cache the stage-0 release
+      if: steps.version.outputs.version != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: .bootstrap/stage0-publish
+        key: stage0-${{ runner.os }}-${{ runner.arch }}-${{ inputs.dotnet-tool == '1' && 'tool' || 'native' }}-${{ steps.version.outputs.version }}
