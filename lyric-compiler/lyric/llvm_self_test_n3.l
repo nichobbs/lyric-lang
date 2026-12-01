@@ -275,7 +275,7 @@ test "a generic interface method with a bare Self parameter is refused, not misc
     "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3))\n}\n"
   assertPanicsWith(
     "a generic method with a bare Self parameter",
-    "is not yet lowerable",
+    "interface method '.pair' on 'T.Pairing' is not yet lowerable for --target native: a method with type parameters of its own that takes the interface itself (a bare Self",
     { -> val _ = compilesNatively(src) }
   )
 }
