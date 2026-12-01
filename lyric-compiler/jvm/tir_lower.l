@@ -983,7 +983,7 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
       }
     }
     case _ -> {
-      fail(c, what + " on " + renderTy(t))
+      fail(c, what + " on " + showTy(c.env, t))
       None
     }
   }
@@ -1007,12 +1007,12 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
       case TPrim(TPULong) -> emit(c, LLconst(v = v))
       case TPrim(TPDouble) -> emit(c, LDconst(v = v.toDouble()))
       case TPrim(TPFloat) -> emit(c, LFconst(v = v.toDouble()))
-      case _ -> fail(c, "an integer literal of type " + renderTy(e.ty))
+      case _ -> fail(c, "an integer literal of type " + showTy(c.env, e.ty))
     }
     case TLFloat(v) -> match e.ty {
       case TPrim(TPDouble) -> emit(c, LDconst(v = v))
       case TPrim(TPFloat) -> emit(c, LFconst(v = v))
-      case _ -> fail(c, "a float literal of type " + renderTy(e.ty))
+      case _ -> fail(c, "a float literal of type " + showTy(c.env, e.ty))
     }
     case TLChar(cp) -> emit(c, LIconst(v = cp))
     case TLBool(b) -> emit(c, LIconst(v = if b { 1 } else { 0 }))
@@ -1456,7 +1456,7 @@ func lowerInterp(c: in LCtx, parts: in List[TExpr]): Unit {
   var i = 0
   for p in parts {
     if not isStringTy(p.ty) {
-      fail(c, "an interpolation part of type " + renderTy(p.ty))
+      fail(c, "an interpolation part of type " + showTy(c.env, p.ty))
       return
     }
     lowerExpr(c, p)
@@ -1506,7 +1506,7 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   val ps: List[JvmType] = newList()
   if vals.count == 1 {
     if not isStringTy(vals[0].ty) {
-      fail(c, name + " of " + renderTy(vals[0].ty))
+      fail(c, name + " of " + showTy(c.env, vals[0].ty))
       return
     }
     lowerExpr(c, vals[0])
@@ -1663,7 +1663,7 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
         ps.add(pt)
         emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = ps, ret = stringJvm()))
       }
-      case None -> fail(c, "toString of " + renderTy(vals[0].ty))
+      case None -> fail(c, "toString of " + showTy(c.env, vals[0].ty))
     }
     return
   }
@@ -1712,7 +1712,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
   if isStringTy(vals[0].ty) {
     if not isStringTy(vals[1].ty) {
-      fail(c, "a String operator with an operand of type " + renderTy(vals[1].ty))
+      fail(c, "a String operator with an operand of type " + showTy(c.env, vals[1].ty))
       return
     }
     lowerExpr(c, vals[0])
@@ -1814,7 +1814,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                 if ai >= skip {
                   match exprJvmTy(c, v) {
                     case Some(jt) -> adaptTo(c, jt, cl.params[ai - skip], "an argument")
-                    case None -> fail(c, "an argument of type " + renderTy(v.ty))
+                    case None -> fail(c, "an argument of type " + showTy(c.env, v.ty))
                   }
                 } else {
                   // A method call's receiver has the class of the method's owner: the checker types it so, and a value used as
@@ -1911,7 +1911,7 @@ func lowerInterfaceCall(
         if ai > 0 {
           match exprJvmTy(c, v) {
             case Some(jt) -> adaptTo(c, jt, cl.params[ai - 1], "an argument")
-            case None -> fail(c, "an argument of type " + renderTy(v.ty))
+            case None -> fail(c, "an argument of type " + showTy(c.env, v.ty))
           }
           slots = slots + (if isWide(cl.params[ai - 1]) { 2 } else { 1 })
         }
@@ -1929,7 +1929,7 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
   match t {
     case TNamed(sym, args) -> match recordClassOf(c.env, sym) {
       case None -> {
-        fail(c, what + " of " + renderTy(t))
+        fail(c, what + " of " + showTy(c.env, t))
         None
       }
       case Some(cls) -> match c.env.lookups.layout(cls) {
@@ -1947,7 +1947,7 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
       }
     }
     case _ -> {
-      fail(c, what + " of " + renderTy(t))
+      fail(c, what + " of " + showTy(c.env, t))
       None
     }
   }
@@ -1991,7 +1991,7 @@ func emitNewRecord(c: in LCtx, info: in RecInfo, slots: in List[Int]): Unit {
 /// Lowers `value` for the slot of a field of JVM type `slotTy` and spills it to a fresh slot.
 func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in List[Int]): Unit {
   match exprJvmTy(c, value) {
-    case None -> fail(c, "a field value of type " + renderTy(value.ty))
+    case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
     case Some(vt) -> {
       match vt {
         case JVoid -> {
@@ -2201,7 +2201,7 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
   val slotTy = info.fields[f.index].ty
   lowerRecordRecv(c, recv, info)
   match exprJvmTy(c, value) {
-    case None -> fail(c, "a field value of type " + renderTy(value.ty))
+    case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
     case Some(vt) -> {
       lowerExpr(c, value)
       adaptTo(c, vt, slotTy, "a field value")
@@ -2258,7 +2258,7 @@ func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
 func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Unit {
   lowerExpr(c, inner)
   match jvmTyOf(c.env, e.ty) {
-    case None -> fail(c, "an erased value of type " + renderTy(e.ty))
+    case None -> fail(c, "an erased value of type " + showTy(c.env, e.ty))
     case Some(jt) -> match jt {
       // A `Unit` value in an erased slot (`Ok(())`) is `null`, as the AST lowering writes it; reading one leaves nothing.
       case JVoid -> if erase { emit(c, LAconstNull) } else { emit(c, LPop) }
@@ -2278,7 +2278,13 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
   match kind {
     case CvWiden(to) -> {
       lowerExpr(c, inner)
-      val from = match inner.ty { case TPrim(k) -> k; case _ -> { fail(c, "a widening of " + renderTy(inner.ty)); return } }
+      val from = match inner.ty {
+        case TPrim(k) -> k
+        case _ -> {
+          fail(c, "a widening of " + showTy(c.env, inner.ty))
+          return
+        }
+      }
       match (from, to) {
         case (TPInt, TPLong) -> emit(c, LI2l)
         case (TPInt, TPDouble) -> emit(c, LI2d)
@@ -2358,7 +2364,7 @@ func popValue(c: in LCtx, t: in Ty): Unit {
   if hasValue(t) {
     match jvmTyOf(c.env, t) {
       case Some(jt) -> if isWide(jt) { emit(c, LPop2) } else { emit(c, LPop) }
-      case None -> fail(c, "a value of type " + renderTy(t))
+      case None -> fail(c, "a value of type " + showTy(c.env, t))
     }
   }
 }
@@ -2402,7 +2408,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           lowerExpr(c, value)
           match exprJvmTy(c, value) {
             case Some(vt) -> adaptTo(c, vt, t, "a global value")
-            case None -> fail(c, "a global value of type " + renderTy(value.ty))
+            case None -> fail(c, "a global value of type " + showTy(c.env, value.ty))
           }
           emit(c, LPutstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
         }
@@ -2427,7 +2433,7 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       val jt = match jvmTyOf(c.env, decl.ty) {
         case Some(t) -> t
         case None -> {
-          fail(c, "a local of type " + renderTy(decl.ty))
+          fail(c, "a local of type " + showTy(c.env, decl.ty))
           return
         }
       }
@@ -2444,7 +2450,7 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       // A destructuring `val P { x, y } = p`: the value is matched like a `match` arm; the pattern is irrefutable, so
       // its mismatch label leads to a trap.
       match jvmTyOf(c.env, init.ty) {
-        case None -> fail(c, "a destructuring let of type " + renderTy(init.ty))
+        case None -> fail(c, "a destructuring let of type " + showTy(c.env, init.ty))
         case Some(jt) -> {
           lowerExpr(c, init)
           val slot = allocTemp(c, jt)
@@ -2535,7 +2541,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
         case None -> ()
       }
       match jvmTyOf(c.env, decl.ty) {
-        case None -> fail(c, "a binding of type " + renderTy(decl.ty))
+        case None -> fail(c, "a binding of type " + showTy(c.env, decl.ty))
         case Some(bt) -> {
           val bslot = allocSlot(c, decl.id, bt)
           emitLoad(c, slot, t)
@@ -2625,7 +2631,7 @@ func lowerCtorPattern(
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, a.ty) {
             case None -> {
-              fail(c, "a pattern over a field of type " + renderTy(a.ty))
+              fail(c, "a pattern over a field of type " + showTy(c.env, a.ty))
               return
             }
             case Some(pt) -> {
@@ -2695,7 +2701,7 @@ func lowerRecordPattern(
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, fp.pat.ty) {
             case None -> {
-              fail(c, "a pattern over a field of type " + renderTy(fp.pat.ty))
+              fail(c, "a pattern over a field of type " + showTy(c.env, fp.pat.ty))
               return
             }
             case Some(pt) -> {
@@ -2931,7 +2937,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       val jt = match jvmTyOf(c.env, decl.ty) {
         case Some(t) -> t
         case None -> {
-          fail(c, "a local of type " + renderTy(decl.ty))
+          fail(c, "a local of type " + showTy(c.env, decl.ty))
           return
         }
       }
@@ -3008,7 +3014,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         lowerExpr(c, x)
         emit(c, LAthrow)
       }
-      case _ -> fail(c, "a throw of " + renderTy(x.ty))
+      case _ -> fail(c, "a throw of " + showTy(c.env, x.ty))
     }
     case TsTry(body, catches, finallyBody) -> lowerTry(c, body, catches, finallyBody)
     case TsDefer(_) -> fail(c, "a defer")
@@ -3120,6 +3126,25 @@ func exprKindName(e: in TExpr): String {
   }
 }
 
+/// `t` as a fallback reason spells it: a named type by its DefPath key rather than its symbol id.
+func showTy(env: in TirLowerEnv, t: in Ty): String {
+  match t {
+    case TNamed(sym, args) -> {
+      val head = match keyOfSym(env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
+      if args.count == 0 {
+        head
+      } else {
+        var parts = ""
+        for a in args {
+          parts = parts + (if parts.length > 0 { ", " } else { "" }) + showTy(env, a)
+        }
+        head + "[" + parts + "]"
+      }
+    }
+    case _ -> renderTy(t)
+  }
+}
+
 /// The names of the methods declared in the body and the `impl`s of the type `sym` is a method of.
 func siblingMethods(env: in TirLowerEnv, sym: in SymbolId): List[String] {
   match keyOfSym(env, sym) {
@@ -3168,7 +3193,7 @@ pub func lowerTirFunctionAs(
   }
   val retTy = match jvmTyOf(env, fn.ret) {
     case Some(t) -> t
-    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTy(env, fn.ret)))
   }
   val c = LCtx(
     env = env,
@@ -3194,7 +3219,7 @@ pub func lowerTirFunctionAs(
     }
     val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
-      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
     }
     match jt {
       case JVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
