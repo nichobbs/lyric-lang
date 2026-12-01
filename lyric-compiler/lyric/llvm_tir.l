@@ -3878,10 +3878,6 @@ func heapFieldPlace(c: in LCtx, recv: in TExpr, field: in FieldRef): Option[Val]
   match fieldOwnerLayout(c, field.owner) {
     case None -> None
     case Some(lay) -> {
-      if lay.byValue {
-        c.problems.add("a field of a by-value record as a place")
-        return None
-      }
       if field.index < 0 or field.index >= lay.fieldTys.count {
         c.problems.add("field " + field.name + " outside its record's layout")
         return None
@@ -3891,7 +3887,24 @@ func heapFieldPlace(c: in LCtx, recv: in TExpr, field: in FieldRef): Option[Val]
           c.problems.add("a Unit field as a place")
           None
         }
-        case ft -> {
+        case ft -> if lay.byValue {
+          // A field of a by-value record (a `foreign record`, the only one whose fields are written) lives in the
+          // aggregate its owner's slot holds: its address is a GEP into that slot.
+          match arrayPlaceAddr(c, recv) {
+            case None -> {
+              c.problems.add("a field of a by-value record with no address as a place")
+              None
+            }
+            case Some(base) -> {
+              val d = tmp(c)
+              val ix: List[NArg] = newList()
+              ix.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+              ix.add(NArg(ty = NI32, value = NLitInt(v = field.index.toLong(), ty = NI32)))
+              c.insns.add(NGEP(dest = d, ty = lay.ty, ptr = base, indices = ix))
+              Some(value = Val(ty = ft, value = NLocal(name = d)))
+            }
+          }
+        } else {
           val r = borrow(c, lowerExpr(c, recv))
           Some(value = Val(ty = ft, value = fieldPtr(c, lay, r.value, field.index)))
         }

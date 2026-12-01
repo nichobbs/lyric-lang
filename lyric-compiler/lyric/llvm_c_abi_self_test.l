@@ -90,38 +90,6 @@ func runWithC(source: in String, cSource: in String, sanitize: in Bool): Int {
   }
 }
 
-func lowerForLegacy(source: in String, triple: in String): String {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    panic("test source has parse diagnostics: " + pr.diagnostics[0].code + " " + pr.diagnostics[0].message)
-  }
-  lowerNativePackage(codegenNativePackage(pr.file, triple))
-}
-
-// The old direct-codegen path (see the test that uses it): builds `source` for the host with the C helper `cSource` linked in, runs
-// it, and returns its exit code.
-func runWithCLegacy(source: in String, cSource: in String, sanitize: in Bool): Int {
-  val ll = lowerForLegacy(source, hostTriple())
-  val dir = nativeScratchDir("lyric-llvm-cabi-selftest")
-  val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  match File.writeText(stem + ".ll", ll) {
-    case Ok(_) -> ()
-    case Err(_) -> panic("cannot write " + stem + ".ll")
-  }
-  match File.writeText(stem + ".c", cSource) {
-    case Ok(_) -> ()
-    case Err(_) -> panic("cannot write " + stem + ".c")
-  }
-  val cFiles: List[String] = newList()
-  cFiles.add(stem + ".c")
-  val exe = match linkNativeIr(stem + ".ll", stem, sanitize, cFiles) { case Ok(p) -> p; case Err(e) -> panic(e) }
-  val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
-    case Ok(res) -> res.exitCode
-    case Err(e) -> panic("binary could not be started: " + e)
-  }
-}
-
 func cHelper(): String {
   "typedef struct { float x, y, z; } Vec3;\n" + "typedef struct { double d; int i; } DI;\n" +
     "typedef struct { double a, b, c, d; } Big;\n" +
@@ -222,9 +190,6 @@ test "a Lyric closure takes and returns records when C calls it, under ASan" {
 // A `foreign record` is a C struct: written in place field by field through a
 // `var`, filled by C through its address, and passed to C by value and by
 // pointer.
-// Stays on the old direct-codegen harness: the program writes foreign record fields in place, which the bridge's
-// checks reject with contradictory messages (V0015 asks for `var` fields, the type checker refuses them), #9536, and an
-// element of an array field, #9535.  Both are the checker's to settle; this moves with them.
 test "a foreign record is a C struct written in place and shared with C, under ASan" {
   val c = "typedef struct { int w, h; double scale; unsigned char flags[4]; void* user; } Desc;\n" +
     "void desc_fill(Desc* d) { d->w = 640; d->h = 480; d->scale = 1.5; d->flags[2] = 7; }\n" +
@@ -256,7 +221,7 @@ test "a foreign record is a C struct written in place and shared with C, under A
     "  0\n" +
     "}\n"
   assertEqualInt(
-    runWithCLegacy(src, c, true),
+    runWithC(src, c, true),
     0,
     "fields written in place are what C sees, and what C writes is what Lyric reads"
   )
