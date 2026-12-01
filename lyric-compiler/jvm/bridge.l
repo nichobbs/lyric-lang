@@ -43,6 +43,7 @@ import Jvm.Lowering
 import Jvm.AutoFfi
 import Jvm.ClassReader as CR
 import Jvm.Codegen
+import Jvm.TirLower as TirLower
 import Jvm.Driver
 
 // Every TRUE reserved-keyword diagnostic in `diags` — "'<keyword>' is a
@@ -826,6 +827,7 @@ func runMiddleEnd(
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   genericItemsOut: in List[Item] = newList(),
+  tirOut: in List[TirBuild.PackageBuild] = newList(),
 ): Option[SourceFile] {
   val importedItems = flattenImportedItems(importedPkgs)
   val opts = jvmMiddleEndOptions(
@@ -844,7 +846,9 @@ func runMiddleEnd(
     buildInterface,
     calleesOut,
     depDefaults,
-    genericItemsOut
+    genericItemsOut,
+    TirLower.viaTirRequested(),
+    tirOut
   )
   // `@library` extern funcs become foreign-function downcall methods (D158).
   match pipeMiddleEnd(file0, importedPkgs, importedItems, stdlibGenFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
@@ -911,6 +915,8 @@ func jvmMiddleEndOptions(
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   genericItemsOut: in List[Item] = newList(),
+  wantTir: in Bool = false,
+  tirOut: in List[TirBuild.PackageBuild] = newList(),
 ): MiddleEndOptions {
   // #7198: JVM's `async func` lowering is a synchronous stub with no suspend point, so F0045's
   // CLR-verifier-suspend-in-protected-region hazard (`awaitInTryIsHazard`) never fires on this target.
@@ -942,7 +948,9 @@ func jvmMiddleEndOptions(
     buildInterface = buildInterface,
     interfaceTargets = jvmInterfaceTarget(),
     interfaceOut = ifaceOut,
-    depDefaults = depDefaults
+    depDefaults = depDefaults,
+    wantTir = wantTir,
+    tirOut = tirOut
   )
 }
 
@@ -1845,6 +1853,16 @@ func refreshCaseFieldDefaultsJvm(
 // broke reproducible builds, and broke IDE stack-trace navigation (which
 // resolves SourceFile against configured source roots, never an absolute
 // path).
+/// The TIR a package's functions are lowered from (docs/70 phase 4b, D930): the package's built TIR as the one unit
+/// `codegenPackageInto` is handed, or no unit when none was built (the switch is off, or the package did not check).
+func jvmTirUnits(built: in List[TirBuild.PackageBuild], census: in TirLower.TirCensus): List[TirLower.TirUnitInput] {
+  val res: List[TirLower.TirUnitInput] = newList()
+  if built.count > 0 {
+    res.add(TirLower.TirUnitInput(pkg = built[0].pkg, names = built[0].names, census = census))
+  }
+  res
+}
+
 func codegenPackageInto(
   file: in SourceFile,
   registry: in Map[String, JvmFuncSig],
@@ -1856,6 +1874,7 @@ func codegenPackageInto(
   fileName: in String,
   // #6596: see `Jvm.Codegen.lowerRecord`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
+  tir: in List[TirLower.TirUnitInput] = newList(),
 ): Unit {
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
@@ -1868,7 +1887,8 @@ func codegenPackageInto(
     ctorReg,
     autoFfi,
     externSeed,
-    unsafeFieldLockNames
+    unsafeFieldLockNames,
+    tir
   )
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
@@ -4541,7 +4561,9 @@ pub func compileProjectToJarBundledWithRestored(
   val userCallees: Map[String, String] = newMap()
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
   val userGenerics: List[Item] = newList()
-  match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, userFile), importedPkgs, allMonoFuncs, allTemplates, true, userPkgLabel, userPkgFiles, userChecked, userRecvClasses, userCallArities, Some(value = weaveTypeIndex), unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""), contractsEnabled, false, sink, jvmIterResolver(hostIterIx), userIface, true, calleesOut = userCallees, depDefaults = projDepDefaults, genericItemsOut = userGenerics) {
+  val userTirOut: List[TirBuild.PackageBuild] = newList()
+  val userTirCensus = TirLower.newTirCensus()
+  match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, userFile), importedPkgs, allMonoFuncs, allTemplates, true, userPkgLabel, userPkgFiles, userChecked, userRecvClasses, userCallArities, Some(value = weaveTypeIndex), unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""), contractsEnabled, false, sink, jvmIterResolver(hostIterIx), userIface, true, calleesOut = userCallees, depDefaults = projDepDefaults, tirOut = userTirOut, genericItemsOut = userGenerics) {
     case Some(f) -> {
       // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
       // that call-site resolution in `codegenPackageInto` can find them.  The
@@ -4663,8 +4685,14 @@ pub func compileProjectToJarBundledWithRestored(
           userCallees
         ),
         userFileName,
-        unsafeFieldLockNames
+        unsafeFieldLockNames,
+        jvmTirUnits(userTirOut, userTirCensus)
       )
+      if TirLower.viaTirRequested() {
+        for line in TirLower.tirCensusLines(userTirCensus) {
+          Console.error(line)
+        }
+      }
     }
     case None -> return false
   }

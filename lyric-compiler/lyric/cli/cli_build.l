@@ -1503,12 +1503,14 @@ func cmdBuild(argv: in slice[String]): Int {
       // same switch from LYRIC_NATIVE_VIA_TIR.
       sawViaTir = true
       Environment.setVar("LYRIC_NATIVE_VIA_TIR", "1")
+      Environment.setVar("LYRIC_JVM_VIA_TIR", "1")
       i += 1
     } else if arg == "--no-via-tir" {
       // The AST lowering for every function: the comparison baseline of the typed-IR tests and the way
       // to bisect a miscompile of the typed-IR lowering; LYRIC_NATIVE_VIA_TIR=0 does the same.
       sawViaTir = true
       Environment.setVar("LYRIC_NATIVE_VIA_TIR", "0")
+      Environment.setVar("LYRIC_JVM_VIA_TIR", "0")
       i += 1
     } else if arg == "--verify-ir" {
       // docs/70 §6.4: number the nodes and report the TIR census (I0002, I0003) after
@@ -1664,8 +1666,9 @@ func cmdBuild(argv: in slice[String]): Int {
   if sawViaTir {
     match target {
       case Emitter.Native -> ()
+      case Emitter.Jvm -> ()
       case _ -> {
-        printErr("build: --via-tir and --no-via-tir apply to --target native")
+        printErr("build: --via-tir and --no-via-tir apply to --target native and --target jvm")
         return 1
       }
     }

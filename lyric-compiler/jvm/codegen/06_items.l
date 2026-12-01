@@ -16,6 +16,7 @@ import Lyric.Lexer as Lex
 import Jvm.Classfile
 import Jvm.Lowering
 import Jvm.AutoFfi
+import Jvm.TirLower as TirLower
 import Jvm.ClassReader.{ClassMethod}
 
 // A module-level `val NAME = init` lowered once, up front (#2853).  The init is
@@ -1217,6 +1218,66 @@ func collectByRefArgNamesStmt(ctx: in FuncCtx, st: in Statement, acc: in List[St
     case SBreak(_) -> ()
     case SContinue(_) -> ()
     case SItem(_) -> ()
+  }
+}
+
+/// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
+/// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
+func tirEnvOfPackage(
+  tir: in List[TirLower.TirUnitInput], pkgPath: in String, funcSigs: in Map[String, JvmFuncSig]
+): TirLower.TirLowerEnv {
+  if tir.count == 0 {
+    return TirLower.emptyTirLowerEnv()
+  }
+  TirLower.buildTirLowerEnv(
+    tir[0],
+    pkgPath,
+    { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(sig) -> Some(
+          value = TirLower.TirCallee(
+            owner = sig.owner,
+            name = lastSegOfRegistryKey(key),
+            params = sig.params,
+            ret = sig.ret
+          )
+        )
+        case None -> None
+      }
+    }
+  )
+}
+
+func lastSegOfRegistryKey(key: in String): String {
+  var lastSlash = -1
+  var i = 0
+  while i < key.length {
+    if key[i] == '/' {
+      lastSlash = i
+    }
+    i = i + 1
+  }
+  if lastSlash < 0 {
+    key
+  } else {
+    key.substring(lastSlash + 1, key.length - lastSlash - 1)
+  }
+}
+
+/// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
+/// descriptor, the AST lowering's `astLowered` otherwise; every function is counted in the unit's census.
+func tirOrAstFunc(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  decl: in FunctionDecl,
+  astLowered: in LFunc,
+): LFunc {
+  if tir.count == 0 {
+    return astLowered
+  }
+  match TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, astLowered.name, astLowered.params, astLowered.ret) {
+    case Some(f) -> f
+    case None -> astLowered
   }
 }
 
@@ -9740,10 +9801,13 @@ pub func codegenPackageWithSigsSeeded(
   // an empty map at every existing caller below except the ones this fix
   // updates to pass a real, whole-build-computed set.
   unsafeFieldLockNames: in Map[String, Bool],
+  // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
+  tir: in List[TirLower.TirUnitInput] = newList(),
 ): LPackage {
   val pkgName = segmentsToJvmPath(file.packageDecl.path.segments)
   val funcsClass = pkgName
   indexByRefCallees(funcSigs)
+  val tirEnv = tirEnvOfPackage(tir, pkgName, funcSigs)
 
   // #6124: whether THIS FILE has `import Std.String` in scope — see
   // `FuncCtx.importsStdString`.  Computed once per file and threaded through
@@ -9987,25 +10051,24 @@ pub func codegenPackageWithSigsSeeded(
           // Factory method lives alongside main() in the functions class.
           fns.add(makeGeneratorFactory(decl, genClass, pkgName, externTypes))
         } else {
-          fns.add(
-            lowerFunc(
-              decl,
-              pkgName,
-              funcsClass,
-              funcSigs,
-              caseFields,
-              ctors,
-              externTypes,
-              autoFfi,
-              moduleVals,
-              configFieldTypes,
-              opaqueTypes,
-              closureAcc,
-              usedRuntimeHelpers,
-              importsStdString,
-              aliasTargets
-            )
+          val astLowered = lowerFunc(
+            decl,
+            pkgName,
+            funcsClass,
+            funcSigs,
+            caseFields,
+            ctors,
+            externTypes,
+            autoFfi,
+            moduleVals,
+            configFieldTypes,
+            opaqueTypes,
+            closureAcc,
+            usedRuntimeHelpers,
+            importsStdString,
+            aliasTargets
           )
+          fns.add(tirOrAstFunc(tir, tirEnv, decl, astLowered))
           if isMainFunc(decl) {
             hasMain = true
             mainHasArgs = decl.params.count == 1
