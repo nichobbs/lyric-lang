@@ -631,7 +631,8 @@ echo "methods under AddressSanitizer: clean"
 
 # Protected types (docs/70 phase 4a): an entry's or function's body reads and writes the object's
 # fields and `main` constructs the object (with its mutex) from TIR (the lock stays in the AST path's
-# wrapper), then under AddressSanitizer.
+# wrapper; a `when:` barrier is covered by llvm_project_self_test.l and protected_byref_self_test.l),
+# then under AddressSanitizer.
 prsrc=scripts/ci/native-via-tir/protected.l
 "$lyric_bin" build --target native --no-via-tir "$prsrc" -o "$work/pr_ast" >/dev/null
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$prsrc" -o "$work/pr_tir" 2> "$work/pr_census.txt" >/dev/null
