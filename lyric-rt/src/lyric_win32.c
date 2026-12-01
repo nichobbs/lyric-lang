@@ -704,6 +704,16 @@ void lyric_mutex_destroy(void* m) {
     (void)m;
 }
 
+static SRWLOCK lyric_gate_lock_word = SRWLOCK_INIT;
+
+void lyric_gate_lock(void) {
+    AcquireSRWLockExclusive(&lyric_gate_lock_word);
+}
+
+void lyric_gate_unlock(void) {
+    ReleaseSRWLockExclusive(&lyric_gate_lock_word);
+}
+
 /* Waits on `cv` with the monitor's lock, releasing every nesting level and
  * restoring them on return; `timeout_ms` INFINITE waits without a bound.
  * 1 when woken, 0 when the time ran out. */

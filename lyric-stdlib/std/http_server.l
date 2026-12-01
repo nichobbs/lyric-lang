@@ -355,7 +355,7 @@ pub func TlsListenError.message(e: in TlsListenError): String {
 /// consumers: observe it only through `nextContext` / `tryNextContext` /
 /// `stopListener`.
 @sendable
-@axiom("an HttpListener's mutable state (items, conns, nextConnId, active, stopping, waitingPullers, released) is read and written only while holding its guard mutex, and its mutexes and semaphores are the Std.HttpServerHost primitives, which synchronise themselves, so one listener may be shared between tasks")
+@axiom("an HttpListener's mutable state (items, conns, nextConnId, active, stopping, waitingPullers, released) is read and written only while holding its guard mutex (`released`: while holding `lifetimeGate`), and its mutexes and semaphores are the Std.HttpServerHost primitives, which synchronise themselves, so one listener may be shared between tasks")
 @experimental
 pub ref record HttpListener {
   transport: Listener
@@ -375,10 +375,11 @@ pub ref record HttpListener {
   // Threads parked in (or entering) `tryNextContext`, counted under `guard`: a
   // puller still inside the wait keeps `guard` and `available` alive (#6802).
   var waitingPullers: Int
-  // Set, under `guard`, once `stopListener` has released the listener's
-  // semaphores and TLS state (a no-op on dotnet and the JVM, real frees on
-  // native). `guard` itself is never freed: it is the one object a caller that
-  // begins after the stop can still safely ask whether the rest is gone (#9349).
+  // Set once `stopListener` has released the listener's locks and semaphores
+  // (a no-op on dotnet and the JVM, real frees on native). Read and written only
+  // under the process-wide `lifetimeGate`, never under `guard`: the guard is
+  // gone by then, so a caller that begins after the stop asks the gate (which
+  // nothing frees) whether it may still lock it (#9349).
   var released: Bool
 }
 
@@ -2383,6 +2384,28 @@ pub func startListenerTlsWithLimits(
   }
 }
 
+// Register the calling thread as a user of the listener's lock and semaphores
+// (a puller, or a stop call), or report that the listener was already released.
+// `released` is read and the count raised under `lifetimeGate`, which nothing
+// frees, and `releaseListener` sets `released` under it only when the count is
+// zero: so a caller either sees `released` and never touches the lock, or is
+// counted before the lock can be freed. A bare read of `released` followed by a
+// lock of `guard` left a window in which the stop freed the lock in between
+// (#9349, #6802; a `pthread_mutex_lock`/`unlock` panic on aarch64 and macOS CI).
+// Every `true` is paired with a decrement under `guard`.
+func enterListener(l: in HttpListener): Bool {
+  lifetimeGateLock()
+  if l.released {
+    lifetimeGateUnlock()
+    return false
+  }
+  lock(l.guard)
+  l.waitingPullers = l.waitingPullers + 1
+  unlock(l.guard)
+  lifetimeGateUnlock()
+  true
+}
+
 /// Block until the next fully-parsed request is ready and return its context,
 /// or `None` once the listener has been stopped: a pull loop ends on `None`
 /// instead of on a panic. Every puller parked here when `stopListener` runs
@@ -2391,18 +2414,12 @@ pub func startListenerTlsWithLimits(
 @experimental
 pub func tryNextContext(l: in HttpListener): Option[HttpContext] {
   while true {
-    // Counted before the wait, and checked against `released` in the same hold
-    // of the lock: `stopListener` frees the availability semaphore only when
-    // none is counted, and a caller that finds the listener released has
-    // nothing left to wait on. `guard` is never freed, so this lock is safe to
-    // take however late the call begins (#9349).
-    lock(l.guard)
-    if l.released {
-      unlock(l.guard)
+    // Counted before the wait (`enterListener`): `stopListener` frees the lock
+    // and the availability semaphore only when no thread is registered, and a
+    // caller that finds the listener released has nothing left to wait on.
+    if not enterListener(l) {
       return None
     }
-    l.waitingPullers = l.waitingPullers + 1
-    unlock(l.guard)
     semWait(l.available)
     lock(l.guard)
     l.waitingPullers = l.waitingPullers - 1
@@ -2466,15 +2483,14 @@ func waitQuiet(l: in HttpListener): Bool {
 // Everything a stopped listener still owns, released once no task can use it:
 // the listening socket (kept open past `hostStopListener` on native, where the
 // accept loop must be gone first), the TLS state, and the listener's own
-// semaphores (real frees on native, nothing on dotnet and the JVM). Its `guard`
-// is the exception: it is never freed (see the end of this function).
+// locks and semaphores (real frees on native, nothing on dotnet and the JVM).
 //
 // A caller's thread parked in `tryNextContext` is none of the listener's tasks,
 // so it is not covered by `quiet`; it is counted in `waitingPullers` instead
 // (#6802). The stop woke every such puller, so they leave at once: wait for the
-// count to reach zero, then mark the listener released under the lock. If one
-// has not left when the grace period ends, the semaphore it waits on is kept
-// (a leak of one slot, never a use after free).
+// count to reach zero, then mark the listener released under `lifetimeGate`. If
+// one has not left when the grace period ends, the lock and the semaphore it
+// waits on are kept (a leak of two slots, never a use after free).
 func releaseListener(l: in HttpListener): Unit {
   hostCloseListener(l.transport)
   match l.serverTls {
@@ -2487,12 +2503,14 @@ func releaseListener(l: in HttpListener): Unit {
   var pauseMs = 1
   var pullersGone = false
   while not pullersGone {
+    lifetimeGateLock()
     lock(l.guard)
     pullersGone = l.waitingPullers == 0
     if pullersGone {
       l.released = true
     }
     unlock(l.guard)
+    lifetimeGateUnlock()
     if (not pullersGone) and monotonicNanos() < deadline {
       sleepMillis(pauseMs)
       if pauseMs < 20 {
@@ -2502,11 +2520,10 @@ func releaseListener(l: in HttpListener): Unit {
       return
     }
   }
-  // `guard` stays allocated on purpose: a pull or a second stop that begins
-  // after this must still be able to lock it and see `released` (#9349), and
-  // nothing the language offers can tell this thread that none will. On native
-  // that is one small mutex left behind per stopped listener.
+  // `released` is set, so no caller registers from here on and none is
+  // registered: nothing can reach the lock or the semaphore again.
   releaseSem(l.available)
+  releaseMutex(l.guard)
 }
 
 /// Stop the listener, then return once the accept loop and every connection
@@ -2524,14 +2541,22 @@ func releaseListener(l: in HttpListener): Unit {
 /// stop issued while such a context is outstanding returns after the grace
 /// period rather than waiting for it. Idempotent: a second call returns at once.
 ///
-/// On native the listener's semaphores are freed before this returns (when the
-/// tasks finished within the grace period). A call that begins at any moment
-/// after the stop started, including the instant the stop returns, still
+/// On native the listener's locks and semaphores are freed before this returns
+/// (when the tasks finished within the grace period). A call that begins at any
+/// moment after the stop started, including the instant the stop returns, still
 /// answers (`tryNextContext` returns `None`, a second `stopListener` returns):
-/// the listener's guard is never freed and `released` is read under it.
+/// every such call registers under a process-wide gate before it touches the
+/// listener's own lock, and the stop frees them only when none is registered.
 @experimental
 pub func stopListener(l: in HttpListener): Unit {
+  // Registered like a puller while it uses the lock it did not free itself: a
+  // second stop that races the first's release must not touch a freed lock. The
+  // registration is dropped in the same hold of the lock that reads `stopping`.
+  if not enterListener(l) {
+    return
+  }
   lock(l.guard)
+  l.waitingPullers = l.waitingPullers - 1
   if l.stopping {
     unlock(l.guard)
     return

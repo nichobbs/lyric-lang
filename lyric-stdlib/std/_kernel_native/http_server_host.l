@@ -44,6 +44,10 @@ extern func rtMutexUnlockRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_unlock"
 
 extern func rtMutexDestroyRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_destroy"
 
+extern func rtGateLockRaw(): Unit = "lyric_gate_lock"
+
+extern func rtGateUnlockRaw(): Unit = "lyric_gate_unlock"
+
 extern func rtSemSize(): Int = "lyric_sem_size"
 
 extern func rtSemInitRaw(s: NativePtr[Byte], initial: Int): Unit = "lyric_sem_init"
@@ -126,6 +130,21 @@ pub func acceptOutcome(e: in TcpError): AcceptOutcome {
     case BindFailed(_) -> AcceptStop
     case _ -> AcceptRetry
   }
+}
+
+/// A process-wide lock that is never created or freed by anyone, for the one
+/// decision a shared object cannot make about itself: whether it is still
+/// there. `Std.HttpServer` holds it while it checks a listener's `released`
+/// flag and registers a caller, and while it frees the listener's lock, so a
+/// call that begins after a stop returned never locks a freed lock (#9349).
+/// Not reentrant; hold it only for a short critical section that does not
+/// block.
+pub func lifetimeGateLock(): Unit {
+  rtGateLockRaw()
+}
+
+pub func lifetimeGateUnlock(): Unit {
+  rtGateUnlockRaw()
 }
 
 /// A reentrant mutual-exclusion lock over a malloc'd `lyric_mutex_*` slot.
