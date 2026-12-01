@@ -19517,7 +19517,6 @@ func registerTirInstances(
   enums: in Map[Int, Bool],
   distincts: in Map[Int, NType],
   cases: in Map[Int, LlvmTir.TirCaseRef],
-  protRecs: in Map[Int, LlvmTir.TirRecLayout],
 ): Unit {
   val known = tirKnownTypes(recs, unions, enums, distincts)
   for kid in mapKeys(known) {
@@ -19583,16 +19582,7 @@ func registerTirInstances(
       } else if ctx.genericRecordDefs.containsKey(gkey) {
         match instantiateGenericRecordOpt(ctx, gkey, argTys) {
           case Some(ri) -> {
-            if ctx.protectedRecNames.containsKey(ri.irName) {
-              // An instance of a generic protected type (#9551 follow-up): laid out like a non-generic one, with the
-              // trailing mutex the instantiation adds.
-              protRecs.add(
-                ii.inst.id,
-                LlvmTir.TirRecLayout(ty = recPtrType(ri), fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
-              )
-              known.add(ii.inst.id, recPtrType(ri))
-              progress = true
-            } else {
+            if not ctx.protectedRecNames.containsKey(ri.irName) {
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -20282,7 +20272,7 @@ func tirUnitMaps(
   val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
-    registerTirInstances(ctx, inputs[1], recs, unions, enums, distincts, cases, protRecs)
+    registerTirInstances(ctx, inputs[1], recs, unions, enums, distincts, cases)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)

@@ -340,6 +340,23 @@ test "arc: mutable ref-field overwrite churn is leak-free" {
   assertEqualInt(r.exitCode, 0, "field overwrite leak-free (ASan)")
 }
 
+test "arc: a String element of an array passed inout and out is copied in and written back, leak-free (ASan)" {
+  val src = "package T\n" + "func bang(s: inout String): Unit {\n" + "  s = s + \"!\"\n" + "}\n" +
+    "func reset(s: out String): Unit {\n" + "  s = \"z\"\n" + "}\n" +
+    "func main(): Int {\n" +
+    "  var strs: array[2, String] = [\"p\", \"q\"]\n" +
+    "  var i = 0\n" +
+    "  while i < 300 {\n" +
+    "    reset(strs[0])\n" +
+    "    bang(strs[1])\n" +
+    "    i = i + 1\n" +
+    "  }\n" +
+    "  strs[0].length * 1000 + strs[1].length\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 1301 % 256, "z stays one long, q gained 300 bangs, no leak")
+}
+
 test "arc: returned strings and var rebinding are leak-free" {
   val src = "package T\n" + "func greet(name: in String): String {\n" + "  \"hello, \" + name\n" + "}\n" +
     "func main(): Int {\n" +
