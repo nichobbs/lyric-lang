@@ -3288,14 +3288,6 @@ pub func pipeCheckAndMono(
   } else {
     exportGenericsBeforeLowering(opts, derivedLens, monoIfaceDecls, monoRecordDecls, caseSites, tcRes.symbols)
   }
-  if Environment.getVarOrDefault("LYRIC_DEBUG_SPEC", "") == "1" {
-    Console.error("DEBUGSPEC pkg " + opts.pkgLabel)
-    for g in monoGenFuncs {
-      if g.name == "sized" {
-        Console.error("DEBUGSPEC imported " + g.name + " origin=" + originPkgOf(g.annotations) + " contracts=" + toString(g.contracts.count))
-      }
-    }
-  }
   val monoRes0 = monoFileWithLambdaTypes(
     derivedLens,
     monoGenFuncs,
@@ -3310,14 +3302,6 @@ pub func pipeCheckAndMono(
   )
   if gateTo(opts.sink, opts.pkgLabel, opts.filePaths, monoRes0.diagnostics) {
     return None
-  }
-  if Environment.getVarOrDefault("LYRIC_DEBUG_SPEC", "") == "1" {
-    for fs in monoRes0.foreignSpecs {
-      Console.error("DEBUGSPEC foreign " + fs.specName + " origin=" + fs.originPkg)
-    }
-    for fs in monoRes0.unsignedSpecs {
-      Console.error("DEBUGSPEC unsigned " + fs.specName + " origin=" + fs.originPkg)
-    }
   }
   // The dot-named calls in another package's generic bodies that are
   // rewritten into plain calls there (#8179, #8217, #8219), keyed
