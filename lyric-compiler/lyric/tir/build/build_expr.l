@@ -4433,7 +4433,10 @@ func buildStmt(env: in BuildEnv, s: in Statement): Option[TStmt] {
         case None -> None
       }
     }
-    case SThrow(_) -> uncoveredStmt(env, s, "a throw")
+    case SThrow(x) -> match buildExpr(env, x) {
+      case Some(te) -> Some(value = stmtOf(s, TsThrow(expr = te)))
+      case None -> None
+    }
     case STry(body, catches, fin) -> {
       val tb = match loopBody(env, body) { case Some(x) -> x; case None -> return None }
       val tcs: List[TCatch] = newList()

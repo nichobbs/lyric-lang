@@ -3039,6 +3039,17 @@ test "an inout argument's place carries the argument's source span (#9605)" {
   assertTrue(seen, "the call was found")
 }
 
+test "a throw statement builds as a throw of its operand (#9606)" {
+  val pb = packageOf("package App\nfunc f(n: Int): Int {\n  if n < 0 {\n    throw \"negative\"\n  }\n  n\n}\n")
+  assertEqualInt(
+    pb.built,
+    pb.total,
+    if pb.failed.count > 0 and pb.failed[0].messages.count > 0 { pb.failed[0].messages[0] } else { "built" }
+  )
+  val ds = verifyPackage(pb.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
 test "a value passed to a host object parameter is boxed, an Int to a small host integer narrows (D597)" {
   val head = "package App\nextern type Obj = \"System.Object\"\nextern type Conv = \"System.Convert\"\n"
   val st = buildFirstFnMsil(head + "func f(): Bool {\n  Obj.Equals(42, 42)\n}\n")
