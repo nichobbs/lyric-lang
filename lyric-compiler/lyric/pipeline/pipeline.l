@@ -3442,18 +3442,38 @@ pub func pipeAddElaboratedGenericFuncs(
   }
 }
 
-/// `list` without the generic functions the package `pkgName` declared, which its elaborated forms replace.
-pub func pipeDropPackageGenerics(list: in List[FunctionDecl], pkgName: in String): Unit {
+/// `list` with the generic functions the package `pkgName` declared replaced by `replacements`, at the place the first
+/// of them held.  Mono merges the imported functions by name and the first wins, so the replacement keeps the order the
+/// raw copies had.  The standard library's packages keep theirs.
+pub func pipeReplacePackageGenerics(
+  list: in List[FunctionDecl], pkgName: in String, replacements: in List[FunctionDecl]
+): Unit {
   if isStdlibOrigin(pkgName) {
     return
   }
-  var i = list.count - 1
-  while i >= 0 {
-    val isGeneric = match list[i].generics { case Some(_) -> true; case None -> false }
-    if isGeneric and originPkgOf(list[i].annotations) == pkgName {
-      list.removeAt(i)
+  val kept: List[FunctionDecl] = newList()
+  var placed = false
+  for d in list {
+    val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+    if isGeneric and originPkgOf(d.annotations) == pkgName {
+      if not placed {
+        placed = true
+        for r in replacements {
+          kept.add(r)
+        }
+      }
+    } else {
+      kept.add(d)
     }
-    i = i - 1
+  }
+  if not placed {
+    for r in replacements {
+      kept.add(r)
+    }
+  }
+  list.clear()
+  for k in kept {
+    list.add(k)
   }
 }
 

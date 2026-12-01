@@ -4642,14 +4642,15 @@ pub func compileProjectToJarBundledWithRestored(
       // The package's generics carry its elaborated checks for the packages and the contract that specialise them
       // (D928, #9466).
       val userCheckedFile = if userChecked.count > 0 { userChecked[0] } else { userFile }
-      pipeDropPackageGenerics(allMonoFuncs, dottedPath(userFile.packageDecl.path))
+      val userElaborated: List[FunctionDecl] = newList()
       pipeAddElaboratedGenericFuncs(
         userCheckedFile,
         userGenerics,
         dottedPath(userFile.packageDecl.path),
         pipeOriginImportsOf(userFile.imports),
-        allMonoFuncs
+        userElaborated
       )
+      pipeReplacePackageGenerics(allMonoFuncs, dottedPath(userFile.packageDecl.path), userElaborated)
       val (fContractName, fContractData) = contractZipEntry(
         pipeWithElaboratedGenerics(userCheckedFile, userGenerics),
         f,
@@ -4813,14 +4814,15 @@ pub func compileProjectToJarBundledWithRestored(
           // does, matching `Msil.Bridge`'s `embedLyricContract` scope.
           if isProjectPkg {
             val siblingCheckedFile = if siblingChecked.count > 0 { siblingChecked[0] } else { f }
-            pipeDropPackageGenerics(allMonoFuncs, pkgName)
+            val siblingElaborated: List[FunctionDecl] = newList()
             pipeAddElaboratedGenericFuncs(
               siblingCheckedFile,
               siblingGenerics,
               pkgName,
               pipeOriginImportsOf(f.imports),
-              allMonoFuncs
+              siblingElaborated
             )
+            pipeReplacePackageGenerics(allMonoFuncs, pkgName, siblingElaborated)
             val (ffContractName, ffContractData) = contractZipEntry(
               pipeWithElaboratedGenerics(siblingCheckedFile, siblingGenerics),
               ff,

@@ -1096,10 +1096,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       pipeOriginImportsOf(pp.file.imports),
       elaboratedDecls
     )
-    pipeDropPackageGenerics(allImportedGenFuncs, pp.name)
-    for ed in elaboratedDecls {
-      allImportedGenFuncs.add(ed)
-    }
+    pipeReplacePackageGenerics(allImportedGenFuncs, pp.name, elaboratedDecls)
     perPkgChecked.add(pipeWithElaboratedGenerics(checkedForGenerics, projGenericItems))
     perPkgIface.add(projIfaceOut)
     perPkgNames.add(pp.name)
