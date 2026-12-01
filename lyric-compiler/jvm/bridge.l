@@ -1922,68 +1922,6 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
 // broke reproducible builds, and broke IDE stack-trace navigation (which
 // resolves SourceFile against configured source roots, never an absolute
 // path).
-/// The first package of `built` with the functions, symbols and names of the instances package (the last, when `Tir.Mono`
-/// ran) added to it.
-func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuild {
-  val first = built[0]
-  if built.count < 2 {
-    return first
-  }
-  val inst = built[built.count - 1]
-  val syms: List[TSymEntry] = newList()
-  for en in first.pkg.symbols {
-    syms.add(en)
-  }
-  for en in inst.pkg.symbols {
-    syms.add(en)
-  }
-  val fns: List[TFnDecl] = newList()
-  for f in first.pkg.funcs {
-    fns.add(f)
-  }
-  for f in inst.pkg.funcs {
-    fns.add(f)
-  }
-  val impls: List[TImplDecl] = newList()
-  for im in first.pkg.impls {
-    impls.add(im)
-  }
-  for im in inst.pkg.impls {
-    impls.add(im)
-  }
-  val names: Map[Int, String] = newMap()
-  for k in mapKeys(first.names) {
-    match mapGet(first.names, k) {
-      case Some(v) -> names.add(k, v)
-      case None -> ()
-    }
-  }
-  for k in mapKeys(inst.names) {
-    match mapGet(inst.names, k) {
-      case Some(v) -> if not names.containsKey(k) { names.add(k, v) }
-      case None -> ()
-    }
-  }
-  val cases: Map[Int, List[SymbolId]] = newMap()
-  for k in mapKeys(first.cases) {
-    match mapGet(first.cases, k) {
-      case Some(v) -> cases.add(k, v)
-      case None -> ()
-    }
-  }
-  for k in mapKeys(inst.cases) {
-    match mapGet(inst.cases, k) {
-      case Some(v) -> if not cases.containsKey(k) { cases.add(k, v) }
-      case None -> ()
-    }
-  }
-  first.copy(
-    pkg = TPackage(name = first.pkg.name, symbols = syms, funcs = fns, impls = impls),
-    names = names,
-    cases = cases
-  )
-}
-
 /// The TIR a package's functions are lowered from (docs/70 phase 4b, D930): the package's built TIR as the one unit
 /// `codegenPackageInto` is handed, or no unit when none was built (the switch is off, or the package did not check).
 func jvmTirUnits(
