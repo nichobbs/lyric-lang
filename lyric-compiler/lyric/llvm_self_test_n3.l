@@ -264,26 +264,26 @@ test "an interface method with type parameters of its own, on by-value implement
   assertEqualInt(r.exitCode, 43, "5 + 5 + 20 + 12 + 1, every slot reached through its thunk, leak-free")
 }
 
-test "a generic interface method with a bare Self parameter is refused, not miscompiled (#9551)" {
+test "a generic interface method that takes and returns the bare Self, on heap and by-value implementers (#9551, ASan)" {
   val src = "package T\n" + "interface Pairing {\n" + "  func pair[U](self: in Self, other: in Self, tag: in U): Int\n" +
+    "  func echo[U](self: in Self, tag: in U): Self\n" +
+    "  func weight(self: in Self): Int\n" +
     "}\n" +
     "ref record Cell {\n  var w: Int\n}\n" +
+    "record Val {\n  v: Int\n}\n" +
     "impl Pairing for Cell {\n" +
     "  func pair[U](self: in Cell, other: in Cell, tag: in U): Int = self.w * 10 + other.w\n" +
+    "  func echo[U](self: in Cell, tag: in U): Cell = Cell(w = self.w + 1)\n" +
+    "  func weight(self: in Cell): Int = self.w\n" +
     "}\n" +
-    "func run(p: in Pairing, q: in Pairing): Int = p.pair(q, 7)\n" +
-    "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3))\n}\n"
-  assertPanicsWith(
-    "a generic method with a bare Self parameter",
-    "interface method '.pair' on 'T.Pairing' is not yet lowerable for --target native: a method with type parameters of its own that takes the interface itself (a bare Self",
-    { -> val _ = compilesNatively(src) }
-  )
-}
-
-/// Whether the native pipeline builds `source` into a binary.
-func compilesNatively(source: in String): Bool {
-  val stdlib = Emitter.findStdlibSourcesNative()
-  val dir = nativeScratchDir("lyric-llvm-n3-selftest")
-  val stem = Path.join(dir, "r_" + Uuid.uuidToString(Uuid.newUuid()))
-  compileToNativeWithFlags(source, stem, stdlib, "", "0", newList(), newList(), "", true)
+    "impl Pairing for Val {\n" +
+    "  func pair[U](self: in Val, other: in Val, tag: in U): Int = self.v * 10 + other.v\n" +
+    "  func echo[U](self: in Val, tag: in U): Val = Val(v = self.v + 1)\n" +
+    "  func weight(self: in Val): Int = self.v\n" +
+    "}\n" +
+    "func run(p: in Pairing, q: in Pairing): Int = p.pair(q, 7) + p.pair(q, \"s\")\n" +
+    "func again(p: in Pairing): Int = p.echo(1).weight()\n" +
+    "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3)) + run(Val(v = 1), Val(v = 4)) + again(Cell(w = 5)) + again(Val(v = 7))\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 88, "46 + 28 + 6 + 8, every Self argument unboxed and every Self result reboxed, leak-free")
 }

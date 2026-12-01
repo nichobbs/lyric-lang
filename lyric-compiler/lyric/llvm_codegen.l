@@ -536,6 +536,8 @@ record Ctx {
   /// The vtable slots of each non-generic interface (by key) that stand for a method with type parameters of its
   /// own at one argument list (N0007), and the vtables waiting to fill them.
   genericIfaceSlots: Map[String, List[String]] = newMap()
+  /// The bare-`Self` facts of each interface method's signature, by method symbol (#9551): a generic slot has no layout row.
+  ifaceSelfFacts: Map[Int, LlvmTir.TirSelfFacts] = newMap()
   pendingGenericVts: List[PendingGenericVt] = newList()
   genericDeclPkg: Map[String, String]
   caseToGenericUnion: Map[String, String]
@@ -20234,7 +20236,18 @@ func tirUnitMaps(
                         } else {
                           for gs in info.genericSlots {
                             if Str.startsWith(gs, mname + "|") and not ifaceMethods.containsKey(id) {
-                              ifaceMethods.add(id, LlvmTir.TirIfaceMethodRef(ifaceId = ifaceId, slot = -1, name = mname))
+                              ifaceMethods.add(
+                                id,
+                                LlvmTir.TirIfaceMethodRef(
+                                  ifaceId = ifaceId,
+                                  slot = -1,
+                                  name = mname,
+                                  selfFacts = match mapGet(ctx.ifaceSelfFacts, id) {
+                                    case Some(f) -> f
+                                    case None -> LlvmTir.TirSelfFacts()
+                                  }
+                                )
+                              )
                             }
                           }
                         }
@@ -20774,24 +20787,30 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
                 pts.add(pp.ty)
               }
               var slotFn = fname
+              var slotRet = l.fn.retTy
               match pv.byValueRec {
                 case Some(bri) -> {
                   // The slot receives the interface value's box as `self`: the thunk reads the record out of it and
                   // calls the instance with the record and the remaining arguments.
                   val thunkName = fname + ".vthunk"
-                  ctx.moduleFns.add(genericByValueThunk(ctx, thunkName, fname, l.fn.params, l.fn.retTy, bri))
+                  val sf = match mapGet(ctx.ifaceSelfFacts, r.method.id) {
+                    case Some(f) -> f
+                    case None -> LlvmTir.TirSelfFacts()
+                  }
+                  ctx.moduleFns.add(genericByValueThunk(ctx, thunkName, fname, l.fn.params, l.fn.retTy, bri, sf.params, sf.ret))
                   slotFn = thunkName
+                  slotRet = if sf.ret { NPtr(pointee = NI8) } else { l.fn.retTy }
                   pts.clear()
                   pts.add(NPtr(pointee = NI8))
                   var pj = 1
                   while pj < l.fn.params.count {
-                    pts.add(l.fn.params[pj].ty)
+                    pts.add(if pj - 1 < sf.params.count and sf.params[pj - 1] { NPtr(pointee = NI8) } else { l.fn.params[pj].ty })
                     pj = pj + 1
                   }
                 }
                 case None -> ()
               }
-              slotStr = "i8* bitcast (" + nTypeToIrString(NFnPtr(params = pts, ret = l.fn.retTy)) + " @" + quoteIrIdent(slotFn) +
+              slotStr = "i8* bitcast (" + nTypeToIrString(NFnPtr(params = pts, ret = slotRet)) + " @" + quoteIrIdent(slotFn) +
                 " to i8*)"
             }
           }
@@ -24350,6 +24369,43 @@ func nonGenericVtableSigs(idecl: in InterfaceDecl): List[FunctionSig] {
 /// keyed by the interface.  A generic interface instance keeps none (its generic methods stay refused).
 func collectGenericIfaceSlots(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
   for u in units {
+    for tu in u.tir {
+      for ent in tu.pkg.symbols {
+        match ent.sig {
+          case None -> ()
+          case Some(sg) -> if not ctx.ifaceSelfFacts.containsKey(ent.sym.id) {
+            val ps: List[Bool] = newList()
+            var byRef = false
+            var any = false
+            var pi = 1
+            while pi < sg.params.count {
+              val isSelf = match sg.params[pi].ty {
+                case Tir.TParam(_, ix) -> ix == Tir.selfParamIndex()
+                case _ -> false
+              }
+              if isSelf {
+                any = true
+                match sg.params[pi].mode {
+                  case Tir.TMIn -> ()
+                  case _ -> byRef = true
+                }
+              }
+              ps.add(isSelf)
+              pi = pi + 1
+            }
+            val retSelf = match sg.ret {
+              case Tir.TParam(_, ix) -> ix == Tir.selfParamIndex()
+              case _ -> false
+            }
+            if any or retSelf {
+              ctx.ifaceSelfFacts.add(ent.sym.id, LlvmTir.TirSelfFacts(params = ps, ret = retSelf, byRefSelf = byRef))
+            }
+          }
+        }
+      }
+    }
+  }
+  for u in units {
     if u.tir.count > 1 and u.tir[1].implMethodInsts.count > 0 {
       val inst = u.tir[1]
       for r in inst.implMethodInsts {
@@ -24630,6 +24686,8 @@ func genericByValueThunk(
   instParams: in List[NParam],
   retTy: in NType,
   ri: in NRecInfo,
+  selfParams: in List[Bool],
+  retIsSelf: in Bool,
 ): NFunc {
   val recTy = recPtrType(ri)
   val boxTy = byValueBoxType(ctx, recTy)
@@ -24644,10 +24702,17 @@ func genericByValueThunk(
   var pi = 1
   while pi < instParams.count {
     val pname = "a" + toString(pi)
-    params.add(NParam(name = pname, ty = instParams[pi].ty))
-    args.add(NArg(ty = instParams[pi].ty, value = NLocal(name = pname)))
+    val isSelf = pi - 1 < selfParams.count and selfParams[pi - 1]
+    if isSelf {
+      params.add(NParam(name = pname, ty = i8p))
+      args.add(NArg(ty = recTy, value = loadFromByValueBox(ctx, body, NLocal(name = pname), boxTy, boxStructTy, recTy)))
+    } else {
+      params.add(NParam(name = pname, ty = instParams[pi].ty))
+      args.add(NArg(ty = instParams[pi].ty, value = NLocal(name = pname)))
+    }
     pi = pi + 1
   }
+  val thunkRetTy = if retIsSelf { i8p } else { retTy }
   match retTy {
     case NVoid -> {
       body.add(NCallVoid(fn = NGlobal(name = target), args = args))
@@ -24656,13 +24721,20 @@ func genericByValueThunk(
     case _ -> {
       val r = freshTmp(ctx)
       body.add(NCall(dest = r, retTy = retTy, fn = NGlobal(name = target), args = args))
-      body.add(NRet(ty = retTy, value = NLocal(name = r)))
+      if retIsSelf {
+        val held = boxByValue(ctx, body, NVal(ty = recTy, value = NLocal(name = r)))
+        val raw = freshTmp(ctx)
+        body.add(NBitcast(dest = raw, fromTy = held.ty, value = held.value, toTy = i8p))
+        body.add(NRet(ty = i8p, value = NLocal(name = raw)))
+      } else {
+        body.add(NRet(ty = retTy, value = NLocal(name = r)))
+      }
     }
   }
   NFunc(
     name = thunkName,
     params = params,
-    retTy = retTy,
+    retTy = thunkRetTy,
     isPublic = false,
     isExtern = false,
     body = body,
