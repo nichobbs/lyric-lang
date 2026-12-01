@@ -91,6 +91,8 @@ pub record TirLowerEnv {
   /// member, or the members of two `impl`s): the code generator's `<class>#<method>` registry keeps one signature for
   /// the name, so a call of it is not linked from TIR.
   dupMethods: Map[String, Bool] = newMap()
+  /// The names of the methods each type of the unit declares (its body and its `impl`s), by `Pkg::Owner`.
+  methodNames: Map[String, List[String]] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -356,12 +358,22 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     entries.add(en.sym.id, en)
   }
   val dup: Map[String, Bool] = newMap()
+  val names: Map[String, List[String]] = newMap()
   val seen: Map[String, Bool] = newMap()
   for id in mapKeys(unit.names) {
     match mapGet(unit.names, id) {
       case Some(k) -> match tirMethodKey(k) {
         case Some(m) -> {
           val mk = m.pkg + "::" + m.owner + "::" + m.name
+          val ok = m.pkg + "::" + m.owner
+          match mapGet(names, ok) {
+            case Some(ns) -> ns.add(m.name)
+            case None -> {
+              val ns: List[String] = newList()
+              ns.add(m.name)
+              names.add(ok, ns)
+            }
+          }
           if seen.containsKey(mk) {
             dup.add(mk, true)
           } else {
@@ -383,7 +395,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
     lookups = lookups,
-    dupMethods = dup
+    dupMethods = dup,
+    methodNames = names
   )
 }
 
@@ -1745,7 +1758,7 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
             None
           } else {
             match c.env.lookups.method(dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name) {
-              case Some(cl) -> if cl.params.count + 1 == argCount and m.arity == argCount { Some(value = cl) } else { None }
+              case Some(cl) -> if cl.params.count + 1 == argCount { Some(value = cl) } else { None }
               case None -> None
             }
           }
@@ -1804,6 +1817,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                     case None -> fail(c, "an argument of type " + renderTy(v.ty))
                   }
                 } else {
+                  // A method call's receiver has the class of the method's owner: the checker types it so, and a value used as
+                  // an interface goes through `Callee.Interface`, so no receiver is coerced here.  A receiver of another class
+                  // (a generic record's, which is `Object`) is a fallback until the erasure pass covers it.
                   match recordOf(c, v.ty, "a receiver") {
                     case Some(info) -> if info.cls != cl.owner {
                       fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
@@ -3104,27 +3120,18 @@ func exprKindName(e: in TExpr): String {
   }
 }
 
-/// The names of the methods declared in the body of the type `sym` is a method of.
+/// The names of the methods declared in the body and the `impl`s of the type `sym` is a method of.
 func siblingMethods(env: in TirLowerEnv, sym: in SymbolId): List[String] {
-  val res: List[String] = newList()
   match keyOfSym(env, sym) {
-    case None -> ()
+    case None -> newList()
     case Some(key) -> match tirMethodKey(key) {
-      case None -> ()
-      case Some(me) -> {
-        for id in mapKeys(env.keys) {
-          match mapGet(env.keys, id) {
-            case Some(k) -> match tirMethodKey(k) {
-              case Some(o) -> if o.pkg == me.pkg and o.owner == me.owner { res.add(o.name) }
-              case None -> ()
-            }
-            case None -> ()
-          }
-        }
+      case None -> newList()
+      case Some(me) -> match mapGet(env.methodNames, me.pkg + "::" + me.owner) {
+        case Some(ns) -> ns
+        case None -> newList()
       }
     }
   }
-  res
 }
 
 func hasBarrier(fn: in TFnDecl): Bool {
