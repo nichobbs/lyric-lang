@@ -206,7 +206,12 @@ static pid_t spawn_capture(const char* path, LyricList* args, int* out_rd, int* 
          * whole descendant tree with one kill(-pid) — the managed
          * twin's Kill(entireProcessTree: true) semantics, without the
          * walk-the-tree races (D-N-025).  A fresh fork child cannot be
-         * a session leader, so setpgid(0, 0) cannot legitimately fail.
+         * a session leader, so setpgid(0, 0) cannot legitimately fail
+         * -- except on macOS, where it intermittently fails with EPERM
+         * while the parent's own setpgid(pid, pid) (below) is in flight
+         * (seen at about 1 run in 100 on arm64 CI, #9583).  The parent's
+         * call is the same idiom, so the child ignores a failure here; if
+         * both ever fail, the kill paths fall back to the direct pid.
          *
          * Trade-off, documented in D-N-025: a group-isolated child no
          * longer receives terminal-generated signals (Ctrl+C) with the
@@ -222,7 +227,7 @@ static pid_t spawn_capture(const char* path, LyricList* args, int* out_rd, int* 
          * dup2 calls cannot clobber one another.  dup2 leaves CLOEXEC
          * clear on the target, so 0/1/2 survive the exec; the lifted
          * sources are closed explicitly. */
-        if (setpgid(0, 0) < 0) child_fail(exec_pipe[1]);
+        (void)setpgid(0, 0);
         close(out_pipe[0]);
         close(err_pipe[0]);
         close(in_pipe[1]);
@@ -910,7 +915,7 @@ static pid_t spawn_piped(const char* path, LyricList* args, int* out_rd, int* in
          * with a dup2 TARGET (0/1) above the target range first -- the
          * same guard spawn_capture documents at length -- so the two
          * dup2 calls below cannot clobber one another. */
-        if (setpgid(0, 0) < 0) child_fail(err_pipe[1]);
+        (void)setpgid(0, 0); /* see spawn_capture: EPERM races the parent's call on macOS */
         close(out_pipe[0]);
         close(in_pipe[1]);
         close(err_pipe[0]);
