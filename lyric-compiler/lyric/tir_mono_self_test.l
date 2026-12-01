@@ -761,7 +761,6 @@ test "functions-only: a generic function is instantiated and a generic record ap
   assertEqualInt(verifyMonoBundle(m.r).failures.count, 0, "verifies")
   assertTrue(hasKey(m, "App::id[Int](T)"), "the generic function has its instance")
   assertTrue(not hasKey(m, "App::Box[Int]"), "the record is not instantiated")
-  assertTrue(hasKey(m, "App::Box"), "the generic record declaration is kept")
   var kept = false
   for en in m.r.pkgs[0].pkg.symbols {
     if keyOf(m, en.sym) == "App::Box" {
