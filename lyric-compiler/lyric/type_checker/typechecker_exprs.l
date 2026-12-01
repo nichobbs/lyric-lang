@@ -21366,11 +21366,7 @@ func inferExprCore(
       // Try direct-sig lookup first.
       val ambiguousPick: List[ResolvedSignature] = newList()
       val directSig0 = findDirectSigPick(sc, tbl, sigs, fn, args, argTypes, ambiguousPick)
-      val directSig = if isMemberCallee {
-        siblingMethodOverFreeFunction(sc, tbl, fn, args, argTypes, directSig0, ambiguousPick)
-      } else {
-        directSig0
-      }
+      val directSig = if isMemberCallee { siblingMethodOverFreeFunction(sc, tbl, fn, directSig0) } else { directSig0 }
       match directSig {
         case Some(ds) -> {
           noteBareCalleeFunc(tbl, fn, ds.originPackage)
@@ -26962,40 +26958,23 @@ func reportAmbiguousDefaultCall(
 }
 
 /// A bare call `m(x)` inside a body of type `T` where `T` declares a method `m` and the package a free function `m`:
-/// the method wins (#6489), but the by-name pick found the free function.  The pick is then made among the type's own
-/// methods of that name; a pick that already is one of them is left alone (#9577).
+/// the method wins (#6489), but the by-name pick found the free function.  No pick is returned then, so the call is
+/// the method call the member path records (#9577); every other pick is left as it was.
 func siblingMethodOverFreeFunction(
-  sc: in Scope,
-  tbl: in SymbolTable,
-  fn: in Expr,
-  args: in List[CallArg],
-  argTypes: in List[Type],
-  picked: in Option[ResolvedSignature],
-  ambiguous: in List[ResolvedSignature],
+  sc: in Scope, tbl: in SymbolTable, fn: in Expr, picked: in Option[ResolvedSignature]
 ): Option[ResolvedSignature] {
   val name = match fn.kind {
     case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { return picked }
     case _ -> return picked
   }
   val selfTid = match typeIdOfType(sc.selfType) { case Some(t) -> t; case None -> return picked }
-  val methodSigs: List[ResolvedSignature] = newList()
-  for me in symTableMethodSigs(tbl, selfTid, name) {
-    methodSigs.add(me.sig)
-  }
-  if methodSigs.count == 0 {
+  if symTableMethodSigs(tbl, selfTid, name).count == 0 {
     return picked
   }
   match picked {
-    case Some(ps) -> {
-      for ms in methodSigs {
-        if ms.span.startPos.fileId == ps.span.startPos.fileId and ms.span.startPos.offset == ps.span.startPos.offset {
-          return picked
-        }
-      }
-    }
-    case None -> ()
+    case Some(ps) -> match symTableFuncDefPathKey(tbl, ps, name, true) { case Some(_) -> None; case None -> picked }
+    case None -> None
   }
-  pickByShape(tbl, methodSigs, args, argTypes, None, ambiguous)
 }
 
 // Record the function a call through `fn` resolved to (`calleeSites`, D336),
