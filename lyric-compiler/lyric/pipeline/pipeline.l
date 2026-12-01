@@ -6289,6 +6289,7 @@ func intListContainsPipe(xs: in List[Int], v: in Int): Bool {
 // `result.length`) were left out of the body range, so the assertion kept the unlowered `.length` (#9571).
 func siteSpanStart(fd: in FunctionDecl): Int {
   val bodyStart = bodySpanOffset(fd, true)
+  // An offset of 0 means the declaration carries no span (a synthesised one), so its body's start is all there is.
   val fnStart = fd.span.startPos.offset
   if fnStart > 0 and fnStart < bodyStart {
     fnStart

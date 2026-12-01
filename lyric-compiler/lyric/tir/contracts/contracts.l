@@ -27,6 +27,7 @@ record CCtx {
   oldLocals: List[LocalDecl]
   oldIdx: List[Int]
   /// The binders a fresh clone renumbered (old local id to new), so a clause cloned per exit keeps each local defined once.
+  /// Never cleared: a context serves the clauses of one function, whose local ids are unique, so a context must not be reused across functions.
   renames: Map[Int, Int]
   resultLocal: Option[LocalDecl]
   exits: Option[ExitPlan]
