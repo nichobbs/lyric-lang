@@ -1,0 +1,5 @@
+# The JVM backend starts lowering TIR: the erasure pass and scalar functions (docs/70 phase 4b, D930 to D932)
+
+- **Plan (D930).** `Jvm.TirLower` lowers a `TFnDecl` to the AST lowering's `LFunc`, per function, behind `--via-tir`; the native census, fallback report, default flip and strict mode (D520, D859, D898, D909) are the template, then the AST lowering and its inference are deleted.
+- **Erasure pass (D931).** `Lyric.Tir.Erase` marks every crossing of an erased slot with `XConvert(CvErase)` (a value written) or `XConvert(CvUnerase)` (a value read), keeping the type on both sides; the verifier checks the types agree; `pipeEraseTir` runs it after `Tir.Mono`. Covered by `tir_erase_self_test.l`.
+- **Slice 1 (D932).** Scalar functions (arithmetic, comparisons, `if`, `match` on scalars, `while`, `loop`, `for` over ranges, direct calls) are lowered from TIR with `lyric build --target jvm --via-tir`; the rest stay on the AST path and are counted with their reason. `scripts/ci/jvm-via-tir-e2e.sh` runs both builds under `java` and requires equal output.

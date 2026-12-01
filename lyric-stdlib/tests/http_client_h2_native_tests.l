@@ -335,16 +335,27 @@ test "sends from several threads each get their own response over h2" {
   val client = h2Client()
   val sc = Task.makeScope()
   val results: List[String] = newList()
+  // The four tasks run on their own threads and a `List` is not synchronized:
+  // an unguarded `add` from each raced inside the list's growth, a use after
+  // free that crashed this test now and then (#9443).
+  val resultsGuard = newMutex()
   var i = 0
   while i < 4 {
     val n = i
     Task.scopeSpawn(
       sc,
-      { -> val resp = getOk(client, urlText(l, "/c" + n.toString())); val text = bodyOf(resp); results.add(text) }
+      { ->
+        val resp = getOk(client, urlText(l, "/c" + n.toString()))
+        val text = bodyOf(resp)
+        lock(resultsGuard)
+        results.add(text)
+        unlock(resultsGuard)
+      }
     )
     i = i + 1
   }
   val _ = Task.awaitAll(sc)
+  releaseMutex(resultsGuard)
   assertEqualInt(results.count, 4, "four responses")
   var seen = 0
   var k = 0

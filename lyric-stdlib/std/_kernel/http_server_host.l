@@ -87,22 +87,42 @@ func semaphoreWaitMs(s: in Semaphore, millisecondsTimeout: in Int): Bool = ()
 @externTarget("System.Threading.SemaphoreSlim.Release")
 func semaphoreRelease(s: in Semaphore): Int = ()
 
-/// Raise the thread pool's minimum so a server that parks pool threads per
-/// connection is not throttled by the pool's slow thread injection (about one
+/// The largest worker minimum asked for so far, so the pool minimum only
+/// ever rises: a server that sized it for thousands of connections must not
+/// have it lowered by a later caller that needs only the floor.
+ref record ThreadCapacity {
+  var workers: Int
+}
+
+val threadCapacity: ThreadCapacity = ThreadCapacity(workers = 0)
+
+val threadCapacityGuard: Mutex = newMutex()
+
+/// Raise the thread pool's minimum so a task that parks a pool thread for its
+/// whole life is not throttled by the pool's slow thread injection (about one
 /// new thread every 500 ms past the minimum, which left every connection past
-/// the first few hundred unserved under a large idle population, D780). A
-/// connection holds one pool thread, an h2 connection two, so the minimum is
-/// twice `connections` plus headroom for the accept loop and the caller's own
+/// the first few hundred unserved under a large idle population, D780, and a
+/// client's reader task waiting half a second to start on a four-core
+/// machine once a server, a connection reader and a janitor held the pool's
+/// four threads, #9514). A server connection holds one pool thread, an h2
+/// connection two, a client connection's reader one, so the minimum is twice
+/// `connections` plus headroom for the accept loop and the caller's own
 /// tasks, never below 200. Raising the minimum allocates nothing: threads are
-/// still created on demand, only without the throttle. Call once before the
-/// first `startTask`. A no-op on the JVM and native.
+/// still created on demand, only without the throttle. Safe to call from any
+/// thread and as often as wanted; the minimum only rises, a smaller request
+/// after a larger one changes nothing. Call before the first `startTask` that
+/// parks. A no-op on the JVM and native.
 pub func ensureThreadCapacity(connections: in Int): Unit
   requires: connections >= 1
 {
   val wanted = connections * 2 + 64
   val workers = if wanted < 200 { 200 } else { wanted }
-  val _ = setMinThreads(workers, 200);
-  ()
+  lock(threadCapacityGuard)
+  if workers > threadCapacity.workers {
+    val _ = setMinThreads(workers, 200)
+    threadCapacity.workers = workers
+  }
+  unlock(threadCapacityGuard)
 }
 
 /// The cap on concurrently served connections when `LYRIC_HTTP_MAX_CONNECTIONS`

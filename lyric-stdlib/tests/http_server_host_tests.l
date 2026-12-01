@@ -134,6 +134,43 @@ func checkPanickingTaskStillJoinsBody(): Unit {
   assertTrue(true, "workerJoinAll returned although a worker panicked")
 }
 
+// Tasks that park a thread (a server connection, a client's reader) must all
+// start promptly once capacity is asked for. On a default dotnet pool the
+// tasks past the core count start one per second or so, which left a gRPC
+// client's reader task waiting for a server's and a connection's parked
+// threads (#9514). This is the file's first test so the pool is still at its
+// default when it runs; 150 is under the 200-thread floor of the smallest
+// request and over any core count.
+test "ensureThreadCapacity(1) lets 150 parked tasks all start promptly" {
+  ensureThreadCapacity(1)
+  val started = newSem(0)
+  val release = newSem(0)
+  val count = 150
+  var i = 0
+  while i < count {
+    startTask({ -> semPost(started); semWait(release) })
+    i = i + 1
+  }
+  var seen = 0
+  var waited = 0
+  while seen < count and waited < 10000 {
+    if semTryWait(started) {
+      seen = seen + 1
+    } else {
+      Time.sleepMillis(5)
+      waited = waited + 5
+    }
+  }
+  i = 0
+  while i < count {
+    semPost(release)
+    i = i + 1
+  }
+  assertEqualInt(seen, count, "every parked task started within 10 s")
+  releaseSem(started)
+  releaseSem(release)
+}
+
 test "startTask runs its work on another thread" {
   val s = newSem(0)
   val c = newCounter()
