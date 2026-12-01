@@ -50,6 +50,8 @@ pub record TirLookups {
   isOpaque: (String) -> Bool
   /// The JVM type of a module-level `val` of the unit's package, by its bare name (a `getstatic` of the package class).
   global: (String) -> Option[JvmType]
+  /// Whether a JVM class is an enum the code generator emits (a class with one static field per case).
+  isEnum: (String) -> Bool
 }
 
 pub func noTirLookups(): TirLookups {
@@ -57,7 +59,8 @@ pub func noTirLookups(): TirLookups {
     callee = { k: String -> None },
     layout = { k: String -> None },
     isOpaque = { k: String -> false },
-    global = { k: String -> None }
+    global = { k: String -> None },
+    isEnum = { k: String -> false }
   )
 }
 
@@ -429,6 +432,28 @@ func caseClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
+/// The JVM class of an enum, `Pkg/Name`, from the DefPath key `Pkg::Name`, when the code generator emits one.
+func enumClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match keyOfSym(env, sym) {
+    case None -> None
+    case Some(key) -> match Str.indexOf(key, "::") {
+      case None -> None
+      case Some(sep) -> {
+        val name = Str.substring(key, sep + 2)
+        if Str.contains(name, "::") {
+          return None
+        }
+        val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name
+        if env.lookups.isEnum(cls) {
+          Some(value = cls)
+        } else {
+          None
+        }
+      }
+    }
+  }
+}
+
 /// The JVM base class of a union of the unit, when the code generator laid out its first case (an enum has no case
 /// class), `Pkg/Union`.
 func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
@@ -468,7 +493,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         } else {
           Some(value = objectJvm())
         }
-        case None -> None
+        case None -> match enumClassOf(env, sym) {
+          case Some(cls) -> Some(value = JRef(className = cls))
+          case None -> None
+        }
       }
     }
     case _ -> jvmTypeOfTy(t)
@@ -1459,6 +1487,29 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   }
 }
 
+func isEnumTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match enumClassOf(c.env, sym) { case Some(_) -> true; case None -> false }
+    case _ -> false
+  }
+}
+
+/// Two references on the stack, compared by identity (an enum's cases are single instances).
+func lowerRefEquality(c: in LCtx, equal: in Bool): Unit {
+  val yes = freshLabel(c)
+  val done = freshLabel(c)
+  if equal {
+    emit(c, LIfAcmpeq(label = yes))
+  } else {
+    emit(c, LIfAcmpne(label = yes))
+  }
+  emit(c, LIconst(v = 0))
+  emit(c, LGoto(label = done))
+  emit(c, LLabel(name = yes))
+  emit(c, LIconst(v = 1))
+  emit(c, LLabel(name = done))
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
@@ -1474,6 +1525,16 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     match op {
       case IoAdd -> concatStrings(c)
       case _ -> if compare { lowerStringCompare(c, op) } else { fail(c, "a String operator") }
+    }
+    return
+  }
+  if isEnumTy(c, vals[0].ty) {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    match op {
+      case IoEq -> lowerRefEquality(c, true)
+      case IoNeq -> lowerRefEquality(c, false)
+      case _ -> fail(c, "an ordering of enum values")
     }
     return
   }
@@ -1708,7 +1769,38 @@ func lowerGlobalRead(c: in LCtx, sym: in SymbolId, typeArgs: in List[Ty]): Unit 
   }
 }
 
+/// The enum case `sym` as its class and case name, `Pkg/Color` and `Red` from the key `Pkg::Color::Red`.
+func enumCaseOf(c: in LCtx, sym: in SymbolId): Option[(String, String)] {
+  match keyOfSym(c.env, sym) {
+    case None -> None
+    case Some(key) -> match Str.indexOf(key, "::") {
+      case None -> None
+      case Some(sep) -> {
+        val rest = Str.substring(key, sep + 2)
+        match Str.indexOf(rest, "::") {
+          case None -> None
+          case Some(sep2) -> {
+            val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + Str.substring(rest, 0, sep2)
+            if c.env.lookups.isEnum(cls) {
+              Some(value = (cls, Str.substring(rest, sep2 + 2)))
+            } else {
+              None
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
+  match enumCaseOf(c, sym) {
+    case Some((cls, name)) -> {
+      emit(c, LGetstatic(owner = cls, name = name, t = JRef(className = cls)))
+      return
+    }
+    case None -> ()
+  }
   val infoOpt = if isCaseSym(c, sym) { caseOf(c, sym, "a construction") } else { recordOf(c, e.ty, "a construction") }
   val info = match infoOpt { case Some(i) -> i; case None -> return }
   if info.fields.count != fields.count {
@@ -2169,6 +2261,15 @@ func lowerCtorPattern(
   t: in JvmType,
   onFail: in String,
 ): Unit {
+  match enumCaseOf(c, sym) {
+    case Some((cls, name)) -> {
+      emitLoad(c, slot, t)
+      emit(c, LGetstatic(owner = cls, name = name, t = JRef(className = cls)))
+      emit(c, LIfAcmpne(label = onFail))
+      return
+    }
+    case None -> ()
+  }
   val info = match caseOf(c, sym, "a case pattern") { case Some(i) -> i; case None -> return }
   val entryFields: List[TFieldSig] = match mapGet(c.env.entries, sym.id) {
     case Some(en) -> en.fields

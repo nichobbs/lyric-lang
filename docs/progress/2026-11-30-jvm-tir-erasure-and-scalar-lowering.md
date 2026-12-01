@@ -14,3 +14,4 @@
 - **Slice 10 (D941).** Integer overflow panics (D163) for `Int`, `Long`, `UInt`, `ULong`, with the AST path's messages; found by sweeping the JVM self-tests with the TIR path on.
 - **Slice 11 (D942).** `async func` as the synchronous methods the JVM has, `await` of a call, records of other packages.
 - **Fallback report (D943).** `scripts/ci/jvm-fallback-report.sh`, the JVM form of D898: report-only until the inventory is empty.
+- **Slice 12 (D944).** Enums of the unit: case values, `==`/`!=`, case patterns; and the JVM fallback sweep (control-flow and contract miscompiles fixed: code after a return is not emitted).

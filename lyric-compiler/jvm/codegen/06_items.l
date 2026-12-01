@@ -1202,6 +1202,7 @@ func tirEnvOfPackage(
   caseFields: in Map[String, List[JvmCaseField]],
   opaqueTypes: in Map[String, Bool],
   moduleVals: in Map[String, JvmType],
+  enumClasses: in Map[String, Bool],
 ): TirLower.TirLowerEnv {
   if tir.count == 0 {
     return TirLower.emptyTirLowerEnv()
@@ -1233,7 +1234,8 @@ func tirEnvOfPackage(
       }
     },
     isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
-    global = { name: String -> mapGet(moduleVals, name) }
+    global = { name: String -> mapGet(moduleVals, name) },
+    isEnum = { cls: String -> enumClasses.containsKey(cls) }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }
@@ -1252,6 +1254,18 @@ func lastSegOfRegistryKey(key: in String): String {
   } else {
     key.substring(lastSlash + 1, key.length - lastSlash - 1)
   }
+}
+
+/// The JVM classes of the enums the file declares.
+func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IEnum(decl) -> res.add(pkgName + "/" + decl.name, true)
+      case _ -> ()
+    }
+  }
+  res
 }
 
 /// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
@@ -9835,7 +9849,15 @@ pub func codegenPackageWithSigsSeeded(
   val opaqueTypes: Map[String, Bool] = newMap()
   collectFileOpaque(file, pkgName, opaqueTypes)
   addSeededOpaqueClasses(externTypes, opaqueTypes)
-  val tirEnv = tirEnvOfPackage(tir, pkgName, funcSigs, caseFields, opaqueTypes, moduleVals)
+  val tirEnv = tirEnvOfPackage(
+    tir,
+    pkgName,
+    funcSigs,
+    caseFields,
+    opaqueTypes,
+    moduleVals,
+    ownEnumClasses(file, pkgName)
+  )
 
   val fns: List[LFunc] = newList()
   val items: List[LPackageItem] = newList()
