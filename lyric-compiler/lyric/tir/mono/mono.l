@@ -55,6 +55,9 @@ func mEntry(c: in MCtx, en: in TSymEntry): TSymEntry {
 /// Whether the entry is dropped: the declaration of a generic type or function the pass
 /// instantiates, or a case of a generic union.
 func isReplaced(c: in MCtx, en: in TSymEntry): Bool {
+  if c.functionsOnly {
+    return isReplacedFunction(c, en)
+  }
   if isGenericTypeEntry(en) {
     return true
   }
@@ -71,7 +74,15 @@ func isReplaced(c: in MCtx, en: in TSymEntry): Bool {
   }
 }
 
-func newMCtx(interner: in DefPathInterner, pkgs: in List[PackageBuild]): MCtx {
+/// Under `MonoFunctionsOnly` only a generic function that is not a member of a generic type is replaced by its instances.
+func isReplacedFunction(c: in MCtx, en: in TSymEntry): Bool {
+  match mapGet(c.decls, en.sym.id) {
+    case Some(d) -> d.typeParams.count > 0 and d.ownerParamCount == 0
+    case None -> false
+  }
+}
+
+func newMCtx(interner: in DefPathInterner, pkgs: in List[PackageBuild], functionsOnly: in Bool): MCtx {
   val c = MCtx(
     interner = interner,
     decls = newMap(),
@@ -89,7 +100,8 @@ func newMCtx(interner: in DefPathInterner, pkgs: in List[PackageBuild]): MCtx {
     unresolved = newMap(),
     nextNode = newList(),
     cur = newList(),
-    tainted = newMap()
+    tainted = newMap(),
+    functionsOnly = functionsOnly
   )
   c.nextNode.add(firstInstanceNodeId())
   c.cur.add(0)
@@ -426,13 +438,34 @@ func instantiateImpl(c: in MCtx, im: in TImplDecl, args: in List[Ty], key: in St
 /// the last package of the result.  A generic use the bundle cannot instantiate (its declaration did
 /// not build) stays as written and is counted in `unresolved`.
 pub func monoBundle(interner: in DefPathInterner, bundle: in List[PackageBuild]): MonoResult {
-  val c = newMCtx(interner, bundle)
+  monoBundleWith(interner, bundle, false)
+}
+
+/// `monoBundle` under the JVM's policy (D947, docs/70 §7.3): generic functions are replaced by their instances and the
+/// generic records, unions and interfaces, their members and the impls over them stay as declared, with applications such
+/// as `Option[Int]` intact, so a generic type is one class and every crossing of its erased slots is the erasure pass's.
+pub func monoBundleFunctionsOnly(interner: in DefPathInterner, bundle: in List[PackageBuild]): MonoResult {
+  monoBundleWith(interner, bundle, true)
+}
+
+func monoBundleWith(interner: in DefPathInterner, bundle: in List[PackageBuild], functionsOnly: in Bool): MonoResult {
+  val c = newMCtx(interner, bundle, functionsOnly)
   val res: List[PackageBuild] = newList()
   for pb in bundle {
     val fns: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
       if f.typeParams.count == 0 {
         fns.add(mFnDecl(c, noSubst(), f.sym, f))
+      } else if functionsOnly and f.ownerParamCount > 0 {
+        // A member of a generic type stays one generic member (its body is erased, not instantiated).
+        fns.add(
+          mFnDecl(c, noSubst(), f.sym, f).copy(
+            typeParams = f.typeParams,
+            ownerParamCount = f.ownerParamCount,
+            precondTexts = f.precondTexts,
+            postcondTexts = f.postcondTexts
+          )
+        )
       }
     }
     val syms: List[TSymEntry] = newList()
@@ -444,7 +477,7 @@ pub func monoBundle(interner: in DefPathInterner, bundle: in List[PackageBuild])
     val cases: Map[Int, List[SymbolId]] = newMap()
     for pk in mapKeys(pb.cases) {
       val origin = match mapGet(c.entries, pk) { case Some(pe) -> isGenericTypeEntry(pe); case None -> false }
-      if not origin {
+      if functionsOnly or not origin {
         match mapGet(pb.cases, pk) {
           case Some(cs) -> cases.add(pk, cs)
           case None -> ()
@@ -453,7 +486,9 @@ pub func monoBundle(interner: in DefPathInterner, bundle: in List[PackageBuild])
     }
     val impls: List[TImplDecl] = newList()
     for im in pb.pkg.impls {
-      if im.typeParams.count == 0 {
+      if functionsOnly and im.typeParams.count > 0 {
+        impls.add(im)
+      } else if im.typeParams.count == 0 {
         val mapped = mImpl(c, im)
         impls.add(mapped)
         c.implInsts.add(ImplInstInfo(decl = im, args = newList(), iface = mapped.iface, target = mapped.target))
@@ -473,7 +508,13 @@ pub func monoBundle(interner: in DefPathInterner, bundle: in List[PackageBuild])
     )
   }
   drainWork(c)
-  instantiateImpls(c)
+  if functionsOnly {
+    while instantiateIfaceMethods(c) {
+      drainWork(c)
+    }
+  } else {
+    instantiateImpls(c)
+  }
   res.add(
     PackageBuild(
       pkg = TPackage(name = instancesPackageName(), symbols = c.outSyms, funcs = c.outFns, impls = c.outImpls),

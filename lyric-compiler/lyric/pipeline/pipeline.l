@@ -2366,6 +2366,13 @@ pub func pipeMonoTir(interner: in DefPathInterner, bundle: in List[TirBuild.Pack
   TirMono.monoBundle(interner, bundle)
 }
 
+/// The JVM's monomorphised TIR (docs/70 §7.3, D947): generic functions instantiated, generic types kept as declared.
+pub func pipeMonoTirFunctionsOnly(
+  interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnly(interner, bundle)
+}
+
 /// The contract-elaboration census of one built package (docs/70 §12.2, D502): every function's contracts lowered
 /// into its body, then verified.
 func pipeReportContractsCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild.PackageBuild): Unit {
