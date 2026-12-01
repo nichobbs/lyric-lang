@@ -28,6 +28,7 @@ package Std.ConsoleHost
 
 import Std.Core
 import Std.Collections
+import Std.TimeHost
 
 extern type NetConsole = "System.Console"
 
@@ -123,7 +124,21 @@ func taskRun(work: in () -> Unit): Task {
 // `Task.Wait(int)`: `true` once the task completed, `false` when `ms` elapsed
 // first. `-1` (`Timeout.Infinite`) waits without a bound.
 func taskWaitMs(t: in Task, ms: in Int): Bool {
-  t.Wait(ms)
+  if ms < 0 {
+    return t.Wait(ms)
+  }
+  // The BCL wait counts a millisecond tick clock and can return up to a few
+  // ms before `ms` have elapsed (#9419); wait again for what is left.
+  val deadline = hostDeadlineAfterMs(ms)
+  var done = t.Wait(ms)
+  while not done {
+    val left = hostMillisUntilDeadline(deadline)
+    if left <= 0 {
+      return false
+    }
+    done = t.Wait(left)
+  }
+  return true
 }
 
 func openStandardInput(): Stream {

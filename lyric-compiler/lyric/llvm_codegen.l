@@ -20677,13 +20677,7 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
   for pv in ctx.pendingGenericVts {
     val info = pv.info
     var init = match pv.byValueRec {
-      case Some(bri) -> byValueVtableInitStr(
-        ctx,
-        nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info),
-        bri,
-        info,
-        ctx.moduleFns
-      )
+      case Some(bri) -> byValueVtableInitStr(ctx, nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info), bri, info, ctx.moduleFns)
       case None -> ifaceVtableInitStr(ctx, pv.pkg, pv.recordName, pv.selfPtrTy, pv.ifaceName, info)
     }
     init = Str.substring(init, 0, init.length - 2)
@@ -24596,12 +24590,7 @@ func ifaceVtableInitStr(
 /// The thunk of one generic slot of a by-value implementer (N0007): it takes the interface value's box as the erased
 /// `self`, reads the record out of it and calls the instance `target` with the record and the remaining arguments.
 func genericByValueThunk(
-  ctx: in Ctx,
-  thunkName: in String,
-  target: in String,
-  instParams: in List[NParam],
-  retTy: in NType,
-  ri: in NRecInfo,
+  ctx: in Ctx, thunkName: in String, target: in String, instParams: in List[NParam], retTy: in NType, ri: in NRecInfo
 ): NFunc {
   val recTy = recPtrType(ri)
   val boxTy = byValueBoxType(ctx, recTy)
