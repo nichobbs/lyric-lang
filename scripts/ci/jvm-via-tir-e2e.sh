@@ -110,6 +110,8 @@ check_fallbacks shadows '2\n1\n205\n' 'sibling method shadows'
 check_fallbacks collfallbacks '11\n2\n-1\n23\n' 'an assignment to an index' 'builtin List.indexOf'
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
+# Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
+check_fixture closures "9 of 9" '42\n42\n15\n4\noh hey!\n112\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

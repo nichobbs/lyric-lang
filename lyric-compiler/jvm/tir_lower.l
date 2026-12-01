@@ -708,6 +708,8 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
       }
     }
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
+    // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
+    case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
     case _ -> jvmTypeOfTy(t)
   }
 }
@@ -784,6 +786,12 @@ record LCtx {
   /// lives in a one-element array (its heap cell), so the callee's place reference and every other path reach one
   /// location; the slot holds the array and `slotTys` the local's own type.
   cells: Map[Int, JvmType] = newMap()
+  /// The locals that need a cell, found before lowering (`byRefLocalsOf`): the ones passed by reference and the ones a
+  /// lambda captures by reference.  `cells` records each one's type when its declaration is lowered.
+  cellIds: Map[Int, Bool] = newMap()
+  /// In a lambda body: the lambda's result type.  The body returns an `Object` (the closure ABI), so a value returned is
+  /// boxed and a `Unit` is `null`.
+  lambdaRet: Option[Ty] = None
 }
 
 record LoopLabels {
@@ -944,8 +952,8 @@ func isWide(t: in JvmType): Bool {
 }
 
 func allocSlot(c: in LCtx, id: in LocalId, t: in JvmType): Int {
-  if c.cells.containsKey(id.id) {
-    fail(c, "a local passed by reference and bound by a pattern or a loop")
+  if c.cellIds.containsKey(id.id) {
+    fail(c, "a local passed or captured by reference and bound by a pattern or a loop")
   }
   // The alternatives of an or-pattern bind the same locals (D930 TPat): they share the slot.
   match mapGet(c.slots, id.id) {
@@ -1039,12 +1047,14 @@ func declareInCell(c: in LCtx, id: in LocalId, elem: in JvmType): Unit {
 
 /// Stores the value on the stack into the local `id`'s declared slot: its cell when it is passed by reference.
 func declareLocal(c: in LCtx, id: in LocalId, jt: in JvmType): Unit {
-  match mapGet(c.cells, id.id) {
-    case Some(elem) -> declareInCell(c, id, elem)
-    case None -> {
-      val slot = allocSlot(c, id, jt)
-      emitStore(c, slot, jt)
+  if c.cellIds.containsKey(id.id) {
+    if not c.cells.containsKey(id.id) {
+      c.cells.add(id.id, jt)
     }
+    declareInCell(c, id, jt)
+  } else {
+    val slot = allocSlot(c, id, jt)
+    emitStore(c, slot, jt)
   }
 }
 
@@ -1073,6 +1083,25 @@ func emitStore(c: in LCtx, slot: in Int, t: in JvmType): Unit {
     case JRef(cls) -> emit(c, LAstoreAs(slot = slot, className = cls))
     case JArray(el) -> emit(c, LAstoreAs(slot = slot, className = "[" + typeDescriptor(el)))
     case _ -> emit(c, LIstore(slot = slot))
+  }
+}
+
+/// Returns from the function or lambda being lowered with the value on the stack (when `has`, of Lyric type `ty`): a
+/// lambda returns an `Object`, so a primitive is boxed and a `Unit` is `null`.
+func emitResult(c: in LCtx, has: in Bool, ty: in Ty): Unit {
+  match c.lambdaRet {
+    case Some(_) -> {
+      if has {
+        match jvmTyOf(c.env, ty) {
+          case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
+          case None -> fail(c, "a lambda result of type " + showTy(c.env, ty))
+        }
+      } else {
+        emit(c, LAconstNull)
+      }
+      emit(c, LAreturn)
+    }
+    case None -> if has { emitReturn(c, c.retTy) } else { emit(c, LReturn) }
   }
 }
 
@@ -2311,8 +2340,8 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
 }
 
 /// The locals the body passes as `out` or `inout` arguments, by local id, with the Lyric type of each place.
-func byRefLocalsOf(body: in TExpr): Map[Int, Ty] {
-  val found: Map[Int, Ty] = newMap()
+func byRefLocalsOf(body: in TExpr): Map[Int, Bool] {
+  val found: Map[Int, Bool] = newMap()
   val w = newWalker(
     { e: TExpr ->
       match e.kind {
@@ -2321,10 +2350,19 @@ func byRefLocalsOf(body: in TExpr): Map[Int, Ty] {
             val pl = match a { case TArgOut(p) -> Some(value = p); case TArgInout(p) -> Some(value = p); case TArgIn(_) -> None }
             match pl {
               case Some(p) -> match p.kind {
-                case PlLocal(l) -> if not found.containsKey(l.id) { found.add(l.id, p.ty) }
+                case PlLocal(l) -> if not found.containsKey(l.id) { found.add(l.id, true) }
                 case _ -> ()
               }
               case None -> ()
+            }
+          }
+          None
+        }
+        case XLambda(_, caps, _) -> {
+          for cap in caps {
+            match cap.mode {
+              case CmByRef -> if not found.containsKey(cap.local.id) { found.add(cap.local.id, true) }
+              case CmByValue -> ()
             }
           }
           None
@@ -2502,6 +2540,210 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType): Unit {
   }
 }
 
+/// The package's shared functional interface every function value implements (`invoke(Object[])Object`).
+func lambdaIface(): String {
+  "Lyric/Lyric$Lambda"
+}
+
+func objectArrayJvm(): JvmType {
+  JArray(elem = objectJvm())
+}
+
+/// `f(args)` for a function value `f`: the arguments are boxed into an `Object[]`, `invoke` is called on the interface and
+/// the result is unboxed (a `Unit` result is dropped).
+func lowerIndirectCall(c: in LCtx, e: in TExpr, fv: in TExpr, args: in List[TArg]): Unit {
+  match fv.ty {
+    case TFunc(_, _, isAsync) -> if isAsync { fail(c, "a call of an async function value"); return }
+    case _ -> {
+      fail(c, "a call through a value of type " + showTy(c.env, fv.ty))
+      return
+    }
+  }
+  lowerExpr(c, fv)
+  emit(c, LCheckcast(className = lambdaIface()))
+  markHelper(c, lambdaIface())
+  emit(c, LIconst(v = args.count))
+  emit(c, LAnewarray(className = "java/lang/Object"))
+  var i = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        emit(c, LDup)
+        emit(c, LIconst(v = i))
+        lowerBoxed(c, v)
+        emit(c, LAastore)
+      }
+      case _ -> fail(c, "an out or inout argument of a function value")
+    }
+    i = i + 1
+  }
+  emit(
+    c,
+    LInvokeinterface(
+      owner = lambdaIface(),
+      name = "invoke",
+      params = [objectArrayJvm()],
+      ret = objectJvm(),
+      argCount = 2
+    )
+  )
+  if hasValue(e.ty) {
+    match jvmTyOf(c.env, e.ty) {
+      case Some(jt) -> emitUnerase(c, jt)
+      case None -> fail(c, "a call result of type " + showTy(c.env, e.ty))
+    }
+  } else {
+    emit(c, LPop)
+  }
+}
+
+/// Pushes the value of the local `l` of the enclosing function: a by-reference parameter is read through its reference, a
+/// local in a cell from its cell.
+func emitLocalValue(c: in LCtx, l: in LocalId): Unit {
+  match mapGet(c.slots, l.id) {
+    case None -> fail(c, "a read of a local with no slot")
+    case Some(s) -> {
+      val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
+      match mapGet(c.refParams, l.id) {
+        case Some(elem) -> emitRefParamGet(c, s, elem)
+        case None -> if c.cells.containsKey(l.id) { emitCellGet(c, s, t) } else { emitLoad(c, s, t) }
+      }
+    }
+  }
+}
+
+/// A lambda: a class implementing `Lyric$Lambda` whose `invoke(Object[])` unpacks the parameters from the array, reads
+/// the captures from its fields and runs the body, boxing the result.  A capture by value is a copy of the local's value;
+/// a capture by reference is the local's cell, shared with the enclosing function.
+func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
+  val fnRet = match e.ty {
+    case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
+    case _ -> {
+      fail(c, "a lambda of type " + showTy(c.env, e.ty))
+      return
+    }
+  }
+  val cls = dottedToPath(c.env.pkg) + "$TirLam$" + toString(c.env.emitted.shapes.count)
+  c.env.emitted.shapes.add("lambda#" + cls, cls)
+  markHelper(c, lambdaIface())
+  val bodyCtx = LCtx(
+    env = c.env,
+    fnSym = c.fnSym,
+    retTy = objectJvm(),
+    retTirTy = fnRet,
+    insns = newList(),
+    slots = newMap(),
+    slotTys = newMap(),
+    nextSlot = [2],
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    targets = newMap(),
+    siblings = c.siblings,
+    lambdaRet = Some(value = fnRet)
+  )
+  for id in mapKeys(byRefLocalsOf(body)) {
+    bodyCtx.cellIds.add(id, true)
+  }
+  val fields: List[LClosureCapture] = newList()
+  // Where the closure is built: the captures are pushed after `new` and `dup`.
+  emit(c, LNew(className = cls))
+  emit(c, LDup)
+  val ctorPs: List[JvmType] = newList()
+  // The body prologue unpacks the parameters, then reads the capture fields.
+  var pi = 0
+  for p in params {
+    val jt = match jvmTyOf(c.env, p.ty) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a lambda parameter of type " + showTy(c.env, p.ty))
+        return
+      }
+    }
+    match jt {
+      case JVoid -> {
+        fail(c, "a Unit lambda parameter")
+        return
+      }
+      case _ -> ()
+    }
+    emit(bodyCtx, LAload(slot = 1))
+    emit(bodyCtx, LIconst(v = pi))
+    emit(bodyCtx, LAaload)
+    emitUnerase(bodyCtx, jt)
+    declareLocal(bodyCtx, p.id, jt)
+    pi = pi + 1
+  }
+  for cap in captures {
+    val id = cap.local
+    val slotTy = match mapGet(c.slotTys, id.id) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a captured local with no slot")
+        return
+      }
+    }
+    if c.refParams.containsKey(id.id) {
+      fail(c, "a captured out or inout parameter")
+      return
+    }
+    val fname = "c" + toString(id.id)
+    match cap.mode {
+      case CmByRef -> {
+        if not c.cells.containsKey(id.id) {
+          fail(c, "a local captured by reference that has no cell")
+          return
+        }
+        val cellTy = JArray(elem = slotTy)
+        fields.add(LClosureCapture(captureName = fname, captureType = cellTy))
+        ctorPs.add(cellTy)
+        emit(c, LAload(slot = match mapGet(c.slots, id.id) { case Some(s) -> s; case None -> 0 }))
+        emit(bodyCtx, LAload(slot = 0))
+        emit(bodyCtx, LGetfield(owner = cls, name = fname, t = cellTy))
+        val cslot = allocCellSlot(bodyCtx, id, slotTy)
+        bodyCtx.cells.add(id.id, slotTy)
+        if not bodyCtx.cellIds.containsKey(id.id) {
+          bodyCtx.cellIds.add(id.id, true)
+        }
+        emitStore(bodyCtx, cslot, cellTy)
+      }
+      case CmByValue -> {
+        fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
+        ctorPs.add(slotTy)
+        emitLocalValue(c, id)
+        emit(bodyCtx, LAload(slot = 0))
+        emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
+        declareLocal(bodyCtx, id, slotTy)
+      }
+    }
+  }
+  emit(c, LInvokespecial(owner = cls, name = "<init>", params = ctorPs, ret = JVoid))
+  lowerExpr(bodyCtx, body)
+  if bodyCtx.failures.count == 0 {
+    trimDeadTail(bodyCtx)
+    if not endsInJump(bodyCtx) {
+      emitResult(bodyCtx, hasValue(body.ty), body.ty)
+    }
+  }
+  if bodyCtx.failures.count > 0 {
+    fail(c, bodyCtx.failures[0])
+    return
+  }
+  c.env.emitted.closures.add(
+    LClosure(
+      closureClass = cls,
+      ifaceClass = lambdaIface(),
+      ifaceMethod = "invoke",
+      captures = fields,
+      methodParams = [objectArrayJvm()],
+      methodRet = objectJvm(),
+      bodyInsns = bodyCtx.insns,
+      bodyMaxLocals = bodyCtx.nextSlot[0],
+      extraMethods = newList()
+    )
+  )
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -2599,7 +2841,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       typeArgs,
       args
     )
-    case Indirect(_) -> fail(c, "a call through a function value")
+    case Indirect(fv) -> lowerIndirectCall(c, e, fv, args)
     case Extern(_) -> fail(c, "a host call")
   }
 }
@@ -3778,10 +4020,10 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         case Some(x) -> {
           requireSameTy(c, x.ty, c.retTirTy, "a return value")
           lowerExpr(c, x)
+          emitResult(c, hasValue(x.ty), x.ty)
         }
-        case None -> ()
+        case None -> emitResult(c, false, c.retTirTy)
       }
-      emitReturn(c, c.retTy)
     }
     case TsBreak(label) -> match findLoop(c, label) {
       case Some(l) -> emit(c, LGoto(label = l.breakLabel))
@@ -3896,6 +4138,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
       }
     }
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
+    case XLambda(ps, caps, lbody) -> lowerLambda(c, e, ps, caps, lbody)
     case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
     case XBlock(stmts, tail) -> {
@@ -4050,13 +4293,7 @@ pub func lowerTirFunctionAs(
     }
   }
   for id in mapKeys(byRef) {
-    match mapGet(byRef, id) {
-      case Some(ty) -> match jvmTyOf(env, ty) {
-        case Some(jt) -> match refKindOf(jt) { case Some(_) -> c.cells.add(id, jt); case None -> () }
-        case None -> ()
-      }
-      case None -> ()
-    }
+    c.cellIds.add(id, true)
   }
   val ptys: List[JvmType] = newList()
   var selfSeen = false
