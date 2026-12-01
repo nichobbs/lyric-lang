@@ -516,11 +516,23 @@ pub func tirGenericSlotKey(method: in String, targs: in List[Ty]): String {
   acc
 }
 
+/// Which parameters (receiver aside) and whether the result of an interface method are the bare `Self`, read from the
+/// method's signature (`TParam(iface, -1)`).  A method with type parameters of its own has no layout row, so the
+/// call and the vtable thunks take these from here (#9551).
+pub record TirSelfFacts {
+  params: List[Bool] = newList()
+  ret: Bool = false
+  /// True when a parameter is `out`/`inout` of a bare `Self`, which a generic slot does not carry.
+  byRefSelf: Bool = false
+}
+
 pub record TirIfaceMethodRef {
   ifaceId: Int
   /// The method's vtable slot; -1 for a method with type parameters of its own, whose slots are `genericSlots`.
   slot: Int
   name: String = ""
+  /// For a method with type parameters of its own: the bare-`Self` facts of its signature.
+  selfFacts: TirSelfFacts = TirSelfFacts()
 }
 
 /// A list scan the lowering needs: its key in `TirLowerEnv.scans`, the kind (`indexOf`,
@@ -6647,33 +6659,38 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         case None -> return unsupported(c, "an interface result of " + renderTy(e.ty))
       }
     }
-    // The layout records no `Self` facts for a method with type parameters of its own, so an argument or result that
-    // is the receiver's own interface (a bare `Self`, T0113) cannot be told from an ordinary one: its erased slot
-    // takes the object pointer, not the box, so the call is refused rather than miscompiled (#9551).
-    val boxIr = nTypeToIrString(il.boxTy)
-    for pt in pts {
-      if nTypeToIrString(pt) == boxIr {
-        return refuseVia(
-          c,
-          viaIface,
-          "N0007",
-          e.span,
-          "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
-            "' is not yet lowerable for --target native: a method with type parameters of its own that takes the interface itself (a bare Self or a parameter of the interface type) is deferred (#9551)"
-        )
-      }
-    }
-    if nTypeToIrString(rt) == boxIr {
+    if mr.selfFacts.byRefSelf {
       return refuseVia(
         c,
         viaIface,
         "N0007",
         e.span,
         "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
-          "' is not yet lowerable for --target native: a method with type parameters of its own that returns the interface itself (a bare Self or a result of the interface type) is deferred (#9551)"
+          "' is not yet lowerable for --target native: a method with type parameters of its own that takes an out or inout Self is deferred (#9551)"
       )
     }
-    TirIfaceMethod(name = mr.name, paramTys = pts, retTy = rt, plain = true, slotOverride = il.methods.count + gi)
+    val selfIdx = mr.selfFacts.params
+    val ptsFixed: List[NType] = newList()
+    var pk = 0
+    while pk < pts.count {
+      if pk < selfIdx.count and selfIdx[pk] {
+        ptsFixed.add(NPtr(pointee = NI8))
+      } else {
+        ptsFixed.add(pts[pk])
+      }
+      pk = pk + 1
+    }
+    val rtFixed = if mr.selfFacts.ret { NPtr(pointee = NI8) } else { rt }
+    val anySelf = mr.selfFacts.ret or selfIdx.count > 0
+    TirIfaceMethod(
+      name = mr.name,
+      paramTys = ptsFixed,
+      retTy = rtFixed,
+      plain = true,
+      selfParams = if anySelf { selfIdx } else { newList() },
+      retIsSelf = mr.selfFacts.ret,
+      slotOverride = il.methods.count + gi
+    )
   }
   var sbi = 0
   while sbi < m.selfByRef.count {
