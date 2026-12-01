@@ -2998,6 +2998,57 @@ test "a bare call of a sibling method is called on the enclosing method's self" 
   assertBuildsAndVerifies(pb, 2, "Acc.m and viaSibling")
 }
 
+/// The symbol of the first call in `e`, anywhere in its blocks and tails.
+func firstDirectCallee(e: in TExpr): Option[SymbolId] {
+  match e.kind {
+    case XCall(callee, _) -> match callee { case Direct(sym, _) -> Some(value = sym); case _ -> None }
+    case XBlock(stmts, tail) -> {
+      for st in stmts {
+        match st.kind {
+          case TsExpr(x) -> match firstDirectCallee(x) { case Some(s) -> return Some(value = s); case None -> () }
+          case _ -> ()
+        }
+      }
+      match tail {
+        case Some(t) -> firstDirectCallee(t)
+        case None -> None
+      }
+    }
+    case _ -> None
+  }
+}
+
+test "a bare call shadowed by a sibling method is a call of the method (#9577)" {
+  val pb = packageOf(
+    "package App\nfunc probe(): Int { 1 }\nrecord H {\n  n: Int\n  func probe(self: in H): Int { 2 }\n  func viaBare(self: in H): Int {\n    probe()\n  }\n}\n"
+  )
+  assertEqualInt(
+    pb.built,
+    pb.total,
+    if pb.failed.count > 0 and pb.failed[0].messages.count > 0 { pb.failed[0].messages[0] } else { "built" }
+  )
+  var checked = false
+  for f in pb.pkg.funcs {
+    if f.params.count == 1 and f.span.startPos.line == 6 {
+      match f.body {
+        case Some(b) -> match firstDirectCallee(b) {
+          case Some(callee) -> {
+            checked = true
+            for g in pb.pkg.funcs {
+              if symbolIdEq(g.sym, callee) {
+                assertEqualInt(g.params.count, 1, "the callee is the method, which takes self")
+              }
+            }
+          }
+          case None -> assertTrue(false, "a direct call")
+        }
+        case None -> assertTrue(false, "a body")
+      }
+    }
+  }
+  assertTrue(checked, "the calling method was found")
+}
+
 test "a value passed to a host object parameter is boxed, an Int to a small host integer narrows (D597)" {
   val head = "package App\nextern type Obj = \"System.Object\"\nextern type Conv = \"System.Convert\"\n"
   val st = buildFirstFnMsil(head + "func f(): Bool {\n  Obj.Equals(42, 42)\n}\n")
