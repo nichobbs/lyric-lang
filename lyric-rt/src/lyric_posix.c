@@ -322,6 +322,10 @@ void lyric_mutex_destroy(void* m) {
     (void)m;
 }
 
+void lyric_gate_lock(void) {}
+
+void lyric_gate_unlock(void) {}
+
 void lyric_mutex_wait(void* m) {
     (void)m;
     lyric_panic_msg("a `when:` barrier is false and no other thread can make it true", "lyric_posix.c", __LINE__);
@@ -484,6 +488,20 @@ void lyric_mutex_destroy(void* m) {
     lyric_monitor_t* mon = (lyric_monitor_t*)m;
     pthread_cond_destroy(&mon->cond);
     pthread_mutex_destroy(&mon->mutex);
+}
+
+static pthread_mutex_t lyric_gate_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void lyric_gate_lock(void) {
+    if (pthread_mutex_lock(&lyric_gate_mutex) != 0) {
+        lyric_panic_msg("pthread_mutex_lock (gate) failed", "lyric_posix.c", __LINE__);
+    }
+}
+
+void lyric_gate_unlock(void) {
+    if (pthread_mutex_unlock(&lyric_gate_mutex) != 0) {
+        lyric_panic_msg("pthread_mutex_unlock (gate) failed", "lyric_posix.c", __LINE__);
+    }
 }
 
 /* Release every level, wait, and take them all back.  The wait is the single

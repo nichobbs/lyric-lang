@@ -203,6 +203,39 @@ pub func astInstanceName(name: in String): String {
 /// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
 /// type's body (an instance method of its class, lowered by a different path of the AST lowering), an `impl` member or
 /// anything else.
+/// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Mono`'s
+/// `specFuncName`), when every argument is a primitive or a type of a package (a key with a bracket, a parenthesis or a
+/// space inside an argument is a type this does not mangle: the name is returned unchanged and finds no function).
+pub func astInstanceName(name: in String): String {
+  match Str.indexOf(name, "[") {
+    case None -> name
+    case Some(open) -> {
+      if not Str.endsWith(name, "]") {
+        return name
+      }
+      val base = Str.substring(name, 0, open)
+      val inner = Str.substring(name, open + 1, name.length - open - 2)
+      if Str.contains(inner, "[") or Str.contains(inner, "(") or Str.contains(inner, " ") or Str.contains(inner, "?") {
+        return name
+      }
+      var res = base
+      var cur = ""
+      var i = 0
+      while i <= inner.length {
+        if i == inner.length or inner[i] == ',' {
+          val seg = match Str.lastIndexOf(cur, "::") { case Some(ix) -> Str.substring(cur, ix + 2); case None -> cur }
+          res = res + "__" + seg
+          cur = ""
+        } else {
+          cur = cur + Str.substring(inner, i, 1)
+        }
+        i = i + 1
+      }
+      res
+    }
+  }
+}
+
 pub func tirTopLevelFn(key: in String): Option[TirFnName] {
   match Str.indexOf(key, "::") {
     case None -> None

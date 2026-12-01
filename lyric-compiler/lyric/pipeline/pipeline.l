@@ -3115,11 +3115,12 @@ pub func pipeCheckAndMono(
   fileIn: in SourceFile,
   importedPkgs: in List[ImportedPackage],
   deriveImports: in List[Item],
-  monoGenFuncs: in List[FunctionDecl],
+  monoGenFuncsIn: in List[FunctionDecl],
   monoIfaceDecls: in List[InterfaceDecl],
   monoRecordDecls: in List[RecordDecl],
   opts: in MiddleEndOptions,
 ): Option[SourceFile] {
+  val monoGenFuncs = elaborateImportedGenerics(monoGenFuncsIn, fileIn, opts)
   // Derives run first, so the checker sees (and checks) what they generate
   // like code the user wrote (D370).
   // `opts.sink` must be the sink every later gate of this build uses: the
@@ -3379,6 +3380,142 @@ pub func pipeCheckAndMono(
     case Some(f) -> Some(value = finishMono(f, opts))
     case None -> None
   }
+}
+
+func elaboratedGenericKey(d: in FunctionDecl): String {
+  d.name + "@" + toString(d.span.startPos.fileId) + ":" + toString(d.span.startPos.offset)
+}
+
+/// `checked` with each of its generic functions replaced by its elaborated form (contract checks, public-boundary
+/// invariant checks) from `elaborated`, and the generic functions only the elaborator wrote (a generic invariant type's
+/// checker) appended: the source another package specialises (D928, #9466).  Elaboration runs per package before mono, so
+/// a consumer that specialised the checked source got no check in its copy.
+pub func pipeWithElaboratedGenerics(checked: in SourceFile, elaborated: in List[Item]): SourceFile {
+  if elaborated.count == 0 or isStdlibOrigin(Str.joinList(".", checked.packageDecl.path.segments)) {
+    return checked
+  }
+  val byKey: Map[String, Item] = newMap()
+  for e in elaborated {
+    match e.kind {
+      case IFunc(d) -> if not byKey.containsKey(elaboratedGenericKey(d)) { byKey.add(elaboratedGenericKey(d), e) }
+      case _ -> ()
+    }
+  }
+  val used: Map[String, Bool] = newMap()
+  val items: List[Item] = newList()
+  for it in checked.items {
+    match it.kind {
+      case IFunc(d) -> {
+        val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+        if isGeneric and byKey.containsKey(elaboratedGenericKey(d)) {
+          used.add(elaboratedGenericKey(d), true)
+          items.add(unwrapOr(mapGet(byKey, elaboratedGenericKey(d)), it))
+        } else {
+          items.add(it)
+        }
+      }
+      case _ -> items.add(it)
+    }
+  }
+  for e in elaborated {
+    match e.kind {
+      case IFunc(d) -> if not used.containsKey(elaboratedGenericKey(d)) {
+        used.add(elaboratedGenericKey(d), true)
+        items.add(e)
+      }
+      case _ -> ()
+    }
+  }
+  checked.copy(items = items)
+}
+
+/// The generic functions of a package as another package's mono specialises them, with their elaborated bodies
+/// (`pipeWithElaboratedGenerics`).  The checks are in the body, so the carried copies keep no clauses of their own for
+/// `elaborateImportedGenerics` to assert a second time.
+pub func pipeAddElaboratedGenericFuncs(
+  checked: in SourceFile,
+  elaborated: in List[Item],
+  pkgName: in String,
+  pkgImports: in List[String],
+  dest: in List[FunctionDecl],
+): Unit {
+  if isStdlibOrigin(pkgName) {
+    return
+  }
+  val carried: List[FunctionDecl] = newList()
+  pipeAddGenericFuncs(pipeWithElaboratedGenerics(checked, elaborated).items, pkgName, pkgImports, true, false, carried)
+  for d in carried {
+    dest.add(d.copy(contracts = newList()))
+  }
+}
+
+/// `list` with the generic functions the package `pkgName` declared replaced by `replacements`, at the place the first
+/// of them held.  Mono merges the imported functions by name and the first wins, so the replacement keeps the order the
+/// raw copies had.  The standard library's packages keep theirs.
+pub func pipeReplacePackageGenerics(
+  list: in List[FunctionDecl], pkgName: in String, replacements: in List[FunctionDecl]
+): Unit {
+  if isStdlibOrigin(pkgName) {
+    return
+  }
+  val kept: List[FunctionDecl] = newList()
+  var placed = false
+  for d in list {
+    val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+    if isGeneric and originPkgOf(d.annotations) == pkgName {
+      if not placed {
+        placed = true
+        for r in replacements {
+          kept.add(r)
+        }
+      }
+    } else {
+      kept.add(d)
+    }
+  }
+  if not placed {
+    for r in replacements {
+      kept.add(r)
+    }
+  }
+  list.clear()
+  for k in kept {
+    list.add(k)
+  }
+}
+
+/// The standard library's own generics are specialised unchecked: the `buffer[T]` functions' `ensures: result.length == ...`
+/// evaluate false in a consumer's specialisation though the lengths are right (#9571), so enforcing them would break
+/// every consumer.  The packages of a project, restored packages and the ecosystem libraries are enforced.
+func isStdlibOrigin(origin: in String): Bool {
+  origin == "Std" or Str.startsWith(origin, "Std.")
+}
+
+/// The contracts of another package's generic function, enforced in each of its specialisations
+/// (D928, #9484).  The contract elaborator runs on a package before mono, and a consumer specialises
+/// the generic from its source as parsed, so the specialised copy carried the `contracts` list but no
+/// check.  Each imported generic with clauses is elaborated before mono sees it, named for the package
+/// that declares it (`P.f`), so its checks are part of the body mono specialises (the clause's own
+/// calls included, `requires: isSome(o)`).  A target that instantiates generics itself (native)
+/// elaborates them with their package and is left alone.
+func elaborateImportedGenerics(
+  decls: in List[FunctionDecl], consumer: in SourceFile, opts: in MiddleEndOptions
+): List[FunctionDecl] {
+  val enabled = if ContractElaborator.isProofRequired(consumer.fileAnnotations) { true } else { opts.contractsEnabled }
+  if opts.nativeIntrinsics or not enabled {
+    return decls
+  }
+  val elaborated: List[FunctionDecl] = newList()
+  for d in decls {
+    val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+    val origin = originPkgOf(d.annotations)
+    if isGeneric and d.contracts.count > 0 and origin.length > 0 and not isStdlibOrigin(origin) {
+      elaborated.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
+    } else {
+      elaborated.add(d)
+    }
+  }
+  elaborated
 }
 
 // The monomorphised file as the backend receives it: negated integer
