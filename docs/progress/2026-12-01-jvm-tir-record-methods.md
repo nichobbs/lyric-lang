@@ -1,7 +1,8 @@
-# The JVM lowers record-body methods, `impl` members, interface calls, generic functions, strings and lists from TIR (docs/70 phase 4b, D945 to D949)
+# The JVM lowers record-body methods, `impl` members, interface calls, generic functions, strings, lists and maps from TIR (docs/70 phase 4b, D945 to D950)
 
 - **Slice 13 (D945).** Instance methods declared in a record's body are lowered from TIR (`this` in slot 0, calls through `invokevirtual` resolved from the `<class>#<method>` registry), spliced into the record's class after `lowerRecord`. Generic records, `impl` members and interface methods are the next slices.
 - **Slice 14 (D946).** `impl` members (instance methods of the target class, bridges built from the same descriptor), interface-typed values, `CvUpcast`, and `invokeinterface` for non-generic interface calls; a `dupMethods` guard for method names two members of the unit share.
 - **Slice 15 (D947).** `Tir.Mono` gets the JVM policy (`monoBundleFunctionsOnly`: generic functions instantiated, generic types and their members kept), run in the JVM pipeline before the erasure pass; the instances are merged into the unit and lowered from TIR, named as the AST lowering names them (`f__Int`).
 - **Slice 16 (D948).** The most frequent built-in fallbacks of the sweep: `String` methods (`contains`, `startsWith`, `endsWith`, `trim*`, `toUpper`/`toLower`, `replace`, `substring`) and the integer bit operations and `toByte`. Fallback reasons now name a type by its DefPath key.
 - **Slice 17 (D949).** `List` values: host types map to their JVM class, `newList`, `count`/`add`/`set`/`removeAt`/`contains`, index reads and writes, `for` over a list, and `String` indexing.
+- **Slice 18 (D950).** `Map` values: `newMap`, `add`/`set`/`containsKey`/`containsValue`/`remove`/`count`, index reads and writes, as the `HashMap` calls of the AST lowering.
