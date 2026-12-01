@@ -37,6 +37,8 @@ pub record TirCallee {
   /// An instance method of a class (`invokevirtual`): the receiver is the first argument of the TIR call and is not in
   /// `params`.
   isInstance: Bool = false
+  /// The method is an interface's (`invokeinterface`).
+  isInterface: Bool = false
 }
 
 /// A field of a record or union case class as the code generator laid it out: its name and JVM type.
@@ -57,6 +59,8 @@ pub record TirLookups {
   global: (String) -> Option[JvmType]
   /// Whether a JVM class is an enum the code generator emits (a class with one static field per case).
   isEnum: (String) -> Bool
+  /// Whether a JVM class is an interface the code generator emits.
+  isInterface: (String) -> Bool
 }
 
 pub func noTirLookups(): TirLookups {
@@ -66,7 +70,8 @@ pub func noTirLookups(): TirLookups {
     layout = { k: String -> None },
     isOpaque = { k: String -> false },
     global = { k: String -> None },
-    isEnum = { k: String -> false }
+    isEnum = { k: String -> false },
+    isInterface = { k: String -> false }
   )
 }
 
@@ -82,6 +87,10 @@ pub record TirLowerEnv {
   checkedArith: Bool
   cases: Map[Int, List[SymbolId]]
   lookups: TirLookups
+  /// `Pkg::Owner::name` of each method name that two members of the unit share (a type-body method and an `impl`
+  /// member, or the members of two `impl`s): the code generator's `<class>#<method>` registry keeps one signature for
+  /// the name, so a call of it is not linked from TIR.
+  dupMethods: Map[String, Bool] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -179,38 +188,79 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
   }
 }
 
-/// A method declared in a type's body, `Pkg::Type::name(P1,P2)` (the receiver is the first parameter).
+/// A method declared in a type's body, `Pkg::Type::name(P1,P2)` (the receiver is the first parameter), or an `impl` member,
+/// `Pkg::Target::$impl(Iface)::name(P1,P2)`.
 pub record TirMethodName {
   pkg: String
   owner: String
   name: String
   arity: Int
+  isImpl: Bool
 }
 
-/// Reads a method's DefPath key, `Pkg::Type::name(P1,P2)`; `None` for anything else (an `impl` member's key has a `$impl`
-/// segment and is not read).
+/// The index of the `)` that closes the `(` at `open` in `s`, or -1.
+func closingParen(s: in String, open: in Int): Int {
+  var depth = 0
+  var i = open
+  while i < s.length {
+    if s[i] == '(' {
+      depth = depth + 1
+    } else if s[i] == ')' {
+      depth = depth - 1
+      if depth == 0 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+
+/// Reads a method's DefPath key (see `TirMethodName`); `None` for anything else.
 pub func tirMethodKey(key: in String): Option[TirMethodName] {
   match Str.indexOf(key, "::") {
     case None -> None
     case Some(sep) -> {
+      val pkg = Str.substring(key, 0, sep)
       val rest = Str.substring(key, sep + 2)
-      match Str.indexOf(rest, "(") {
-        case None -> None
-        case Some(open) -> {
-          val head = Str.substring(rest, 0, open)
-          if not Str.endsWith(rest, ")") or Str.contains(head, "$") {
+      match Str.indexOf(rest, "::$impl(") {
+        case Some(ix) -> {
+          val owner = Str.substring(rest, 0, ix)
+          if Str.contains(owner, "::") {
             return None
           }
-          match Str.indexOf(head, "::") {
+          val open = ix + 7
+          val close = closingParen(rest, open)
+          if close < 0 {
+            return None
+          }
+          val tail = Str.substring(rest, close + 1)
+          if not Str.startsWith(tail, "::") {
+            return None
+          }
+          match tirTopLevelFn(pkg + "::" + Str.substring(tail, 2)) {
+            case Some(n) -> Some(value = TirMethodName(pkg = pkg, owner = owner, name = n.name, arity = n.arity, isImpl = true))
             case None -> None
-            case Some(hs) -> {
-              val owner = Str.substring(head, 0, hs)
-              val name = Str.substring(head, hs + 2)
-              if Str.contains(name, "::") or Str.contains(owner, "::") {
-                return None
+          }
+        }
+        case None -> match Str.indexOf(rest, "(") {
+          case None -> None
+          case Some(open) -> {
+            val head = Str.substring(rest, 0, open)
+            if not Str.endsWith(rest, ")") or Str.contains(head, "$") {
+              return None
+            }
+            match Str.indexOf(head, "::") {
+              case None -> None
+              case Some(hs) -> {
+                val owner = Str.substring(head, 0, hs)
+                val name = Str.substring(head, hs + 2)
+                if Str.contains(name, "::") or Str.contains(owner, "::") {
+                  return None
+                }
+                val params = Str.substring(rest, open + 1, rest.length - open - 2)
+                Some(value = TirMethodName(pkg = pkg, owner = owner, name = name, arity = paramCount(params), isImpl = false))
               }
-              val params = Str.substring(rest, open + 1, rest.length - open - 2)
-              Some(value = TirMethodName(pkg = Str.substring(key, 0, sep), owner = owner, name = name, arity = paramCount(params)))
             }
           }
         }
@@ -272,6 +322,24 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   for en in unit.pkg.symbols {
     entries.add(en.sym.id, en)
   }
+  val dup: Map[String, Bool] = newMap()
+  val seen: Map[String, Bool] = newMap()
+  for id in mapKeys(unit.names) {
+    match mapGet(unit.names, id) {
+      case Some(k) -> match tirMethodKey(k) {
+        case Some(m) -> {
+          val mk = m.pkg + "::" + m.owner + "::" + m.name
+          if seen.containsKey(mk) {
+            dup.add(mk, true)
+          } else {
+            seen.add(mk, true)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   TirLowerEnv(
     pkg = dottedOfJvmPath(pkgPath),
     callees = callees,
@@ -281,7 +349,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     contractsElaborated = unit.contractsElaborated,
     checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
-    lookups = lookups
+    lookups = lookups,
+    dupMethods = dup
   )
 }
 
@@ -502,6 +571,28 @@ func enumClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
+/// The JVM class of a non-generic interface the code generator emits, `Pkg/Name`, from the DefPath key `Pkg::Name`.
+func ifaceClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match keyOfSym(env, sym) {
+    case None -> None
+    case Some(key) -> match Str.indexOf(key, "::") {
+      case None -> None
+      case Some(sep) -> {
+        val name = Str.substring(key, sep + 2)
+        if Str.contains(name, "::") {
+          return None
+        }
+        val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name
+        if env.lookups.isInterface(cls) {
+          Some(value = cls)
+        } else {
+          None
+        }
+      }
+    }
+  }
+}
+
 /// The JVM base class of a union of the unit, when the code generator laid out its first case (an enum has no case
 /// class), `Pkg/Union`.
 func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
@@ -543,7 +634,14 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         }
         case None -> match enumClassOf(env, sym) {
           case Some(cls) -> Some(value = JRef(className = cls))
-          case None -> None
+          case None -> if args.count == 0 {
+            match ifaceClassOf(env, sym) {
+              case Some(cls) -> Some(value = JRef(className = cls))
+              case None -> None
+            }
+          } else {
+            None
+          }
         }
       }
     }
@@ -1610,13 +1708,13 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
       case Some(key) -> match tirTopLevelFn(key) {
         case None -> match tirMethodKey(key) {
           case None -> None
-          case Some(m) -> match c.env.lookups.method(dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name) {
-            case Some(cl) -> if cl.params.count + 1 == argCount and m.arity == argCount {
-              Some(value = cl)
-            } else {
-              None
+          case Some(m) -> if c.env.dupMethods.containsKey(m.pkg + "::" + m.owner + "::" + m.name) {
+            None
+          } else {
+            match c.env.lookups.method(dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name) {
+              case Some(cl) -> if cl.params.count + 1 == argCount and m.arity == argCount { Some(value = cl) } else { None }
+              case None -> None
             }
-            case None -> None
           }
         }
         case Some(n) -> if n.pkg == c.env.pkg {
@@ -1693,10 +1791,87 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         }
       }
     }
-    case Interface(_, _, _, _) -> fail(c, "an interface call")
+    case Interface(iface, ifaceArgs, method, typeArgs) -> lowerInterfaceCall(
+      c,
+      iface,
+      ifaceArgs,
+      method,
+      typeArgs,
+      args
+    )
     case Indirect(_) -> fail(c, "a call through a function value")
     case Extern(_) -> fail(c, "a host call")
   }
+}
+
+/// `recv.m(args)` through the interface `iface`: `invokeinterface` against the interface's method, from the code
+/// generator's `<interface class>#<method>` registry.
+func lowerInterfaceCall(
+  c: in LCtx,
+  iface: in SymbolId,
+  ifaceArgs: in List[Ty],
+  method: in SymbolId,
+  typeArgs: in List[Ty],
+  args: in List[TArg],
+): Unit {
+  if ifaceArgs.count > 0 or typeArgs.count > 0 {
+    fail(c, "a call through a generic interface")
+    return
+  }
+  val cls = match ifaceClassOf(c.env, iface) {
+    case Some(k) -> k
+    case None -> {
+      fail(c, "a call through an interface the code generator does not emit")
+      return
+    }
+  }
+  val m = match keyOfSym(c.env, method) {
+    case Some(k) -> match tirMethodKey(k) {
+      case Some(m) -> m
+      case None -> {
+        fail(c, "an interface method with the key " + k)
+        return
+      }
+    }
+    case None -> {
+      fail(c, "an interface method with no key")
+      return
+    }
+  }
+  if c.env.dupMethods.containsKey(m.pkg + "::" + m.owner + "::" + m.name) {
+    fail(c, "an overloaded interface method")
+    return
+  }
+  val cl = match c.env.lookups.method(cls + "#" + m.name) {
+    case Some(cl) -> cl
+    case None -> {
+      fail(c, "an interface method the code generator does not know: " + cls + "#" + m.name)
+      return
+    }
+  }
+  if not cl.isInterface or cl.params.count + 1 != args.count {
+    fail(c, "an interface call with defaulted or omitted arguments")
+    return
+  }
+  var ai = 0
+  var slots = 1
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExpr(c, v)
+        if ai > 0 {
+          match exprJvmTy(c, v) {
+            case Some(jt) -> adaptTo(c, jt, cl.params[ai - 1], "an argument")
+            case None -> fail(c, "an argument of type " + renderTy(v.ty))
+          }
+          slots = slots + (if isWide(cl.params[ai - 1]) { 2 } else { 1 })
+        }
+      }
+      case _ -> fail(c, "an out or inout argument")
+    }
+    ai = ai + 1
+  }
+  emit(c, LInvokeinterface(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret, argCount = slots))
 }
 
 /// The class and fields of the record a value of type `t` is an instance of, when it is a record of the unit the code
@@ -2063,6 +2238,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     case CvFromNever -> lowerExpr(c, inner)
     case CvReinterpret -> lowerExpr(c, inner)
+    case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
     case _ -> fail(c, "a conversion")
@@ -3072,13 +3248,14 @@ pub func tirTryMethod(
   astName: in String,
   astParams: in List[JvmType],
   astRet: in JvmType,
+  isImpl: in Bool,
 ): Option[LFunc] {
   val label = owner + "." + declName
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirMethodKey(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == astParams.count + 1 {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and n.isImpl == isImpl and f.params.count == astParams.count + 1 {
           found.add(f)
         }
         case None -> ()

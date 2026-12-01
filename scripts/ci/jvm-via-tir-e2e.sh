@@ -68,6 +68,8 @@ check_fixture asyncs "6 of 6" '42\nhello ann!\n48\n'
 check_fixture enums "5 of 5" '10\n20\n10\ntrue\nfalse\nfalse\ntrue\n'
 # Record-body methods (D945): instance methods with `this` in slot 0, calls through `invokevirtual`, a method that mutates a `var` field.
 check_fixture methods "7 of 7" '7\n21\n21\n10\n110\n'
+# `impl` members and interface calls (D946): impl members as instance methods, `invokeinterface`, an upcast to an interface.
+check_fixture impls "6 of 6" '12\n37\n22\n50\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

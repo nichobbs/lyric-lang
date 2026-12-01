@@ -1203,6 +1203,7 @@ func tirEnvOfPackage(
   opaqueTypes: in Map[String, Bool],
   moduleVals: in Map[String, JvmType],
   enumClasses: in Map[String, Bool],
+  ifaceClasses: in Map[String, Bool],
 ): TirLower.TirLowerEnv {
   if tir.count == 0 {
     return TirLower.emptyTirLowerEnv()
@@ -1232,7 +1233,8 @@ func tirEnvOfPackage(
               name = sig.jvmMethodName,
               params = sig.params,
               ret = sig.ret,
-              isInstance = true
+              isInstance = true,
+              isInterface = sig.isIface
             )
           )
         }
@@ -1253,7 +1255,8 @@ func tirEnvOfPackage(
     },
     isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
     global = { name: String -> mapGet(moduleVals, name) },
-    isEnum = { cls: String -> enumClasses.containsKey(cls) }
+    isEnum = { cls: String -> enumClasses.containsKey(cls) },
+    isInterface = { cls: String -> ifaceClasses.containsKey(cls) }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }
@@ -1279,7 +1282,28 @@ func tirOrAstMethod(
   if tir.count == 0 {
     return m
   }
-  match TirLower.tirTryMethod(tir[0], env, recordName, m.name, m.name, m.params, m.ret) {
+  match TirLower.tirTryMethod(tir[0], env, recordName, m.name, m.name, m.params, m.ret, false) {
+    case Some(f) -> f
+    case None -> m
+  }
+}
+
+/// An `impl` member `m` of the target class `targetClass` lowered from TIR when the target is a type of this package and
+/// the TIR lowering covers it, `m` otherwise.  An `impl` of an extern interface keeps the AST lowering (its descriptor
+/// comes from the class metadata).
+func tirOrAstImplMethod(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  pkgName: in String,
+  targetClass: in String,
+  isExternIface: in Bool,
+  m: in LFunc,
+): LFunc {
+  if tir.count == 0 or isExternIface or not startsWith(targetClass, pkgName + "/") {
+    return m
+  }
+  val owner = substring(targetClass, pkgName.length + 1)
+  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true) {
     case Some(f) -> f
     case None -> m
   }
@@ -1299,6 +1323,18 @@ func lastSegOfRegistryKey(key: in String): String {
   } else {
     key.substring(lastSlash + 1, key.length - lastSlash - 1)
   }
+}
+
+/// The JVM classes of the interfaces the file declares.
+func ownInterfaceClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IInterface(decl) -> res.add(pkgName + "/" + decl.name, true)
+      case _ -> ()
+    }
+  }
+  res
 }
 
 /// The JVM classes of the enums the file declares.
@@ -9901,7 +9937,8 @@ pub func codegenPackageWithSigsSeeded(
     caseFields,
     opaqueTypes,
     moduleVals,
-    ownEnumClasses(file, pkgName)
+    ownEnumClasses(file, pkgName),
+    ownInterfaceClasses(file, pkgName)
   )
 
   val fns: List[LFunc] = newList()
@@ -10003,9 +10040,10 @@ pub func codegenPackageWithSigsSeeded(
                 isExternIfaceHere,
                 genericParamNames(decl.generics)
               )
-              implFuncs.add(loweredImpl)
+              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl)
+              implFuncs.add(tirImpl)
               if not isExternIfaceHere {
-                match implBridgeJvm(targetClass, ifaceClass, loweredImpl, funcSigs) {
+                match implBridgeJvm(targetClass, ifaceClass, tirImpl, funcSigs) {
                   case Some(bridge) -> implFuncs.add(bridge)
                   case None -> ()
                 }
