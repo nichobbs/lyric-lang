@@ -3383,8 +3383,12 @@ pub func pipeCheckAndMono(
   for rc in toRecheck {
     rechecked.add(rc.specName, true)
   }
+  // The same holds for one that carries contracts: the elaborator copied each clause into the body as an assertion,
+  // and a clause's lowering sites (a buffer's `result.length`) exist only in a check of the specialisation, whatever
+  // the signature's shape (#9571).
   for fs in monoRes0.foreignSpecs {
-    if not rechecked.containsKey(fs.specName) and specMentionsUnsigned(fs.specDecl) {
+    val carriesContracts = opts.contractsEnabled and fs.specDecl.contracts.count > 0
+    if not rechecked.containsKey(fs.specName) and (carriesContracts or specMentionsUnsigned(fs.specDecl)) {
       rechecked.add(fs.specName, true)
       toRecheck.add(fs)
     }
