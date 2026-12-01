@@ -3502,7 +3502,7 @@ func elaborateImportedGenerics(
   for d in decls {
     val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
     val origin = originPkgOf(d.annotations)
-    if isGeneric and d.contracts.count > 0 and origin.length > 0 and not isStdlibOrigin(origin) {
+    if isGeneric and d.contracts.count > 0 and origin.length > 0 {
       elaborated.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
     } else {
       elaborated.add(d)
