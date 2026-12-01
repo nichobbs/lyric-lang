@@ -527,6 +527,9 @@ record LCtx {
   nextLabel: List[Int]
   failures: List[String]
   loops: List[LoopLabels]
+  /// The labels some live jump targets (or that code reaches by an exception-table entry): in code after a return, a throw
+  /// or a jump, only these start live code again.
+  targets: Map[String, Bool]
 }
 
 record LoopLabels {
@@ -627,7 +630,54 @@ func jumpTo(c: in LCtx, label: in String): Unit {
   }
 }
 
+/// The label an instruction jumps to.
+func jumpTargetOf(i: in LInsn): Option[String] {
+  match i {
+    case LGoto(l) -> Some(value = l)
+    case LIfeq(l) -> Some(value = l)
+    case LIfne(l) -> Some(value = l)
+    case LIflt(l) -> Some(value = l)
+    case LIfge(l) -> Some(value = l)
+    case LIfgt(l) -> Some(value = l)
+    case LIfle(l) -> Some(value = l)
+    case LIfnull(l) -> Some(value = l)
+    case LIfnonnull(l) -> Some(value = l)
+    case LIfIcmpeq(l) -> Some(value = l)
+    case LIfIcmpne(l) -> Some(value = l)
+    case LIfIcmplt(l) -> Some(value = l)
+    case LIfIcmpge(l) -> Some(value = l)
+    case LIfIcmpgt(l) -> Some(value = l)
+    case LIfIcmple(l) -> Some(value = l)
+    case LIfAcmpeq(l) -> Some(value = l)
+    case LIfAcmpne(l) -> Some(value = l)
+    case _ -> None
+  }
+}
+
+/// A label that is reached without a jump before it: an exception handler's entry, or the end of a protected range.
+func markLive(c: in LCtx, label: in String): Unit {
+  if not c.targets.containsKey(label) {
+    c.targets.add(label, true)
+  }
+}
+
+/// Appends `i`.  After a return, a throw or a jump control cannot reach what follows until a label some earlier jump
+/// targets, and a frame the verifier would check that code against has an empty stack (the code a contract pass
+/// leaves after a `return` binds a value that never comes): so nothing but such a label, or an exception-table entry,
+/// is kept there.
 func emit(c: in LCtx, i: in LInsn): Unit {
+  if endsInJump(c) {
+    match i {
+      case LLabel(name) -> if c.targets.containsKey(name) { c.insns.add(i) }
+      case LTryCatch(_, _, _, _) -> c.insns.add(i)
+      case _ -> ()
+    }
+    return
+  }
+  match jumpTargetOf(i) {
+    case Some(l) -> markLive(c, l)
+    case None -> ()
+  }
   c.insns.add(i)
 }
 
@@ -2426,12 +2476,14 @@ func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], finallyBody:
   emit(c, LNop)
   lowerExpr(c, body)
   popValue(c, body.ty)
+  markLive(c, endL)
   emit(c, LLabel(name = endL))
   jumpTo(c, afterL)
   val entries: List[LInsn] = newList()
   for cc in catches {
     val cls = match catchClassOfName(c, cc.exceptionType) { case Some(k) -> k; case None -> return }
     val handlerL = freshLabel(c)
+    markLive(c, handlerL)
     emit(c, LLabel(name = handlerL))
     val exTy = JRef(className = cls)
     match cc.binding {
@@ -2453,6 +2505,10 @@ func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], finallyBody:
 }
 
 func lowerStmt(c: in LCtx, s: in TStmt): Unit {
+  // A statement after a return, a throw or a jump cannot run, and its labels (a loop's, a try's) would have no jumps.
+  if endsInJump(c) {
+    return
+  }
   lineMark(c, s)
   match s.kind {
     case TsLet(pat, init) -> lowerPatBind(c, pat, init)
@@ -2688,7 +2744,8 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
     nextSlot = [0],
     nextLabel = [0],
     failures = newList(),
-    loops = newList()
+    loops = newList(),
+    targets = newMap()
   )
   val ptys: List[JvmType] = newList()
   for p in fn.params {
