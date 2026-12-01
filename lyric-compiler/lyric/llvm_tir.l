@@ -3954,7 +3954,16 @@ func heapArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Boo
   } else {
     c.insns.add(NStore(ty = el, value = zeroOf(el), ptr = NLocal(name = name)))
   }
-  copyOuts.add(CopyOut(ty = el, temp = name, target = NLocal(name = name), viaList = true, list = listI8, index = NLocal(name = wide)))
+  copyOuts.add(
+    CopyOut(
+      ty = el,
+      temp = name,
+      target = NLocal(name = name),
+      viaList = true,
+      list = listI8,
+      index = NLocal(name = wide)
+    )
+  )
   NArg(ty = NPtr(pointee = el), value = NLocal(name = name))
 }
 
@@ -3977,19 +3986,19 @@ func byRefArgCopy(c: in LCtx, place: in TPlace, copyIn: in Bool, copyOuts: in Li
 
 func inlineArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
   match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
-        case Some(p) -> {
-          val name = "elem.tmp" + toString(c.ticker.count + 1)
-          c.ticker.add(0)
-          c.allocas.add(NAlloca(dest = name, ty = p.ty))
-          if copyIn {
-            val cur = tmp(c)
-            c.insns.add(NLoad(dest = cur, ty = p.ty, ptr = p.value))
-            c.insns.add(NStore(ty = p.ty, value = NLocal(name = cur), ptr = NLocal(name = name)))
-          }
-          copyOuts.add(CopyOut(ty = p.ty, temp = name, target = p.value))
-          NArg(ty = NPtr(pointee = p.ty), value = NLocal(name = name))
-        }
-        case None -> NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
+    case Some(p) -> {
+      val name = "elem.tmp" + toString(c.ticker.count + 1)
+      c.ticker.add(0)
+      c.allocas.add(NAlloca(dest = name, ty = p.ty))
+      if copyIn {
+        val cur = tmp(c)
+        c.insns.add(NLoad(dest = cur, ty = p.ty, ptr = p.value))
+        c.insns.add(NStore(ty = p.ty, value = NLocal(name = cur), ptr = NLocal(name = name)))
+      }
+      copyOuts.add(CopyOut(ty = p.ty, temp = name, target = p.value))
+      NArg(ty = NPtr(pointee = p.ty), value = NLocal(name = name))
+    }
+    case None -> NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
   }
 }
 

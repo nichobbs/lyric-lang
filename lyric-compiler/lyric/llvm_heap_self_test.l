@@ -342,7 +342,9 @@ test "arc: mutable ref-field overwrite churn is leak-free" {
 
 test "arc: a String element of an array passed inout and out is copied in and written back, leak-free (ASan)" {
   val src = "package T\n" + "func bang(s: inout String): Unit {\n" + "  s = s + \"!\"\n" + "}\n" +
-    "func reset(s: out String): Unit {\n" + "  s = \"z\"\n" + "}\n" +
+    "func reset(s: out String): Unit {\n" +
+    "  s = \"z\"\n" +
+    "}\n" +
     "func main(): Int {\n" +
     "  var strs: array[2, String] = [\"p\", \"q\"]\n" +
     "  var i = 0\n" +
