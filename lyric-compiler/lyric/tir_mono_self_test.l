@@ -30,13 +30,21 @@ record Mono {
 }
 
 func monoOf(src: in String): Mono {
+  monoOfWith(src, false)
+}
+
+func monoOfWith(src: in String, functionsOnly: in Bool): Mono {
   val file = renumberNodeIds(parse(src).file).file
   val cr = check(file)
   val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
   val bundle: List[PackageBuild] = newList()
   bundle.add(pb)
   Mono(
-    r = monoBundle(cr.symbols.interner, bundle),
+    r = if functionsOnly {
+      monoBundleFunctionsOnly(cr.symbols.interner, bundle)
+    } else {
+      monoBundle(cr.symbols.interner, bundle)
+    },
     built = pb.built,
     total = pb.total,
     diagnostics = cr.diagnostics.count,
@@ -741,4 +749,50 @@ test "a call met inside an instantiated impl method adds rows for its own argume
   assertEqualInt(m.diagnostics, 0, "the source checks")
   val rows = implMethodRows(m)
   assertEqualInt(rows.count, 4, "A and B at Int and at String: " + joinStrings(rows, "; "))
+}
+
+test "functions-only: a generic function is instantiated and a generic record application is kept (D947)" {
+  val m = monoOfWith(
+    "package App\nrecord Box[T] { v: T }\nfunc id[T](x: in T): T { x }\nfunc mk(): Box[Int] { Box(v = id(3)) }\nfunc get(b: in Box[Int]): Int { b.v }\n",
+    true
+  )
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  assertEqualInt(m.r.diags.count, 0, "no mono diagnostic")
+  assertEqualInt(verifyMonoBundle(m.r).failures.count, 0, "verifies")
+  assertTrue(hasKey(m, "App::id[Int](T)"), "the generic function has its instance")
+  assertTrue(not hasKey(m, "App::Box[Int]"), "the record is not instantiated")
+  assertTrue(hasKey(m, "App::Box"), "the generic record declaration is kept")
+  var kept = false
+  for en in m.r.pkgs[0].pkg.symbols {
+    if keyOf(m, en.sym) == "App::Box" {
+      kept = true
+      assertEqualInt(en.typeParamCount, 1, "still generic")
+    }
+  }
+  assertTrue(kept, "the record entry stays in its package")
+  match firstFnNamed(m.r.pkgs[0], m, "mk") {
+    case Some(f) -> match f.ret {
+      case TNamed(_, targs) -> assertEqualInt(targs.count, 1, "the result is the application Box[Int]")
+      case _ -> assertTrue(false, "the result is a named type")
+    }
+    case None -> assertTrue(false, "mk stays in the package")
+  }
+}
+
+test "functions-only: a member of a generic record stays one generic member (D947)" {
+  val m = monoOfWith(
+    "package App\nrecord Box[T] {\n  v: T\n  func get(self: in Box[T]): T { self.v }\n}\nfunc use(b: in Box[Int]): Int { b.get() }\n",
+    true
+  )
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  assertEqualInt(m.r.diags.count, 0, "no mono diagnostic")
+  assertEqualInt(m.r.instances.count, 0, "nothing is instantiated")
+  var keptGeneric = 0
+  for f in m.r.pkgs[0].pkg.funcs {
+    if f.typeParams.count > 0 {
+      keptGeneric = keptGeneric + 1
+      assertEqualInt(f.ownerParamCount, 1, "its owner's parameter is kept")
+    }
+  }
+  assertEqualInt(keptGeneric, 1, "the member is kept generic")
 }

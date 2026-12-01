@@ -72,6 +72,8 @@ check_fixture methods "7 of 7" '7\n21\n21\n10\n110\n'
 check_fixture impls "6 of 6" '12\n37\n22\n50\n'
 # A `Unit` value in an erased slot (D946): `Ok(())`.
 check_fixture unitok "4 of 4" 'ok\nbad\n'
+# Generic functions (D947): `Tir.Mono` under the JVM policy instantiates them; the instances are lowered from TIR.
+check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
