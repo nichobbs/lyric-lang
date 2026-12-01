@@ -275,7 +275,23 @@ test "a generic interface method with a bare Self parameter is refused, not misc
     "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3))\n}\n"
   assertPanicsWith(
     "a generic method with a bare Self parameter",
-    "is not yet lowerable",
+    "interface method '.pair' on 'T.Pairing' is not yet lowerable for --target native: a method with type parameters of its own that takes the interface itself (a bare Self",
+    { -> val _ = compilesNatively(src) }
+  )
+}
+
+test "a generic method on an instance of a generic interface is N0007 from the TIR lowering" {
+  val src = "package T\n" + "interface Mapper[A] {\n" + "  func apply[B](self: in Self, a: in A, f: in (A) -> B): B\n" +
+    "}\n" +
+    "record Doubler {\n  k: Int\n}\n" +
+    "impl Mapper[Int] for Doubler {\n" +
+    "  func apply[B](self: in Self, a: in Int, f: in (Int) -> B): B {\n    f(a * 2 + self.k)\n  }\n" +
+    "}\n" +
+    "func run(m: in Mapper[Int]): Int {\n  m.apply(3, { v: Int -> v + 1 })\n}\n" +
+    "func main(): Int {\n  run(Doubler(k = 1))\n}\n"
+  assertPanicsWith(
+    "a generic method on a generic interface instance",
+    "interface method '.apply' is not yet lowerable for --target native: a method with type parameters of its own on an instance of a generic interface is deferred (N3.2)",
     { -> val _ = compilesNatively(src) }
   )
 }

@@ -473,6 +473,8 @@ pub record TirIfaceMethod {
   /// True for each parameter that is `out`/`inout` of a bare `Self` (#8252): its slot is the erased `i8*` that
   /// points at a cell holding the implementing object, see `selfCellArg`.  Empty when no parameter is.
   selfByRef: List[Bool] = newList()
+  /// The declared parameter names (receiver aside), for diagnostics.
+  paramNames: List[String] = newList()
   /// True when the declared result is a bare `Self`: the slot returns the erased `i8*`, reboxed with the
   /// receiver's own vtable into a fresh interface value.
   retIsSelf: Bool = false
@@ -485,6 +487,8 @@ pub record TirIfaceMethod {
 /// An interface as the code generator laid it out: the heap box pointer (`{ header, obj,
 /// vtable* }`), its struct, the vtable struct, the box destructor and the methods in slot order.
 pub record TirIfaceLayout {
+  /// The interface's qualified name (`Pkg.Name`), as the diagnostics name it.
+  key: String = ""
   boxTy: NType
   structTy: NType
   vtTy: NType
@@ -598,6 +602,9 @@ pub record TirRecLayout {
 pub record TirFallback {
   sym: SymbolId
   reason: String
+  /// True when `reason` is a diagnostic the build reports (`error[N0007] ...`) rather than a construct the AST path
+  /// might still lower: the caller raises it instead of falling back.
+  hard: Bool = false
   /// Tuple layouts the failed lowering found missing; registering them and lowering again can succeed.
   needTuples: List[TirTupleNeed] = newList()
   /// The same for closure types.
@@ -657,6 +664,8 @@ record LCtx {
   slots: Map[Int, Slot]
   loops: List[LoopLabels]
   problems: List[String]
+  /// The diagnostics the build reports (`refuse`): shared with the lambdas nested in the function.
+  hard: List[String] = newList()
   retTy: NType
   globalPrefix: String
   /// The reference locals live in each open lexical scope, released when it closes.
@@ -748,6 +757,22 @@ func renderTyIn(env: in TirLowerEnv, t: in Ty): String {
 func unsupported(c: in LCtx, why: in String): Val {
   c.problems.add(why)
   Val(ty = NI32, value = NUndef(ty = NI32))
+}
+
+/// A construct `--target native` rejects with a diagnostic of its own (`code`, positioned at `sp`): the build
+/// reports it instead of falling back to the AST path, which would raise the same error.  Only a refusal the
+/// AST lowering also makes belongs here; a construct it might lower stays `unsupported`.
+func refuse(c: in LCtx, code: in String, sp: in Lex.Span, why: in String): Val {
+  val msg = "error[" + code + "] " + toString(sp.startPos.line) + ":" + toString(sp.startPos.column) + ": " + why
+  c.hard.add(msg)
+  c.problems.add(msg)
+  Val(ty = NI32, value = NUndef(ty = NI32))
+}
+
+/// The message of `N0023`: an `out`/`inout` `Self` argument of a call through an interface value that the call
+/// cannot pass on (#8252).
+pub func selfByRefThroughIfaceMessage(methodName: in String, paramName: in String, why: in String): String {
+  "interface method '." + methodName + "' takes its parameter '" + paramName + "' as out/inout 'Self', " + why
 }
 
 /// The type an operator on `t` follows: the primitive a distinct type wraps, else `t`.
@@ -3386,11 +3411,31 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     }
     case Indirect(fnValue) -> lowerIndirect(c, e, fnValue, args)
     case Interface(_, ifaceArgs, method, targs) -> if ifaceArgs.count > 0 {
-      unsupported(c, "a generic interface method")
+      if targs.count > 0 {
+        // The AST path refuses it too (N3.2): no vtable slot is laid out for a method with type parameters of its own
+        // on an instance of a generic interface.
+        refuse(
+          c,
+          "N0007",
+          e.span,
+          "native codegen failed: Lyric.LlvmCodegen: interface method '." + methodNameOf(c, method) +
+            "' is not yet lowerable for --target native: a method with type parameters of its own on an instance of a generic interface is deferred (N3.2)"
+        )
+      } else {
+        unsupported(c, "a generic interface method")
+      }
     } else {
       lowerIfaceCall(c, e, method, targs, args)
     }
     case _ -> unsupported(c, "a call through " + calleeKind(callee))
+  }
+}
+
+/// The bare name of interface method `method`, for a diagnostic.
+func methodNameOf(c: in LCtx, method: in SymbolId): String {
+  match mapGet(c.env.ifaceMethods, method.id) {
+    case Some(mr) -> mr.name
+    case None -> "#" + toString(method.id)
   }
 }
 
@@ -3716,6 +3761,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     slots = newMap(),
     loops = newList(),
     problems = c.problems,
+    hard = c.hard,
     retTy = retTy,
     globalPrefix = ".tcstr." + bodyName + ".",
     refScopes = newList(),
@@ -6529,13 +6575,41 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     val boxIr = nTypeToIrString(il.boxTy)
     for pt in pts {
       if nTypeToIrString(pt) == boxIr {
-        return unsupported(c, "the interface method " + gk + " takes the interface itself (a bare Self)")
+        return refuse(
+          c,
+          "N0007",
+          e.span,
+          "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
+            "' is not yet lowerable for --target native: a method with type parameters of its own that takes the interface itself (a bare Self or a parameter of the interface type) is deferred (#9551)"
+        )
       }
     }
     if nTypeToIrString(rt) == boxIr {
-      return unsupported(c, "the interface method " + gk + " returns the interface itself (a bare Self)")
+      return refuse(
+        c,
+        "N0007",
+        e.span,
+        "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
+          "' is not yet lowerable for --target native: a method with type parameters of its own that returns the interface itself (a bare Self or a result of the interface type) is deferred (#9551)"
+      )
     }
     TirIfaceMethod(name = mr.name, paramTys = pts, retTy = rt, plain = true, slotOverride = il.methods.count + gi)
+  }
+  var sbi = 0
+  while sbi < m.selfByRef.count {
+    if m.selfByRef[sbi] and isSome(m.asyncElem) {
+      return refuse(
+        c,
+        "N0023",
+        e.span,
+        selfByRefThroughIfaceMessage(
+          m.name,
+          if sbi < m.paramNames.count { m.paramNames[sbi] } else { "#" + toString(sbi) },
+          "which an async method cannot take by reference (a suspended coroutine cannot hold a pointer into the caller's frame)"
+        )
+      )
+    }
+    sbi = sbi + 1
   }
   if not m.plain {
     return unsupported(c, "the interface method " + m.name)
@@ -6581,9 +6655,16 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
           match selfCellArg(c, il, place, selfCells) {
             case Some(na) -> vals.add(na)
-            case None -> return unsupported(
+            case None -> return refuse(
               c,
-              "an out Self argument of the interface method " + m.name + " that is not a place of the interface type"
+              "N0023",
+              e.span,
+              selfByRefThroughIfaceMessage(
+                m.name,
+                if argIdx - 1 < m.paramNames.count { m.paramNames[argIdx - 1] } else { "#" + toString(argIdx - 1) },
+                "which a call through an interface value passes only a place of that interface type (#8252); " +
+                  "this argument is a place of another type, so declare it with the interface type"
+              )
             )
           }
         } else {
@@ -6597,9 +6678,16 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
           match selfCellArg(c, il, place, selfCells) {
             case Some(na) -> vals.add(na)
-            case None -> return unsupported(
+            case None -> return refuse(
               c,
-              "an inout Self argument of the interface method " + m.name + " that is not a place of the interface type"
+              "N0023",
+              e.span,
+              selfByRefThroughIfaceMessage(
+                m.name,
+                if argIdx - 1 < m.paramNames.count { m.paramNames[argIdx - 1] } else { "#" + toString(argIdx - 1) },
+                "which a call through an interface value passes only a place of that interface type (#8252); " +
+                  "this argument is a place of another type, so declare it with the interface type"
+              )
             )
           }
         } else {
@@ -8139,6 +8227,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLowere
       error = TirFallback(
         sym = f.sym,
         reason = f.reason,
+        hard = f.hard,
         needTuples = env.needTuples,
         needFuncs = env.needFuncs,
         needLists = env.needLists,
@@ -8231,6 +8320,9 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     }
   }
   val lowered = assembleFn(c, irName, params, stores, body, coroParams)
+  if c.hard.count > 0 {
+    return Err(error = TirFallback(sym = fn.sym, reason = c.hard[0], hard = true))
+  }
   if c.problems.count > 0 {
     return fallback(fn.sym, c.problems[0])
   }

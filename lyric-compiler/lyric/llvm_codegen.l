@@ -19353,6 +19353,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
         byRef = if anyByRef { info.methodParamByRef[i] } else { newList() },
         selfParams = if anySelf { selfParams } else { newList() },
         selfByRef = if anySelfByRef { selfByRef } else { newList() },
+        paramNames = info.methodParamNames[i],
         retIsSelf = info.methodRetIsSelf[i],
         asyncElem = info.methodAsyncElem[i]
       )
@@ -19360,6 +19361,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
     i = i + 1
   }
   LlvmTir.TirIfaceLayout(
+    key = info.key,
     boxTy = ifaceBoxPtrType(info),
     structTy = ifaceBoxStructType(info),
     vtTy = ifaceVtStructType(info),
@@ -20564,6 +20566,9 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   maps.fnNames.add(fsym, irName)
   match lowerWithTuples(ctx, maps, decl) {
     case Err(f) -> {
+      if f.hard {
+        panic(f.reason)
+      }
       if LlvmTir.tirTraceRequested() {
         Console.error("native via-TIR: " + irName + " stays off the module: " + f.reason)
       }
@@ -20677,7 +20682,13 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
   for pv in ctx.pendingGenericVts {
     val info = pv.info
     var init = match pv.byValueRec {
-      case Some(bri) -> byValueVtableInitStr(ctx, nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info), bri, info, ctx.moduleFns)
+      case Some(bri) -> byValueVtableInitStr(
+        ctx,
+        nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info),
+        bri,
+        info,
+        ctx.moduleFns
+      )
       case None -> ifaceVtableInitStr(ctx, pv.pkg, pv.recordName, pv.selfPtrTy, pv.ifaceName, info)
     }
     init = Str.substring(init, 0, init.length - 2)
@@ -20723,8 +20734,11 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
           }
           match lowerWithTuples(ctx, maps, d) {
             case Err(f) -> panic(
-              "error[N0007]: native codegen failed: the instance " + gs + " of " + pv.recIr + " does not lower: " +
+              if f.hard {
                 f.reason
+              } else {
+                "error[N0007]: native codegen failed: the instance " + gs + " of " + pv.recIr + " does not lower: " + f.reason
+              }
             )
             case Ok(l) -> {
               for g in l.globals {
@@ -21039,6 +21053,9 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
       }
       match lowerWithTuples(ctx, maps, d) {
         case Err(f) -> {
+          if f.hard {
+            panic(f.reason)
+          }
           census.fallbacks.add(fn.name + ": " + f.reason)
           None
         }
@@ -24590,7 +24607,12 @@ func ifaceVtableInitStr(
 /// The thunk of one generic slot of a by-value implementer (N0007): it takes the interface value's box as the erased
 /// `self`, reads the record out of it and calls the instance `target` with the record and the remaining arguments.
 func genericByValueThunk(
-  ctx: in Ctx, thunkName: in String, target: in String, instParams: in List[NParam], retTy: in NType, ri: in NRecInfo
+  ctx: in Ctx,
+  thunkName: in String,
+  target: in String,
+  instParams: in List[NParam],
+  retTy: in NType,
+  ri: in NRecInfo,
 ): NFunc {
   val recTy = recPtrType(ri)
   val boxTy = byValueBoxType(ctx, recTy)
@@ -25403,12 +25425,6 @@ func lowerIfaceArgAt(
   cv
 }
 
-/// The message of `N0023`: an `out`/`inout` `Self` argument of a call through
-/// an interface value that the call cannot pass on (#8252).
-pub func selfByRefThroughIfaceMessage(methodName: in String, paramName: in String, why: in String): String {
-  "interface method '." + methodName + "' takes its parameter '" + paramName + "' as out/inout 'Self', " + why
-}
-
 func ifaceSelfByRefPanic(sp: in Span, msg: in String): Unit {
   panic("error[N0023] " + sp.startPos.line.toString() + ":" + sp.startPos.column.toString() + ": " + msg)
 }
@@ -25443,7 +25459,7 @@ func lowerIfaceSelfCellArg(
   if nTypeToIrString(place.ty) != nTypeToIrString(NPtr(pointee = boxTy)) {
     ifaceSelfByRefPanic(
       ex.span,
-      selfByRefThroughIfaceMessage(
+      LlvmTir.selfByRefThroughIfaceMessage(
         methodName,
         paramName,
         "which a call through an interface value passes only a place of that interface type (#8252); " +
@@ -25596,7 +25612,7 @@ func lowerIfaceDispatch(
       match ii.methodAsyncElem[slot] {
         case Some(_) -> panic(
           "error[N0023]: " +
-            selfByRefThroughIfaceMessage(
+            LlvmTir.selfByRefThroughIfaceMessage(
               ii.methodNames[slot],
               paramNames[sbi],
               "which an async method cannot take by reference (a suspended coroutine cannot hold a pointer into the caller's frame)"
