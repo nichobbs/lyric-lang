@@ -3468,9 +3468,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             }
           }
           for co in copyOuts {
-            val back = tmp(c)
-            c.insns.add(NLoad(dest = back, ty = co.ty, ptr = NLocal(name = co.temp)))
-            c.insns.add(NStore(ty = co.ty, value = NLocal(name = back), ptr = co.target))
+            emitCopyOut(c, co)
           }
           for h in held {
             releaseRef(c, h.ty, h.value)
@@ -3903,6 +3901,82 @@ record CopyOut {
   ty: NType
   temp: String
   target: NValue
+  /// An element of an array held as a list has no address: the temporary is written back through `lyric_list_set` at
+  /// `index` of the list `list` (the kernel retains the new element and releases the old one).
+  viaList: Bool = false
+  list: NValue = NUndef(ty = NVoid)
+  index: NValue = NUndef(ty = NVoid)
+}
+
+/// Store a by-reference array element's temporary back into the element after the call.
+func emitCopyOut(c: in LCtx, co: in CopyOut): Unit {
+  val back = tmp(c)
+  c.insns.add(NLoad(dest = back, ty = co.ty, ptr = NLocal(name = co.temp)))
+  if co.viaList {
+    val args: List[NArg] = newList()
+    args.add(NArg(ty = i8ptr(), value = co.list))
+    args.add(NArg(ty = NI64, value = co.index))
+    args.add(NArg(ty = NI64, value = slotOf(c, Val(ty = co.ty, value = NLocal(name = back)))))
+    callRtVoid(c, "lyric_list_set", args)
+    if isRefN(co.ty) {
+      releaseRef(c, co.ty, NLocal(name = back))
+    }
+  } else {
+    c.insns.add(NStore(ty = co.ty, value = NLocal(name = back), ptr = co.target))
+  }
+}
+
+/// An element of an array held as a list, passed by reference: it lives in a temporary for the call (`inout` copies the
+/// element in, retained when it is a reference; `out` starts at the zero value) and is stored back through the list.
+func heapArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
+  val none = NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
+  val n = match heapArrayLen(recv.ty) {
+    case Some(k) -> k
+    case None -> {
+      c.problems.add("a by-reference element of " + renderTy(recv.ty))
+      return none
+    }
+  }
+  val el = match listElemN(c, recv.ty) {
+    case Some(x) -> x
+    case None -> {
+      c.problems.add("a by-reference element of " + renderTy(recv.ty))
+      return none
+    }
+  }
+  if not (isRefN(el) or isScalarN(el)) {
+    c.problems.add("a by-reference element of type " + renderTy(recv.ty))
+    return none
+  }
+  val l = borrow(c, lowerExpr(c, recv))
+  val iv = match arrayIndexValue(c, idx, n, idx.span.startPos.line) { case Some(x) -> x; case None -> return none }
+  val wide = tmp(c)
+  c.insns.add(NSExt(dest = wide, fromTy = NI32, value = iv, toTy = NI64))
+  val listI8 = listAsI8(c, l)
+  val name = "elem.tmp" + toString(c.ticker.count + 1)
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = name, ty = el))
+  if copyIn {
+    val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listI8, NI64, NLocal(name = wide)))
+    val cur = fromSlot(c, slot, el)
+    if isRefN(el) {
+      retainRef(c, el, cur.value)
+    }
+    c.insns.add(NStore(ty = el, value = cur.value, ptr = NLocal(name = name)))
+  } else {
+    c.insns.add(NStore(ty = el, value = zeroOf(el), ptr = NLocal(name = name)))
+  }
+  copyOuts.add(
+    CopyOut(
+      ty = el,
+      temp = name,
+      target = NLocal(name = name),
+      viaList = true,
+      list = listI8,
+      index = NLocal(name = wide)
+    )
+  )
+  NArg(ty = NPtr(pointee = el), value = NLocal(name = name))
 }
 
 /// `byRefArg`, except that an array element is copied into a temporary (`inout`; an `out` starts
@@ -3911,24 +3985,32 @@ record CopyOut {
 func byRefArgCopy(c: in LCtx, place: in TPlace, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
   match place.kind {
     case PlIndex(recv, idx, how) -> match how {
-      case IkArray -> match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
-        case Some(p) -> {
-          val name = "elem.tmp" + toString(c.ticker.count + 1)
-          c.ticker.add(0)
-          c.allocas.add(NAlloca(dest = name, ty = p.ty))
-          if copyIn {
-            val cur = tmp(c)
-            c.insns.add(NLoad(dest = cur, ty = p.ty, ptr = p.value))
-            c.insns.add(NStore(ty = p.ty, value = NLocal(name = cur), ptr = NLocal(name = name)))
-          }
-          copyOuts.add(CopyOut(ty = p.ty, temp = name, target = p.value))
-          NArg(ty = NPtr(pointee = p.ty), value = NLocal(name = name))
-        }
-        case None -> NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
+      case IkArray -> if isHeapArray(c, recv.ty) {
+        heapArrayElemCopy(c, recv, idx, copyIn, copyOuts)
+      } else {
+        inlineArrayElemCopy(c, recv, idx, copyIn, copyOuts)
       }
       case _ -> byRefArg(c, place)
     }
     case _ -> byRefArg(c, place)
+  }
+}
+
+func inlineArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
+  match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
+    case Some(p) -> {
+      val name = "elem.tmp" + toString(c.ticker.count + 1)
+      c.ticker.add(0)
+      c.allocas.add(NAlloca(dest = name, ty = p.ty))
+      if copyIn {
+        val cur = tmp(c)
+        c.insns.add(NLoad(dest = cur, ty = p.ty, ptr = p.value))
+        c.insns.add(NStore(ty = p.ty, value = NLocal(name = cur), ptr = NLocal(name = name)))
+      }
+      copyOuts.add(CopyOut(ty = p.ty, temp = name, target = p.value))
+      NArg(ty = NPtr(pointee = p.ty), value = NLocal(name = name))
+    }
+    case None -> NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
   }
 }
 
@@ -6902,9 +6984,7 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     }
   }
   for co in copyOuts {
-    val back = tmp(c)
-    c.insns.add(NLoad(dest = back, ty = co.ty, ptr = NLocal(name = co.temp)))
-    c.insns.add(NStore(ty = co.ty, value = NLocal(name = back), ptr = co.target))
+    emitCopyOut(c, co)
   }
   for h in held {
     releaseRef(c, h.ty, h.value)
