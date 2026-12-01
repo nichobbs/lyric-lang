@@ -1,4 +1,4 @@
-# D956 - A stopped listener's guard is never freed, so a late pull or stop can still ask it
+# D996 - A stopped listener's guard is never freed, so a late pull or stop can still ask it
 
 **Status:** accepted, implemented in `Std.HttpServer` (#9349, #9351)
 
