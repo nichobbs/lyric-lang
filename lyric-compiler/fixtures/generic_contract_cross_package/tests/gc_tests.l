@@ -39,3 +39,8 @@ test "an ensures clause on a generic holds in each instance" {
     { -> val _ = echoed("s", false) }
   )
 }
+
+test "an expression-bodied generic keeps its precondition" {
+  assertEqualInt(keep(1, 9), 9, "satisfied")
+  assertPanicsWith("expression body", "PreconditionViolated: Gc.Lib.keep requires n > 0", { -> val _ = keep(0, "x") })
+}

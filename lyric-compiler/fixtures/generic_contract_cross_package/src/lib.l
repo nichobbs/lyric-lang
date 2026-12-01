@@ -27,3 +27,7 @@ pub func echoed[T](x: in T, ok: in Bool): T
 {
   x
 }
+
+pub func keep[T](n: in Int, x: in T): T
+  requires: n > 0
+  = x
