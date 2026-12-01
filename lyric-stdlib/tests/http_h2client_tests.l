@@ -1330,6 +1330,15 @@ test "connect to a closed port is a transport error" {
 test "a peer that violates the protocol fails the connection with a protocol error" {
   val peer = startPeer(
     { pc, obs ->
+      // The violation lands only once the call is in flight. Written at accept
+      // time, the PING could reach the reader before the test's own
+      // `h2StartCall`, which a failed connection then refuses (#9434).
+      match peerNext(pc, isReqHeaders, 5000) {
+        case Some(_) -> ()
+        case None -> {
+          obs.failure = "the request never arrived"
+        }
+      }
       // No SETTINGS first: a PING instead.
       peerWrite(pc, serializeFrame(PingFrame(opaqueData = encodeUtf8("12345678"), ack = false)))
       peerUntilEof(pc, 5000)

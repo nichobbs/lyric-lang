@@ -3208,6 +3208,47 @@ func candidateArgsCompatible(
   (not conflict) and matchCount > 0
 }
 
+// True iff `cand` is generic and can take the call: no argument whose type is inferable contradicts a
+// parameter written without the candidate's own type parameters, and at least one inferable argument
+// meets a parameter written with one (`gen("a")` against `gen[T](x: T, y: Int = 1)`, #9444).
+// `candidateArgsCompatible` reads such a parameter as a conflict, so a call only a generic overload takes
+// finds no compatible candidate; this is its fallback, tried only when there is none.
+func genericCandidateTakesCall(
+  state: in MonoState,
+  env: in Map[String, TypeExpr],
+  cand: in FunctionDecl,
+  args: in List[CallArg],
+): Bool {
+  val ownGenerics: List[String] = newList()
+  for gi in extractAllParamInfo(cand.generics) {
+    ownGenerics.add(gi.name)
+  }
+  if ownGenerics.count == 0 {
+    return false
+  }
+  var genericHits = 0
+  val slots = argSlotsMono(cand.params, args)
+  var i = 0
+  while i < slots.count {
+    val ai = slots[i]
+    if ai >= 0 {
+      match argTEForParamMono(state, env, callArgExpr(args[ai]), cand.params[i].ty) {
+        case Some(argTE) -> {
+          if teMentionsTypeParam(ownGenerics, cand.params[i].ty) {
+            genericHits = genericHits + 1
+          } else if not teKeysEqual(argTE, cand.params[i].ty) {
+            return false
+          }
+        }
+        case None -> {
+        }
+      }
+    }
+    i = i + 1
+  }
+  genericHits > 0
+}
+
 // How many parameters of `decl` a call writing `args` leaves to their
 // defaults, or -1 when the call does not fit it (`callDefaultsFilled`).
 func declDefaultsFilledMono(decl: in FunctionDecl, args: in List[CallArg]): Int {
@@ -3254,6 +3295,16 @@ func resolveAmbiguousOverload(
       if fitting.count > 1 {
         for c in fitting {
           if candidateArgsCompatible(state, env, c, args) {
+            typeFit.add(c)
+          }
+        }
+      }
+      // No candidate is a type fit: a call only a generic overload can take reads its generic
+      // parameters as conflicts above, so a generic candidate that takes the call is tried before the
+      // fewest-defaults rule picks among every fitting candidate (#9444).
+      if typeFit.count == 0 and fitting.count > 1 {
+        for c in fitting {
+          if genericCandidateTakesCall(state, env, c, args) {
             typeFit.add(c)
           }
         }
