@@ -175,6 +175,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
+      - uses: ./.github/actions/maven-cache
+        if: steps.changes.outputs.has_code_changes == 'true'
 
       - name: Install Z3 (for the Phase 4 verifier smoke tests)
         if: steps.changes.outputs.has_code_changes == 'true'
@@ -188,6 +190,9 @@ jobs:
           key: ${{ runner.os }}-nuget-${{ hashFiles('bootstrap/**/*.fsproj', 'bootstrap/**/*.csproj', 'bootstrap/global.json') }}
           restore-keys: |
             ${{ runner.os }}-nuget-
+
+      - uses: ./.github/actions/stage0-cache
+        if: steps.changes.outputs.has_code_changes == 'true'
 
       - name: Bootstrap stage 1 (download stage-0 release → self-hosted packages)
         if: steps.changes.outputs.has_code_changes == 'true'
@@ -398,6 +403,10 @@ jobs:
           bash scripts/ci/check-decision-ids-self-test.sh
           bash scripts/ci/check-decision-ids.sh
 
+      # D998: scripts/bootstrap.sh's stage-0 download retries 429/5xx.
+      - name: Download retry helper (stub server)
+        run: bash scripts/ci/download-retry-test.sh
+
       # bootstrap/global.json chooses the .NET version; the compiler's emitted
       # framework and the ILCompiler reference must name the same major.
       - name: Check the .NET version is consistent
@@ -480,10 +489,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
-          cache: maven
-          cache-dependency-path: resolver/pom.xml
+      - uses: ./.github/actions/maven-cache
       - name: Build Maven resolver jar
         run: make maven-resolver
+      - name: Resolver tests (stub repository - retry, backoff, failure messages)
+        run: mvn -B -f resolver/pom.xml test
 
   # Stage-2 (self-hosted rebuild) toolchain, built once and shared with any
   # downstream job step that needs it.  Most compiler-internal codegen fixes
@@ -523,6 +533,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
+      - uses: ./.github/actions/maven-cache
 
       - name: Cache NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -531,6 +542,10 @@ jobs:
           key: ${{ runner.os }}-nuget-${{ hashFiles('bootstrap/**/*.fsproj', 'bootstrap/**/*.csproj', 'bootstrap/global.json') }}
           restore-keys: |
             ${{ runner.os }}-nuget-
+
+      - uses: ./.github/actions/stage0-cache
+        with:
+          dotnet-tool: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
 
       - name: Bootstrap stage 2 (download stage-0 release → self-hosted stage 1 → self-hosted stage 2)
         # LYRIC_BOOTSTRAP_USE_DOTNET_TOOL (#7043): on the self-hosted runner,
@@ -847,6 +862,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
+      - uses: ./.github/actions/maven-cache
       - name: Install Z3 (for the Phase 4 verifier smoke tests)
         run: bash scripts/ci/install-tool.sh z3
       - name: Cache NuGet packages
@@ -6555,6 +6571,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
+      - uses: ./.github/actions/maven-cache
+        if: matrix.set == 'jvm' && needs.build.outputs.has_jvm_changes == 'true'
       - name: Download build artifacts
         if: |
           (matrix.set == 'msil' && needs.build.outputs.has_msil_changes == 'true') ||
@@ -6749,8 +6767,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
-          cache: maven
-          cache-dependency-path: resolver/pom.xml
+      - uses: ./.github/actions/maven-cache
+        if: matrix.id == 'mail'
       - name: SMTP round trip (mail, dotnet and jvm)
         if: matrix.id == 'mail'
         run: |
@@ -6907,6 +6925,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
+      - uses: ./.github/actions/maven-cache
+        if: matrix.id == 'game' || matrix.id == 'unicode' || matrix.id == 'testing'
       - name: Run tests (testing)
         if: matrix.id == 'testing'
         run: bash scripts/ci/testing-tests.sh
@@ -7250,6 +7270,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
+      - uses: ./.github/actions/maven-cache
       # collections_tests.l covers mapForEach/mapEntries, which the JVM kernel
       # backs with its own entrySet() walk (#7282).
       - name: Std.Collections + Std.Collections.Persistent suites on JVM
