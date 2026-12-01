@@ -263,3 +263,28 @@ pub func hostMonotonicNanos(): Long {
   // parse as a call continuing the previous statement).
   return (nanoTs / nanoFreq) * 1000000000i64 + (nanoTs % nanoFreq) * 1000000000i64 / nanoFreq
 }
+
+// ─── Never-early deadlines ────────────────────────────────────────────────────
+// The BCL's timed waits (`Task.Wait(int)`, `Task.Delay`,
+// `CancellationTokenSource(int)`) count a millisecond tick clock and can end
+// up to a few milliseconds before the deadline on the monotonic clock (#9419).
+// A caller that must not end early takes a deadline here, waits, and waits
+// again for `hostMillisUntilDeadline` while that is positive.
+pub func hostDeadlineAfterMs(ms: in Int): Long {
+  hostMonotonicNanos() + ms.toLong() * 1000000i64
+}
+
+/// Whole milliseconds from now to `deadlineNanos` (a `hostDeadlineAfterMs`
+/// value), rounded up so a wait of that length cannot end before the
+/// deadline; `0` once it has passed.
+pub func hostMillisUntilDeadline(deadlineNanos: in Long): Int {
+  val left = deadlineNanos - hostMonotonicNanos()
+  if left <= 0i64 {
+    return 0
+  }
+  val ms = (left + 999999i64) / 1000000i64
+  if ms > 2147483647i64 {
+    return 2147483647
+  }
+  return ms.toInt()
+}
