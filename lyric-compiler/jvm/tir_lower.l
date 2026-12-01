@@ -2207,6 +2207,21 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
       }
       case _ -> ()
     }
+    match vals[0].ty {
+      case TPrim(TPDouble) -> {
+        lowerExpr(c, vals[0])
+        markHelper(c, "__lyricDStr")
+        emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricDStr", params = [JDouble], ret = stringJvm()))
+        return
+      }
+      case TPrim(TPFloat) -> {
+        lowerExpr(c, vals[0])
+        markHelper(c, "__lyricFStr")
+        emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricFStr", params = [JFloat], ret = stringJvm()))
+        return
+      }
+      case _ -> ()
+    }
     match scalarToStringParam(vals[0].ty) {
       case Some(pt) -> {
         lowerExpr(c, vals[0])
@@ -2742,6 +2757,24 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
       extraMethods = newList()
     )
   )
+}
+
+/// `[a, b, c]` as a `List`: a fresh `ArrayList`, each element boxed.  A slice or array literal falls back.
+func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  match listElemOf(e.ty) {
+    case None -> fail(c, "a literal of type " + showTy(c.env, e.ty))
+    case Some(_) -> {
+      emit(c, LNew(className = "java/util/ArrayList"))
+      emit(c, LDup)
+      emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
+      for x in elems {
+        emit(c, LDup)
+        lowerBoxed(c, x)
+        emit(c, LInvokevirtual(owner = "java/util/ArrayList", name = "add", params = [objectJvm()], ret = JBoolean))
+        emit(c, LPop)
+      }
+    }
+  }
 }
 
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
@@ -4139,6 +4172,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     }
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
     case XLambda(ps, caps, lbody) -> lowerLambda(c, e, ps, caps, lbody)
+    case XListLit(elems) -> lowerListLit(c, e, elems)
     case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
     case XBlock(stmts, tail) -> {

@@ -101,7 +101,7 @@ check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 # `String` methods and integer bit operations (D948).
 check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23\n44\n200\n'
 # `List` values (D949): `newList`, `add`, `set`, `removeAt`, `contains`, `count`, indexing, assignment to an index, `for`.
-check_fixture lists "8 of 8" '5\n20\n0\n99\n20\na,bc,\nx\n'
+check_fixture lists "9 of 9" '5\n20\n0\n99\n20\na,bc,\nx\n12\n'
 # `Map` values (D981): `newMap`, `add`, `containsKey`, `remove`, `count`, indexing and assignment to an index.
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # What stays on the AST path (D945, D946): a bare call a sibling method shadows (#9577).
@@ -111,7 +111,9 @@ check_fallbacks collfallbacks '11\n2\n-1\n23\n' 'an assignment to an index' 'bui
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
-check_fixture closures "9 of 9" '42\n42\n15\n4\noh hey!\n112\n'
+check_fixture closures "10 of 10" '42\n42\n15\n4\noh hey!\n112\n7\n6\n'
+# `toString` of `Double` (D985): .NET's text, through the package helper.
+check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+20\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

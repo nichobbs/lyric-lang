@@ -9444,6 +9444,69 @@ func makeToCharDoubleHelperFunc(pkgName: in String): LFunc {
   LFunc(flags = 0x0009, name = "__lyricToCharD", params = ps, ret = JChar, insns = insns, maxStack = 4, maxLocals = 2)
 }
 
+// `static String __lyricDStr(double)` and `__lyricFStr(float)`: the text of a `Double` or `Float` as .NET renders it
+// (`String.valueOf` and the normalisation of #4688), as a method the TIR lowering calls where the AST lowering emits the
+// sequence inline.
+func makeFloatingStringHelperFunc(
+  pkgName: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  ctors: in Map[String, String],
+  externTypes: in Map[String, String],
+  autoFfi: in AutoFfiCtx,
+  moduleVals: in Map[String, JvmType],
+  configFieldTypes: in Map[String, JvmType],
+  opaqueTypes: in Map[String, Bool],
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  importsStdString: in Bool,
+  aliasTargets: in Map[String, String],
+  isFloat: in Bool,
+): LFunc {
+  val strTy = JRef(className = "java/lang/String")
+  val vTy = if isFloat { JFloat } else { JDouble }
+  val ctx = makeFuncCtx(
+    pkgName,
+    pkgName,
+    funcSigs,
+    caseFields,
+    ctors,
+    externTypes,
+    autoFfi,
+    strTy,
+    moduleVals,
+    configFieldTypes,
+    opaqueTypes,
+    closureAcc,
+    usedRuntimeHelpers,
+    importsStdString,
+    aliasTargets
+  )
+  allocSlot(ctx, "__fs_v", vTy)
+  val insns: List[LInsn] = newList()
+  emitLoad(insns, 0, vTy)
+  val voPs: List[JvmType] = newList()
+  voPs.add(vTy)
+  insns.add(LInvokestatic(owner = "java/lang/String", name = "valueOf", params = voPs, ret = strTy))
+  if isFloat {
+    emitNormalizeFloatString(ctx, insns)
+  } else {
+    emitNormalizeDoubleString(ctx, insns)
+  }
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(vTy)
+  LFunc(
+    flags = 0x0009,
+    name = if isFloat { "__lyricFStr" } else { "__lyricDStr" },
+    params = ps,
+    ret = strTy,
+    insns = insns,
+    maxStack = 32,
+    maxLocals = ctx.slotTicker.count
+  )
+}
+
 func makeAwaitHelperFunc(): LFunc {
   val objTy = JRef(className = "java/lang/Object")
   val insns: List[LInsn] = newList()
@@ -10888,6 +10951,46 @@ pub func codegenPackageWithSigsSeeded(
   }
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricToCharD") {
     fns.add(makeToCharDoubleHelperFunc(funcsClass))
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricDStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        false
+      )
+    )
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        true
+      )
+    )
   }
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFfiChar") {
     fns.add(makeFfiCharHelperFunc())

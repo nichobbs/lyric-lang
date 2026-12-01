@@ -1,4 +1,4 @@
-# The JVM lowers record-body methods, `impl` members, interface calls, generic functions, strings, lists and maps from TIR (docs/70 phase 4b, D945 to D949, D981 to D984)
+# The JVM lowers record-body methods, `impl` members, interface calls, generic functions, strings, lists and maps from TIR (docs/70 phase 4b, D945 to D949, D981 to D986)
 
 - **Slice 13 (D945).** Instance methods declared in a record's body are lowered from TIR (`this` in slot 0, calls through `invokevirtual` resolved from the `<class>#<method>` registry), spliced into the record's class after `lowerRecord`. Generic records, `impl` members and interface methods are the next slices.
 - **Slice 14 (D946).** `impl` members (instance methods of the target class, bridges built from the same descriptor), interface-typed values, `CvUpcast`, and `invokeinterface` for non-generic interface calls; a `dupMethods` guard for method names two members of the unit share.
@@ -9,3 +9,5 @@
 - **Slice 19 (D982).** `out`/`inout` parameters, callee side: the parameter is a `Lyric$Ref$<K>` read through `get()` and written through `set(v)`; callers that pass by-reference arguments stay on the AST path.
 - **Slice 20 (D983).** `out`/`inout` arguments, caller side: a local passed by reference lives in a heap cell, a field is reached through its record, a by-reference parameter is passed on; the place-reference classes are synthesised by the TIR lowering and reach the package through `TirLowerEnv.emitted`.
 - **Slice 21 (D984).** Lambdas and calls through function values: a `Lyric$Lambda` class per lambda, parameters unpacked from the `Object[]`, captures by value as fields and by reference as the local's cell, results boxed; calls box the arguments and unbox the result.
+- **Slice 22 (D985).** `toString` of `Double` and `Float`: the .NET text through the package helpers `__lyricDStr` and `__lyricFStr`, marked through the new helper channel.
+- **Slice 23 (D986).** `List` literals as a fresh `ArrayList`.

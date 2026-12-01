@@ -45,6 +45,10 @@ func nested(a: in Int): Int {
   outer(4)
 }
 
+func branchy(a: in Int): Int {
+  applyTwo({ x: Int, y: Int -> x - y }, 10, if a > 0 { a } else { 0 - a })
+}
+
 func main(): Unit {
   Console.println(toString(applyInt({ x: Int -> x + 1 }, 41)))
   Console.println(toString(applyTwo({ a: Int, b: Int -> a * b }, 6, 7)))
@@ -52,4 +56,6 @@ func main(): Unit {
   Console.println(toString(counter()))
   Console.println(shouting("oh "))
   Console.println(toString(nested(100)))
+  Console.println(toString(branchy(3)))
+  Console.println(toString(branchy(0 - 4)))
 }
