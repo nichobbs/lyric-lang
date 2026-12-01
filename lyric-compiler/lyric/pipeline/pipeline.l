@@ -88,6 +88,7 @@ import Lyric.Tir.Loops as TirLoops
 import Lyric.Tir.Unsigned as TirUnsigned
 import Lyric.Tir.AwaitHoist as TirAwaitHoist
 import Lyric.Tir.Contracts as TirContracts
+import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
 
@@ -2470,6 +2471,12 @@ pub func pipeContractsTir(
   visible: in List[TirBuild.PackageBuild] = newList(),
 ): List[TirBuild.PackageBuild] {
   TirContracts.elaborateBundleWith(interner, bundle, enabled, visible)
+}
+
+/// `bundle` with every crossing of an erased slot marked `CvErase` or `CvUnerase` (docs/70 section 7.3, D930): the JVM's
+/// pass, run on the output of `pipeMonoTir`.
+pub func pipeEraseTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
+  TirErase.eraseBundle(bundle)
 }
 
 /// `bundle` with every `await` evaluating on an empty stack (docs/70 §7.2, D504): the TIR counterpart of

@@ -703,11 +703,22 @@ func h2cTick(conn: in H2ClientConnection): Unit {
   unlock(conn.guard)
 }
 
+// The reader's stop check. `status` is written by a teardown on any thread
+// under the guard, so the reader reads it under the guard too: a bare read is
+// a data race (ThreadSanitizer reports it) and, on a weakly ordered CPU, may
+// not see a teardown for as long as the reader keeps polling (#9443).
+func h2cIsClosedLocked(conn: in H2ClientConnection): Bool {
+  lock(conn.guard)
+  val closed = h2cIsClosed(conn)
+  unlock(conn.guard)
+  closed
+}
+
 func h2cReaderLoop(conn: in H2ClientConnection): Unit {
   val pollNanos = conn.options.pollIntervalMs.toLong() * 1000000i64
   var running = true
   while running {
-    if h2cIsClosed(conn) {
+    if h2cIsClosedLocked(conn) {
       running = false
     } else {
       match hostReadDeadline(conn.transport, 65536, monotonicNanos() + pollNanos) {
@@ -755,12 +766,18 @@ func h2cMapTcpError(e: in TcpError): H2DialError {
 /// otherwise; the socket is closed on every failure path).
 ///
 /// The reader runs on its own thread (`Std.HttpServerHost.startTask`) until the
-/// connection closes; `h2Close` ends it. Calls may be started and driven from
+/// connection closes; `h2Close` ends it. Dialling raises the dotnet thread
+/// pool minimum (`ensureThreadCapacity`), so tasks the caller starts next are
+/// not queued behind the reader. Calls may be started and driven from
 /// any number of threads.
 @experimental
 pub func h2Connect(target: in H2Target, opts: in H2ClientOptions): Result[H2ClientConnection, H2DialError]
   requires: h2ClientOptionsValid(opts)
 {
+  // The reader parks one thread for the connection's life; on dotnet that is a
+  // pool thread, and a pool still at its default minimum would make the
+  // caller's next task wait for the pool's slow injection (#9514).
+  ensureThreadCapacity(1)
   val transport = match target {
     case H2Plain(host, port) -> {
       match hostConnect(host, port, opts.connectTimeoutMs) {

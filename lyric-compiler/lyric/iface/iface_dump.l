@@ -142,6 +142,8 @@ func convText(it: in DefPathInterner, k: in ConvKind): String {
     case CvNeverFn -> "never-fn"
     case CvUserdataSlot -> "userdata-slot"
     case CvReinterpret -> "reinterpret"
+    case CvErase -> "erase"
+    case CvUnerase -> "unerase"
   }
 }
 
