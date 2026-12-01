@@ -1,0 +1,3 @@
+# MSIL lowers `List.set` and `Map.set` (#9542)
+
+`xs.set(i, v)` and `m.set(k, v)`, listed in docs/01 section 5.6 (D694) and accepted by the checker, failed `--target dotnet` codegen with T0120 ("no method 'set' on type 'List'"). `Msil.Codegen.lowerCollectionSetMsil` now stores as the indexed assignment `xs[i] = v` does (widening, unboxing and boxing included) for a concrete or erased `List` and a concrete or erased `Map`; a user type's own `set` is untouched. Tests: `collection_set_self_test.l` (`List.set`, dotnet and JVM, in CI beside `bitwise_self_test.l`) and `map_set_self_test.l` (dotnet; `Map.set` has no JVM lowering yet, #9600). The cases are the language's, so the TIR port of the MSIL backend (phase 4c) must pass them too.
