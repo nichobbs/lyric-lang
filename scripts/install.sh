@@ -51,12 +51,16 @@ need_cmd() {
   fi
 }
 
+# Transient failures (curl: timeouts, HTTP 408/429/5xx, honouring Retry-After,
+# with exponential backoff; wget: its non-fatal errors) are retried a bounded
+# number of times; a 404 or any other client error fails at once.  The bytes are
+# judged afterwards by the SHA-256 check, which is never retried.
 download() {
   url="$1"; dest="$2"
   if command -v curl > /dev/null 2>&1; then
-    curl --proto '=https' --tlsv1.2 -fsSL -o "$dest" "$url"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-connrefused --retry-max-time 180 -o "$dest" "$url"
   elif command -v wget > /dev/null 2>&1; then
-    wget --https-only -q -O "$dest" "$url"
+    wget --https-only -q --tries=5 --waitretry=30 -O "$dest" "$url"
   else
     err "neither curl nor wget found; install one and retry"
   fi

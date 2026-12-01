@@ -42,8 +42,32 @@ $Rid = "win-x64"
 
 function Say([string]$Message) { Write-Host $Message }
 
+# Retries rate limiting (429), server errors (500, 502, 503, 504) and requests
+# that got no response, up to five attempts with exponential backoff and the
+# server's Retry-After (seconds) when it is longer; any other failure (404, 403,
+# ...) is thrown at once.  The bytes are judged afterwards by Assert-Checksum,
+# which is never retried.
 function Get-Url([string]$Url, [string]$Dest) {
-  Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Dest -Headers @{ "User-Agent" = "lyric-install" }
+  $maxAttempts = 5
+  for ($attempt = 1; ; $attempt++) {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Dest -Headers @{ "User-Agent" = "lyric-install" }
+      return
+    } catch {
+      $response = $_.Exception.Response
+      $status = if ($response) { [int]$response.StatusCode } else { 0 }
+      $transient = ($status -eq 0) -or (@(429, 500, 502, 503, 504) -contains $status)
+      if (-not $transient -or $attempt -ge $maxAttempts) { throw }
+      $delay = [Math]::Min(60, 2 * [Math]::Pow(2, $attempt - 1))
+      try {
+        $retryAfter = 0
+        $raw = $response.Headers["Retry-After"]
+        if ($raw -and [int]::TryParse(([string]$raw), [ref]$retryAfter)) { $delay = [Math]::Max($delay, [Math]::Min(120, $retryAfter)) }
+      } catch { }
+      Say "download of $Url failed ($(if ($status) { "HTTP $status" } else { $_.Exception.Message })); retrying in ${delay}s (attempt $attempt of $maxAttempts)"
+      Start-Sleep -Seconds $delay
+    }
+  }
 }
 
 function Get-LatestVersion {
