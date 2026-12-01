@@ -19298,6 +19298,8 @@ record TirUnitMaps {
   ifaces: Map[Int, LlvmTir.TirIfaceLayout] = newMap()
   ifaceMethods: Map[Int, LlvmTir.TirIfaceMethodRef] = newMap()
   ifaceVts: Map[String, String] = newMap()
+  /// `LlvmTir.TirLowerEnv.notifyFns`.
+  notifyFns: Map[Int, Bool] = newMap()
   intrinsics: Map[Int, String] = newMap()
   /// D163: this unit's integer arithmetic panics on overflow.
   checkedArith: Bool = false
@@ -20850,6 +20852,7 @@ func lowerWithTuples(
       ifaces = maps.ifaces,
       ifaceMethods = maps.ifaceMethods,
       ifaceVts = maps.ifaceVts,
+      notifyFns = maps.notifyFns,
       intrinsics = maps.intrinsics,
       symNames = maps.symNames,
       checkedArith = maps.checkedArith,
@@ -20992,12 +20995,14 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
             case None -> ()
             case Some(tm) -> {
               // A protected entry or function is lowered as `Type.name.__inner`, its body without
-              // the lock the AST path's wrapper takes; a `when:` barrier keeps the AST path, and so does every
-              // member of a type that has one (a member's exit wakes the entries waiting on the barrier, which
-              // the AST path's elaboration adds and TIR does not carry yet).
-              if parts.length == 3 and parts[2] == "__inner" and tm.pkg == u.pkgName and tm.owner == parts[0] and tm.name == parts[1] and f.params.count == arity and not isSomeExpr(f.barrier) and not typeHasBarrierMember(input, tm.pkg, tm.owner) {
+              // the lock the AST path's wrapper takes.  A `when:` barrier is waited on at its entry, and every member
+              // of a type that has one wakes the waiting entries at each exit (`notifyFns`).
+              if parts.length == 3 and parts[2] == "__inner" and tm.pkg == u.pkgName and tm.owner == parts[0] and tm.name == parts[1] and f.params.count == arity {
                 decl = Some(value = f)
                 isMember = true
+                if typeHasBarrierMember(input, tm.pkg, tm.owner) {
+                  maps.notifyFns.add(f.sym.id, true)
+                }
               }
               if isBodyMethodFn(fn) and parts.length == 2 and tm.pkg == u.pkgName and tm.owner == parts[0] and tm.name == parts[1] and f.params.count == arity {
                 decl = Some(value = f)
