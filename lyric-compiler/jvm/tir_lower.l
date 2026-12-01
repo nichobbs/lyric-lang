@@ -1618,6 +1618,64 @@ func listElemOf(t: in Ty): Option[Ty] {
   }
 }
 
+/// Whether `t` is a `Map[K, V]`, which the JVM represents as a `java.util.HashMap`.
+func isMapTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> hostClassOf(h.name) == "java/util/HashMap" and h.args.count == 2
+    case _ -> false
+  }
+}
+
+func mapCall(c: in LCtx, name: in String, params: in List[JvmType], ret: in JvmType): Unit {
+  emit(c, LInvokevirtual(owner = "java/util/HashMap", name = name, params = params, ret = ret))
+}
+
+/// The `Map` members the builder records by name, as the `HashMap` calls the AST lowering makes: `add` and `set` are `put`,
+/// and `remove` is `keySet().remove(key)`, which says whether the key was present (`HashMap.remove` returns the old value,
+/// which cannot tell an absent key from one mapped to null).  True when `name` is one.
+func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "Map.") or vals.count == 0 or not isMapTy(vals[0].ty) {
+    return false
+  }
+  val m = Str.substring(name, 4)
+  if m == "count" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    mapCall(c, "size", newList(), JInt)
+    return true
+  }
+  if (m == "add" or m == "set") and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    lowerBoxed(c, vals[2])
+    mapCall(c, "put", objectParams(2), objectJvm())
+    emit(c, LPop)
+    return true
+  }
+  if m == "containsKey" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    mapCall(c, "containsKey", objectParams(1), JBoolean)
+    return true
+  }
+  if m == "containsValue" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    mapCall(c, "containsValue", objectParams(1), JBoolean)
+    return true
+  }
+  if m == "remove" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    mapCall(c, "keySet", newList(), JRef(className = "java/util/Set"))
+    lowerBoxed(c, vals[1])
+    emit(
+      c,
+      LInvokeinterface(owner = "java/util/Set", name = "remove", params = objectParams(1), ret = JBoolean, argCount = 2)
+    )
+    return true
+  }
+  false
+}
+
 func listJvm(): JvmType {
   JRef(className = "java/util/ArrayList")
 }
@@ -1727,6 +1785,13 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
         // The element is left as the `Object` it is: the erasure pass wraps the read in `CvUnerase`, which casts it.
         listCall(c, "get", ps, objectJvm())
       }
+    }
+    case IkMap -> if isMapTy(recv.ty) {
+      lowerExpr(c, recv)
+      lowerBoxed(c, idx)
+      mapCall(c, "get", objectParams(1), objectJvm())
+    } else {
+      fail(c, "an index of " + showTy(c.env, recv.ty))
     }
     case _ -> fail(c, "an index of this kind")
   }
@@ -1974,6 +2039,9 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) {
     return
   }
+  if lowerMapBuiltin(c, name, vals) {
+    return
+  }
   if lowerBitBuiltin(c, name, vals) {
     return
   }
@@ -2094,6 +2162,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/ArrayList"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if typeArgs.count == 2 and args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
+        emit(c, LNew(className = "java/util/HashMap"))
+        emit(c, LDup)
+        emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
         return
       }
       if typeArgs.count > 0 {
@@ -2739,6 +2813,15 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           "an assignment to an index of " +
             showTy(c.env, recv.ty)
         )
+      }
+      case (IkMap, AkSet) -> if isMapTy(recv.ty) {
+        lowerExpr(c, recv)
+        lowerBoxed(c, idx)
+        lowerBoxed(c, value)
+        mapCall(c, "put", objectParams(2), objectJvm())
+        emit(c, LPop)
+      } else {
+        fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
       }
       case _ -> fail(c, "an assignment to an index")
     }
