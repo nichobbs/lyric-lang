@@ -2210,13 +2210,17 @@ func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Uni
   lowerExpr(c, inner)
   match jvmTyOf(c.env, e.ty) {
     case None -> fail(c, "an erased value of type " + renderTy(e.ty))
-    case Some(jt) -> if erase {
-      match boxOf(jt) {
-        case Some(b) -> emit(c, b)
-        case None -> ()
+    case Some(jt) -> match jt {
+      // A `Unit` value in an erased slot (`Ok(())`) is `null`, as the AST lowering writes it; reading one leaves nothing.
+      case JVoid -> if erase { emit(c, LAconstNull) } else { emit(c, LPop) }
+      case _ -> if erase {
+        match boxOf(jt) {
+          case Some(bx) -> emit(c, bx)
+          case None -> ()
+        }
+      } else {
+        emitUnerase(c, jt)
       }
-    } else {
-      emitUnerase(c, jt)
     }
   }
 }

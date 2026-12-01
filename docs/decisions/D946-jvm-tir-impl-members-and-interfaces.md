@@ -13,3 +13,7 @@ The code generator's `<class>#<method>` registry holds one signature per name, s
 ## Verification
 
 `scripts/ci/jvm-via-tir/impls.l` (two `impl`s of one interface, a member calling a sibling, a function taking interface-typed parameters, an upcast at a call) is built both ways by `jvm-via-tir-e2e.sh`; all six functions are lowered from TIR. The JVM self-test sweep with the switch on and off gives identical pass counts.
+
+## A `Unit` value in an erased slot
+
+Lowering `impl` members brought `return Ok(())` into the TIR path, which exposed a bug of the erasure lowering (D931): a `Unit` value pushes nothing, so `CvErase` of one left the constructor without its argument (a stackmap underflow). `CvErase` of a `Unit` value now stores `null`, as the AST lowering does, and `CvUnerase` of one pops the stored reference. `scripts/ci/jvm-via-tir/unitok.l` pins it.
