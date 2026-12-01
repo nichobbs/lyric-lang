@@ -15,6 +15,7 @@ import Std.File as File
 import Std.Zip as Zip
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage}
+import Lyric.Tir.Mono.{instancesPackageName}
 import Lyric.Symbols
 import Lyric.BuildDefines as BD
 import Lyric.ContractMeta as Meta
@@ -1841,29 +1842,11 @@ func refreshCaseFieldDefaultsJvm(
   }
 }
 
-// Codegen one (already middle-ended) file against `registry` and append its
-// class files to `out`.  Uses an isolated constant pool per package.
-//
-// `fileName`, when non-empty, is the on-disk path of the source this package
-// was compiled from; every resulting `ClassFile` gets a real JVMS §4.7.10
-// `SourceFile` attribute naming it (docs/63 §9.7 slice 2). Empty means
-// "unknown" (synthetic source, or a genuinely multi-file package pre-#6282) —
-// no attribute is emitted rather than guessing, since JVMS permits at most
-// one `SourceFile` per class and a wrong name is worse than none.
-//
-// #6608: JVMS §4.7.10 specifies the SourceFile string must name a bare file
-// (e.g. "hello.l"), never a directory or path — `fileName` here is the
-// resolved (often absolute) on-disk path, so the attribute is built from
-// `Path.basename(fileName)`, not `fileName` verbatim.  Emitting the full
-// path leaked the build machine's filesystem layout into shipped JARs,
-// broke reproducible builds, and broke IDE stack-trace navigation (which
-// resolves SourceFile against configured source roots, never an absolute
-// path).
 /// The first package of `built` with the functions, symbols and names of the instances package (the last, when `Tir.Mono`
 /// ran) added to it.
 func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuild {
   val first = built[0]
-  if built.count < 2 {
+  if built.count < 2 or built[built.count - 1].pkg.name != instancesPackageName() {
     return first
   }
   val inst = built[built.count - 1]
@@ -1921,6 +1904,24 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
   )
 }
 
+// Codegen one (already middle-ended) file against `registry` and append its
+// class files to `out`.  Uses an isolated constant pool per package.
+//
+// `fileName`, when non-empty, is the on-disk path of the source this package
+// was compiled from; every resulting `ClassFile` gets a real JVMS §4.7.10
+// `SourceFile` attribute naming it (docs/63 §9.7 slice 2). Empty means
+// "unknown" (synthetic source, or a genuinely multi-file package pre-#6282) —
+// no attribute is emitted rather than guessing, since JVMS permits at most
+// one `SourceFile` per class and a wrong name is worse than none.
+//
+// #6608: JVMS §4.7.10 specifies the SourceFile string must name a bare file
+// (e.g. "hello.l"), never a directory or path — `fileName` here is the
+// resolved (often absolute) on-disk path, so the attribute is built from
+// `Path.basename(fileName)`, not `fileName` verbatim.  Emitting the full
+// path leaked the build machine's filesystem layout into shipped JARs,
+// broke reproducible builds, and broke IDE stack-trace navigation (which
+// resolves SourceFile against configured source roots, never an absolute
+// path).
 /// The TIR a package's functions are lowered from (docs/70 phase 4b, D930): the package's built TIR as the one unit
 /// `codegenPackageInto` is handed, or no unit when none was built (the switch is off, or the package did not check).
 func jvmTirUnits(
