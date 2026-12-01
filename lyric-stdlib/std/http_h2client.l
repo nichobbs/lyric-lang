@@ -703,11 +703,22 @@ func h2cTick(conn: in H2ClientConnection): Unit {
   unlock(conn.guard)
 }
 
+// The reader's stop check. `status` is written by a teardown on any thread
+// under the guard, so the reader reads it under the guard too: a bare read is
+// a data race (ThreadSanitizer reports it) and, on a weakly ordered CPU, may
+// not see a teardown for as long as the reader keeps polling (#9443).
+func h2cIsClosedLocked(conn: in H2ClientConnection): Bool {
+  lock(conn.guard)
+  val closed = h2cIsClosed(conn)
+  unlock(conn.guard)
+  closed
+}
+
 func h2cReaderLoop(conn: in H2ClientConnection): Unit {
   val pollNanos = conn.options.pollIntervalMs.toLong() * 1000000i64
   var running = true
   while running {
-    if h2cIsClosed(conn) {
+    if h2cIsClosedLocked(conn) {
       running = false
     } else {
       match hostReadDeadline(conn.transport, 65536, monotonicNanos() + pollNanos) {

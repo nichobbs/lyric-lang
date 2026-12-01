@@ -1498,6 +1498,24 @@ val h2StreamChunkCredits: Int = 32
 // bodies, this bounds control-frame floods.
 val h2InboundCredits: Int = 8
 
+// `closed` is written by the connection task at teardown and read by handler
+// threads and the drain watchdog, so both sides go through the link's lock:
+// a bare flag is a data race (ThreadSanitizer reports it) and, on a weakly
+// ordered CPU, gives no guarantee that the enqueue-then-check protocol of
+// `h2Notify` sees a teardown that ran in between (#9443).
+func linkIsClosed(link: in H2Link): Bool {
+  lock(link.guard)
+  val closed = link.closed
+  unlock(link.guard)
+  closed
+}
+
+func linkMarkClosed(link: in H2Link): Unit {
+  lock(link.guard)
+  link.closed = true
+  unlock(link.guard)
+}
+
 // Wake the connection task for `x`: its response state changed (headers ready,
 // a chunk queued, or the body ended). The notice is enqueued before the wake
 // signal so the woken task always finds it. If the connection has already torn
@@ -1506,7 +1524,7 @@ val h2InboundCredits: Int = 8
 func h2Notify(x: in H2Exchange): Unit {
   fifoPush(x.link.outbox, H2Notice(streamId = x.streamId))
   semPost(x.link.wake)
-  if x.link.closed {
+  if linkIsClosed(x.link) {
     h2Abort(x)
   }
 }
@@ -1601,7 +1619,7 @@ func h2DropStream(state: in H2ConnState, streamId: in Int): Unit {
 // exchange. `closed` is set before the registered exchanges are aborted, and a
 // handler re-checks it after publishing (`h2Notify`), so no exchange is missed.
 func h2Teardown(state: in H2ConnState): Unit {
-  state.link.closed = true
+  linkMarkClosed(state.link)
   val ids = mapKeys(state.exchanges).toArray()
   var i = 0
   while i < ids.length {
@@ -1869,11 +1887,11 @@ func h2DrainWatchdog(state: in H2ConnState, timeoutMs: in Int): Unit {
     linkRelease(state.link)
   }
   var waited = 0
-  while waited < timeoutMs and not state.link.closed {
+  while waited < timeoutMs and not linkIsClosed(state.link) {
     sleepMillis(h2DrainWatchSliceMs)
     waited = waited + h2DrainWatchSliceMs
   }
-  if not state.link.closed {
+  if not linkIsClosed(state.link) {
     state.drainExpired = true
     semPost(state.link.wake)
   }
