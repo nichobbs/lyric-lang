@@ -387,6 +387,9 @@ pub record TirLowerEnv {
   ifaces: Map[Int, TirIfaceLayout] = newMap()
   ifaceMethods: Map[Int, TirIfaceMethodRef] = newMap()
   ifaceVts: Map[String, String] = newMap()
+  /// The protected members (by function symbol) that wake the entries waiting on a `when:` barrier at every exit:
+  /// each member of a type that has a barrier member.
+  notifyFns: Map[Int, Bool] = newMap()
   /// The stdlib functions the code generator implements itself (`newList`,
   /// `newListWithCapacity`), keyed by the callee's symbol, valued by name.
   intrinsics: Map[Int, String] = newMap()
@@ -683,6 +686,18 @@ record LCtx {
   closures: List[TirClosureDef]
   /// Lowering the body of an async function: a return completes the task and joins `coro.final`.
   coro: Bool = false
+  /// A protected member's `when:` guard: the body waits on the receiver's lock until it holds.
+  barrier: Option[TExpr] = None
+  /// A protected member of a type with a barrier: every exit wakes the waiting entries.
+  notify: Bool = false
+  /// The receiver of such a member (filled once the parameters are declared).
+  prot: List[ProtSelf] = newList()
+}
+
+/// A protected member's receiver: its slot and the layout whose last field is the lock buffer.
+record ProtSelf {
+  slot: Slot
+  lay: TirRecLayout
 }
 
 /// A parameter an async function retains for its whole run (the caller may release its
@@ -761,7 +776,9 @@ func unsupported(c: in LCtx, why: in String): Val {
 
 /// A construct `--target native` rejects with a diagnostic of its own (`code`, positioned at `sp`): the build
 /// reports it instead of falling back to the AST path, which would raise the same error.  Only a refusal the
-/// AST lowering also makes belongs here; a construct it might lower stays `unsupported`.
+/// AST lowering also makes belongs here; a construct it might lower stays `unsupported`.  It is read after the
+/// whole body is lowered, so a function that also records an ordinary problem earlier and returns before that
+/// point falls back, and the AST path raises the error; once the AST path is gone, such an early return must raise it.
 func refuse(c: in LCtx, code: in String, sp: in Lex.Span, why: in String): Val {
   val msg = "error[" + code + "] " + toString(sp.startPos.line) + ":" + toString(sp.startPos.column) + ": " + why
   c.hard.add(msg)
@@ -968,6 +985,47 @@ func runScopeDefers(c: in LCtx, idx: in Int): Unit {
   }
   for d in ds {
     c.defers[idx].add(d)
+  }
+  if idx == 0 and c.notify {
+    protectedLockOp(c, "lyric_mutex_notify_all")
+  }
+}
+
+/// A call of the monitor operation `fn` on the lock buffer of the protected member's receiver (its last field).
+func protectedLockOp(c: in LCtx, fn: in String): Unit {
+  if c.prot.count == 0 {
+    c.problems.add("a protected member's lock with no receiver")
+    return
+  }
+  val ps = c.prot[0]
+  val selfV = tmp(c)
+  c.insns.add(NLoad(dest = selfV, ty = ps.slot.ty, ptr = NLocal(name = ps.slot.ptr)))
+  val lockPtr = fieldPtr(c, ps.lay, NLocal(name = selfV), ps.lay.fieldTys.count - 1)
+  val lockV = tmp(c)
+  c.insns.add(NLoad(dest = lockV, ty = i8ptr(), ptr = lockPtr))
+  callRtVoid(c, fn, arg1(i8ptr(), NLocal(name = lockV)))
+}
+
+/// `while not (barrier) { wait }` at the member's entry: waiting releases the lock and blocks until a member's exit
+/// wakes the waiters.
+func emitBarrierWait(c: in LCtx): Unit {
+  match c.barrier {
+    case None -> ()
+    case Some(b) -> {
+      val condL = newLabel(c, "bar.cond")
+      val waitL = newLabel(c, "bar.wait")
+      val doneL = newLabel(c, "bar.done")
+      c.insns.add(NBr(label = condL))
+      startBlock(c, condL)
+      pushTemps(c)
+      val bv = borrow(c, lowerExpr(c, b))
+      popTemps(c)
+      c.insns.add(NCondBr(cond = bv.value, thenLabel = doneL, elseLabel = waitL))
+      startBlock(c, waitL)
+      protectedLockOp(c, "lyric_mutex_wait")
+      c.insns.add(NBr(label = condL))
+      startBlock(c, doneL)
+    }
   }
 }
 
@@ -3536,6 +3594,7 @@ func assembleFn(
     }
     emitCoroDeferStart(c)
   }
+  emitBarrierWait(c)
   val result0 = lowerExpr(c, body)
   val result = match c.retTy { case NVoid -> { discard(c, result0); result0 }; case _ -> own(c, result0) }
   popTemps(c)
@@ -8305,7 +8364,9 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     fnName = irName,
     extraFns = newList(),
     closures = newList(),
-    coro = fn.isAsync
+    coro = fn.isAsync,
+    barrier = fn.barrier,
+    notify = env.notifyFns.containsKey(fn.sym.id)
   )
   c.cur.add("entry")
   val coroParams: List[CoroParam] = newList()
@@ -8343,6 +8404,19 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
         }
         case None -> ()
       }
+    }
+  }
+  if c.notify or isSome(fn.barrier) {
+    if fn.isAsync or fn.params.count == 0 {
+      return fallback(fn.sym, "a protected member that is async or has no receiver")
+    }
+    val recvLay = match fn.params[0].local.ty { case TNamed(sym, _) -> fieldOwnerLayout(c, sym); case _ -> None }
+    match mapGet(c.slots, fn.params[0].local.id.id) {
+      case Some(slot) -> match recvLay {
+        case Some(lay) -> c.prot.add(ProtSelf(slot = slot, lay = lay))
+        case None -> return fallback(fn.sym, "a protected member whose receiver has no layout")
+      }
+      case None -> return fallback(fn.sym, "a protected member whose receiver has no slot")
     }
   }
   val lowered = assembleFn(c, irName, params, stores, body, coroParams)
