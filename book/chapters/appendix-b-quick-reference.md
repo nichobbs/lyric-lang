@@ -1104,6 +1104,12 @@ lyric build --target native --via-tir <file.l>  # the native backend lowers the 
                                        # AST path, the baseline of the typed-IR tests;
                                        # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions and
                                        # LYRIC_NATIVE_TIR_SKIP=a,b keeps the named functions on the AST path
+lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers the functions the typed IR covers from
+                                       # the typed IR (docs/70 phase 4b): scalar functions so far, each
+                                       # other function staying on the AST path. Off by default
+                                       # (LYRIC_JVM_VIA_TIR=1 is the same switch); prints how many
+                                       # functions were lowered that way, with each fallback and its
+                                       # reason. --no-via-tir (LYRIC_JVM_VIA_TIR=0) is the AST baseline
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
                                        # module-level val (docs/60). Repeatable. Substituted before
                                        # type-check as a String literal (no source re-parse). An
