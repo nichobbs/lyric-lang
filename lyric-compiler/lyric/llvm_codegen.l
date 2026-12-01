@@ -20793,10 +20793,7 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
                   // The slot receives the interface value's box as `self`: the thunk reads the record out of it and
                   // calls the instance with the record and the remaining arguments.
                   val thunkName = fname + ".vthunk"
-                  val sf = match mapGet(ctx.ifaceSelfFacts, ik + "." + mname) {
-                    case Some(f) -> f
-                    case None -> LlvmTir.TirSelfFacts()
-                  }
+                  val sf = match mapGet(ctx.ifaceSelfFacts, ik + "." + mname) { case Some(f) -> f; case None -> LlvmTir.TirSelfFacts() }
                   ctx.moduleFns.add(genericByValueThunk(ctx, thunkName, fname, l.fn.params, l.fn.retTy, bri, sf.params, sf.ret))
                   slotFn = thunkName
                   slotRet = if sf.ret { NPtr(pointee = NI8) } else { l.fn.retTy }

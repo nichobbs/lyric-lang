@@ -285,5 +285,9 @@ test "a generic interface method that takes and returns the bare Self, on heap a
     "func again(p: in Pairing): Int = p.echo(1).weight()\n" +
     "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3)) + run(Val(v = 1), Val(v = 4)) + again(Cell(w = 5)) + again(Val(v = 7))\n}\n"
   val r = compileAndRunAsan(src)
-  assertEqualInt(r.exitCode, 88, "46 + 28 + 6 + 8, every Self argument unboxed and every Self result reboxed, leak-free")
+  assertEqualInt(
+    r.exitCode,
+    88,
+    "46 + 28 + 6 + 8, every Self argument unboxed and every Self result reboxed, leak-free"
+  )
 }
