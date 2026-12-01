@@ -4947,6 +4947,9 @@ func recheckSpecRound(
         cd.span.endPos.offset,
         not isStdOrigin(origin)
       )
+      if Environment.getVarOrDefault("LYRIC_DEBUG_SPEC", "") == "1" {
+        Console.error("DEBUGSPEC recheck " + sp.specName + " origin=" + origin + " lo=" + toString(lo) + " hi=" + toString(hi) + " lenSites=" + toString(sa.arrays.len.count) + " nonEmpty=" + toString(specArraySitesNonEmpty(sa)))
+      }
       if specArraySitesNonEmpty(sa) {
         arrAcc.add(sp.specName, sa)
       }
@@ -5112,6 +5115,9 @@ func lowerSpecArrays(
     match it.kind {
       case IFunc(fd) -> match mapGet(specArrays, fd.name) {
         case Some(sa) -> {
+          if Environment.getVarOrDefault("LYRIC_DEBUG_SPEC", "") == "1" {
+            Console.error("DEBUGSPEC lower " + fd.name + " lenSites=" + toString(sa.arrays.len.count))
+          }
           val one: List[Item] = newList()
           one.add(it)
           val oneFile = SourceFile(
