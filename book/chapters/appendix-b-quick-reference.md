@@ -1105,7 +1105,7 @@ lyric build --target native --via-tir <file.l>  # the native backend lowers the 
                                        # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions and
                                        # LYRIC_NATIVE_TIR_SKIP=a,b keeps the named functions on the AST path
 lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers the functions the typed IR covers from
-                                       # the typed IR (docs/70 phase 4b): scalar functions so far, each
+                                       # the typed IR (docs/70 phase 4b): scalars, strings, records, unions, match, record methods and more, each
                                        # other function staying on the AST path. Off by default
                                        # (LYRIC_JVM_VIA_TIR=1 is the same switch); prints how many
                                        # functions were lowered that way, with each fallback and its

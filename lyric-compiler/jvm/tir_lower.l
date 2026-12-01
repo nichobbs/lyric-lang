@@ -34,6 +34,9 @@ pub record TirCallee {
   name: String
   params: List[JvmType]
   ret: JvmType
+  /// An instance method of a class (`invokevirtual`): the receiver is the first argument of the TIR call and is not in
+  /// `params`.
+  isInstance: Bool = false
 }
 
 /// A field of a record or union case class as the code generator laid it out: its name and JVM type.
@@ -46,6 +49,8 @@ pub record TirField {
 /// `<jvm package path>/<name>`, the fields of a class by its JVM name, and whether a class is an opaque type.
 pub record TirLookups {
   callee: (String) -> Option[TirCallee]
+  /// An instance method by `<jvm class>#<method>`, the code generator's key for it.
+  method: (String) -> Option[TirCallee]
   layout: (String) -> Option[List[TirField]]
   isOpaque: (String) -> Bool
   /// The JVM type of a module-level `val` of the unit's package, by its bare name (a `getstatic` of the package class).
@@ -57,6 +62,7 @@ pub record TirLookups {
 pub func noTirLookups(): TirLookups {
   TirLookups(
     callee = { k: String -> None },
+    method = { k: String -> None },
     layout = { k: String -> None },
     isOpaque = { k: String -> false },
     global = { k: String -> None },
@@ -167,6 +173,46 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)
           Some(value = TirFnName(pkg = Str.substring(key, 0, sep), name = head, arity = paramCount(params)))
+        }
+      }
+    }
+  }
+}
+
+/// A method declared in a type's body, `Pkg::Type::name(P1,P2)` (the receiver is the first parameter).
+pub record TirMethodName {
+  pkg: String
+  owner: String
+  name: String
+  arity: Int
+}
+
+/// Reads a method's DefPath key, `Pkg::Type::name(P1,P2)`; `None` for anything else (an `impl` member's key has a `$impl`
+/// segment and is not read).
+pub func tirMethodKey(key: in String): Option[TirMethodName] {
+  match Str.indexOf(key, "::") {
+    case None -> None
+    case Some(sep) -> {
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "(") {
+        case None -> None
+        case Some(open) -> {
+          val head = Str.substring(rest, 0, open)
+          if not Str.endsWith(rest, ")") or Str.contains(head, "$") {
+            return None
+          }
+          match Str.indexOf(head, "::") {
+            case None -> None
+            case Some(hs) -> {
+              val owner = Str.substring(head, 0, hs)
+              val name = Str.substring(head, hs + 2)
+              if Str.contains(name, "::") or Str.contains(owner, "::") {
+                return None
+              }
+              val params = Str.substring(rest, open + 1, rest.length - open - 2)
+              Some(value = TirMethodName(pkg = Str.substring(key, 0, sep), owner = owner, name = name, arity = paramCount(params)))
+            }
+          }
         }
       }
     }
@@ -560,6 +606,9 @@ record LCtx {
   /// The labels some live jump targets (or that code reaches by an exception-table entry): in code after a return, a throw
   /// or a jump, only these start live code again.
   targets: Map[String, Bool]
+  /// The names of the other methods of the record the function is a method of: a bare call of one of these names is the
+  /// method, which the TIR callee table does not yet say (#9577).
+  siblings: List[String] = newList()
 }
 
 record LoopLabels {
@@ -1559,7 +1608,17 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
     case None -> match keyOfSym(c.env, sym) {
       case None -> None
       case Some(key) -> match tirTopLevelFn(key) {
-        case None -> None
+        case None -> match tirMethodKey(key) {
+          case None -> None
+          case Some(m) -> match c.env.lookups.method(dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name) {
+            case Some(cl) -> if cl.params.count + 1 == argCount and m.arity == argCount {
+              Some(value = cl)
+            } else {
+              None
+            }
+            case None -> None
+          }
+        }
         case Some(n) -> if n.pkg == c.env.pkg {
           None
         } else {
@@ -1581,6 +1640,16 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call of a generic function")
         return
       }
+      match keyOfSym(c.env, sym) {
+        case Some(k) -> match tirTopLevelFn(k) {
+          case Some(n) -> if n.pkg == c.env.pkg and c.siblings.contains(n.name) {
+            fail(c, "a call of a free function a sibling method shadows (#9577)")
+            return
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
       match calleeFor(c, sym, args.count) {
         case None -> fail(
           c,
@@ -1588,7 +1657,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
         )
         case Some(cl) -> {
-          if cl.params.count != args.count {
+          val skip = if cl.isInstance { 1 } else { 0 }
+          if cl.params.count + skip != args.count {
             fail(c, "a call with defaulted or omitted arguments")
             return
           }
@@ -1597,16 +1667,29 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             match a {
               case TArgIn(v) -> {
                 lowerExpr(c, v)
-                match exprJvmTy(c, v) {
-                  case Some(jt) -> adaptTo(c, jt, cl.params[ai], "an argument")
-                  case None -> fail(c, "an argument of type " + renderTy(v.ty))
+                if ai >= skip {
+                  match exprJvmTy(c, v) {
+                    case Some(jt) -> adaptTo(c, jt, cl.params[ai - skip], "an argument")
+                    case None -> fail(c, "an argument of type " + renderTy(v.ty))
+                  }
+                } else {
+                  match recordOf(c, v.ty, "a receiver") {
+                    case Some(info) -> if info.cls != cl.owner {
+                      fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
+                    }
+                    case None -> ()
+                  }
                 }
               }
               case _ -> fail(c, "an out or inout argument")
             }
             ai = ai + 1
           }
-          emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+          if cl.isInstance {
+            emit(c, LInvokevirtual(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+          } else {
+            emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+          }
         }
       }
     }
@@ -2808,6 +2891,29 @@ func exprKindName(e: in TExpr): String {
   }
 }
 
+/// The names of the methods declared in the body of the type `sym` is a method of.
+func siblingMethods(env: in TirLowerEnv, sym: in SymbolId): List[String] {
+  val res: List[String] = newList()
+  match keyOfSym(env, sym) {
+    case None -> ()
+    case Some(key) -> match tirMethodKey(key) {
+      case None -> ()
+      case Some(me) -> {
+        for id in mapKeys(env.keys) {
+          match mapGet(env.keys, id) {
+            case Some(k) -> match tirMethodKey(k) {
+              case Some(o) -> if o.pkg == me.pkg and o.owner == me.owner { res.add(o.name) }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+    }
+  }
+  res
+}
+
 func hasBarrier(fn: in TFnDecl): Bool {
   match fn.barrier {
     case Some(_) -> true
@@ -2818,6 +2924,14 @@ func hasBarrier(fn: in TFnDecl): Bool {
 /// Lowers one function.  The `LFunc` has the AST lowering's shape: public static, the declared parameter and result
 /// types, `maxStack` 16 and `maxLocals` the slots used.
 pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String): Result[LFunc, TirFallback] {
+  lowerTirFunctionAs(env, fn, name, false)
+}
+
+/// Lowers a function, or with `isMethod` an instance method of a class: the first parameter is `this` (slot 0, not in the
+/// descriptor) and the `LFunc` is public and not static.
+pub func lowerTirFunctionAs(
+  env: in TirLowerEnv, fn: in TFnDecl, name: in String, isMethod: in Bool
+): Result[LFunc, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
@@ -2848,9 +2962,11 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
     nextLabel = [0],
     failures = newList(),
     loops = newList(),
-    targets = newMap()
+    targets = newMap(),
+    siblings = if isMethod { siblingMethods(env, fn.sym) } else { newList() }
   )
   val ptys: List[JvmType] = newList()
+  var selfSeen = false
   for p in fn.params {
     match p.mode {
       case TMIn -> ()
@@ -2864,7 +2980,10 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
       case JVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
       case _ -> ()
     }
-    ptys.add(jt)
+    if not (isMethod and ptys.count == 0 and not selfSeen) {
+      ptys.add(jt)
+    }
+    selfSeen = true
     val slot = allocSlot(c, p.local.id, jt)
   }
   lowerExpr(c, body)
@@ -2885,7 +3004,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
   }
   Ok(
     value = LFunc(
-      flags = 0x0009,
+      flags = if isMethod { 0x0001 } else { 0x0009 },
       name = name,
       params = ptys,
       ret = retTy,
@@ -2938,6 +3057,48 @@ pub func tirTryFunction(
         return fallbackOf(unit, declName, "its descriptor differs from the AST lowering's")
       }
       unit.census.lowered.add(declName)
+      Some(value = lf)
+    }
+  }
+}
+
+/// The seam for a record's instance methods: `declName` of the record `owner`, lowered from the unit's TIR as `astName`
+/// with the AST lowering's descriptor (`astParams` without the receiver), or `None` (counted with its reason).
+pub func tirTryMethod(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+): Option[LFunc] {
+  val label = owner + "." + declName
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirMethodKey(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == astParams.count + 1 {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 0 {
+    return fallbackOf(unit, label, "no TIR body")
+  }
+  if found.count > 1 {
+    return fallbackOf(unit, label, "an overloaded method")
+  }
+  match lowerTirFunctionAs(env, found[0], astName, true) {
+    case Err(fb) -> fallbackOf(unit, label, fb.reason)
+    case Ok(lf) -> {
+      if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
+        return fallbackOf(unit, label, "its descriptor differs from the AST lowering's")
+      }
+      unit.census.lowered.add(label)
       Some(value = lf)
     }
   }
