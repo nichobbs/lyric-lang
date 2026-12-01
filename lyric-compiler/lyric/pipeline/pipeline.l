@@ -4841,7 +4841,7 @@ func recheckSpecRound(
   while ri < round.count {
     val sp = round[ri]
     val cd = checkDecls[ri]
-    val lo = bodySpanOffset(cd, true)
+    val lo = siteSpanStart(cd)
     val hi = bodySpanOffset(cd, false)
     var firstError = ""
     for d in res.diagnostics {
@@ -6220,6 +6220,25 @@ func intListContainsPipe(xs: in List[Int], v: in Int): Bool {
     }
   }
   false
+}
+
+// Where the nodes a specialisation's check records sites for start: its first contract clause, whose expressions the
+// elaborator copies into the body as the assertions that run (their nodes keep the clause's spans), or the body.
+// A clause's lowering sites (a buffer's `result.length`) were left out of the body range, so the assertion kept the
+// unlowered `.length` (#9571).
+func siteSpanStart(fd: in FunctionDecl): Int {
+  var lo = bodySpanOffset(fd, true)
+  for c in fd.contracts {
+    val at = match c {
+      case CCRequires(e, _) -> e.span.startPos.offset
+      case CCEnsures(e, _) -> e.span.startPos.offset
+      case _ -> lo
+    }
+    if at > 0 and at < lo {
+      lo = at
+    }
+  }
+  lo
 }
 
 // Where a function's body starts (`start`) or ends in its source; 0 for none.
