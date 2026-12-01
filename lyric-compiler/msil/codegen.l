@@ -33137,9 +33137,33 @@ func collectAwaitTypesBlockPB(
   localNms: in List[String],
   localTys: in List[MsilType],
 ): Unit {
-  var i = 0
-  while i < blk.statements.count {
-    collectAwaitTypesStmtPB(cctx, pkgName, blk.statements[i], acc, spawnNms, spawnTys, localNms, localTys)
+  collectAwaitTypesFromPB(cctx, pkgName, blk.statements, 0, acc, spawnNms, spawnTys, localNms, localTys)
+}
+
+// The awaits of `stmts[start..]` in the order lowering emits them.  `defer D` lowers as `try { rest } finally { D }`
+// (`lowerStmtsExprFromMsil`), so the awaits of the statements after it come before those of `D`, and the awaits of a
+// later `defer` before those of an earlier one (#9502).
+func collectAwaitTypesFromPB(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  stmts: in List[Statement],
+  start: in Int,
+  acc: in List[MsilType],
+  spawnNms: in List[String],
+  spawnTys: in List[MsilType],
+  localNms: in List[String],
+  localTys: in List[MsilType],
+): Unit {
+  var i = start
+  while i < stmts.count {
+    match stmts[i].kind {
+      case SDefer(body) -> {
+        collectAwaitTypesFromPB(cctx, pkgName, stmts, i + 1, acc, spawnNms, spawnTys, localNms, localTys)
+        collectAwaitTypesBlockPB(cctx, pkgName, body, acc, spawnNms, spawnTys, localNms, localTys)
+        return
+      }
+      case _ -> collectAwaitTypesStmtPB(cctx, pkgName, stmts[i], acc, spawnNms, spawnTys, localNms, localTys)
+    }
     i = i + 1
   }
 }
