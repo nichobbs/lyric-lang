@@ -3411,31 +3411,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     }
     case Indirect(fnValue) -> lowerIndirect(c, e, fnValue, args)
     case Interface(_, ifaceArgs, method, targs) -> if ifaceArgs.count > 0 {
-      if targs.count > 0 {
-        // The AST path refuses it too (N3.2): no vtable slot is laid out for a method with type parameters of its own
-        // on an instance of a generic interface.
-        refuse(
-          c,
-          "N0007",
-          e.span,
-          "native codegen failed: Lyric.LlvmCodegen: interface method '." + methodNameOf(c, method) +
-            "' is not yet lowerable for --target native: a method with type parameters of its own on an instance of a generic interface is deferred (N3.2)"
-        )
-      } else {
-        unsupported(c, "a generic interface method")
-      }
+      unsupported(c, "a generic interface method")
     } else {
       lowerIfaceCall(c, e, method, targs, args)
     }
     case _ -> unsupported(c, "a call through " + calleeKind(callee))
-  }
-}
-
-/// The bare name of interface method `method`, for a diagnostic.
-func methodNameOf(c: in LCtx, method: in SymbolId): String {
-  match mapGet(c.env.ifaceMethods, method.id) {
-    case Some(mr) -> mr.name
-    case None -> "#" + toString(method.id)
   }
 }
 

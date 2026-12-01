@@ -20189,7 +20189,10 @@ func tirUnitMaps(
               case None -> match mapGet(ctx.recordDefs, pkg + "." + rest) {
                 case Some(ri) -> match mapGet(recs, id) {
                   case Some(_) -> recIrById.add(id, ri.irName)
-                  case None -> ()
+                  // A protected type is a heap object the TIR record layouts do not list; its vtable is keyed like a record's.
+                  case None -> if ctx.protectedRecNames.containsKey(pkg + "." + rest) {
+                    recIrById.add(id, ri.irName)
+                  }
                 }
                 // A heap union that implements an interface (#9470) is keyed like a record.
                 case None -> match mapGet(ctx.unionDefs, pkg + "." + rest) {

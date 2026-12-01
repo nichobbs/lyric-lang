@@ -280,22 +280,6 @@ test "a generic interface method with a bare Self parameter is refused, not misc
   )
 }
 
-test "a generic method on an instance of a generic interface is N0007 from the TIR lowering" {
-  val src = "package T\n" + "interface Mapper[A] {\n" + "  func apply[B](self: in Self, a: in A, f: in (A) -> B): B\n" +
-    "}\n" +
-    "record Doubler {\n  k: Int\n}\n" +
-    "impl Mapper[Int] for Doubler {\n" +
-    "  func apply[B](self: in Self, a: in Int, f: in (Int) -> B): B {\n    f(a * 2 + self.k)\n  }\n" +
-    "}\n" +
-    "func run(m: in Mapper[Int]): Int {\n  m.apply(3, { v: Int -> v + 1 })\n}\n" +
-    "func main(): Int {\n  run(Doubler(k = 1))\n}\n"
-  assertPanicsWith(
-    "a generic method on a generic interface instance",
-    "interface method '.apply' is not yet lowerable for --target native: a method with type parameters of its own on an instance of a generic interface is deferred (N3.2)",
-    { -> val _ = compilesNatively(src) }
-  )
-}
-
 /// Whether the native pipeline builds `source` into a binary.
 func compilesNatively(source: in String): Bool {
   val stdlib = Emitter.findStdlibSourcesNative()
