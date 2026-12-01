@@ -470,6 +470,9 @@ pub record TirIfaceMethod {
   /// True for each parameter that is a bare `Self` taken by value (its slot is the erased `i8*`: the object
   /// pointer out of the argument's interface box).  Empty when no parameter is.
   selfParams: List[Bool] = newList()
+  /// True for each parameter that is `out`/`inout` of a bare `Self` (#8252): its slot is the erased `i8*` that
+  /// points at a cell holding the implementing object, see `selfCellArg`.  Empty when no parameter is.
+  selfByRef: List[Bool] = newList()
   /// True when the declared result is a bare `Self`: the slot returns the erased `i8*`, reboxed with the
   /// receiver's own vtable into a fresh interface value.
   retIsSelf: Bool = false
@@ -6421,6 +6424,70 @@ func selfSlotArg(c: in LCtx, av: in Val): Option[NArg] {
   None
 }
 
+/// One `out`/`inout` `Self` argument of a call through an interface value (#8252): `place` is the address of the
+/// caller's interface-typed place and `cell` the stack slot the callee receives instead.
+record SelfCell {
+  place: NValue
+  cell: String
+}
+
+/// The argument for an `out`/`inout` `Self` slot: the erased `i8*` points at a cell holding the implementing object.
+/// The caller passes the interface value's object in a fresh cell it owns a reference to (the value's box keeps its
+/// own); the implementing method assigns the cell like any `inout` place, releasing the object it replaces, and
+/// `finishSelfCells` boxes whatever the cell holds after the call and stores it into the caller's place.  None when the
+/// place is not of the interface type.
+func selfCellArg(c: in LCtx, il: in TirIfaceLayout, place: in TPlace, pending: in List[SelfCell]): Option[NArg] {
+  val pa = byRefArg(c, place)
+  if nTypeToIrString(pa.ty) != nTypeToIrString(NPtr(pointee = il.boxTy)) {
+    return None
+  }
+  val oldBox = tmp(c)
+  c.insns.add(NLoad(dest = oldBox, ty = il.boxTy, ptr = pa.value))
+  val objSlot = tmp(c)
+  val oi: List[NArg] = newList()
+  oi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  oi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
+  c.insns.add(NGEP(dest = objSlot, ty = il.structTy, ptr = NLocal(name = oldBox), indices = oi))
+  val obj = tmp(c)
+  c.insns.add(NLoad(dest = obj, ty = i8ptr(), ptr = NLocal(name = objSlot)))
+  retainRef(c, i8ptr(), NLocal(name = obj))
+  val cell = "ifaceself.cell." + toString(c.ticker.count + 1)
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = cell, ty = i8ptr()))
+  c.insns.add(NStore(ty = i8ptr(), value = NLocal(name = obj), ptr = NLocal(name = cell)))
+  val raw = tmp(c)
+  c.insns.add(NBitcast(dest = raw, fromTy = NPtr(pointee = i8ptr()), value = NLocal(name = cell), toTy = i8ptr()))
+  pending.add(SelfCell(place = pa.value, cell = cell))
+  Some(value = NArg(ty = i8ptr(), value = NLocal(name = raw)))
+}
+
+/// After the call: box the object each cell now holds with the receiver's vtable (the implementing type wrote its own
+/// `Self`), store the box into the caller's place and release the box it replaces.
+func finishSelfCells(c: in LCtx, il: in TirIfaceLayout, vtbl: in NValue, pending: in List[SelfCell]): Unit {
+  val vtPtrTy = NPtr(pointee = il.vtTy)
+  for sc in pending {
+    val newObj = tmp(c)
+    c.insns.add(NLoad(dest = newObj, ty = i8ptr(), ptr = NLocal(name = sc.cell)))
+    val box = allocObject(c, il.boxTy, il.structTy, il.dtor)
+    val oi: List[NArg] = newList()
+    oi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+    oi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
+    val objSlot = tmp(c)
+    c.insns.add(NGEP(dest = objSlot, ty = il.structTy, ptr = box, indices = oi))
+    c.insns.add(NStore(ty = i8ptr(), value = NLocal(name = newObj), ptr = NLocal(name = objSlot)))
+    val vi: List[NArg] = newList()
+    vi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+    vi.add(NArg(ty = NI32, value = NLitInt(v = 4i64, ty = NI32)))
+    val vtSlot = tmp(c)
+    c.insns.add(NGEP(dest = vtSlot, ty = il.structTy, ptr = box, indices = vi))
+    c.insns.add(NStore(ty = vtPtrTy, value = vtbl, ptr = NLocal(name = vtSlot)))
+    val oldBox = tmp(c)
+    c.insns.add(NLoad(dest = oldBox, ty = il.boxTy, ptr = sc.place))
+    c.insns.add(NStore(ty = il.boxTy, value = box, ptr = sc.place))
+    releaseRef(c, il.boxTy, NLocal(name = oldBox))
+  }
+}
+
 /// A call of a plain interface method: the erased object and the vtable come out of the box, the
 /// vtable slot holds the method, which takes the object as `i8*` and then the arguments.
 func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List[Ty], args: in List[TArg]): Val {
@@ -6503,6 +6570,7 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
   }
   val held: List[Val] = newList()
   val copyOuts: List[CopyOut] = newList()
+  val selfCells: List[SelfCell] = newList()
   val vals: List[NArg] = newList()
   var argIdx = 0
   for a in args {
@@ -6523,16 +6591,36 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         }
       }
       case TArgOut(place) -> {
-        if argIdx == 0 or argIdx > m.byRef.count or not m.byRef[argIdx - 1] {
-          return unsupported(c, "an out argument of the interface method " + m.name)
+        if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
+          match selfCellArg(c, il, place, selfCells) {
+            case Some(na) -> vals.add(na)
+            case None -> return unsupported(
+              c,
+              "an out Self argument of the interface method " + m.name + " that is not a place of the interface type"
+            )
+          }
+        } else {
+          if argIdx == 0 or argIdx > m.byRef.count or not m.byRef[argIdx - 1] {
+            return unsupported(c, "an out argument of the interface method " + m.name)
+          }
+          vals.add(byRefArgCopy(c, place, false, copyOuts))
         }
-        vals.add(byRefArgCopy(c, place, false, copyOuts))
       }
       case TArgInout(place) -> {
-        if argIdx == 0 or argIdx > m.byRef.count or not m.byRef[argIdx - 1] {
-          return unsupported(c, "an inout argument of the interface method " + m.name)
+        if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
+          match selfCellArg(c, il, place, selfCells) {
+            case Some(na) -> vals.add(na)
+            case None -> return unsupported(
+              c,
+              "an inout Self argument of the interface method " + m.name + " that is not a place of the interface type"
+            )
+          }
+        } else {
+          if argIdx == 0 or argIdx > m.byRef.count or not m.byRef[argIdx - 1] {
+            return unsupported(c, "an inout argument of the interface method " + m.name)
+          }
+          vals.add(byRefArgCopy(c, place, true, copyOuts))
         }
-        vals.add(byRefArgCopy(c, place, true, copyOuts))
       }
     }
     argIdx = argIdx + 1
@@ -6613,11 +6701,13 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
   val result = match m.retTy {
     case NVoid -> {
       c.insns.add(NCallVoid(fn = NLocal(name = fnTyped), args = callArgs))
+      finishSelfCells(c, il, NLocal(name = vtbl), selfCells)
       unitVal()
     }
     case rt -> {
       val d = tmp(c)
       c.insns.add(NCall(dest = d, retTy = rt, fn = NLocal(name = fnTyped), args = callArgs))
+      finishSelfCells(c, il, NLocal(name = vtbl), selfCells)
       if m.retIsSelf {
         // The erased `Self` result is the same implementer as the receiver, so it is reboxed with the
         // receiver's vtable into a fresh interface value the caller owns.
