@@ -3376,7 +3376,7 @@ pub func pipeCheckAndMono(
 }
 
 func elaboratedGenericKey(d: in FunctionDecl): String {
-  d.name + "@" + toString(d.span.startPos.offset)
+  d.name + "@" + toString(d.span.startPos.fileId) + ":" + toString(d.span.startPos.offset)
 }
 
 /// `checked` with each of its generic functions replaced by its elaborated form (contract checks, public-boundary
@@ -3384,7 +3384,7 @@ func elaboratedGenericKey(d: in FunctionDecl): String {
 /// checker) appended: the source another package specialises (D928, #9466).  Elaboration runs per package before mono, so
 /// a consumer that specialised the checked source got no check in its copy.
 pub func pipeWithElaboratedGenerics(checked: in SourceFile, elaborated: in List[Item]): SourceFile {
-  if elaborated.count == 0 {
+  if elaborated.count == 0 or isStdlibOrigin(Str.joinList(".", checked.packageDecl.path.segments)) {
     return checked
   }
   val byKey: Map[String, Item] = newMap()
@@ -3432,6 +3432,9 @@ pub func pipeAddElaboratedGenericFuncs(
   pkgImports: in List[String],
   dest: in List[FunctionDecl],
 ): Unit {
+  if isStdlibOrigin(pkgName) {
+    return
+  }
   val carried: List[FunctionDecl] = newList()
   pipeAddGenericFuncs(pipeWithElaboratedGenerics(checked, elaborated).items, pkgName, pkgImports, true, false, carried)
   for d in carried {
@@ -3441,6 +3444,9 @@ pub func pipeAddElaboratedGenericFuncs(
 
 /// `list` without the generic functions the package `pkgName` declared, which its elaborated forms replace.
 pub func pipeDropPackageGenerics(list: in List[FunctionDecl], pkgName: in String): Unit {
+  if isStdlibOrigin(pkgName) {
+    return
+  }
   var i = list.count - 1
   while i >= 0 {
     val isGeneric = match list[i].generics { case Some(_) -> true; case None -> false }
