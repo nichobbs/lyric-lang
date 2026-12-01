@@ -389,6 +389,44 @@ func isWidenTo(t: in TExpr, want: in Ty): Bool {
   }
 }
 
+func firstReturnValue(b: in Option[TExpr]): Option[TExpr] {
+  match b {
+    case Some(body) -> match body.kind {
+      case XBlock(stmts, _) -> {
+        for st in stmts {
+          match st.kind {
+            case TsReturn(v) -> return v
+            case _ -> ()
+          }
+        }
+        None
+      }
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
+test "a returned Int in a function returning Long is a widening node, as the tail is (#9559)" {
+  val r = buildFirstFn("package App\nfunc m(x: Int): Long { return x }\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, "no I0002")
+  match firstReturnValue(r.body) {
+    case Some(v) -> assertTrue(isWidenTo(v, TirT.TPrim(kind = TPLong)), "a widening to Long")
+    case None -> assertTrue(false, "a returned value")
+  }
+}
+
+test "a returned integer literal in a function returning Long has the declared type (#9559)" {
+  val r = buildFirstFn("package App\nfunc m(): Long { return 7 }\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, "no I0002")
+  match firstReturnValue(r.body) {
+    case Some(v) -> assertTrue(tyEq(v.ty, TirT.TPrim(kind = TPLong)), "typed Long")
+    case None -> assertTrue(false, "a returned value")
+  }
+}
+
 test "a named argument keeps its slot and a positional one takes the free slot" {
   val r = buildFirstFn("package App\nfunc m(): Int { k(a = 1, 2) }\nfunc k(a: Int, b: Int): Int { a }\n")
   assertEqualInt(r.diagnostics, 0, "checks clean")
