@@ -8278,7 +8278,12 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
       val _ = refuse(c, "N0007", s.span, "'throw' is not supported for --target native (D-N-003: panics abort)" + c.where_)
     }
     case TsTry(_, _, _) -> {
-      val _ = refuse(c, "N0007", s.span, "try/catch is not supported for --target native (D-N-003: no unwinding)" + c.where_)
+      val _ = refuse(
+        c,
+        "N0007",
+        s.span,
+        "try/catch is not supported for --target native (D-N-003: no unwinding)" + c.where_
+      )
     }
     case _ -> {
       c.problems.add("statement " + stmtKindName(s.kind))
