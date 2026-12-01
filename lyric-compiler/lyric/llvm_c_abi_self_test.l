@@ -196,7 +196,7 @@ test "a foreign record is a C struct written in place and shared with C, under A
     "double desc_area(Desc d) { return d.w * d.h * d.scale + d.flags[1] + (d.user != 0 ? 1000 : 0); }\n" +
     "int desc_ptr_sum(const Desc* d) { return d->w + d->h + d->flags[3]; }\n" +
     "static int token_target;\nvoid* desc_token(void) { return &token_target; }\n"
-  val src = "package T\n" +
+  val src = "@unsafe_ffi\n" + "package T\n" +
     "foreign record Desc {\n  w: Int\n  h: Int\n  scale: Double\n  flags: array[4, Byte]\n  user: NativePtr[Byte]\n}\n" +
     "extern func desc_fill(d: NativePtr[Desc]): Unit = \"desc_fill\"\n" +
     "extern func desc_area(d: Desc): Double = \"desc_area\"\n" +
