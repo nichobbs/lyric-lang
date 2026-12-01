@@ -302,6 +302,8 @@ record PendingGenericVt {
   selfPtrTy: NType
   ifaceName: String
   info: NIfaceInfo
+  /// Some(layout) for a by-value implementer: each slot is a thunk reading the record out of the interface value's box.
+  byValueRec: Option[NRecInfo] = None
 }
 
 /// Registered (non-generic) union type: cases plus the payload area
@@ -20672,7 +20674,10 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
   var genericVtFnCount = 0
   for pv in ctx.pendingGenericVts {
     val info = pv.info
-    var init = ifaceVtableInitStr(ctx, pv.pkg, pv.recordName, pv.selfPtrTy, pv.ifaceName, info)
+    var init = match pv.byValueRec {
+      case Some(bri) -> byValueVtableInitStr(ctx, nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info), bri, info, ctx.moduleFns)
+      case None -> ifaceVtableInitStr(ctx, pv.pkg, pv.recordName, pv.selfPtrTy, pv.ifaceName, info)
+    }
     init = Str.substring(init, 0, init.length - 2)
     var first = info.methodNames.count == 0
     for gs in info.genericSlots {
@@ -20747,7 +20752,25 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
               for pp in l.fn.params {
                 pts.add(pp.ty)
               }
-              slotStr = "i8* bitcast (" + nTypeToIrString(NFnPtr(params = pts, ret = l.fn.retTy)) + " @" + quoteIrIdent(fname) +
+              var slotFn = fname
+              match pv.byValueRec {
+                case Some(bri) -> {
+                  // The slot receives the interface value's box as `self`: the thunk reads the record out of it and
+                  // calls the instance with the record and the remaining arguments.
+                  val thunkName = fname + ".vthunk"
+                  ctx.moduleFns.add(genericByValueThunk(ctx, thunkName, fname, l.fn.params, l.fn.retTy, bri))
+                  slotFn = thunkName
+                  pts.clear()
+                  pts.add(NPtr(pointee = NI8))
+                  var pj = 1
+                  while pj < l.fn.params.count {
+                    pts.add(l.fn.params[pj].ty)
+                    pj = pj + 1
+                  }
+                }
+                case None -> ()
+              }
+              slotStr = "i8* bitcast (" + nTypeToIrString(NFnPtr(params = pts, ret = l.fn.retTy)) + " @" + quoteIrIdent(slotFn) +
                 " to i8*)"
             }
           }
@@ -24562,6 +24585,50 @@ func ifaceVtableInitStr(
   acc + " }"
 }
 
+/// The thunk of one generic slot of a by-value implementer (N0007): it takes the interface value's box as the erased
+/// `self`, reads the record out of it and calls the instance `target` with the record and the remaining arguments.
+func genericByValueThunk(
+  ctx: in Ctx, thunkName: in String, target: in String, instParams: in List[NParam], retTy: in NType, ri: in NRecInfo
+): NFunc {
+  val recTy = recPtrType(ri)
+  val boxTy = byValueBoxType(ctx, recTy)
+  val boxStructTy = match boxTy { case NPtr(pointee) -> pointee; case _ -> panic("unreachable") }
+  val i8p = NPtr(pointee = NI8)
+  val body: List[NInsn] = newList()
+  body.add(NLabel(name = "entry"))
+  val params: List[NParam] = newList()
+  params.add(NParam(name = "self", ty = i8p))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = recTy, value = loadFromByValueBox(ctx, body, NLocal(name = "self"), boxTy, boxStructTy, recTy)))
+  var pi = 1
+  while pi < instParams.count {
+    val pname = "a" + toString(pi)
+    params.add(NParam(name = pname, ty = instParams[pi].ty))
+    args.add(NArg(ty = instParams[pi].ty, value = NLocal(name = pname)))
+    pi = pi + 1
+  }
+  match retTy {
+    case NVoid -> {
+      body.add(NCallVoid(fn = NGlobal(name = target), args = args))
+      body.add(NRetVoid)
+    }
+    case _ -> {
+      val r = freshTmp(ctx)
+      body.add(NCall(dest = r, retTy = retTy, fn = NGlobal(name = target), args = args))
+      body.add(NRet(ty = retTy, value = NLocal(name = r)))
+    }
+  }
+  NFunc(
+    name = thunkName,
+    params = params,
+    retTy = retTy,
+    isPublic = false,
+    isExtern = false,
+    body = body,
+    attributes = newList()
+  )
+}
+
 /// The vtable of a by-value implementer `R` (#8010): an interface value holds
 /// it in a `__box<R>`, so each slot is a thunk taking the box as its erased
 /// `self`.  The thunk reads the record out of the box, does the same for each
@@ -24981,10 +25048,10 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                       val selfPtrTy = recPtrType(ri)
                       val gname = ifaceVtableGlobalName(ri.irName, info)
                       if info.genericSlots.count > 0 {
-                        if ri.byValue or ctx.protectedRecNames.containsKey(u.pkgName + "." + recordName) {
+                        if ctx.protectedRecNames.containsKey(u.pkgName + "." + recordName) {
                           panic(
                             "error[N0007]: native codegen failed: the interface '" + info.key +
-                              "' has methods with type parameters of their own, which a by-value or protected implementer ('" +
+                              "' has methods with type parameters of their own, which a protected implementer ('" +
                               recordName +
                               "') does not support yet for --target native"
                           )
@@ -24999,7 +25066,8 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                               recIr = ri.irName,
                               selfPtrTy = selfPtrTy,
                               ifaceName = ifaceName,
-                              info = info
+                              info = info,
+                              byValueRec = if ri.byValue { Some(value = ri) } else { None }
                             )
                           )
                         }

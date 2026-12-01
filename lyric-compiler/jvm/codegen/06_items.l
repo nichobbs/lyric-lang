@@ -1196,28 +1196,48 @@ func collectByRefArgNamesStmt(ctx: in FuncCtx, st: in Statement, acc: in List[St
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
 /// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
 func tirEnvOfPackage(
-  tir: in List[TirLower.TirUnitInput], pkgPath: in String, funcSigs: in Map[String, JvmFuncSig]
+  tir: in List[TirLower.TirUnitInput],
+  pkgPath: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  opaqueTypes: in Map[String, Bool],
+  moduleVals: in Map[String, JvmType],
+  enumClasses: in Map[String, Bool],
 ): TirLower.TirLowerEnv {
   if tir.count == 0 {
     return TirLower.emptyTirLowerEnv()
   }
-  TirLower.buildTirLowerEnv(
-    tir[0],
-    pkgPath,
-    { key: String ->
+  val lookups = TirLower.TirLookups(
+    callee = { key: String ->
       match mapGet(funcSigs, key) {
         case Some(sig) -> Some(
           value = TirLower.TirCallee(
             owner = sig.owner,
-            name = lastSegOfRegistryKey(key),
+            name = jvmDotMethodNameFromDeclName(lastSegOfRegistryKey(key)),
             params = sig.params,
             ret = sig.ret
           )
         )
         case None -> None
       }
-    }
+    },
+    layout = { cls: String ->
+      match mapGet(caseFields, cls) {
+        case Some(fields) -> {
+          val res: List[TirLower.TirField] = newList()
+          for f in fields {
+            res.add(TirLower.TirField(name = f.name, ty = f.ty))
+          }
+          Some(value = res)
+        }
+        case None -> None
+      }
+    },
+    isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
+    global = { name: String -> mapGet(moduleVals, name) },
+    isEnum = { cls: String -> enumClasses.containsKey(cls) }
   )
+  TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }
 
 func lastSegOfRegistryKey(key: in String): String {
@@ -1234,6 +1254,18 @@ func lastSegOfRegistryKey(key: in String): String {
   } else {
     key.substring(lastSlash + 1, key.length - lastSlash - 1)
   }
+}
+
+/// The JVM classes of the enums the file declares.
+func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IEnum(decl) -> res.add(pkgName + "/" + decl.name, true)
+      case _ -> ()
+    }
+  }
+  res
 }
 
 /// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
@@ -9779,7 +9811,6 @@ pub func codegenPackageWithSigsSeeded(
   val pkgName = segmentsToJvmPath(file.packageDecl.path.segments)
   val funcsClass = pkgName
   indexByRefCallees(funcSigs)
-  val tirEnv = tirEnvOfPackage(tir, pkgName, funcSigs)
 
   // #6124: whether THIS FILE has `import Std.String` in scope — see
   // `FuncCtx.importsStdString`.  Computed once per file and threaded through
@@ -9818,6 +9849,15 @@ pub func codegenPackageWithSigsSeeded(
   val opaqueTypes: Map[String, Bool] = newMap()
   collectFileOpaque(file, pkgName, opaqueTypes)
   addSeededOpaqueClasses(externTypes, opaqueTypes)
+  val tirEnv = tirEnvOfPackage(
+    tir,
+    pkgName,
+    funcSigs,
+    caseFields,
+    opaqueTypes,
+    moduleVals,
+    ownEnumClasses(file, pkgName)
+  )
 
   val fns: List[LFunc] = newList()
   val items: List[LPackageItem] = newList()

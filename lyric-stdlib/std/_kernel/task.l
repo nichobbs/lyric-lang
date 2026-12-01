@@ -121,6 +121,7 @@ package Std.Task
 import Std.Core
 import Std.Errors
 import Std.CollectionsHost
+import Std.TimeHost
 
 @axiom("System.Threading.Tasks.Task is safe to use from several threads at once, as its .NET documentation states")
 @sendable
@@ -132,7 +133,11 @@ extern type CancellationToken = "System.Threading.CancellationToken"
 
 @axiom("System.Threading.CancellationTokenSource is safe to use from several threads at once, as its .NET documentation states")
 @sendable
-extern type CancellationTokenSource = "System.Threading.CancellationTokenSource"
+extern type BclCancellationTokenSource = "System.Threading.CancellationTokenSource"
+
+@axiom("System.Threading.Tasks.TaskCompletionSource is safe to use from several threads at once, as its .NET documentation states")
+@sendable
+extern type TaskCompletionSource = "System.Threading.Tasks.TaskCompletionSource"
 
 extern type AsyncLocal[T] = "System.Threading.AsyncLocal`1"
 
@@ -148,6 +153,15 @@ pub func noCancellation(): CancellationToken {
   CancellationToken.None
 }
 
+/// A cancellation source: the BCL source `inner` that tokens observe, plus,
+/// for a deadline source, the source `driverStop` that ends the deadline
+/// timer chain (`armDeadlineTick`) when the source is cancelled or disposed.
+@experimental
+pub record CancellationTokenSource {
+  inner: BclCancellationTokenSource
+  driverStop: Option[BclCancellationTokenSource]
+}
+
 /// Create a fresh `CancellationTokenSource`.  Pass its token
 /// (`source.token()`) into cancellable async operations; call
 /// `source.cancel()` when you want them to abort.  Sources own
@@ -155,19 +169,97 @@ pub func noCancellation(): CancellationToken {
 /// }` or use `withScope` for automatic cleanup.
 @experimental
 pub func makeCancelSource(): CancellationTokenSource {
-  CancellationTokenSource.new()
+  CancellationTokenSource(inner = BclCancellationTokenSource.new(), driverStop = None)
 }
 
-/// Same as `makeCancelSource` but auto-cancels the resulting
-/// source after `ms` milliseconds — convenient for deadline-
-/// shaped scopes.  Routes through the `(int millisecondsDelay)`
-/// constructor overload.  The BCL timer runs on a millisecond tick clock, so
-/// the token can read as cancelled a few milliseconds before `ms` have
-/// elapsed on a high-resolution clock (#9419); the JVM and native kernels
-/// compare against the monotonic clock and never fire early.
+// `Cancel` and `Dispose` throw once their source was disposed, which a timer
+// callback that lost the race with `disposeSource` must not turn into a fault.
+func cancelQuietly(target: in BclCancellationTokenSource): Unit {
+  try {
+    target.Cancel()
+  } catch Exception {
+    val _ = 0
+  }
+}
+
+func disposeQuietly(source: in BclCancellationTokenSource): Unit {
+  try {
+    source.Dispose()
+  } catch Exception {
+    val _ = 0
+  }
+}
+
+@axiom("System.Threading.CancellationTokenRegistration is a plain value the BCL hands back from Register")
+extern type CancellationTokenRegistration = "System.Threading.CancellationTokenRegistration"
+
+/// `CancellationToken.Register(Action)` — run `action` when the token is
+/// cancelled, at once (on the caller) if it already is.  The `Action`
+/// parameter is bridged through `@externTarget` (D122); the hint is needed
+/// because a delegate parameter cannot be metadata-scored (F0027).
+@externInstance
+@externTarget("System.Threading.CancellationToken.Register")
+func tokenRegister(token: in CancellationToken, action: in () -> Unit): CancellationTokenRegistration = ()
+
+// The BCL's own timers (`CancellationTokenSource(int)`, `Task.Delay`,
+// `Task.Wait(int)`) run on a millisecond tick clock and can fire up to a few
+// milliseconds before the deadline as the monotonic clock measures it
+// (#9419).  Every timer here (a deadline source, `delay`, `delayWithCancel`)
+// therefore arms a BCL timer (`tick`) only as a wake-up: when it fires,
+// `onDeadline` runs only if the monotonic clock shows `deadlineNanos` has
+// passed, and otherwise a fresh tick is armed for what is left.  Cancelling
+// `stop` (the timer's owner was cancelled or disposed first) disposes the
+// pending tick, which stops its timer, and ends the chain; nothing holds a
+// thread while it waits.
+func armDeadlineTick(onDeadline: in () -> Unit, stop: in BclCancellationTokenSource, deadlineNanos: in Long): Unit {
+  val left = hostMillisUntilDeadline(deadlineNanos)
+  if left <= 0 {
+    onDeadline()
+  } else {
+    // `stop` can be disposed at any moment (`disposeSource`, `cancelDelay`), and reading
+    // `stop.Token` then throws; this runs on a timer thread, where an escaping exception
+    // ends the process, so a disposed `stop` ends the chain instead.
+    try {
+      val tick = BclCancellationTokenSource.new(left)
+      val onTick: () -> Unit = { -> onDeadlineTick(onDeadline, stop, deadlineNanos, tick) }
+      val _a = tokenRegister(tick.Token, onTick)
+      val onStop: () -> Unit = { -> disposeQuietly(tick) }
+      val _b = tokenRegister(stop.Token, onStop)
+    } catch Exception {
+      val _ = 0
+    }
+  }
+}
+
+func onDeadlineTick(
+  onDeadline: in () -> Unit,
+  stop: in BclCancellationTokenSource,
+  deadlineNanos: in Long,
+  tick: in BclCancellationTokenSource,
+): Unit {
+  disposeQuietly(tick)
+  if not stop.IsCancellationRequested {
+    armDeadlineTick(onDeadline, stop, deadlineNanos)
+  }
+}
+
+/// Same as `makeCancelSource` but auto-cancels the resulting source once
+/// `ms` milliseconds have elapsed on the monotonic clock: the token never
+/// reads as cancelled before then, on every target.  A non-positive `ms`
+/// is an already-elapsed deadline.  The deadline is armed before this
+/// returns; `cancelSource` or `disposeSource` stops its timer.
 @experimental
 pub func makeCancelSourceTimeout(ms: in Int): CancellationTokenSource {
-  CancellationTokenSource.new(ms)
+  val deadline = hostDeadlineAfterMs(ms)
+  val inner = BclCancellationTokenSource.new()
+  if ms <= 0 {
+    inner.Cancel()
+    return CancellationTokenSource(inner = inner, driverStop = None)
+  }
+  val stop = BclCancellationTokenSource.new()
+  val cancelInner: () -> Unit = { -> cancelQuietly(inner) }
+  armDeadlineTick(cancelInner, stop, deadline)
+  return CancellationTokenSource(inner = inner, driverStop = Some(stop))
 }
 
 // =====================================================================
@@ -177,7 +269,23 @@ pub func makeCancelSourceTimeout(ms: in Int): CancellationTokenSource {
 /// same token (BCL semantics).
 @experimental
 pub func sourceToken(source: in CancellationTokenSource): CancellationToken {
-  source.Token
+  source.inner.Token
+}
+
+func stopDriver(source: in CancellationTokenSource): Unit {
+  match source.driverStop {
+    case Some(stop) -> {
+      try {
+        stop.Cancel()
+      } catch Exception {
+        // already disposed: the timer chain has ended.
+        val _ = 0
+      }
+    }
+    case None -> {
+      val _ = 0
+    }
+  }
 }
 
 /// Request cancellation.  Idempotent: subsequent calls are no-ops.
@@ -187,14 +295,24 @@ pub func sourceToken(source: in CancellationTokenSource): CancellationToken {
 /// resume point).
 @experimental
 pub func cancelSource(source: in CancellationTokenSource): Unit {
-  source.Cancel()
+  stopDriver(source)
+  source.inner.Cancel()
 }
 
-/// Release the source's unmanaged resources.  Always safe to
-/// call after the source's last consumer has resumed.
+/// Release the source's unmanaged resources and stop its deadline timer.
+/// Always safe to call after the source's last consumer has resumed.
 @experimental
 pub func disposeSource(source: in CancellationTokenSource): Unit {
-  source.Dispose()
+  stopDriver(source)
+  match source.driverStop {
+    case Some(stop) -> {
+      stop.Dispose()
+    }
+    case None -> {
+      val _ = 0
+    }
+  }
+  source.inner.Dispose()
 }
 
 // =====================================================================
@@ -220,21 +338,43 @@ pub func throwIfCancelled(token: in CancellationToken): Unit {
 // =====================================================================
 // Cancellable delay.
 // =====================================================================
-/// `Task.Delay(ms)` — non-cancellable timer.  Pre-Phase-C
-/// callers continue to use this; the SM will suspend until `ms`
-/// elapses.
+/// A timer that completes after `ms` milliseconds, never before: the BCL's
+/// `Task.Delay(ms)` can complete a few milliseconds early (#9419), so this
+/// completes a `TaskCompletionSource` from `armDeadlineTick` instead.  The
+/// SM will suspend until `ms` elapses; a non-positive `ms` is already done.
 @experimental
 pub func delay(ms: in Int): Task {
-  Task.Delay(ms)
+  val tcs = TaskCompletionSource.new()
+  val stop = BclCancellationTokenSource.new()
+  val complete: () -> Unit = { -> completeDelay(tcs, stop) }
+  armDeadlineTick(complete, stop, hostDeadlineAfterMs(ms))
+  tcs.Task
 }
 
-/// `Task.Delay(ms, token)` — cancellable timer.  When the token
-/// is cancelled before the timer fires, the awaiting state
-/// machine resumes with `OperationCanceledException` (caught as
-/// `Exception` on the Lyric side).  Phase C / D-progress-068.
+func completeDelay(tcs: in TaskCompletionSource, stop: in BclCancellationTokenSource): Unit {
+  val _ = tcs.TrySetResult()
+  disposeQuietly(stop)
+}
+
+func cancelDelay(tcs: in TaskCompletionSource, stop: in BclCancellationTokenSource): Unit {
+  val _ = tcs.TrySetCanceled()
+  disposeQuietly(stop)
+}
+
+/// `delay(ms)` that ends early, cancelled, when `token` is cancelled:
+/// the awaiting state machine resumes with `OperationCanceledException`
+/// (caught as `Exception` on the Lyric side).  Phase C / D-progress-068.
 @experimental
 pub func delayWithCancel(ms: in Int, token: in CancellationToken): Task {
-  Task.Delay(ms, token)
+  val tcs = TaskCompletionSource.new()
+  val stop = BclCancellationTokenSource.CreateLinkedTokenSource(token)
+  val complete: () -> Unit = { -> completeDelay(tcs, stop) }
+  val cancel: () -> Unit = { -> cancelDelay(tcs, stop) }
+  val _r = tokenRegister(stop.Token, cancel)
+  if not stop.IsCancellationRequested {
+    armDeadlineTick(complete, stop, hostDeadlineAfterMs(ms))
+  }
+  tcs.Task
 }
 
 // =====================================================================
@@ -530,8 +670,17 @@ func waitTaskMs(t: in Task, timeoutMs: in Int): Bool = ()
 pub func runActionWithin(action: in () -> Unit, timeoutMs: in Int): Bool
   requires: timeoutMs >= 0
 {
+  val deadline = hostDeadlineAfterMs(timeoutMs)
   val t = taskRunWithCancel(action, noCancellation())
-  return waitTaskMs(t, timeoutMs)
+  var done = waitTaskMs(t, timeoutMs)
+  while not done {
+    val left = hostMillisUntilDeadline(deadline)
+    if left <= 0 {
+      return false
+    }
+    done = waitTaskMs(t, left)
+  }
+  return true
 }
 
 /// Run `f` on a BCL thread-pool thread and block the calling thread
