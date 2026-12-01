@@ -21015,6 +21015,15 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
               decl = Some(value = f)
               isMember = true
             }
+            // A member `impl I for P` gives a protected type `P` is lowered as `P.name.__inner`, like its own entries:
+            // the AST path's wrapper takes the lock and calls it.
+            if parts.length == 3 and parts[2] == "__inner" and im.pkg == u.pkgName and im.owner == parts[0] and im.name == parts[1] and f.params.count == arity and ctx.protectedRecNames.containsKey(u.pkgName + "." + im.owner) {
+              decl = Some(value = f)
+              isMember = true
+              if typeHasBarrierMember(input, im.pkg, im.owner) {
+                maps.notifyFns.add(f.sym.id, true)
+              }
+            }
           }
         }
         case Some(n) -> {

@@ -776,7 +776,9 @@ func unsupported(c: in LCtx, why: in String): Val {
 
 /// A construct `--target native` rejects with a diagnostic of its own (`code`, positioned at `sp`): the build
 /// reports it instead of falling back to the AST path, which would raise the same error.  Only a refusal the
-/// AST lowering also makes belongs here; a construct it might lower stays `unsupported`.
+/// AST lowering also makes belongs here; a construct it might lower stays `unsupported`.  It is read after the
+/// whole body is lowered, so a function that also records an ordinary problem earlier and returns before that
+/// point falls back, and the AST path raises the error; once the AST path is gone, such an early return must raise it.
 func refuse(c: in LCtx, code: in String, sp: in Lex.Span, why: in String): Val {
   val msg = "error[" + code + "] " + toString(sp.startPos.line) + ":" + toString(sp.startPos.column) + ": " + why
   c.hard.add(msg)
