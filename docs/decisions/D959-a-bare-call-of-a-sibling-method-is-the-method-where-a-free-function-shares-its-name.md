@@ -11,3 +11,7 @@ In a record, impl or protected-type body, a bare call `probe()` where the enclos
 ## Tests
 
 `tir_build_self_test.l`: a bare call shadowed by a sibling method is a call of the method (the callee takes `self`); the existing sibling-call cases are unchanged. `self_method_call_self_test.l` and the JVM `self_method_call_jvm_self_test.l` keep pinning the run-time behaviour.
+
+## Consequences
+
+The JVM TIR lowering no longer falls back for this shape (D945, D946 kept it on the AST path until the builder recorded the method): its guard, and the per-function sibling-method names it read (`siblings`, `siblingMethods`, `methodNames`), are removed, and `scripts/ci/jvm-via-tir/shadows.l` now requires every function, including the bare call, to lower from TIR.

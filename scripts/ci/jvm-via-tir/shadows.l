@@ -1,7 +1,6 @@
-//! shadows.l - the shapes of record methods and `impl` members the TIR lowering leaves to the AST lowering
-//! (docs/70 phase 4b, D945, D946): a bare call that a sibling method shadows (#9577) and an interface call next to it, which
-//! still lowers.  `jvm-via-tir-e2e.sh` builds it both ways and requires the same output and the
-//! fallbacks it names.
+//! shadows.l - a bare call that a sibling method shadows (#9577, D959) and an interface call next to it: a record method
+//! `probe` and a free function `probe`, called as `probe()` in the record's body, is the method (the method wins), and
+//! both lower from TIR.  `jvm-via-tir-e2e.sh` builds it both ways and requires the same output.
 package ShadowsViaTirJvm
 
 import Std.Core

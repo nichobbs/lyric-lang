@@ -91,8 +91,6 @@ pub record TirLowerEnv {
   /// member, or the members of two `impl`s): the code generator's `<class>#<method>` registry keeps one signature for
   /// the name, so a call of it is not linked from TIR.
   dupMethods: Map[String, Bool] = newMap()
-  /// The names of the methods each type of the unit declares (its body and its `impl`s), by `Pkg::Owner`.
-  methodNames: Map[String, List[String]] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -358,22 +356,12 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     entries.add(en.sym.id, en)
   }
   val dup: Map[String, Bool] = newMap()
-  val names: Map[String, List[String]] = newMap()
   val seen: Map[String, Bool] = newMap()
   for id in mapKeys(unit.names) {
     match mapGet(unit.names, id) {
       case Some(k) -> match tirMethodKey(k) {
         case Some(m) -> {
           val mk = m.pkg + "::" + m.owner + "::" + m.name
-          val ok = m.pkg + "::" + m.owner
-          match mapGet(names, ok) {
-            case Some(ns) -> ns.add(m.name)
-            case None -> {
-              val ns: List[String] = newList()
-              ns.add(m.name)
-              names.add(ok, ns)
-            }
-          }
           if seen.containsKey(mk) {
             dup.add(mk, true)
           } else {
@@ -395,8 +383,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
     lookups = lookups,
-    dupMethods = dup,
-    methodNames = names
+    dupMethods = dup
   )
 }
 
@@ -758,9 +745,6 @@ record LCtx {
   /// The labels some live jump targets (or that code reaches by an exception-table entry): in code after a return, a throw
   /// or a jump, only these start live code again.
   targets: Map[String, Bool]
-  /// The names of the other methods of the record the function is a method of: a bare call of one of these names is the
-  /// method, which the TIR callee table does not yet say (#9577).
-  siblings: List[String] = newList()
   /// The `out` and `inout` parameters, by local id: the JVM type of the place each refers to.  The parameter's slot holds
   /// a `Lyric$Ref$<K>`, read through `get()` and written through `set(v)`.
   refParams: Map[Int, JvmType] = newMap()
@@ -2222,16 +2206,6 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         )
         return
       }
-      match keyOfSym(c.env, sym) {
-        case Some(k) -> match tirTopLevelFn(k) {
-          case Some(n) -> if n.pkg == c.env.pkg and c.siblings.contains(n.name) {
-            fail(c, "a call of a free function a sibling method shadows (#9577)")
-            return
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
       match calleeFor(c, sym, args.count) {
         case None -> fail(
           c,
@@ -3649,20 +3623,6 @@ func showTy(env: in TirLowerEnv, t: in Ty): String {
   }
 }
 
-/// The names of the methods declared in the body and the `impl`s of the type `sym` is a method of.
-func siblingMethods(env: in TirLowerEnv, sym: in SymbolId): List[String] {
-  match keyOfSym(env, sym) {
-    case None -> newList()
-    case Some(key) -> match tirMethodKey(key) {
-      case None -> newList()
-      case Some(me) -> match mapGet(env.methodNames, me.pkg + "::" + me.owner) {
-        case Some(ns) -> ns
-        case None -> newList()
-      }
-    }
-  }
-}
-
 func hasBarrier(fn: in TFnDecl): Bool {
   match fn.barrier {
     case Some(_) -> true
@@ -3711,8 +3671,7 @@ pub func lowerTirFunctionAs(
     nextLabel = [0],
     failures = newList(),
     loops = newList(),
-    targets = newMap(),
-    siblings = if isMethod { siblingMethods(env, fn.sym) } else { newList() }
+    targets = newMap()
   )
   val ptys: List[JvmType] = newList()
   var selfSeen = false
