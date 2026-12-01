@@ -24387,7 +24387,9 @@ func collectGenericIfaceSlots(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
                 any = true
                 match sg.params[pi].mode {
                   case Tir.TMIn -> ()
-                  case _ -> byRef = true
+                  case _ -> {
+                    byRef = true
+                  }
                 }
               }
               ps.add(isSelf)
