@@ -2998,6 +2998,47 @@ test "a bare call of a sibling method is called on the enclosing method's self" 
   assertBuildsAndVerifies(pb, 2, "Acc.m and viaSibling")
 }
 
+/// The arguments of the first call among the statements of the block `e`.
+func firstCallArgsOfBlock(e: in TExpr): Option[List[TArg]] {
+  match e.kind {
+    case XBlock(stmts, _) -> {
+      for st in stmts {
+        match st.kind {
+          case TsExpr(x) -> match x.kind { case XCall(_, args) -> return Some(value = args); case _ -> () }
+          case _ -> ()
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+test "an inout argument's place carries the argument's source span (#9605)" {
+  val pb = packageOf(
+    "package App\nfunc bump(x: inout Int): Unit { x = x + 1 }\nfunc f(): Int {\n  var n = 1\n  bump(n)\n  n\n}\n"
+  )
+  assertEqualInt(pb.built, pb.total, "builds")
+  var seen = false
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> match firstCallArgsOfBlock(b) {
+        case Some(args) -> match args[0] {
+          case TArgInout(pl) -> {
+            seen = true
+            assertEqualInt(pl.span.startPos.line, 5, "on the call's line")
+            assertEqualInt(pl.span.startPos.column, 8, "at the argument's column")
+          }
+          case _ -> assertTrue(false, "an inout argument")
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  assertTrue(seen, "the call was found")
+}
+
 test "a value passed to a host object parameter is boxed, an Int to a small host integer narrows (D597)" {
   val head = "package App\nextern type Obj = \"System.Object\"\nextern type Conv = \"System.Convert\"\n"
   val st = buildFirstFnMsil(head + "func f(): Bool {\n  Obj.Equals(42, 42)\n}\n")
