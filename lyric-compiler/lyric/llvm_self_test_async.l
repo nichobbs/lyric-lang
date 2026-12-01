@@ -769,8 +769,12 @@ test "an async interface method takes a bare Self argument through an interface 
   val src = "package T\n" + "interface Joiner {\n" + "  async func join(self: in Self, other: in Self): Int\n" + "}\n" +
     "ref record Cell {\n  var w: Int\n}\n" +
     "record Val {\n  v: Int\n}\n" +
-    "impl Joiner for Cell {\n" + "  async func join(self: in Cell, other: in Cell): Int = self.w * 10 + other.w\n" + "}\n" +
-    "impl Joiner for Val {\n" + "  async func join(self: in Val, other: in Val): Int = self.v * 10 + other.v\n" + "}\n" +
+    "impl Joiner for Cell {\n" +
+    "  async func join(self: in Cell, other: in Cell): Int = self.w * 10 + other.w\n" +
+    "}\n" +
+    "impl Joiner for Val {\n" +
+    "  async func join(self: in Val, other: in Val): Int = self.v * 10 + other.v\n" +
+    "}\n" +
     "async func run(p: in Joiner, q: in Joiner): Int {\n  await p.join(q)\n}\n" +
     "func main(): Int {\n  await run(Cell(w = 2), Cell(w = 3)) + await run(Val(v = 1), Val(v = 4))\n}\n"
   val r = compileAndRunAsan(src)
@@ -780,7 +784,9 @@ test "an async interface method takes a bare Self argument through an interface 
 test "an async interface method that returns Self is refused with N0007 (not an obscure slot error)" {
   val src = "package T\n" + "interface Stepper {\n" + "  async func again(self: in Self): Self\n" + "}\n" +
     "ref record Cell {\n  var w: Int\n}\n" +
-    "impl Stepper for Cell {\n" + "  async func again(self: in Cell): Cell = Cell(w = self.w + 1)\n" + "}\n" +
+    "impl Stepper for Cell {\n" +
+    "  async func again(self: in Cell): Cell = Cell(w = self.w + 1)\n" +
+    "}\n" +
     "async func run(p: in Stepper): Int {\n  val q = await p.again()\n  1\n}\n" +
     "func main(): Int {\n  await run(Cell(w = 2))\n}\n"
   assertNativeCodegenPanics(src, "an async method that returns Self is not supported", "async Self result")
