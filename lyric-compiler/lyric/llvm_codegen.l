@@ -537,7 +537,7 @@ record Ctx {
   /// own at one argument list (N0007), and the vtables waiting to fill them.
   genericIfaceSlots: Map[String, List[String]] = newMap()
   /// The bare-`Self` facts of each interface method's signature, by method symbol (#9551): a generic slot has no layout row.
-  ifaceSelfFacts: Map[Int, LlvmTir.TirSelfFacts] = newMap()
+  ifaceSelfFacts: Map[String, LlvmTir.TirSelfFacts] = newMap()
   pendingGenericVts: List[PendingGenericVt] = newList()
   genericDeclPkg: Map[String, String]
   caseToGenericUnion: Map[String, String]
@@ -20242,7 +20242,7 @@ func tirUnitMaps(
                                   ifaceId = ifaceId,
                                   slot = -1,
                                   name = mname,
-                                  selfFacts = match mapGet(ctx.ifaceSelfFacts, id) {
+                                  selfFacts = match mapGet(ctx.ifaceSelfFacts, info.key + "." + mname) {
                                     case Some(f) -> f
                                     case None -> LlvmTir.TirSelfFacts()
                                   }
@@ -20793,7 +20793,7 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
                   // The slot receives the interface value's box as `self`: the thunk reads the record out of it and
                   // calls the instance with the record and the remaining arguments.
                   val thunkName = fname + ".vthunk"
-                  val sf = match mapGet(ctx.ifaceSelfFacts, r.method.id) {
+                  val sf = match mapGet(ctx.ifaceSelfFacts, ik + "." + mname) {
                     case Some(f) -> f
                     case None -> LlvmTir.TirSelfFacts()
                   }
@@ -24364,43 +24364,56 @@ func nonGenericVtableSigs(idecl: in InterfaceDecl): List[FunctionSig] {
   sigs
 }
 
+/// Record which parameters (receiver aside) and whether the result of the interface method `iface.name` that has type
+/// parameters of its own are a bare `Self` (#9551): its vtable slots have no layout row to say so.  `ifaceSelfFacts` is
+/// keyed `<interface>.<method>`.
+func noteGenericMethodSelf(
+  ctx: in Ctx,
+  iface: in String,
+  name: in String,
+  generics: in Option[GenericParams],
+  params: in List[Param],
+  ret: in Option[TypeExpr],
+): Unit {
+  if not isSome(generics) {
+    return
+  }
+  val ps: List[Bool] = newList()
+  var byRef = false
+  var any = false
+  for prm in withoutExplicitSelf(params) {
+    val isSelf = isBareSelfTypeExpr(prm.ty)
+    if isSelf {
+      any = true
+      match prm.mode {
+        case PMIn -> ()
+        case _ -> {
+          byRef = true
+        }
+      }
+    }
+    ps.add(isSelf)
+  }
+  val retSelf = match ret { case Some(r) -> isBareSelfTypeExpr(r); case None -> false }
+  if any or retSelf {
+    ctx.ifaceSelfFacts.add(iface + "." + name, LlvmTir.TirSelfFacts(params = ps, ret = retSelf, byRefSelf = byRef))
+  }
+}
+
 /// The vtable slots for the methods with type parameters of their own that the program calls through an interface
 /// (N0007): one per distinct `(method, closed type arguments)` row of `Tir.Mono`'s table, in the table's order,
 /// keyed by the interface.  A generic interface instance keeps none (its generic methods stay refused).
 func collectGenericIfaceSlots(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
   for u in units {
-    for tu in u.tir {
-      for ent in tu.pkg.symbols {
-        match ent.sig {
-          case None -> ()
-          case Some(sg) -> if not ctx.ifaceSelfFacts.containsKey(ent.sym.id) {
-            val ps: List[Bool] = newList()
-            var byRef = false
-            var any = false
-            var pi = 1
-            while pi < sg.params.count {
-              val isSelf = match sg.params[pi].ty {
-                case Tir.TParam(_, ix) -> ix == Tir.selfParamIndex()
-                case _ -> false
-              }
-              if isSelf {
-                any = true
-                match sg.params[pi].mode {
-                  case Tir.TMIn -> ()
-                  case _ -> {
-                    byRef = true
-                  }
-                }
-              }
-              ps.add(isSelf)
-              pi = pi + 1
-            }
-            val retSelf = match sg.ret {
-              case Tir.TParam(_, ix) -> ix == Tir.selfParamIndex()
-              case _ -> false
-            }
-            if any or retSelf {
-              ctx.ifaceSelfFacts.add(ent.sym.id, LlvmTir.TirSelfFacts(params = ps, ret = retSelf, byRefSelf = byRef))
+    for idecl in u.interfaces {
+      match idecl.generics {
+        case Some(_) -> ()
+        case None -> {
+          for mem in idecl.members {
+            match mem {
+              case IMSig(sg) -> noteGenericMethodSelf(ctx, u.pkgName + "." + idecl.name, sg.name, sg.generics, sg.params, sg.ret)
+              case IMFunc(fn) -> noteGenericMethodSelf(ctx, u.pkgName + "." + idecl.name, fn.name, fn.generics, fn.params, fn.ret)
+              case _ -> ()
             }
           }
         }
