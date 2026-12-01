@@ -44,6 +44,30 @@ check_fixture() {
   echo "$name: outputs identical and as specified"
 }
 
+# check_fallbacks <name> <expected output (printf format)> <fallback reason fragment>...
+# Like check_fixture for a program with functions that must stay on the AST path: the output is the AST path's and the
+# census names each fragment as the reason of a fallback.
+check_fallbacks() {
+  local name="$1" expected="$2"
+  shift 2
+  local src="scripts/ci/jvm-via-tir/$name.l"
+  "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null
+  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
+  cat "$work/$name.census.txt"
+  java -jar "$work/$name.ast.jar" > "$work/$name.ast.out"
+  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
+  diff -u "$work/$name.ast.out" "$work/$name.tir.out"
+  local frag
+  for frag in "$@"; do
+    grep -q "^  fallback: .*$frag" "$work/$name.census.txt" || {
+      echo "::error::$name: expected a fallback for '$frag'"
+      exit 1
+    }
+  done
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: outputs identical, as specified, and the fallbacks are the expected ones"
+}
+
 # Scalar functions (docs/70 phase 4b, D932): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\n'
 # Strings (D933): literals, `+`, comparison, `length`, `toString`, `println`.
@@ -72,6 +96,12 @@ check_fixture methods "7 of 7" '7\n21\n21\n10\n110\n'
 check_fixture impls "6 of 6" '12\n37\n22\n50\n'
 # A `Unit` value in an erased slot (D946): `Ok(())`.
 check_fixture unitok "4 of 4" 'ok\nbad\n'
+# Generic functions (D947): `Tir.Mono` under the JVM policy instantiates them; the instances are lowered from TIR.
+check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
+# `String` methods and integer bit operations (D948).
+check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23\n44\n200\n'
+# What stays on the AST path (D945, D946): a bare call a sibling method shadows (#9577).
+check_fallbacks shadows '2\n1\n205\n' 'sibling method shadows'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

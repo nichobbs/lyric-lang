@@ -17,3 +17,7 @@ The code generator's `<class>#<method>` registry holds one signature per name, s
 ## A `Unit` value in an erased slot
 
 Lowering `impl` members brought `return Ok(())` into the TIR path, which exposed a bug of the erasure lowering (D931): a `Unit` value pushes nothing, so `CvErase` of one left the constructor without its argument (a stackmap underflow). `CvErase` of a `Unit` value now stores `null`, as the AST lowering does, and `CvUnerase` of one pops the stored reference. `scripts/ci/jvm-via-tir/unitok.l` pins it.
+
+## Implicit receivers
+
+An `impl` member written without a `self` parameter (`func base(): Int`) has the receiver as the first parameter of its TIR declaration and as the first argument of every call, but its key spells no parameter for it. A call is linked by the registry's descriptor arity (the receiver plus the descriptor's parameters), not by the key's. `scripts/ci/jvm-via-tir/shadows.l` pins the bare call a sibling method shadows (#9577), which stays on the AST path.
