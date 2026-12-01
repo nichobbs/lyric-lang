@@ -19339,7 +19339,7 @@ func tirIfaceLayout(info: in NIfaceInfo): LlvmTir.TirIfaceLayout {
       }
     }
     match info.methodAsyncElem[i] {
-      case Some(_) -> if anyByRef or anySelf or anySelfByRef { plain = false }
+      case Some(_) -> if anyByRef or info.methodRetIsSelf[i] or anySelfByRef { plain = false }
       case None -> ()
     }
     val selfParams: List[Bool] = newList()

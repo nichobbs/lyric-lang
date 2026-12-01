@@ -6692,6 +6692,16 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     }
     sbi = sbi + 1
   }
+  if m.retIsSelf and isSome(m.asyncElem) {
+    return refuseVia(
+      c,
+      viaIface,
+      "N0007",
+      e.span,
+      "native codegen failed: Lyric.LlvmCodegen: interface method '." + m.name + "' on '" + il.key +
+        "' is not yet lowerable for --target native: an async method that returns Self is not supported (its task result cannot be reboxed)"
+    )
+  }
   if not m.plain {
     return unsupported(c, "the interface method " + m.name)
   }
