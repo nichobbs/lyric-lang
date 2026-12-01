@@ -801,6 +801,13 @@ func refuse(c: in LCtx, code: in String, sp: in Lex.Span, why: in String): Val {
   Val(ty = NI32, value = NUndef(ty = NI32))
 }
 
+/// The N0007 text for an interface method the native lowering cannot dispatch yet: one spelling for every refusal
+/// of a call through an interface value.
+pub func ifaceNotLowerableMessage(methodName: in String, ifaceKey: in String, why: in String): String {
+  "native codegen failed: Lyric.LlvmCodegen: interface method '." + methodName + "' on '" + ifaceKey +
+    "' is not yet lowerable for --target native: " + why
+}
+
 /// The message of `N0023`: an `out`/`inout` `Self` argument of a call through an interface value that the call
 /// cannot pass on (#8252).
 pub func selfByRefThroughIfaceMessage(methodName: in String, paramName: in String, why: in String): String {
@@ -6751,8 +6758,11 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         viaIface,
         "N0007",
         e.span,
-        "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
-          "' is not yet lowerable for --target native: a method with type parameters of its own that takes an out or inout Self is deferred (#9551)"
+        ifaceNotLowerableMessage(
+          mr.name,
+          il.key,
+          "a method with type parameters of its own that takes an out or inout Self is deferred (#9551)"
+        )
       )
     }
     val selfIdx = mr.selfFacts.params
@@ -6801,8 +6811,7 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       viaIface,
       "N0007",
       e.span,
-      "native codegen failed: Lyric.LlvmCodegen: interface method '." + m.name + "' on '" + il.key +
-        "' is not yet lowerable for --target native: an async method that returns Self is not supported (its task result cannot be reboxed)"
+      ifaceNotLowerableMessage(m.name, il.key, "an async method that returns Self is not supported (its task result cannot be reboxed)")
     )
   }
   if not m.plain {
