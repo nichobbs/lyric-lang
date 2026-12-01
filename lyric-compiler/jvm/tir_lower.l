@@ -150,7 +150,9 @@ func paramCount(params: in String): Int {
   n
 }
 
-/// Reads a top-level function's DefPath key; `None` for the key of a type, a member or anything else.
+/// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
+/// type's body (an instance method of its class, lowered by a different path of the AST lowering), an `impl` member or
+/// anything else.
 pub func tirTopLevelFn(key: in String): Option[TirFnName] {
   match Str.indexOf(key, "::") {
     case None -> None
@@ -1551,7 +1553,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
 /// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
 /// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
 /// parameter count must agree with the key's).
-func calleeFor(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   match mapGet(c.env.callees, sym.id) {
     case Some(cl) -> Some(value = cl)
     case None -> match keyOfSym(c.env, sym) {
@@ -1562,7 +1564,7 @@ func calleeFor(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
           None
         } else {
           match c.env.lookups.callee(dottedToPath(n.pkg) + "/" + n.name) {
-            case Some(cl) -> if cl.params.count == n.arity { Some(value = cl) } else { None }
+            case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
             case None -> None
           }
         }
@@ -1579,7 +1581,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call of a generic function")
         return
       }
-      match calleeFor(c, sym) {
+      match calleeFor(c, sym, args.count) {
         case None -> fail(
           c,
           "a call of a function the code generator does not know: " +
@@ -2915,7 +2917,9 @@ pub func tirTryFunction(
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.name == declName and n.arity == arity { found.add(f) }
+        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity {
+          found.add(f)
+        }
         case None -> ()
       }
       case None -> ()
