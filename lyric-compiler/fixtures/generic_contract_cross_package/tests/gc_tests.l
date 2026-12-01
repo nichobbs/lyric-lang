@@ -69,3 +69,12 @@ test "a standard library generic keeps its contract in a consumer (#9571, the St
   val copy: buffer[Int] = fromSlice(items)
   assertEqualInt(copy.length, 3, "fromSlice")
 }
+
+test "a clause naming result and old(..) survives the contract metadata round trip" {
+  assertEqualInt(bumped(4, "x"), 5, "satisfied")
+  assertPanicsWith(
+    "old and result in a restored generic",
+    "PostconditionViolated: Gc.Lib.stalled",
+    { -> val _ = stalled(4, "x") }
+  )
+}
