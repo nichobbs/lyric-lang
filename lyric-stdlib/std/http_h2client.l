@@ -755,12 +755,18 @@ func h2cMapTcpError(e: in TcpError): H2DialError {
 /// otherwise; the socket is closed on every failure path).
 ///
 /// The reader runs on its own thread (`Std.HttpServerHost.startTask`) until the
-/// connection closes; `h2Close` ends it. Calls may be started and driven from
+/// connection closes; `h2Close` ends it. Dialling raises the dotnet thread
+/// pool minimum (`ensureThreadCapacity`), so tasks the caller starts next are
+/// not queued behind the reader. Calls may be started and driven from
 /// any number of threads.
 @experimental
 pub func h2Connect(target: in H2Target, opts: in H2ClientOptions): Result[H2ClientConnection, H2DialError]
   requires: h2ClientOptionsValid(opts)
 {
+  // The reader parks one thread for the connection's life; on dotnet that is a
+  // pool thread, and a pool still at its default minimum would make the
+  // caller's next task wait for the pool's slow injection (#9514).
+  ensureThreadCapacity(1)
   val transport = match target {
     case H2Plain(host, port) -> {
       match hostConnect(host, port, opts.connectTimeoutMs) {
