@@ -3383,12 +3383,8 @@ pub func pipeCheckAndMono(
   for rc in toRecheck {
     rechecked.add(rc.specName, true)
   }
-  // The same holds for one that carries contracts: the elaborator copied each clause into the body as an assertion,
-  // and a clause's lowering sites (a buffer's `result.length`) exist only in a check of the specialisation, whatever
-  // the signature's shape (#9571).
   for fs in monoRes0.foreignSpecs {
-    val carriesContracts = opts.contractsEnabled and fs.specDecl.contracts.count > 0
-    if not rechecked.containsKey(fs.specName) and (carriesContracts or specMentionsUnsigned(fs.specDecl)) {
+    if not rechecked.containsKey(fs.specName) and specMentionsUnsigned(fs.specDecl) {
       rechecked.add(fs.specName, true)
       toRecheck.add(fs)
     }
@@ -3462,7 +3458,7 @@ func elaboratedGenericKey(d: in FunctionDecl): String {
 /// checker) appended: the source another package specialises (D928, #9466).  Elaboration runs per package before mono, so
 /// a consumer that specialised the checked source got no check in its copy.
 pub func pipeWithElaboratedGenerics(checked: in SourceFile, elaborated: in List[Item]): SourceFile {
-  if elaborated.count == 0 or isStdlibOrigin(Str.joinList(".", checked.packageDecl.path.segments)) {
+  if elaborated.count == 0 {
     return checked
   }
   val byKey: Map[String, Item] = newMap()
@@ -3510,9 +3506,6 @@ pub func pipeAddElaboratedGenericFuncs(
   pkgImports: in List[String],
   dest: in List[FunctionDecl],
 ): Unit {
-  if isStdlibOrigin(pkgName) {
-    return
-  }
   val carried: List[FunctionDecl] = newList()
   pipeAddGenericFuncs(pipeWithElaboratedGenerics(checked, elaborated).items, pkgName, pkgImports, true, false, carried)
   for d in carried {
@@ -3522,13 +3515,10 @@ pub func pipeAddElaboratedGenericFuncs(
 
 /// `list` with the generic functions the package `pkgName` declared replaced by `replacements`, at the place the first
 /// of them held.  Mono merges the imported functions by name and the first wins, so the replacement keeps the order the
-/// raw copies had.  The standard library's packages keep theirs.
+/// raw copies had.
 pub func pipeReplacePackageGenerics(
   list: in List[FunctionDecl], pkgName: in String, replacements: in List[FunctionDecl]
 ): Unit {
-  if isStdlibOrigin(pkgName) {
-    return
-  }
   val kept: List[FunctionDecl] = newList()
   var placed = false
   for d in list {
@@ -3553,13 +3543,6 @@ pub func pipeReplacePackageGenerics(
   for k in kept {
     list.add(k)
   }
-}
-
-/// The standard library's own generics are specialised unchecked: the `buffer[T]` functions' `ensures: result.length == ...`
-/// evaluate false in a consumer's specialisation though the lengths are right (#9571), so enforcing them would break
-/// every consumer.  The packages of a project, restored packages and the ecosystem libraries are enforced.
-func isStdlibOrigin(origin: in String): Bool {
-  origin == "Std" or Str.startsWith(origin, "Std.")
 }
 
 /// The contracts of another package's generic function, enforced in each of its specialisations
