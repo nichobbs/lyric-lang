@@ -37197,12 +37197,13 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
             // any declared return type) and leaves nothing on the stack; push
             // retTy's zero/default value before `ret` so the JIT doesn't fault
             // with InvalidProgramException on an empty-stack `ret` (#5652).
-            // Mirrors the FBBlock arm above via the same helper, but skips its
-            // MObject-boxing arm (unreachable here: this arm previously never
-            // coerced anything, so widening it beyond the MVoid case is out of
-            // scope for this fix).
-            if exprTailTy == MVoid and retTy != MVoid {
-              pushDefaultValueMsil(cctx, fctx, insns, retTy)
+            // The tail value is also coerced to the declared return exactly as
+            // the FBBlock arm does: an `object` result (a call through an
+            // interface to a method with type parameters of its own, whose
+            // erased `U` is instantiated at `Int`) is unboxed, not returned as
+            // the boxed reference (#9533).
+            if retTy != MVoid {
+              coerceTrailingToRetMsil(cctx, fctx, insns, exprTailTy, retTy)
             }
             // The inverse direction (#6511's `mqKernelClose` ReturnVoid): a
             // `Unit`-returning EXPRESSION body whose trailing expression still
@@ -37799,8 +37800,8 @@ func lowerMethodBodyTailMsil(
       val exprTailTy = lowerExprMsil(cctx, fctx, insns, e)
       popEnumHintMsil(fctx)
       popCollExpect(fctx)
-      if exprTailTy == MVoid and retTy != MVoid {
-        pushDefaultValueMsil(cctx, fctx, insns, retTy)
+      if retTy != MVoid {
+        coerceTrailingToRetMsil(cctx, fctx, insns, exprTailTy, retTy)
       }
       // Mirror of lowerFuncMsil's FBExpr arm (#6511 ReturnVoid): a `Unit`-
       // returning expression body whose trailing expression pushed a value
