@@ -11,7 +11,7 @@
 //! A short-circuit right-hand side, a branch of an `if` or `match` and a guard evaluate conditionally, so their
 //! own preludes stay inside them (as blocks).  A `while` condition containing an `await` becomes a `loop` that
 //! evaluates it on each turn.  An assignment to a field or an element binds the target's operands, then the
-//! value.  A lambda or `spawn` body is a deferred computation and is not entered.
+//! value.  A lambda or `spawn` body is a deferred computation and is not entered; a quantifier's `where` and body are never evaluated.
 package Lyric.Tir.AwaitHoist
 
 import Std.Core
@@ -47,7 +47,8 @@ func hLocal(c: in HCtx, ty: in Ty): LocalDecl {
   LocalDecl(id = LocalId(id = n), name = "__lyric_hoist_" + toString(n), ty = ty, mutable = false)
 }
 
-/// Whether `e` contains an `await` that runs as part of evaluating it: not inside a lambda or a `spawn`.
+/// Whether `e` contains an `await` that runs as part of evaluating it: not inside a lambda or a `spawn`, and not inside a
+/// quantifier, which ranges over a type and is never evaluated as code (docs/01, W0002).
 func hasAwait(e: in TExpr): Bool {
   val found: List[Bool] = newList()
   found.add(false)
@@ -60,6 +61,8 @@ func awaitPre(x: in TExpr): Option[TExpr] {
   match x.kind {
     case XLambda(_, _, _) -> Some(value = x)
     case XSpawn(_) -> Some(value = x)
+    case XForall(_, _, _) -> Some(value = x)
+    case XExists(_, _, _) -> Some(value = x)
     case _ -> None
   }
 }
@@ -110,7 +113,8 @@ func spineOf(e: in TExpr): Option[Spine] {
       for a in args {
         match a {
           case TArgIn(v) -> ops.add(v)
-          case _ -> ()
+          case TArgOut(p) -> addPlaceOps(ops, p)
+          case TArgInout(p) -> addPlaceOps(ops, p)
         }
       }
       Some(value = Spine(ops = ops, rebuild = { xs: List[TExpr] -> rebuildCall(callee, args, xs) }))
@@ -148,6 +152,35 @@ func spineOf(e: in TExpr): Option[Spine] {
   }
 }
 
+/// The sub-expressions a place evaluates ahead of the access, in order: a field's receiver, an element's receiver
+/// and index.  A local or a global has none.  `rebuildPlace` takes the same operands in the same order and count: a
+/// new place kind needs an arm in both.
+func addPlaceOps(ops: in List[TExpr], p: in TPlace): Unit {
+  match p.kind {
+    case PlField(recv, _) -> ops.add(recv)
+    case PlIndex(recv, idx, _) -> {
+      ops.add(recv)
+      ops.add(idx)
+    }
+    case _ -> ()
+  }
+}
+
+/// `p` with the operands `addPlaceOps` listed replaced by `xs` from `at`; the number it takes is added to `used`.
+func rebuildPlace(p: in TPlace, xs: in List[TExpr], at: in Int, used: in List[Int]): TPlace {
+  match p.kind {
+    case PlField(_, f) -> {
+      used[0] = used[0] + 1
+      TPlace(ty = p.ty, kind = PlField(recv = xs[at], field = f))
+    }
+    case PlIndex(_, _, how) -> {
+      used[0] = used[0] + 2
+      TPlace(ty = p.ty, kind = PlIndex(recv = xs[at], idx = xs[at + 1], how = how))
+    }
+    case _ -> p
+  }
+}
+
 func rebuildCall(callee: in Callee, args: in List[TArg], xs: in List[TExpr]): TExprKind {
   var i = 0
   val cl: Callee = match callee { case Indirect(_) -> { i = 1; Indirect(fnValue = xs[0]) }; case _ -> callee }
@@ -158,7 +191,18 @@ func rebuildCall(callee: in Callee, args: in List[TArg], xs: in List[TExpr]): TE
         res.add(TArgIn(value = xs[i]))
         i = i + 1
       }
-      case _ -> res.add(a)
+      case TArgOut(p) -> {
+        val used: List[Int] = newList()
+        used.add(0)
+        res.add(TArgOut(place = rebuildPlace(p, xs, i, used)))
+        i = i + used[0]
+      }
+      case TArgInout(p) -> {
+        val used: List[Int] = newList()
+        used.add(0)
+        res.add(TArgInout(place = rebuildPlace(p, xs, i, used)))
+        i = i + used[0]
+      }
     }
   }
   XCall(callee = cl, args = res)
