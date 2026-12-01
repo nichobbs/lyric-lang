@@ -71,6 +71,13 @@ for target in dotnet jvm; do
   "$lyric_bin" test --manifest lyric-compiler/fixtures/enum_type_name_collision/lyric.toml --target "$target" > /tmp/enum-type-name-collision.$target.log 2>&1 \
     && echo "PASS" || { echo "FAIL"; cat /tmp/enum-type-name-collision.$target.log; exit 1; }
 done
+# A requires/ensures clause on a generic function of another package is
+# enforced in the consumer's specialisation on both targets (D928, #9484).
+for target in dotnet jvm; do
+  echo "=== test generic_contract_cross_package fixture --target $target ==="
+  "$lyric_bin" test --manifest lyric-compiler/fixtures/generic_contract_cross_package/lyric.toml --target "$target" > /tmp/generic-contract-cross-package.$target.log 2>&1 \
+    && echo "PASS" || { echo "FAIL"; cat /tmp/generic-contract-cross-package.$target.log; exit 1; }
+done
 # examples/agent/basics.l is the canonical-idioms reference agents copy from
 # (#7606): it must keep compiling and printing the same output on both targets.
 expected_basics=$'double 5 = 10\norder total: 1500 cents\nactive: amy, zoe\nrange: 1 to 9'

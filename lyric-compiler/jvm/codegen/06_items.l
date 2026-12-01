@@ -627,6 +627,32 @@ func resolveParamsFuncAlias(aliasTargets: in Map[String, TypeExpr], params: in L
   resolved
 }
 
+// A by-reference parameter typed as a constructible generic record (`c: inout Cell[String]`) is read from its place
+// as the erased `Object`, so a field access through it named `java/lang/Object` (#9466).  Narrow the value to the
+// record's class and rebind the name to a fresh slot of it, carrying the reference bookkeeping, as
+// `emitSelfParamChecksJvm` does for `Self` and pass 3 does for an `in` parameter (#6691).
+func narrowHolderRecordParam(
+  ctx: in FuncCtx,
+  insns: in List[LInsn],
+  p: in Param,
+  valueSlot: in Int,
+  refSlot: in Int,
+  elemTy: in JvmType,
+): Unit {
+  match recordParamClassOf(p.ty, ctx) {
+    case Some(cls) -> {
+      val narrowedTy = JRef(className = cls)
+      insns.add(LAload(slot = valueSlot))
+      insns.add(LCheckcast(className = cls))
+      val narrowed = allocSlot(ctx, p.name, narrowedTy)
+      emitStore(insns, narrowed, narrowedTy)
+      ctx.refParamSlot.add(narrowed, refSlot)
+      ctx.refParamElemType.add(narrowed, elemTy)
+    }
+    case None -> ()
+  }
+}
+
 // Allocate JVM local slots for a static (free) function's parameters, set up
 // `out`/`inout` parameter bindings, and emit the entry-prologue read of each
 // (#1763, D183).  Parameter slots are allocated first, in declaration order,
@@ -692,6 +718,7 @@ pub func setupStaticParamSlotsAndHolders(
     insns.add(LAload(slot = hs))
     emitRefGet(ctx, insns, elemTy)
     emitStore(insns, valueSlot, elemTy)
+    narrowHolderRecordParam(ctx, insns, params[holderIdx[hi]], valueSlot, hs, elemTy)
     hi = hi + 1
   }
   // Pass 3 (#6691): for every plain `in`-mode parameter whose declared type
@@ -788,6 +815,7 @@ pub func setupInstanceParamSlotsAndHolders(
     insns.add(LAload(slot = hs))
     emitRefGet(ctx, insns, elemTy)
     emitStore(insns, valueSlot, elemTy)
+    narrowHolderRecordParam(ctx, insns, params[holderIdx[hi]], valueSlot, hs, elemTy)
     hi = hi + 1
   }
   // #6691: see `setupStaticParamSlotsAndHolders`'s matching pass 3 — a

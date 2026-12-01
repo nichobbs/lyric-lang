@@ -827,6 +827,7 @@ func runMiddleEnd(
   buildInterface: in Bool = false,
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
+  genericItemsOut: in List[Item] = newList(),
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   tirInterner: in List[DefPathInterner] = newList(),
 ): Option[SourceFile] {
@@ -847,6 +848,7 @@ func runMiddleEnd(
     buildInterface,
     calleesOut,
     depDefaults,
+    genericItemsOut,
     TirLower.viaTirRequested(),
     tirOut,
     tirInterner
@@ -915,6 +917,7 @@ func jvmMiddleEndOptions(
   buildInterface: in Bool = false,
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
+  genericItemsOut: in List[Item] = newList(),
   wantTir: in Bool = false,
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   sharedInterner: in List[DefPathInterner] = newList(),
@@ -937,7 +940,7 @@ func jvmMiddleEndOptions(
     methodCallAritiesOut = aritiesOut,
     calleeSitesOut = calleesOut,
     typeArgCalleesOut = newMap(),
-    genericItemsOut = newList(),
+    genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
     primitiveArrays = true,
@@ -4591,13 +4594,14 @@ pub func compileProjectToJarBundledWithRestored(
   val userCallArities: Map[String, Int] = newMap()
   val userCallees: Map[String, String] = newMap()
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
+  val userGenerics: List[Item] = newList()
   val userTirOut: List[TirBuild.PackageBuild] = newList()
   val userTirCensus = TirLower.newTirCensus()
   val userTirInterner: List[DefPathInterner] = newList()
   if TirLower.viaTirRequested() {
     userTirInterner.add(newDefPathInterner())
   }
-  match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, userFile), importedPkgs, allMonoFuncs, allTemplates, true, userPkgLabel, userPkgFiles, userChecked, userRecvClasses, userCallArities, Some(value = weaveTypeIndex), unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""), contractsEnabled, false, sink, jvmIterResolver(hostIterIx), userIface, true, calleesOut = userCallees, depDefaults = projDepDefaults, tirOut = userTirOut, tirInterner = userTirInterner) {
+  match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, userFile), importedPkgs, allMonoFuncs, allTemplates, true, userPkgLabel, userPkgFiles, userChecked, userRecvClasses, userCallArities, Some(value = weaveTypeIndex), unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""), contractsEnabled, false, sink, jvmIterResolver(hostIterIx), userIface, true, calleesOut = userCallees, depDefaults = projDepDefaults, tirOut = userTirOut, tirInterner = userTirInterner, genericItemsOut = userGenerics) {
     case Some(f) -> {
       // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
       // that call-site resolution in `codegenPackageInto` can find them.  The
@@ -4673,8 +4677,20 @@ pub func compileProjectToJarBundledWithRestored(
       // call site, producing a NoSuchMethodError for a phantom static method
       // (#4600).  `collectFileCtors` first-wins-guards the same way.
       collectFileCtors(f, ctorReg)
+      // The package's generics carry its elaborated checks for the packages and the contract that specialise them
+      // (D928, #9466).
+      val userCheckedFile = if userChecked.count > 0 { userChecked[0] } else { userFile }
+      val userElaborated: List[FunctionDecl] = newList()
+      pipeAddElaboratedGenericFuncs(
+        userCheckedFile,
+        userGenerics,
+        dottedPath(userFile.packageDecl.path),
+        pipeOriginImportsOf(userFile.imports),
+        userElaborated
+      )
+      pipeReplacePackageGenerics(allMonoFuncs, dottedPath(userFile.packageDecl.path), userElaborated)
       val (fContractName, fContractData) = contractZipEntry(
-        if userChecked.count > 0 { userChecked[0] } else { userFile },
+        pipeWithElaboratedGenerics(userCheckedFile, userGenerics),
         f,
         dottedPath(f.packageDecl.path),
         jarVersion
@@ -4775,11 +4791,12 @@ pub func compileProjectToJarBundledWithRestored(
       val siblingCallArities: Map[String, Int] = newMap()
       val siblingCallees: Map[String, String] = newMap()
       val siblingIface: List[IfaceBuild.IfaceOutcome] = newList()
+      val siblingGenerics: List[Item] = newList()
       // Stdlib contracts are always enabled (#7748);
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics) {
         case Some(ff) -> {
           // #7502: register THIS bundled/sibling package's own
           // derive-synthesised free functions (`Point.fromJson`, `Point.
@@ -4834,8 +4851,18 @@ pub func compileProjectToJarBundledWithRestored(
           // a merely-referenced stdlib package (isProjectPkg == false) never
           // does, matching `Msil.Bridge`'s `embedLyricContract` scope.
           if isProjectPkg {
+            val siblingCheckedFile = if siblingChecked.count > 0 { siblingChecked[0] } else { f }
+            val siblingElaborated: List[FunctionDecl] = newList()
+            pipeAddElaboratedGenericFuncs(
+              siblingCheckedFile,
+              siblingGenerics,
+              pkgName,
+              pipeOriginImportsOf(f.imports),
+              siblingElaborated
+            )
+            pipeReplacePackageGenerics(allMonoFuncs, pkgName, siblingElaborated)
             val (ffContractName, ffContractData) = contractZipEntry(
-              if siblingChecked.count > 0 { siblingChecked[0] } else { f },
+              pipeWithElaboratedGenerics(siblingCheckedFile, siblingGenerics),
               ff,
               pkgName,
               jarVersion
