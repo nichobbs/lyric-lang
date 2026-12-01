@@ -3966,7 +3966,17 @@ func byRefArgCopy(c: in LCtx, place: in TPlace, copyIn: in Bool, copyOuts: in Li
     case PlIndex(recv, idx, how) -> match how {
       case IkArray -> if isHeapArray(c, recv.ty) {
         heapArrayElemCopy(c, recv, idx, copyIn, copyOuts)
-      } else match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
+      } else {
+        inlineArrayElemCopy(c, recv, idx, copyIn, copyOuts)
+      }
+      case _ -> byRefArg(c, place)
+    }
+    case _ -> byRefArg(c, place)
+  }
+}
+
+func inlineArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
+  match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
         case Some(p) -> {
           val name = "elem.tmp" + toString(c.ticker.count + 1)
           c.ticker.add(0)
@@ -3980,10 +3990,6 @@ func byRefArgCopy(c: in LCtx, place: in TPlace, copyIn: in Bool, copyOuts: in Li
           NArg(ty = NPtr(pointee = p.ty), value = NLocal(name = name))
         }
         case None -> NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
-      }
-      case _ -> byRefArg(c, place)
-    }
-    case _ -> byRefArg(c, place)
   }
 }
 
