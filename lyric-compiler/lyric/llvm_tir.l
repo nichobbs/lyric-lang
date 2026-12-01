@@ -6462,9 +6462,33 @@ record SelfCell {
 /// own); the implementing method assigns the cell like any `inout` place, releasing the object it replaces, and
 /// `finishSelfCells` boxes whatever the cell holds after the call and stores it into the caller's place.  None when the
 /// place is not of the interface type.
-func selfCellArg(c: in LCtx, il: in TirIfaceLayout, place: in TPlace, pending: in List[SelfCell]): Option[NArg] {
+func selfCellArg(
+  c: in LCtx,
+  e: in TExpr,
+  il: in TirIfaceLayout,
+  m: in TirIfaceMethod,
+  argIdx: in Int,
+  place: in TPlace,
+  pending: in List[SelfCell],
+): Option[NArg] {
+  val before = c.problems.count
   val pa = byRefArg(c, place)
   if nTypeToIrString(pa.ty) != nTypeToIrString(NPtr(pointee = il.boxTy)) {
+    // A place `byRefArg` could not address already recorded its problem (the function falls back); only a place of
+    // another type than the interface is the diagnostic.
+    if c.problems.count == before {
+      refuse(
+        c,
+        "N0023",
+        e.span,
+        selfByRefThroughIfaceMessage(
+          m.name,
+          if argIdx - 1 < m.paramNames.count { m.paramNames[argIdx - 1] } else { "#" + toString(argIdx - 1) },
+          "which a call through an interface value passes only a place of that interface type (#8252); " +
+            "this argument is a place of another type, so declare it with the interface type"
+        )
+      )
+    }
     return None
   }
   val oldBox = tmp(c)
@@ -6646,18 +6670,11 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       }
       case TArgOut(place) -> {
         if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
-          match selfCellArg(c, il, place, selfCells) {
+          match selfCellArg(c, e, il, m, argIdx, place, selfCells) {
             case Some(na) -> vals.add(na)
-            case None -> return refuse(
+            case None -> return unsupported(
               c,
-              "N0023",
-              e.span,
-              selfByRefThroughIfaceMessage(
-                m.name,
-                if argIdx - 1 < m.paramNames.count { m.paramNames[argIdx - 1] } else { "#" + toString(argIdx - 1) },
-                "which a call through an interface value passes only a place of that interface type (#8252); " +
-                  "this argument is a place of another type, so declare it with the interface type"
-              )
+              "an out Self argument of the interface method " + m.name + " that is not a place of the interface type"
             )
           }
         } else {
@@ -6669,18 +6686,11 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       }
       case TArgInout(place) -> {
         if argIdx > 0 and argIdx <= m.selfByRef.count and m.selfByRef[argIdx - 1] {
-          match selfCellArg(c, il, place, selfCells) {
+          match selfCellArg(c, e, il, m, argIdx, place, selfCells) {
             case Some(na) -> vals.add(na)
-            case None -> return refuse(
+            case None -> return unsupported(
               c,
-              "N0023",
-              e.span,
-              selfByRefThroughIfaceMessage(
-                m.name,
-                if argIdx - 1 < m.paramNames.count { m.paramNames[argIdx - 1] } else { "#" + toString(argIdx - 1) },
-                "which a call through an interface value passes only a place of that interface type (#8252); " +
-                  "this argument is a place of another type, so declare it with the interface type"
-              )
+              "an inout Self argument of the interface method " + m.name + " that is not a place of the interface type"
             )
           }
         } else {
