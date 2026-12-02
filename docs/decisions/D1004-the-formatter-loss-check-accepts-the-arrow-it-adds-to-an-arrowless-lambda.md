@@ -10,4 +10,4 @@ The comparison now drops a `->` that directly follows a `{` on both sides (`drop
 
 ## Tests
 
-`fmt_self_test.l`: an arrowless lambda round-trips, formats as `{ -> e }` and is idempotent, also as a call argument; the loss check still refuses a changed arrow outside a brace lambda's head. `lyric fmt --write` over `scripts/ci/jvm-via-tir/closures.l` with the arrowless spelling that exposed the abort now succeeds and writes the canonical `{ -> n = n + 1 }`, which is what the fixture holds.
+`fmt_self_test.l`: an arrowless lambda round-trips, formats as `{ -> e }` and is idempotent, also as a call argument; the loss check still refuses a changed arrow outside a brace lambda's head. `scripts/ci/jvm-via-tir/closures.l` keeps the arrowless spelling that exposed the abort on purpose: it is the case the fix covers, and `lyric fmt --write` over it now succeeds and writes `{ -> n = n + 1 }`.
