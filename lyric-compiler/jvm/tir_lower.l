@@ -1771,7 +1771,11 @@ func lowerExceptionMember(c: in LCtx, member: in String, e: in TExpr): Unit {
 /// Whether `sym` is the top-level function `name` of the package `pkg`.
 func isStdFn(c: in LCtx, sym: in SymbolId, pkg: in String, name: in String): Bool {
   match keyOfSym(c.env, sym) {
-    case Some(k) -> match tirTopLevelFn(k) { case Some(n) -> n.pkg == pkg and n.name == name; case None -> false }
+    case Some(k) -> match tirTopLevelFn(k) {
+      case Some(n) -> n.pkg == pkg and
+        (n.name == name or (n.isInstance and Str.startsWith(n.name, name + "__")))
+      case None -> false
+    }
     case None -> false
   }
 }
@@ -2972,13 +2976,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
-      if typeArgs.count == 1 and args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newList") {
+      if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newList") {
         emit(c, LNew(className = "java/util/ArrayList"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
         return
       }
-      if typeArgs.count == 2 and args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
+      if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
