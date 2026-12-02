@@ -301,8 +301,74 @@ func instantiateImpls(c: in MCtx): Unit {
     if instantiateIfaceMethods(c) {
       again = true
     }
+    if instantiateValueMembers(c) {
+      again = true
+    }
     drainWork(c)
   }
+}
+
+/// A value-generic type is specialised whole at each length it is used at (`Ring[3]`, D169): every member of an instance
+/// exists, not only the ones the program calls, so each non-generic member of an instance with a length argument is
+/// instantiated at the instance's arguments (the length parameter is a leading parameter of the member, D469).  True when
+/// it instantiated one that was not yet.
+func instantiateValueMembers(c: in MCtx): Bool {
+  if c.functionsOnly {
+    return false
+  }
+  var any = false
+  var k = 0
+  while k < c.instList.count {
+    val ii = c.instList[k]
+    k = k + 1
+    var hasLen = false
+    for a in ii.args {
+      match a {
+        case TLen(_) -> {
+          hasLen = true
+        }
+        case _ -> ()
+      }
+    }
+    val isType = match mapGet(c.entries, ii.origin.id) {
+      case Some(en) -> match en.kind { case TSkType -> true; case _ -> false }
+      case None -> false
+    }
+    if hasLen and isType {
+      val prefix = symKey(c, ii.origin) + "::"
+      val argKeys = tyKeys(c, ii.args)
+      for id in mapKeys(c.decls) {
+        match mapGet(c.decls, id) {
+          case Some(d) -> {
+            val key = symKey(c, d.sym)
+            if key.startsWith(prefix) and d.typeParams.count == ii.args.count and d.ownerParamCount == ii.args.count {
+              val rest = key.substring(prefix.length, key.length - prefix.length)
+              var open = rest.length
+              var i = 0
+              while i < rest.length and open == rest.length {
+                if rest.substring(i, 1) == "(" {
+                  open = i
+                }
+                i = i + 1
+              }
+              val dk = "vm:" + key + "[" + argKeys + "]"
+              if not rest.substring(0, open).contains("::") and not c.implDone.containsKey(dk) {
+                c.implDone.add(dk, true)
+                match instFn(c, d, ii.args) {
+                  case Some(_) -> {
+                    any = true
+                  }
+                  case None -> ()
+                }
+              }
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+  }
+  any
 }
 
 /// The name a function key spells: `get` of `App::Holder::get(Self)` and of `App::Box[T]::$impl[Int](Holder[T])::get(Box[T])`.
