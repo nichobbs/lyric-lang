@@ -1,4 +1,4 @@
-# The JVM lowers record-body methods, `impl` members, interface calls, generic functions, strings, lists and maps from TIR (docs/70 phase 4b, D945 to D949, D981, D982)
+# The JVM lowers record-body methods, `impl` members, interface calls, generic functions, strings, lists and maps from TIR (docs/70 phase 4b, D945 to D949, D981 to D983)
 
 - **Slice 13 (D945).** Instance methods declared in a record's body are lowered from TIR (`this` in slot 0, calls through `invokevirtual` resolved from the `<class>#<method>` registry), spliced into the record's class after `lowerRecord`. Generic records, `impl` members and interface methods are the next slices.
 - **Slice 14 (D946).** `impl` members (instance methods of the target class, bridges built from the same descriptor), interface-typed values, `CvUpcast`, and `invokeinterface` for non-generic interface calls; a `dupMethods` guard for method names two members of the unit share.
@@ -7,3 +7,4 @@
 - **Slice 17 (D949).** `List` values: host types map to their JVM class, `newList`, `count`/`add`/`set`/`removeAt`/`contains`, index reads and writes, `for` over a list, and `String` indexing.
 - **Slice 18 (D981).** `Map` values: `newMap`, `add`/`set`/`containsKey`/`containsValue`/`remove`/`count`, index reads and writes, as the `HashMap` calls of the AST lowering.
 - **Slice 19 (D982).** `out`/`inout` parameters, callee side: the parameter is a `Lyric$Ref$<K>` read through `get()` and written through `set(v)`; callers that pass by-reference arguments stay on the AST path.
+- **Slice 20 (D983).** `out`/`inout` arguments, caller side: a local passed by reference lives in a heap cell, a field is reached through its record, a by-reference parameter is passed on; the place-reference classes are synthesised by the TIR lowering and reach the package through `TirLowerEnv.emitted`.
