@@ -1,4 +1,4 @@
-//! lists.l - `List` values lowered from TIR on the JVM (docs/70 phase 4b, D949): construction, `add`, `set`, `removeAt`,
+//! lists.l - `List` values lowered from TIR on the JVM (docs/70 phase 4b, D949, D986): construction, literals, `add`, `set`, `removeAt`,
 //! `contains`, `count`, indexing, assignment to an index and `for` over a list, as the `ArrayList` the JVM backend represents it as.
 package ListsViaTirJvm
 
@@ -63,6 +63,11 @@ func names(): List[String] {
   ws
 }
 
+func literal(): Int {
+  val xs: List[Int] = [3, 4, 5]
+  sumList(xs)
+}
+
 func firstChar(s: in String): Char {
   s[0]
 }
@@ -76,4 +81,5 @@ func main(): Unit {
   Console.println(toString(edit()))
   Console.println(joinAll(names()))
   Console.println(toString(firstChar("xyz")))
+  Console.println(toString(literal()))
 }

@@ -43,6 +43,20 @@ else
   echo "$report"
 fi
 
+# The bundled packages (the standard library and dependencies, lowered from their own TIR): the package is dropped so a
+# reason counts once however many packages share it, and the counts are the packages' functions.
+bundled_report="$(grep -E '^  bundled fallback: ' "$log" \
+  | sed -E 's/^  bundled fallback: [^:]+: //; s/#-?[0-9]+/#N/g; s/ x [0-9]+$//' | sort | uniq -c | sort -rn || true)"
+bundled_lowered="$(grep -E '^jvm via-TIR bundled ' "$log" \
+  | sed -E 's/^jvm via-TIR bundled [^:]+: ([0-9]+) of ([0-9]+) .*/\1 \2/' \
+  | awk '{a += $1; b += $2} END {print a + 0 " of " b + 0}')"
+echo "=== JVM TIR fallbacks, bundled packages: $1 (functions lowered from TIR: $bundled_lowered) ==="
+if [ -z "$bundled_report" ]; then
+  echo "none"
+else
+  echo "$bundled_report"
+fi
+
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo "### JVM TIR fallbacks: \`$1\` ($lowered lowered from TIR)"
@@ -59,7 +73,7 @@ fi
 if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
-if [ -n "$report" ] && [ "${LYRIC_TIR_FALLBACK_STRICT:-0}" = "1" ]; then
+if { [ -n "$report" ] || [ -n "$bundled_report" ]; } && [ "${LYRIC_TIR_FALLBACK_STRICT:-0}" = "1" ]; then
   echo "::error::$1 has functions on the AST path (strict mode; unset LYRIC_TIR_FALLBACK_STRICT to report without failing)"
   exit 1
 fi

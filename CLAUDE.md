@@ -93,7 +93,7 @@ backing entry's id.
 - `docs/68-structured-tasks-sketch.md` — structured-tasks sketch: a first-class `Task[T]` type for `spawn` handles (the checker types them as the callee's result today, which made generics over a handle specialise over the wrong type, nichobbs/lyric-lang#8026), `spawn` allowed only inside a `scope { }` with handles that cannot escape it (V0034/V0035), a small `Std.Task` API (`waitFor` bounded and repeatable, `isDone`, `cancel`, `awaitAll` for the `Promise.all` case, `awaitAny`), `runWithin` kept as the explicit abandon-on-timeout tool, per-backend lowering, and a migration path. Keeps §7.1's in-place await. _Partly implemented: `spawn` only inside a `scope` (V0034) shipped in D165 and the built-in `Task[T]` handle type (checker, mono, MSIL, JVM) in D166; the `Std.Task` API (`waitFor`, `isDone`, `cancel`, `awaitAll`), V0035 and the native backend are an unbacked sketch with open questions Q-TASK-001–008 (Q-TASK-003 resolved in D166)._
 - `docs/69-plugins.md` — plugin architecture without reflection: applications declare typed **plugin points** (host calls plugin) and **capabilities** (plugin calls host, optionally with a grant record whose `requires:` guards the host checks), plugins are `@plugin` records that implement points and hold capability clients, and `Lyric.PluginExpand` generates the codecs, clients, servers, dispatch and the plugin's `main`. Untrusted plugins run in **process mode** (JSON-RPC 2.0 over stdio; dotnet, JVM and native payloads) or **wasm mode** (a wasm32-wasi module under `wasmtime run` with no filesystem, environment or network); hosts use `Std.Plugin` on dotnet, the JVM and native; `lyric plugin pack|check|sdk` packs directory artifacts and generates C#, Java and TypeScript SDKs. Source generators (docs/40) are the first plugin point. _Accepted in D204 (which also moved the JSON-RPC peer into the stdlib); surface, protocol, encoding, artifacts and host API in D207 (with implementation notes); diagnostics K0000-K0014 plus load codes K0101-K0103. Protocol points (supervised `ProtocolSession`, routing through grants with `<C>As`, the LSP example in `examples/plugins/lsp`) and the `contributes[T] each`/`key` wire forms shipped in D228 (phase P4). Trusted in-process mode (§10, Q-PLG-009: no unloading) shipped in D231 (`Std.Plugin.Trusted`, `trusted` payloads, `--shape plugin`). WIT-typed components hosted in-process by wasmtime (§9.3, Q-PLG-001) shipped in D247 (phase P5): `--shape component` generation with a `plugin-type-hints` export, per-capability `<C>CallErrorWire` variants, K0013/K0014, `ComponentPayload` and `lyric plugin pack --targets component`, and `Std.PluginWasm.inProcessWasmRuntime()` (the `lyric-rt` `lyric_wasmhost` shim, which `dlopen`s libwasmtime 49) opted into through `PluginHostConfig.componentRuntime`; Windows hosts are #8542. Signing (Q-PLG-006) and per-application catalogues (Q-PLG-007) are specced in D248 and shipped (phases P7/P8; D263 narrows listing paths to printable ASCII, D264 the host surface, D265 the catalogue surface): `Std.Ed25519` (pure Lyric), `Std.PluginSign` (`plugin.sig`, `verifyArtifact`), load-time verification in `discoverPlugins` through `PluginHostConfig.trust` (K0105-K0110), `Std.Zip`, `Std.PluginCatalogue` (`updateCatalogue`, `installPlugin`, K0120-K0123), and `lyric plugin keygen`/`sign`/`verify`/`catalogue`/`install`/`pack --sign-key --zip`; restored (registry and git) source generators run from signed artifacts whose key id `lyric.lock` pins (D266)._
 - `docs/70-typed-ir-and-package-interfaces.md` — compiler restructure from the 2026-10 review of the "checker accepts, backend fails" bug class: per-file imports (the text merge of multi-file packages is replaced by separately parsed files; transitive D141 visibility removed in favour of `pub use`), one resolver (`Lyric.Resolve`) binding every name to a `SymbolId` from a stable `DefPath`, no wildcard type (`TyParam`/`TyInfer`, `TyError` only with a diagnostic, an I0001 gate), a typed IR (`Lyric.Tir`, verified after every pass) that the checker produces and every later stage consumes, declaration expansion (derives, weaving) before body checking, backends that lower TIR without inference or name lookup (ported native, JVM, MSIL), checked package interfaces (`Lyric.Iface`, deterministic binary, contracts/ranges/invariants as data, hidden exports, per-target linkage table) replacing synthesised-source contract metadata, and cross-package contracts (caller-side `__lyric_pre_<f>` checks blaming the caller and naming the callee's clause; the verifier's call rule over imported contracts). Assesses and declines plugins as the contract mechanism. _Accepted in D267; supersedes docs/45 phases 2-5, docs/19 §4 step 2 and §8, and D141's transitive rule. Phase 1 (checker strictness: T0211, T0212, qualified-type and receiver checks, LSP import origins, the `testdata/reject/` compile-fail corpus) shipped in D280; phases 2-6 open (§13); open questions Q-TIR-001–Q-TIR-005._
-- `docs/71-ecosystem-remediation-plan.md` — ecosystem library audit (2026-11-09) and phased remediation: compiler root causes behind broken backends, `stability` manifest field, removal of `NOT_IMPLEMENTED` backends from public APIs, conformance suites in `lyric-testing`, and extraction of SDK-bound backends to a separate repository. _Accepted in D552; phase 0 (docs) shipped, phase 1 (compiler fixes) in progress; open questions Q-ECO-001-Q-ECO-003._
+- `docs/71-ecosystem-remediation-plan.md` — ecosystem library remediation (audit of 2026-11-09, state as of 2026-12-02): compiler root causes behind broken backends (fixed), the `stability` manifest field, removal of `NOT_IMPLEMENTED` backends from public APIs, the conformance suites (the separate `lyric-conformance` package, D604) and the extraction of SDK-bound backends to `nichobbs/lyric-ecosystem`. _Accepted in D552; phases 0 to 2 done, phase 3 (mocks, JVM coverage) in progress, phase 4 (extraction) under way; Q-ECO-001 and Q-ECO-003 resolved, Q-ECO-002 open._
 - `docs/72-h2-client-role-plan.md` — plan for a CLIENT role on the pure-Lyric sans-IO `Std.HttpEngine.H2Conn` (a role flag on the existing FSM, 31 server-specific sites enumerated, the JVM record-arity constraint), client TLS with ALPN on the dotnet and JVM `Std.TcpHost` kernels, an `H2Client` driver, and on top of it a pure-Lyric gRPC client and JVM server that drop `Grpc.Net.Client`, `Grpc.AspNetCore` and grpc-java from `lyric-grpc`; ten slices with acceptance criteria. _Proposal (2026-11-17). Slice 1 shipped in D797: `H2Connection` has a client role (`newClientConnection`, `clientInitialBytes`, `openStream`, response and trailer events, client GOAWAY with `H2StreamUnprocessed`, role-gated Rapid Reset), pinned by `http_h2conn_client_tests.l` on dotnet and JVM. Slice 2 (D801) shipped the seeded property and fuzz suite `http_h2fuzz_tests.l` (frame codec, HPACK and `H2Conn` in both roles: chunking invariance, mutation fuzz, bounded work on adversarial input; deterministic from a logged seed, `LYRIC_H2_FUZZ_ITERS`/`LYRIC_H2_FUZZ_SEED` for long runs and replay, run by `scripts/ci/h2conn-tests.sh` and nightly by `stage2-self-test.yml`). Slice 3 (the `Std.Zip` gzip container, `gzipEncode`/`gzipDecode` with a bounded output, RFC 1952) shipped in D798. Slice 4 shipped in D799: `Std.TcpHost.hostConnectTls`/`hostUpgradeClientTls` with ALPN on dotnet, the JVM and native with one signature, `TlsClientTrust` moved to `Std.Tls`, the JVM client `SSLContext` in `Std.TlsClientContext` (shared with `Std.HttpHost`), and the portable `hostReadDeadline` (slice 4b). Slice 5 shipped in D800: `Std.HttpEngine.H2Client` (`lyric-stdlib/std/http_h2client.l`), the pure-Lyric client driver over `Std.TcpHost` and the `H2Conn` client role for h2c and TLS+ALPN on dotnet, the JVM and native (one lock per connection, a mailbox per call, reader-driven deadlines, flow control with consumer-paced window credit, cancel, GOAWAY, optional keepalive, close that interrupts a blocked read), tested in `http_h2client_tests.l` and against `nghttpd` in `http_h2client_interop_tests.l`, both run by `scripts/ci/h2conn-tests.sh`. Slice 6 shipped in D802 (the client half): `Grpc.Wire` and `Grpc.Client`, the pure-Lyric gRPC client on `H2Client` for dotnet and the JVM with a pooled channel (FIFO queue past `MAX_CONCURRENT_STREAMS`, GOAWAY replacement, idle close, reconnect backoff, one transparent retry), gzip, the status tables and `Grpc.openChannelWith`; the SDK kernels stay behind the `legacy-client` feature until slice 10. Slice 7 shipped in D803 (the `Std.Http` half and the gRPC client half): native `Std.Http` offers ALPN `h2,http/1.1` and hands an h2 connection to `H2Client` through `h2ConnectOn` (HTTP/1.1 otherwise, on the same connection; `HttpVersion.Http11` pins it; D605 deadline and cancel semantics kept, a 5 ms cancel latency over h2), and `lyric-grpc` builds and passes its client tests on native (`--no-default-features --features native`: 70 tests); the native gRPC server stays off: `--target native` has no exception unwinding (D-N-003), so `Grpc.Server`'s per-call handler panic isolation cannot hold there (slice 8 verified the rest of it builds and passes `wire`, `client_h2` and `server_connection` natively; the server tests are gated off native), tracked in #9408. Slice 8 shipped in D804: `Grpc.Server` (`lyric-grpc/src/server.l`), the dotnet h2c server of D287 made portable over `Std.HttpServerHost` and `Std.TcpHost`, replaces the grpc-java `Server` on the JVM (deleted), serves TLS (`Grpc.startHandleTlsAt`, `startTls`), decodes gzip requests under the 4 MiB bound, enforces `grpc-timeout` (`Grpc.requestTimeoutMs` for handlers) and isolates handler panics, tested by `server_h2_tests.l` (both targets) and against grpc-java and `Grpc.Net.Client` as independent clients. Slice 10 shipped in D806: the SDK kernels, `legacy-client`, the `dotnet`/`jvm`/`native` features and the `[nuget]`/`[maven]` tables are gone from `lyric-grpc` (`checkRateLimit` is the `Lyric.Resilience` token bucket on both targets), and the SDK peers and their tests live in `lyric-grpc/interop/`. Slice 9 shipped in D805: client-streaming and bidirectional calls on `Grpc.Client` (`openCall`, `sendMessage`, `halfClose`, `receiveMessage`, `cancelCall`) and `Grpc.Server` (`addClientStreaming`, `addBidiStreaming`: `next()` credits the stream window as it reads, so a handler that stops reading stalls the client at 64 KiB), tested by `streaming_tests.l` (both targets) and, in `lyric-grpc/interop/`, against `Grpc.Net.Client` (client) and grpc-java (client and server). All ten slices have shipped; the open follow-ups are the native gRPC server (#9408), a timed-wait primitive for `Std.HttpServerHost` (#9403) and the TLS and heuristic gaps in #9404, an ACK-flood budget in `H2Conn` (#9397)._
 - `docs/73-jvm-pure-lyric-server-plan.md` — plan for replacing the JVM `com.sun.net.httpserver` kernel and the Undertow bindings in `lyric-web` and `lyric-ws` with a shared pure-Lyric server driver over `Std.HttpEngine` and `Std.TcpHost`, so `Std.HttpServer`, `lyric-web` and `lyric-ws` are one code path on every target (native gains h2). Records that there is no shared driver today, that the JVM `Std.TcpHost` kernel (D611) needs hardening first, and the benchmark gate; slices S0 to S9. _S0 (baseline, gates and spikes, `benchmarks/http_server/`, `scripts/ci/http-server-benchmark.sh`) shipped in D780; S1 (`Std.TcpHost` fit for a server) in D621; S2 (`Std.HttpServerHost`, the per-target concurrency seam: `startTask`, `Mutex`, `Semaphore`, `runGuarded`, `WorkerSet`) in D786; S7a (`Ws.startServer` on the JVM is the pure-Lyric kernel over `Std.TcpHost`, D787; `Ws.Kernel.Jvm` stays for `Web.addWebSocket` until S7b); S3 (the shared driver `lyric-stdlib/std/http_server.l` (moved there from `_kernel/` once both platform kernels were gone), no extern, adopted by dotnet; stop contract, `tryNextContext`, per-target connection cap, the dotnet thread-per-connection defect fixed) in D788; S4 (the JVM `Std.HttpServer` is the shared driver, h1 and h2 over `Std.TcpHost`, mTLS, `takeConnection`; `_kernel_jvm/http_server.l` and the JDK `com.sun.net.httpserver` kernel deleted) in D789; S5 (native adopts it, the native kernel is deleted, native serves h2 and the full surface, the driver frees its locks and semaphores, per-connection TLS lock and `TCP_NODELAY` in lyric-rt) in D790; S6 (`lyric-web` serves through `Std.HttpServer` on every target, the Undertow kernel and lyric-web's `[maven]` table deleted, `Web.addWebSocket` over `takeConnection` on the JVM) in D791; S7b and S9 (`Ws.Kernel.Jvm`, `lyric-ws`'s `[maven]` table and every Undertow dependency in code, scripts and compiler fixtures deleted) in D796; S8 (`lyric-ws` hardening: a bounded outbound queue and write timeout D792, connection cap, handshake and idle timeouts D793, `Ws.startServerTls` D794; permessage-deflate decided out of scope and the Autobahn nightly deferred with its blockers, D795) shipped in part, so the plan is complete except S8's Autobahn nightly._
 
@@ -1064,13 +1064,17 @@ need direction and have nothing else productive to do**.  Specifically:
 These directories exist at the repo root alongside `bootstrap/`, `lyric/`,
 `lyric-stdlib/`, `book/`, and `docs/`:
 
-- `lyric-cache/` — `lyric-cache` library: in-memory and disk-backed
-  caching utilities (D-progress-225 / D056).
+- `lyric-cache/` — `lyric-cache` library: typed key-value cache with TTL
+  behind a `CacheStore` interface (`Lyric.Cache`). The in-process store is the
+  one in-tree backend and is a thread-safe protected type (#7457); `FunctionCache` and
+  `ItemCache` aspect templates. Redis and memcached are `Lyric.Cache.Redis` and
+  `Lyric.Cache.Memcached` in `lyric-ecosystem` (D056, D552).
 - `lyric-db/` — `lyric-db` library: typed SQL query helpers over
   `System.Data` (`Db.Kernel.Net`, Npgsql and Microsoft.Data.Sqlite) on
   `dotnet` and JDBC (`Db.Kernel.Jvm`, org.postgresql and org.xerial
   sqlite-jdbc) on `jvm`, selected by the exclusive `dotnet`/`jvm` features
-  (D-progress-225 / D056, #8932).
+  (D-progress-225 / D056, #8932). `targets = ["dotnet", "jvm"]`: no native
+  driver, so a native build fails with `F0054`/`F0055` (D603).
 - `lyric-health/` — `lyric-health` library: health-check endpoint
   and liveness/readiness probe helpers (D-progress-225 / D056).
 - `lyric-logging/` — `lyric-logging` library: structured logging
@@ -1115,21 +1119,24 @@ These directories exist at the repo root alongside `bootstrap/`, `lyric/`,
 - `lyric-mq/` — `lyric-mq` library: transport-agnostic message queue
   (`Lyric.Mq`). The reference backend is the in-process broker
   (`Mq.InMemory`: protected types, pure Lyric, identical on dotnet and the
-  JVM), reachable through `connect()`/`connectTo()`. RabbitMQ, Azure Service
-  Bus, SQS and Kafka are not part of the package (D552): they will be
-  separate packages that implement `MessageQueue`/`QueueConsumer` and run
-  `Testing.Conformance.Mq`; see `lyric-mq/README.md`.
+  JVM; it also passes its conformance suite on native), reachable through
+  `connect()`/`connectTo()`. Networked brokers are not part of the package
+  (D552): `Lyric.Mq.ActiveMq`, `Lyric.Mq.RabbitMq` and `Lyric.Mq.Sqs` in
+  `lyric-ecosystem` implement `MessageQueue`/`QueueConsumer` and run
+  `Testing.Conformance.Mq` from `lyric-conformance`; see `lyric-mq/README.md`.
   `MessageQueue`/`QueueConsumer`/`DeadLetterStore` interfaces; `Idempotent`
   and `DeadLetter` aspect templates.
 - `lyric-jobs/` — `lyric-jobs` library: background job scheduling
   (`Lyric.Jobs`). **`InProcessJobScheduler` is the one backend and is real
-  on both targets; the Hangfire, Quartz.NET and JVM Quartz backends
-  (`Jobs.connect*`, `NativeJobScheduler`) were removed from the API (D552),
-  see `lyric-jobs/README.md`**; `JobHandler`/`JobScheduler` interfaces;
+  on dotnet and the JVM and works on native (D604); the Hangfire, Quartz.NET
+  and JVM Quartz backends (`Jobs.connect*`, `NativeJobScheduler`) were removed
+  from the API (D552) and are `Lyric.Jobs.Hangfire`, `Lyric.Jobs.QuartzNet`
+  and `Lyric.Jobs.Quartz` in `lyric-ecosystem`, see `lyric-jobs/README.md`**; `JobHandler`/`JobScheduler` interfaces;
   `InProcessJobScheduler` for tests; `Retryable` and `Timed` aspects.
 - `lyric-mail/` — `lyric-mail` library: email sending (`Lyric.Mail`).
   SMTP via `System.Net.Mail` on `dotnet` and Jakarta Mail on `jvm`
-  (**implemented on both targets, #7462**); Amazon SES (v2, SigV4) and SendGrid (v3) are
+  (**implemented on both targets, #7462**; `targets = ["dotnet", "jvm"]`, no
+  native build, D603); Amazon SES (v2, SigV4) and SendGrid (v3) are
   pure-Lyric HTTPS clients over `Std.Http` on both targets; typed
   `EmailMessage`/`EmailAddress`/`Attachment`; `sendSimple`/`sendHtml`
   helpers.
@@ -1138,7 +1145,8 @@ These directories exist at the repo root alongside `bootstrap/`, `lyric/`,
   dotnet, the JVM and native (`Storage.Port`: the managed kernels behind
   `Result`s, a standard-library implementation on native; D604); the unimplemented S3 and Azure Blob
   factories were removed (D552, migration note in
-  `lyric-storage/README.md`); `StorageBucket` interface with
+  `lyric-storage/README.md`); S3, Azure Blob and GCS are `Lyric.Storage.S3`,
+  `Lyric.Storage.AzureBlob` and `Lyric.Storage.Gcs` in `lyric-ecosystem`; `StorageBucket` interface with
   put/get/delete/list/presignedUrl/exists; `AuditAccess` and
   `ValidateKey` aspects.
 - `lyric-auth/` — `lyric-auth` library: transport-agnostic authentication
@@ -1179,7 +1187,8 @@ These directories exist at the repo root alongside `bootstrap/`, `lyric/`,
   over plain HTTP and JSON on `Std.Http`/`Std.Json` (#5408), no native SDK —
   **tested on both targets against a fake `Std.HttpServer` engine
   (`tests/search_live_tests.l`), but neither backend has been driven against
-  a real cluster in CI (#8940), see `lyric-search/README.md`**;
+  a real cluster in CI (the `bodyText` defect of #8940 does not reproduce),
+  see `lyric-search/README.md`**;
   `SearchClient` interface with index/search/suggest/delete/createIndex.
 - `lyric-feature-flags/` — `lyric-feature-flags` library: runtime feature
   toggles (`Lyric.Flags`). Only an in-process `FlagStore` (`InProcessFlagStore`)
@@ -1195,15 +1204,25 @@ These directories exist at the repo root alongside `bootstrap/`, `lyric/`,
   parsing.
 - `lyric-testing/` — `lyric-testing` library: test helpers and mocks
   (`Lyric.Testing`, `targets = ["dotnet", "jvm"]`). `MockMailSender`, `MockStorageBucket`,
-  `MockMessageQueue`, `MockSessionStore`, `MockFlagStore`, `TestClock`;
-  `TestContext` factory; `assertOk`/`assertErr`/`assertSome`/`assertEq`/
+  `MockMessageQueue`, `MockQueueConsumer`, `MockSessionStore`, `MockFlagStore`,
+  `MockCacheStore`, `MockDbConnection`, `MockJobScheduler`, `MockSearchClient`,
+  `MockTranslationStore`, `TestClock` (a mock for the `lyric-ws` interfaces is
+  open, #8968); `TestContext` factory; `assertOk`/`assertErr`/`assertSome`/`assertEq`/
   `assertTrue`/`assertFalse` assertion helpers.
 - `lyric-conformance/` — `lyric-conformance` library (`Lyric.Conformance`):
   the conformance suites `Testing.Conformance` and `Testing.Conformance.Cache` /
   `.Flags` / `.Session` / `.Mq` / `.Storage` / `.Jobs` / `.Search`, split out of
   `lyric-testing` so they depend only on the interface packages and build for
   dotnet, the JVM and native (D604). `tests/conformance_tests.l` runs each
-  suite against its in-tree backend on every target.
+  suite against its in-tree backend on every target (the search suite only
+  against `MockSearchClient`, in `lyric-testing`).
+- **Moved out of this repository.** `lyric-lambda`, `lyric-aws-secrets` and
+  `lyric-aws-xray` live in `nichobbs/lyric-ecosystem` as `Lyric.Lambda`,
+  `Lyric.AwsSecrets` and `Lyric.AwsXRay` (D620, docs/35 keeps the design);
+  `@secretsManager`/`@parameterStore` still work through `Std.AnnotationMeta`
+  (D225). The Redis session backend is `Lyric.Session.Redis` there (D614).
+  Every other SDK-bound backend is a package of that repository too (docs/71,
+  D552, D561); do not add one here.
 - `lyric-gpu/` — `lyric-gpu` library: WebGPU compute and offscreen rendering for `--target native` over wgpu-native (`Gpu`; `Gpu.Kernel.Wgpu` is `lyric bindgen` output, never hand-edited). Examples `compute`, `triangle` and `quad` (golden images) run in CI on lavapipe via `scripts/ci/gpu-examples-e2e.sh`, and `window` (an SDL3 window with a wgpu surface, screenshot-checked under Xvfb) via `scripts/ci/gpu-window-e2e.sh` (D194, D196, D197, docs/67 G5).
 - `lyric-window/` — `lyric-window` library: SDL3 windows, input events, clipboard, timing and audio for `--target native` (`Window`; `Window.Kernel.Sdl` is `lyric bindgen` output, never hand-edited). SDL3 via pkg-config; CI builds the pinned release tarball (`scripts/ci/build-sdl3.sh`) and runs the headless demo (`scripts/ci/window-examples-e2e.sh`) (D195, docs/67 G4).
 - `lyric-gpu-window/` — `lyric-gpu-window` library: `GpuWindow.surfaceFor`, the one bridge from a `lyric-window` window to a `lyric-gpu` surface (X11, Wayland, Win32, and macOS through the window's `CAMetalLayer`; D317).
@@ -1214,6 +1233,18 @@ These directories exist at the repo root alongside `bootstrap/`, `lyric/`,
 - `lyric-game/` — `lyric-game` library: the deterministic core of 2D games (`Game.Clock` fixed timestep, `Game.Rng`, `Game.Input` frames, `Game.Replay` recordings, `Game.Inflate`/`Game.Image` PNG, `Game.Audio` WAV and mixer, `Game.Sprites`), buildable on every target, and `platform/` (`Game.Run`, native only: window, GPU and audio loop, headless `renderRecording`). The Breakout sample (`examples/breakout`) has a pure rules package tested with a checked-in recording and a native app; `scripts/ci/game-examples-e2e.sh` replays it headless and in an Xvfb window (D201, docs/67 G7).
 - `lyric-ui/native/` — the native `lyric-ui` host (D203, D268, docs/67 G10): `Lyric.Ui.Native.Core` (`Ui.Native.Theme`/`Client`/`Wrap`/`Layout`/`Interact`/`Access`, host-free, tests on every target; `Wrap` is the soft-wrapped text of text areas and the one line of single-line inputs, D268, D413, with UAX #14 breaking and UAX #9 bidirectional reordering, visual carets with affinity, and UAX #29 word movement from `lyric-unicode`'s `Unicode.LineBreak`, `Unicode.Bidi` and `Unicode.WordBreak`, D216, D372, D413; `Access` is the accessibility tree, roles, diffs and assistive-technology requests, D214, published through AccessKit by `lyric-access`, D376) and `host/` (`Ui.Native.Paint`, `Ui.Native.Run`: window loop and headless harness, `--target native`). `Ui.Native.Run.run(cfg, route)` takes the same `route` as the web and desktop hosts; `host/examples/customers` runs `examples/ui-customers` unchanged, and `scripts/ci/ui-native-e2e.sh` checks it against golden frames (including a Hebrew and Arabic text area) and in an Xvfb window.
 - `lyric-access/` — `lyric-access` library: accessibility for the native `lyric-ui` host through AccessKit (D376, docs/67 G10). `Access.Plan` (host-free, every target: node numbers, text runs, selections) and `platform/` (`--target native`: `Access.Kernel.Accesskit`, `lyric bindgen` output from accesskit-c 0.23.2, one file per OS, never hand-edited; `Access.Platform`, the AT-SPI, NSAccessibility and UI Automation adapters). Checked over AT-SPI by `scripts/ci/ui-native-e2e.sh` and through UI Automation by `scripts/ci/access-platform-e2e.sh`.
+- `lyric-forms/` — `lyric-forms` library (`experimental`): pure,
+  UI-independent form drafts, validation and field paths for `lyric-ui`
+  (docs/65 §11, D137).
+- `lyric-ui/` — `lyric-ui` library (`experimental`): the model-view-update UI
+  core, session driver and server-driven web and desktop hosts (docs/65, D137,
+  D139); its native host is `lyric-ui/native/` (above).
+- `lyric-mcp/` — `lyric-mcp` library (`experimental`): Model Context Protocol
+  client and server over `Std.JsonRpc`, revision `2026-07-28` (docs/62, docs/64).
+- `lyric-docker/` — `lyric-docker` library (`experimental`): Docker Engine API
+  client over Unix-socket `Std.Http` (docs/54).
+- `lyric-generator-sdk/` — `lyric-generator-sdk` library (`stable`): the API
+  package of the `SourceGenerator` plugin point (docs/40, docs/69, D207).
 - `lyric-vscode/` — VS Code extension (LSP client) for the Lyric language
   server (`docs/16-lsp-vscode-plan.md`).
 - `resolver/` — Java-side Maven resolver JAR that the self-hosted

@@ -240,9 +240,9 @@ artifacts must be built after it.
 8. Docs, book and progress records match the shipped state (CLAUDE.md sync rule).
 9. The v1.0 release notes state the limits decided in D548 and D549: native and
    wasm32 are outside the SemVer guarantee, UI and graphics libraries are
-   experimental, ecosystem backends that return `NOT_IMPLEMENTED` are listed
-   (link the library availability matrix), and cross-package contracts are not
-   enforced at 1.0.
+   experimental, the library availability matrix is linked (no backend returns
+   `NOT_IMPLEMENTED` any more: D552 removed them), and cross-package contracts
+   are not enforced at 1.0.
 
 ### Open decisions (owner: project lead)
 
@@ -256,11 +256,12 @@ Decided 2026-11-09 (D548):
 
 Decided 2026-11-09 (D549):
 
-- **Ecosystem libraries with `NOT_IMPLEMENTED` backends ship, labelled.**  Each
-  library's README and the library availability matrix in
-  `book/chapters/29-application-libraries.md` state which backends are real on
-  which target, and an unimplemented backend must return a clear
-  `NOT_IMPLEMENTED` error rather than fail silently or look supported.
+- **Ecosystem libraries with `NOT_IMPLEMENTED` backends ship, labelled.**
+  _Superseded by D552 (2026-11-09):_ an unimplemented backend is removed from
+  the public API, not shipped as an error-returning stub.  Each library's
+  README and the library availability matrix in
+  `book/chapters/29-application-libraries.md` still state which backends are
+  real on which target.
 - **Cross-package contracts (docs/70 phase 6) land after v1.0**, and the v1.0
   release notes must say so: at 1.0 a restored library's `requires:` and
   `ensures:` clauses are not enforced across the package boundary.
@@ -343,15 +344,17 @@ tagging on the current contract-metadata format, accepting a format break in
    `cancel`, `awaitAll` over handles, `awaitAny`), the handle-escape rule (new
    diagnostic code **V0037**; V0035 is taken by the verifier), MSIL scope-exit
    join, native `Task[T]`; open Q-TASK-002/004/005/006/008.
-3. **Ecosystem backends (docs/57, docs/71).**  Superseded in shape by D552:
-   each library keeps its interface, a real in-tree reference backend and a
-   shared conformance suite; SDK-bound backends (lyric-storage S3/Azure,
-   lyric-mq brokers, Hangfire/Quartz.NET) move to
-   separate packages after docs/71 phase 1.  The phased plan, the `stability`
-   manifest field and the compiler root causes it depends on are in docs/71.
-   Conformance suites and the Jobs, Search, Queue consumer and i18n mocks
-   shipped in `Lyric.Testing`; a Ws mock remains (#8968); `.new()` migration of remaining `..ctor` wrappers in
-   lyric-mq/jobs/ws/resilience kernels and `_kernel/collections_host.l`.
+3. **Ecosystem backends (docs/57, docs/71).**  Shaped by D552: each library
+   keeps its interface, a real in-tree reference backend and a shared
+   conformance suite (the `lyric-conformance` package, D604); SDK-bound
+   backends live in `nichobbs/lyric-ecosystem` (D561).  Phases 0 to 2 of
+   docs/71 are done and phase 4 (extraction) has shipped its first packages.
+   Left: a Ws mock in `Lyric.Testing` (#8968), conformance suites for
+   `DbConnection`/`DbTransaction` and `TranslationStore`, the search suite
+   against the in-tree Elasticsearch and Meilisearch backends, the JVM coverage
+   audit, and a real-cluster run for `lyric-search` (docs/71 section 4);
+   `.new()` migration of remaining `..ctor` wrappers in lyric-mq/jobs/ws/resilience kernels
+   and `_kernel/collections_host.l`.
 4. **Tooling.**  LSP: stdlib not loaded by the type check, hover/go-to on
    dot-named calls (#8304, #8338); formatter/parser losslessness (#2280);
    native coverage (#8553); `lyric doc` roll-up index.
