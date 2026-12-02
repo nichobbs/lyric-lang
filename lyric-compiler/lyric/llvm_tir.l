@@ -516,11 +516,23 @@ pub func tirGenericSlotKey(method: in String, targs: in List[Ty]): String {
   acc
 }
 
+/// Which parameters (receiver aside) and whether the result of an interface method are the bare `Self`, read from the
+/// method's signature (`TParam(iface, -1)`).  A method with type parameters of its own has no layout row, so the
+/// call and the vtable thunks take these from here (#9551).
+pub record TirSelfFacts {
+  params: List[Bool] = newList()
+  ret: Bool = false
+  /// True when a parameter is `out`/`inout` of a bare `Self`, which a generic slot does not carry.
+  byRefSelf: Bool = false
+}
+
 pub record TirIfaceMethodRef {
   ifaceId: Int
   /// The method's vtable slot; -1 for a method with type parameters of its own, whose slots are `genericSlots`.
   slot: Int
   name: String = ""
+  /// For a method with type parameters of its own: the bare-`Self` facts of its signature.
+  selfFacts: TirSelfFacts = TirSelfFacts()
 }
 
 /// A list scan the lowering needs: its key in `TirLowerEnv.scans`, the kind (`indexOf`,
@@ -692,6 +704,9 @@ record LCtx {
   notify: Bool = false
   /// The receiver of such a member (filled once the parameters are declared).
   prot: List[ProtSelf] = newList()
+  /// `, in function '<name>' of package '<package>'`: where a diagnostic raised from the body is located (shared with
+  /// the lambdas nested in the function), as the AST lowering's `unsupportedAt` words it.
+  where_: String = ""
 }
 
 /// A protected member's receiver: its slot and the layout whose last field is the lock buffer.
@@ -3456,9 +3471,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             }
           }
           for co in copyOuts {
-            val back = tmp(c)
-            c.insns.add(NLoad(dest = back, ty = co.ty, ptr = NLocal(name = co.temp)))
-            c.insns.add(NStore(ty = co.ty, value = NLocal(name = back), ptr = co.target))
+            emitCopyOut(c, co)
           }
           for h in held {
             releaseRef(c, h.ty, h.value)
@@ -3808,7 +3821,8 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     temps = newList(),
     fnName = bodyName,
     extraFns = c.extraFns,
-    closures = c.closures
+    closures = c.closures,
+    where_ = c.where_
   )
   ch.cur.add("entry")
   val bparams: List[NParam] = newList()
@@ -3891,6 +3905,82 @@ record CopyOut {
   ty: NType
   temp: String
   target: NValue
+  /// An element of an array held as a list has no address: the temporary is written back through `lyric_list_set` at
+  /// `index` of the list `list` (the kernel retains the new element and releases the old one).
+  viaList: Bool = false
+  list: NValue = NUndef(ty = NVoid)
+  index: NValue = NUndef(ty = NVoid)
+}
+
+/// Store a by-reference array element's temporary back into the element after the call.
+func emitCopyOut(c: in LCtx, co: in CopyOut): Unit {
+  val back = tmp(c)
+  c.insns.add(NLoad(dest = back, ty = co.ty, ptr = NLocal(name = co.temp)))
+  if co.viaList {
+    val args: List[NArg] = newList()
+    args.add(NArg(ty = i8ptr(), value = co.list))
+    args.add(NArg(ty = NI64, value = co.index))
+    args.add(NArg(ty = NI64, value = slotOf(c, Val(ty = co.ty, value = NLocal(name = back)))))
+    callRtVoid(c, "lyric_list_set", args)
+    if isRefN(co.ty) {
+      releaseRef(c, co.ty, NLocal(name = back))
+    }
+  } else {
+    c.insns.add(NStore(ty = co.ty, value = NLocal(name = back), ptr = co.target))
+  }
+}
+
+/// An element of an array held as a list, passed by reference: it lives in a temporary for the call (`inout` copies the
+/// element in, retained when it is a reference; `out` starts at the zero value) and is stored back through the list.
+func heapArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
+  val none = NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
+  val n = match heapArrayLen(recv.ty) {
+    case Some(k) -> k
+    case None -> {
+      c.problems.add("a by-reference element of " + renderTy(recv.ty))
+      return none
+    }
+  }
+  val el = match listElemN(c, recv.ty) {
+    case Some(x) -> x
+    case None -> {
+      c.problems.add("a by-reference element of " + renderTy(recv.ty))
+      return none
+    }
+  }
+  if not (isRefN(el) or isScalarN(el)) {
+    c.problems.add("a by-reference element of type " + renderTy(recv.ty))
+    return none
+  }
+  val l = borrow(c, lowerExpr(c, recv))
+  val iv = match arrayIndexValue(c, idx, n, idx.span.startPos.line) { case Some(x) -> x; case None -> return none }
+  val wide = tmp(c)
+  c.insns.add(NSExt(dest = wide, fromTy = NI32, value = iv, toTy = NI64))
+  val listI8 = listAsI8(c, l)
+  val name = "elem.tmp" + toString(c.ticker.count + 1)
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = name, ty = el))
+  if copyIn {
+    val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listI8, NI64, NLocal(name = wide)))
+    val cur = fromSlot(c, slot, el)
+    if isRefN(el) {
+      retainRef(c, el, cur.value)
+    }
+    c.insns.add(NStore(ty = el, value = cur.value, ptr = NLocal(name = name)))
+  } else {
+    c.insns.add(NStore(ty = el, value = zeroOf(el), ptr = NLocal(name = name)))
+  }
+  copyOuts.add(
+    CopyOut(
+      ty = el,
+      temp = name,
+      target = NLocal(name = name),
+      viaList = true,
+      list = listI8,
+      index = NLocal(name = wide)
+    )
+  )
+  NArg(ty = NPtr(pointee = el), value = NLocal(name = name))
 }
 
 /// `byRefArg`, except that an array element is copied into a temporary (`inout`; an `out` starts
@@ -3899,24 +3989,32 @@ record CopyOut {
 func byRefArgCopy(c: in LCtx, place: in TPlace, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
   match place.kind {
     case PlIndex(recv, idx, how) -> match how {
-      case IkArray -> match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
-        case Some(p) -> {
-          val name = "elem.tmp" + toString(c.ticker.count + 1)
-          c.ticker.add(0)
-          c.allocas.add(NAlloca(dest = name, ty = p.ty))
-          if copyIn {
-            val cur = tmp(c)
-            c.insns.add(NLoad(dest = cur, ty = p.ty, ptr = p.value))
-            c.insns.add(NStore(ty = p.ty, value = NLocal(name = cur), ptr = NLocal(name = name)))
-          }
-          copyOuts.add(CopyOut(ty = p.ty, temp = name, target = p.value))
-          NArg(ty = NPtr(pointee = p.ty), value = NLocal(name = name))
-        }
-        case None -> NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
+      case IkArray -> if isHeapArray(c, recv.ty) {
+        heapArrayElemCopy(c, recv, idx, copyIn, copyOuts)
+      } else {
+        inlineArrayElemCopy(c, recv, idx, copyIn, copyOuts)
       }
       case _ -> byRefArg(c, place)
     }
     case _ -> byRefArg(c, place)
+  }
+}
+
+func inlineArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
+  match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
+    case Some(p) -> {
+      val name = "elem.tmp" + toString(c.ticker.count + 1)
+      c.ticker.add(0)
+      c.allocas.add(NAlloca(dest = name, ty = p.ty))
+      if copyIn {
+        val cur = tmp(c)
+        c.insns.add(NLoad(dest = cur, ty = p.ty, ptr = p.value))
+        c.insns.add(NStore(ty = p.ty, value = NLocal(name = cur), ptr = NLocal(name = name)))
+      }
+      copyOuts.add(CopyOut(ty = p.ty, temp = name, target = p.value))
+      NArg(ty = NPtr(pointee = p.ty), value = NLocal(name = name))
+    }
+    case None -> NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
   }
 }
 
@@ -6647,33 +6745,38 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         case None -> return unsupported(c, "an interface result of " + renderTy(e.ty))
       }
     }
-    // The layout records no `Self` facts for a method with type parameters of its own, so an argument or result that
-    // is the receiver's own interface (a bare `Self`, T0113) cannot be told from an ordinary one: its erased slot
-    // takes the object pointer, not the box, so the call is refused rather than miscompiled (#9551).
-    val boxIr = nTypeToIrString(il.boxTy)
-    for pt in pts {
-      if nTypeToIrString(pt) == boxIr {
-        return refuseVia(
-          c,
-          viaIface,
-          "N0007",
-          e.span,
-          "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
-            "' is not yet lowerable for --target native: a method with type parameters of its own that takes the interface itself (a bare Self or a parameter of the interface type) is deferred (#9551)"
-        )
-      }
-    }
-    if nTypeToIrString(rt) == boxIr {
+    if mr.selfFacts.byRefSelf {
       return refuseVia(
         c,
         viaIface,
         "N0007",
         e.span,
         "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
-          "' is not yet lowerable for --target native: a method with type parameters of its own that returns the interface itself (a bare Self or a result of the interface type) is deferred (#9551)"
+          "' is not yet lowerable for --target native: a method with type parameters of its own that takes an out or inout Self is deferred (#9551)"
       )
     }
-    TirIfaceMethod(name = mr.name, paramTys = pts, retTy = rt, plain = true, slotOverride = il.methods.count + gi)
+    val selfIdx = mr.selfFacts.params
+    val ptsFixed: List[NType] = newList()
+    var pk = 0
+    while pk < pts.count {
+      if pk < selfIdx.count and selfIdx[pk] {
+        ptsFixed.add(NPtr(pointee = NI8))
+      } else {
+        ptsFixed.add(pts[pk])
+      }
+      pk = pk + 1
+    }
+    val rtFixed = if mr.selfFacts.ret { NPtr(pointee = NI8) } else { rt }
+    val anySelf = mr.selfFacts.ret or selfIdx.count > 0
+    TirIfaceMethod(
+      name = mr.name,
+      paramTys = ptsFixed,
+      retTy = rtFixed,
+      plain = true,
+      selfParams = if anySelf { selfIdx } else { newList() },
+      retIsSelf = mr.selfFacts.ret,
+      slotOverride = il.methods.count + gi
+    )
   }
   var sbi = 0
   while sbi < m.selfByRef.count {
@@ -6691,6 +6794,16 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       )
     }
     sbi = sbi + 1
+  }
+  if m.retIsSelf and isSome(m.asyncElem) {
+    return refuseVia(
+      c,
+      viaIface,
+      "N0007",
+      e.span,
+      "native codegen failed: Lyric.LlvmCodegen: interface method '." + m.name + "' on '" + il.key +
+        "' is not yet lowerable for --target native: an async method that returns Self is not supported (its task result cannot be reboxed)"
+    )
   }
   if not m.plain {
     return unsupported(c, "the interface method " + m.name)
@@ -6885,9 +6998,7 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
     }
   }
   for co in copyOuts {
-    val back = tmp(c)
-    c.insns.add(NLoad(dest = back, ty = co.ty, ptr = NLocal(name = co.temp)))
-    c.insns.add(NStore(ty = co.ty, value = NLocal(name = back), ptr = co.target))
+    emitCopyOut(c, co)
   }
   for h in held {
     releaseRef(c, h.ty, h.value)
@@ -8253,10 +8364,40 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
     case TsDefer(body) -> {
       c.defers[c.defers.count - 1].add(body)
     }
+    case TsThrow(_) -> {
+      val _ = refuse(c, "N0007", s.span, "'throw' is not supported for --target native (D-N-003: panics abort)" + c.where_)
+    }
+    case TsTry(_, _, _) -> {
+      val _ = refuse(
+        c,
+        "N0007",
+        s.span,
+        "try/catch is not supported for --target native (D-N-003: no unwinding)" + c.where_
+      )
+    }
     case _ -> {
       c.problems.add("statement " + stmtKindName(s.kind))
     }
   }
+}
+
+/// `, in function '<name>' of package '<package>'` for a function, from its DefPath key (`Pkg::Owner::name(..)`).
+func fnWhere(env: in TirLowerEnv, sym: in SymbolId): String {
+  val key = match mapGet(env.symNames, sym.id) { case Some(k) -> k; case None -> return "" }
+  val sep = match key.indexOf("::") { case Some(i) -> i; case None -> return "" }
+  val pkg = key.substring(0, sep)
+  var rest = key.substring(sep + 2, key.length - sep - 2)
+  var cut = rest.length
+  var i = 0
+  while i < rest.length {
+    val ch = rest.substring(i, 1)
+    if (ch == "(" or ch == "[") and cut == rest.length {
+      cut = i
+    }
+    i = i + 1
+  }
+  rest = rest.substring(0, cut)
+  ", in function '" + rest.replace("::", ".") + "' of package '" + pkg + "'"
 }
 
 func stmtKindName(k: in TStmtKind): String {
@@ -8366,7 +8507,8 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     closures = newList(),
     coro = fn.isAsync,
     barrier = fn.barrier,
-    notify = env.notifyFns.containsKey(fn.sym.id)
+    notify = env.notifyFns.containsKey(fn.sym.id),
+    where_ = fnWhere(env, fn.sym)
   )
   c.cur.add("entry")
   val coroParams: List[CoroParam] = newList()

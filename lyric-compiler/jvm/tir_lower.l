@@ -761,6 +761,9 @@ record LCtx {
   /// The names of the other methods of the record the function is a method of: a bare call of one of these names is the
   /// method, which the TIR callee table does not yet say (#9577).
   siblings: List[String] = newList()
+  /// The `out` and `inout` parameters, by local id: the JVM type of the place each refers to.  The parameter's slot holds
+  /// a `Lyric$Ref$<K>`, read through `get()` and written through `set(v)`.
+  refParams: Map[Int, JvmType] = newMap()
 }
 
 record LoopLabels {
@@ -1618,6 +1621,64 @@ func listElemOf(t: in Ty): Option[Ty] {
   }
 }
 
+/// Whether `t` is a `Map[K, V]`, which the JVM represents as a `java.util.HashMap`.
+func isMapTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> hostClassOf(h.name) == "java/util/HashMap" and h.args.count == 2
+    case _ -> false
+  }
+}
+
+func mapCall(c: in LCtx, name: in String, params: in List[JvmType], ret: in JvmType): Unit {
+  emit(c, LInvokevirtual(owner = "java/util/HashMap", name = name, params = params, ret = ret))
+}
+
+/// The `Map` members the builder records by name, as the `HashMap` calls the AST lowering makes: `add` and `set` are `put`,
+/// and `remove` is `keySet().remove(key)`, which says whether the key was present (`HashMap.remove` returns the old value,
+/// which cannot tell an absent key from one mapped to null).  True when `name` is one.
+func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "Map.") or vals.count == 0 or not isMapTy(vals[0].ty) {
+    return false
+  }
+  val m = Str.substring(name, 4)
+  if m == "count" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    mapCall(c, "size", newList(), JInt)
+    return true
+  }
+  if (m == "add" or m == "set") and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    lowerBoxed(c, vals[2])
+    mapCall(c, "put", objectParams(2), objectJvm())
+    emit(c, LPop)
+    return true
+  }
+  if m == "containsKey" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    mapCall(c, "containsKey", objectParams(1), JBoolean)
+    return true
+  }
+  if m == "containsValue" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    mapCall(c, "containsValue", objectParams(1), JBoolean)
+    return true
+  }
+  if m == "remove" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    mapCall(c, "keySet", newList(), JRef(className = "java/util/Set"))
+    lowerBoxed(c, vals[1])
+    emit(
+      c,
+      LInvokeinterface(owner = "java/util/Set", name = "remove", params = objectParams(1), ret = JBoolean, argCount = 2)
+    )
+    return true
+  }
+  false
+}
+
 func listJvm(): JvmType {
   JRef(className = "java/util/ArrayList")
 }
@@ -1728,6 +1789,13 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
         listCall(c, "get", ps, objectJvm())
       }
     }
+    case IkMap -> if isMapTy(recv.ty) {
+      lowerExpr(c, recv)
+      lowerBoxed(c, idx)
+      mapCall(c, "get", objectParams(1), objectJvm())
+    } else {
+      fail(c, "an index of " + showTy(c.env, recv.ty))
+    }
     case _ -> fail(c, "an index of this kind")
   }
 }
@@ -1788,6 +1856,47 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   jumpTo(c, head)
   emit(c, LLabel(name = done))
   c.loops.removeAt(c.loops.count - 1)
+}
+
+/// The descriptor letter of the `Lyric$Ref$<K>` interface a place of JVM type `t` is passed as; `None` for the types this
+/// lowering does not pass by reference (a `Byte` is masked on every read, and a `Unit` has no place).
+func refKindOf(t: in JvmType): Option[String] {
+  match t {
+    case JBoolean -> Some(value = "Z")
+    case JChar -> Some(value = "C")
+    case JShort -> Some(value = "S")
+    case JInt -> Some(value = "I")
+    case JLong -> Some(value = "J")
+    case JFloat -> Some(value = "F")
+    case JDouble -> Some(value = "D")
+    case JRef(_) -> Some(value = "L")
+    case _ -> None
+  }
+}
+
+func refIfaceOf(t: in JvmType): String {
+  "Lyric/Lyric$Ref$" + (match refKindOf(t) { case Some(k) -> k; case None -> "L" })
+}
+
+/// The type `get()` returns and `set(v)` takes for a place of type `t`: its own for a primitive, `Object` for a reference.
+func refValueTy(t: in JvmType): JvmType {
+  match t {
+    case JRef(_) -> objectJvm()
+    case _ -> t
+  }
+}
+
+/// Reads the place of the `out`/`inout` parameter in `slot`: the reference, then `get()`, narrowed to the place's class.
+func emitRefParamGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
+  emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
+  emit(
+    c,
+    LInvokeinterface(owner = refIfaceOf(elem), name = "get", params = newList(), ret = refValueTy(elem), argCount = 1)
+  )
+  match elem {
+    case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+    case _ -> ()
+  }
 }
 
 /// `String` methods, with the AST lowering's Java spellings: `trim` is `strip`, the case conversions take `Locale.ROOT` (as
@@ -1974,6 +2083,9 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) {
     return
   }
+  if lowerMapBuiltin(c, name, vals) {
+    return
+  }
   if lowerBitBuiltin(c, name, vals) {
     return
   }
@@ -2094,6 +2206,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/ArrayList"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if typeArgs.count == 2 and args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
+        emit(c, LNew(className = "java/util/HashMap"))
+        emit(c, LDup)
+        emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
         return
       }
       if typeArgs.count > 0 {
@@ -2699,6 +2817,33 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           return
         }
       }
+      match mapGet(c.refParams, l.id) {
+        case Some(elem) -> {
+          match op {
+            case AkSet -> ()
+            case _ -> {
+              fail(c, "a compound assignment to an out or inout parameter")
+              return
+            }
+          }
+          requireSameTy(c, value.ty, place.ty, "an assignment")
+          emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
+          lowerExpr(c, value)
+          val width = if isWide(elem) { 2 } else { 1 }
+          emit(
+            c,
+            LInvokeinterface(
+              owner = refIfaceOf(elem),
+              name = "set",
+              params = [refValueTy(elem)],
+              ret = JVoid,
+              argCount = 1 + width
+            )
+          )
+          return
+        }
+        case None -> ()
+      }
       val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
       match op {
         case AkSet -> {
@@ -2739,6 +2884,15 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           "an assignment to an index of " +
             showTy(c.env, recv.ty)
         )
+      }
+      case (IkMap, AkSet) -> if isMapTy(recv.ty) {
+        lowerExpr(c, recv)
+        lowerBoxed(c, idx)
+        lowerBoxed(c, value)
+        mapCall(c, "put", objectParams(2), objectJvm())
+        emit(c, LPop)
+      } else {
+        fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
       }
       case _ -> fail(c, "an assignment to an index")
     }
@@ -3397,9 +3551,12 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   match e.kind {
     case XLit(lit) -> lowerLit(c, e, lit)
     case XLocal(l) -> match mapGet(c.slots, l.id) {
-      case Some(s) -> {
-        val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
-        emitLoad(c, s, t)
+      case Some(s) -> match mapGet(c.refParams, l.id) {
+        case Some(elem) -> emitRefParamGet(c, s, elem)
+        case None -> {
+          val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
+          emitLoad(c, s, t)
+        }
       }
       case None -> fail(c, "a read of a local with no slot")
     }
@@ -3560,10 +3717,7 @@ pub func lowerTirFunctionAs(
   val ptys: List[JvmType] = newList()
   var selfSeen = false
   for p in fn.params {
-    match p.mode {
-      case TMIn -> ()
-      case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter"))
-    }
+    val isRef = match p.mode { case TMIn -> false; case _ -> true }
     val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
@@ -3572,11 +3726,26 @@ pub func lowerTirFunctionAs(
       case JVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
       case _ -> ()
     }
-    if not (isMethod and ptys.count == 0 and not selfSeen) {
-      ptys.add(jt)
+    if isRef {
+      if isMethod and not selfSeen {
+        return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout receiver"))
+      }
+      match refKindOf(jt) {
+        case None -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter of type " + showTy(env, p.local.ty)))
+        case Some(_) -> ()
+      }
+      val refTy = JRef(className = refIfaceOf(jt))
+      ptys.add(refTy)
+      selfSeen = true
+      val refSlot = allocSlot(c, p.local.id, refTy)
+      c.refParams.add(p.local.id.id, jt)
+    } else {
+      if not (isMethod and ptys.count == 0 and not selfSeen) {
+        ptys.add(jt)
+      }
+      selfSeen = true
+      val slot = allocSlot(c, p.local.id, jt)
     }
-    selfSeen = true
-    val slot = allocSlot(c, p.local.id, jt)
   }
   lowerExpr(c, body)
   if hasValue(body.ty) {

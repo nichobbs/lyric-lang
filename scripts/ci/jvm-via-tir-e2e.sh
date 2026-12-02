@@ -102,8 +102,14 @@ check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23\n44\n200\n'
 # `List` values (D949): `newList`, `add`, `set`, `removeAt`, `contains`, `count`, indexing, assignment to an index, `for`.
 check_fixture lists "8 of 8" '5\n20\n0\n99\n20\na,bc,\nx\n'
+# `Map` values (D981): `newMap`, `add`, `containsKey`, `remove`, `count`, indexing and assignment to an index.
+check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # What stays on the AST path (D945, D946): a bare call a sibling method shadows (#9577).
 check_fallbacks shadows '2\n1\n205\n' 'sibling method shadows'
+# What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
+check_fallbacks collfallbacks '11\n2\n-1\n23\n' 'an assignment to an index' 'builtin List.indexOf'
+# `out` and `inout` parameters (D982): the callee side lowers; the callers' by-reference arguments stay on the AST path.
+check_fallbacks outparams '12\n407\nright,left\n' 'an out or inout argument'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
