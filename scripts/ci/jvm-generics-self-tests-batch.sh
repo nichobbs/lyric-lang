@@ -231,4 +231,5 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-stdlib-type-check-gate.sh
 # The JVM backend lowers the functions TIR covers (docs/70 phase 4b, D930, D932): the same fixture built with and
 # without --via-tir prints the same output, with the expected census.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-via-tir-e2e.sh
+LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-via-tir-project-e2e.sh
 echo "JVM generics self-tests ran:$ran" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
