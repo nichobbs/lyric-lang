@@ -4740,23 +4740,6 @@ pub func tirTryFunction(
   }
 }
 
-/// Whether a member of an interface the unit declares has the name `name` and clauses: an `impl` of it inherits them, which the
-/// TIR contract pass does not add to the impl's body (the AST lowering does).
-func interfaceMethodHasClauses(unit: in TirUnitInput, name: in String): Bool {
-  for f in unit.pkg.funcs {
-    if f.preconds.count > 0 or f.postconds.count > 0 {
-      match mapGet(unit.names, f.sym.id) {
-        case Some(key) -> match tirMethodKey(key) {
-          case Some(m) -> if not m.isImpl and m.name == name { return true }
-          case None -> ()
-        }
-        case None -> ()
-      }
-    }
-  }
-  false
-}
-
 /// The seam for a record's instance methods: `declName` of the record `owner`, lowered from the unit's TIR as `astName`
 /// with the AST lowering's descriptor (`astParams` without the receiver), or `None` (counted with its reason).
 pub func tirTryMethod(
@@ -4768,6 +4751,7 @@ pub func tirTryMethod(
   astParams: in List[JvmType],
   astRet: in JvmType,
   isImpl: in Bool,
+  inheritsContracts: in Bool = false,
 ): Option[LFunc] {
   val label = owner + "." + declName
   val found: List[TFnDecl] = newList()
@@ -4788,7 +4772,8 @@ pub func tirTryMethod(
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
-  if isImpl and interfaceMethodHasClauses(unit, declName) {
+  // The TIR has no contracts for an interface's methods, so what an `impl` inherits from one is only the AST's to know.
+  if isImpl and inheritsContracts {
     return fallbackOf(unit, label, "an impl method of an interface method with contracts")
   }
   match lowerTirFunctionAs(env, found[0], astName, true) {
