@@ -9460,7 +9460,7 @@ func makeFloatingStringHelperFunc(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
-  aliasTargets: in Map[String, String],
+  aliasTargets: in Map[String, TypeExpr],
   isFloat: in Bool,
 ): LFunc {
   val strTy = JRef(className = "java/lang/String")
@@ -9505,6 +9505,66 @@ func makeFloatingStringHelperFunc(
     maxStack = 32,
     maxLocals = ctx.slotTicker.count
   )
+}
+
+// The `Double` and `Float` text helpers (D985), each only when a lowered function called it.  A function of their own: the
+// package function that calls this is too large for the stage-0 emitter to add to without an invalid stack (ilverify).
+func addFloatingStringHelpers(
+  fns: in List[LFunc],
+  pkgName: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  ctors: in Map[String, String],
+  externTypes: in Map[String, String],
+  autoFfi: in AutoFfiCtx,
+  moduleVals: in Map[String, JvmType],
+  configFieldTypes: in Map[String, JvmType],
+  opaqueTypes: in Map[String, Bool],
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  importsStdString: in Bool,
+  aliasTargets: in Map[String, TypeExpr],
+): Unit {
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricDStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        false
+      )
+    )
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        true
+      )
+    )
+  }
 }
 
 func makeAwaitHelperFunc(): LFunc {
@@ -10952,46 +11012,22 @@ pub func codegenPackageWithSigsSeeded(
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricToCharD") {
     fns.add(makeToCharDoubleHelperFunc(funcsClass))
   }
-  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricDStr") {
-    fns.add(
-      makeFloatingStringHelperFunc(
-        pkgName,
-        funcSigs,
-        caseFields,
-        ctors,
-        externTypes,
-        autoFfi,
-        moduleVals,
-        configFieldTypes,
-        opaqueTypes,
-        closureAcc,
-        usedRuntimeHelpers,
-        importsStdString,
-        aliasTargets,
-        false
-      )
-    )
-  }
-  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFStr") {
-    fns.add(
-      makeFloatingStringHelperFunc(
-        pkgName,
-        funcSigs,
-        caseFields,
-        ctors,
-        externTypes,
-        autoFfi,
-        moduleVals,
-        configFieldTypes,
-        opaqueTypes,
-        closureAcc,
-        usedRuntimeHelpers,
-        importsStdString,
-        aliasTargets,
-        true
-      )
-    )
-  }
+  addFloatingStringHelpers(
+    fns,
+    pkgName,
+    funcSigs,
+    caseFields,
+    ctors,
+    externTypes,
+    autoFfi,
+    moduleVals,
+    configFieldTypes,
+    opaqueTypes,
+    closureAcc,
+    usedRuntimeHelpers,
+    importsStdString,
+    aliasTargets
+  )
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFfiChar") {
     fns.add(makeFfiCharHelperFunc())
   }
