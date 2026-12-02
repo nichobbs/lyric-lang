@@ -95,7 +95,7 @@ check_fixture methods "7 of 7" '7\n21\n21\n10\n110\n'
 # `impl` members and interface calls (D946): impl members as instance methods, `invokeinterface`, an upcast to an interface.
 check_fixture impls "6 of 6" '12\n37\n22\n50\n'
 # A `Unit` value in an erased slot (D946): `Ok(())`.
-check_fixture unitok "6 of 6" 'ok\nbad\n42\n'
+check_fixture unitok "4 of 4" 'ok\nbad\n'
 # Generic functions (D947): `Tir.Mono` under the JVM policy instantiates them; the instances are lowered from TIR.
 check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 # `String` methods and integer bit operations (D948).
@@ -107,7 +107,7 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs"
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a list literal element" "a Byte in a boxed or erased slot"
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.

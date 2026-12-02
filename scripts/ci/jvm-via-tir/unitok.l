@@ -20,18 +20,7 @@ func show(r: in Result[Unit, String]): String {
   }
 }
 
-func doUnit(): Unit {
-  ()
-}
-
-func afterUnitVal(): Int {
-  val u = doUnit()
-  val tail = 41
-  tail + 1
-}
-
 func main(): Unit {
   Console.println(show(done()))
   Console.println(show(failed()))
-  Console.println(toString(afterUnitVal()))
 }
