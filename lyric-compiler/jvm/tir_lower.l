@@ -120,6 +120,9 @@ pub record TirLowerEnv {
   /// member, or the members of two `impl`s): the code generator's `<class>#<method>` registry keeps one signature for
   /// the name, so a call of it is not linked from TIR.
   dupMethods: Map[String, Bool] = newMap()
+  /// The async generator functions of the unit, by symbol id: a call of one has the element's type in the TIR, not the
+  /// generator's, so it stays on the AST path.
+  generators: Map[Int, Bool] = newMap()
   /// The classes and helpers the lowered functions of the package need, drained by the code generator after each function.
   emitted: TirEmitted = newTirEmitted()
 }
@@ -173,6 +176,9 @@ pub record TirFnName {
   pkg: String
   name: String
   arity: Int
+  /// Whether the key names an instance of a generic function (`name[Int]`): `Tir.Mono` makes one instance for every package that
+  /// calls it, and each package's class lowers it under its own `name__Int` (D990).
+  isInstance: Bool
 }
 
 func paramCount(params: in String): Int {
@@ -241,11 +247,19 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
         case None -> None
         case Some(open) -> {
           val head = Str.substring(rest, 0, open)
-          if Str.contains(head, "::") or not Str.endsWith(rest, ")") {
+          val base = match Str.indexOf(head, "[") { case Some(b) -> Str.substring(head, 0, b); case None -> head }
+          if Str.contains(base, "::") or not Str.endsWith(rest, ")") {
             return None
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)
-          Some(value = TirFnName(pkg = Str.substring(key, 0, sep), name = astInstanceName(head), arity = paramCount(params)))
+          Some(
+            value = TirFnName(
+              pkg = Str.substring(key, 0, sep),
+              name = astInstanceName(head),
+              arity = paramCount(params),
+              isInstance = Str.contains(head, "[")
+            )
+          )
         }
       }
     }
@@ -414,8 +428,19 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
     lookups = lookups,
-    dupMethods = dup
+    dupMethods = dup,
+    generators = generatorsOf(unit)
   )
+}
+
+func generatorsOf(unit: in TirUnitInput): Map[Int, Bool] {
+  val res: Map[Int, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    if f.isGenerator {
+      res.add(f.sym.id, true)
+    }
+  }
+  res
 }
 
 /// The case symbols of each union the unit's TIR reaches, a dependency's included: the unit's own table, and every case
@@ -756,6 +781,13 @@ func objectJvm(): JvmType {
 /// A value of JVM type `from` where `to` is wanted: a reference passed where a class is wanted is cast to it (the
 /// types the nodes carry say the cast holds), a primitive must already be the same primitive.
 func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
+  match from {
+    case JVoid -> {
+      fail(c, what + " of type Unit, which the AST lowering keeps as a value (D271)")
+      return
+    }
+    case _ -> ()
+  }
   if typeDescriptor(from) == typeDescriptor(to) {
     return
   }
@@ -1109,7 +1141,7 @@ func emitResult(c: in LCtx, has: in Bool, ty: in Ty): Unit {
     case Some(_) -> {
       if has {
         match jvmTyOf(c.env, ty) {
-          case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
+          case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
           case None -> fail(c, "a lambda result of type " + showTy(c.env, ty))
         }
       } else {
@@ -1567,6 +1599,24 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
         }
         case _ -> ()
       }
+      // `-2147483648` is the literal negated, which the AST lowering folds: `Int.MIN` has no checked negation to run.
+      val folded = match vals[0].kind {
+        case XLit(TLInt(v)) -> match k {
+          case TPInt -> {
+            emit(c, LIconst(v = (0 - v).toInt()))
+            true
+          }
+          case TPLong -> {
+            emit(c, LLconst(v = 0 - v))
+            true
+          }
+          case _ -> false
+        }
+        case _ -> false
+      }
+      if folded {
+        return
+      }
       lowerExpr(c, vals[0])
       match k {
         case TPLong -> if c.env.checkedArith { lowerCheckedNeg(c, k) } else { emit(c, LLneg) }
@@ -1761,7 +1811,11 @@ func lowerExceptionMember(c: in LCtx, member: in String, e: in TExpr): Unit {
 /// Whether `sym` is the top-level function `name` of the package `pkg`.
 func isStdFn(c: in LCtx, sym: in SymbolId, pkg: in String, name: in String): Bool {
   match keyOfSym(c.env, sym) {
-    case Some(k) -> match tirTopLevelFn(k) { case Some(n) -> n.pkg == pkg and n.name == name; case None -> false }
+    case Some(k) -> match tirTopLevelFn(k) {
+      case Some(n) -> n.pkg == pkg and
+        (n.name == name or (n.isInstance and Str.startsWith(n.name, name + "__")))
+      case None -> false
+    }
     case None -> false
   }
 }
@@ -1854,7 +1908,8 @@ func objectParams(n: in Int): List[JvmType] {
 func lowerBoxed(c: in LCtx, v: in TExpr): Unit {
   lowerExpr(c, v)
   match exprJvmTy(c, v) {
-    case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
+    case Some(JVoid) -> fail(c, "a Unit value in a collection, which the AST lowering keeps as a value (D271)")
+    case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
     case None -> fail(c, "a collection element of type " + showTy(c.env, v.ty))
   }
 }
@@ -2778,11 +2833,13 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
 func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
   match listElemOf(e.ty) {
     case None -> fail(c, "a literal of type " + showTy(c.env, e.ty))
-    case Some(_) -> {
+    case Some(elemTy) -> {
       emit(c, LNew(className = "java/util/ArrayList"))
       emit(c, LDup)
       emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
       for x in elems {
+        // An element of another type than the list's (an `Int` literal in a `List[Long]`) would be boxed as its own type.
+        requireSameTy(c, x.ty, elemTy, "a list literal element")
         emit(c, LDup)
         lowerBoxed(c, x)
         emit(c, LInvokevirtual(owner = "java/util/ArrayList", name = "add", params = [objectJvm()], ret = JBoolean))
@@ -2807,6 +2864,19 @@ func isPlainHostTy(t: in JvmType): Bool {
 /// A call of a method or constructor of a host class: the overload is the one the class's metadata gives for the JVM types of
 /// the arguments (the code generator's auto-FFI), and the arguments take the parameters' types.  Arguments and results that are
 /// bytes, chars, arrays or slices fall back.
+/// Whether the node is a function value, or a conversion of one (the builder converts an argument to the host's parameter type).
+func isFunctionValue(v: in TExpr): Bool {
+  match v.ty {
+    case TFunc(_, _, _) -> return true
+    case _ -> ()
+  }
+  match v.kind {
+    case XLambda(_, _, _) -> true
+    case XConvert(_, inner) -> isFunctionValue(inner)
+    case _ -> false
+  }
+}
+
 func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[TArg]): Unit {
   val kind = match m.kind {
     case HMMethod -> if m.isStatic { 0 } else { 1 }
@@ -2838,6 +2908,12 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   for a in args {
     match a {
       case TArgIn(v) -> if ai >= skip {
+        // The AST lowering adapts a lambda to the host's functional interface (`Runnable`, a delegate-shaped class); a
+        // closure class of this lowering implements only `Lyric$Lambda`.
+        if isFunctionValue(v) {
+          fail(c, "a function value passed to a host member")
+          return
+        }
         match exprJvmTy(c, v) {
           case Some(t) -> if isPlainHostTy(t) {
             argTys.add(t)
@@ -2962,13 +3038,17 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
-      if typeArgs.count == 1 and args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newList") {
+      if c.env.generators.containsKey(sym.id) {
+        fail(c, "a call of an async generator")
+        return
+      }
+      if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newList") {
         emit(c, LNew(className = "java/util/ArrayList"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
         return
       }
-      if typeArgs.count == 2 and args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
+      if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
@@ -3034,11 +3114,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
+          adaptCallResult(c, e, cl.ret)
         }
       }
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> lowerInterfaceCall(
       c,
+      e,
       iface,
       ifaceArgs,
       method,
@@ -3050,10 +3132,24 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
   }
 }
 
+/// The result of a call as the class the node's type names: the function the AST lowering emitted may return `Object` or
+/// another class for a `Self` or an erased result, so a reference result is cast to the class the TIR expects.
+func adaptCallResult(c: in LCtx, e: in TExpr, ret: in JvmType): Unit {
+  match ret {
+    case JRef(_) -> match exprJvmTy(c, e) { case Some(want) -> adaptTo(c, ret, want, "a call result"); case None -> () }
+    case JArray(_) -> match exprJvmTy(c, e) {
+      case Some(want) -> adaptTo(c, ret, want, "a call result")
+      case None -> ()
+    }
+    case _ -> ()
+  }
+}
+
 /// `recv.m(args)` through the interface `iface`: `invokeinterface` against the interface's method, from the code
 /// generator's `<interface class>#<method>` registry.
 func lowerInterfaceCall(
   c: in LCtx,
+  e: in TExpr,
   iface: in SymbolId,
   ifaceArgs: in List[Ty],
   method: in SymbolId,
@@ -3118,6 +3214,7 @@ func lowerInterfaceCall(
     ai = ai + 1
   }
   emit(c, LInvokeinterface(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret, argCount = slots))
+  adaptCallResult(c, e, cl.ret)
 }
 
 /// The class and fields of the record a value of type `t` is an instance of, when it is a record of the unit the code
@@ -3421,6 +3518,18 @@ func boxOf(t: in JvmType): Option[LInsn] {
   }
 }
 
+/// A `Byte` crossing a boxed or erased slot is left to the AST lowering, which canonicalises its two representations (a signed
+/// JVM `byte` and the unsigned value, docs/59): true when it recorded the fallback.
+func rejectByteBox(c: in LCtx, jt: in JvmType): Bool {
+  match jt {
+    case JByte -> {
+      fail(c, "a Byte in a boxed or erased slot")
+      true
+    }
+    case _ -> false
+  }
+}
+
 /// The boxed class and the unboxing instruction of a primitive.
 func unboxOf(t: in JvmType): Option[(String, LInsn)] {
   match t {
@@ -3438,6 +3547,9 @@ func unboxOf(t: in JvmType): Option[(String, LInsn)] {
 
 /// The `Object` on the stack, taken as a value of JVM type `jt`: a primitive is checked and unboxed, a reference is cast.
 func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
+  if rejectByteBox(c, jt) {
+    return
+  }
   match unboxOf(jt) {
     case Some((cls, ub)) -> {
       emit(c, LCheckcast(className = cls))
@@ -3459,7 +3571,9 @@ func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Uni
     case Some(jt) -> match jt {
       // A `Unit` value in an erased slot (`Ok(())`) is `null`, as the AST lowering writes it; reading one leaves nothing.
       case JVoid -> if erase { emit(c, LAconstNull) } else { emit(c, LPop) }
-      case _ -> if erase {
+      case _ -> if erase and rejectByteBox(c, jt) {
+        ()
+      } else if erase {
         match boxOf(jt) {
           case Some(bx) -> emit(c, bx)
           case None -> ()
@@ -3514,7 +3628,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvBoxToHost(_) -> {
       lowerExpr(c, inner)
       match exprJvmTy(c, inner) {
-        case Some(t) -> match boxOf(t) { case Some(b) -> emit(c, b); case None -> () }
+        case Some(t) -> if not rejectByteBox(c, t) { match boxOf(t) { case Some(b) -> emit(c, b); case None -> () } }
         case None -> fail(c, "a value of type " + showTy(c.env, inner.ty) + " passed as a host object")
       }
     }
@@ -3731,6 +3845,16 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       }
       requireSameTy(c, init.ty, decl.ty, "a binding")
       lowerExpr(c, init)
+      // A `Unit` local is a value on the AST path (D271), which the TIR lowering does not materialise.
+      if not hasValue(init.ty) {
+        match init.ty {
+          case TPrim(TPUnit) -> {
+            fail(c, "a Unit local")
+            return
+          }
+          case _ -> ()
+        }
+      }
       declareLocal(c, decl.id, jt)
     }
     case TpWild -> {
@@ -3844,7 +3968,12 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
     case TpLit(lit) -> testPatLit(c, lit, slot, t, onFail)
     case TpCtor(sym, args) -> lowerCtorPattern(c, pat, sym, args, slot, t, onFail)
     case TpRecord(sym, fields) -> lowerRecordPattern(c, pat, sym, fields, slot, t, onFail)
-    case TpRange(lo, hi, inclusive) -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
+    case TpRange(lo, hi, inclusive) -> match pat.ty {
+      // The bounds are compared as signed `int` and `long`, which an unsigned scrutinee at or above 2^31 or 2^63 is not.
+      case TPrim(TPUInt) -> fail(c, "a range pattern on a UInt")
+      case TPrim(TPULong) -> fail(c, "a range pattern on a ULong")
+      case _ -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
+    }
     case TpOr(alts) -> {
       val ok = freshLabel(c)
       for a in alts {
@@ -4026,7 +4155,13 @@ func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): 
     }
     case _ -> ()
   }
-  val jt = match jvmTyOf(c.env, scrut.ty) { case Some(t) -> t; case None -> return }
+  val jt = match jvmTyOf(c.env, scrut.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a match over a value of type " + showTy(c.env, scrut.ty))
+      return
+    }
+  }
   lowerExpr(c, scrut)
   val slot = allocTemp(c, jt)
   emitStore(c, slot, jt)
@@ -4268,8 +4403,12 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       val done = freshLabel(c)
       c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
       emit(c, LLabel(name = head))
-      lowerExpr(c, cond)
-      emit(c, LIfeq(label = done))
+      // `while true` has no exit but its `break`s: a `done` label no jump reaches ends the loop without a fall-through.
+      val alwaysTrue = match cond.kind { case XLit(TLBool(b)) -> b; case _ -> false }
+      if not alwaysTrue {
+        lowerExpr(c, cond)
+        emit(c, LIfeq(label = done))
+      }
       lowerExpr(c, body)
       popValue(c, body.ty)
       jumpTo(c, head)
@@ -4594,7 +4733,7 @@ pub func tirTryFunction(
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity {
+        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and n.name == declName and f.params.count == arity {
           found.add(f)
         }
         case None -> ()
@@ -4631,6 +4770,7 @@ pub func tirTryMethod(
   astParams: in List[JvmType],
   astRet: in JvmType,
   isImpl: in Bool,
+  inheritsContracts: in Bool = false,
 ): Option[LFunc] {
   val label = owner + "." + declName
   val found: List[TFnDecl] = newList()
@@ -4650,6 +4790,10 @@ pub func tirTryMethod(
   }
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
+  }
+  // The TIR has no contracts for an interface's methods, so what an `impl` inherits from one is only the AST's to know.
+  if isImpl and inheritsContracts {
+    return fallbackOf(unit, label, "an impl method of an interface method with contracts")
   }
   match lowerTirFunctionAs(env, found[0], astName, true) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)

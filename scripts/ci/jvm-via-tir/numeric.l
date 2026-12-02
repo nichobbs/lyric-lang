@@ -36,6 +36,10 @@ func ulless(a: in ULong, b: in ULong): Bool {
   a <= b
 }
 
+func minInt(): Int = -2147483648
+
+func minLong(): Long = -9223372036854775808i64
+
 func main(): Unit {
   Console.println(addBase(5).toString())
   Console.println(greeting("ann"))
@@ -46,4 +50,6 @@ func main(): Unit {
   Console.println(ulsum(18446744073709551614u64, 1u64).toString())
   Console.println(ulless(1u64, 18446744073709551615u64).toString())
   Console.println(4000000000u32.toString())
+  Console.println(minInt().toString())
+  Console.println(minLong().toString())
 }

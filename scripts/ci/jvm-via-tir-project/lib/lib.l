@@ -1,0 +1,26 @@
+//! lib.l - the library package of the two-package fixture of `jvm-via-tir-project-e2e.sh` (docs/70 phase 4b, D990): a record,
+//! a function that calls a helper the package keeps to itself, and a function over the record.
+package XLib
+
+import Std.Core
+
+pub record Pt {
+  x: Int
+  y: Int
+}
+
+func bump(n: in Int): Int {
+  n + 10
+}
+
+pub func plain(n: in Int): Int {
+  bump(n) * 2
+}
+
+pub func origin(): Pt {
+  Pt(x = 0, y = 0)
+}
+
+pub func sum(p: in Pt): Int {
+  p.x + p.y
+}
