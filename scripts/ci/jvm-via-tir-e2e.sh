@@ -108,8 +108,8 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
 check_fallbacks collfallbacks '11\n2\n-1\n23\n' 'an assignment to an index' 'builtin List.indexOf'
-# `out` and `inout` parameters (D982): the callee side lowers; the callers' by-reference arguments stay on the AST path.
-check_fallbacks outparams '12\n407\nright,left\n' 'an out or inout argument'
+# `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
+check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
