@@ -1289,6 +1289,36 @@ func tirEnvOfPackage(
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }
 
+/// Takes the classes and helpers the TIR lowering synthesised for the function it just lowered: the place references of
+/// its by-reference arguments join the package's closure classes, once per class name.
+func drainTirEmitted(
+  env: in TirLower.TirLowerEnv, closureAcc: in List[LClosure], usedRuntimeHelpers: in List[String]
+): Unit {
+  val pending = env.emitted
+  for cl in pending.closures.toArray() {
+    var have = false
+    for known in closureAcc.toArray() {
+      if known.closureClass == cl.closureClass {
+        have = true
+      }
+    }
+    if not have {
+      closureAcc.add(cl)
+    }
+  }
+  while pending.closures.count > 0 {
+    pending.closures.removeAt(pending.closures.count - 1)
+  }
+  for h in pending.helpers.toArray() {
+    if not runtimeHelperUsed(usedRuntimeHelpers, h) {
+      usedRuntimeHelpers.add(h)
+    }
+  }
+  while pending.helpers.count > 0 {
+    pending.helpers.removeAt(pending.helpers.count - 1)
+  }
+}
+
 func anyByRefMode(modes: in List[ParamMode]): Bool {
   for m in modes {
     match m {
@@ -10069,6 +10099,7 @@ pub func codegenPackageWithSigsSeeded(
                 genericParamNames(decl.generics)
               )
               val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl)
+              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
               if not isExternIfaceHere {
                 match implBridgeJvm(targetClass, ifaceClass, tirImpl, funcSigs) {
@@ -10192,6 +10223,7 @@ pub func codegenPackageWithSigsSeeded(
             aliasTargets
           )
           fns.add(tirOrAstFunc(tir, tirEnv, decl, astLowered))
+          drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
           if isMainFunc(decl) {
             hasMain = true
             mainHasArgs = decl.params.count == 1
@@ -10241,6 +10273,7 @@ pub func codegenPackageWithSigsSeeded(
         for fn in baseRec.methods.toArray() {
           mergedMethods.add(tirOrAstMethod(tir, tirEnv, decl.name, fn))
         }
+        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
         for fn in implFuncs.toArray() {
           mergedMethods.add(fn)
         }
