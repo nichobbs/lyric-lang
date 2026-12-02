@@ -10008,6 +10008,11 @@ test "an impl whose target arguments are not its own type parameters is T0145 (#
   assertTrue(not hasDiagCode(parseCheck(swapped), "T0145"), "parameters in any order")
 }
 
+test "an async protected func with a when: barrier is T0135, so the native lowering never sees one (#9588)" {
+  val src = "package P\nprotected type C {\n  var n: Int = 0\n  async func get(): Int when: n > 0 {\n    n\n  }\n}\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0135"), "async func with a barrier")
+}
+
 test "an async impl method on a protected type is T0135 (#7457)" {
   val src = "package P\ninterface Store {\n  async func size(): Int\n}\nprotected type C {\n  var n: Int = 0\n}\nimpl Store for C {\n  async func size(): Int {\n    n\n  }\n}\n"
   assertTrue(hasDiagCode(parseCheck(src), "T0135"), "async impl method runs under the lock")
