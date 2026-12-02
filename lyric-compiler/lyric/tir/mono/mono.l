@@ -331,10 +331,7 @@ func instantiateValueMembers(c: in MCtx): Bool {
       }
     }
     val isType = match mapGet(c.entries, ii.origin.id) {
-      case Some(en) -> match en.kind {
-        case TSkType -> true
-        case _ -> false
-      }
+      case Some(en) -> match en.kind { case TSkType -> true; case _ -> false }
       case None -> false
     }
     if hasLen and isType {

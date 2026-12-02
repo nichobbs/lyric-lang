@@ -20864,10 +20864,7 @@ func instantiateTirProtectedMember(
   for a in ii.args {
     match a {
       case TLen(n) -> lens.add(n)
-      case _ -> match tirInstArg(ctx, known, a) {
-        case Some(n) -> envTys.add(n)
-        case None -> return false
-      }
+      case _ -> match tirInstArg(ctx, known, a) { case Some(n) -> envTys.add(n); case None -> return false }
     }
   }
   // A value-generic protected type is specialised per length before the code generator sees it (`Slots__V2`, D169).
@@ -21272,9 +21269,7 @@ func instanceTypeHasBarrier(maps: in TirUnitMaps, fsym: in Int): Bool {
     match mapGet(maps.instDecls, did) {
       case Some(d) -> if isSomeExpr(d.barrier) {
         match mapGet(maps.instKeys, did) {
-          case Some(k) -> if Str.startsWith(k, prefix) and Str.contains(k, "[") {
-            return true
-          }
+          case Some(k) -> if Str.startsWith(k, prefix) and Str.contains(k, "[") { return true }
           case None -> ()
         }
       }
