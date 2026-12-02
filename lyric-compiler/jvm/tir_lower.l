@@ -2895,6 +2895,15 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   for a in args {
     match a {
       case TArgIn(v) -> if ai >= skip {
+        // The AST lowering adapts a lambda to the host's functional interface (`Runnable`, a delegate-shaped class); a
+        // closure class of this lowering implements only `Lyric$Lambda`.
+        match v.ty {
+          case TFunc(_, _, _) -> {
+            fail(c, "a function value passed to a host member")
+            return
+          }
+          case _ -> ()
+        }
         match exprJvmTy(c, v) {
           case Some(t) -> if isPlainHostTy(t) {
             argTys.add(t)
