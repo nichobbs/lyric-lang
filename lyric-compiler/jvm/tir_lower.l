@@ -473,6 +473,23 @@ pub func viaTirRequested(): Bool {
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
 /// most frequent first.
+/// The census of a bundled package (a dependency or sibling of the user's package) in the form the user package's is not
+/// printed in, so a script that wants the user package's own lines does not see them: a header and one
+/// `  bundled fallback: <package>: <reason> x <count>` line per reason.
+pub func tirBundledCensusLines(pkg: in String, c: in TirCensus): List[String] {
+  val lines: List[String] = newList()
+  var first = true
+  for l in tirCensusLines(c) {
+    if first {
+      first = false
+      lines.add("jvm via-TIR bundled " + pkg + ": " + Str.substring(l, "jvm via-TIR: ".length))
+    } else {
+      lines.add("  bundled fallback: " + pkg + ": " + Str.substring(l, "  fallback: ".length))
+    }
+  }
+  lines
+}
+
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
