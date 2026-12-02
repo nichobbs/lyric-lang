@@ -755,10 +755,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
     // D991: a slice is an `Object[]` of boxed elements; a `slice[Byte]` stays on the AST path (its two representations).
-    case TSlice(elem) -> match elem {
-      case TPrim(TPByte) -> None
-      case _ -> Some(value = objectArrayJvm())
-    }
+    case TSlice(elem) -> match elem { case TPrim(TPByte) -> None; case _ -> Some(value = objectArrayJvm()) }
     case _ -> jvmTypeOfTy(t)
   }
 }
@@ -2175,7 +2172,9 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
 
 /// `for x in slice { body }` over a `slice[T]` (an `Object[]`, D991): by index up to the array's length, each element unerased
 /// to the loop variable's type.
-func lowerForSlice(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr): Unit {
+func lowerForSlice(
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr
+): Unit {
   val jt = match jvmTyOf(c.env, elem) {
     case Some(t) -> t
     case None -> {
@@ -4629,13 +4628,28 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         body
       )
       case _ -> match iter.ty {
-        case TSlice(elem) -> lowerForSlice(c, label, pat, iter, elem, body)
-        case _ -> match listElemOf(iter.ty) {
-        case Some(elem) -> lowerForList(c, label, pat, iter, elem, body)
-        case None -> fail(
+        case TSlice(elem) -> lowerForSlice(
           c,
-          "a for loop over " + showTy(c.env, iter.ty)
+          label,
+          pat,
+          iter,
+          elem,
+          body
         )
+        case _ -> match listElemOf(iter.ty) {
+          case Some(elem) -> lowerForList(
+            c,
+            label,
+            pat,
+            iter,
+            elem,
+            body
+          )
+          case None -> fail(
+            c,
+            "a for loop over " +
+              showTy(c.env, iter.ty)
+          )
         }
       }
     }
