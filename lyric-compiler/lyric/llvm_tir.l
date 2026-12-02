@@ -648,6 +648,8 @@ pub record TirLowered {
 record Slot {
   ptr: String
   ty: NType
+  /// The source name of the local the slot holds, for diagnostics ("" for a temporary).
+  name: String = ""
   /// A variable a closure captured: its name (the capture is a copy of the value, `N0024` for a by-reference argument).
   capName: String = ""
 }
@@ -2345,7 +2347,7 @@ func declareSlot(c: in LCtx, d: in LocalDecl): Option[Slot] {
       case _ -> {
         val name = "s" + toString(d.id.id) + "." + d.name
         c.allocas.add(NAlloca(dest = name, ty = nt))
-        val slot = Slot(ptr = name, ty = nt)
+        val slot = Slot(ptr = name, ty = nt, name = d.name)
         if c.slots.containsKey(d.id.id) {
           c.slots.remove(d.id.id)
         }
@@ -3857,7 +3859,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     val sname = "s" + toString(liveCaps[ci].local.id) + ".cap"
     ch.allocas.add(NAlloca(dest = sname, ty = capTys[ci]))
     stores.add(NStore(ty = capTys[ci], value = NLocal(name = lv), ptr = NLocal(name = sname)))
-    ch.slots.add(liveCaps[ci].local.id, Slot(ptr = sname, ty = capTys[ci], capName = liveCaps[ci].local.name))
+    ch.slots.add(liveCaps[ci].local.id, Slot(ptr = sname, ty = capTys[ci], capName = if capSlots[ci].name.length > 0 { capSlots[ci].name } else { "a variable" }))
     ci = ci + 1
   }
   val ptys: List[NType] = newList()
@@ -8551,7 +8553,7 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
       // pointer, so every read and write reaches the caller's storage, and the callee owns
       // nothing (it is never tracked for release).
       params.add(NParam(name = pname, ty = NPtr(pointee = pt)))
-      c.slots.add(p.local.id.id, Slot(ptr = pname, ty = pt))
+      c.slots.add(p.local.id.id, Slot(ptr = pname, ty = pt, name = p.local.name))
     } else {
       params.add(NParam(name = pname, ty = pt))
       match declareSlot(c, p.local) {
