@@ -16423,6 +16423,12 @@ func lowerMatchExprMsil(
   val armTys: List[MsilType] = newList()
   val armNextLs: List[Int] = newList()
   val armRets: List[Bool] = newList()
+  // Bare nullary arms lowered before any concrete sibling fixed the canonical
+  // type arguments (arm index, offset of the body in the arm's buffer): they
+  // were built from the scrutinee-seeded guess or erased, and are lowered again
+  // once the sibling arms are known (#9621).
+  val guessedBareArms: List[Int] = newList()
+  val guessedBareStarts: List[Int] = newList()
   // Bare-nullary-case arm type inference (#3920): a bare `None` arm carries no
   // `T`, so it erases to `Option_None<object>` while a concrete sibling builds
   // `Option_Some<Expr>`; a downstream `match` then `isinst`s `Option_None`1<Expr>`
@@ -16493,6 +16499,10 @@ func lowerMatchExprMsil(
       }
     }
     val bare = (not hasEntryHint) and armBodyIsBareNullaryCaseMsil(cctx, fctx, arm.body)
+    if bare and runBest == 0 {
+      guessedBareArms.add(i)
+      guessedBareStarts.add(armInsns.count)
+    }
     val bareColl = (not hasEntryHint) and armBodyIsBareNewCollMsil(arm.body)
     val armTy = if bare and runningCanon.count > 0 {
       val savedH = pushHintArgsDirectMsil(fctx, runningCanon)
@@ -16542,6 +16552,26 @@ func lowerMatchExprMsil(
     armNextLs.add(nextArmL)
     armRets.add(ret)
     i = i + 1
+  }
+  // A bare `None` reached before any concrete sibling took the scrutinee's own
+  // type arguments (a guess that is right only for an identity-preserving
+  // rewrite).  A concrete sibling lowered after it knows the result's type
+  // arguments, so build the bare arm again with those (#9621).  A bare
+  // nullary-case path reads no local and has no side effect, so lowering it
+  // again after its arm's scope has closed is equivalent to lowering it in place.
+  if runBest > 0 {
+    var gi = 0
+    while gi < guessedBareArms.count {
+      val ai = guessedBareArms[gi]
+      val buf = armBuffers[ai]
+      while buf.count > guessedBareStarts[gi] {
+        buf.removeAt(buf.count - 1)
+      }
+      val savedG = pushHintArgsDirectMsil(fctx, runningCanon)
+      armTys[ai] = lowerExprOrBlockMsil(cctx, fctx, buf, arms[ai].body)
+      restoreHintTyArgs(fctx, savedG)
+      gi = gi + 1
+    }
   }
   fillTupleHolesMsil(cctx, fctx, armBuffers, armTys, armRets, tupleHoles)
 
