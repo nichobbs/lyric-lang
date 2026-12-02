@@ -14,7 +14,7 @@ The crash reproduces locally by running the compiled `Grpc.ServerH2Tests` jar in
 | Ubuntu OpenJDK 21.0.13.1, `-XX:+UseSerialGC` | 3 / 200 |
 | Ubuntu OpenJDK 21.0.13.1, `-XX:-VMContinuations` (every virtual thread bound to a platform thread) | 0 / 200 |
 | Temurin 21.0.13.1, the build CI uses | 2 / 160 |
-| Temurin 25.0.5.1 | 0 / 335 |
+| Temurin 25.0.5.1 | 0 / 403 |
 
 The faults are on `ForkJoinPool` carrier threads at varying VM sites: `frame::sender` while `FreezeBase::throw_stack_overflow_on_humongous_chunk` raises a `StackOverflowError` for a shallow virtual thread parking in `ReentrantLock.lock()`, `InterpreterRuntime::resolve_get_put`, and a jump to a bogus pc. That is a corrupted continuation stack inside the JVM, not a defect of Lyric's code, of G1 (the serial collector crashes as well) or of a native transport. No upstream bug was filed (the owner's decision); no matching OpenJDK report was found.
 
@@ -25,4 +25,4 @@ The faults are on `ForkJoinPool` carrier threads at varying VM sites: `frame::se
 
 ## Consequences
 
-CI exercises the JVM target on the JDK that the evidence supports. A crash rate of about 1.5% per run on 21.0.13.1 makes 335 clean runs on 25.0.5.1 unlikely by chance (about 0.6% at that rate), but not impossible: the claim is "not seen in 335 runs", not "fixed". The JVM suites and the ecosystem suites run on 25 from this change on; a failure that is specific to 25 is a bug to fix in the compiler, not a reason to go back.
+CI exercises the JVM target on the JDK that the evidence supports. A crash rate of about 1.5% per run on 21.0.13.1 makes 403 clean runs on 25.0.5.1 unlikely by chance (about 0.2% at that rate), but not impossible: the claim is "not seen in 403 runs", not "fixed". The JVM suites and the ecosystem suites run on 25 from this change on; a failure that is specific to 25 is a bug to fix in the compiler, not a reason to go back.
