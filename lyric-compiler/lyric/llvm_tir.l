@@ -3859,7 +3859,14 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     val sname = "s" + toString(liveCaps[ci].local.id) + ".cap"
     ch.allocas.add(NAlloca(dest = sname, ty = capTys[ci]))
     stores.add(NStore(ty = capTys[ci], value = NLocal(name = lv), ptr = NLocal(name = sname)))
-    ch.slots.add(liveCaps[ci].local.id, Slot(ptr = sname, ty = capTys[ci], capName = if capSlots[ci].name.length > 0 { capSlots[ci].name } else { "a variable" }))
+    ch.slots.add(
+      liveCaps[ci].local.id,
+      Slot(
+        ptr = sname,
+        ty = capTys[ci],
+        capName = if capSlots[ci].name.length > 0 { capSlots[ci].name } else { "a variable" }
+      )
+    )
     ci = ci + 1
   }
   val ptys: List[NType] = newList()
@@ -4045,10 +4052,7 @@ func byRefArg(c: in LCtx, place: in TPlace): NArg {
       } else {
         match slot.ty {
           case NVoid -> NArg(ty = NVoid, value = NUndef(ty = NVoid))
-          case _ -> NArg(
-            ty = NPtr(pointee = slot.ty),
-            value = NLocal(name = slot.ptr)
-          )
+          case _ -> NArg(ty = NPtr(pointee = slot.ty), value = NLocal(name = slot.ptr))
         }
       }
       case None -> {
