@@ -21,7 +21,8 @@ The faults are on `ForkJoinPool` carrier threads at varying VM sites: `frame::se
 1. Every `actions/setup-java` step (`ci.yml`, `publish.yml`, `native-platforms.yml`, `windows-build.yml`, `stage2-self-test.yml`, `seed-candidacy.yml`, `manual-test.yml`, `.github/actions/lyric-test-setup`) installs Temurin 25 (`java-version: '25'`, the LTS line; the patch level floats within it).
 2. The threading model is unchanged: D780's virtual-thread server and its 10 000-connection cap stand.
 3. The JVM target still supports Java 21 and later (class files are version 65, the resolver is built with `release 21`); the book (chapter 14) recommends Java 25 for running servers.
-4. `hs_err` logs of the `grpc` suites are still uploaded as the `jvm-c-hs-err` artifact (#9620), so a recurrence on 25 is captured.
+4. Moving the resolver's tests to JDK 25 found that its ASM 9.7 rejects class file major version 69 (`Unsupported class file major version 69`), which would also have refused any Maven dependency built for Java 25. ASM is now 9.9, and `ClassScannerTest.scanReadsAJava25ClassFile` scans a synthetic version-69 class on whichever JDK runs the tests.
+5. `hs_err` logs of the `grpc` suites are still uploaded as the `jvm-c-hs-err` artifact (#9620), so a recurrence on 25 is captured.
 
 ## Consequences
 
