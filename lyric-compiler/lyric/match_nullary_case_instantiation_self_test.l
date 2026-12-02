@@ -78,21 +78,12 @@ func noneLast(o: in Option[Int]): Option[String] {
 }
 
 func noneFirstBlockBody(o: in Option[Int]): Option[String] {
-  val r: Option[String] = match o {
-    case None -> None
-    case Some(n) -> Some(value = show(n))
-  }
+  val r: Option[String] = match o { case None -> None; case Some(n) -> Some(value = show(n)) }
   return r
 }
 
 func noneFirstReturned(o: in Option[Int]): Option[String] {
-  return match o {
-    case None -> None
-    case Some(n) -> {
-      val s = show(n)
-      Some(value = s)
-    }
-  }
+  return match o { case None -> None; case Some(n) -> { val s = show(n); Some(value = s) } }
 }
 
 func noneFirstTwoStatements(o: in Option[Int]): Option[String] {
@@ -107,12 +98,7 @@ func noneFirstTwoStatements(o: in Option[Int]): Option[String] {
 }
 
 func noneFirstLambda(o: in Option[Int]): String {
-  val f = { x: Option[Int] ->
-    match x {
-      case None -> None
-      case Some(n) -> Some(value = show(n))
-    }
-  }
+  val f = { x: Option[Int] -> match x { case None -> None; case Some(n) -> Some(value = show(n)) } }
   describe(f(o))
 }
 
