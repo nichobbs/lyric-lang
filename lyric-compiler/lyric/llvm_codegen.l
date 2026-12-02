@@ -20582,6 +20582,31 @@ func plainStringLiteral(e: in Expr): Option[String] {
 /// is the hoisted function whose global `registerModuleGlobal` sets up.  False when the symbol is no module
 /// value the code generator holds, or its initialiser is a literal that needs instructions to build (a
 /// string), which stays on the AST path.
+/// The constant of a module-level `val` initialised with a negated numeric literal (`-32601`): lowering `PreNeg` emits an
+/// instruction, so the value is folded here, where the global is an immediate (as the AST path inlines it).  None for any other
+/// initialiser.
+func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
+  match mv.init.kind {
+    case EParen(inner) -> foldedNegativeLiteral(ctx, ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg))
+    case EPrefix(op, operand) -> match op {
+      case PreNeg -> {
+        val scratch: List[NInsn] = newList()
+        val v = lowerModuleVal(ctx, scratch, ModuleValDef(name = mv.name, init = operand, ty = mv.ty, pkg = mv.pkg))
+        if scratch.count > 0 {
+          return None
+        }
+        match v.value {
+          case NLitInt(x, t) -> Some(value = NVal(ty = v.ty, value = NLitInt(v = 0i64 - x, ty = t)))
+          case NLitFloat(d, t) -> Some(value = NVal(ty = v.ty, value = NLitFloat(v = -1.0 * d, ty = t)))
+          case _ -> None
+        }
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
 /// False, after a trace line naming the check of `resolveTirGlobal` that refused the module-level value `sym`.
 func tirGlobalMiss(sym: in Int, why: in String): Bool {
   if LlvmTir.tirTraceRequested() {
@@ -20612,6 +20637,13 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
           sym,
           LlvmTir.TirGlobalRef(ty = lyricStringNType(), initIr = "", lit = NUndef(ty = NVoid), hasText = true, text = text)
         )
+        return true
+      }
+      case None -> ()
+    }
+    match foldedNegativeLiteral(ctx, mv) {
+      case Some(nv) -> {
+        maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = nv.ty, initIr = "", lit = nv.value))
         return true
       }
       case None -> ()
