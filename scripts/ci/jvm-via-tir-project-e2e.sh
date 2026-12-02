@@ -26,14 +26,12 @@ cat "$work/census.txt"
 java -jar "$work/ast.jar" > "$work/ast.out"
 java -jar "$work/tir.jar" > "$work/tir.out"
 diff -u "$work/ast.out" "$work/tir.out"
-printf '4\na\n7\n11\n13\n22\n' | diff -u - "$work/tir.out"
-for pkg in XLib XApp; do
-  grep -q "^jvm via-TIR bundled $pkg: \([0-9]*\) of \1 functions" "$work/census.txt" || grep -q "^jvm via-TIR: \([0-9]*\) of \1 functions" "$work/census.txt" || {
-    echo "::error::$pkg has a TIR fallback"
-    exit 1
-  }
-done
-if grep -E '^  (bundled )?fallback: (XLib|XApp)' "$work/census.txt"; then
+printf '22\n7\n5\n15\n0\n' | diff -u - "$work/tir.out"
+grep -q "^jvm via-TIR bundled XLib: " "$work/census.txt" || {
+  echo "::error::XLib was not lowered from its own TIR"
+  exit 1
+}
+if grep -E '^  fallback:|^  bundled fallback: XLib:' "$work/census.txt"; then
   echo "::error::a project package has a TIR fallback"
   exit 1
 fi

@@ -244,7 +244,8 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
         case None -> None
         case Some(open) -> {
           val head = Str.substring(rest, 0, open)
-          if Str.contains(head, "::") or not Str.endsWith(rest, ")") {
+          val base = match Str.indexOf(head, "[") { case Some(b) -> Str.substring(head, 0, b); case None -> head }
+          if Str.contains(base, "::") or not Str.endsWith(rest, ")") {
             return None
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)

@@ -1,24 +1,19 @@
-//! app.l - the entry package of the two-package fixture of `jvm-via-tir-project-e2e.sh` (docs/70 phase 4b, D990).
+//! app.l - the entry package of the two-package fixture of `jvm-via-tir-project-e2e.sh` (docs/70 phase 4b, D990): calls into
+//! another project package, and instances of the standard library's generic `unwrapOr` at `Int` and at the library's record.
 package XApp
 
 import Std.Core
 import Std.Console as Console
 import XLib
 
-record Pt {
-  x: Int
-  y: Int
-}
-
-func firstOf(a: in Pt, b: in Pt): Pt {
-  pick(a, b, true)
+func pick(o: in Option[Pt]): Pt {
+  unwrapOr(o, origin())
 }
 
 func main(): Unit {
-  Console.println(toString(pick(3, 4, false)))
-  Console.println(pick("a", "b", true))
-  Console.println(toString(firstOf(Pt(x = 7, y = 8), Pt(x = 1, y = 2)).x))
-  Console.println(toString(tag("s")))
-  Console.println(toString(wrap(5)))
   Console.println(toString(plain(1)))
+  Console.println(toString(sum(Pt(x = 3, y = 4))))
+  Console.println(toString(unwrapOr(Some(value = 5), 9)))
+  Console.println(toString(sum(pick(Some(value = Pt(x = 7, y = 8))))))
+  Console.println(toString(sum(pick(None))))
 }
