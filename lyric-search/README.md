@@ -74,6 +74,15 @@ interface call; that is harmless, not a workaround.
   `suggest`, `exists` (200 and 404), `delete` and `deleteIndex`, and a 500 and a
   404 reaching the caller as `SearchError` with the operation code and status.
   Meilisearch indexing also polls `GET /tasks/{uid}` until it succeeds.
+* **The `SearchClient` conformance suite** (`Testing.Conformance.Search`, 14
+  cases: indexing and visibility, text, filters, paging, sort, replace, delete,
+  batch, suggest, validation) runs against each backend over HTTP in
+  `lyric-search/conformance/`, against stateful fakes that model Elasticsearch's
+  refresh and Meilisearch's task queue and attribute declarations
+  (`scripts/ci/search-conformance.sh`, dotnet and the JVM). It found that the
+  Elasticsearch backend did not wait for a refresh, so `index`, `indexBatch` and
+  `delete` now send `refresh=wait_for`. What the fakes cannot prove is listed in
+  `lyric-conformance/README.md`.
 * A gated integration test (`tests/search_tests.l`, "integration: live round
   trip...") performs connect, createIndex, index, search, delete and
   deleteIndex against a real cluster when `LYRIC_SEARCH_ELASTICSEARCH_URL` (or
@@ -87,9 +96,13 @@ interface call; that is harmless, not a workaround.
   ```
 
 **Not verified:** neither backend has been driven against a real Elasticsearch
-or Meilisearch cluster in CI. The fake engine pins our requests and our parsing
-of documented response shapes, not the engines' behaviour, which is why the
-package is `experimental`.
+or Meilisearch cluster in CI. The fake engines pin our requests, our parsing of
+documented response shapes and the contract as far as their model reaches, not
+the engines' behaviour (analyzers, relevance, typo tolerance, mapping
+validation), which is why the package is `experimental`. One consequence for a
+real Elasticsearch: a field you sort or filter on by exact value needs a
+`keyword` mapping, passed to `createIndex` as `mappingJson`; Meilisearch needs
+`filterableAttributes` and `sortableAttributes` there too.
 
 The CI suites run `--target dotnet` with each backend feature and `--target
 jvm` with the default (`elasticsearch`) feature; a JVM run with `--features
