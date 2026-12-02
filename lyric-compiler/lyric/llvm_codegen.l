@@ -19447,6 +19447,8 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         }
       }
     }
+    // `Never` is `Unit`'s void in a layout (`typeToN`), so `Result[Never, String]` is laid out as the AST path does.
+    case Tir.TNever -> Some(value = NVoid)
     case Tir.TFunc(ps, r, isAsync) -> {
       if isAsync {
         return None
