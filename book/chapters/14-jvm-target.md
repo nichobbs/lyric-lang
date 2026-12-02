@@ -2,6 +2,9 @@
 
 Lyric defaults to .NET, but it also targets the JVM. `lyric build --target jvm` compiles your package to a standard `.jar` file. When fully shipped, that JAR will run on any Java 21-compatible runtime (Java 22 or later when it calls a C library through `@library`, §13.10), publish to Maven Central, and be depended on by plain Java, Kotlin, or Scala projects without any adapter. Conversely, Lyric code running on the JVM will be able to depend on Maven packages through the `[maven]` table in `lyric.toml`.
 
+The JVM target runs on Java 21 and later, and CI and the release builds use **Java 25 LTS**. Prefer it: Java 21.0.13.1 (Temurin and the distribution builds alike) crashes intermittently in the JVM's virtual-thread machinery under the server tests (about 1 run in 50 to 100), and Java 25.0.5 did not in several hundred runs (D1013).
+
+
 The two targets share the same language, the same type system, the same contracts, and the same standard library surface. What differs is the output format and the platform-specific kernel that implements I/O and other runtime services. Switching targets is a compiler flag, not a code change — unless your code imports platform-specific `extern` packages.
 
 ::: note
