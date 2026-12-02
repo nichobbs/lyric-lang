@@ -20646,12 +20646,12 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
     }
   }
   val decl = match mapGet(maps.instDecls, fsym) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "0a") }
-  val key = match mapGet(maps.instKeys, fsym) { case Some(x) -> x; case None -> return false }
+  val key = match mapGet(maps.instKeys, fsym) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "101") }
   if decl.isAsync {
     return tirInstMiss(fsym, "1")
   }
-  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return false }
-  val br = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return false }
+  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return tirInstMiss(fsym, "102") }
+  val br = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return tirInstMiss(fsym, "103") }
   if br <= sep + 2 {
     return tirInstMiss(fsym, "2")
   }
@@ -20671,8 +20671,8 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
     return tirInstMiss(fsym, "4")
   }
   val gkey = ipkg + "." + bare + "/" + decl.params.count.toString()
-  val fd = match mapGet(ctx.genericFnDefs, gkey) { case Some(x) -> x; case None -> return false }
-  val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return false }
+  val fd = match mapGet(ctx.genericFnDefs, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "104") }
+  val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "105") }
   val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
   val envTys: List[NType] = newList()
   for a in ii.args {
