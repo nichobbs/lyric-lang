@@ -25596,9 +25596,7 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
   // being the same says nothing of them.
   match unrefine(expected) {
     case TyUser(eid, _, _) -> match unrefine(actual) {
-      case TyUser(aid, _, _) -> if symbolIdEq(eid, aid) {
-        return false
-      }
+      case TyUser(aid, _, _) -> if symbolIdEq(eid, aid) { return false }
       case _ -> ()
     }
     case _ -> ()
