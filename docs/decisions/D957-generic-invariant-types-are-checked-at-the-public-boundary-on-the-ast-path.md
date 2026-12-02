@@ -2,6 +2,8 @@
 
 **Status:** accepted, implemented in `Lyric.ContractElaborator`, `Lyric.TypeChecker`, `Lyric.Pipeline`, `Msil.Bridge`, `Jvm.Bridge` and `Jvm.Codegen` (docs/70 phase 3c; #9466, with #9484's fix in D928)
 
+**Superseded in part by D958:** the temporary `Std.*` exemption below was removed (#9581).
+
 ## Decision
 
 The TIR contracts pass checks a generic invariant type at the public boundary (D519); `--target dotnet` and `--target jvm` still elaborate on the AST (`contract_elaborator/invariants.l`), which skipped generic types. Four generic cases of `examples/invariant-boundary` (a valid value, a broken value in, a broken result, a broken `inout`, and a generic function taking one, `readCell[T]`) now pass on both targets:
