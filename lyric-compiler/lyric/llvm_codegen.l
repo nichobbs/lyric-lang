@@ -20671,8 +20671,6 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
     return tirInstMiss(fsym, "4")
   }
   val gkey = ipkg + "." + bare + "/" + decl.params.count.toString()
-  val fd = match mapGet(ctx.genericFnDefs, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "104") }
-  val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "105") }
   val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
   val envTys: List[NType] = newList()
   for a in ii.args {
@@ -20681,6 +20679,14 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
       case None -> return tirInstMiss(fsym, "5")
     }
   }
+  // The AST monomorphiser specialised the generic away (a call made from the body of a generic protected type is
+  // rewritten to a function of the type's parameter), so no generic definition is held: the instance's own TIR
+  // body is lowered, under the name the AST path would give the instantiation.
+  val fd = match mapGet(ctx.genericFnDefs, gkey) {
+    case Some(x) -> x
+    case None -> return instantiateTirBody(ctx, maps, fsym, decl, instIrName(ipkg + "." + bare + "." + decl.params.count.toString(), envTys))
+  }
+  val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "105") }
   val paramNames = genericParamNamesOf(fd.generics)
   if paramNames.count != envTys.count {
     return tirInstMiss(fsym, "6")
@@ -20691,6 +20697,62 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   maps.fnNames.add(fsym, inst.irName)
   true
+}
+
+/// The instance `decl` of a generic function lowered from its own TIR body under `irName`, once (`fnInstCache`).
+/// False when the body does not lower: the caller stays on the AST path and nothing is left in the module.
+func instantiateTirBody(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int, decl: in Tir.TFnDecl, irName: in String): Bool {
+  if maps.fnNames.containsKey(fsym) {
+    return tirInstMiss(fsym, "8")
+  }
+  if ctx.fnInstCache.containsKey(irName) {
+    maps.fnNames.add(fsym, irName)
+    return true
+  }
+  maps.fnNames.add(fsym, irName)
+  match lowerWithTuples(ctx, maps, decl) {
+    case Err(f) -> {
+      if f.hard {
+        panic(f.reason)
+      }
+      if LlvmTir.tirTraceRequested() {
+        Console.error("native via-TIR: " + irName + " stays on the AST path: " + f.reason)
+      }
+      maps.fnNames.remove(fsym)
+      false
+    }
+    case Ok(l) -> {
+      for g in l.globals {
+        ctx.globals.add(g)
+      }
+      for xf in l.extraFns {
+        ctx.moduleFns.add(xf)
+      }
+      for cd in l.closures {
+        ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
+        if cd.dtor.length > 0 {
+          ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
+        }
+      }
+      ctx.moduleFns.add(
+        NFunc(
+          name = irName,
+          params = l.fn.params,
+          retTy = l.fn.retTy,
+          isPublic = false,
+          isExtern = false,
+          body = l.fn.body,
+          attributes = l.fn.attributes
+        )
+      )
+      val pts: List[NType] = newList()
+      for pp in l.fn.params {
+        pts.add(pp.ty)
+      }
+      ctx.fnInstCache.add(irName, NFnInst(irName = irName, paramTys = pts, retTy = l.fn.retTy, isAsync = false))
+      true
+    }
+  }
 }
 
 /// The member of an instance of a generic protected type (`Pkg::Store::hit[Int](...)`), which the AST path lowers as the
