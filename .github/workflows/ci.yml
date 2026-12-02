@@ -65,7 +65,7 @@ concurrency:
 # their pool; register several runners on the box, since each registration
 # executes one job at a time and these jobs fan out in parallel.  The
 # self-hosted machine needs the same tools these jobs install or assume
-# (.NET SDK per bootstrap/global.json via setup-dotnet, Java 22 via
+# (.NET SDK per bootstrap/global.json via setup-dotnet, Java 25 via
 # setup-java, passwordless sudo for `apt-get install z3`, and for the
 # native job clang/gcc/ASan).
 #
@@ -169,12 +169,12 @@ jobs:
         with:
           global-json-file: bootstrap/global.json
 
-      - name: Set up Java 22 (for JVM emitter tests — class files target major version 65)
+      - name: Set up Java 25 (for JVM emitter tests — class files target major version 65)
         if: steps.changes.outputs.has_code_changes == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
         if: steps.changes.outputs.has_code_changes == 'true'
 
@@ -288,7 +288,7 @@ jobs:
       # BuildInfo well-known `version` auto-injection (docs/60 §9.2, #5852): a
       # project build with `[package].version` in lyric.toml populates
       # `BuildInfo.version` with NO `--define`. Non-background (this job has
-      # Java 22 + project-build infra); asserted end-to-end on dotnet and jvm.
+      # Java 25 + project-build infra); asserted end-to-end on dotnet and jvm.
       - name: BuildInfo project version + --define (docs/60 §9.2, #5852)
         if: steps.changes.outputs.has_code_changes == 'true'
         working-directory: ${{ github.workspace }}
@@ -484,11 +484,11 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-      - name: Set up Java 22
+      - name: Set up Java 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
       - name: Build Maven resolver jar
         run: make maven-resolver
@@ -551,11 +551,11 @@ jobs:
         with:
           global-json-file: bootstrap/global.json
 
-      - name: Set up Java 22 (for JVM emitter tests — class files target major version 65)
+      - name: Set up Java 25 (for JVM emitter tests — class files target major version 65)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
 
       - name: Cache NuGet packages
@@ -880,11 +880,11 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
           global-json-file: bootstrap/global.json
-      - name: Set up Java 22 (for JVM emitter tests — class files target major version 65)
+      - name: Set up Java 25 (for JVM emitter tests — class files target major version 65)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
       - name: Install Z3 (for the Phase 4 verifier smoke tests)
         run: bash scripts/ci/install-tool.sh z3
@@ -1157,7 +1157,7 @@ jobs:
       # `buildinfo_self_test.l` covers only the default-fallback path (`lyric
       # test` threads no `--define`); this closes the gap for the supplied path
       # on dotnet. The JVM twin of this step lives in the `compiler-self-tests-jvm`
-      # job (which has Java 22); the native twin is the "Native --define build"
+      # job (which has Java 25); the native twin is the "Native --define build"
       # step in `native-backend-self-tests` (#5977 closed).
       #
       # The fixture deliberately imports ONLY `Std.BuildInfo` (+ `Std.Console`
@@ -2140,7 +2140,7 @@ jobs:
       # `ERange not supported in JVM codegen`; `emitCountingForJvm` brought it to
       # MSIL parity.  Int + Long, half-open + closed, empty, break/continue, and
       # nesting.  Imports only `Std.*`.  The `--target jvm` run lives in the
-      # `compiler-self-tests-jvm` job (which configures Java 22 — this job does not,
+      # `compiler-self-tests-jvm` job (which configures Java 25 — this job does not,
       # so a JVM-class-version-21 run would `UnsupportedClassVersionError` here).
       - name: Range-for self-test (native lyric test, dotnet)
         if: ${{ !cancelled() }}
@@ -2153,7 +2153,7 @@ jobs:
       # so arithmetic on a `match`/`?`-bound payload was always correct there),
       # but running on dotnet too locks in the cross-target parity the fix
       # restores.  The `--target jvm` run lives in the `compiler-self-tests-jvm`
-      # job (Java 22).  Imports only `Std.*`.
+      # job (Java 25).  Imports only `Std.*`.
       - name: Erased-generic-arith self-test (native lyric test, dotnet)
         if: ${{ !cancelled() }}
         background: true
@@ -2165,7 +2165,7 @@ jobs:
       # (`compileToJarBundled` bundles the user package + its stdlib import
       # closure into one runnable JAR), then runs it under `java`.  This is the
       # first self-hosted-only language feature executed end-to-end on the JVM
-      # target with no new F#.  Java 22 is configured above; FSharp.Core (needed
+      # target with no new F#.  Java 25 is configured above; FSharp.Core (needed
       # by the JVM kernel's F# host shim) is staged into .bootstrap/stage1 by
       # bootstrap.sh and referenced by the AOT csproj.
       - name: Conversion-method self-test (native lyric test, dotnet)
@@ -2439,7 +2439,7 @@ jobs:
       # of the legacy `([Object…])Object` guess.  Run via native
       # `lyric test --target jvm`, which compiles the @test_module in-process
       # through the self-hosted `Jvm.Bridge` (`compileToJarBundled`) and runs it
-      # under `java` (Java 22 is configured above).  No new F#; imports only
+      # under `java` (Java 25 is configured above).  No new F#; imports only
       # `Std.*`, so no `LYRIC_LOAD_COMPILER=1`.
       # Concurrency cap: this second parallel group was 16 background steps and
       # also intermittently misreported a passing step as failed (Defer, etc.).
@@ -3585,7 +3585,7 @@ jobs:
       # and `jvm_cross_package_collision_self_test.l`, so it rides the same
       # non-background placement.  The #6650 case additionally links the REAL
       # compiled stdlib (`Emitter.findStdlibSources()`), needing the same
-      # `dotnet`/Java 22 toolchain this job already sets up.
+      # `dotnet`/Java 25 toolchain this job already sets up.
       - name: Enum case-name collision self-test (native lyric test)
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}
@@ -5360,7 +5360,7 @@ jobs:
       # (`for i in lo ..< hi` / `lo ..= hi`) reached MSIL parity via
       # `emitCountingForJvm` (previously `ERange not supported in JVM codegen`).
       # Runs here — NOT in `compiler-self-tests-dotnet-a` alongside the dotnet run —
-      # because this job configures Java 22; the emitted classes target Java 21
+      # because this job configures Java 25; the emitted classes target Java 21
       # (major 65), so a job without a JDK setup fails with `UnsupportedClassVersionError`.
       # Int + Long, half-open + closed, empty, break/continue, nesting.  Imports
       # only `Std.*`.
@@ -6642,12 +6642,12 @@ jobs:
         with:
           global-json-file: bootstrap/global.json
       # self_test_b13.l compiles its own probe fixture with the host javac.
-      - name: Set up Java 22 (jvm set only)
+      - name: Set up Java 25 (jvm set only)
         if: matrix.set == 'jvm' && needs.build.outputs.has_jvm_changes == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
         if: matrix.set == 'jvm' && needs.build.outputs.has_jvm_changes == 'true'
       - name: Download build artifacts
@@ -6838,12 +6838,12 @@ jobs:
       # SMTP delivery against a local capture server on both targets (#7462):
       # System.Net.Mail on dotnet, Jakarta Mail (restored through [maven]) on
       # jvm.  Also runs the whole mail suite on the JVM.
-      - name: Set up Java 22 (mail)
+      - name: Set up Java 25 (mail)
         if: matrix.id == 'mail'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
         if: matrix.id == 'mail'
       - name: SMTP round trip (mail, dotnet and jvm)
@@ -6996,12 +6996,12 @@ jobs:
           # A real desktop window under Xvfb (docs/65 U5).
           bash scripts/ci/ui-desktop-e2e.sh --target dotnet
 
-      - name: Set up Java 22
+      - name: Set up Java 25
         if: matrix.id == 'game' || matrix.id == 'unicode' || matrix.id == 'testing'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
         if: matrix.id == 'game' || matrix.id == 'unicode' || matrix.id == 'testing'
       - name: Run tests (testing)
@@ -7342,11 +7342,11 @@ jobs:
       # no other JVM step, so it needs its own setup-java (#6585 — JVM-target
       # class files require 21, see "class files target major version 65"
       # elsewhere in this workflow).
-      - name: Set up Java 22 (for the JVM suites below)
+      - name: Set up Java 25 (for the JVM suites below)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
       - uses: ./.github/actions/maven-cache
       # collections_tests.l covers mapForEach/mapEntries, which the JVM kernel
       # backs with its own entrySet() walk (#7282).
@@ -7380,7 +7380,7 @@ jobs:
       # Std.Process on JVM: capture, exit codes, stdin, timeouts, and `run`
       # (inherited stdio). The suite could not compile on JVM while it
       # declared its own .NET-only `@externTarget` platform check; it now
-      # uses `Std.Environment.isWindows()`. Shares the Java 22 setup step above.
+      # uses `Std.Environment.isWindows()`. Shares the Java 25 setup step above.
       - name: Std.Process suite on JVM (process_tests.l)
         working-directory: ${{ github.workspace }}
         run: |
@@ -7406,7 +7406,7 @@ jobs:
       # Std.Hash on JVM (#7245): SHA-256 digests and HMAC-SHA-256 back the
       # lyric-mcp sealed requestState, so the RFC 4231 vectors run on both
       # targets. Std.Ed25519 (D248) runs its RFC 8032 and Wycheproof vectors
-      # here too. Shares the Java 22 setup step above.
+      # here too. Shares the Java 25 setup step above.
       - name: Std.Hash, Std.Ed25519 and Std.Zip suites on JVM
         working-directory: ${{ github.workspace }}
         run: |
@@ -7423,7 +7423,7 @@ jobs:
       # `@generate(Json)` nested-record decoding on JVM (#7501, #7502):
       # two records' derived `fromJson`/`fromJsonElement` on one package
       # class, and a call to another package's derive-synthesised function.
-      # Shares the Java 22 setup step above; logic lives in the script
+      # Shares the Java 25 setup step above; logic lives in the script
       # (ci.yml is near its size ceiling, scripts/ci/check-workflow-size.sh).
       - name: Std.Json @generate nested-record suite on JVM (json_generate_tests.l)
         working-directory: ${{ github.workspace }}
@@ -7441,7 +7441,7 @@ jobs:
       # wired for `dotnet` above (D-progress-670); this is the JVM
       # counterpart the issue's acceptance criteria calls for. Not folded
       # into the dotnet loop above because it is the only suite in that
-      # list that needs `--target jvm`. Shares the Java 22 setup step above.
+      # list that needs `--target jvm`. Shares the Java 25 setup step above.
       - name: Std.RegexSafe cross-package collision on JVM (regex_safe_tests.l, #5976)
         working-directory: ${{ github.workspace }}
         run: |
