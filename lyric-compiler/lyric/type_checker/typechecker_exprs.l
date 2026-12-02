@@ -14216,12 +14216,8 @@ func patternCaseNames(tbl: in SymbolTable, p: in Pattern, acc: in List[String]):
         acc.add(name)
       }
     }
-    case PConstructor(head, _) -> if head.segments.count > 0 {
-      acc.add(head.segments[head.segments.count - 1])
-    }
-    case PRecord(head, _, _) -> if head.segments.count > 0 {
-      acc.add(head.segments[head.segments.count - 1])
-    }
+    case PConstructor(head, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
+    case PRecord(head, _, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
     case _ -> ()
   }
 }
