@@ -1578,6 +1578,24 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
         }
         case _ -> ()
       }
+      // `-2147483648` is the literal negated, which the AST lowering folds: `Int.MIN` has no checked negation to run.
+      val folded = match vals[0].kind {
+        case XLit(TLInt(v)) -> match k {
+          case TPInt -> {
+            emit(c, LIconst(v = (0 - v).toInt()))
+            true
+          }
+          case TPLong -> {
+            emit(c, LLconst(v = 0 - v))
+            true
+          }
+          case _ -> false
+        }
+        case _ -> false
+      }
+      if folded {
+        return
+      }
       lowerExpr(c, vals[0])
       match k {
         case TPLong -> if c.env.checkedArith { lowerCheckedNeg(c, k) } else { emit(c, LLneg) }

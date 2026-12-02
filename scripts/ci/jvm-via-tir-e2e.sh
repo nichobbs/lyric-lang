@@ -85,7 +85,7 @@ check_fixture patterns "9 of 9" '7\n300\n7\nR4\nleaf!\nleaf2\n42\nok 3\nerr odd\
 # `try`/`catch`, uninitialised `var`, line markers (D938).
 check_fixture control "5 of 5" '5\n-1\nfine\ncaught\n23\nfine\nboom 7\n'
 # Unsigned arithmetic and module-level vals (D940).
-check_fixture numeric "8 of 8" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446744073709551615\ntrue\n4000000000\n'
+check_fixture numeric "10 of 10" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446744073709551615\ntrue\n4000000000\n-2147483648\n-9223372036854775808\n'
 # `async func` and `await` as the synchronous methods the JVM has (D942).
 check_fixture asyncs "6 of 6" '42\nhello ann!\n48\n'
 # Enums (D944).
