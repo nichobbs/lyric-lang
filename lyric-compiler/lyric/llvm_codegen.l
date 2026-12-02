@@ -24376,24 +24376,17 @@ func noteGenericMethodSelf(
     return
   }
   val ps: List[Bool] = newList()
-  var byRef = false
   var any = false
   for prm in withoutExplicitSelf(params) {
     val isSelf = isBareSelfTypeExpr(prm.ty)
     if isSelf {
       any = true
-      match prm.mode {
-        case PMIn -> ()
-        case _ -> {
-          byRef = true
-        }
-      }
     }
     ps.add(isSelf)
   }
   val retSelf = match ret { case Some(r) -> isBareSelfTypeExpr(r); case None -> false }
   if any or retSelf {
-    ctx.ifaceSelfFacts.add(iface + "." + name, LlvmTir.TirSelfFacts(params = ps, ret = retSelf, byRefSelf = byRef))
+    ctx.ifaceSelfFacts.add(iface + "." + name, LlvmTir.TirSelfFacts(params = ps, ret = retSelf))
   }
 }
 
