@@ -138,7 +138,10 @@ attempts)`. The request JSON accepts an optional `"retry"` object
 (`maxAttempts`, `baseDelayMs`, `maxDelayMs`) so the tests run against a local
 stub repository without waiting. CI caches `~/.m2/repository`, keyed on
 `resolver/pom.xml`, the `[maven]` tables and `lyric.lock` files
-(`scripts/ci/maven-cache-key.sh`, `.github/actions/maven-cache`).
+(`scripts/ci/maven-cache-key.sh`, `.github/actions/maven-cache`), one key for
+every runner OS. One job, `maven-warm` in `ci.yml`, resolves every manifest
+with a `[maven]` table (`scripts/ci/warm-maven-cache.sh`) and is the only
+writer; every other job restores (D1011).
 
 Only direct `[maven]` dependencies receive auto-shims. Transitive
 dependencies are resolved and materialised for the runtime classpath but
