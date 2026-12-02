@@ -1,6 +1,8 @@
 # 57 — Standard Library & Ecosystem Library Review (2026-07)
 
-**Current status (2026-10-21):** §1's "adoption is zero" is obsolete: 33 `.l` files use `import extern` and about 159 call sites use `.new(`; lyric-web and lyric-mail migrations, the lyric-resilience JVM kernel, the `file`/`directory`/`http`/`path` test files and `MockDb*`/`MockCacheStore` have shipped, and the #5167 seed blocker on stdlib `.new()` migration was refuted by docs/59 wave 3. Still open: remaining `..ctor` wrappers (`collections_host.l`, `http_host.l`, `process_capture_host.l`, lyric-mq/jobs/ws/resilience kernels), storage S3/Azure, mq brokers, mail SES/SendGrid (#7462), search wiring (#5067), and mocks for Jobs, Search, Queue consumer, i18n and Ws. Tracker: `docs/12-todo-plan.md` Tier 5.
+**Current status (2026-12-02):** the ecosystem findings below are resolved or moved; the plan that did it is `docs/71-ecosystem-remediation-plan.md`, which states the present state. In short: the S3, Azure, mq-broker, Hangfire/Quartz and lyric-search "stub backend" findings (§3) were closed by removing the stubs from the public APIs (D552) and, for the SDK-bound backends, by packages in `nichobbs/lyric-ecosystem` (D561); lyric-search's bare-`extern package` kernels are gone and the package runs over `Std.Http`; `MockJobScheduler`, `MockSearchClient`, `MockQueueConsumer`, `MockTranslationStore` and `MockDbConnection` exist (§5.3); the conformance suites are the `lyric-conformance` package (D604). Still open: a Ws mock (#8968), conformance suites for Db and i18n, and the remaining `..ctor` wrappers. The 2026-10-21 summary follows, kept for history.
+
+**Status as of 2026-10-21:** §1's "adoption is zero" is obsolete: 33 `.l` files use `import extern` and about 159 call sites use `.new(`; lyric-web and lyric-mail migrations, the lyric-resilience JVM kernel, the `file`/`directory`/`http`/`path` test files and `MockDb*`/`MockCacheStore` have shipped, and the #5167 seed blocker on stdlib `.new()` migration was refuted by docs/59 wave 3. Still open: remaining `..ctor` wrappers (`collections_host.l`, `http_host.l`, `process_capture_host.l`, lyric-mq/jobs/ws/resilience kernels), storage S3/Azure, mq brokers, mail SES/SendGrid (#7462), search wiring (#5067), and mocks for Jobs, Search, Queue consumer, i18n and Ws. Tracker: `docs/12-todo-plan.md` Tier 5.
 
 **Update (2026-11-17, D620):** `lyric-lambda`, `lyric-aws-secrets` and `lyric-aws-xray` moved to `nichobbs/lyric-ecosystem`; the findings about them below describe the code as audited and now apply there.
 
@@ -177,8 +179,9 @@ affected by this constraint — `.new(args)` is safe to use there today.
 - **lyric-mq** (resolved, D552): the in-process broker is pure Lyric
   (`Mq.InMemory`, protected types) and works on dotnet and the JVM; the
   RabbitMQ/SQS/Azure Service Bus/Kafka declarations and the BCL kernels were
-  removed from the package. Networked brokers return as separate packages
-  that run `Testing.Conformance.Mq`.
+  removed from the package. _Resolved:_ networked brokers are separate packages
+  in `lyric-ecosystem` (`Lyric.Mq.ActiveMq`, `Lyric.Mq.RabbitMq`, `Lyric.Mq.Sqs`)
+  that run `Testing.Conformance.Mq` from `lyric-conformance`.
 - **lyric-jobs**: `InProcessJobScheduler` works on both targets (pure
   Lyric, no kernel dependency). _Update (2026-11, D552, docs/71):_ the
   Hangfire and Quartz.NET stubs on `dotnet` and the Quartz Scheduler binding
@@ -188,7 +191,11 @@ affected by this constraint — `.new(args)` is safe to use there today.
   application handler, and the CI suite never selected the `quartz` feature.
   The original text of this entry called it genuine FFI; that stands for the
   binding, not for its usefulness as a scheduler.
-- **lyric-search** (issue #5067, revisited): `search.l`'s public functions
+- **lyric-search** (issue #5067, revisited). _Resolved (#5408, #8940):_ the
+  bare-`extern package` kernels this finding describes were deleted;
+  Elasticsearch and Meilisearch are implemented over `Std.Http` and `Std.Json`
+  and tested on both targets against fake engines (docs/71 section 1). It is
+  `experimental` because no real cluster has run it. Original finding: `search.l`'s public functions
   now genuinely import and dispatch into `Search.Kernel.Net` /
   `Search.Kernel.Jvm` (the wiring gap this section originally described is
   fixed — `searchConnectElasticsearch`, `searchIndex`, `searchQuery`, etc.
@@ -232,7 +239,8 @@ affected by this constraint — `.new(args)` is safe to use there today.
   registered in the manifest, and `lyric-db`'s suites run on `--target jvm`
   against sqlite-jdbc (and in the JVM ecosystem CI job).
 
-**Recommendation:** these backend gaps are individually reasonable
+**Recommendation** _(done: each library README now names its real backends,
+and the stubs were removed, docs/71)_: these backend gaps are individually reasonable
 (each is honestly stubbed, not silently broken), but CLAUDE.md's
 top-level library list describes several of them (storage, mq, jobs,
 search) as if all listed backends are equally real. Add one sentence per
@@ -445,6 +453,12 @@ several of these are core, not edge-case, functionality:
   (`lyric-ws`) is untouched by D124 and remains untested.
 
 ### 5.3 `lyric-testing` mock coverage vs. the interfaces it should cover
+
+**Update (2026-12-02):** every mock named below exists except the Ws pair
+(#8968); `MockDbConnection`, `MockJobScheduler`, `MockSearchClient`,
+`MockQueueConsumer` and `MockTranslationStore` shipped, and the suites that
+hold them to the interface contracts are in `lyric-conformance`. The text
+below is the audit as written.
 
 `Lyric.Testing` ships `MockMailSender`, `MockStorageBucket`,
 `MockMessageQueue`, `MockSessionStore`, `MockFlagStore`, `TestClock`. Cross-
