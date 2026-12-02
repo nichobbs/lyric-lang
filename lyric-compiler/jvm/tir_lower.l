@@ -4321,8 +4321,12 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       val done = freshLabel(c)
       c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
       emit(c, LLabel(name = head))
-      lowerExpr(c, cond)
-      emit(c, LIfeq(label = done))
+      // `while true` has no exit but its `break`s: a `done` label no jump reaches ends the loop without a fall-through.
+      val alwaysTrue = match cond.kind { case XLit(TLBool(b)) -> b; case _ -> false }
+      if not alwaysTrue {
+        lowerExpr(c, cond)
+        emit(c, LIfeq(label = done))
+      }
       lowerExpr(c, body)
       popValue(c, body.ty)
       jumpTo(c, head)
