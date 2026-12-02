@@ -1,6 +1,6 @@
 name: Lyric test-job setup
 description: >-
-  Set up .NET (and optionally Java 21), download the `build` job's
+  Set up .NET (and optionally Java 25), download the `build` job's
   `build-artifacts`, and replace the downloaded `lyric` apphost stub with a
   `dotnet lyric.dll` wrapper, so the job can run `lyric` on any runner.
 
@@ -15,7 +15,7 @@ description: >-
 
 inputs:
   java:
-    description: Also install Temurin Java 21 (for JVM-target tests).
+    description: Also install Temurin Java 25 (for JVM-target tests).
     required: false
     default: 'false'
   maven-cache-save:
@@ -41,12 +41,12 @@ runs:
       uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
       with:
         global-json-file: bootstrap/global.json
-    - name: Set up Java 21
+    - name: Set up Java 25
       if: inputs.java == 'true'
       uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6  # v6.0.1
       with:
         distribution: temurin
-        java-version: '21'
+        java-version: '25'
     - name: Cache Maven artifacts
       id: maven
       if: inputs.java == 'true'

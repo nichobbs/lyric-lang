@@ -31,3 +31,15 @@ pub func echoed[T](x: in T, ok: in Bool): T
 pub func keep[T](n: in Int, x: in T): T
   requires: n > 0
   = x
+
+pub func bumped[T](n: in Int, x: in T): Int
+  ensures: result == old(n) + 1
+{
+  n + 1
+}
+
+pub func stalled[T](n: in Int, x: in T): Int
+  ensures: result == old(n) + 1
+{
+  n
+}

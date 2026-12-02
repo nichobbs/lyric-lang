@@ -2,6 +2,8 @@
 
 Lyric defaults to .NET, but it also targets the JVM. `lyric build --target jvm` compiles your package to a standard `.jar` file. When fully shipped, that JAR will run on any Java 21-compatible runtime (Java 22 or later when it calls a C library through `@library`, §13.10), publish to Maven Central, and be depended on by plain Java, Kotlin, or Scala projects without any adapter. Conversely, Lyric code running on the JVM will be able to depend on Maven packages through the `[maven]` table in `lyric.toml`.
 
+The JVM target runs on Java 21 and later, and CI and the release builds use **Java 25 LTS**. Prefer it: Java 21.0.13.1 (Temurin and the distribution builds alike) crashes intermittently in the JVM's virtual-thread machinery under the server tests (about 1 run in 50 to 100), and Java 25.0.5 did not in several hundred runs (D1013).
+
 The two targets share the same language, the same type system, the same contracts, and the same standard library surface. What differs is the output format and the platform-specific kernel that implements I/O and other runtime services. Switching targets is a compiler flag, not a code change — unless your code imports platform-specific `extern` packages.
 
 ::: note
@@ -250,6 +252,8 @@ pub func example(): Unit {
 The `lyric-resolver.jar` tool resolves coordinates, handles transitive dependencies, and stores downloaded JARs in the local Maven cache. It must be available beside the `lyric` binary, or pointed to via `LYRIC_MAVEN_RESOLVER`. Both official distribution channels (the GitHub release archive and the `dotnet tool install lyric` NuGet package) bundle `lyric-resolver.jar` automatically, so a normal install needs no extra step. If it is not found (e.g. a from-source checkout that hasn't run `make maven-resolver`), `lyric restore` emits a note and succeeds (`.NET` builds are unaffected); a subsequent `lyric build --target jvm` will see no `LYRIC_FFI_JARS` and fail at type-resolution if Maven extern types are used.
 
 `lyric-resolver.jar` itself is compiled for **Java 21** (class-file version 65.0), independent of the project's own `java_version`/`jvm_target` setting. Running `lyric restore` on a `lyric.toml` with a `[maven]` table therefore needs a Java 21+ JRE on `PATH` — CI images that still default to Java 17 fail with `UnsupportedClassVersionError` before any coordinate resolves.
+
+**Which JDK.** The compiler reads the signatures of the JDK classes your `extern type` declarations name from the JDK itself: from its runtime image, `lib/modules`, which every JDK has, and from the `jmods/` directory only as a fallback. That is why `--target jvm` works on Temurin 25 and on any other JDK 24 or later built without `jmods/` (JEP 493), as well as on JDK 21 and 22; the supported range is JDK 21 and later. The compiler finds the JDK through `JAVA_HOME`, then the usual install directories. An image linked with `jlink --compress` is read when the compression is `zip`; the deprecated `compact-cp` is refused with a warning that names it.
 
 For full details on the resolver protocol, version pinning, and the `[maven.options]` table, see `docs/31-maven-linking.md`.
 
