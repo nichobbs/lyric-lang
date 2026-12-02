@@ -135,7 +135,7 @@ func cPlace(c: in CCtx, p: in TPlace): TPlace {
     case PlField(recv, f) -> PlField(recv = cExpr(c, recv), field = f)
     case PlIndex(recv, idx, how) -> PlIndex(recv = cExpr(c, recv), idx = cExpr(c, idx), how = how)
   }
-  TPlace(ty = p.ty, kind = k)
+  TPlace(ty = p.ty, kind = k, span = p.span)
 }
 
 func cCallee(c: in CCtx, callee: in Callee): Callee {

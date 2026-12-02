@@ -59,7 +59,7 @@ func wPlace(w: in Walker, p: in TPlace): TPlace {
       how = how
     )
   }
-  TPlace(ty = p.ty, kind = k)
+  TPlace(ty = p.ty, kind = k, span = p.span)
 }
 
 func wPat(w: in Walker, p: in TPat): TPat {
