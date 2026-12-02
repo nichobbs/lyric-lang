@@ -104,8 +104,8 @@ check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23
 check_fixture lists "8 of 8" '5\n20\n0\n99\n20\na,bc,\nx\n'
 # `Map` values (D981): `newMap`, `add`, `containsKey`, `remove`, `count`, indexing and assignment to an index.
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
-# What stays on the AST path (D945, D946): a bare call a sibling method shadows (#9577).
-check_fallbacks shadows '2\n1\n205\n' 'sibling method shadows'
+# A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
+check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
 check_fallbacks collfallbacks '11\n2\n-1\n23\n' 'an assignment to an index' 'builtin List.indexOf'
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
