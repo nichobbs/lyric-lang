@@ -19518,8 +19518,16 @@ func registerTirInstances(
   enums: in Map[Int, Bool],
   distincts: in Map[Int, NType],
   cases: in Map[Int, LlvmTir.TirCaseRef],
+  ifaces: in Map[Int, LlvmTir.TirIfaceLayout],
 ): Unit {
   val known = tirKnownTypes(recs, unions, enums, distincts)
+  // An interface value is its box, so `Option[Loader]` is laid out over it.
+  for iid in mapKeys(ifaces) {
+    match mapGet(ifaces, iid) {
+      case Some(il) -> known.add(iid, il.boxTy)
+      case None -> ()
+    }
+  }
   for kid in mapKeys(known) {
     match mapGet(known, kid) {
       case Some(kt) -> if not ctx.tirKnownAll.containsKey(kid) { ctx.tirKnownAll.add(kid, kt) }
@@ -19569,8 +19577,13 @@ func registerTirInstances(
       if lens.count > 0 {
         gkey = tirValueSpecKey(gkey, lens)
       }
-      if ctx.genericUnionDefs.containsKey(gkey) {
-        match instantiateGenericUnionOpt(ctx, gkey, argTys) {
+      if ctx.genericUnionDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.unionDefs.containsKey(gkey)) {
+        val uiOpt = if ctx.genericUnionDefs.containsKey(gkey) {
+          instantiateGenericUnionOpt(ctx, gkey, argTys)
+        } else {
+          mapGet(ctx.unionDefs, gkey)
+        }
+        match uiOpt {
           case Some(ui) -> {
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
@@ -20361,7 +20374,7 @@ func tirUnitMaps(
   val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
-    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases)
+    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
@@ -20569,20 +20582,53 @@ func plainStringLiteral(e: in Expr): Option[String] {
 /// is the hoisted function whose global `registerModuleGlobal` sets up.  False when the symbol is no module
 /// value the code generator holds, or its initialiser is a literal that needs instructions to build (a
 /// string), which stays on the AST path.
+/// The constant of a module-level `val` initialised with a negated numeric literal (`-32601`): lowering `PreNeg` emits an
+/// instruction, so the value is folded here, where the global is an immediate (as the AST path inlines it).  None for any other
+/// initialiser.
+func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
+  match mv.init.kind {
+    case EParen(inner) -> foldedNegativeLiteral(ctx, ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg))
+    case EPrefix(op, operand) -> match op {
+      case PreNeg -> {
+        val scratch: List[NInsn] = newList()
+        val v = lowerModuleVal(ctx, scratch, ModuleValDef(name = mv.name, init = operand, ty = mv.ty, pkg = mv.pkg))
+        if scratch.count > 0 {
+          return None
+        }
+        match v.value {
+          case NLitInt(x, t) -> Some(value = NVal(ty = v.ty, value = NLitInt(v = 0i64 - x, ty = t)))
+          case NLitFloat(d, t) -> Some(value = NVal(ty = v.ty, value = NLitFloat(v = -1.0 * d, ty = t)))
+          case _ -> None
+        }
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// False, after a trace line naming the check of `resolveTirGlobal` that refused the module-level value `sym`.
+func tirGlobalMiss(sym: in Int, why: in String): Bool {
+  if LlvmTir.tirTraceRequested() {
+    Console.error("native via-TIR: no module-level value for symbol #" + toString(sym) + " (check " + why + ")")
+  }
+  false
+}
+
 func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
   if maps.globals.containsKey(sym) {
     return false
   }
-  val key = match mapGet(maps.symNames, sym) { case Some(k) -> k; case None -> return false }
-  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return false }
+  val key = match mapGet(maps.symNames, sym) { case Some(k) -> k; case None -> return tirGlobalMiss(sym, "2") }
+  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return tirGlobalMiss(sym, "3") }
   val rest = Str.substring(key, sep + 2)
   if Str.contains(rest, "(") or Str.contains(rest, "[") {
-    return false
+    return tirGlobalMiss(sym, "4")
   }
   val pkg = Str.substring(key, 0, sep)
   val mv = match mapGet(ctx.moduleVals, pkg + "." + Str.replace(rest, "::", ".")) {
     case Some(m) -> m
-    case None -> return false
+    case None -> return tirGlobalMiss(sym, "5")
   }
   if isLiteralInit(mv.init) {
     match plainStringLiteral(mv.init) {
@@ -20595,17 +20641,24 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
       }
       case None -> ()
     }
+    match foldedNegativeLiteral(ctx, mv) {
+      case Some(nv) -> {
+        maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = nv.ty, initIr = "", lit = nv.value))
+        return true
+      }
+      case None -> ()
+    }
     val scratch: List[NInsn] = newList()
     val v = lowerModuleVal(ctx, scratch, mv)
     if scratch.count > 0 or nTypeToIrString(v.ty) == "void" {
-      return false
+      return tirGlobalMiss(sym, "6")
     }
     maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = v.ty, initIr = "", lit = v.value))
     return true
   }
   val sig = match mapGet(ctx.sigs, mv.pkg + "." + mvInitFnName(mv.name) + "/0") {
     case Some(sg) -> sg
-    case None -> return false
+    case None -> return tirGlobalMiss(sym, "7")
   }
   val ty = registerModuleGlobal(ctx, sig)
   maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = ty, initIr = sig.irName, lit = NUndef(ty = NVoid)))
