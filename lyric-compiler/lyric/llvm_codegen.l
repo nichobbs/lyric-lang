@@ -19569,8 +19569,13 @@ func registerTirInstances(
       if lens.count > 0 {
         gkey = tirValueSpecKey(gkey, lens)
       }
-      if ctx.genericUnionDefs.containsKey(gkey) {
-        match instantiateGenericUnionOpt(ctx, gkey, argTys) {
+      if ctx.genericUnionDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.unionDefs.containsKey(gkey)) {
+        val uiOpt = if ctx.genericUnionDefs.containsKey(gkey) {
+          instantiateGenericUnionOpt(ctx, gkey, argTys)
+        } else {
+          mapGet(ctx.unionDefs, gkey)
+        }
+        match uiOpt {
           case Some(ui) -> {
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
