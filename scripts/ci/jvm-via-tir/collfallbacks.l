@@ -1,5 +1,5 @@
 //! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981):
-//! a compound assignment to a list element, `indexOf`, and an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), a `Unit` local (a value on the AST path, D271), a `match` over a tuple, a list literal whose elements are another type than the list's, and a `Byte` in a boxed slot.  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
+//! a compound assignment to a list element, `indexOf`, and an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), a `Unit` local (a value on the AST path, D271), a `match` over a tuple, a list literal whose elements are another type than the list's, a `Byte` in a boxed slot, a range pattern on a `UInt`, an `impl` method of an interface method with `ensures:`, and a `Unit` in a collection.  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
 //! output and a counted fallback with its reason for each, next to a function that does lower.
 package CollFallbacksViaTirJvm
 
@@ -75,6 +75,38 @@ func byteBack(): Int {
   }
 }
 
+func size32(x: in UInt): String {
+  match x {
+    case 0 ..= 3000000000 -> "low"
+    case _ -> "high"
+  }
+}
+
+interface Floorer {
+  func floorAt(self: in Self, v: in Int): Int
+    ensures: result >= 0
+}
+
+impl Floorer for Twin {
+  func floorAt(self: in Self, v: in Int): Int {
+    if v < 0 {
+      0
+    } else {
+      v
+    }
+  }
+}
+
+func floored(t: in Twin, v: in Int): Int {
+  t.floorAt(v)
+}
+
+func unitList(): Int {
+  val xs: List[Unit] = newList()
+  xs.add(())
+  xs.count
+}
+
 func main(): Unit {
   val xs: List[Int] = newList()
   xs.add(4)
@@ -89,4 +121,7 @@ func main(): Unit {
   Console.println(pairName(3, "x"))
   Console.println(toString(widened()))
   Console.println(toString(byteBack()))
+  Console.println(size32(3500000000u32))
+  Console.println(toString(floored(Twin(n = 1), 5)))
+  Console.println(toString(unitList()))
 }

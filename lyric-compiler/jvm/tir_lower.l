@@ -1908,6 +1908,7 @@ func objectParams(n: in Int): List[JvmType] {
 func lowerBoxed(c: in LCtx, v: in TExpr): Unit {
   lowerExpr(c, v)
   match exprJvmTy(c, v) {
+    case Some(JVoid) -> fail(c, "a Unit value in a collection, which the AST lowering keeps as a value (D271)")
     case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
     case None -> fail(c, "a collection element of type " + showTy(c.env, v.ty))
   }
@@ -3948,7 +3949,12 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
     case TpLit(lit) -> testPatLit(c, lit, slot, t, onFail)
     case TpCtor(sym, args) -> lowerCtorPattern(c, pat, sym, args, slot, t, onFail)
     case TpRecord(sym, fields) -> lowerRecordPattern(c, pat, sym, fields, slot, t, onFail)
-    case TpRange(lo, hi, inclusive) -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
+    case TpRange(lo, hi, inclusive) -> match pat.ty {
+      // The bounds are compared as signed `int` and `long`, which an unsigned scrutinee at or above 2^31 or 2^63 is not.
+      case TPrim(TPUInt) -> fail(c, "a range pattern on a UInt")
+      case TPrim(TPULong) -> fail(c, "a range pattern on a ULong")
+      case _ -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
+    }
     case TpOr(alts) -> {
       val ok = freshLabel(c)
       for a in alts {
@@ -4734,6 +4740,23 @@ pub func tirTryFunction(
   }
 }
 
+/// Whether a member of an interface the unit declares has the name `name` and clauses: an `impl` of it inherits them, which the
+/// TIR contract pass does not add to the impl's body (the AST lowering does).
+func interfaceMethodHasClauses(unit: in TirUnitInput, name: in String): Bool {
+  for f in unit.pkg.funcs {
+    if f.preconds.count > 0 or f.postconds.count > 0 {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirMethodKey(key) {
+          case Some(m) -> if not m.isImpl and m.name == name { return true }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  false
+}
+
 /// The seam for a record's instance methods: `declName` of the record `owner`, lowered from the unit's TIR as `astName`
 /// with the AST lowering's descriptor (`astParams` without the receiver), or `None` (counted with its reason).
 pub func tirTryMethod(
@@ -4764,6 +4787,9 @@ pub func tirTryMethod(
   }
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
+  }
+  if isImpl and interfaceMethodHasClauses(unit, declName) {
+    return fallbackOf(unit, label, "an impl method of an interface method with contracts")
   }
   match lowerTirFunctionAs(env, found[0], astName, true) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
