@@ -20627,20 +20627,33 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
 /// laid out as the AST path would lay them out, and the instantiation is registered under the
 /// symbol.  False when `fsym` is no instance of a generic function the code generator holds, or an
 /// argument is outside what `LlvmTir.tirInstArgN` covers.
+/// False, after a trace line naming the check of `instantiateTirFnInst` that refused symbol `fsym`.
+func tirInstMiss(fsym: in Int, why: in String): Bool {
+  if LlvmTir.tirTraceRequested() {
+    Console.error("native via-TIR: no instance for symbol #" + toString(fsym) + " (check " + why + ")")
+  }
+  false
+}
+
 func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool {
   val ii = match mapGet(maps.instInfos, fsym) {
     case Some(x) -> x
-    case None -> return instantiateTirOnlyFn(ctx, maps, fsym)
+    case None -> {
+      if instantiateTirOnlyFn(ctx, maps, fsym) {
+        return true
+      }
+      return tirInstMiss(fsym, "0 (no instance info)")
+    }
   }
-  val decl = match mapGet(maps.instDecls, fsym) { case Some(x) -> x; case None -> return false }
+  val decl = match mapGet(maps.instDecls, fsym) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "0a") }
   val key = match mapGet(maps.instKeys, fsym) { case Some(x) -> x; case None -> return false }
   if decl.isAsync {
-    return false
+    return tirInstMiss(fsym, "1")
   }
   val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return false }
   val br = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return false }
   if br <= sep + 2 {
-    return false
+    return tirInstMiss(fsym, "2")
   }
   val bare = Str.substring(key, sep + 2, br - sep - 2)
   if Str.contains(bare, "::") {
@@ -20652,10 +20665,10 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   // ordinary functions the AST path instantiates on demand.
   val ipkg = Str.substring(key, 0, sep)
   if ipkg == "Std.CollectionsHost" {
-    return false
+    return tirInstMiss(fsym, "3")
   }
   if bare == "mapGet" or bare == "dictGetKeys" or bare == "dictGetValues" or bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "panic" or bare == "print" or bare == "println" {
-    return false
+    return tirInstMiss(fsym, "4")
   }
   val gkey = ipkg + "." + bare + "/" + decl.params.count.toString()
   val fd = match mapGet(ctx.genericFnDefs, gkey) { case Some(x) -> x; case None -> return false }
@@ -20665,16 +20678,16 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   for a in ii.args {
     match tirInstArg(ctx, known, a) {
       case Some(n) -> envTys.add(n)
-      case None -> return false
+      case None -> return tirInstMiss(fsym, "5")
     }
   }
   val paramNames = genericParamNamesOf(fd.generics)
   if paramNames.count != envTys.count {
-    return false
+    return tirInstMiss(fsym, "6")
   }
   val inst = ensureFnInst(ctx, pkg, fd, paramNames, envTys, 0)
   if maps.fnNames.containsKey(fsym) {
-    return false
+    return tirInstMiss(fsym, "7")
   }
   maps.fnNames.add(fsym, inst.irName)
   true
