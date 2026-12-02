@@ -2864,6 +2864,19 @@ func isPlainHostTy(t: in JvmType): Bool {
 /// A call of a method or constructor of a host class: the overload is the one the class's metadata gives for the JVM types of
 /// the arguments (the code generator's auto-FFI), and the arguments take the parameters' types.  Arguments and results that are
 /// bytes, chars, arrays or slices fall back.
+/// Whether the node is a function value, or a conversion of one (the builder converts an argument to the host's parameter type).
+func isFunctionValue(v: in TExpr): Bool {
+  match v.ty {
+    case TFunc(_, _, _) -> return true
+    case _ -> ()
+  }
+  match v.kind {
+    case XLambda(_, _, _) -> true
+    case XConvert(_, inner) -> isFunctionValue(inner)
+    case _ -> false
+  }
+}
+
 func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[TArg]): Unit {
   val kind = match m.kind {
     case HMMethod -> if m.isStatic { 0 } else { 1 }
@@ -2895,6 +2908,12 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   for a in args {
     match a {
       case TArgIn(v) -> if ai >= skip {
+        // The AST lowering adapts a lambda to the host's functional interface (`Runnable`, a delegate-shaped class); a
+        // closure class of this lowering implements only `Lyric$Lambda`.
+        if isFunctionValue(v) {
+          fail(c, "a function value passed to a host member")
+          return
+        }
         match exprJvmTy(c, v) {
           case Some(t) -> if isPlainHostTy(t) {
             argTys.add(t)
