@@ -793,9 +793,13 @@ test "an async interface method that returns Self is refused with N0007 (not an 
 }
 
 test "a generic interface method that takes an inout argument is refused with N0007 (#9551)" {
-  val src = "package T\n" + "interface Swapper {\n" + "  func swap[U](self: in Self, other: inout Self, tag: in U): Int\n" + "}\n" +
+  val src = "package T\n" + "interface Swapper {\n" +
+    "  func swap[U](self: in Self, other: inout Self, tag: in U): Int\n" +
+    "}\n" +
     "ref record Cell {\n  var w: Int\n}\n" +
-    "impl Swapper for Cell {\n" + "  func swap[U](self: in Cell, other: inout Cell, tag: in U): Int = self.w\n" + "}\n" +
+    "impl Swapper for Cell {\n" +
+    "  func swap[U](self: in Cell, other: inout Cell, tag: in U): Int = self.w\n" +
+    "}\n" +
     "func run(p: in Swapper, q: inout Swapper): Int = p.swap(q, 7)\n" +
     "func main(): Int {\n  var q: Swapper = Cell(w = 3)\n  run(Cell(w = 2), q)\n}\n"
   assertNativeCodegenPanics(src, "takes an out or inout argument is deferred (#9551)", "generic inout Self")
