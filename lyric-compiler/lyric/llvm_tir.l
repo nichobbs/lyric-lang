@@ -522,8 +522,6 @@ pub func tirGenericSlotKey(method: in String, targs: in List[Ty]): String {
 pub record TirSelfFacts {
   params: List[Bool] = newList()
   ret: Bool = false
-  /// True when a parameter is `out`/`inout` of a bare `Self`, which a generic slot does not carry.
-  byRefSelf: Bool = false
 }
 
 pub record TirIfaceMethodRef {
@@ -813,6 +811,14 @@ pub func capturedByRefArgMessage(name: in String): String {
   "'" + name + "' is a variable this closure captures, which --target native cannot pass to an out/inout " +
     "parameter yet: native closures capture a variable's value, not the variable (#7891), so the call would " +
     "write a copy the variable never sees; pass a local of the closure, or call outside the closure"
+}
+
+/// The N0007 text for an interface method the native lowering cannot dispatch yet: one spelling for every refusal
+/// of a call through an interface value.
+pub func ifaceNotLowerableMessage(methodName: in String, ifaceKey: in String, why: in String): String {
+  "native codegen failed: Lyric.LlvmCodegen: interface method '." + methodName + "' on '" + ifaceKey +
+    "' is not yet lowerable for --target native: " +
+    why
 }
 
 /// The message of `N0023`: an `out`/`inout` `Self` argument of a call through an interface value that the call
@@ -6757,7 +6763,17 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
           case Some(t) -> pts.add(t)
           case None -> return unsupported(c, "an interface argument of " + renderTy(v.ty))
         }
-        case _ -> return unsupported(c, "an out argument of an interface method")
+        case _ -> return refuseVia(
+          c,
+          viaIface,
+          "N0007",
+          e.span,
+          ifaceNotLowerableMessage(
+            mr.name,
+            il.key,
+            "a method with type parameters of its own that takes an out or inout argument is deferred (#9551)"
+          )
+        )
       }
       ai = ai + 1
     }
@@ -6767,16 +6783,6 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         case Some(t) -> t
         case None -> return unsupported(c, "an interface result of " + renderTy(e.ty))
       }
-    }
-    if mr.selfFacts.byRefSelf {
-      return refuseVia(
-        c,
-        viaIface,
-        "N0007",
-        e.span,
-        "native codegen failed: Lyric.LlvmCodegen: interface method '." + mr.name + "' on '" + il.key +
-          "' is not yet lowerable for --target native: a method with type parameters of its own that takes an out or inout Self is deferred (#9551)"
-      )
     }
     val selfIdx = mr.selfFacts.params
     val ptsFixed: List[NType] = newList()
@@ -6824,8 +6830,11 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       viaIface,
       "N0007",
       e.span,
-      "native codegen failed: Lyric.LlvmCodegen: interface method '." + m.name + "' on '" + il.key +
-        "' is not yet lowerable for --target native: an async method that returns Self is not supported (its task result cannot be reboxed)"
+      ifaceNotLowerableMessage(
+        m.name,
+        il.key,
+        "an async method that returns Self is not supported (its task result cannot be reboxed)"
+      )
     )
   }
   if not m.plain {
