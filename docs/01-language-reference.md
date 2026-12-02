@@ -4518,7 +4518,7 @@ lyric plugin install <id>[@<version>] --catalogue <dir|url> --catalogue-key <pub
   payload with `--lyric-plugin-manifest`, requires the manifests to agree, and
   writes `<dir>/<id>-<version>/` with `plugin.json` and the payloads. `<dir>`
   defaults to `bin/plugin` beside the manifest. Each target needs its
-  toolchain: the .NET SDK, a JDK 21 or later, `clang` for native, and the
+  toolchain: the .NET SDK, a JDK 21 or later (any distribution, with or without `jmods/`; Java 25 LTS is the one CI runs, D1013, D1021), `clang` for native, and the
   wasi-sdk (`WASI_SDK_PATH`) plus `wasmtime` for wasm and component (which
   also needs `wasm-tools` and the preview1 reactor adapter, §13.1 `--shape
   component`). A `component`

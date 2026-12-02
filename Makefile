@@ -277,6 +277,7 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/auto_ffi_self_test.l \
 	lyric-compiler/lyric/bitwise_self_test.l \
 	lyric-compiler/lyric/block_shadow_self_test.l \
+	lyric-compiler/lyric/match_nullary_case_instantiation_self_test.l \
 	lyric-compiler/lyric/union_case_named_unit_self_test.l \
 	lyric-compiler/lyric/union_shared_case_self_test.l \
 	lyric-compiler/lyric/list_tuple_elem_methods_self_test.l \
@@ -346,6 +347,7 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/inbundle_generics_self_test.l \
 	lyric-compiler/lyric/init_self_test.l \
 	lyric-compiler/lyric/inout_field_self_reassign_self_test.l \
+	lyric-compiler/lyric/jimage_self_test.l \
 	lyric-compiler/lyric/jvm_auto_ffi_bridge_self_test.l \
 	lyric-compiler/lyric/jvm_impl_extern_class_self_test.l \
 	lyric-compiler/lyric/jvm_sourcefile_attr_self_test.l \

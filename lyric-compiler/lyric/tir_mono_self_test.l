@@ -795,3 +795,62 @@ test "functions-only: a member of a generic record stays one generic member (D94
   }
   assertEqualInt(keptGeneric, 1, "the member is kept generic")
 }
+
+// D1001: an instance is placed in the package that declares its generic.
+func placedCount(m: in Map[String, PlacedInstances], pkg: in String): Int {
+  match mapGet(m, pkg) {
+    case Some(p) -> p.funcs.count
+    case None -> 0
+  }
+}
+
+test "a generic of another package has its instance placed in that package (D1001)" {
+  val interner = newDefPathInterner()
+  val noIter: Map[String, ExternIterInfo] = newMap()
+  val noResolvers: List[ExternIterResolver] = newList()
+  val noPkgs: List[ImportedPackage] = newList()
+  val libFile = renumberNodeIds(parse("package Lib\npub func ident[T](x: T): T = x\n").file).file
+  val libCr = checkWithImportedPackagesForTargetIterShared(
+    libFile,
+    noPkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val libPb = buildPackage(newTyConvCtx(libCr.symbols), libCr.symbols, libFile, "Lib")
+  val pkgs: List[ImportedPackage] = newList()
+  pkgs.add(ImportedPackage(name = "Lib", items = libFile.items, imports = newList(), wholeImports = newList()))
+  val appFile = renumberNodeIds(parse("package App\nimport Lib\nfunc main(): Int = ident(1)\n").file).file
+  val appCr = checkWithImportedPackagesForTargetIterShared(
+    appFile,
+    pkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val appPb = buildPackage(newTyConvCtx(appCr.symbols), appCr.symbols, appFile, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(libPb)
+  bundle.add(appPb)
+  val r = monoBundleFunctionsOnly(interner, bundle)
+  assertEqualInt(r.instances.count, 1, "one instance, ident at Int")
+  val placed = instancesByPackage(r)
+  assertEqualInt(placedCount(placed, "Lib"), 1, "placed in Lib, which declares ident")
+  assertEqualInt(placedCount(placed, "App"), 0, "none in App, which only calls it")
+}
+
+test "an instance of a generic of the same package is placed in it, and nothing is lost (D1001)" {
+  val m = monoOfWith("package App\nfunc twice[T](x: T): T = x\nfunc main(): Int = twice(2)\n", true)
+  val placed = instancesByPackage(m.r)
+  assertEqualInt(placedCount(placed, "App"), 1, "the instance is in App")
+  assertEqualInt(placedCount(placed, instancesPackageName()), 0, "nothing stays in the instances package")
+  var total = 0
+  for k in mapKeys(placed) {
+    total = total + placedCount(placed, k)
+  }
+  assertEqualInt(total, instancesOf(m).pkg.funcs.count, "every instance function is placed once")
+}
