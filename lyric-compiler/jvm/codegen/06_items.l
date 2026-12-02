@@ -1221,6 +1221,12 @@ func collectByRefArgNamesStmt(ctx: in FuncCtx, st: in Statement, acc: in List[St
   }
 }
 
+/// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
+/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time.
+func noHostMember(): Option[TirLower.TirHostMember] {
+  None
+}
+
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
 /// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
 func tirEnvOfPackage(
@@ -1232,6 +1238,7 @@ func tirEnvOfPackage(
   moduleVals: in Map[String, JvmType],
   enumClasses: in Map[String, Bool],
   ifaceClasses: in Map[String, Bool],
+  autoFfi: in AutoFfiCtx,
 ): TirLower.TirLowerEnv {
   if tir.count == 0 {
     return TirLower.emptyTirLowerEnv()
@@ -1284,7 +1291,45 @@ func tirEnvOfPackage(
     isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
     global = { name: String -> mapGet(moduleVals, name) },
     isEnum = { cls: String -> enumClasses.containsKey(cls) },
-    isInterface = { cls: String -> ifaceClasses.containsKey(cls) }
+    isInterface = { cls: String -> ifaceClasses.containsKey(cls) },
+    hostMember = { fqn: String, name: String, kind: Int, argTys: List[JvmType] ->
+      match loadClass(autoFfi, fqn) {
+        case None -> noHostMember()
+        case Some(ci) -> {
+          val descs: List[String] = newList()
+          for t in argTys {
+            descs.add(jvmTypeToDescStr(t))
+          }
+          val noFlags: List[Bool] = newList()
+          val found = if kind == 2 {
+            findBestConstructor(autoFfi, ci, descs, noFlags)
+          } else if kind == 0 {
+            findBestMethod(autoFfi, ci, name, descs, true, noFlags)
+          } else {
+            findBestInstanceMethod(autoFfi, ci, name, descs, noFlags)
+          }
+          match found {
+            case None -> noHostMember()
+            case Some(mm) -> {
+              val ps: List[JvmType] = newList()
+              for d in parseDescriptorParams(mm.descriptor) {
+                ps.add(descStrToJvmType(d))
+              }
+              Some(
+                value = TirLower.TirHostMember(
+                  owner = ci.binaryName,
+                  name = name,
+                  params = ps,
+                  ret = descStrToJvmType(returnDescFromMethodDesc(mm.descriptor)),
+                  isStatic = mm.isStatic,
+                  isInterface = ci.isInterface
+                )
+              )
+            }
+          }
+        }
+      }
+    }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }
@@ -10059,7 +10104,8 @@ pub func codegenPackageWithSigsSeeded(
     opaqueTypes,
     moduleVals,
     ownEnumClasses(file, pkgName),
-    ownInterfaceClasses(file, pkgName)
+    ownInterfaceClasses(file, pkgName),
+    autoFfi
   )
 
   val fns: List[LFunc] = newList()

@@ -48,6 +48,17 @@ pub record TirField {
   ty: JvmType
 }
 
+/// A member of a host (JDK or library) class as the code generator's auto-FFI resolves it from the class's metadata:
+/// the JVM class, the method's own parameter and result types, whether it is static, and whether the class is an interface.
+pub record TirHostMember {
+  owner: String
+  name: String
+  params: List[JvmType]
+  ret: JvmType
+  isStatic: Bool
+  isInterface: Bool
+}
+
 /// What the code generator answers from its own registries (docs/70 section 9.5): the invocation of a function by
 /// `<jvm package path>/<name>`, the fields of a class by its JVM name, and whether a class is an opaque type.
 pub record TirLookups {
@@ -62,6 +73,9 @@ pub record TirLookups {
   isEnum: (String) -> Bool
   /// Whether a JVM class is an interface the code generator emits.
   isInterface: (String) -> Bool
+  /// A member of a host class by the class's dotted name, the member's name, its kind (0 static method, 1 instance method,
+  /// 2 constructor) and the JVM types of the arguments after the receiver: the overload the metadata gives.
+  hostMember: (String, String, Int, List[JvmType]) -> Option[TirHostMember]
 }
 
 pub func noTirLookups(): TirLookups {
@@ -72,7 +86,8 @@ pub func noTirLookups(): TirLookups {
     isOpaque = { k: String -> false },
     global = { k: String -> None },
     isEnum = { k: String -> false },
-    isInterface = { k: String -> false }
+    isInterface = { k: String -> false },
+    hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None }
   )
 }
 
@@ -2794,6 +2809,172 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
   }
 }
 
+/// Whether a JVM type is one a host call passes and returns as it is: a `Byte` is masked and a `Char` checked at the
+/// boundary, and an array or a slice is converted, none of which this lowering does yet.
+func isPlainHostTy(t: in JvmType): Bool {
+  match t {
+    case JByte -> false
+    case JChar -> false
+    case JArray(_) -> false
+    case JVoid -> false
+    case _ -> true
+  }
+}
+
+/// A call of a method or constructor of a host class: the overload is the one the class's metadata gives for the JVM types of
+/// the arguments (the code generator's auto-FFI), and the arguments take the parameters' types.  Arguments and results that are
+/// bytes, chars, arrays or slices fall back.
+func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[TArg]): Unit {
+  val kind = match m.kind {
+    case HMMethod -> if m.isStatic { 0 } else { 1 }
+    case HMConstructor -> 2
+    case _ -> {
+      fail(c, "a host member that is a property, field or indexer")
+      return
+    }
+  }
+  if m.omitted > 0 {
+    fail(c, "a host call with omitted arguments")
+    return
+  }
+  if m.typeArgs.count > 0 {
+    fail(c, "a call of a generic host method")
+    return
+  }
+  val bare = match Str.indexOf(m.owner.name, "`") {
+    case Some(i) -> Str.substring(m.owner.name, 0, i)
+    case None -> m.owner.name
+  }
+  val skip = if kind == 1 { 1 } else { 0 }
+  if args.count < skip {
+    fail(c, "a host call with no receiver")
+    return
+  }
+  val argTys: List[JvmType] = newList()
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> if ai >= skip {
+        match exprJvmTy(c, v) {
+          case Some(t) -> if isPlainHostTy(t) {
+            argTys.add(t)
+          } else {
+            fail(c, "a host call argument of type " + showTy(c.env, v.ty))
+            return
+          }
+          case None -> {
+            fail(c, "a host call argument of type " + showTy(c.env, v.ty))
+            return
+          }
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument of a host call")
+        return
+      }
+    }
+    ai = ai + 1
+  }
+  val hm = match c.env.lookups.hostMember(bare, m.name, kind, argTys) {
+    case Some(x) -> x
+    case None -> {
+      fail(c, "a host member the metadata does not resolve: " + bare + "." + m.name)
+      return
+    }
+  }
+  if hm.params.count != argTys.count {
+    fail(c, "a host member whose arity is not the call's")
+    return
+  }
+  if kind != 2 and not isPlainHostTy(hm.ret) {
+    match hm.ret {
+      case JVoid -> ()
+      case _ -> {
+        fail(c, "a host call result of a byte, char or array type")
+        return
+      }
+    }
+  }
+  for p in hm.params {
+    if not isPlainHostTy(p) {
+      fail(c, "a host member with a byte, char or array parameter")
+      return
+    }
+  }
+  if kind == 2 {
+    emit(c, LNew(className = hm.owner))
+    emit(c, LDup)
+  }
+  var i = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExpr(c, v)
+        if i >= skip {
+          adaptHostArg(c, argTys[i - skip], hm.params[i - skip])
+        } else {
+          adaptTo(
+            c,
+            match exprJvmTy(c, v) { case Some(t) -> t; case None -> objectJvm() },
+            JRef(className = hm.owner),
+            "a host receiver"
+          )
+        }
+      }
+      case _ -> ()
+    }
+    i = i + 1
+  }
+  if kind == 2 {
+    emit(c, LInvokespecial(owner = hm.owner, name = "<init>", params = hm.params, ret = JVoid))
+  } else if hm.isStatic {
+    if hm.isInterface {
+      emit(c, LInvokestaticIface(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret))
+    } else {
+      emit(c, LInvokestatic(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret))
+    }
+  } else if hm.isInterface {
+    var slots = 1
+    for p in hm.params {
+      slots = slots + (if isWide(p) { 2 } else { 1 })
+    }
+    emit(c, LInvokeinterface(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret, argCount = slots))
+  } else {
+    emit(c, LInvokevirtual(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret))
+  }
+  if kind != 2 {
+    // The value the call leaves must be the one the TIR node's type is (the builder wrote any conversion as a node).
+    match jvmTyOf(c.env, m.ret) {
+      case Some(want) -> if typeDescriptor(want) != typeDescriptor(hm.ret) {
+        match (want, hm.ret) {
+          case (JRef(_), JRef(_)) -> ()
+          case _ -> fail(c, "a host call whose result is not the Lyric type's representation")
+        }
+      }
+      case None -> fail(c, "a host call result of type " + showTy(c.env, m.ret))
+    }
+  }
+}
+
+/// An argument of JVM type `from` passed for a host parameter of type `to`: a reference is cast when it is not already the
+/// parameter's class, a primitive widens by the JVM's own rules or must be the same.
+func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
+  if typeDescriptor(from) == typeDescriptor(to) {
+    return
+  }
+  match (from, to) {
+    case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host argument")
+    case (JInt, JLong) -> emit(c, LI2l)
+    case (JInt, JDouble) -> emit(c, LI2d)
+    case (JLong, JDouble) -> emit(c, LL2d)
+    case (JFloat, JDouble) -> emit(c, LF2d)
+    case (JInt, JFloat) -> emit(c, LI2f)
+    case (JBoolean, JInt) -> fail(c, "a boolean passed as an int")
+    case (JRef(_), _) -> fail(c, "a reference passed for a primitive host parameter")
+    case _ -> fail(c, "a host argument whose representation is not the parameter's")
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -2892,7 +3073,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       args
     )
     case Indirect(fv) -> lowerIndirectCall(c, e, fv, args)
-    case Extern(_) -> fail(c, "a host call")
+    case Extern(m) -> lowerHostCall(c, e, m, args)
   }
 }
 
@@ -3336,6 +3517,32 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case (TPLong, TPFloat) -> emit(c, LL2f)
         case (TPFloat, TPDouble) -> emit(c, LF2d)
         case _ -> fail(c, "a widening from " + primKindName(from) + " to " + primKindName(to))
+      }
+    }
+    case CvLiftNullable -> {
+      lowerExpr(c, inner)
+      match exprJvmTy(c, inner) {
+        case Some(JRef(_)) -> ()
+        case _ -> fail(c, "a nullable of " + showTy(c.env, inner.ty))
+      }
+    }
+    case CvFromHost -> {
+      lowerExpr(c, inner)
+      match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
+        case (Some(from), Some(to)) -> match (from, to) {
+          case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
+          case _ -> if typeDescriptor(from) != typeDescriptor(to) {
+            fail(c, "a host result converted from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
+          }
+        }
+        case _ -> fail(c, "a host result converted to " + showTy(c.env, e.ty))
+      }
+    }
+    case CvBoxToHost(_) -> {
+      lowerExpr(c, inner)
+      match exprJvmTy(c, inner) {
+        case Some(t) -> match boxOf(t) { case Some(b) -> emit(c, b); case None -> () }
+        case None -> fail(c, "a value of type " + showTy(c.env, inner.ty) + " passed as a host object")
       }
     }
     case CvFromNever -> lowerExpr(c, inner)
