@@ -3764,7 +3764,10 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       }
       requireSameTy(c, init.ty, decl.ty, "a binding")
       lowerExpr(c, init)
-      declareLocal(c, decl.id, jt)
+      // A `Unit` value is nothing on the stack, so there is nothing to store: the local has no slot, and a read of it falls back.
+      if hasValue(init.ty) {
+        declareLocal(c, decl.id, jt)
+      }
     }
     case TpWild -> {
       lowerExpr(c, init)

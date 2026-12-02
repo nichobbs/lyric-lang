@@ -95,7 +95,7 @@ check_fixture methods "7 of 7" '7\n21\n21\n10\n110\n'
 # `impl` members and interface calls (D946): impl members as instance methods, `invokeinterface`, an upcast to an interface.
 check_fixture impls "6 of 6" '12\n37\n22\n50\n'
 # A `Unit` value in an erased slot (D946): `Ok(())`.
-check_fixture unitok "4 of 4" 'ok\nbad\n'
+check_fixture unitok "6 of 6" 'ok\nbad\n42\n'
 # Generic functions (D947): `Tir.Mono` under the JVM policy instantiates them; the instances are lowered from TIR.
 check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 # `String` methods and integer bit operations (D948).
