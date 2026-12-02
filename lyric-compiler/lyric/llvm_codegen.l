@@ -20684,7 +20684,13 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   // body is lowered, under the name the AST path would give the instantiation.
   val fd = match mapGet(ctx.genericFnDefs, gkey) {
     case Some(x) -> x
-    case None -> return instantiateTirBody(ctx, maps, fsym, decl, instIrName(ipkg + "." + bare + "." + decl.params.count.toString(), envTys))
+    case None -> return instantiateTirBody(
+      ctx,
+      maps,
+      fsym,
+      decl,
+      instIrName(ipkg + "." + bare + "." + decl.params.count.toString(), envTys)
+    )
   }
   val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "105") }
   val paramNames = genericParamNamesOf(fd.generics)
@@ -20804,9 +20810,7 @@ func instantiateTirProtectedMember(
     match mapGet(maps.instDecls, did) {
       case Some(d) -> if isSomeExpr(d.barrier) {
         match mapGet(maps.instKeys, did) {
-          case Some(k) -> if Str.startsWith(k, prefix) and Str.contains(k, "[") {
-            maps.notifyFns.add(fsym, true)
-          }
+          case Some(k) -> if Str.startsWith(k, prefix) and Str.contains(k, "[") { maps.notifyFns.add(fsym, true) }
           case None -> ()
         }
       }
