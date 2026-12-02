@@ -19503,6 +19503,7 @@ func registerTirInstances(
   ctx: in Ctx,
   inst: in LlvmTir.TirUnitInput,
   recs: in Map[Int, LlvmTir.TirRecLayout],
+  protRecs: in Map[Int, LlvmTir.TirRecLayout],
   unions: in Map[Int, LlvmTir.TirUnionLayout],
   enums: in Map[Int, Bool],
   distincts: in Map[Int, NType],
@@ -19572,7 +19573,17 @@ func registerTirInstances(
       } else if ctx.genericRecordDefs.containsKey(gkey) {
         match instantiateGenericRecordOpt(ctx, gkey, argTys) {
           case Some(ri) -> {
-            if not ctx.protectedRecNames.containsKey(ri.irName) {
+            if ctx.protectedRecNames.containsKey(ri.irName) {
+              // A generic protected type's instance is a heap object with its lock last, like a
+              // non-generic one (`protRecs`); `known` makes locals and constructions of it lower.
+              val pty = recPtrType(ri)
+              protRecs.add(
+                ii.inst.id,
+                LlvmTir.TirRecLayout(ty = pty, fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
+              )
+              known.add(ii.inst.id, pty)
+              progress = true
+            } else {
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -20273,7 +20284,7 @@ func tirUnitMaps(
   val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
-    registerTirInstances(ctx, inputs[1], recs, unions, enums, distincts, cases)
+    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
@@ -20633,7 +20644,7 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   val bare = Str.substring(key, sep + 2, br - sep - 2)
   if Str.contains(bare, "::") {
-    return false
+    return instantiateTirProtectedMember(ctx, maps, fsym, ii, decl, key, sep, bare)
   }
   // The functions the AST lowering of a call replaces by name (`lowerCall`: the reserved map and
   // list accessors, whose Lyric bodies the native backend does not lower) and the host package that
@@ -20667,6 +20678,120 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   maps.fnNames.add(fsym, inst.irName)
   true
+}
+
+/// The member of an instance of a generic protected type (`Pkg::Store::hit[Int](...)`), which the AST path lowers as the
+/// generic pair `Type.m` (lock, call, unlock) and `Type.m.__inner` through `ensureFnInst` (D176, D922).  The symbol takes
+/// the wrapper's IR name; the TIR body is lowered once per instance as the `__inner` function, and the wrapper is the one
+/// `registerProtectedMethods` builds for a non-generic type, over the instance's layout.  Both are recorded in
+/// `fnInstCache`, so an AST call site of the same instance reuses them.  False when the type is not a generic protected
+/// type, an argument is outside what `tirInstArg` covers, or the body does not lower (the caller stays on the AST path).
+func instantiateTirProtectedMember(
+  ctx: in Ctx,
+  maps: in TirUnitMaps,
+  fsym: in Int,
+  ii: in TirMono.InstanceInfo,
+  decl: in Tir.TFnDecl,
+  key: in String,
+  sep: in Int,
+  bare: in String,
+): Bool {
+  val m = match Str.indexOf(bare, "::") { case Some(i) -> i; case None -> return false }
+  val owner = Str.substring(bare, 0, m)
+  val member = Str.substring(bare, m + 2)
+  val pkg = Str.substring(key, 0, sep)
+  val gkey = pkg + "." + owner
+  if not ctx.protectedRecNames.containsKey(gkey) or not ctx.genericRecordDefs.containsKey(gkey) or decl.params.count == 0 {
+    return false
+  }
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val envTys: List[NType] = newList()
+  for a in ii.args {
+    match tirInstArg(ctx, known, a) {
+      case Some(n) -> envTys.add(n)
+      case None -> return false
+    }
+  }
+  val ri = match instantiateGenericRecordOpt(ctx, gkey, envTys) { case Some(r) -> r; case None -> return false }
+  val arity = decl.params.count.toString()
+  val wrapperIr = instIrName(gkey + "." + member + "." + arity, envTys)
+  val innerIr = instIrName(gkey + "." + member + ".__inner." + arity, envTys)
+  if maps.fnNames.containsKey(fsym) {
+    return false
+  }
+  if ctx.fnInstCache.containsKey(wrapperIr) {
+    maps.fnNames.add(fsym, wrapperIr)
+    return true
+  }
+  // Every member of a type with a `when:` barrier wakes the waiting entries at its exit.
+  val prefix = pkg + "::" + owner + "::"
+  for did in mapKeys(maps.instDecls) {
+    match mapGet(maps.instDecls, did) {
+      case Some(d) -> if isSomeExpr(d.barrier) {
+        match mapGet(maps.instKeys, did) {
+          case Some(k) -> if Str.startsWith(k, prefix) and Str.contains(k, "[") {
+            maps.notifyFns.add(fsym, true)
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+  maps.fnNames.add(fsym, wrapperIr)
+  match lowerWithTuples(ctx, maps, decl) {
+    case Err(f) -> {
+      if f.hard {
+        panic(f.reason)
+      }
+      if LlvmTir.tirTraceRequested() {
+        Console.error("native via-TIR: " + wrapperIr + " stays on the AST path: " + f.reason)
+      }
+      maps.fnNames.remove(fsym)
+      maps.notifyFns.remove(fsym)
+      false
+    }
+    case Ok(l) -> {
+      for g in l.globals {
+        ctx.globals.add(g)
+      }
+      for xf in l.extraFns {
+        ctx.moduleFns.add(xf)
+      }
+      for cd in l.closures {
+        ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
+        if cd.dtor.length > 0 {
+          ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
+        }
+      }
+      ctx.moduleFns.add(
+        NFunc(
+          name = innerIr,
+          params = l.fn.params,
+          retTy = l.fn.retTy,
+          isPublic = false,
+          isExtern = false,
+          body = l.fn.body,
+          attributes = l.fn.attributes
+        )
+      )
+      val pnames: List[String] = newList()
+      val ptys: List[NType] = newList()
+      val pts: List[NType] = newList()
+      var pi = 0
+      while pi < l.fn.params.count {
+        pts.add(l.fn.params[pi].ty)
+        if pi > 0 {
+          pnames.add(l.fn.params[pi].name)
+          ptys.add(l.fn.params[pi].ty)
+        }
+        pi = pi + 1
+      }
+      ctx.moduleFns.add(synthProtectedWrapper(ctx, ri, recPtrType(ri), wrapperIr, innerIr, pnames, ptys, l.fn.retTy))
+      ctx.fnInstCache.add(wrapperIr, NFnInst(irName = wrapperIr, paramTys = pts, retTy = l.fn.retTy, isAsync = false))
+      true
+    }
+  }
 }
 
 /// The vtables of the implementors of an interface with methods that have type parameters of their own (N0007): each
