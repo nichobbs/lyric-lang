@@ -30,7 +30,7 @@ func addK(k: in Int): Int {
 
 func counter(): Int {
   var n = 0
-  val bump = { -> n = n + 1 }
+  val bump = { n = n + 1 }
   runUnit(bump)
   runUnit(bump)
   n
