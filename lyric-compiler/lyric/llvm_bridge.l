@@ -2473,7 +2473,7 @@ func nativeSourceFrontEnd(
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(shimFile, plugins)
   val userFile0 = match pipeExpandAndRewriteForTo(sink, "native", shimFile, noWires, noConfigs, plugins, path, noFiles) {
-    case Some(f) -> hoistModuleValInits(resolveTypeAliasesNative(f))
+    case Some(f) -> hoistConfigReaders(hoistModuleValInits(resolveTypeAliasesNative(f)))
     case None -> return None
   }
 
@@ -2635,7 +2635,7 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    ownFiles0.add(hoistModuleValInits(resolveProjectTypeAliasesNative(f0, cfgFiles)))
+    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveProjectTypeAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
 
@@ -2879,17 +2879,19 @@ pub func checkProjectTypesNative(
   located
 }
 
-/// `config { }` blocks on native (docs/25, #7435).  Each field becomes a
-/// module-level `val` named `Block.field` -- the key a `Block.field` read
-/// resolves to -- whose initializer calls a `Std.ConfigHost` reader.  Native
-/// stores a `val` with a call initializer in a static global that start-up code
-/// fills in before `main` (`hoistModuleValInits`, `Lyric.LlvmCodegen.loadModuleGlobal`),
-/// so the environment is read once, as on dotnet and the JVM, and a missing,
-/// malformed or out-of-range value stops startup with exit 78 inside the runtime.
-/// Runs after type checking, which has already validated the block (G0009,
-/// G0010, G0013); `import Std.ConfigHost` is added when a block is lowered, so
-/// the reader joins the bundled stdlib closure.
-func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
+/// `config { }` blocks on native (docs/25, #7435), in two steps around the type check.  A field is
+/// a module-level `val` named `Block.field` -- the key a `Block.field` read resolves to -- that
+/// holds the call of a function reading it through a `Std.ConfigHost` reader.  Native stores a
+/// `val` with a call initializer in a static global that start-up code fills in before `main`
+/// (`Lyric.LlvmCodegen.loadModuleGlobal`), so the environment is read once, as on dotnet and the
+/// JVM, and a missing, malformed or out-of-range value stops startup with exit 78 inside the
+/// runtime.
+///
+/// `hoistConfigReaders` runs BEFORE the check and adds each field's reader function (and
+/// `import Std.ConfigHost`, so the reader joins the bundled stdlib closure): the check types it and
+/// the TIR builder builds its body like any other function, so the lowering from TIR needs no AST
+/// path for it.  The block itself stays for the check to validate (G0009, G0010, G0013).
+func hoistConfigReaders(file: in SourceFile): SourceFile {
   var hasConfig = false
   for it in file.items {
     match it.kind {
@@ -2902,23 +2904,19 @@ func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
   }
   val pkgName = dottedPath(file.packageDecl.path)
   val items: List[Item] = newList()
-  val hoisted: List[Item] = newList()
+  for it in file.items {
+    items.add(it)
+  }
   for it in file.items {
     match it.kind {
       case IConfig(decl) -> {
         for cf in decl.fields {
-          val valName = decl.name + "." + cf.name
           val ty = configFieldBaseType(cf.ty)
-          val reader = configReaderCall(decl.name, cf, pkgName)
-          items.add(configFieldValItem(it, valName, ty, mvInitCallExpr(valName, cf.span), cf))
-          hoisted.add(mvInitFuncItem(valName, ty, reader, cf.span))
+          items.add(mvInitFuncItem(decl.name + "." + cf.name, ty, configReaderCall(decl.name, cf, pkgName), cf.span))
         }
       }
-      case _ -> items.add(it)
+      case _ -> ()
     }
-  }
-  for h in hoisted {
-    items.add(h)
   }
   val imports: List[ImportDecl] = newList()
   var hasHost = false
@@ -2951,6 +2949,42 @@ func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
     fileAnnotations = file.fileAnnotations,
     packageDecl = file.packageDecl,
     imports = imports,
+    items = items,
+    span = file.span
+  )
+}
+
+/// The second step, AFTER the check: each field of a `config` block becomes the module-level `val
+/// Block.field` holding the call of the reader function `hoistConfigReaders` added.
+func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
+  var hasConfig = false
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> if decl.fields.count > 0 { hasConfig = true }
+      case _ -> ()
+    }
+  }
+  if not hasConfig {
+    return file
+  }
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> {
+        for cf in decl.fields {
+          val valName = decl.name + "." + cf.name
+          items.add(configFieldValItem(it, valName, configFieldBaseType(cf.ty), mvInitCallExpr(valName, cf.span), cf))
+        }
+      }
+      case _ -> items.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
     items = items,
     span = file.span
   )
