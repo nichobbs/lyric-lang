@@ -101,6 +101,9 @@ jobs:
       - uses: ./.github/actions/maven-cache
         if: steps.cache.outputs.cache-hit != 'true'
 
+      - uses: ./.github/actions/stage0-cache
+        if: steps.cache.outputs.cache-hit != 'true'
+
       - name: Build stage 2 (self-hosted compiler)
         if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
