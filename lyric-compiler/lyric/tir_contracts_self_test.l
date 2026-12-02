@@ -214,6 +214,13 @@ func countInStmt(st: in TStmt): Int {
   }
 }
 
+test "a quantified postcondition cloned per exit defines each binder once (#9567)" {
+  val e = elabOf(
+    "package App\nfunc f(x: Int): Int\n  ensures: forall (k: Int) where k > 0 { result + k > k - 1 }\n{\n  if x < 0 {\n    return 0\n  }\n  x\n}\n"
+  )
+  assertVerifies(e, "quantifier cloned at two exits")
+}
+
 test "old of an expression is a snapshot taken before the preconditions" {
   val e = elabOf("package App\nfunc f(x: Int): Int\n  requires: x > 0\n  ensures: result == old(x) + 1\n{ x + 1 }\n")
   assertVerifies(e, "old")
