@@ -2998,6 +2998,58 @@ test "a bare call of a sibling method is called on the enclosing method's self" 
   assertBuildsAndVerifies(pb, 2, "Acc.m and viaSibling")
 }
 
+/// The arguments of the first call among the statements of the block `e`.
+func firstCallArgsOfBlock(e: in TExpr): Option[List[TArg]] {
+  match e.kind {
+    case XBlock(stmts, _) -> {
+      for st in stmts {
+        match st.kind {
+          case TsExpr(x) -> match x.kind { case XCall(_, args) -> return Some(value = args); case _ -> () }
+          case _ -> ()
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+test "an inout argument's place carries the argument's source span (#9605)" {
+  val pb = packageOf(
+    "package App\nfunc bump(x: inout Int): Unit { x = x + 1 }\nfunc f(): Int {\n  var n = 1\n  bump(n)\n  n\n}\n"
+  )
+  assertEqualInt(pb.built, pb.total, "builds")
+  var seen = false
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> match firstCallArgsOfBlock(b) {
+        case Some(args) -> match args[0] {
+          case TArgInout(pl) -> {
+            seen = true
+            assertEqualInt(pl.span.startPos.line, 5, "on the call's line")
+            assertEqualInt(pl.span.startPos.column, 8, "at the argument's column")
+          }
+          case _ -> assertTrue(false, "an inout argument")
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  assertTrue(seen, "the call was found")
+}
+
+test "a throw statement builds as a throw of its operand (#9606)" {
+  val pb = packageOf("package App\nfunc f(n: Int): Int {\n  if n < 0 {\n    throw \"negative\"\n  }\n  n\n}\n")
+  assertEqualInt(
+    pb.built,
+    pb.total,
+    if pb.failed.count > 0 and pb.failed[0].messages.count > 0 { pb.failed[0].messages[0] } else { "built" }
+  )
+  val ds = verifyPackage(pb.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
 /// The symbol of the first call in `e`, anywhere in its blocks and tails.
 func firstDirectCallee(e: in TExpr): Option[SymbolId] {
   match e.kind {

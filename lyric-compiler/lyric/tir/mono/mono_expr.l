@@ -170,7 +170,7 @@ func mPlace(c: in MCtx, s: in Subst, p: in TPlace): TPlace {
       how = mIndexKind(c, s, recv.ty, how)
     )
   }
-  TPlace(ty = mTy(c, s, p.ty), kind = k)
+  TPlace(ty = mTy(c, s, p.ty), kind = k, span = p.span)
 }
 
 func mConv(c: in MCtx, s: in Subst, k: in ConvKind): ConvKind {
