@@ -2,24 +2,16 @@ package lyric.resolver;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayOutputStream;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.jar.JarEntry;
-import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,67 +22,29 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class MavenResolverRetryTest {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String POM =
-        "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><modelVersion>4.0.0</modelVersion>"
-        + "<groupId>test.stub</groupId><artifactId>demo</artifactId><version>1.0</version></project>";
-
-    private HttpServer server;
-    private byte[] jar;
-    /** Requests seen per path. */
-    private final Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-    /** Statuses to answer with, in order, per path, before serving the real file. */
-    private final Map<String, List<Integer>> scripted = new ConcurrentHashMap<>();
-    private final Map<String, String> retryAfter = new ConcurrentHashMap<>();
+    private StubRepository stub;
+    private Map<String, AtomicInteger> hits;
+    private Map<String, List<Integer>> scripted;
+    private Map<String, String> retryAfter;
 
     @TempDir
     Path tmp;
 
     @BeforeEach
     void startStub() throws Exception {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (JarOutputStream jos = new JarOutputStream(bytes)) {
-            jos.putNextEntry(new JarEntry("META-INF/stub.txt"));
-            jos.write("stub".getBytes(StandardCharsets.UTF_8));
-            jos.closeEntry();
-        }
-        jar = bytes.toByteArray();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        server.createContext("/", exchange -> {
-            String path = exchange.getRequestURI().getPath();
-            hits.computeIfAbsent(path, p -> new AtomicInteger()).incrementAndGet();
-            byte[] body = null;
-            if (path.endsWith("/demo-1.0.pom")) {
-                body = POM.getBytes(StandardCharsets.UTF_8);
-            } else if (path.endsWith("/demo-1.0.jar")) {
-                body = jar;
-            }
-            List<Integer> script = scripted.get(path);
-            int status;
-            synchronized (this) {
-                status = script != null && !script.isEmpty() ? script.remove(0) : (body == null ? 404 : 200);
-            }
-            if (status != 200) {
-                String ra = retryAfter.get(path);
-                if (ra != null) {
-                    exchange.getResponseHeaders().add("Retry-After", ra);
-                }
-                exchange.sendResponseHeaders(status, -1);
-            } else {
-                exchange.sendResponseHeaders(200, body.length);
-                exchange.getResponseBody().write(body);
-            }
-            exchange.close();
-        });
-        server.start();
+        stub = new StubRepository();
+        hits = stub.hits;
+        scripted = stub.scripted;
+        retryAfter = stub.retryAfter;
     }
 
     @AfterEach
     void stopStub() {
-        server.stop(0);
+        stub.stop();
     }
 
     private JsonNode request(String artifact, int maxAttempts) throws Exception {
-        String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        String url = stub.url();
         String json = "{\"coordinates\":[{\"group\":\"test.stub\",\"artifact\":\"" + artifact
             + "\",\"version\":\"1.0\"}],\"repositories\":[\"" + url + "\"],"
             + "\"cacheDir\":\"" + tmp.resolve("m2").toString().replace("\\", "\\\\") + "\","
@@ -100,13 +54,10 @@ class MavenResolverRetryTest {
     }
 
     private int hitsOn(String suffix) {
-        return hits.entrySet().stream()
-            .filter(e -> e.getKey().endsWith(suffix))
-            .mapToInt(e -> e.getValue().get())
-            .sum();
+        return stub.hitsOn(suffix);
     }
 
-    private static final String JAR_PATH = "/test/stub/demo/1.0/demo-1.0.jar";
+    private static final String JAR_PATH = StubRepository.JAR_PATH;
 
     @Test
     void rateLimitedDownloadSucceedsAfterRetry() throws Exception {

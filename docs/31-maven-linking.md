@@ -136,9 +136,19 @@ The message names the coordinate, the repository and the status, for example
 (https://repo1.maven.org/maven2/): HTTP 429 Too Many Requests (after 5
 attempts)`. The request JSON accepts an optional `"retry"` object
 (`maxAttempts`, `baseDelayMs`, `maxDelayMs`) so the tests run against a local
-stub repository without waiting. CI caches `~/.m2/repository`, keyed on
+stub repository without waiting. When Central's transient failures outlast
+those retries the resolver resolves again against `"fallbackRepositories"`
+(default Google's mirror,
+`https://maven-central.storage-download.googleapis.com/maven2/`; `[]` disables
+it), keeping the repository id `central` so cached artifacts serve either
+location; `"centralUrl"` names the URL `central` stands for. Central and the
+mirrors verify checksums strictly (policy `fail`): a mismatch or a missing
+checksum is a permanent failure, never retried or sent to a mirror (D1012). CI caches `~/.m2/repository`, keyed on
 `resolver/pom.xml`, the `[maven]` tables and `lyric.lock` files
-(`scripts/ci/maven-cache-key.sh`, `.github/actions/maven-cache`).
+(`scripts/ci/maven-cache-key.sh`, `.github/actions/maven-cache`), one key for
+every runner OS. One job, `maven-warm` in `ci.yml`, resolves every manifest
+with a `[maven]` table (`scripts/ci/warm-maven-cache.sh`) and is the only
+writer; every other job restores (D1011).
 
 Only direct `[maven]` dependencies receive auto-shims. Transitive
 dependencies are resolved and materialised for the runtime classpath but

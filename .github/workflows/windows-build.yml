@@ -90,6 +90,8 @@ jobs:
 
       - uses: ./.github/actions/maven-cache
 
+      - uses: ./.github/actions/stage0-cache
+
       - name: Build stage 2 (self-hosted compiler)
         shell: bash
         env:

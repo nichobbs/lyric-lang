@@ -249,8 +249,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
-          cache: maven
-          cache-dependency-path: resolver/pom.xml
+      - uses: ./.github/actions/maven-cache
 
       - name: Build stage 2 (self-hosted compiler)
         shell: bash
@@ -492,8 +491,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
-          cache: maven
-          cache-dependency-path: resolver/pom.xml
+      - uses: ./.github/actions/maven-cache
 
       # docs/44-jvm-production-readiness-plan.md finding M-7: bundle
       # lyric-resolver.jar into the NuGet global tool too (Lyric.Cli.Aot.csproj
@@ -683,6 +681,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '22'
+      - uses: ./.github/actions/maven-cache
 
       # Reuse the self-contained binary build-standalone already published to
       # this release instead of rebuilding the whole compiler (stage 2 + AOT)

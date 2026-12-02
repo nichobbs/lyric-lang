@@ -264,6 +264,21 @@ test "an interface method with type parameters of its own, on by-value implement
   assertEqualInt(r.exitCode, 43, "5 + 5 + 20 + 12 + 1, every slot reached through its thunk, leak-free")
 }
 
+test "a protected type upcast to an interface is called through the vtable, under its lock (ASan)" {
+  val src = "package T\n" + "interface Tally {\n" + "  func bump(self: in Self, by: in Int): Int\n" +
+    "  func total(self: in Self): Int\n" +
+    "}\n" +
+    "protected type Counter {\n  var n: Int = 0\n}\n" +
+    "impl Tally for Counter {\n" +
+    "  func bump(self: in Counter, by: in Int): Int {\n    n = n + by\n    n\n  }\n" +
+    "  func total(self: in Counter): Int = n\n" +
+    "}\n" +
+    "func drive(t: in Tally): Int {\n  val a = t.bump(3)\n  val b = t.bump(4)\n  a * 100 + b * 10 + t.total()\n}\n" +
+    "func main(): Int {\n  val c = Counter()\n  drive(c)\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, (3 * 100 + 7 * 10 + 7) % 256, "3, then 7, then total 7 through the interface, leak-free")
+}
+
 test "a generic interface method that takes and returns the bare Self, on heap and by-value implementers (#9551, ASan)" {
   val src = "package T\n" + "interface Pairing {\n" + "  func pair[U](self: in Self, other: in Self, tag: in U): Int\n" +
     "  func echo[U](self: in Self, tag: in U): Self\n" +

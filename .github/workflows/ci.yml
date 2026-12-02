@@ -495,6 +495,29 @@ jobs:
       - name: Resolver tests (stub repository - retry, backoff, failure messages)
         run: mvn -B -f resolver/pom.xml test
 
+  # The one job that writes the Maven cache (D1011): it resolves the resolver's
+  # own build and every `[maven]` manifest, so the stored cache is complete and
+  # every other job (maven-cache, restore-only) finds its coordinates in it.
+  # Skipped when the exact key is already stored.
+  maven-warm:
+    runs-on: ubuntu-latest
+    needs: [build]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    if: needs.build.outputs.has_code_changes == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/lyric-test-setup
+        id: setup
+        with:
+          java: 'true'
+          maven-cache-save: 'true'
+          build-config: ${{ env.BUILD_CONFIG }}
+      - name: Resolve every Maven dependency CI needs
+        if: steps.setup.outputs.cache-hit != 'true'
+        run: bash scripts/ci/warm-maven-cache.sh "bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
+
   # Stage-2 (self-hosted rebuild) toolchain, built once and shared with any
   # downstream job step that needs it.  Most compiler-internal codegen fixes
   # (e.g. a `@externTarget` signature-encoding fix inside the compiler's own

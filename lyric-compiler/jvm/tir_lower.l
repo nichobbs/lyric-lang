@@ -20,6 +20,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Erase
+import Lyric.Tir.Walk
 import Jvm.Lowering
 
 /// Why a function stayed on the AST path.
@@ -75,6 +76,19 @@ pub func noTirLookups(): TirLookups {
   )
 }
 
+/// What the lowering adds to the package beyond the function itself: the classes it synthesised (the place references
+/// of by-reference arguments) waiting for the code generator to take them, and the runtime helper classes it uses.  A
+/// class is named by its shape, so a shape met again reuses the class.
+pub record TirEmitted {
+  closures: List[LClosure]
+  helpers: List[String]
+  shapes: Map[String, String]
+}
+
+pub func newTirEmitted(): TirEmitted {
+  TirEmitted(closures = newList(), helpers = newList(), shapes = newMap())
+}
+
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
 /// unit's declarations, the DefPath key of each symbol and the code generator's lookups.
 pub record TirLowerEnv {
@@ -91,8 +105,8 @@ pub record TirLowerEnv {
   /// member, or the members of two `impl`s): the code generator's `<class>#<method>` registry keeps one signature for
   /// the name, so a call of it is not linked from TIR.
   dupMethods: Map[String, Bool] = newMap()
-  /// The names of the methods each type of the unit declares (its body and its `impl`s), by `Pkg::Owner`.
-  methodNames: Map[String, List[String]] = newMap()
+  /// The classes and helpers the lowered functions of the package need, drained by the code generator after each function.
+  emitted: TirEmitted = newTirEmitted()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -358,22 +372,12 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     entries.add(en.sym.id, en)
   }
   val dup: Map[String, Bool] = newMap()
-  val names: Map[String, List[String]] = newMap()
   val seen: Map[String, Bool] = newMap()
   for id in mapKeys(unit.names) {
     match mapGet(unit.names, id) {
       case Some(k) -> match tirMethodKey(k) {
         case Some(m) -> {
           val mk = m.pkg + "::" + m.owner + "::" + m.name
-          val ok = m.pkg + "::" + m.owner
-          match mapGet(names, ok) {
-            case Some(ns) -> ns.add(m.name)
-            case None -> {
-              val ns: List[String] = newList()
-              ns.add(m.name)
-              names.add(ok, ns)
-            }
-          }
           if seen.containsKey(mk) {
             dup.add(mk, true)
           } else {
@@ -395,8 +399,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
     lookups = lookups,
-    dupMethods = dup,
-    methodNames = names
+    dupMethods = dup
   )
 }
 
@@ -758,12 +761,13 @@ record LCtx {
   /// The labels some live jump targets (or that code reaches by an exception-table entry): in code after a return, a throw
   /// or a jump, only these start live code again.
   targets: Map[String, Bool]
-  /// The names of the other methods of the record the function is a method of: a bare call of one of these names is the
-  /// method, which the TIR callee table does not yet say (#9577).
-  siblings: List[String] = newList()
   /// The `out` and `inout` parameters, by local id: the JVM type of the place each refers to.  The parameter's slot holds
   /// a `Lyric$Ref$<K>`, read through `get()` and written through `set(v)`.
   refParams: Map[Int, JvmType] = newMap()
+  /// The locals passed by reference (`out`/`inout` arguments), by local id: the JVM type of the place.  Such a local
+  /// lives in a one-element array (its heap cell), so the callee's place reference and every other path reach one
+  /// location; the slot holds the array and `slotTys` the local's own type.
+  cells: Map[Int, JvmType] = newMap()
 }
 
 record LoopLabels {
@@ -924,6 +928,9 @@ func isWide(t: in JvmType): Bool {
 }
 
 func allocSlot(c: in LCtx, id: in LocalId, t: in JvmType): Int {
+  if c.cells.containsKey(id.id) {
+    fail(c, "a local passed by reference and bound by a pattern or a loop")
+  }
   // The alternatives of an or-pattern bind the same locals (D930 TPat): they share the slot.
   match mapGet(c.slots, id.id) {
     case Some(existing) -> return existing
@@ -934,6 +941,95 @@ func allocSlot(c: in LCtx, id: in LocalId, t: in JvmType): Int {
   c.slots.add(id.id, s)
   c.slotTys.add(id.id, t)
   s
+}
+
+/// The slot of a local that lives in a heap cell: it holds the one-element array, and `slotTys` the local's own type.
+func allocCellSlot(c: in LCtx, id: in LocalId, elem: in JvmType): Int {
+  match mapGet(c.slots, id.id) {
+    case Some(existing) -> return existing
+    case None -> ()
+  }
+  val s = c.nextSlot[0]
+  c.nextSlot[0] = s + 1
+  c.slots.add(id.id, s)
+  c.slotTys.add(id.id, elem)
+  s
+}
+
+func arrayLoadInsn(t: in JvmType): LInsn {
+  match t {
+    case JBoolean -> LBaload
+    case JByte -> LBaload
+    case JChar -> LCaload
+    case JShort -> LSaload
+    case JInt -> LIaload
+    case JLong -> LLaload
+    case JFloat -> LFaload
+    case JDouble -> LDaload
+    case _ -> LAaload
+  }
+}
+
+func arrayStoreInsn(t: in JvmType): LInsn {
+  match t {
+    case JBoolean -> LBastore
+    case JByte -> LBastore
+    case JChar -> LCastore
+    case JShort -> LSastore
+    case JInt -> LIastore
+    case JLong -> LLastore
+    case JFloat -> LFastore
+    case JDouble -> LDastore
+    case _ -> LAastore
+  }
+}
+
+/// `new T[1]` for a cell of element type `t`.
+func emitNewCell(c: in LCtx, t: in JvmType): Unit {
+  emit(c, LIconst(v = 1))
+  match t {
+    case JBoolean -> emit(c, LNewarray(typeCode = 4))
+    case JChar -> emit(c, LNewarray(typeCode = 5))
+    case JFloat -> emit(c, LNewarray(typeCode = 6))
+    case JDouble -> emit(c, LNewarray(typeCode = 7))
+    case JShort -> emit(c, LNewarray(typeCode = 9))
+    case JInt -> emit(c, LNewarray(typeCode = 10))
+    case JLong -> emit(c, LNewarray(typeCode = 11))
+    case JRef(cls) -> emit(c, LAnewarray(className = cls))
+    case _ -> fail(c, "a cell of a type with no array form")
+  }
+}
+
+/// Pushes the value of the local whose cell is in `slot`.
+func emitCellGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
+  emit(c, LAload(slot = slot))
+  emit(c, LIconst(v = 0))
+  emit(c, arrayLoadInsn(elem))
+}
+
+/// Gives the local `id` a fresh cell holding the value on the stack: a declaration (or a parameter's entry) of a local
+/// passed by reference.
+func declareInCell(c: in LCtx, id: in LocalId, elem: in JvmType): Unit {
+  val tmp = allocTemp(c, elem)
+  emitStore(c, tmp, elem)
+  val cell = allocCellSlot(c, id, elem)
+  emitNewCell(c, elem)
+  emitStore(c, cell, JArray(elem = elem))
+  emit(c, LAload(slot = cell))
+  emit(c, LIconst(v = 0))
+  emitLoad(c, tmp, elem)
+  emit(c, arrayStoreInsn(elem))
+}
+
+/// Stores the value on the stack into the local `id`'s declared slot: its cell when it is passed by reference.
+func declareLocal(c: in LCtx, id: in LocalId, jt: in JvmType): Unit {
+  match mapGet(c.cells, id.id) {
+    case Some(elem) -> declareInCell(c, id, elem)
+    case None -> {
+      val slot = allocSlot(c, id, jt)
+      emitStore(c, slot, jt)
+    }
+  }
 }
 
 func allocTemp(c: in LCtx, t: in JvmType): Int {
@@ -959,7 +1055,7 @@ func emitStore(c: in LCtx, slot: in Int, t: in JvmType): Unit {
     case JDouble -> emit(c, LDstore(slot = slot))
     case JFloat -> emit(c, LFstore(slot = slot))
     case JRef(cls) -> emit(c, LAstoreAs(slot = slot, className = cls))
-    case JArray(_) -> emit(c, LAstore(slot = slot))
+    case JArray(el) -> emit(c, LAstoreAs(slot = slot, className = "[" + typeDescriptor(el)))
     case _ -> emit(c, LIstore(slot = slot))
   }
 }
@@ -2198,6 +2294,198 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
   }
 }
 
+/// The locals the body passes as `out` or `inout` arguments, by local id, with the Lyric type of each place.
+func byRefLocalsOf(body: in TExpr): Map[Int, Ty] {
+  val found: Map[Int, Ty] = newMap()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XCall(_, args) -> {
+          for a in args {
+            val pl = match a { case TArgOut(p) -> Some(value = p); case TArgInout(p) -> Some(value = p); case TArgIn(_) -> None }
+            match pl {
+              case Some(p) -> match p.kind {
+                case PlLocal(l) -> if not found.containsKey(l.id) { found.add(l.id, p.ty) }
+                case _ -> ()
+              }
+              case None -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  found
+}
+
+func returnInsnFor(t: in JvmType): LInsn {
+  match t {
+    case JLong -> LLreturn
+    case JDouble -> LDreturn
+    case JFloat -> LFreturn
+    case JRef(_) -> LAreturn
+    case _ -> LIreturn
+  }
+}
+
+func loadInsnFor(slot: in Int, t: in JvmType): LInsn {
+  match t {
+    case JLong -> LLload(slot = slot)
+    case JDouble -> LDload(slot = slot)
+    case JFloat -> LFload(slot = slot)
+    case JRef(_) -> LAload(slot = slot)
+    case _ -> LIload(slot = slot)
+  }
+}
+
+func markHelper(c: in LCtx, name: in String): Unit {
+  if not c.env.emitted.helpers.contains(name) {
+    c.env.emitted.helpers.add(name)
+  }
+}
+
+/// The class of the place reference of one shape, synthesised on first use: it implements `Lyric$Ref$<K>` over one field
+/// `$o` (`accessKind` 0: the record whose field `fieldName` of `owner` is the place; 1: the local's heap cell, an array),
+/// `get()` reads the place and `set(v)` writes it.  The value the TIR holds already has the parameter's type, so no
+/// conversion sits between the place and the callee's view of it (the AST lowering's `placeRefClass` converts).
+func placeRefClass(
+  c: in LCtx,
+  accessKind: in Int,
+  oType: in JvmType,
+  owner: in String,
+  fieldName: in String,
+  placeTy: in JvmType,
+): String {
+  val iface = refIfaceOf(placeTy)
+  markHelper(c, iface)
+  val shape = toString(accessKind) + "|" + typeDescriptor(oType) + "|" + owner + "|" + fieldName + "|" +
+    typeDescriptor(placeTy)
+  match mapGet(c.env.emitted.shapes, shape) {
+    case Some(existing) -> return existing
+    case None -> ()
+  }
+  val cls = dottedToPath(c.env.pkg) + "$TirRef$" + toString(c.env.emitted.shapes.count)
+  c.env.emitted.shapes.add(shape, cls)
+  val valTy = refValueTy(placeTy)
+  val g: List[LInsn] = newList()
+  g.add(LAload(slot = 0))
+  g.add(LGetfield(owner = cls, name = "$o", t = oType))
+  if accessKind == 0 {
+    g.add(LGetfield(owner = owner, name = fieldName, t = placeTy))
+  } else {
+    g.add(LIconst(v = 0))
+    g.add(arrayLoadInsn(placeTy))
+  }
+  g.add(returnInsnFor(valTy))
+  val st: List[LInsn] = newList()
+  st.add(LAload(slot = 0))
+  st.add(LGetfield(owner = cls, name = "$o", t = oType))
+  if accessKind == 1 {
+    st.add(LIconst(v = 0))
+  }
+  st.add(loadInsnFor(1, valTy))
+  match placeTy {
+    case JRef(pc) -> if pc != "java/lang/Object" { st.add(LCheckcast(className = pc)) }
+    case _ -> ()
+  }
+  if accessKind == 0 {
+    st.add(LPutfield(owner = owner, name = fieldName, t = placeTy))
+  } else {
+    st.add(arrayStoreInsn(placeTy))
+  }
+  st.add(LReturn)
+  val setPs: List[JvmType] = newList()
+  setPs.add(valTy)
+  val extra: List[LFunc] = newList()
+  extra.add(LFunc(flags = 0x0001, name = "set", params = setPs, ret = JVoid, insns = st, maxStack = 16, maxLocals = 4))
+  val caps: List[LClosureCapture] = newList()
+  caps.add(LClosureCapture(captureName = "$o", captureType = oType))
+  val noPs: List[JvmType] = newList()
+  c.env.emitted.closures.add(
+    LClosure(
+      closureClass = cls,
+      ifaceClass = iface,
+      ifaceMethod = "get",
+      captures = caps,
+      methodParams = noPs,
+      methodRet = valTy,
+      bodyInsns = g,
+      bodyMaxLocals = 1,
+      extraMethods = extra
+    )
+  )
+  cls
+}
+
+/// Pushes the reference to the place of an `out` or `inout` argument, an object implementing `paramTy`: the callee reads
+/// and writes the place itself.  A local passed by reference lives in a cell (`byRefLocalsOf`), a field is reached through
+/// its record, and a parameter that is itself by reference is passed on as it is.
+func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType): Unit {
+  val placeTy = match jvmTyOf(c.env, pl.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "an out or inout argument of type " + showTy(c.env, pl.ty))
+      return
+    }
+  }
+  match refKindOf(placeTy) {
+    case None -> {
+      fail(c, "an out or inout argument of type " + showTy(c.env, pl.ty))
+      return
+    }
+    case Some(_) -> ()
+  }
+  if typeDescriptor(paramTy) != typeDescriptor(JRef(className = refIfaceOf(placeTy))) {
+    fail(c, "an out or inout argument whose place is not the parameter's type")
+    return
+  }
+  match pl.kind {
+    case PlLocal(l) -> match mapGet(c.slots, l.id) {
+      case None -> fail(c, "an out or inout argument naming a local with no slot")
+      case Some(slot) -> match mapGet(c.refParams, l.id) {
+        case Some(elem) -> if typeDescriptor(elem) == typeDescriptor(placeTy) {
+          emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
+        } else {
+          fail(c, "an out or inout parameter passed on at another type")
+        }
+        case None -> if c.cells.containsKey(l.id) {
+          val cellTy = JArray(elem = placeTy)
+          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy)
+          emit(c, LNew(className = cls))
+          emit(c, LDup)
+          emit(c, LAload(slot = slot))
+          emit(c, LInvokespecial(owner = cls, name = "<init>", params = [cellTy], ret = JVoid))
+        } else {
+          fail(c, "a local passed by reference that has no cell")
+        }
+      }
+    }
+    case PlField(recv, f) -> {
+      val info = match recordOf(c, recv.ty, "an out or inout field place") { case Some(i) -> i; case None -> return }
+      if info.applied or f.index < 0 or f.index >= info.fields.count {
+        fail(c, "an out or inout argument that is a field of a generic or unknown record")
+        return
+      }
+      if typeDescriptor(info.fields[f.index].ty) != typeDescriptor(placeTy) {
+        fail(c, "an out or inout field whose layout type is not its type")
+        return
+      }
+      val recvTy = JRef(className = info.cls)
+      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy)
+      emit(c, LNew(className = cls))
+      emit(c, LDup)
+      lowerExpr(c, recv)
+      emit(c, LInvokespecial(owner = cls, name = "<init>", params = [recvTy], ret = JVoid))
+    }
+    case PlGlobal(_) -> fail(c, "a global passed by reference")
+    case PlIndex(_, _, _) -> fail(c, "an element passed by reference")
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -2221,16 +2509,6 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
         )
         return
-      }
-      match keyOfSym(c.env, sym) {
-        case Some(k) -> match tirTopLevelFn(k) {
-          case Some(n) -> if n.pkg == c.env.pkg and c.siblings.contains(n.name) {
-            fail(c, "a call of a free function a sibling method shadows (#9577)")
-            return
-          }
-          case None -> ()
-        }
-        case None -> ()
       }
       match calleeFor(c, sym, args.count) {
         case None -> fail(
@@ -2266,7 +2544,16 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                   }
                 }
               }
-              case _ -> fail(c, "an out or inout argument")
+              case TArgOut(pl) -> if ai >= skip {
+                lowerPlaceRef(c, pl, cl.params[ai - skip])
+              } else {
+                fail(c, "an out or inout receiver")
+              }
+              case TArgInout(pl) -> if ai >= skip {
+                lowerPlaceRef(c, pl, cl.params[ai - skip])
+              } else {
+                fail(c, "an out or inout receiver")
+              }
             }
             ai = ai + 1
           }
@@ -2845,6 +3132,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         case None -> ()
       }
       val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
+      val inCell = c.cells.containsKey(l.id)
+      if inCell {
+        emit(c, LAload(slot = slot))
+        emit(c, LIconst(v = 0))
+      }
       match op {
         case AkSet -> {
           requireSameTy(c, value.ty, place.ty, "an assignment")
@@ -2852,7 +3144,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         }
         case _ -> {
           val k = match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
-          emitLoad(c, slot, t)
+          if inCell {
+            emitCellGet(c, slot, t)
+          } else {
+            emitLoad(c, slot, t)
+          }
           lowerExpr(c, value)
           val aop = match op {
             case AkAdd -> IoAdd
@@ -2864,7 +3160,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           lowerArithOp(c, k, aop)
         }
       }
-      emitStore(c, slot, t)
+      if inCell {
+        emit(c, arrayStoreInsn(t))
+      } else {
+        emitStore(c, slot, t)
+      }
     }
     case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
     case PlIndex(recv, idx, how) -> match (how, op) {
@@ -2933,8 +3233,7 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       }
       requireSameTy(c, init.ty, decl.ty, "a binding")
       lowerExpr(c, init)
-      val slot = allocSlot(c, decl.id, jt)
-      emitStore(c, slot, jt)
+      declareLocal(c, decl.id, jt)
     }
     case TpWild -> {
       lowerExpr(c, init)
@@ -3442,8 +3741,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
         case None -> zeroOf(c, jt)
       }
-      val slot = allocSlot(c, decl.id, jt)
-      emitStore(c, slot, jt)
+      declareLocal(c, decl.id, jt)
     }
     case TsExpr(x) -> {
       lowerExpr(c, x)
@@ -3553,7 +3851,9 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XLocal(l) -> match mapGet(c.slots, l.id) {
       case Some(s) -> match mapGet(c.refParams, l.id) {
         case Some(elem) -> emitRefParamGet(c, s, elem)
-        case None -> {
+        case None -> if c.cells.containsKey(l.id) {
+          emitCellGet(c, s, match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt })
+        } else {
           val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
           emitLoad(c, s, t)
         }
@@ -3649,20 +3949,6 @@ func showTy(env: in TirLowerEnv, t: in Ty): String {
   }
 }
 
-/// The names of the methods declared in the body and the `impl`s of the type `sym` is a method of.
-func siblingMethods(env: in TirLowerEnv, sym: in SymbolId): List[String] {
-  match keyOfSym(env, sym) {
-    case None -> newList()
-    case Some(key) -> match tirMethodKey(key) {
-      case None -> newList()
-      case Some(me) -> match mapGet(env.methodNames, me.pkg + "::" + me.owner) {
-        case Some(ns) -> ns
-        case None -> newList()
-      }
-    }
-  }
-}
-
 func hasBarrier(fn: in TFnDecl): Bool {
   match fn.barrier {
     case Some(_) -> true
@@ -3711,9 +3997,26 @@ pub func lowerTirFunctionAs(
     nextLabel = [0],
     failures = newList(),
     loops = newList(),
-    targets = newMap(),
-    siblings = if isMethod { siblingMethods(env, fn.sym) } else { newList() }
+    targets = newMap()
   )
+  val byRef = byRefLocalsOf(body)
+  for p in fn.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> {
+        val dropped = byRef.remove(p.local.id.id)
+      }
+    }
+  }
+  for id in mapKeys(byRef) {
+    match mapGet(byRef, id) {
+      case Some(ty) -> match jvmTyOf(env, ty) {
+        case Some(jt) -> match refKindOf(jt) { case Some(_) -> c.cells.add(id, jt); case None -> () }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   val ptys: List[JvmType] = newList()
   var selfSeen = false
   for p in fn.params {
@@ -3743,8 +4046,8 @@ pub func lowerTirFunctionAs(
       if not (isMethod and ptys.count == 0 and not selfSeen) {
         ptys.add(jt)
       }
-      selfSeen = true
       val slot = allocSlot(c, p.local.id, jt)
+      selfSeen = true
     }
   }
   lowerExpr(c, body)
