@@ -522,8 +522,6 @@ pub func tirGenericSlotKey(method: in String, targs: in List[Ty]): String {
 pub record TirSelfFacts {
   params: List[Bool] = newList()
   ret: Bool = false
-  /// True when a parameter is `out`/`inout` of a bare `Self`, which a generic slot does not carry.
-  byRefSelf: Bool = false
 }
 
 pub record TirIfaceMethodRef {
@@ -6741,7 +6739,17 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
           case Some(t) -> pts.add(t)
           case None -> return unsupported(c, "an interface argument of " + renderTy(v.ty))
         }
-        case _ -> return unsupported(c, "an out argument of an interface method")
+        case _ -> return refuseVia(
+          c,
+          viaIface,
+          "N0007",
+          e.span,
+          ifaceNotLowerableMessage(
+            mr.name,
+            il.key,
+            "a method with type parameters of its own that takes an out or inout argument is deferred (#9551)"
+          )
+        )
       }
       ai = ai + 1
     }
@@ -6751,19 +6759,6 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
         case Some(t) -> t
         case None -> return unsupported(c, "an interface result of " + renderTy(e.ty))
       }
-    }
-    if mr.selfFacts.byRefSelf {
-      return refuseVia(
-        c,
-        viaIface,
-        "N0007",
-        e.span,
-        ifaceNotLowerableMessage(
-          mr.name,
-          il.key,
-          "a method with type parameters of its own that takes an out or inout Self is deferred (#9551)"
-        )
-      )
     }
     val selfIdx = mr.selfFacts.params
     val ptsFixed: List[NType] = newList()
