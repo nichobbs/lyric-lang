@@ -1,0 +1,3 @@
+# The standard library's generics are enforced and specialised like every package's (#9571, #9581, #9567, D958)
+
+The two `Std.*` exemptions D928 and D957 left in `Lyric.Pipeline` are removed. A specialisation's contract assertions are lowered (the lowering sites start at the function, not its body), dotnet and the JVM export generics from the pre-lowering checked source, and the JVM collects a project package's generics from its array-typed original. `Lyric.Tir.Contracts` gives each clone of a quantifier fresh binder ids (#9567). Tests: `generic_contract_cross_package` (a buffer generic in a package without `Std.Collections`, `Std.Core.unwrapOption`, `Std.Buffer.fromSlice`) on dotnet and the JVM, `tir_contracts_self_test.l`, and the `rest_service.l` smoke.

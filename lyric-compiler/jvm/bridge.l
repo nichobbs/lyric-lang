@@ -4497,7 +4497,14 @@ pub func compileProjectToJarBundledWithRestored(
   // core every JVM build (single-file `emitJvmInProcess` and true
   // multi-package project builds) funnels through, so this is the one place
   // that must feed both lists.
-  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(stdlibFiles)
+  // A project package's generics come from its array-typed original: the list-typed copy has no `buffer[T]` left
+  // in a signature, so a consumer's check of the specialisation could neither find the buffer operations of the
+  // contract assertions the elaborator copied into the body nor lower them (#9571).
+  val genericSourceFiles: List[SourceFile] = newList()
+  for gf in stdlibFiles {
+    genericSourceFiles.add(arrayTypedOrSelf(arrayTypedByPkg, gf))
+  }
+  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(genericSourceFiles)
   val stdlibNonGenFuncs = collectStdlibNonGenericFuncsJvm(stdlibFiles)
   val allMonoFuncs: List[FunctionDecl] = newList()
   var sgfj = 0
@@ -4860,11 +4867,17 @@ pub func compileProjectToJarBundledWithRestored(
       val siblingCallees: Map[String, String] = newMap()
       val siblingIface: List[IfaceBuild.IfaceOutcome] = newList()
       val siblingGenerics: List[Item] = newList()
+      val siblingTirOut: List[TirBuild.PackageBuild] = newList()
+      val siblingTirCensus = TirLower.newTirCensus()
+      val siblingTirInterner: List[DefPathInterner] = newList()
+      if TirLower.viaTirRequested() {
+        siblingTirInterner.add(newDefPathInterner())
+      }
       // Stdlib contracts are always enabled (#7748);
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = siblingTirInterner) {
         case Some(ff) -> {
           // #7502: register THIS bundled/sibling package's own
           // derive-synthesised free functions (`Point.fromJson`, `Point.
@@ -4965,8 +4978,20 @@ pub func compileProjectToJarBundledWithRestored(
               siblingCallees
             ),
             bundledFileName,
-            unsafeFieldLockNames
+            unsafeFieldLockNames,
+            jvmTirUnits(
+              siblingTirOut,
+              siblingTirCensus,
+              siblingTirInterner,
+              pkgContractsEnabled,
+              isProjectPkg and not hasWrappingArith(f)
+            )
           )
+          if TirLower.viaTirRequested() and siblingTirInterner.count > 0 {
+            for line in TirLower.tirBundledCensusLines(pkgName, siblingTirCensus) {
+              Console.error(line)
+            }
+          }
           true
         }
         // A fatal middle-end diagnostic (already reported) aborts the build.

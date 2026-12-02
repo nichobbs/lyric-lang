@@ -1,0 +1,3 @@
+# One CI job warms the Maven cache, the others restore it (D1011)
+
+The shared `maven-m2` cache key let the first job to finish store a partial cache (the resolver's own plugins) that every later job treated as an exact hit, so `io.grpc:*` and the other `[maven]` coordinates were downloaded on every run and rate-limited by Maven Central. `ci.yml`'s new `maven-warm` job resolves the resolver build and every manifest with a `[maven]` table (`scripts/ci/warm-maven-cache.sh`, `scripts/ci/maven-manifests.sh`) and is the only writer; `.github/actions/maven-cache` restores by default, with one OS-independent key (`enableCrossOsArchive`), and `publish.yml` and `manual-test.yml` now restore it too. See D1011 and docs/31 §3.

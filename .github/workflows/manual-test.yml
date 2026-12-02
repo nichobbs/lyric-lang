@@ -61,6 +61,9 @@ jobs:
           distribution: temurin
           java-version: '22'
 
+      - uses: ./.github/actions/maven-cache
+        if: inputs.skip_jvm == false
+
       - name: Set up Maven (JVM target dependency resolution)
         if: inputs.skip_jvm == false
         run: |
