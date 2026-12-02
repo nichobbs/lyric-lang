@@ -23030,6 +23030,67 @@ func lowerGenericRecvCallMsil(
   None
 }
 
+/// `xs.set(i, v)` on a `List` and `m.set(k, v)` on a `Map`, the receiver already on the stack: the same store the
+/// indexed assignment `xs[i] = v` emits (`lowerAssignExprMsil`), so the element is widened, unboxed and stored exactly as
+/// that form does.  None for a receiver that is not a collection, so a user type's own `set` is left to its lookup.
+func lowerCollectionSetMsil(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  recv: in Expr,
+  recvTy: in MsilType,
+  args: in List[CallArg],
+): Option[MsilType] {
+  val keyExpr = callArgExpr(args[0])
+  val valExpr = callArgExpr(args[1])
+  match recvTy {
+    case MMapOf(_, _) -> {
+      insns.add(MCastclass(typeToken = cctx.tokDictObjTypeSpec))
+      val kTy = lowerExprMsil(cctx, fctx, insns, keyExpr)
+      collSlotArgMsil(cctx, insns, kTy, collElemSlotTyMsil(recvTy), recvTy)
+      val vTy = lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, collValueSlotTyMsil(recvTy))
+      collSlotArgMsil(cctx, insns, vTy, collValueSlotTyMsil(recvTy), recvTy)
+      insns.add(MCallvirt(methodToken = cctx.tokDictObjSetItem))
+      Some(value = MVoid)
+    }
+    case MConcreteMap(mk, mv) -> {
+      emitDictCastRecv(cctx, insns, recvTy)
+      val kTy = widenPrimToSlotMsil(insns, lowerExprMsil(cctx, fctx, insns, keyExpr), mk)
+      coerceCallArgMsil(cctx, insns, kTy, mk)
+      collBoxIfNeeded(cctx, insns, kTy, recvTy)
+      val vTy = widenPrimToSlotMsil(insns, lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, mv), mv)
+      coerceCallArgMsil(cctx, insns, vTy, mv)
+      collBoxIfNeeded(cctx, insns, vTy, recvTy)
+      emitDictSetItem(cctx, insns, recvTy)
+      Some(value = MVoid)
+    }
+    case MConcreteList(le) -> {
+      emitListCastRecv(cctx, insns, recvTy)
+      lowerExprMsil(cctx, fctx, insns, keyExpr)
+      val vTy = widenPrimToSlotMsil(insns, lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, le), le)
+      coerceCallArgMsil(cctx, insns, vTy, le)
+      collBoxIfNeeded(cctx, insns, vTy, recvTy)
+      emitListSetItem(cctx, insns, recvTy)
+      Some(value = MVoid)
+    }
+    case MArray(_) -> panic(sliceElementStorePanicMsil())
+    case _ -> if isListRecvMsil(recvTy) or erasedRecvIsStdListMsil(cctx, fctx, recvTy, recv) {
+      insns.add(MCastclass(typeToken = cctx.tokListObjTypeSpec))
+      lowerExprMsil(cctx, fctx, insns, keyExpr)
+      val vTy = widenPrimToSlotMsil(
+        insns,
+        lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, collElemSlotTyMsil(recvTy)),
+        collElemSlotTyMsil(recvTy)
+      )
+      boxIfNeededMsil(cctx, insns, vTy)
+      insns.add(MCallvirt(methodToken = cctx.tokListObjSetItem))
+      Some(value = MVoid)
+    } else {
+      None
+    }
+  }
+}
+
 func lowerMethodCallMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -23644,6 +23705,13 @@ func lowerMethodCallMsil(
       }
     }
     case _ -> {
+    }
+  }
+  // `xs.set(i, v)` and `m.set(k, v)` (docs/01 section 5.6, D694) store as `xs[i] = v` and `m[k] = v` do (#9542).
+  if memberName == "set" and args.count == 2 {
+    match lowerCollectionSetMsil(cctx, fctx, insns, recv, recvTy, args) {
+      case Some(t) -> return t
+      case None -> ()
     }
   }
   if memberName == "add" {
