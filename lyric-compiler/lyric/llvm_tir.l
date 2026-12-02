@@ -7104,6 +7104,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvUserdataSlot -> lowerExpr(c, inner)
+    // A function that never returns used as one with another result: the closure is the same, only its type differs.
+    case CvNeverFn -> lowerExpr(c, inner)
     case CvClosureAsPointer -> {
       val v = borrow(c, lowerExpr(c, inner))
       match v.ty {
