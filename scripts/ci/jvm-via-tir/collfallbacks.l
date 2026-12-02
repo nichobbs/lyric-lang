@@ -1,5 +1,5 @@
 //! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981):
-//! a compound assignment to a list element and `indexOf`.  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
+//! a compound assignment to a list element, `indexOf`, and an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result).  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
 //! output and a counted fallback with its reason for each, next to a function that does lower.
 package CollFallbacksViaTirJvm
 
@@ -24,6 +24,25 @@ func total(xs: in List[Int]): Int {
   t
 }
 
+record Twin {
+  n: Int
+}
+
+interface Cloner {
+  func dup(self: in Self): Self
+}
+
+impl Cloner for Twin {
+  func dup(self: in Self): Self {
+    Twin(n = self.n + 1)
+  }
+}
+
+func dupN(t: in Twin): Int {
+  val t2 = t.dup()
+  t2.n
+}
+
 func main(): Unit {
   val xs: List[Int] = newList()
   xs.add(4)
@@ -33,4 +52,5 @@ func main(): Unit {
   Console.println(toString(position(xs, 8)))
   Console.println(toString(position(xs, 99)))
   Console.println(toString(total(xs)))
+  Console.println(toString(dupN(Twin(n = 41))))
 }

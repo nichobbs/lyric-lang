@@ -3067,11 +3067,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
+          adaptCallResult(c, e, cl.ret)
         }
       }
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> lowerInterfaceCall(
       c,
+      e,
       iface,
       ifaceArgs,
       method,
@@ -3083,10 +3085,24 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
   }
 }
 
+/// The result of a call as the class the node's type names: the function the AST lowering emitted may return `Object` or
+/// another class for a `Self` or an erased result, so a reference result is cast to the class the TIR expects.
+func adaptCallResult(c: in LCtx, e: in TExpr, ret: in JvmType): Unit {
+  match ret {
+    case JRef(_) -> match exprJvmTy(c, e) { case Some(want) -> adaptTo(c, ret, want, "a call result"); case None -> () }
+    case JArray(_) -> match exprJvmTy(c, e) {
+      case Some(want) -> adaptTo(c, ret, want, "a call result")
+      case None -> ()
+    }
+    case _ -> ()
+  }
+}
+
 /// `recv.m(args)` through the interface `iface`: `invokeinterface` against the interface's method, from the code
 /// generator's `<interface class>#<method>` registry.
 func lowerInterfaceCall(
   c: in LCtx,
+  e: in TExpr,
   iface: in SymbolId,
   ifaceArgs: in List[Ty],
   method: in SymbolId,
@@ -3151,6 +3167,7 @@ func lowerInterfaceCall(
     ai = ai + 1
   }
   emit(c, LInvokeinterface(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret, argCount = slots))
+  adaptCallResult(c, e, cl.ret)
 }
 
 /// The class and fields of the record a value of type `t` is an instance of, when it is a record of the unit the code
