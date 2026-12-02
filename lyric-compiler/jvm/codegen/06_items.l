@@ -1425,6 +1425,7 @@ func ifaceMayHaveContracts(file: in SourceFile, pkgName: in String, ifaceClass: 
           for mem in decl.members {
             match mem {
               case IMFunc(fn) -> if fn.contracts.count > 0 { return true }
+              case IMSig(sig) -> if sig.contracts.count > 0 { return true }
               case _ -> ()
             }
           }
