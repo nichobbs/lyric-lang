@@ -5301,18 +5301,6 @@ func byRefPlaceLabel(ex: in Expr): String {
 /// other slot carries it.
 func captureSlotMarker(): String = ".cap."
 
-/// `N0024` (#7891): a variable a closure captures, passed by reference from
-/// inside the closure.  Native captures a `var` by value, so the closure body
-/// holds a borrowed copy of the value: passing that copy's cell would let the
-/// callee release a value the closure's environment still owns, and the
-/// write would never reach the variable.  Rejected at the argument until
-/// captured variables share one cell.
-func capturedByRefArgMessage(name: in String): String {
-  "'" + name + "' is a variable this closure captures, which --target native cannot pass to an out/inout " +
-    "parameter yet: native closures capture a variable's value, not the variable (#7891), so the call would " +
-    "write a copy the variable never sees; pass a local of the closure, or call outside the closure"
-}
-
 /// The address of an `out`/`inout` place, typed as a pointer to the place's
 /// own storage type: a bare local (its `ctx.varSlots` entry already IS a
 /// pointer to its storage, whether that local is a plain `alloca` or itself
@@ -5342,7 +5330,7 @@ func lowerByRefPlace(ctx: in Ctx, insns: in List[NInsn], ex: in Expr): NVal {
         if Str.contains(slot, captureSlotMarker()) {
           panic(
             "error[N0024] " + ex.span.startPos.line.toString() + ":" + ex.span.startPos.column.toString() + ": " +
-              capturedByRefArgMessage(name)
+              LlvmTir.capturedByRefArgMessage(name)
           )
         }
         val actualTy = match mapGet(ctx.varTypes, name) {

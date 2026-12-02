@@ -648,6 +648,8 @@ pub record TirLowered {
 record Slot {
   ptr: String
   ty: NType
+  /// A variable a closure captured: its name (the capture is a copy of the value, `N0024` for a by-reference argument).
+  capName: String = ""
 }
 
 record LoopLabels {
@@ -799,6 +801,16 @@ func refuse(c: in LCtx, code: in String, sp: in Lex.Span, why: in String): Val {
   c.hard.add(msg)
   c.problems.add(msg)
   Val(ty = NI32, value = NUndef(ty = NI32))
+}
+
+/// The message of `N0024` (#7891): a variable a closure captures, passed by reference from inside the closure.
+/// Native captures a `var` by value, so the closure body holds a borrowed copy of the value: passing that copy's
+/// cell would let the callee release a value the closure's environment still owns, and the write would never reach
+/// the variable.  Rejected at the argument until captured variables share one cell.
+pub func capturedByRefArgMessage(name: in String): String {
+  "'" + name + "' is a variable this closure captures, which --target native cannot pass to an out/inout " +
+    "parameter yet: native closures capture a variable's value, not the variable (#7891), so the call would " +
+    "write a copy the variable never sees; pass a local of the closure, or call outside the closure"
 }
 
 /// The message of `N0023`: an `out`/`inout` `Self` argument of a call through an interface value that the call
@@ -3845,7 +3857,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     val sname = "s" + toString(liveCaps[ci].local.id) + ".cap"
     ch.allocas.add(NAlloca(dest = sname, ty = capTys[ci]))
     stores.add(NStore(ty = capTys[ci], value = NLocal(name = lv), ptr = NLocal(name = sname)))
-    ch.slots.add(liveCaps[ci].local.id, Slot(ptr = sname, ty = capTys[ci]))
+    ch.slots.add(liveCaps[ci].local.id, Slot(ptr = sname, ty = capTys[ci], capName = liveCaps[ci].local.name))
     ci = ci + 1
   }
   val ptys: List[NType] = newList()
@@ -4025,12 +4037,17 @@ func byRefArg(c: in LCtx, place: in TPlace): NArg {
   val none = NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
   match place.kind {
     case PlLocal(id) -> match mapGet(c.slots, id.id) {
-      case Some(slot) -> match slot.ty {
-        case NVoid -> NArg(ty = NVoid, value = NUndef(ty = NVoid))
-        case _ -> NArg(
-          ty = NPtr(pointee = slot.ty),
-          value = NLocal(name = slot.ptr)
-        )
+      case Some(slot) -> if slot.capName.length > 0 {
+        val _ = refuse(c, "N0024", place.span, capturedByRefArgMessage(slot.capName))
+        none
+      } else {
+        match slot.ty {
+          case NVoid -> NArg(ty = NVoid, value = NUndef(ty = NVoid))
+          case _ -> NArg(
+            ty = NPtr(pointee = slot.ty),
+            value = NLocal(name = slot.ptr)
+          )
+        }
       }
       case None -> {
         c.problems.add("a by-reference argument with no slot")
