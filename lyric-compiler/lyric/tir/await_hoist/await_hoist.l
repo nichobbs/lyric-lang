@@ -171,11 +171,11 @@ func rebuildPlace(p: in TPlace, xs: in List[TExpr], at: in Int, used: in List[In
   match p.kind {
     case PlField(_, f) -> {
       used[0] = used[0] + 1
-      TPlace(ty = p.ty, kind = PlField(recv = xs[at], field = f))
+      TPlace(ty = p.ty, kind = PlField(recv = xs[at], field = f), span = p.span)
     }
     case PlIndex(_, _, how) -> {
       used[0] = used[0] + 2
-      TPlace(ty = p.ty, kind = PlIndex(recv = xs[at], idx = xs[at + 1], how = how))
+      TPlace(ty = p.ty, kind = PlIndex(recv = xs[at], idx = xs[at + 1], how = how), span = p.span)
     }
     case _ -> p
   }
@@ -318,12 +318,13 @@ func normAssign(c: in HCtx, acc: in List[TStmt], e: in TExpr, p: in TPlace, op: 
       kind = PlField(
         recv = bindTemp(c, acc, norm(c, acc, recv)),
         field = f
-      )
+      ),
+      span = p.span
     )
     case PlIndex(recv, idx, how) -> {
       val r = bindTemp(c, acc, norm(c, acc, recv))
       val i = bindTemp(c, acc, norm(c, acc, idx))
-      TPlace(ty = p.ty, kind = PlIndex(recv = r, idx = i, how = how))
+      TPlace(ty = p.ty, kind = PlIndex(recv = r, idx = i, how = how), span = p.span)
     }
     case _ -> p
   }
