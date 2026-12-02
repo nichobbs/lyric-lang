@@ -537,6 +537,85 @@ func monoBundleWith(interner: in DefPathInterner, bundle: in List[PackageBuild],
   )
 }
 
+/// The instances a backend places in one package (D1001): the function declarations and their symbol entries.
+pub record PlacedInstances {
+  funcs: List[TFnDecl]
+  symbols: List[TSymEntry]
+}
+
+/// The package of `r.pkgs` that declares the generic `origin`: the one whose DefPath names, symbols or functions hold its id.
+/// The instances package (the last) is never a home.  `""` when no package declares it.
+func homePackageOf(r: in MonoResult, origin: in SymbolId): String {
+  var i = 0
+  while i < r.pkgs.count {
+    val pb = r.pkgs[i]
+    if pb.pkg.name != instancesPackageName() {
+      if pb.names.containsKey(origin.id) {
+        return pb.pkg.name
+      }
+      for en in pb.pkg.symbols {
+        if symbolIdEq(en.sym, origin) {
+          return pb.pkg.name
+        }
+      }
+      for f in pb.pkg.funcs {
+        if symbolIdEq(f.sym, origin) {
+          return pb.pkg.name
+        }
+      }
+    }
+    i = i + 1
+  }
+  ""
+}
+
+/// Where each instance of `r` lives for a backend that makes a package a unit of its own (D1001, the JVM, where a package is a
+/// class and an instance a static method): the package that declares the instance's generic, so the instance can call that
+/// package's private helpers and a call into a dependency links like any other call into it.  The key is the package name; an
+/// instance whose generic no package declares, and every function of the instances package that is not in the instance table
+/// (an impl-method instance, an equality function the pass adds), is under `instancesPackageName()`.  `MonoResult` is unchanged,
+/// so native, which keeps one instances package (D500), does not see this.
+pub func instancesByPackage(r: in MonoResult): Map[String, PlacedInstances] {
+  val res: Map[String, PlacedInstances] = newMap()
+  if r.pkgs.count == 0 {
+    return res
+  }
+  val last = r.pkgs[r.pkgs.count - 1]
+  if last.pkg.name != instancesPackageName() {
+    return res
+  }
+  val homeOfInst: Map[Int, String] = newMap()
+  for info in r.instances {
+    homeOfInst.add(info.inst.id, homePackageOf(r, info.origin))
+  }
+  for f in last.pkg.funcs {
+    val home = match mapGet(homeOfInst, f.sym.id) {
+      case Some(h) -> if h == "" { instancesPackageName() } else { h }
+      case None -> instancesPackageName()
+    }
+    placedOf(res, home).funcs.add(f)
+  }
+  for en in last.pkg.symbols {
+    val home = match mapGet(homeOfInst, en.sym.id) {
+      case Some(h) -> if h == "" { instancesPackageName() } else { h }
+      case None -> instancesPackageName()
+    }
+    placedOf(res, home).symbols.add(en)
+  }
+  res
+}
+
+func placedOf(m: in Map[String, PlacedInstances], pkg: in String): PlacedInstances {
+  match mapGet(m, pkg) {
+    case Some(p) -> p
+    case None -> {
+      val fresh = PlacedInstances(funcs = newList(), symbols = newList())
+      m.add(pkg, fresh)
+      fresh
+    }
+  }
+}
+
 /// The instance of `generic` at `args` in `r`, if the pass made one: the table the code generator
 /// maps between a generic and its instances with.
 pub func instanceOf(r: in MonoResult, origin: in SymbolId, args: in List[Ty]): Option[SymbolId] {
