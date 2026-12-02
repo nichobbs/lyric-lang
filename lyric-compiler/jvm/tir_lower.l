@@ -2670,7 +2670,6 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     failures = newList(),
     loops = newList(),
     targets = newMap(),
-    siblings = c.siblings,
     lambdaRet = Some(value = fnRet)
   )
   for id in mapKeys(byRefLocalsOf(body)) {
