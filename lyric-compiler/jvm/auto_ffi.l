@@ -345,6 +345,7 @@ func tryLoadFromArchive(archivePath: in String, entryPath: in String): Option[Cl
 // hundred megabytes.  An image that cannot be used is kept as an empty slice so
 // it is not read again.
 val jimagePaths: List[String] = newList()
+
 val jimageBytes: List[slice[Byte]] = newList()
 
 // The images already reported to the user as unusable.

@@ -38,12 +38,19 @@ import Std.Zip as Zip
 
 // Attribute kinds of a location.
 val ATTR_END: Int = 0
+
 val ATTR_MODULE: Int = 1
+
 val ATTR_PARENT: Int = 2
+
 val ATTR_BASE: Int = 3
+
 val ATTR_EXTENSION: Int = 4
+
 val ATTR_OFFSET: Int = 5
+
 val ATTR_COMPRESSED: Int = 6
+
 val ATTR_UNCOMPRESSED: Int = 7
 
 // The first word of a compressed resource's header.
@@ -54,7 +61,9 @@ val COMPRESSED_MAGIC: Long = 3405708026i64
 val COMPRESSED_HEADER_SIZE: Int = 29
 
 val TWO_32: Long = 4294967296i64
+
 val TWO_31: Long = 2147483648i64
+
 val HASH_MULTIPLIER: Long = 16777619i64
 
 /// The header of an image, read afresh by every lookup (it is 28 bytes).
@@ -306,9 +315,7 @@ func findLocation(image: in slice[Byte], h: in Header, path: in String): Locatio
 }
 
 // Undoes the compression of a resource whose stored bytes are `stored`.
-func decompress(
-  image: in slice[Byte], h: in Header, stored: in slice[Byte]
-): Result[slice[Byte], String] {
+func decompress(image: in slice[Byte], h: in Header, stored: in slice[Byte]): Result[slice[Byte], String] {
   var data = stored
   var rounds = 0
   while data.length >= COMPRESSED_HEADER_SIZE and u32(data, 0, h.little) == COMPRESSED_MAGIC {
