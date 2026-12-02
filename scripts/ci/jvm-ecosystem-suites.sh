@@ -138,7 +138,20 @@ run_suite() {
   if [ "$lib" = "search" ]; then
     feature_args=()
   fi
-  "${runner[@]}" --target jvm "${feature_args[@]}" "${suite_args[@]}" \
+  # A HotSpot crash (#9573) leaves its hs_err log in the JVM's working
+  # directory, which the job discards.  When LYRIC_JVM_HS_ERR_DIR names a
+  # directory (ci.yml's compiler-self-tests-jvm-c does, and uploads it), the
+  # grpc suites' JVMs write it there, one file per process.
+  local jvm_opts="${JAVA_TOOL_OPTIONS:-}"
+  case "$lib" in
+    grpc|grpc-interop)
+      if [ -n "${LYRIC_JVM_HS_ERR_DIR:-}" ]; then
+        mkdir -p "$LYRIC_JVM_HS_ERR_DIR"
+        jvm_opts="$jvm_opts -XX:ErrorFile=$LYRIC_JVM_HS_ERR_DIR/hs_err_${lib}_pid%p.log"
+      fi
+      ;;
+  esac
+  JAVA_TOOL_OPTIONS="$jvm_opts" "${runner[@]}" --target jvm "${feature_args[@]}" "${suite_args[@]}" \
     > "$log_dir/$lib.log" 2>&1
   echo $? > "$log_dir/$lib.rc"
 }
