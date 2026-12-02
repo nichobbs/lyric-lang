@@ -277,6 +277,7 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/auto_ffi_self_test.l \
 	lyric-compiler/lyric/bitwise_self_test.l \
 	lyric-compiler/lyric/block_shadow_self_test.l \
+	lyric-compiler/lyric/match_nullary_case_instantiation_self_test.l \
 	lyric-compiler/lyric/union_case_named_unit_self_test.l \
 	lyric-compiler/lyric/union_shared_case_self_test.l \
 	lyric-compiler/lyric/list_tuple_elem_methods_self_test.l \

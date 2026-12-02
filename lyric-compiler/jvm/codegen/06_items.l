@@ -1222,7 +1222,9 @@ func collectByRefArgNamesStmt(ctx: in FuncCtx, st: in Statement, acc: in List[St
 }
 
 /// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
-/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time.
+/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time (#9621).  The emitter
+/// is fixed (D951), but this compiler is built in stage 1 by the last released compiler, so the workaround goes once a release
+/// carrying D951 is the stage-0 seed (#9630).
 func noHostMember(): Option[TirLower.TirHostMember] {
   None
 }
