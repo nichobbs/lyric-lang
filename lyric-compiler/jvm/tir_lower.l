@@ -173,6 +173,9 @@ pub record TirFnName {
   pkg: String
   name: String
   arity: Int
+  /// Whether the key names an instance of a generic function (`name[Int]`): `Tir.Mono` makes one instance for every package that
+  /// calls it, and each package's class lowers it under its own `name__Int` (D990).
+  isInstance: Bool
 }
 
 func paramCount(params: in String): Int {
@@ -245,7 +248,14 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
             return None
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)
-          Some(value = TirFnName(pkg = Str.substring(key, 0, sep), name = astInstanceName(head), arity = paramCount(params)))
+          Some(
+            value = TirFnName(
+              pkg = Str.substring(key, 0, sep),
+              name = astInstanceName(head),
+              arity = paramCount(params),
+              isInstance = Str.contains(head, "[")
+            )
+          )
         }
       }
     }
@@ -4594,7 +4604,7 @@ pub func tirTryFunction(
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity {
+        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and n.name == declName and f.params.count == arity {
           found.add(f)
         }
         case None -> ()
