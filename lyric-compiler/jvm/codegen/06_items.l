@@ -1402,16 +1402,40 @@ func tirOrAstImplMethod(
   pkgName: in String,
   targetClass: in String,
   isExternIface: in Bool,
+  inheritsContracts: in Bool,
   m: in LFunc,
 ): LFunc {
   if tir.count == 0 or isExternIface or not startsWith(targetClass, pkgName + "/") {
     return m
   }
   val owner = substring(targetClass, pkgName.length + 1)
-  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true) {
+  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true, inheritsContracts) {
     case Some(f) -> f
     case None -> m
   }
+}
+
+/// Whether the interface `ifaceClass` may have a method with contracts an `impl` inherits: true unless it is declared in
+/// `file` with none (an interface of another package is not known here).
+func ifaceMayHaveContracts(file: in SourceFile, pkgName: in String, ifaceClass: in String): Bool {
+  for it in file.items {
+    match it.kind {
+      case IInterface(decl) -> {
+        if pkgName + "/" + decl.name == ifaceClass {
+          for mem in decl.members {
+            match mem {
+              case IMFunc(fn) -> if fn.contracts.count > 0 { return true }
+              case IMSig(sig) -> if sig.contracts.count > 0 { return true }
+              case _ -> ()
+            }
+          }
+          return false
+        }
+      }
+      case _ -> ()
+    }
+  }
+  true
 }
 
 func lastSegOfRegistryKey(key: in String): String {
@@ -10269,7 +10293,15 @@ pub func codegenPackageWithSigsSeeded(
                 isExternIfaceHere,
                 genericParamNames(decl.generics)
               )
-              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl)
+              val tirImpl = tirOrAstImplMethod(
+                tir,
+                tirEnv,
+                pkgName,
+                targetClass,
+                isExternIfaceHere,
+                ifaceMayHaveContracts(file, pkgName, ifaceClass),
+                loweredImpl
+              )
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
               if not isExternIfaceHere {

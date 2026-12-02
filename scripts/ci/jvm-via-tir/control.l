@@ -58,6 +58,20 @@ func reason(n: in Int): String {
   res
 }
 
+func firstAtLeast(x: in Int, v: in Int): Int {
+  var i = x
+  if i < v {
+    while true {
+      i = i + 1
+      if i >= v {
+        return i
+      }
+    }
+  } else {
+    return i
+  }
+}
+
 func main(): Unit {
   Console.println(safeDiv(10, 2).toString())
   Console.println(safeDiv(1, 0).toString())
@@ -66,4 +80,6 @@ func main(): Unit {
   Console.println(nested(5).toString())
   Console.println(reason(0))
   Console.println(reason(7))
+  Console.println(firstAtLeast(0, 4).toString())
+  Console.println(firstAtLeast(9, 4).toString())
 }

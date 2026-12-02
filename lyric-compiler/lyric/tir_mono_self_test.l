@@ -266,6 +266,30 @@ test "a value-generic parameter becomes the length" {
   )
 }
 
+test "every member of a value-generic type's instance is instantiated, called or not (D924)" {
+  val m = monoOf(
+    "package App\nprotected type Ring[N: Nat] {\n  var buf: array[N, Int]\n  var filled: Int = 0\n  entry push(v: in Int): Unit {\n    filled = filled + 1\n  }\n  func capacity(): Int = N\n  func count(): Int = filled\n}\nfunc main(): Int {\n  val a: array[3, Int] = [0, 0, 0]\n  val r = Ring(buf = a)\n  r.push(1)\n  r.count()\n}\n"
+  )
+  assertClean(m, "value-generic members")
+  var push = false
+  var capacity = false
+  var count = false
+  for k in instanceKeys(m) {
+    if k.startsWith("App::Ring::push[3]") {
+      push = true
+    }
+    if k.startsWith("App::Ring::capacity[3]") {
+      capacity = true
+    }
+    if k.startsWith("App::Ring::count[3]") {
+      count = true
+    }
+  }
+  assertTrue(push, "the called entry")
+  assertTrue(count, "the called function")
+  assertTrue(capacity, "a member nothing calls is part of the specialisation: " + joinStrings(instanceKeys(m), ";"))
+}
+
 test "a generic function nothing calls leaves no instance" {
   val m = monoOf("package App\nfunc id[T](x: in T): T { x }\nfunc main(): Int { 1 }\n")
   assertClean(m, "uncalled")
