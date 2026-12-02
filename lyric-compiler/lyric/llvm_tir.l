@@ -1133,6 +1133,8 @@ func branchValue(c: in LCtx, x: in TExpr, wantRef: in Bool): Val {
 pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.InstanceInfo], t: in Ty): Option[String] {
   match t {
     case TPrim(k) -> Some(value = primKindName(k))
+    // The AST specialiser spells a length argument `V3` (`Ints.sum__V3`, D169, D173).
+    case TLen(n) -> Some(value = "V" + toString(n))
     case TRefined(u, _, _, _) -> tirAstTypeKey(names, byInst, u)
     case TNamed(sym, args) -> if args.count > 0 {
       None
