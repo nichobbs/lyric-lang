@@ -18,10 +18,21 @@ inputs:
     description: Also install Temurin Java 21 (for JVM-target tests).
     required: false
     default: 'false'
+  maven-cache-save:
+    description: >-
+      'true' in the one job that warms the Maven cache (ci.yml's maven-warm);
+      every other job only restores it.
+    required: false
+    default: 'false'
   build-config:
     description: The build configuration the `build` job published under.
     required: false
     default: Debug
+
+outputs:
+  cache-hit:
+    description: "'true' when the Maven cache's exact key was restored (empty without `java`)."
+    value: ${{ steps.maven.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -37,8 +48,11 @@ runs:
         distribution: temurin
         java-version: '21'
     - name: Cache Maven artifacts
+      id: maven
       if: inputs.java == 'true'
       uses: ./.github/actions/maven-cache
+      with:
+        save: ${{ inputs.maven-cache-save }}
     - name: Download build artifacts
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
       with:
