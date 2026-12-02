@@ -22,7 +22,8 @@ The faults are on `ForkJoinPool` carrier threads at varying VM sites: `frame::se
 2. The threading model is unchanged: D780's virtual-thread server and its 10 000-connection cap stand.
 3. The JVM target still supports Java 21 and later (class files are version 65, the resolver is built with `release 21`); the book (chapter 14) recommends Java 25 for running servers.
 4. Moving the resolver's tests to JDK 25 found that its ASM 9.7 rejects class file major version 69 (`Unsupported class file major version 69`), which would also have refused any Maven dependency built for Java 25. ASM is now 9.9, and `ClassScannerTest.scanReadsAJava25ClassFile` scans a synthetic version-69 class on whichever JDK runs the tests.
-5. `hs_err` logs of the `grpc` suites are still uploaded as the `jvm-c-hs-err` artifact (#9620), so a recurrence on 25 is captured.
+5. Moving the JVM jobs to Temurin 25 also exposed that `--target jvm` did not work on a JDK without `jmods/`, which Temurin 25 is (JEP 493): the compiler read JDK class metadata from the jmods alone. That is D1021 (the runtime image `lib/modules` is read, the jmods are the fallback), which landed first; the pin depends on it.
+6. `hs_err` logs of the `grpc` suites are still uploaded as the `jvm-c-hs-err` artifact (#9620), so a recurrence on 25 is captured.
 
 ## Consequences
 
