@@ -48,6 +48,17 @@ pub record TirField {
   ty: JvmType
 }
 
+/// A member of a host (JDK or library) class as the code generator's auto-FFI resolves it from the class's metadata:
+/// the JVM class, the method's own parameter and result types, whether it is static, and whether the class is an interface.
+pub record TirHostMember {
+  owner: String
+  name: String
+  params: List[JvmType]
+  ret: JvmType
+  isStatic: Bool
+  isInterface: Bool
+}
+
 /// What the code generator answers from its own registries (docs/70 section 9.5): the invocation of a function by
 /// `<jvm package path>/<name>`, the fields of a class by its JVM name, and whether a class is an opaque type.
 pub record TirLookups {
@@ -62,6 +73,9 @@ pub record TirLookups {
   isEnum: (String) -> Bool
   /// Whether a JVM class is an interface the code generator emits.
   isInterface: (String) -> Bool
+  /// A member of a host class by the class's dotted name, the member's name, its kind (0 static method, 1 instance method,
+  /// 2 constructor) and the JVM types of the arguments after the receiver: the overload the metadata gives.
+  hostMember: (String, String, Int, List[JvmType]) -> Option[TirHostMember]
 }
 
 pub func noTirLookups(): TirLookups {
@@ -72,7 +86,8 @@ pub func noTirLookups(): TirLookups {
     isOpaque = { k: String -> false },
     global = { k: String -> None },
     isEnum = { k: String -> false },
-    isInterface = { k: String -> false }
+    isInterface = { k: String -> false },
+    hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None }
   )
 }
 
@@ -460,6 +475,23 @@ pub func viaTirRequested(): Bool {
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
 /// most frequent first.
+/// The census of a bundled package (a dependency or sibling of the user's package) in the form the user package's is not
+/// printed in, so a script that wants the user package's own lines does not see them: a header and one
+/// `  bundled fallback: <package>: <reason> x <count>` line per reason.
+pub func tirBundledCensusLines(pkg: in String, c: in TirCensus): List[String] {
+  val lines: List[String] = newList()
+  var first = true
+  for l in tirCensusLines(c) {
+    if first {
+      first = false
+      lines.add("jvm via-TIR bundled " + pkg + ": " + Str.substring(l, "jvm via-TIR: ".length))
+    } else {
+      lines.add("  bundled fallback: " + pkg + ": " + Str.substring(l, "  fallback: ".length))
+    }
+  }
+  lines
+}
+
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
@@ -695,6 +727,8 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
       }
     }
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
+    // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
+    case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
     case _ -> jvmTypeOfTy(t)
   }
 }
@@ -768,6 +802,12 @@ record LCtx {
   /// lives in a one-element array (its heap cell), so the callee's place reference and every other path reach one
   /// location; the slot holds the array and `slotTys` the local's own type.
   cells: Map[Int, JvmType] = newMap()
+  /// The locals that need a cell, found before lowering (`byRefLocalsOf`): the ones passed by reference and the ones a
+  /// lambda captures by reference.  `cells` records each one's type when its declaration is lowered.
+  cellIds: Map[Int, Bool] = newMap()
+  /// In a lambda body: the lambda's result type.  The body returns an `Object` (the closure ABI), so a value returned is
+  /// boxed and a `Unit` is `null`.
+  lambdaRet: Option[Ty] = None
 }
 
 record LoopLabels {
@@ -928,8 +968,8 @@ func isWide(t: in JvmType): Bool {
 }
 
 func allocSlot(c: in LCtx, id: in LocalId, t: in JvmType): Int {
-  if c.cells.containsKey(id.id) {
-    fail(c, "a local passed by reference and bound by a pattern or a loop")
+  if c.cellIds.containsKey(id.id) {
+    fail(c, "a local passed or captured by reference and bound by a pattern or a loop")
   }
   // The alternatives of an or-pattern bind the same locals (D930 TPat): they share the slot.
   match mapGet(c.slots, id.id) {
@@ -1023,12 +1063,14 @@ func declareInCell(c: in LCtx, id: in LocalId, elem: in JvmType): Unit {
 
 /// Stores the value on the stack into the local `id`'s declared slot: its cell when it is passed by reference.
 func declareLocal(c: in LCtx, id: in LocalId, jt: in JvmType): Unit {
-  match mapGet(c.cells, id.id) {
-    case Some(elem) -> declareInCell(c, id, elem)
-    case None -> {
-      val slot = allocSlot(c, id, jt)
-      emitStore(c, slot, jt)
+  if c.cellIds.containsKey(id.id) {
+    if not c.cells.containsKey(id.id) {
+      c.cells.add(id.id, jt)
     }
+    declareInCell(c, id, jt)
+  } else {
+    val slot = allocSlot(c, id, jt)
+    emitStore(c, slot, jt)
   }
 }
 
@@ -1057,6 +1099,25 @@ func emitStore(c: in LCtx, slot: in Int, t: in JvmType): Unit {
     case JRef(cls) -> emit(c, LAstoreAs(slot = slot, className = cls))
     case JArray(el) -> emit(c, LAstoreAs(slot = slot, className = "[" + typeDescriptor(el)))
     case _ -> emit(c, LIstore(slot = slot))
+  }
+}
+
+/// Returns from the function or lambda being lowered with the value on the stack (when `has`, of Lyric type `ty`): a
+/// lambda returns an `Object`, so a primitive is boxed and a `Unit` is `null`.
+func emitResult(c: in LCtx, has: in Bool, ty: in Ty): Unit {
+  match c.lambdaRet {
+    case Some(_) -> {
+      if has {
+        match jvmTyOf(c.env, ty) {
+          case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
+          case None -> fail(c, "a lambda result of type " + showTy(c.env, ty))
+        }
+      } else {
+        emit(c, LAconstNull)
+      }
+      emit(c, LAreturn)
+    }
+    case None -> if has { emitReturn(c, c.retTy) } else { emit(c, LReturn) }
   }
 }
 
@@ -2162,6 +2223,21 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
       }
       case _ -> ()
     }
+    match vals[0].ty {
+      case TPrim(TPDouble) -> {
+        lowerExpr(c, vals[0])
+        markHelper(c, "__lyricDStr")
+        emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricDStr", params = [JDouble], ret = stringJvm()))
+        return
+      }
+      case TPrim(TPFloat) -> {
+        lowerExpr(c, vals[0])
+        markHelper(c, "__lyricFStr")
+        emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricFStr", params = [JFloat], ret = stringJvm()))
+        return
+      }
+      case _ -> ()
+    }
     match scalarToStringParam(vals[0].ty) {
       case Some(pt) -> {
         lowerExpr(c, vals[0])
@@ -2295,8 +2371,8 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
 }
 
 /// The locals the body passes as `out` or `inout` arguments, by local id, with the Lyric type of each place.
-func byRefLocalsOf(body: in TExpr): Map[Int, Ty] {
-  val found: Map[Int, Ty] = newMap()
+func byRefLocalsOf(body: in TExpr): Map[Int, Bool] {
+  val found: Map[Int, Bool] = newMap()
   val w = newWalker(
     { e: TExpr ->
       match e.kind {
@@ -2305,10 +2381,19 @@ func byRefLocalsOf(body: in TExpr): Map[Int, Ty] {
             val pl = match a { case TArgOut(p) -> Some(value = p); case TArgInout(p) -> Some(value = p); case TArgIn(_) -> None }
             match pl {
               case Some(p) -> match p.kind {
-                case PlLocal(l) -> if not found.containsKey(l.id) { found.add(l.id, p.ty) }
+                case PlLocal(l) -> if not found.containsKey(l.id) { found.add(l.id, true) }
                 case _ -> ()
               }
               case None -> ()
+            }
+          }
+          None
+        }
+        case XLambda(_, caps, _) -> {
+          for cap in caps {
+            match cap.mode {
+              case CmByRef -> if not found.containsKey(cap.local.id) { found.add(cap.local.id, true) }
+              case CmByValue -> ()
             }
           }
           None
@@ -2486,6 +2571,394 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType): Unit {
   }
 }
 
+/// The package's shared functional interface every function value implements (`invoke(Object[])Object`).
+func lambdaIface(): String {
+  "Lyric/Lyric$Lambda"
+}
+
+func objectArrayJvm(): JvmType {
+  JArray(elem = objectJvm())
+}
+
+/// `f(args)` for a function value `f`: the arguments are boxed into an `Object[]`, `invoke` is called on the interface and
+/// the result is unboxed (a `Unit` result is dropped).
+func lowerIndirectCall(c: in LCtx, e: in TExpr, fv: in TExpr, args: in List[TArg]): Unit {
+  match fv.ty {
+    case TFunc(_, _, isAsync) -> if isAsync { fail(c, "a call of an async function value"); return }
+    case _ -> {
+      fail(c, "a call through a value of type " + showTy(c.env, fv.ty))
+      return
+    }
+  }
+  lowerExpr(c, fv)
+  emit(c, LCheckcast(className = lambdaIface()))
+  markHelper(c, lambdaIface())
+  emit(c, LIconst(v = args.count))
+  emit(c, LAnewarray(className = "java/lang/Object"))
+  var i = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        emit(c, LDup)
+        emit(c, LIconst(v = i))
+        lowerBoxed(c, v)
+        emit(c, LAastore)
+      }
+      case _ -> fail(c, "an out or inout argument of a function value")
+    }
+    i = i + 1
+  }
+  emit(
+    c,
+    LInvokeinterface(
+      owner = lambdaIface(),
+      name = "invoke",
+      params = [objectArrayJvm()],
+      ret = objectJvm(),
+      argCount = 2
+    )
+  )
+  if hasValue(e.ty) {
+    match jvmTyOf(c.env, e.ty) {
+      case Some(jt) -> emitUnerase(c, jt)
+      case None -> fail(c, "a call result of type " + showTy(c.env, e.ty))
+    }
+  } else {
+    emit(c, LPop)
+  }
+}
+
+/// Pushes the value of the local `l` of the enclosing function: a by-reference parameter is read through its reference, a
+/// local in a cell from its cell.
+func emitLocalValue(c: in LCtx, l: in LocalId): Unit {
+  match mapGet(c.slots, l.id) {
+    case None -> fail(c, "a read of a local with no slot")
+    case Some(s) -> {
+      val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
+      match mapGet(c.refParams, l.id) {
+        case Some(elem) -> emitRefParamGet(c, s, elem)
+        case None -> if c.cells.containsKey(l.id) { emitCellGet(c, s, t) } else { emitLoad(c, s, t) }
+      }
+    }
+  }
+}
+
+/// A lambda: a class implementing `Lyric$Lambda` whose `invoke(Object[])` unpacks the parameters from the array, reads
+/// the captures from its fields and runs the body, boxing the result.  A capture by value is a copy of the local's value;
+/// a capture by reference is the local's cell, shared with the enclosing function.
+func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
+  val fnRet = match e.ty {
+    case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
+    case _ -> {
+      fail(c, "a lambda of type " + showTy(c.env, e.ty))
+      return
+    }
+  }
+  val cls = dottedToPath(c.env.pkg) + "$TirLam$" + toString(c.env.emitted.shapes.count)
+  c.env.emitted.shapes.add("lambda#" + cls, cls)
+  markHelper(c, lambdaIface())
+  val bodyCtx = LCtx(
+    env = c.env,
+    fnSym = c.fnSym,
+    retTy = objectJvm(),
+    retTirTy = fnRet,
+    insns = newList(),
+    slots = newMap(),
+    slotTys = newMap(),
+    nextSlot = [2],
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    targets = newMap(),
+    siblings = c.siblings,
+    lambdaRet = Some(value = fnRet)
+  )
+  for id in mapKeys(byRefLocalsOf(body)) {
+    bodyCtx.cellIds.add(id, true)
+  }
+  val fields: List[LClosureCapture] = newList()
+  // Where the closure is built: the captures are pushed after `new` and `dup`.
+  emit(c, LNew(className = cls))
+  emit(c, LDup)
+  val ctorPs: List[JvmType] = newList()
+  // The body prologue unpacks the parameters, then reads the capture fields.
+  var pi = 0
+  for p in params {
+    val jt = match jvmTyOf(c.env, p.ty) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a lambda parameter of type " + showTy(c.env, p.ty))
+        return
+      }
+    }
+    match jt {
+      case JVoid -> {
+        fail(c, "a Unit lambda parameter")
+        return
+      }
+      case _ -> ()
+    }
+    emit(bodyCtx, LAload(slot = 1))
+    emit(bodyCtx, LIconst(v = pi))
+    emit(bodyCtx, LAaload)
+    emitUnerase(bodyCtx, jt)
+    declareLocal(bodyCtx, p.id, jt)
+    pi = pi + 1
+  }
+  for cap in captures {
+    val id = cap.local
+    val slotTy = match mapGet(c.slotTys, id.id) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a captured local with no slot")
+        return
+      }
+    }
+    if c.refParams.containsKey(id.id) {
+      fail(c, "a captured out or inout parameter")
+      return
+    }
+    val fname = "c" + toString(id.id)
+    match cap.mode {
+      case CmByRef -> {
+        if not c.cells.containsKey(id.id) {
+          fail(c, "a local captured by reference that has no cell")
+          return
+        }
+        val cellTy = JArray(elem = slotTy)
+        fields.add(LClosureCapture(captureName = fname, captureType = cellTy))
+        ctorPs.add(cellTy)
+        emit(c, LAload(slot = match mapGet(c.slots, id.id) { case Some(s) -> s; case None -> 0 }))
+        emit(bodyCtx, LAload(slot = 0))
+        emit(bodyCtx, LGetfield(owner = cls, name = fname, t = cellTy))
+        val cslot = allocCellSlot(bodyCtx, id, slotTy)
+        bodyCtx.cells.add(id.id, slotTy)
+        if not bodyCtx.cellIds.containsKey(id.id) {
+          bodyCtx.cellIds.add(id.id, true)
+        }
+        emitStore(bodyCtx, cslot, cellTy)
+      }
+      case CmByValue -> {
+        fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
+        ctorPs.add(slotTy)
+        emitLocalValue(c, id)
+        emit(bodyCtx, LAload(slot = 0))
+        emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
+        declareLocal(bodyCtx, id, slotTy)
+      }
+    }
+  }
+  emit(c, LInvokespecial(owner = cls, name = "<init>", params = ctorPs, ret = JVoid))
+  lowerExpr(bodyCtx, body)
+  if bodyCtx.failures.count == 0 {
+    trimDeadTail(bodyCtx)
+    if not endsInJump(bodyCtx) {
+      emitResult(bodyCtx, hasValue(body.ty), body.ty)
+    }
+  }
+  if bodyCtx.failures.count > 0 {
+    fail(c, bodyCtx.failures[0])
+    return
+  }
+  c.env.emitted.closures.add(
+    LClosure(
+      closureClass = cls,
+      ifaceClass = lambdaIface(),
+      ifaceMethod = "invoke",
+      captures = fields,
+      methodParams = [objectArrayJvm()],
+      methodRet = objectJvm(),
+      bodyInsns = bodyCtx.insns,
+      bodyMaxLocals = bodyCtx.nextSlot[0],
+      extraMethods = newList()
+    )
+  )
+}
+
+/// `[a, b, c]` as a `List`: a fresh `ArrayList`, each element boxed.  A slice or array literal falls back.
+func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  match listElemOf(e.ty) {
+    case None -> fail(c, "a literal of type " + showTy(c.env, e.ty))
+    case Some(_) -> {
+      emit(c, LNew(className = "java/util/ArrayList"))
+      emit(c, LDup)
+      emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
+      for x in elems {
+        emit(c, LDup)
+        lowerBoxed(c, x)
+        emit(c, LInvokevirtual(owner = "java/util/ArrayList", name = "add", params = [objectJvm()], ret = JBoolean))
+        emit(c, LPop)
+      }
+    }
+  }
+}
+
+/// Whether a JVM type is one a host call passes and returns as it is: a `Byte` is masked and a `Char` checked at the
+/// boundary, and an array or a slice is converted, none of which this lowering does yet.
+func isPlainHostTy(t: in JvmType): Bool {
+  match t {
+    case JByte -> false
+    case JChar -> false
+    case JArray(_) -> false
+    case JVoid -> false
+    case _ -> true
+  }
+}
+
+/// A call of a method or constructor of a host class: the overload is the one the class's metadata gives for the JVM types of
+/// the arguments (the code generator's auto-FFI), and the arguments take the parameters' types.  Arguments and results that are
+/// bytes, chars, arrays or slices fall back.
+func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[TArg]): Unit {
+  val kind = match m.kind {
+    case HMMethod -> if m.isStatic { 0 } else { 1 }
+    case HMConstructor -> 2
+    case _ -> {
+      fail(c, "a host member that is a property, field or indexer")
+      return
+    }
+  }
+  if m.omitted > 0 {
+    fail(c, "a host call with omitted arguments")
+    return
+  }
+  if m.typeArgs.count > 0 {
+    fail(c, "a call of a generic host method")
+    return
+  }
+  val bare = match Str.indexOf(m.owner.name, "`") {
+    case Some(i) -> Str.substring(m.owner.name, 0, i)
+    case None -> m.owner.name
+  }
+  val skip = if kind == 1 { 1 } else { 0 }
+  if args.count < skip {
+    fail(c, "a host call with no receiver")
+    return
+  }
+  val argTys: List[JvmType] = newList()
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> if ai >= skip {
+        match exprJvmTy(c, v) {
+          case Some(t) -> if isPlainHostTy(t) {
+            argTys.add(t)
+          } else {
+            fail(c, "a host call argument of type " + showTy(c.env, v.ty))
+            return
+          }
+          case None -> {
+            fail(c, "a host call argument of type " + showTy(c.env, v.ty))
+            return
+          }
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument of a host call")
+        return
+      }
+    }
+    ai = ai + 1
+  }
+  val hm = match c.env.lookups.hostMember(bare, m.name, kind, argTys) {
+    case Some(x) -> x
+    case None -> {
+      fail(c, "a host member the metadata does not resolve: " + bare + "." + m.name)
+      return
+    }
+  }
+  if hm.params.count != argTys.count {
+    fail(c, "a host member whose arity is not the call's")
+    return
+  }
+  if kind != 2 and not isPlainHostTy(hm.ret) {
+    match hm.ret {
+      case JVoid -> ()
+      case _ -> {
+        fail(c, "a host call result of a byte, char or array type")
+        return
+      }
+    }
+  }
+  for p in hm.params {
+    if not isPlainHostTy(p) {
+      fail(c, "a host member with a byte, char or array parameter")
+      return
+    }
+  }
+  if kind == 2 {
+    emit(c, LNew(className = hm.owner))
+    emit(c, LDup)
+  }
+  var i = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExpr(c, v)
+        if i >= skip {
+          adaptHostArg(c, argTys[i - skip], hm.params[i - skip])
+        } else {
+          adaptTo(
+            c,
+            match exprJvmTy(c, v) { case Some(t) -> t; case None -> objectJvm() },
+            JRef(className = hm.owner),
+            "a host receiver"
+          )
+        }
+      }
+      case _ -> ()
+    }
+    i = i + 1
+  }
+  if kind == 2 {
+    emit(c, LInvokespecial(owner = hm.owner, name = "<init>", params = hm.params, ret = JVoid))
+  } else if hm.isStatic {
+    if hm.isInterface {
+      emit(c, LInvokestaticIface(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret))
+    } else {
+      emit(c, LInvokestatic(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret))
+    }
+  } else if hm.isInterface {
+    var slots = 1
+    for p in hm.params {
+      slots = slots + (if isWide(p) { 2 } else { 1 })
+    }
+    emit(c, LInvokeinterface(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret, argCount = slots))
+  } else {
+    emit(c, LInvokevirtual(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret))
+  }
+  if kind != 2 {
+    // The value the call leaves must be the one the TIR node's type is (the builder wrote any conversion as a node).
+    match jvmTyOf(c.env, m.ret) {
+      case Some(want) -> if typeDescriptor(want) != typeDescriptor(hm.ret) {
+        match (want, hm.ret) {
+          case (JRef(_), JRef(_)) -> ()
+          case _ -> fail(c, "a host call whose result is not the Lyric type's representation")
+        }
+      }
+      case None -> fail(c, "a host call result of type " + showTy(c.env, m.ret))
+    }
+  }
+}
+
+/// An argument of JVM type `from` passed for a host parameter of type `to`: a reference is cast when it is not already the
+/// parameter's class, a primitive widens by the JVM's own rules or must be the same.
+func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
+  if typeDescriptor(from) == typeDescriptor(to) {
+    return
+  }
+  match (from, to) {
+    case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host argument")
+    case (JInt, JLong) -> emit(c, LI2l)
+    case (JInt, JDouble) -> emit(c, LI2d)
+    case (JLong, JDouble) -> emit(c, LL2d)
+    case (JFloat, JDouble) -> emit(c, LF2d)
+    case (JInt, JFloat) -> emit(c, LI2f)
+    case (JBoolean, JInt) -> fail(c, "a boolean passed as an int")
+    case (JRef(_), _) -> fail(c, "a reference passed for a primitive host parameter")
+    case _ -> fail(c, "a host argument whose representation is not the parameter's")
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -2573,8 +3046,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       typeArgs,
       args
     )
-    case Indirect(_) -> fail(c, "a call through a function value")
-    case Extern(_) -> fail(c, "a host call")
+    case Indirect(fv) -> lowerIndirectCall(c, e, fv, args)
+    case Extern(m) -> lowerHostCall(c, e, m, args)
   }
 }
 
@@ -3018,6 +3491,32 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case (TPLong, TPFloat) -> emit(c, LL2f)
         case (TPFloat, TPDouble) -> emit(c, LF2d)
         case _ -> fail(c, "a widening from " + primKindName(from) + " to " + primKindName(to))
+      }
+    }
+    case CvLiftNullable -> {
+      lowerExpr(c, inner)
+      match exprJvmTy(c, inner) {
+        case Some(JRef(_)) -> ()
+        case _ -> fail(c, "a nullable of " + showTy(c.env, inner.ty))
+      }
+    }
+    case CvFromHost -> {
+      lowerExpr(c, inner)
+      match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
+        case (Some(from), Some(to)) -> match (from, to) {
+          case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
+          case _ -> if typeDescriptor(from) != typeDescriptor(to) {
+            fail(c, "a host result converted from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
+          }
+        }
+        case _ -> fail(c, "a host result converted to " + showTy(c.env, e.ty))
+      }
+    }
+    case CvBoxToHost(_) -> {
+      lowerExpr(c, inner)
+      match exprJvmTy(c, inner) {
+        case Some(t) -> match boxOf(t) { case Some(b) -> emit(c, b); case None -> () }
+        case None -> fail(c, "a value of type " + showTy(c.env, inner.ty) + " passed as a host object")
       }
     }
     case CvFromNever -> lowerExpr(c, inner)
@@ -3752,10 +4251,10 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         case Some(x) -> {
           requireSameTy(c, x.ty, c.retTirTy, "a return value")
           lowerExpr(c, x)
+          emitResult(c, hasValue(x.ty), x.ty)
         }
-        case None -> ()
+        case None -> emitResult(c, false, c.retTirTy)
       }
-      emitReturn(c, c.retTy)
     }
     case TsBreak(label) -> match findLoop(c, label) {
       case Some(l) -> emit(c, LGoto(label = l.breakLabel))
@@ -3870,6 +4369,8 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
       }
     }
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
+    case XLambda(ps, caps, lbody) -> lowerLambda(c, e, ps, caps, lbody)
+    case XListLit(elems) -> lowerListLit(c, e, elems)
     case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
     case XBlock(stmts, tail) -> {
@@ -4009,13 +4510,7 @@ pub func lowerTirFunctionAs(
     }
   }
   for id in mapKeys(byRef) {
-    match mapGet(byRef, id) {
-      case Some(ty) -> match jvmTyOf(env, ty) {
-        case Some(jt) -> match refKindOf(jt) { case Some(_) -> c.cells.add(id, jt); case None -> () }
-        case None -> ()
-      }
-      case None -> ()
-    }
+    c.cellIds.add(id, true)
   }
   val ptys: List[JvmType] = newList()
   var selfSeen = false
