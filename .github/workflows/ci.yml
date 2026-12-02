@@ -1513,6 +1513,14 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/block_shadow_self_test.l
 
+      # A nullary generic case in a match arm whose result is a different
+      # instantiation of the scrutinee's union (#9621).
+      - name: Match nullary-case instantiation self-test (native lyric test)
+        if: ${{ !cancelled() }}
+        background: true
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/match_nullary_case_instantiation_self_test.l
+
       # A user union case named `Unit` (#8652).  The JVM backend resolved the
       # `Unit` return type through the constructor registry before the reserved
       # type keywords, so any `Unit` call failed with J008.  Run via native
@@ -4287,6 +4295,12 @@ jobs:
         background: true
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci/self-test.sh --target jvm lyric-compiler/lyric/block_shadow_self_test.l
+
+      - name: Match nullary-case instantiation self-test on JVM (native lyric test --target jvm)
+        if: ${{ !cancelled() }}
+        background: true
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci/self-test.sh --target jvm lyric-compiler/lyric/match_nullary_case_instantiation_self_test.l
 
       # JVM half of the union-case-named-Unit self-test (#8652) - the half that
       # failed with J008 before the fix.
