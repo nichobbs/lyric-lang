@@ -1,16 +1,21 @@
 //! jvm/auto_ffi.l — JDK metadata-based auto-FFI resolution for the JVM backend.
 //!
 //! Resolves `extern type Math = "java.lang.Math"` call sites at compile time by
-//! reading the actual method signatures from JDK reference assemblies (.jmod
-//! files).  The resolved signature drives correct `invokestatic` / `invokevirtual`
+//! reading the actual method signatures from the JDK's own class files: the
+//! runtime image `lib/modules` (`Jvm.Jimage`), which every JDK has, and the
+//! `.jmod` files where the JDK ships them (JDK 24 and later may not, JEP 493).  The resolved signature drives correct `invokestatic` / `invokevirtual`
 //! emission instead of the legacy `([Object...])Object` guess.
 //!
 //! JDK discovery: JAVA_HOME → /usr/lib/jvm/* → /Library/Java/JavaVirtualMachines/*
-//! → C:/Program Files/Java/*.  The first directory containing java.base.jmod wins.
+//! → C:/Program Files/Java/*.  The first directory containing `lib/modules`
+//! (the image) or `jmods/java.base.jmod` (the jmods) wins, each searched for on
+//! its own.
 //!
-//! Class loading: classes are loaded lazily on first request and cached.
-//! java.base.jmod is tried first (contains the vast majority of JDK classes);
-//! other JMODs are tried in listing order when the class is not found there.
+//! Class loading: classes are loaded lazily on first request and cached.  The
+//! runtime image is tried first; the image is read once per process and shared
+//! by every context.  Where the image is missing or cannot be decoded, the jmods
+//! follow: java.base.jmod first (the vast majority of JDK classes), then the
+//! other JMODs in listing order.
 //!
 //! Overload resolution: argument types from the Lyric call site (expressed as
 //! JVM descriptor strings: "I", "J", "D", "F", "Z", "Ljava/lang/String;", etc.)
@@ -24,10 +29,16 @@ import Std.Environment as Env
 import Std.File as File
 import Std.String as Str
 import Std.Zip as Zip
+import Std.Encoding
+import Std.Console as Console
 import Jvm.ClassReader
+import Jvm.Jimage
 
 // ── Auto-FFI context ──────────────────────────────────────────────────────────
 pub record AutoFfiCtx {
+  // The JDK home whose `lib/modules` runtime image holds the platform classes,
+  // or "" when none was found (the jmods, if any, are then the only source).
+  jdkHome: String
   jmodsDir: String
   // Colon-separated list of additional JAR paths for Maven/non-JDK classes.
   // Populated from the LYRIC_FFI_JARS environment variable at context creation.
@@ -110,6 +121,78 @@ func findJmodsDir(): String {
   }
 }
 
+// True when `dir` holds a JDK runtime image.
+func hasRuntimeImage(dir: in String): Bool {
+  File.fileExists(dir + "/lib/modules")
+}
+
+func probeJdkHome(dir: in String, found: in List[String]): Unit {
+  if found.count == 0 and hasRuntimeImage(dir) {
+    found.add(dir)
+  }
+}
+
+// The JDK home whose `lib/modules` auto-FFI reads: JAVA_HOME, else the home of
+// the JDK the jmods were found in, else the JDKs the platform installs under
+// its usual directories.
+func findJdkHome(jmodsDir: in String): String {
+  val found: List[String] = newList()
+
+  val javaHome = Env.getVarOrDefault("JAVA_HOME", "")
+  if javaHome.length > 0 {
+    probeJdkHome(javaHome, found)
+  }
+
+  if found.count == 0 and jmodsDir.length > 0 and jmodsDir.endsWith("/jmods") {
+    probeJdkHome(jmodsDir.substring(0, jmodsDir.length - 6), found)
+  }
+
+  if found.count == 0 {
+    match File.listDirs("/usr/lib/jvm") {
+      case Ok(dirs) -> {
+        var i = 0
+        while i < dirs.count and found.count == 0 {
+          probeJdkHome(dirs[i], found)
+          i = i + 1
+        }
+      }
+      case Err(_) -> ()
+    }
+  }
+
+  if found.count == 0 {
+    match File.listDirs("/Library/Java/JavaVirtualMachines") {
+      case Ok(dirs) -> {
+        var i = 0
+        while i < dirs.count and found.count == 0 {
+          probeJdkHome(dirs[i] + "/Contents/Home", found)
+          i = i + 1
+        }
+      }
+      case Err(_) -> ()
+    }
+  }
+
+  if found.count == 0 {
+    match File.listDirs("C:/Program Files/Java") {
+      case Ok(dirs) -> {
+        var i = 0
+        while i < dirs.count and found.count == 0 {
+          probeJdkHome(dirs[i], found)
+          i = i + 1
+        }
+      }
+      case Err(_) -> ()
+    }
+  }
+
+  if found.count > 0 {
+    found[0]
+  } else {
+    ""
+  }
+}
+
 // True when the running Lyric CLI process's own host platform is Windows.
 // Mirrors the `Str.startsWith(rid, "win")` check against
 // `Std.Environment.runtimeIdentifier()` (e.g. "win-x64", "linux-x64",
@@ -172,12 +255,14 @@ func findJarPaths(): List[String] {
   splitPathList(raw)
 }
 
-/// Build the auto-FFI context.  Discovers the JDK jmods directory via
-/// $JAVA_HOME and common system paths, and reads additional JAR paths from
+/// Build the auto-FFI context.  Discovers the JDK runtime image and the jmods
+/// directory via $JAVA_HOME and common system paths, and reads additional JAR paths from
 /// the LYRIC_FFI_JARS environment variable.  The class cache starts empty.
 pub func buildAutoFfiCtx(): AutoFfiCtx {
+  val jmodsDir = findJmodsDir()
   AutoFfiCtx(
-    jmodsDir = findJmodsDir(),
+    jdkHome = findJdkHome(jmodsDir),
+    jmodsDir = jmodsDir,
     jarPaths = findJarPaths(),
     cacheKeys = newList(),
     cacheVals = newList(),
@@ -255,6 +340,69 @@ func tryLoadFromArchive(archivePath: in String, entryPath: in String): Option[Cl
   result
 }
 
+// The runtime images read so far, by path, shared by every context of the
+// process: a compilation builds several contexts, and an image is over a
+// hundred megabytes.  An image that cannot be used is kept as an empty slice so
+// it is not read again.
+val jimagePaths: List[String] = newList()
+val jimageBytes: List[slice[Byte]] = newList()
+
+// The images already reported to the user as unusable.
+val jimageWarned: List[String] = newList()
+
+func warnJimageOnce(path: in String, why: in String): Unit {
+  if not jimageWarned.contains(path) {
+    jimageWarned.add(path)
+    Console.error("warning: JDK auto-FFI cannot use " + path + ": " + why)
+  }
+}
+
+func runtimeImage(path: in String): slice[Byte] {
+  var i = 0
+  while i < jimagePaths.count {
+    if jimagePaths[i] == path {
+      return jimageBytes[i]
+    }
+    i = i + 1
+  }
+  var image: slice[Byte] = encodeUtf8("")
+  match File.readBytes(path) {
+    case Ok(bytes) -> {
+      if isJimage(bytes) {
+        image = bytes
+      } else {
+        warnJimageOnce(path, "it is not a jimage")
+      }
+    }
+    case Err(_) -> warnJimageOnce(path, "it could not be read")
+  }
+  jimagePaths.add(path)
+  jimageBytes.add(image)
+  image
+}
+
+// Load and parse a JDK class from the runtime image of `jdkHome`.  A class that
+// is not in the image is `None`; an image whose resources cannot be decoded is
+// reported once.
+func tryLoadFromJimage(jdkHome: in String, javaFqn: in String): Option[ClassInfo] {
+  var result: Option[ClassInfo] = None
+  val path = jdkHome + "/lib/modules"
+  val image = runtimeImage(path)
+  if image.length > 0 {
+    match readJimageClass(image, javaFqn.replace(".", "/")) {
+      case Ok(classBytes) -> {
+        result = parseClass(classBytes)
+      }
+      case Err(why) -> {
+        if Str.contains(why, "compress") or Str.contains(why, "damaged") or Str.contains(why, "inflate") {
+          warnJimageOnce(path, why)
+        }
+      }
+    }
+  }
+  result
+}
+
 // Convenience wrapper: try to load a class from a JMOD using the JMOD entry
 // path convention ("classes/...").
 func tryLoadFromJmod(jmodPath: in String, entryPath: in String): Option[ClassInfo] {
@@ -265,9 +413,14 @@ func loadClassInfo(ctx: in AutoFfiCtx, javaFqn: in String): Option[ClassInfo] {
   val jmodEntryPath = javaFqnToJmodEntry(javaFqn)
   val jarEntryPath = javaFqnToJarEntry(javaFqn)
 
-  // ── JDK jmods ─────────────────────────────────────────────────────────────
+  // -- JDK runtime image (lib/modules) --
   var result: Option[ClassInfo] = None
-  if ctx.jmodsDir.length > 0 {
+  if ctx.jdkHome.length > 0 {
+    result = tryLoadFromJimage(ctx.jdkHome, javaFqn)
+  }
+
+  // -- JDK jmods, where the JDK ships them --
+  if not classFound(result) and ctx.jmodsDir.length > 0 {
     val baseJmod = ctx.jmodsDir + "/java.base.jmod"
     // java.base.jmod holds the vast majority of JDK classes; try it first.
     result = tryLoadFromJmod(baseJmod, jmodEntryPath)

@@ -6366,6 +6366,20 @@ jobs:
           "$lyric_bin" restore --manifest "$PWD/lyric-grpc/interop/lyric.toml"
           bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/jvm_auto_ffi_bridge_self_test.l
 
+      # JDK runtime image (lib/modules) reader and the JDK-without-jmods
+      # build (D1021): JDK 24+ may ship no jmods (Temurin 25 does not), so
+      # `Jvm.AutoFfi` reads class metadata from the image.  The self-test reads
+      # this job's own JDK; the e2e builds and runs a JVM program on a copy of
+      # it with `jmods/` removed.
+      - name: JVM runtime image (jimage) self-test and JDK-without-jmods e2e
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
+          bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/jimage_self_test.l
+          bash scripts/ci/jvm-no-jmods-e2e.sh "$lyric_bin"
+
       # Compiled-bundle stdlib-source fallback self-test (#4994, the JVM
       # counterpart of #4980) — exercises the WRITER half (`Jvm.Bridge` now
       # embeds one `Lyric.Contract.<Pkg>` ZIP entry per project package,

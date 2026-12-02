@@ -61,8 +61,13 @@ re-evaluated against the JVM's capabilities and constraints:
    sum types alone would degrade unacceptably.  Class files stay at major
    version 65 (Java 21).  A program that calls a C library through
    `@library` (D158, docs/01 §11.7) uses the Foreign Function & Memory
-   API, final in JDK 22, so it needs a JDK 22 or later runtime; CI runs
-   every JVM job on JDK 22.
+   API, final in JDK 22, so it needs a JDK 22 or later runtime.  The
+   supported range is JDK 21 and later, with or without `jmods/`: the
+   compiler reads JDK class metadata from the runtime image
+   `lib/modules` (`Jvm.Jimage`, D1021) and from the jmods only as a
+   fallback, because JDK 24 and later may ship no jmods (JEP 493; Temurin 25
+   does not).  CI runs every JVM job on Temurin 25 (D1013), and a CI step
+   builds and runs a program on a copy of that JDK with `jmods/` removed.
 
 5. **Boring lowering for everything else.**  Pattern match → sealed
    interface + `switch`.  Async → virtual thread for the default

@@ -251,6 +251,8 @@ The `lyric-resolver.jar` tool resolves coordinates, handles transitive dependenc
 
 `lyric-resolver.jar` itself is compiled for **Java 21** (class-file version 65.0), independent of the project's own `java_version`/`jvm_target` setting. Running `lyric restore` on a `lyric.toml` with a `[maven]` table therefore needs a Java 21+ JRE on `PATH` — CI images that still default to Java 17 fail with `UnsupportedClassVersionError` before any coordinate resolves.
 
+**Which JDK.** The compiler reads the signatures of the JDK classes your `extern type` declarations name from the JDK itself: from its runtime image, `lib/modules`, which every JDK has, and from the `jmods/` directory only as a fallback. That is why `--target jvm` works on Temurin 25 and on any other JDK 24 or later built without `jmods/` (JEP 493), as well as on JDK 21 and 22; the supported range is JDK 21 and later. The compiler finds the JDK through `JAVA_HOME`, then the usual install directories. An image linked with `jlink --compress` is read when the compression is `zip`; the deprecated `compact-cp` is refused with a warning that names it.
+
 For full details on the resolver protocol, version pinning, and the `[maven.options]` table, see `docs/31-maven-linking.md`.
 
 ## §14.6 Native binaries with GraalVM
