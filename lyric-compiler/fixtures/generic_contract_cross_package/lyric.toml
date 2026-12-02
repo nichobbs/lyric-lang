@@ -9,6 +9,7 @@ output = "single"
 
 [project.packages]
 "Gc.Lib" = "src/lib.l"
+"Gc.BufLib" = "src/buf_lib.l"
 
 [project.tests]
 "Gc.Tests" = "tests/gc_tests.l"

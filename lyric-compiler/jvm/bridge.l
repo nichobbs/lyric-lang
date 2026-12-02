@@ -4497,7 +4497,14 @@ pub func compileProjectToJarBundledWithRestored(
   // core every JVM build (single-file `emitJvmInProcess` and true
   // multi-package project builds) funnels through, so this is the one place
   // that must feed both lists.
-  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(stdlibFiles)
+  // A project package's generics come from its array-typed original: the list-typed copy has no `buffer[T]` left
+  // in a signature, so a consumer's check of the specialisation could neither find the buffer operations of the
+  // contract assertions the elaborator copied into the body nor lower them (#9571).
+  val genericSourceFiles: List[SourceFile] = newList()
+  for gf in stdlibFiles {
+    genericSourceFiles.add(arrayTypedOrSelf(arrayTypedByPkg, gf))
+  }
+  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(genericSourceFiles)
   val stdlibNonGenFuncs = collectStdlibNonGenericFuncsJvm(stdlibFiles)
   val allMonoFuncs: List[FunctionDecl] = newList()
   var sgfj = 0

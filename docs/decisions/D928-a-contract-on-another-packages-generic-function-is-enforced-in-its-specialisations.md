@@ -2,6 +2,8 @@
 
 **Status:** accepted, implemented in `Lyric.Pipeline` (docs/70 phase 3c; #9484, the cause behind #9466's `readCell[T]` case)
 
+**Superseded in part by D958:** the `Std.*` exemption in the list below was removed (#9571).
+
 ## Decision
 
 A `requires:` or `ensures:` clause on a generic function declared in another package (the same project, a restored package or the standard library) was dropped on `--target dotnet` and `--target jvm`. The contract elaborator runs on a package before mono, and a consumer specialises another package's generic from its source as parsed, so the specialised copy carried the `contracts` list but no check. The same function called from its own package was enforced, and so was a non-generic function of another package.
