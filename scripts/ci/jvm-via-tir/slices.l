@@ -36,7 +36,7 @@ func words(): String {
 }
 
 func bigs(): Long {
-  val xs: slice[Long] = [5000000000, 1]
+  val xs: slice[Long] = [5000000000, 4000000000]
   var t: Long = 0
   for x in xs {
     t = t + x
