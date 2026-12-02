@@ -1032,6 +1032,15 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/bitwise_self_test.l
 
+      # `List.set` and `Map.set` (#9542); the JVM run of the List cases is in compiler-self-tests-jvm.
+      - name: Collection set self-tests (native lyric test)
+        if: ${{ !cancelled() }}
+        background: true
+        working-directory: ${{ github.workspace }}
+        run: |
+          bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/collection_set_self_test.l
+          bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/map_set_self_test.l
+
       # Std.String.split semantics (ordinal, non-overlapping, .NET placement
       # rules); the JVM run is in compiler-self-tests-jvm and the native run
       # in scripts/ci/native-target-smoke-test.sh.
@@ -3971,6 +3980,11 @@ jobs:
         background: true
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci/self-test.sh --target jvm lyric-compiler/lyric/bitwise_self_test.l
+      - name: Collection set self-test on JVM (native lyric test --target jvm)
+        if: ${{ !cancelled() }}
+        background: true
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci/self-test.sh --target jvm lyric-compiler/lyric/collection_set_self_test.l
 
       # Aliased-import routing pin, JVM leg (#6496 resolution): both import
       # forms route the method spelling to the Option free functions on both
