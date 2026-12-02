@@ -274,7 +274,7 @@ func esMatches(doc: in FakeDoc, s: in EsSearch): Bool {
     val have = docWords(doc)
     var any = false
     for w in words(s.text).toArray() {
-      if listContains(have, w) {
+      if stringListHas(have, w) {
         any = true
       }
     }

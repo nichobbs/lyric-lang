@@ -200,7 +200,7 @@ pub func copyDocs(docs: in List[FakeDoc]): List[FakeDoc] {
 }
 
 @stable(since = "0.1")
-pub func listContains(items: in List[String], wanted: in String): Bool {
+pub func stringListHas(items: in List[String], wanted: in String): Bool {
   for it in items.toArray() {
     if it == wanted {
       return true
@@ -308,7 +308,7 @@ pub func filterHolds(doc: in FakeDoc, f: in FakeFilter, containsAsSubstring: in 
         }
         val have = words(v)
         for w in words(f.value).toArray() {
-          if listContains(have, w) {
+          if stringListHas(have, w) {
             return true
           }
         }

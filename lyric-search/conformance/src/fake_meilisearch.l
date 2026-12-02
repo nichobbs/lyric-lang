@@ -381,13 +381,13 @@ func msSearch(e: in FakeEngine, ctx: in HttpContext, indexName: in String): Unit
           var refused = s.problem
           var refusedCode = "invalid_search_filter"
           for f in s.filters.toArray() {
-            if not listContains(ix.filterable, f.field) {
+            if not stringListHas(ix.filterable, f.field) {
               refused = "Attribute `" + f.field + "` is not filterable. This index has no filterable attributes set for it."
               refusedCode = "invalid_search_filter"
             }
           }
           for so in s.sorts.toArray() {
-            if not listContains(ix.sortable, so.field) {
+            if not stringListHas(ix.sortable, so.field) {
               refused = "Attribute `" + so.field + "` is not sortable."
               refusedCode = "invalid_search_sort"
             }
