@@ -1,0 +1,3 @@
+# CI keeps the HotSpot crash log of the lyric-grpc JVM suites (#9573)
+
+`compiler-self-tests-jvm-c` crashed intermittently with a HotSpot SIGSEGV in the `lyric-grpc` JVM suite (#9573), and the `hs_err_pid*.log` was written to a directory the job discards. `scripts/ci/jvm-ecosystem-suites.sh` now points `-XX:ErrorFile` of the `grpc` and `grpc-interop` suites at `LYRIC_JVM_HS_ERR_DIR` (set by ci.yml to `hs-err/` in the workspace), and the job uploads that directory as the `jvm-c-hs-err` artifact when it holds a file. Core files are not collected: the runner's `core_pattern` is not under the job's control and a 4 GB-heap core is too large to keep.
