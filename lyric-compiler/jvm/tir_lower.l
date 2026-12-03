@@ -726,7 +726,7 @@ func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 /// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   match t {
-    // D996: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
+    // D1022: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
     case TParam(_, index) -> if index >= 0 { Some(value = objectJvm()) } else { None }
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
       case Some(cls) -> if args.count == 0 {
@@ -3267,7 +3267,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         )
         case Some(cl) -> {
           // A free generic function the AST path specialises at its call sites has no erased method to call; only a member of
-          // a generic type, one method of the type's class, is called through its erased signature (D996).
+          // a generic type, one method of the type's class, is called through its erased signature (D1022).
           if typeArgs.count > 0 and not cl.isInstance {
             fail(
               c,

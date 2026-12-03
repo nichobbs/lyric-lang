@@ -1,4 +1,4 @@
-# D996 - The JVM TIR lowering lowers the members of a generic type with `T` erased to `Object` (docs/70 phase 4b, slice 33)
+# D1022 - The JVM TIR lowering lowers the members of a generic type with `T` erased to `Object` (docs/70 phase 4b, slice 33)
 
 **Status:** accepted and implemented for members of generic types (records, unions, protected types of type parameters); generic interfaces and generic functions that stay generic are still on the AST path.
 
