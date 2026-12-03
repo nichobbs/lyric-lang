@@ -18,7 +18,7 @@ func area(s: in Shape): Int {
   match s {
     case Circle(r) -> 3 * r * r
     case Rect(w, h) -> w * h
-    case Dot(Pt(x, y)) -> x + y
+    case Dot(Pt { x, y }) -> x + y
     case Empty -> 0
   }
 }
