@@ -175,7 +175,7 @@ pub func viaTirRequested(): Bool {
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
-/// most frequent first.
+/// most frequent first; with `LYRIC_MSIL_VIA_TIR_VERBOSE=1`, then each function that fell back with its reason.
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
@@ -209,6 +209,11 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     emitted.add(best, true)
     lines.add("  fallback: " + best + " x " + toString(bestN))
     remaining = remaining - 1
+  }
+  if Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" {
+    for f in c.fallbacks {
+      lines.add("  fallback-fn: " + f)
+    }
   }
   lines
 }
@@ -1695,6 +1700,10 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
           return
         }
       }
+      if msilTyOf(c.env, pat.ty) != Some(value = MClass(className = cs.unionClass)) {
+        fail(c, "a pattern on the case " + keyOfSym(c, sym) + " of a generic union")
+        return
+      }
       if args.count != cs.fields.count {
         fail(c, "a case pattern with " + toString(args.count) + " fields of a case of " + toString(cs.fields.count))
         return
@@ -2184,6 +2193,10 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
   }
   match caseById(c.env, sym.id) {
     case Some(cs) -> {
+      if msilTyOf(c.env, e.ty) != Some(value = MClass(className = cs.unionClass)) {
+        fail(c, "a construction of the case " + keyOfSym(c, sym) + " of a generic union")
+        return
+      }
       lowerCaseConstruct(c, cs, fields)
       return
     }
