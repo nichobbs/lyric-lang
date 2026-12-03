@@ -111,6 +111,8 @@ check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
+# Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
+check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n'
 check_fixture closures "10 of 10" '42\n42\n15\n4\noh hey!\n112\n7\n6\n'
 # `toString` of `Double` (D985): .NET's text, through the package helper.
 check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+20\n'
