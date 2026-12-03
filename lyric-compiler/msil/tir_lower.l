@@ -70,6 +70,8 @@ pub record TirLowerEnv {
   /// A function of another package of the build or of the bundled standard library, by symbol id: the token and
   /// signature the code generator registered for it under `<package>.<name>/<arity>`.
   externCallee: (Int) -> Option[TirCallee] = { id: Int -> None }
+  /// A non-generic record of another package of the build or of the bundled standard library, by symbol id.
+  externRecord: (Int) -> Option[TirRecord] = { id: Int -> None }
 }
 
 /// A field of a record as the code generator laid it out: its name, FieldDef token and MSIL type.
@@ -345,13 +347,20 @@ func showTy(c: in LCtx, t: in Ty): String {
 }
 
 /// The MSIL type of a scalar `Ty`; `Unit` and `Never` are `MVoid`.
+func recordById(env: in TirLowerEnv, id: in Int): Option[TirRecord] {
+  match mapGet(env.records, id) {
+    case Some(r) -> Some(value = r)
+    case None -> env.externRecord(id)
+  }
+}
+
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> {
       if args.count > 0 {
         return None
       }
-      match mapGet(env.records, sym.id) {
+      match recordById(env, sym.id) {
         case Some(r) -> Some(value = MClass(className = r.className))
         case None -> match mapGet(env.unions, sym.id) {
           case Some(u) -> Some(value = MClass(className = u))
@@ -1732,7 +1741,7 @@ func exprKindName(e: in TExpr): String {
 }
 
 func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] {
-  match mapGet(c.env.records, sym.id) {
+  match recordById(c.env, sym.id) {
     case Some(r) -> Some(value = r)
     case None -> {
       fail(c, what + " of " + keyOfSym(c, sym))

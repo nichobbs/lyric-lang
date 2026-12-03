@@ -37094,6 +37094,52 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         cases = tirCases,
         enums = enums,
         enumCases = enumCaseOrds,
+        externRecord = { id: Int ->
+          match unit.keyOf(id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> {
+                val className = tn.pkg + "." + tn.name
+                match mapGet(cctx.recordCtorTokens, className) {
+                  case Some(ctor) -> {
+                    val fields: List[TirLower.TirField] = newList()
+                    var pos = 0
+                    var complete = true
+                    while complete and cctx.fieldDeclaredNames.containsKey(className + "/field" + toString(pos)) {
+                      match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(pos)) {
+                        case Some(fname) -> {
+                          val fk = className + "/" + fname
+                          match mapGet(cctx.fieldTokens, fk) {
+                            case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                              case Some(mt) -> fields.add(TirLower.TirField(name = fname, token = tok, ty = mt))
+                              case None -> {
+                                complete = false
+                              }
+                            }
+                            case None -> {
+                              complete = false
+                            }
+                          }
+                        }
+                        case None -> {
+                          complete = false
+                        }
+                      }
+                      pos = pos + 1
+                    }
+                    if complete and fields.count > 0 {
+                      Some(value = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                    } else {
+                      None
+                    }
+                  }
+                  case None -> None
+                }
+              }
+              case None -> None
+            }
+            case None -> None
+          }
+        },
         externCallee = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
