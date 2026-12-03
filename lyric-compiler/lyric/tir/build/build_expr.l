@@ -522,7 +522,17 @@ func uncoveredArgs(env: in BuildEnv, e: in Expr, what: in String): Option[List[T
 }
 
 func mkExpr(e: in Expr, ty: in Ty, kind: in TExprKind): TExpr {
-  TExpr(id = NodeId(id = e.nodeId), ty = ty, span = e.span, kind = kind)
+  TExpr(id = NodeId(id = e.nodeId), ty = ty, span = sourceSpanOf(e.span), kind = kind)
+}
+
+/// `sp`, or the no-source span for the distinct span `Lyric.Pipeline.distinctSynthSpans` gave a synthesised node so that
+/// the checker records what it resolves there (D1034): a node nobody wrote has no position to report.
+func sourceSpanOf(sp: in Span): Span {
+  if sp.startPos.offset >= 1000000000 {
+    noSourceSpan()
+  } else {
+    sp
+  }
 }
 
 func litOf(l: in Literal): TLit {
@@ -5689,7 +5699,7 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
     case Some(r) -> return r
     case None -> ()
   }
-  uncoveredExpr(env, e, "a call the checker did not resolve")
+  uncoveredExpr(env, e, "a call the checker did not resolve (" + Fmt.exprInline(0, fn) + ")")
 }
 
 /// `T.default()` in a generic body, `T` a type parameter bounded by `Default`: the zero value of the

@@ -878,6 +878,26 @@ test -s "$work/iv_tir.msg" || { echo "::error::no inherited precondition message
 diff -u "$work/iv_ast.msg" "$work/iv_tir.msg"
 echo "interface contracts: ok"
 
+# Structural `toString` (docs/70 phase 3c, D1034): the rendering functions the type checker synthesises are ordinary typed
+# functions in the TIR, so every function lowers from TIR and the output is the AST path's.
+ssrc=scripts/ci/native-via-tir/structtostring.l
+"$lyric_bin" build --target native --no-via-tir "$ssrc" -o "$work/ss_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$ssrc" -o "$work/ss_tir" 2> "$work/ss_census.txt" >/dev/null
+cat "$work/ss_census.txt"
+"$work/ss_ast" > "$work/ss_ast.out"
+"$work/ss_tir" > "$work/ss_tir.out"
+diff -u "$work/ss_ast.out" "$work/ss_tir.out"
+printf 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n' | diff -u - "$work/ss_tir.out"
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/ss_census.txt" || {
+  echo "::error::expected every function of structtostring.l to be lowered from TIR"
+  exit 1
+}
+if grep -q '^  fallback:' "$work/ss_census.txt"; then
+  echo "::error::structtostring.l has a TIR fallback"
+  exit 1
+fi
+echo "structural toString: ok"
+
 # `List.set`, wrapping integer methods and `default()` (docs/70 phase 4a part 8, D855): every function from TIR, the
 # same output.
 wsrc=scripts/ci/native-via-tir/wrapping.l
