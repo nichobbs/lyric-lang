@@ -2850,6 +2850,20 @@ func lowerRefEquality(c: in LCtx, equal: in Bool): Unit {
   emit(c, LLabel(name = done))
 }
 
+/// `Objects.equals(a, b)`, negated for `!=`.
+func lowerHostEquality(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
+  lowerExpr(c, vals[0])
+  lowerExpr(c, vals[1])
+  emit(
+    c,
+    LInvokestatic(owner = "java/util/Objects", name = "equals", params = [objectJvm(), objectJvm()], ret = JBoolean)
+  )
+  if negate {
+    emit(c, LIconst(v = 1))
+    emit(c, LIxor)
+  }
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
@@ -2888,6 +2902,18 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case _ -> fail(c, "an ordering of enum values")
     }
     return
+  }
+  // `==` and `!=` of two host values is the null-safe `Objects.equals`, as the AST lowering has it (Lyric `==` is value equality).
+  match (vals[0].ty, vals[1].ty, op) {
+    case (TExtern(_), TExtern(_), IoEq) -> {
+      lowerHostEquality(c, vals, false)
+      return
+    }
+    case (TExtern(_), TExtern(_), IoNeq) -> {
+      lowerHostEquality(c, vals, true)
+      return
+    }
+    case _ -> ()
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   lowerExpr(c, vals[0])
