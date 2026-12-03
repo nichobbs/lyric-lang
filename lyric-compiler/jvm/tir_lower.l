@@ -4505,8 +4505,26 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
     case TpRange(lo, hi, inclusive) -> match pat.ty {
       // A `UInt` or `ULong` scrutinee at or above 2^31 or 2^63 is negative as a signed `int` or `long`: the bounds are
       // compared with `Integer.compareUnsigned` and `Long.compareUnsigned`.
-      case TPrim(TPUInt) -> testPatRangeUnsigned(c, lo, hi, inclusive, slot, t, onFail, false)
-      case TPrim(TPULong) -> testPatRangeUnsigned(c, lo, hi, inclusive, slot, t, onFail, true)
+      case TPrim(TPUInt) -> testPatRangeUnsigned(
+        c,
+        lo,
+        hi,
+        inclusive,
+        slot,
+        t,
+        onFail,
+        false
+      )
+      case TPrim(TPULong) -> testPatRangeUnsigned(
+        c,
+        lo,
+        hi,
+        inclusive,
+        slot,
+        t,
+        onFail,
+        true
+      )
       case _ -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
     }
     case TpTuple(elems) -> lowerTuplePattern(c, elems, slot, t, onFail)
