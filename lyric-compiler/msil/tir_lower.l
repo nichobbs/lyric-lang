@@ -406,7 +406,7 @@ func showTy(c: in LCtx, t: in Ty): String {
   }
 }
 
-/// The MSIL type of a scalar `Ty`; `Unit` and `Never` are `MVoid`.
+/// The record of the symbol `id`: one of the unit's, or one of another package.
 func recordById(env: in TirLowerEnv, id: in Int): Option[TirRecord] {
   match mapGet(env.records, id) {
     case Some(r) -> Some(value = r)
@@ -417,6 +417,7 @@ func recordById(env: in TirLowerEnv, id: in Int): Option[TirRecord] {
   }
 }
 
+/// The MSIL type of `t`: a scalar (`Unit` and `Never` are `MVoid`), or a non-generic record, union or enum.
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> {
@@ -435,6 +436,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   }
 }
 
+/// The MSIL type of a scalar `Ty`; `Unit` and `Never` are `MVoid`.
 pub func msilOfTy(t: in Ty): Option[MsilType] {
   match t {
     case TPrim(k) -> match k {
