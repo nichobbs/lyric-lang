@@ -2325,9 +2325,7 @@ func firstValueArmIndex(arms: in List[LoweredCatchArm]): Int {
 // J004 (#9069).  A try body that produces a value, or one that cannot fall through, keeps
 // the join type the arms decide.
 func discardValuesOfUnitTry(
-  resultTy: in JvmType,
-  tryTerminated: in Bool,
-  arms: in List[LoweredCatchArm],
+  resultTy: in JvmType, tryTerminated: in Bool, arms: in List[LoweredCatchArm]
 ): List[LoweredCatchArm] {
   val tryYieldsUnit = match resultTy { case JVoid -> true; case _ -> false }
   if not tryYieldsUnit or tryTerminated {

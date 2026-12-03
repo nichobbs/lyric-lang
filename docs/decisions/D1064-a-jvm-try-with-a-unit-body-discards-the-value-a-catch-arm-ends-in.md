@@ -10,4 +10,4 @@
 
 ## Consequences
 
-`try_catch_expr_jvm_self_test.l` covers the shape in a branch, a loop body and a match arm. The TIR path (`Jvm.TirLower`, D938) lowers `try` from typed nodes and does not emit `J004`.
+`lyric-compiler/lyric/unit_try_value_catch_self_test.l` covers the shape in a branch, a loop body and a match arm, and runs on dotnet and the JVM in CI (the JVM build passes it through the AST path and `--via-tir`). The TIR path (`Jvm.TirLower`, D938) lowers `try` from typed nodes and does not emit `J004`.
