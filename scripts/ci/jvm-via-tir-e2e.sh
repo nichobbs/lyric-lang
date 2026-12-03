@@ -125,9 +125,9 @@ check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
 # Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).
 check_fixture unsignedrange "4 of 4" 'tiny\nlow\nhigh\ntiny\nlow\nhigh\n4000000000\n'
 # Tuples, `implies` and `??` (D1053).
-check_fixture tuples "6 of 6" 'zero:a\n7b\n42\nfalse\ntrue\nnone\ntrue\n'
+check_fixture tuples "8 of 8" 'zero:a\n7b\n42\n7\n-1\ntrue\nfalse\ntrue\nnone\ntrue\n'
 # Host members with `Char` and `Byte` values and host constants (D1051).
-check_fixture hostmembers "7 of 7" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n'
+check_fixture hostmembers "8 of 8" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n200\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

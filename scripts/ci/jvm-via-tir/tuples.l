@@ -4,6 +4,7 @@
 package TuplesViaTir
 
 import Std.Core
+import Std.Collections
 import Std.Console as Console
 
 extern type JSystem = "java.lang.System"
@@ -24,6 +25,19 @@ func describe(t: in (Int, String)): String {
   }
 }
 
+func nested(t: in ((Int, Int), String)): Int {
+  match t {
+    case ((a, b), "x") -> a + b
+    case _ -> 0 - 1
+  }
+}
+
+func keyed(): Bool {
+  val m: Map[(Int, Int), String] = newMap()
+  m.add((1, 2), "a")
+  m.containsKey((1, 2)) and not m.containsKey((2, 1))
+}
+
 func implies(a: in Bool, b: in Bool): Bool {
   a implies b
 }
@@ -37,6 +51,9 @@ func main(): Unit {
   Console.println(describe(pair(0, "a")))
   Console.println(describe(pair(7, "b")))
   Console.println(toString(total((20, 22))))
+  Console.println(toString(nested(((3, 4), "x"))))
+  Console.println(toString(nested(((3, 4), "y"))))
+  Console.println(toString(keyed()))
   Console.println(toString(implies(true, false)))
   Console.println(toString(implies(false, false)))
   Console.println(orDefault("LYRIC_NO_SUCH_VARIABLE_9F3A", "none"))
