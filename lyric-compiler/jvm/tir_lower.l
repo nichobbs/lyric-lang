@@ -510,6 +510,8 @@ pub func tirBundledCensusLines(pkg: in String, c: in TirCensus): List[String] {
     if first {
       first = false
       lines.add("jvm via-TIR bundled " + pkg + ": " + Str.substring(l, "jvm via-TIR: ".length))
+    } else if Str.startsWith(l, "    fallback fn ") {
+      lines.add("    bundled fallback fn " + pkg + ": " + Str.substring(l, "    fallback fn ".length))
     } else {
       lines.add("  bundled fallback: " + pkg + ": " + Str.substring(l, "  fallback: ".length))
     }
@@ -550,6 +552,12 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     emitted.add(best, true)
     lines.add("  fallback: " + best + " x " + toString(bestN))
     remaining = remaining - 1
+  }
+  // `LYRIC_JVM_VIA_TIR_TRACE=1` names each function kept on the AST path with its reason, as the native trace does.
+  if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" {
+    for f in c.fallbacks {
+      lines.add("    fallback fn " + f)
+    }
   }
   lines
 }
@@ -4712,6 +4720,11 @@ pub func lowerTirFunctionAs(
   )
 }
 
+/// A function the checker or the contract elaborator synthesises into the AST after the TIR is built (D1006).
+func isAstOnlyHelper(name: in String): Bool {
+  Str.startsWith(name, "__lyric_str_") or Str.startsWith(name, "__lyric_cov_") or Str.startsWith(name, "__lyric_range_")
+}
+
 func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Option[LFunc] {
   unit.census.fallbacks.add(name + ": " + reason)
   None
@@ -4742,6 +4755,12 @@ pub func tirTryFunction(
     }
   }
   if found.count == 0 {
+    // The checker's structural-`toString` renderers, covariant conversions and range checkers are appended to the AST
+    // after the TIR is built, so the TIR has no body for them by design: it carries the `toString` of the structured
+    // type, `CvCovariant` and `CvRangeCheck` as nodes.  They are not counted, and go with the AST lowering.
+    if isAstOnlyHelper(declName) {
+      return None
+    }
     return fallbackOf(unit, declName, "no TIR body")
   }
   if found.count > 1 {
