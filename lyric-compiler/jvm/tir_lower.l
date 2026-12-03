@@ -1302,7 +1302,7 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
       case TPrim(TPULong) -> emit(c, LLconst(v = v))
       case TPrim(TPNat) -> emit(c, LLconst(v = v))
       // A `Byte` is the unsigned value in an `int`.
-      case TPrim(TPByte) -> emit(c, LIconst(v = v.and(255).toInt()))
+      case TPrim(TPByte) -> emit(c, LIconst(v = v.and(255i64).toInt()))
       case TPrim(TPDouble) -> emit(c, LDconst(v = v.toDouble()))
       case TPrim(TPFloat) -> emit(c, LFconst(v = v.toDouble()))
       case _ -> fail(c, "an integer literal of type " + showTy(c.env, e.ty))
