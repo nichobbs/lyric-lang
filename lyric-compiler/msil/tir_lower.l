@@ -82,11 +82,11 @@ pub record TirRecord {
 }
 
 /// A case of a non-generic union of the unit: its class (`<union>_<case>`), constructor token, the token of the
-/// singleton instance of a nullary case (0 for a case with fields) and the fields.
+/// instanceTok instance of a nullary case (0 for a case with fields) and the fields.
 pub record TirCase {
   className: String
   ctor: Int
-  singleton: Int
+  instanceTok: Int
   fields: List[TirField]
 }
 
@@ -1715,8 +1715,8 @@ func lowerCaseConstruct(c: in LCtx, cs: in TirCase, fields: in List[TExpr]): Uni
     fail(c, "a construction with " + toString(fields.count) + " fields of a case of " + toString(cs.fields.count))
     return
   }
-  if fields.count == 0 and cs.singleton != 0 {
-    emit(c, MLdsfld(fieldToken = cs.singleton))
+  if fields.count == 0 and cs.instanceTok != 0 {
+    emit(c, MLdsfld(fieldToken = cs.instanceTok))
     return
   }
   var i = 0

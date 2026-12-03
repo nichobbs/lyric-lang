@@ -36984,7 +36984,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                             match mapGet(cctx.recordCtorTokens, caseFqn) {
                               case Some(ctor) -> {
                                 val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
-                                built.add(cs.id, TirLower.TirCase(className = caseFqn, ctor = ctor, singleton = single, fields = cfields))
+                                built.add(cs.id, TirLower.TirCase(className = caseFqn, ctor = ctor, instanceTok = single, fields = cfields))
                               }
                               case None -> {
                                 unionOk = false
