@@ -20137,6 +20137,10 @@ func tirUnitMaps(
           match LlvmTir.tirImplMember(key) {
             case Some(im) -> {
               sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              // A protected type's members, an `impl` method's included, are registered under the bare name (D1013).
+              if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
+                sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
+              }
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
@@ -20176,6 +20180,10 @@ func tirUnitMaps(
             case Some(im) -> {
               val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
               sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              // A protected type's members, an `impl` method's included, are registered under the bare name (D1013).
+              if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
+                sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
+              }
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
