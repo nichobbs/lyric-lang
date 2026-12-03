@@ -356,6 +356,14 @@ if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh
   ran="$ran byte-println-e2e"
 fi
+# docs/70 phase 4c, D961: the MSIL backend lowers the functions TIR covers; the same fixtures built with and
+# without --via-tir print the same output, with the expected census.
+idx=$((idx + 1))
+if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
+  echo "=== scripts/ci/msil-via-tir-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-via-tir-e2e.sh
+  ran="$ran msil-via-tir-e2e"
+fi
 # D163: integer overflow panics in a debug build and wraps in a release build,
 # both targets (Java 21, as above).
 idx=$((idx + 1))

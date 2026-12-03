@@ -1489,6 +1489,14 @@ func tirOrAstFunc(
   if tir.count == 0 {
     return astLowered
   }
+  // An `@externTarget` wrapper names a host member and has no expression to lower, whatever stub body it is written with.
+  match findExternTarget(decl) {
+    case Some(_) -> {
+      TirLower.tirNoteExtern(tir[0], decl.name)
+      return astLowered
+    }
+    case None -> ()
+  }
   match TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, astLowered.name, astLowered.params, astLowered.ret) {
     case Some(f) -> f
     case None -> astLowered
