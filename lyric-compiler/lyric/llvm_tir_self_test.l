@@ -441,7 +441,7 @@ test "continue in a for over an exclusive range jumps to the step" {
   assertFalse(Str.contains(ir, "for.inc"), "an exclusive range has no inclusive guard: " + ir)
 }
 
-test "an or-pattern that binds falls back" {
+test "an or-pattern that binds shares one slot between its alternatives" {
   val x = local(1, "x", intT(), false)
   val b = local(2, "b", intT(), false)
   val ps: List[TParamDecl] = newList()
@@ -456,7 +456,10 @@ test "an or-pattern that binds falls back" {
   val names: List[String] = newList()
   names.add("P.o")
   val ir = render(lowerTirFunction(envOf(names), fnDecl(100, ps, intT(), m)))
-  assertTrue(Str.startsWith(ir, "FALLBACK: "), ir)
+  assertTrue(not Str.startsWith(ir, "FALLBACK: "), ir)
+  val withoutSlot = Str.replace(ir, "%s2.b = alloca i32", "")
+  assertEqualInt(ir.length - withoutSlot.length, "%s2.b = alloca i32".length, "the bound local has one slot: " + ir)
+  assertTrue(Str.contains(ir, "or.bind"), ir)
 }
 
 func strT(): Ty {

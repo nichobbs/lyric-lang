@@ -156,6 +156,8 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
   val sites: Map[String, String] = newMap()
   val counter: List[Int] = newList()
   counter.add(firstSynthNodeId())
+  ctx.curPkg.clear()
+  ctx.curPkg.add(modulePathJoin(file.packageDecl.path.segments))
   noteImplOwners(ctx, tbl, file)
   for it in file.items {
     match it.kind {
@@ -179,7 +181,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
               }
             }
             case None -> {
-              val fsym = symTableFuncSymOf(tbl, decl)
+              val fsym = symTableFuncSymOfIn(tbl, ctx.curPkg[0], decl)
               failed.add(
                 FnBuildFailure(
                   name = decl.name,
