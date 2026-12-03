@@ -20481,7 +20481,10 @@ func tirUnitMaps(
                 if not ifaceVts.containsKey(k) {
                   if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
                     ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
-                  } else {
+                  } else if not Str.contains(info.key, "<") {
+                    // An instance of a generic interface is paired with its implementer where the impl is registered
+                    // (`Holder<i32>` over `Box__i32`), not here: `genericImplVtable` reads the impl by the interface's
+                    // bare name, so it would build `Box[Int]`'s slots for `Holder<String>`.
                     match genericImplVtable(ctx, rir, info) {
                       case Some(g) -> ifaceVts.add(k, g)
                       case None -> ()
