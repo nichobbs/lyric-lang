@@ -37501,7 +37501,7 @@ func genericCaseLayoutMsil(cctx: in CodegenCtx, unionFqn: in String, caseFqn: in
     case Some(_) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(caseFqn) + "/" + caseFqn) {
       case Some(row) -> Some(
         value = TirLower.TirGenericCase(
-          className = caseFqn, union = g, byName = false, caseRow = row, ctorParams = ps, fieldNames = names
+          className = caseFqn, owner = g, byName = false, caseRow = row, ctorParams = ps, fieldNames = names
         )
       )
       case None -> None
@@ -37509,7 +37509,7 @@ func genericCaseLayoutMsil(cctx: in CodegenCtx, unionFqn: in String, caseFqn: in
     case None -> if cctx.genericTypeArity.containsKey(caseFqn) {
       Some(
         value = TirLower.TirGenericCase(
-          className = caseFqn, union = g, byName = true, caseRow = 0, ctorParams = ps, fieldNames = names
+          className = caseFqn, owner = g, byName = true, caseRow = 0, ctorParams = ps, fieldNames = names
         )
       )
     } else {

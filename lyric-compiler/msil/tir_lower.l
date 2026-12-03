@@ -144,7 +144,7 @@ pub record TirGenericUnion {
 /// and `byName` is false for it; a case of the build is built by `MNewobjGenericByName`.
 pub record TirGenericCase {
   className: String
-  union: TirGenericUnion
+  owner: TirGenericUnion
   byName: Bool
   caseRow: Int
   ctorParams: List[MsilType]
@@ -541,7 +541,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   }
 }
 
-/// The closed instance `g` over the MSIL types `targs`: a type argument of `Unit` is `object`.
+/// The closed instance `g` over the MSIL types `targs`; a `Unit` argument stays `MVoid`, which the signature encoders write as `object`.
 func genericInst(g: in TirGenericUnion, targs: in List[MsilType]): MsilType {
   if g.byName {
     MGenericInstByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs)
@@ -560,7 +560,7 @@ func genericUnionTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
       val targs: List[MsilType] = newList()
       for a in args {
         match msilTyOf(env, a) {
-          case Some(t) -> targs.add(unitStorageSlotType(t))
+          case Some(t) -> targs.add(t)
           case None -> return None
         }
       }
@@ -586,7 +586,7 @@ func instanceArgs(t: in MsilType, g: in TirGenericUnion): Option[List[MsilType]]
 /// `t` with each parameter `MTypeVar` of the generic union replaced by its argument.
 func substTypeVars(t: in MsilType, targs: in List[MsilType]): MsilType {
   match t {
-    case MTypeVar(i) -> if i < targs.count { targs[i] } else { t }
+    case MTypeVar(i) -> if i < targs.count { unitStorageSlotType(targs[i]) } else { t }
     case MArray(e) -> MArray(elemTy = substTypeVars(e, targs))
     case MConcreteList(e) -> MConcreteList(elemTy = substTypeVars(e, targs))
     case MGenericInst(trc, head, args) -> MGenericInst(typeRefCode = trc, headFqn = head, typeArgs = substAll(args, targs))
@@ -596,11 +596,11 @@ func substTypeVars(t: in MsilType, targs: in List[MsilType]): MsilType {
 }
 
 func substAll(ts: in List[MsilType], targs: in List[MsilType]): List[MsilType] {
-  val out: List[MsilType] = newList()
+  val res: List[MsilType] = newList()
   for t in ts {
-    out.add(substTypeVars(t, targs))
+    res.add(substTypeVars(t, targs))
   }
-  out
+  res
 }
 
 /// The element type of a host `List[T]` (`System.Collections.Generic.List`1`), when `T` has an MSIL type that is not `Unit`.
@@ -1406,7 +1406,7 @@ func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TAr
     ai = ai + 1
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type is not the callee's") }
+    case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret)) }
     case None -> fail(c, "a call result of type " + showTy(c, e.ty))
   }
   if cl.isInstance {
@@ -1724,7 +1724,7 @@ func lowerGenericCasePattern(
   t: in MsilType,
   onFail: in Int,
 ): Unit {
-  val targs = match instanceArgs(t, gc.union) {
+  val targs = match instanceArgs(t, gc.owner) {
     case Some(a) -> a
     case None -> {
       fail(c, "a pattern on the case " + gc.className + " of a scrutinee that is not its union")
@@ -2353,7 +2353,7 @@ func env_genericCase(env: in TirLowerEnv, id: in Int): Option[TirGenericCase] {
 /// plain name for one of another assembly (as the AST lowering does).
 func genericClassName(gc: in TirGenericCase, scrutinee: in MsilType): String {
   match scrutinee {
-    case MGenericInstByName(_, _) -> gc.className + "`" + toString(gc.union.arity)
+    case MGenericInstByName(_, _) -> gc.className + "`" + toString(gc.owner.arity)
     case _ -> gc.className
   }
 }
@@ -2382,7 +2382,7 @@ func lowerGenericFieldValue(c: in LCtx, slotTy: in MsilType, value: in TExpr, ah
 
 func lowerGenericCaseConstruct(c: in LCtx, e: in TExpr, gc: in TirGenericCase, fields: in List[TExpr]): Unit {
   val targs = match msilTyOf(c.env, e.ty) {
-    case Some(t) -> match instanceArgs(t, gc.union) {
+    case Some(t) -> match instanceArgs(t, gc.owner) {
       case Some(a) -> a
       case None -> {
         fail(c, "a construction of the case " + gc.className + " at a type that is not its union's")
@@ -2407,7 +2407,7 @@ func lowerGenericCaseConstruct(c: in LCtx, e: in TExpr, gc: in TirGenericCase, f
     emit(
       c,
       MNewobjGenericByName(
-        headFqn = gc.className + "`" + toString(gc.union.arity),
+        headFqn = gc.className + "`" + toString(gc.owner.arity),
         typeArgs = targs,
         ctorParams = gc.ctorParams
       )
@@ -2724,7 +2724,7 @@ pub func lowerTirFunctionAs(
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
   }
   if retTy != sig.ret {
-    return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
+    return Err(error = TirFallback(sym = fn.sym, reason = "its result type " + msilTypeKey(retTy) + " differs from the AST lowering's " + msilTypeKey(sig.ret)))
   }
   if fn.params.count != sig.params.count + (if isMethod { 1 } else { 0 }) {
     return Err(error = TirFallback(sym = fn.sym, reason = "its parameter count differs from the AST lowering's"))
