@@ -145,6 +145,9 @@ pub func emptyTirLowerEnv(): TirLowerEnv {
 pub record TirCensus {
   lowered: List[String]
   fallbacks: List[String]
+  /// The `@externTarget` functions, whose wrapper the code generator emits from the declaration (it names a host member
+  /// and has no expression to lower): neither lowered from TIR nor a fallback.
+  externs: List[String] = newList()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -520,7 +523,14 @@ pub func tirBundledCensusLines(pkg: in String, c: in TirCensus): List[String] {
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
-  lines.add("jvm via-TIR: " + toString(c.lowered.count) + " of " + toString(total) + " functions lowered from TIR")
+  val externNote = if c.externs.count > 0 {
+    " (" + toString(c.externs.count) + " extern wrappers emitted from their declarations)"
+  } else {
+    ""
+  }
+  lines.add(
+    "jvm via-TIR: " + toString(c.lowered.count) + " of " + toString(total) + " functions lowered from TIR" + externNote
+  )
   val counts: Map[String, Int] = newMap()
   val order: List[String] = newList()
   for f in c.fallbacks {
@@ -4916,6 +4926,11 @@ pub func lowerTirFunctionAs(
       maxLocals = c.nextSlot[0]
     )
   )
+}
+
+/// Counts a function whose wrapper is emitted from its `@externTarget` declaration, which the TIR seam does not lower.
+pub func tirNoteExtern(unit: in TirUnitInput, name: in String): Unit {
+  unit.census.externs.add(name)
 }
 
 func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Option[LFunc] {
