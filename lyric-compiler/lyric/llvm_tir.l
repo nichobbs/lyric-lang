@@ -5160,7 +5160,7 @@ func scanFnOf(c: in LCtx, kind: in String, elem: in Ty, elemN: in NType): Option
 
 /// `contains`, `indexOf`, `lastIndexOf` and `remove` of a value on a list or slice of scalars or
 /// strings: the code generator's scan function compares each element with the value under the
-/// element type's `==` (the text of a `String`).  Other element types keep the AST path.
+/// element type's `==` (the text of a `String`, the fields of a record or union case).  Other element types keep the AST path.
 func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
   if ins.count != 2 or not isListTy(ins[0].ty) {
     return None
@@ -5176,7 +5176,13 @@ func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty)
   }
   val el = match listElemTy(ins[0].ty) { case Some(x) -> x; case None -> return None }
   val elN = match tyToN(c.env, el) { case Some(x) -> x; case None -> return None }
-  if not (isScalarN(elN) or isStringN(elN)) or not tyLowers(c.env, ins[0].ty) {
+  // A union or a record is compared structurally by the code generator's `emitValueEqN`, as the AST path does.
+  val structural = match el {
+    case TNamed(sym, targs) -> targs.count == 0 and
+      (c.env.unions.containsKey(sym.id) or c.env.recs.containsKey(sym.id))
+    case _ -> false
+  }
+  if not (isScalarN(elN) or isStringN(elN) or structural) or not tyLowers(c.env, ins[0].ty) {
     return None
   }
   val wantInt = name == "List.indexOf" or name == "List.lastIndexOf"
@@ -5323,10 +5329,11 @@ func panicWithString(c: in LCtx, m: in Val, line: in Int): Unit {
 
 /// `panic("index <i> out of range for array[<n>]")`.  The message's temporaries live on this
 /// path only, which never returns, so their statement scope is dropped without a release.
-func arrayOobPanic(c: in LCtx, iv: in NValue, n: in Int, line: in Int): Unit {
+func arrayOobPanic(c: in LCtx, iv: in NValue, ity: in NType, n: in Int, line: in Int): Unit {
   pushTemps(c)
   val head = stringLiteral(c, "index ")
-  val idx = borrow(c, scalarToString(c, TPrim(kind = TPInt), Val(ty = NI32, value = iv)))
+  val ikind = match ity { case NI64 -> TPLong; case _ -> TPInt }
+  val idx = borrow(c, scalarToString(c, TPrim(kind = ikind), Val(ty = ity, value = iv)))
   val joined = borrow(c, lowerStringBinary(c, IoAdd, head, idx))
   val tail = stringLiteral(c, " out of range for array[" + toString(n) + "]")
   val msg = borrow(c, lowerStringBinary(c, IoAdd, joined, tail))
@@ -5339,24 +5346,33 @@ func arrayIndexValue(c: in LCtx, idx: in TExpr, n: in Int, line: in Int): Option
   val v = borrow(c, lowerExpr(c, idx))
   match v.ty {
     case NI32 -> ()
+    case NI64 -> ()
     case _ -> {
       c.problems.add("an array index of type " + renderTy(idx.ty))
       return None
     }
   }
+  // A `Long` index is checked at its own width, so a value past `Int` cannot wrap into range, and is then the `i32` GEP index.
+  val narrow = if isI64N(v.ty) {
+    val t = tmp(c)
+    c.insns.add(NTrunc(dest = t, fromTy = NI64, value = v.value, toTy = NI32))
+    NLocal(name = t)
+  } else {
+    v.value
+  }
   if indexProvenInRange(c, idx, n) {
-    return Some(value = v.value)
+    return Some(value = narrow)
   }
   val ok = tmp(c)
-  c.insns.add(NICmp(dest = ok, pred = IUlt, ty = NI32, a = v.value, b = NLitInt(v = n.toLong(), ty = NI32)))
+  c.insns.add(NICmp(dest = ok, pred = IUlt, ty = v.ty, a = v.value, b = NLitInt(v = n.toLong(), ty = v.ty)))
   val okL = newLabel(c, "arr.in")
   val badL = newLabel(c, "arr.oob")
   c.insns.add(NCondBr(cond = NLocal(name = ok), thenLabel = okL, elseLabel = badL))
   startBlock(c, badL)
-  arrayOobPanic(c, v.value, n, line)
+  arrayOobPanic(c, v.value, v.ty, n, line)
   c.insns.add(NBr(label = okL))
   startBlock(c, okL)
-  Some(value = v.value)
+  Some(value = narrow)
 }
 
 /// Whether the index's own type or value proves it in `0 ..< n`: an integer literal, or a value
@@ -5598,6 +5614,13 @@ func isBufferTy(t: in Ty): Bool {
   match bufferElemTy(t) {
     case Some(_) -> true
     case None -> false
+  }
+}
+
+func isI32N(t: in NType): Bool {
+  match t {
+    case NI32 -> true
+    case _ -> false
   }
 }
 
@@ -5863,7 +5886,18 @@ func lowerArrayLit(c: in LCtx, arrTy: in NType, elems: in List[TExpr]): Val {
   var agg: NValue = NUndef(ty = arrTy)
   var i = 0
   while i < n {
-    val v = lowerExpr(c, elems[i])
+    var v = lowerExpr(c, elems[i])
+    // An integer literal element of an `array[n, Long]`: the element type the context gives it.
+    if isI64N(el) and isI32N(v.ty) {
+      match elems[i].kind {
+        case XLit(TLInt(_)) -> {
+          val w = tmp(c)
+          c.insns.add(NSExt(dest = w, fromTy = NI32, value = v.value, toTy = NI64))
+          v = Val(ty = NI64, value = NLocal(name = w))
+        }
+        case _ -> ()
+      }
+    }
     if nTypeToIrString(v.ty) != nTypeToIrString(el) {
       return unsupported(c, "an array literal element of type " + renderTy(elems[i].ty))
     }
