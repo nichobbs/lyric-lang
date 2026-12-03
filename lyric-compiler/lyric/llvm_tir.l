@@ -1690,6 +1690,11 @@ pub func tirListElemOk(nt: in NType): Bool {
   listElemOk(nt)
 }
 
+/// Whether `nt` is a heap reference a `NativeWeak[T]` can point at.
+pub func tirWeakTargetOk(nt: in NType): Bool {
+  isRefN(nt) and not isWeakN(nt)
+}
+
 /// Whether `nt` is a map key the lowering supports.
 pub func tirMapKeyOk(nt: in NType): Bool {
   isStringN(nt) or isScalarN(nt)
