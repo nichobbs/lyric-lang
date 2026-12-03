@@ -20846,6 +20846,11 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
       }
       case None -> ()
     }
+    // The AST literal: no typed initialiser (the builder did not list the value, or it is no constant).  The census counts
+    // these; the fallback goes with the AST path.
+    if LlvmTir.tirTraceRequested() {
+      Console.error("native via-TIR: module value " + key + " takes the AST literal")
+    }
     match plainStringLiteral(mv.init) {
       case Some(text) -> {
         maps.globals.add(
