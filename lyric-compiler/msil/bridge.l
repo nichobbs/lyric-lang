@@ -34,6 +34,9 @@ import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.Tir.Build as TirBuild
+import Lyric.Symbols
+import Msil.TirLower as TirLower
+import Std.Console as TirConsole
 import Msil.Lowering
 import Msil.MetadataReader as Mdr
 import Msil.Codegen
@@ -101,6 +104,29 @@ pub func compileToMsil(source: in String, outputPath: in String, stdlibSources: 
 // Seed lctx.stdCoreResultOk2Row / stdCoreResultErr2Row / stdCoreResultRow from
 // the ffiTypeRefs map that registerStdlibArtifactTokens just populated.  Called
 // from both compile entry points so the range-subtype tryFrom factory (#1501) can wrap Err values (#3115).
+/// The package `pb` built as the unit the MSIL TIR lowering reads (docs/70 phase 4c, D961).
+func tirUnitOfMsil(
+  pb: in TirBuild.PackageBuild,
+  interner: in DefPathInterner,
+  census: in TirLower.TirCensus,
+  file: in SourceFile,
+): TirLower.TirUnitInput {
+  TirLower.TirUnitInput(
+    pkg = pb.pkg,
+    names = pb.names,
+    census = census,
+    keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+    contractsElaborated = false,
+    checkedArith = not hasWrappingArith(file)
+  )
+}
+
+func printTirCensusMsil(census: in TirLower.TirCensus): Unit {
+  for line in TirLower.tirCensusLines(census) {
+    TirConsole.error(line)
+  }
+}
+
 func seedResultTypeRefs(cctx: in CodegenCtx): Unit {
   if cctx.lctx.stdCoreResultOk2Row.count == 0 {
     match mapGet(cctx.ffiTypeRefs, "Std.Core/Std.Core.Result_Ok") {
@@ -347,6 +373,11 @@ pub func compileToMsilWithVersion(
   // #7496: the A0047 row-type check resolves type names against the same
   // stdlib packages the type checker saw.
   val weaveTypeIndex = pipeTypeOwnerIndex(importedPkgs)
+  val singleFileTirOut: List[TirBuild.PackageBuild] = newList()
+  val singleFileTirInterner: List[DefPathInterner] = newList()
+  if TirLower.viaTirRequested() {
+    singleFileTirInterner.add(newDefPathInterner())
+  }
   val singleFileOpts = MiddleEndOptions(
     genericInterfaces = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
@@ -372,7 +403,10 @@ pub func compileToMsilWithVersion(
     interfaceTargets = dotnetTarget(),
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
-    weaveTypeIndex = Some(value = weaveTypeIndex)
+    weaveTypeIndex = Some(value = weaveTypeIndex),
+    wantTir = TirLower.viaTirRequested(),
+    tirOut = singleFileTirOut,
+    sharedInterner = singleFileTirInterner
   )
   val file = match pipeCheckAndMono(file0, importedPkgs, noDeriveImports, allMonoFuncs, stdlibIfaces, stdlibRecs, singleFileOpts) {
     case Some(f) -> f
@@ -391,6 +425,10 @@ pub func compileToMsilWithVersion(
   val emptyNugetPaths: List[String] = newList()
   val verParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(pkgName, emptyArtifacts, emptyNugetPaths, verParts[0], verParts[1])
+  val singleFileCensus = TirLower.newTirCensus()
+  if singleFileTirOut.count > 0 and singleFileTirInterner.count > 0 {
+    cctx.tirUnits.add(pkgName, tirUnitOfMsil(singleFileTirOut[0], singleFileTirInterner[0], singleFileCensus, file))
+  }
   // #6596: whole-build (here: whole-file) field-write lock-safety audit —
   // must run BEFORE `lowerRecordMsil` for any record in `file` so the
   // computed unsafe-name set is populated when field flags are decided.
@@ -470,6 +508,9 @@ pub func compileToMsilWithVersion(
   useMethodCallAritiesMsil(cctx, singleFileCallArities)
   useMemberRecvClassesMsil(cctx, singleFileOptsRecvOut)
   val pkg = codegenMPackage(liftedFile, cctx)
+  if TirLower.viaTirRequested() and singleFileTirOut.count > 0 {
+    printTirCensusMsil(singleFileCensus)
+  }
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -953,6 +994,11 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // takes generic bodies from it (see `MiddleEndOptions.checkedSourceOut`).
   val perPkgChecked: List[SourceFile] = newList()
   val perPkgIface: List[List[IfaceBuild.IfaceOutcome]] = newList()
+  val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
+  val projTirInterner: List[DefPathInterner] = newList()
+  if TirLower.viaTirRequested() {
+    projTirInterner.add(newDefPathInterner())
+  }
   val perPkgNames: List[String] = newList()
   val projDepDefaults = pipeNewDepDefaults()
   registerRestoredInterfaces(projDepDefaults, restoredArtifacts)
@@ -1045,6 +1091,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projTypeArgCallees: Map[String, Bool] = newMap()
     val projGenericItems: List[Item] = newList()
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
+    val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
       genericInterfaces = true,
       externIterResolver = msilIterResolver(hostIterIx),
@@ -1073,7 +1120,10 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       interfaceOut = projIfaceOut,
       weaveTemplates = allTemplates,
       weaveTypeIndex = Some(value = weaveTypeIndex),
-      depDefaults = projDepDefaults
+      depDefaults = projDepDefaults,
+      wantTir = TirLower.viaTirRequested(),
+      tirOut = projTirOut,
+      sharedInterner = projTirInterner
     )
     val monoFile = match pipeCheckAndMono(pp.file, importedPkgs, importedItems, allImportedGenFuncs, allImportedIfaceDecls, allImportedRecordDecls, projOpts) {
       case Some(f) -> f
@@ -1099,6 +1149,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     pipeReplacePackageGenerics(allImportedGenFuncs, pp.name, elaboratedDecls)
     perPkgChecked.add(pipeWithElaboratedGenerics(checkedForGenerics, projGenericItems))
     perPkgIface.add(projIfaceOut)
+    perPkgTir.add(projTirOut)
     perPkgNames.add(pp.name)
 
     ti = ti + 1
@@ -1359,7 +1410,15 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     useMethodCallAritiesMsil(cctx, perPkgCallArities[ci])
     useCalleeSitesMsil(cctx, perPkgCalleeSites[ci])
     useMemberRecvClassesMsil(cctx, perPkgRecvClasses[ci])
+    val tirCensus = TirLower.newTirCensus()
+    val tirPkgName = segmentsToString(liftedFiles[ci].packageDecl.path.segments)
+    if perPkgTir[ci].count > 0 and projTirInterner.count > 0 {
+      cctx.tirUnits.add(tirPkgName, tirUnitOfMsil(perPkgTir[ci][0], projTirInterner[0], tirCensus, perPkgFiles[ci]))
+    }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
+    if TirLower.viaTirRequested() and perPkgTir[ci].count > 0 {
+      printTirCensusMsil(tirCensus)
+    }
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0

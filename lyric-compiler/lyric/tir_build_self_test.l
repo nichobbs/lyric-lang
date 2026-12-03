@@ -450,6 +450,16 @@ test "an integer literal in a slice literal of Longs is a Long (4b, JVM sweep)" 
   assertTrue(wt.count == 2 and tyEq(wt[1], long), "an Int variable element is widened to Long")
 }
 
+test "an integer literal in an array literal of Longs is a Long" {
+  val long = TirT.TPrim(kind = TPLong)
+  val a = buildFirstFn("package App\nfunc m(): array[2, Long] { return [5000000000, 1] }\n")
+  assertEqualInt(a.diagnostics, 0, "array: checks clean")
+  assertEqualInt(a.env.errors.count, 0, "array: no I0002")
+  val at = listLitElemTys(firstReturnValue(a.body))
+  assertEqualInt(at.count, 2, "array: two elements")
+  assertTrue(tyEq(at[0], long) and tyEq(at[1], long), "array: every element is a Long")
+}
+
 test "a named argument keeps its slot and a positional one takes the free slot" {
   val r = buildFirstFn("package App\nfunc m(): Int { k(a = 1, 2) }\nfunc k(a: Int, b: Int): Int { a }\n")
   assertEqualInt(r.diagnostics, 0, "checks clean")
