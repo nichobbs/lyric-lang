@@ -11,7 +11,8 @@ docs/59 section 4.3 and D-progress-639 settled the canonical JVM form of a `Byte
 1. **Boxing and unboxing follow the AST path.** A `Byte` entering a boxed or erased slot is `LBoxByte`; leaving one is `checkcast Byte`, `byteValue` and `& 255` (`emitUnerase`). `rejectByteBox` is gone.
 2. **`slice[Byte]` is an `Object[]` of `java.lang.Byte`**, like every slice (D991): a literal boxes each element, a read unboxes and masks, `for`, `length`, `append`, `concat` and `slice` are unchanged. The `byte[]` the AST path keeps in a local for a match-bound payload never crosses a boundary, so no function lowered from TIR sees one; a host call's `byte[]` is converted at the call (D991 item 3, not done here).
 3. **Every read that can sign-extend is masked**: a `byte` field (`getfield`), a pattern binding of one, a cell's element, a static, and the result of a call (`ireturn` narrows a `byte` result to the signed value). A `Byte` literal is its value `& 255`.
-4. **A `Byte` comparison is an `int` comparison**, because every producer yields the canonical form; arithmetic on `Byte` (`+`, `*`, compound assignment, which wrap and re-mask) stays a fallback.
+4. **A `Byte` captured by reference (a `var` a lambda assigns) stays a fallback**: the lowering has no array form for its cell (`a cell of a type with no array form`), so the function stays on the AST path whose output is the specified one.
+5. **A `Byte` comparison is an `int` comparison**, because every producer yields the canonical form; arithmetic on `Byte` (`+`, `*`, compound assignment, which wrap and re-mask) stays a fallback.
 
 ## Tests
 
