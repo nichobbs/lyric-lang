@@ -91,6 +91,9 @@ pub union TirExtern {
   case ExRecord(layout: TirRecord)
   /// A module-level `val`: an inlined literal (`isInlined`, `inlined`) or a static field (`token`) of MSIL type `ty`.
   case ExGlobal(inlined: Int, isInlined: Bool, token: Int, ty: MsilType)
+  /// A non-generic union of another package (its class), and one of its cases.
+  case ExUnion(className: String)
+  case ExCase(layout: TirCase)
   case ExNone
 }
 
@@ -454,6 +457,22 @@ func recordById(env: in TirLowerEnv, id: in Int): Option[TirRecord] {
   }
 }
 
+/// The class of the union of the symbol `id`: one of the unit's, or one of another package.
+func unionClassOf(env: in TirLowerEnv, id: in Int): Option[String] {
+  match mapGet(env.unions, id) {
+    case Some(u) -> Some(value = u)
+    case None -> match env.externOf(id) { case ExUnion(k) -> Some(value = k); case _ -> None }
+  }
+}
+
+/// The union case of the symbol `id`: one of the unit's, or one of another package.
+func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
+  match mapGet(env.cases, id) {
+    case Some(cs) -> Some(value = cs)
+    case None -> match env.externOf(id) { case ExCase(cs) -> Some(value = cs); case _ -> None }
+  }
+}
+
 /// The MSIL type of `t`: a scalar (`Unit` and `Never` are `MVoid`), or a non-generic record, union or enum.
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
@@ -463,7 +482,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
       match recordById(env, sym.id) {
         case Some(r) -> Some(value = MClass(className = r.className))
-        case None -> match mapGet(env.unions, sym.id) {
+        case None -> match unionClassOf(env, sym.id) {
           case Some(u) -> Some(value = MClass(className = u))
           case None -> match mapGet(env.ifaces, sym.id) {
             case Some(k) -> Some(value = MClass(className = k))
@@ -1669,7 +1688,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         }
         case None -> ()
       }
-      val cs = match mapGet(c.env.cases, sym.id) {
+      val cs = match caseById(c.env, sym.id) {
         case Some(cs) -> cs
         case None -> {
           fail(c, "a pattern on the case " + keyOfSym(c, sym))
@@ -2163,7 +2182,7 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case None -> ()
   }
-  match mapGet(c.env.cases, sym.id) {
+  match caseById(c.env, sym.id) {
     case Some(cs) -> {
       lowerCaseConstruct(c, cs, fields)
       return

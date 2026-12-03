@@ -37345,7 +37345,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         TirLower.ExNone
                       }
                     }
-                    case None -> {
+                    case None -> if isExternUnionMsil(cctx, className) {
+                      TirLower.ExUnion(className = className)
+                    } else {
                       // A module-level `val`: an inlined literal, or a static field of the package's class.
                       val constKey = tn.pkg + "/" + tn.name
                       val staticKey = tn.pkg + "." + tn.name
@@ -37367,7 +37369,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                     }
                   }
                 }
-                case None -> TirLower.ExNone
+                case None -> externCaseMsil(cctx, key)
               }
             }
             case None -> TirLower.ExNone
@@ -37410,6 +37412,84 @@ func tirTryRecordMethodMsil(
           locals = body.locals,
           paramNames = astFn.paramNames
         )
+      }
+    }
+  }
+}
+
+/// Whether `className` is a non-generic union the code generator emitted (some registered case names it as its parent).
+func isExternUnionMsil(cctx: in CodegenCtx, className: in String): Bool {
+  if cctx.genericTypeArity.containsKey(className) {
+    return false
+  }
+  for ck in mapKeys(cctx.caseParentUnion) {
+    match mapGet(cctx.caseParentUnion, ck) {
+      case Some(u) -> if u == className { return true }
+      case None -> ()
+    }
+  }
+  false
+}
+
+/// The case `key` (`Pkg::Union::Case`) of a non-generic union of another package, as the code generator laid it out.
+func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+  match Str.indexOf(key, "::") {
+    case None -> TirLower.ExNone
+    case Some(sep) -> {
+      val pkg = Str.substring(key, 0, sep)
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "::") {
+        case None -> TirLower.ExNone
+        case Some(m) -> {
+          val unionFqn = pkg + "." + Str.substring(rest, 0, m)
+          val caseName = Str.substring(rest, m + 2)
+          val caseFqn = unionFqn + "_" + caseName
+          if Str.contains(caseName, "::") or Str.contains(caseName, "(") or cctx.genericTypeArity.containsKey(unionFqn) {
+            return TirLower.ExNone
+          }
+          match mapGet(cctx.caseParentUnion, caseFqn) {
+            case Some(parent) -> if parent != unionFqn { return TirLower.ExNone }
+            case None -> return TirLower.ExNone
+          }
+          match mapGet(cctx.recordCtorTokens, caseFqn) {
+            case None -> TirLower.ExNone
+            case Some(ctor) -> {
+              val fields: List[TirLower.TirField] = newList()
+              var pos = 0
+              var complete = true
+              while complete and cctx.fieldTokens.containsKey(caseFqn + "/field" + toString(pos)) {
+                val fk = caseFqn + "/field" + toString(pos)
+                match mapGet(cctx.fieldTokens, fk) {
+                  case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                    case Some(mt) -> fields.add(
+                      TirLower.TirField(name = "field" + toString(pos), token = tok, ty = mt)
+                    )
+                    case None -> {
+                      complete = false
+                    }
+                  }
+                  case None -> {
+                    complete = false
+                  }
+                }
+                pos = pos + 1
+              }
+              if not complete {
+                return TirLower.ExNone
+              }
+              val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
+              TirLower.ExCase(
+                layout = TirLower.TirCase(
+                  className = caseFqn,
+                  unionClass = unionFqn,
+                  ctor = ctor,
+                  instanceTok = single,
+                  fields = fields
+                )
+              )
+            }
+          }
+        }
       }
     }
   }

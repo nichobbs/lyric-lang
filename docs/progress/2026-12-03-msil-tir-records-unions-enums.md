@@ -17,3 +17,5 @@ Host `List[T]` values (`newList`, literals, `add`, `count`, indexing, `set`, `co
 Assignment to the fields of a record, compound assignment on a field and `String.length` lower from TIR (D969).
 
 The members of `impl` blocks (non-generic record target and interface) and calls through an interface lower from TIR (D970).
+
+Unions declared in other packages (the standard library's error unions, the parser's kinds) lower from TIR (D971).

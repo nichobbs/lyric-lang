@@ -108,3 +108,5 @@ check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 check_fixture fields "4 of 4" '21\nab!!\n6\n6\n0\n1\nexit 0\n'
 # `impl` members, calls through an interface and on the concrete type (D970).
 check_fixture impls "9 of 9" 'square 4 has area 16, scaled 48\nrect 2x5 has area 10, scaled 30\n26\n16\nrect 2x5\nexit 0\n'
+# Unions declared in the bundled standard library: construction, parameters and `match` (D971).
+check_fixture xunions "6 of 6" 'abc is not digits\n300 outside 0..255\n1\n2\n0\nexit 0\n'
