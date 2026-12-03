@@ -2585,6 +2585,16 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     return
   }
+  // A `Byte` is the unsigned 0..255 in an int wherever the lowering produces one (D1024), so a comparison is an `int` comparison.
+  match vals[0].ty {
+    case TPrim(TPByte) -> if compare {
+      lowerExpr(c, vals[0])
+      lowerExpr(c, vals[1])
+      lowerCompare(c, TPInt, op)
+      return
+    }
+    case _ -> ()
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   lowerExpr(c, vals[0])
   lowerExpr(c, vals[1])
