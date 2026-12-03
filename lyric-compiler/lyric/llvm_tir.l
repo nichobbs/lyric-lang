@@ -389,6 +389,10 @@ pub record TirLowerEnv {
   /// found missing.
   buffers: Map[String, NType] = newMap()
   needBuffers: List[TirListNeed] = newList()
+  /// The `NativeWeak[T]` types (D1042), keyed by `renderTy` of the target type, and the ones a lowering
+  /// found missing.
+  weaks: Map[String, NType] = newMap()
+  needWeaks: List[TirListNeed] = newList()
   /// The code generator's list scan functions (`indexOf`, `lastIndexOf` and `remove` of an
   /// element equal to a value), keyed `<kind>|<renderTy of the element>`, and the ones a lowering
   /// found missing.
@@ -634,6 +638,9 @@ pub record TirRecLayout {
   /// pattern: no field has a declared default.  Set by the code generator, which holds the
   /// declaration; false for a heap record or tuple.
   zeroBits: Bool = false
+  /// A record, by value or on the heap, none of whose fields has a declared default: its zero value is built
+  /// field by field from the fields' own zeros.  Set by the code generator.
+  noDefaults: Bool = false
   /// For a by-value record that implements an interface: the pointer to the `__box<R>` object (header, then the
   /// record) an interface value holds it in, whose vtable slots are thunks reading the record back out (#8010).
   /// `NVoid` when the record implements nothing.
@@ -660,6 +667,7 @@ pub record TirFallback {
   needMaps: List[TirMapNeed] = newList()
   needTasks: List[TirListNeed] = newList()
   needBuffers: List[TirListNeed] = newList()
+  needWeaks: List[TirListNeed] = newList()
   needScans: List[TirScanNeed] = newList()
   needFns: List[Int] = newList()
   needGlobals: List[Int] = newList()
@@ -733,6 +741,8 @@ record LCtx {
   closures: List[TirClosureDef]
   /// Lowering the body of an async function: a return completes the task and joins `coro.final`.
   coro: Bool = false
+  /// Non-empty while the alternatives of an or-pattern bind their shared locals: a local already declared keeps its slot.
+  reuseSlots: List[Bool] = newList()
   /// A protected member's `when:` guard: the body waits on the receiver's lock until it holds.
   barrier: Option[TExpr] = None
   /// A protected member of a type with a barrier: every exit wakes the waiting entries.
@@ -923,7 +933,19 @@ func isStringN(t: in NType): Bool {
 /// struct that starts with the ARC header).
 func isRefN(t: in NType): Bool {
   match t {
-    case NPtr(pointee) -> match pointee { case NStruct(_, fields) -> startsWithArcHeader(fields); case _ -> false }
+    case NPtr(pointee) -> match pointee {
+      case NStruct(name, fields) -> startsWithArcHeader(fields) or Str.startsWith(name, "__weak<")
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// A `NativeWeak[T]` value: a pointer to the empty marker struct the code generator names for its target, counted
+/// through the weak-count runtime helpers (#5504).
+func isWeakN(t: in NType): Bool {
+  match t {
+    case NPtr(pointee) -> match pointee { case NStruct(name, _) -> Str.startsWith(name, "__weak<"); case _ -> false }
     case _ -> false
   }
 }
@@ -980,11 +1002,11 @@ func asI8(c: in LCtx, ty: in NType, v: in NValue): NValue {
 }
 
 func retainRef(c: in LCtx, ty: in NType, v: in NValue): Unit {
-  callRtVoid(c, "lyric_retain", arg1(i8ptr(), asI8(c, ty, v)))
+  callRtVoid(c, if isWeakN(ty) { "lyric_weak_retain" } else { "lyric_retain" }, arg1(i8ptr(), asI8(c, ty, v)))
 }
 
 func releaseRef(c: in LCtx, ty: in NType, v: in NValue): Unit {
-  callRtVoid(c, "lyric_release", arg1(i8ptr(), asI8(c, ty, v)))
+  callRtVoid(c, if isWeakN(ty) { "lyric_weak_release" } else { "lyric_release" }, arg1(i8ptr(), asI8(c, ty, v)))
 }
 
 /// A reference this code owns: a borrowed one is retained, an owned one is taken as it is.
@@ -1289,6 +1311,8 @@ func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
     case TSlice(_) -> listType(env, t)
     case TExtern(h) -> if h.name == "lyric.native.NativePtr`1" {
       nativePtrType(env, h)
+    } else if h.name == "lyric.native.NativeWeak`1" and h.args.count == 1 {
+      weakType(env, h.args[0])
     } else if h.name == "System.Collections.Generic.Dictionary`2" {
       mapType(env, h)
     } else {
@@ -1314,6 +1338,9 @@ func inlineElemN(t: in NType): Bool {
     case _ -> false
   }
 }
+
+/// Whether an array element of type `en` is held by value, so `array[N, T]` is the inline `[N x T]`.
+pub func tirInlineElemOk(en: in NType): Bool = inlineElemN(en)
 
 /// `array[N, T]` with a known length: the inline LLVM array `[N x T]` when the element is held
 /// by value, otherwise the reference-counted list the AST path uses, whose copy at a store is the
@@ -1562,9 +1589,6 @@ func lowerMapSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, v
 /// result type (see `listType`).
 func taskType(env: in TirLowerEnv, elem: in Ty): Option[NType] {
   val en = match tyToN(env, elem) { case Some(x) -> x; case None -> return None }
-  if isStructN(en) {
-    return None
-  }
   val key = renderTy(elem)
   match mapGet(env.tasks, key) {
     case Some(nt) -> Some(value = nt)
@@ -1577,6 +1601,31 @@ func taskType(env: in TirLowerEnv, elem: in Ty): Option[NType] {
       }
       if not seen {
         env.needTasks.add(TirListNeed(key = key, elemTy = en))
+      }
+      None
+    }
+  }
+}
+
+/// `NativeWeak[T]` (D1042): the weak-counted pointer to a marker struct named for its target, registered by the
+/// code generator per target type (see `listType`).  The target must be a reference.
+func weakType(env: in TirLowerEnv, target: in Ty): Option[NType] {
+  val tn = match tyToN(env, target) { case Some(x) -> x; case None -> return None }
+  if not isRefN(tn) {
+    return None
+  }
+  val key = renderTy(target)
+  match mapGet(env.weaks, key) {
+    case Some(nt) -> Some(value = nt)
+    case None -> {
+      var seen = false
+      for n in env.needWeaks {
+        if n.key == key {
+          seen = true
+        }
+      }
+      if not seen {
+        env.needWeaks.add(TirListNeed(key = key, elemTy = tn))
       }
       None
     }
@@ -1664,9 +1713,11 @@ func isAggN(t: in NType): Bool {
 }
 
 /// The element flag the list and map kernels dispatch on: 1 for a counted element (a reference,
-/// or the box of a by-value aggregate), 0 for a scalar.
+/// or the box of a by-value aggregate), 2 for a weak one (counted through the weak-count helpers), 0 for a scalar.
 func elemFlag(t: in NType): Int {
-  if isRefN(t) or isAggN(t) {
+  if isWeakN(t) {
+    2
+  } else if isRefN(t) or isAggN(t) {
     1
   } else {
     0
@@ -2039,7 +2090,11 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
       c,
       e.ty,
       v,
-      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) { e.span } else { inner.span }
+      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) {
+        e.span
+      } else {
+        inner.span
+      }
     )
     case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
   }
@@ -2117,7 +2172,11 @@ func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
       case None -> ()
     }
   }
-  if n == 1 { found } else { "value" }
+  if n == 1 {
+    found
+  } else {
+    "value"
+  }
 }
 
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
@@ -2315,8 +2374,8 @@ func opName(op: in IntrinsicOp): String {
   }
 }
 
-/// `==` and `!=` on two fixed arrays of scalars: the elements compared one by one (an unrolled `extractvalue`
-/// chain, ANDed), as the AST path's derived equality does.  Any other operator or element type stays on the AST path.
+/// `==` and `!=` on two fixed arrays of scalars, arrays and by-value records of such: the elements compared one by one (an
+/// unrolled `extractvalue` chain, ANDed), as the AST path's derived equality does.  Any other operator or element type stays on the AST path.
 func lowerAggregateEquality(
   c: in LCtx,
   op: in IntrinsicOp,
@@ -2331,40 +2390,12 @@ func lowerAggregateEquality(
   if not (isEq or isNeq) {
     return unsupported(c, "an operator on the aggregate " + renderTy(ty))
   }
-  val elemTy = match ty {
-    case TArray(_, e) -> e
-    case _ -> return unsupported(c, "an operator on the aggregate " + renderTy(ty))
-  }
-  // The primitive a distinct element wraps: it decides integer or float comparison.
-  val elemPrim = opTy(c, elemTy)
   match nty {
-    case NArray(el, n) -> {
-      if not isScalarN(el) or n > 64 {
+    case NArray(_, _) -> {
+      if not aggEqOk(c, nty, Some(value = ty), 0) {
         return unsupported(c, "an operator on the aggregate " + renderTy(ty))
       }
-      var acc = trueV()
-      var i = 0
-      while i < n {
-        val x = tmp(c)
-        c.insns.add(NExtractValue(dest = x, aggTy = nty, agg = a, index = i))
-        val y = tmp(c)
-        c.insns.add(NExtractValue(dest = y, aggTy = nty, agg = b, index = i))
-        val r = lowerBinary(c, IoEq, elemPrim, el, NLocal(name = x), NLocal(name = y), line)
-        // Structural equality: a NaN element equals a NaN element, so a float pair is equal when ordered-equal
-        // or when both are NaN (`une x, x` holds exactly for a NaN).
-        val same = if isFloatTy(elemPrim) {
-          val xn = tmp(c)
-          c.insns.add(NFCmp(dest = xn, pred = FUne, ty = el, a = NLocal(name = x), b = NLocal(name = x)))
-          val yn = tmp(c)
-          c.insns.add(NFCmp(dest = yn, pred = FUne, ty = el, a = NLocal(name = y), b = NLocal(name = y)))
-          val bothNan = andV(c, Val(ty = NI1, value = NLocal(name = xn)), Val(ty = NI1, value = NLocal(name = yn)))
-          orV(c, r, bothNan)
-        } else {
-          r
-        }
-        acc = andV(c, acc, same)
-        i = i + 1
-      }
+      val acc = aggEq(c, nty, Some(value = ty), a, b, line)
       if isEq {
         acc
       } else {
@@ -2375,6 +2406,123 @@ func lowerAggregateEquality(
     }
     case _ -> unsupported(c, "an operator on the aggregate " + renderTy(ty))
   }
+}
+
+func isFloatN(t: in NType): Bool {
+  match t {
+    case NFloat -> true
+    case NDouble -> true
+    case _ -> false
+  }
+}
+
+/// The by-value record of struct type `t`.
+func valueRecOf(env: in TirLowerEnv, t: in NType): Option[TirRecLayout] {
+  match t {
+    case NStruct(_, _) -> {
+      val want = nTypeToIrString(t)
+      for l in mapValues(env.recs) {
+        if l.byValue and nTypeToIrString(l.ty) == want {
+          return Some(value = l)
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether structural equality of two values of type `t` is an unrolled comparison of scalars: a scalar, an inline array of at
+/// most 64 elements, or a by-value record, of such.  `depth` bounds a recursive record.
+func aggEqOk(c: in LCtx, t: in NType, ty: in Option[Ty], depth: in Int): Bool {
+  if depth > 8 {
+    return false
+  }
+  if isScalarN(t) {
+    return true
+  }
+  match ty {
+    case Some(x) -> if isSome(unionOfTy(c, x)) { return true }
+    case None -> ()
+  }
+  match t {
+    case NArray(el, n) -> n <= 64 and aggEqOk(c, el, elemTyOpt(ty), depth + 1)
+    case NStruct(_, _) -> match valueRecOf(c.env, t) {
+      case Some(l) -> {
+        for ft in l.fieldTys {
+          if not aggEqOk(c, ft, None, depth + 1) {
+            return false
+          }
+        }
+        true
+      }
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
+func elemTyOpt(ty: in Option[Ty]): Option[Ty] {
+  match ty {
+    case Some(t) -> match t { case TArray(_, e) -> Some(value = e); case _ -> None }
+    case None -> None
+  }
+}
+
+/// `a == b` on two values of a type `aggEqOk` holds for, as an `i1`.  Structural equality: a NaN float equals a NaN float
+/// (`une x, x` holds exactly for a NaN).
+func aggEq(c: in LCtx, t: in NType, ty: in Option[Ty], a: in NValue, b: in NValue, line: in Int): Val {
+  match ty {
+    case Some(x) -> if isSome(unionOfTy(c, x)) {
+      return lowerUnionEq(c, IoEq, x, Val(ty = t, value = a), Val(ty = t, value = b))
+    }
+    case None -> ()
+  }
+  if isScalarN(t) {
+    val d = tmp(c)
+    if isFloatN(t) {
+      c.insns.add(NFCmp(dest = d, pred = FOeq, ty = t, a = a, b = b))
+      val xn = tmp(c)
+      c.insns.add(NFCmp(dest = xn, pred = FUne, ty = t, a = a, b = a))
+      val yn = tmp(c)
+      c.insns.add(NFCmp(dest = yn, pred = FUne, ty = t, a = b, b = b))
+      val bothNan = andV(c, Val(ty = NI1, value = NLocal(name = xn)), Val(ty = NI1, value = NLocal(name = yn)))
+      return orV(c, Val(ty = NI1, value = NLocal(name = d)), bothNan)
+    }
+    c.insns.add(NICmp(dest = d, pred = IEq, ty = t, a = a, b = b))
+    return Val(ty = NI1, value = NLocal(name = d))
+  }
+  var acc = trueV()
+  match t {
+    case NArray(el, n) -> {
+      var i = 0
+      while i < n {
+        val x = tmp(c)
+        c.insns.add(NExtractValue(dest = x, aggTy = t, agg = a, index = i))
+        val y = tmp(c)
+        c.insns.add(NExtractValue(dest = y, aggTy = t, agg = b, index = i))
+        acc = andV(c, acc, aggEq(c, el, elemTyOpt(ty), NLocal(name = x), NLocal(name = y), line))
+        i = i + 1
+      }
+    }
+    case _ -> match valueRecOf(c.env, t) {
+      case Some(l) -> {
+        var i = 0
+        while i < l.fieldTys.count {
+          if not isVoidN(l.fieldTys[i]) {
+            val x = tmp(c)
+            c.insns.add(NExtractValue(dest = x, aggTy = t, agg = a, index = i))
+            val y = tmp(c)
+            c.insns.add(NExtractValue(dest = y, aggTy = t, agg = b, index = i))
+            acc = andV(c, acc, aggEq(c, l.fieldTys[i], None, NLocal(name = x), NLocal(name = y), line))
+          }
+          i = i + 1
+        }
+      }
+      case None -> ()
+    }
+  }
+  acc
 }
 
 /// A binary intrinsic on two scalars of type `ty`; the result is the node's
@@ -2469,6 +2617,12 @@ func assignOp(k: in AssignKind): Option[IntrinsicOp] {
 }
 
 func declareSlot(c: in LCtx, d: in LocalDecl): Option[Slot] {
+  if c.reuseSlots.count > 0 {
+    match mapGet(c.slots, d.id.id) {
+      case Some(existing) -> match existing.ty { case NVoid -> return None; case _ -> return Some(value = existing) }
+      case None -> ()
+    }
+  }
   match tyToN(c.env, d.ty) {
     case None -> {
       c.problems.add("a local of type " + renderTyIn(c.env, d.ty))
@@ -3218,6 +3372,68 @@ func bindBorrowed(c: in LCtx, decl: in LocalDecl, v: in Val): Unit {
   }
 }
 
+/// The locals `pat` binds, each once (the alternatives of an or-pattern bind the same ones).
+func patDecls(pat: in TPat, acc: in List[LocalDecl]): Unit {
+  match pat.kind {
+    case TpBind(decl, inner) -> {
+      acc.add(decl)
+      match inner {
+        case Some(p) -> patDecls(p, acc)
+        case None -> ()
+      }
+    }
+    case TpCtor(_, args) -> {
+      for a in args {
+        patDecls(a, acc)
+      }
+    }
+    case TpRecord(_, fields) -> {
+      for fp in fields {
+        patDecls(fp.pat, acc)
+      }
+    }
+    case TpTuple(elems) -> {
+      for e in elems {
+        patDecls(e, acc)
+      }
+    }
+    case TpTypeTest(inner, _) -> patDecls(inner, acc)
+    case TpOr(alts) -> if alts.count > 0 { patDecls(alts[0], acc) }
+    case _ -> ()
+  }
+}
+
+/// Declare the slots an or-pattern's alternatives share, then run `bindAlt` for each alternative on its own block: the one
+/// whose test holds stores into the shared slots (the last needs no test: the arm's test said some alternative holds).
+func bindOrAlts(c: in LCtx, pat: in TPat, alts: in List[TPat], test: in (TPat) -> Val, bindAlt: in (TPat) -> Unit): Unit {
+  val decls: List[LocalDecl] = newList()
+  patDecls(pat, decls)
+  for d in decls {
+    val _ = declareSlot(c, d)
+  }
+  c.reuseSlots.add(true)
+  val doneL = newLabel(c, "or.done")
+  var i = 0
+  while i < alts.count {
+    if i == alts.count - 1 {
+      bindAlt(alts[i])
+      c.insns.add(NBr(label = doneL))
+    } else {
+      val t = test(alts[i])
+      val bindL = newLabel(c, "or.bind")
+      val nextL = newLabel(c, "or.next")
+      c.insns.add(NCondBr(cond = t.value, thenLabel = bindL, elseLabel = nextL))
+      startBlock(c, bindL)
+      bindAlt(alts[i])
+      c.insns.add(NBr(label = doneL))
+      startBlock(c, nextL)
+    }
+    i = i + 1
+  }
+  startBlock(c, doneL)
+  c.reuseSlots.removeAt(c.reuseSlots.count - 1)
+}
+
 /// Store the matched parts into the locals `pat` binds.
 func patBindU(c: in LCtx, u: in UnionScrut, pat: in TPat): Unit {
   match pat.kind {
@@ -3255,6 +3471,13 @@ func patBindU(c: in LCtx, u: in UnionScrut, pat: in TPat): Unit {
         }
       }
     }
+    case TpOr(alts) -> bindOrAlts(
+      c,
+      pat,
+      alts,
+      { alt: TPat -> patTestU(c, u, alt) },
+      { alt: TPat -> patBindU(c, u, alt) }
+    )
     case _ -> ()
   }
 }
@@ -4124,10 +4347,18 @@ func heapArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Boo
   if copyIn {
     val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listI8, NI64, NLocal(name = wide)))
     val cur = fromSlot(c, slot, el)
-    if isRefN(el) {
-      retainRef(c, el, cur.value)
+    val elTy = elemTyOf(recv.ty)
+    if isHeapArray(c, elTy) {
+      // A row of an array of arrays is the callee's own copy (D179): the temporary holds a fresh list, not the row the
+      // array still holds, so neither sees the other's write during the call.
+      val fresh = copyHeapArray(c, elTy, cur)
+      c.insns.add(NStore(ty = el, value = fresh.value, ptr = NLocal(name = name)))
+    } else {
+      if isRefN(el) {
+        retainRef(c, el, cur.value)
+      }
+      c.insns.add(NStore(ty = el, value = cur.value, ptr = NLocal(name = name)))
     }
-    c.insns.add(NStore(ty = el, value = cur.value, ptr = NLocal(name = name)))
   } else {
     c.insns.add(NStore(ty = el, value = zeroOf(el), ptr = NLocal(name = name)))
   }
@@ -4162,6 +4393,7 @@ func byRefArgCopy(c: in LCtx, place: in TPlace, copyIn: in Bool, copyOuts: in Li
 }
 
 func inlineArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
+  uniqueBufferChain(c, recv)
   match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
     case Some(p) -> {
       val name = "elem.tmp" + toString(c.ticker.count + 1)
@@ -4470,6 +4702,12 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     return unsupported(c, "builtin " + name + " with " + toString(ins.count) + " arguments")
   }
   val arg = ins[0]
+  if name == "NativeWeak" {
+    return lowerNativeWeak(c, rty, arg)
+  }
+  if name == "upgrade" {
+    return lowerWeakUpgrade(c, rty, arg)
+  }
   if name == "array.length" {
     val n = match arg.ty {
       case TArray(len, _) -> match len { case ALKnown(k) -> Some(value = k); case _ -> None }
@@ -4515,6 +4753,9 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
   }
   if name == "array.toSlice" {
     return lowerArrayToSlice(c, arg, rty)
+  }
+  if name == "buffer.toSlice" and isBufferTy(arg.ty) {
+    return lowerBufferToSlice(c, arg, rty)
   }
   unsupported(c, "builtin " + name)
 }
@@ -4575,6 +4816,54 @@ func lowerArrayToSlice(c: in LCtx, arg: in TExpr, rty: in Ty): Val {
   }
 }
 
+/// `b.toSlice()` on a `buffer[T]`: a fresh slice holding a copy of the elements, read in order.  An element is a plain
+/// value, so each is loaded out of the buffer and pushed (boxed when it is an aggregate).
+func lowerBufferToSlice(c: in LCtx, arg: in TExpr, rty: in Ty): Val {
+  val en = match bufferElemN(c, arg.ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "toSlice of " + renderTy(arg.ty))
+  }
+  val bty = match tyToN(c.env, arg.ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "toSlice of " + renderTy(arg.ty))
+  }
+  val dst = newListOf(c, rty)
+  if not isRefN(dst.ty) {
+    return dst
+  }
+  val b = borrow(c, lowerExpr(c, arg))
+  val n = bufferLen64(c, bty, b.value)
+  val slotName = "bts" + toString(c.ticker.count + 1) + ".i"
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = slotName, ty = NI64))
+  c.insns.add(NStore(ty = NI64, value = NLitInt(v = 0i64, ty = NI64), ptr = NLocal(name = slotName)))
+  val condL = newLabel(c, "bts.cond")
+  val bodyL = newLabel(c, "bts.body")
+  val endL = newLabel(c, "bts.end")
+  c.insns.add(NBr(label = condL))
+  startBlock(c, condL)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = NI64, ptr = NLocal(name = slotName)))
+  val ok = icmpV(c, ISlt, NI64, NLocal(name = cur), n)
+  c.insns.add(NCondBr(cond = ok, thenLabel = bodyL, elseLabel = endL))
+  startBlock(c, bodyL)
+  pushTemps(c)
+  val addr = bufferElemAddr(c, bty, b.value, NLocal(name = cur))
+  val ev = tmp(c)
+  c.insns.add(NLoad(dest = ev, ty = en, ptr = addr))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, dst)))
+  args.add(NArg(ty = NI64, value = slotOf(c, Val(ty = en, value = NLocal(name = ev)))))
+  callRtVoid(c, "lyric_list_push", args)
+  popTemps(c)
+  val next = tmp(c)
+  c.insns.add(NAdd(dest = next, ty = NI64, a = NLocal(name = cur), b = NLitInt(v = 1i64, ty = NI64)))
+  c.insns.add(NStore(ty = NI64, value = NLocal(name = next), ptr = NLocal(name = slotName)))
+  c.insns.add(NBr(label = condL))
+  startBlock(c, endL)
+  dst
+}
+
 /// `toString` of an enum value: the text of its case name, picked by the ordinal.
 func lowerEnumToString(c: in LCtx, sym: in SymbolId, arg: in TExpr): Val {
   val names = match mapGet(c.env.enumNames, sym.id) {
@@ -4618,13 +4907,11 @@ func lowerEnumToString(c: in LCtx, sym: in SymbolId, arg: in TExpr): Val {
 
 /// The leaves the AST path lowers specially inside a coroutine: they park the task instead of
 /// blocking the scheduler.  `sleepMillis` and the fd waits lower here (`lowerCoroLeaf`); the
-/// process capture and the socket twins return a `Result`, so a coroutine that calls one stays on
-/// the AST path until generic unions lower.  Keep in step with `lowerResolvedSigCall`,
+/// socket leaves go to their async twin (`coroAsyncTwin`), so a leaf with no twin reaching the
+/// coroutine path stays on the AST path.  Keep in step with `lowerResolvedSigCall`,
 /// `tryEmitIoLeaf` and `nativeAsyncTwin` in llvm_codegen.l.
 func isCoroLeaf(irName: in String): Bool {
   irName == "Std.Time.sleepMillis" or irName == "Std.IoWait.waitFd" or irName == "Std.IoWait.waitFd2" or
-    irName == "Std.Process.runCapture" or
-    irName == "Std.Process.runCaptureWithInput" or
     irName == "Std.TcpHost.hostAccept" or
     irName == "Std.TcpHost.hostRead" or
     irName == "Std.TcpHost.hostWrite"
@@ -4641,6 +4928,10 @@ func coroAsyncTwin(irName: in String, arity: in Int): String {
     "Std.TcpHost.hostReadAsync"
   } else if irName == "Std.TcpHost.hostWrite" and arity == 2 {
     "Std.TcpHost.hostWriteAsync"
+  } else if irName == "Std.Process.runCapture" and arity == 3 {
+    "Std.Process.runCaptureAsync"
+  } else if irName == "Std.Process.runCaptureWithInput" and arity == 4 {
+    "Std.Process.runCaptureWithInputAsync"
   } else {
     ""
   }
@@ -4862,9 +5153,17 @@ func emitTaskComplete(c: in LCtx, v: in Val): Unit {
   var isRef = 0i64
   match v.ty {
     case NVoid -> ()
-    case _ -> if isScalarN(v.ty) or isRefN(v.ty) {
+    case _ -> if isAggN(v.ty) {
+      // A by-value result is boxed and the box's only reference moves into the task, as the AST path hands it over.
+      val box = boxAgg(c, v)
+      val bt = boxPtrTy(v.ty)
+      val d = tmp(c)
+      c.insns.add(NPtrToInt(dest = d, fromTy = bt, value = box, toTy = NI64))
+      slotV = NLocal(name = d)
+      isRef = 1i64
+    } else if isScalarN(v.ty) or isRefN(v.ty) {
       slotV = slotOf(c, v)
-      isRef = if isRefN(v.ty) { 1i64 } else { 0i64 }
+      isRef = if isWeakN(v.ty) { 2i64 } else if isRefN(v.ty) { 1i64 } else { 0i64 }
     } else {
       c.problems.add("an async result of this type")
     }
@@ -4944,6 +5243,85 @@ func lowerAsyncCall(c: in LCtx, e: in TExpr, irName: in String, args: in List[TA
     return task
   }
   unwrapTask(c, task, rt)
+}
+
+/// `NativeWeak(x)` (D1042): the weak reference to a heap object, sharing its address behind the weak marker type.  It owns
+/// one weak count on the target, taken here and released when the value is dropped.
+func lowerNativeWeak(c: in LCtx, rty: in Ty, arg: in TExpr): Val {
+  val wty = match tyToN(c.env, rty) {
+    case Some(t) -> t
+    case None -> return unsupported(c, "a NativeWeak of " + renderTy(arg.ty))
+  }
+  val target = borrow(c, lowerExpr(c, arg))
+  if not isRefN(target.ty) or isWeakN(target.ty) {
+    return unsupported(c, "a NativeWeak of a value that is no heap reference")
+  }
+  val d = tmp(c)
+  c.insns.add(NBitcast(dest = d, fromTy = target.ty, value = target.value, toTy = wty))
+  retainRef(c, wty, NLocal(name = d))
+  Val(ty = wty, value = NLocal(name = d), owned = true)
+}
+
+/// `w.upgrade()` (D1042): `Some(target)` while the target has a strong reference, `None` once it is gone.  The runtime's
+/// upgrade takes a strong count when it succeeds; the `Some` takes its own, so this releases the one the upgrade took.
+func lowerWeakUpgrade(c: in LCtx, rty: in Ty, arg: in TExpr): Val {
+  val ul = match unionOfTy(c, rty) {
+    case Some(u) -> u
+    case None -> return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  val uid = match rty {
+    case TNamed(sym, _) -> sym.id
+    case _ -> return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  var someIdx = 0 - 1
+  var noneIdx = 0 - 1
+  var k = 0
+  while k < ul.cases.count {
+    if ul.cases[k].fieldTys.count == 1 {
+      someIdx = k
+    } else if ul.cases[k].fieldTys.count == 0 {
+      noneIdx = k
+    }
+    k = k + 1
+  }
+  if someIdx < 0 or noneIdx < 0 or ul.cases.count != 2 {
+    return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  val target = ul.cases[someIdx].fieldTys[0]
+  if not isRefN(target) {
+    return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  val w = borrow(c, lowerExpr(c, arg))
+  if not isWeakN(w.ty) {
+    return unsupported(c, "an upgrade of " + renderTy(arg.ty))
+  }
+  val up = callRt(c, "lyric_weak_upgrade", i8ptr(), arg1(i8ptr(), asI8(c, w.ty, w.value)))
+  val isNull = tmp(c)
+  c.insns.add(NICmp(dest = isNull, pred = IEq, ty = i8ptr(), a = up, b = NLitNull(ty = i8ptr())))
+  val someL = newLabel(c, "weak.some")
+  val noneL = newLabel(c, "weak.none")
+  val joinL = newLabel(c, "weak.join")
+  c.ticker.add(0)
+  val slot = "weak.slot." + toString(c.ticker.count)
+  c.allocas.add(NAlloca(dest = slot, ty = ul.ty))
+  c.insns.add(NCondBr(cond = NLocal(name = isNull), thenLabel = noneL, elseLabel = someL))
+  startBlock(c, someL)
+  val typed = tmp(c)
+  c.insns.add(NBitcast(dest = typed, fromTy = i8ptr(), value = up, toTy = target))
+  val vals: List[Val] = newList()
+  vals.add(Val(ty = target, value = NLocal(name = typed)))
+  val some = buildCaseFromVals(c, TirCaseRef(unionId = uid, index = someIdx), ul, vals)
+  releaseRef(c, target, NLocal(name = typed))
+  c.insns.add(NStore(ty = ul.ty, value = some.value, ptr = NLocal(name = slot)))
+  c.insns.add(NBr(label = joinL))
+  startBlock(c, noneL)
+  val none = buildCaseFromVals(c, TirCaseRef(unionId = uid, index = noneIdx), ul, newList())
+  c.insns.add(NStore(ty = ul.ty, value = none.value, ptr = NLocal(name = slot)))
+  c.insns.add(NBr(label = joinL))
+  startBlock(c, joinL)
+  val r = tmp(c)
+  c.insns.add(NLoad(dest = r, ty = ul.ty, ptr = NLocal(name = slot)))
+  Val(ty = ul.ty, value = NLocal(name = r), owned = not ul.inline)
 }
 
 /// `spawn f(x)` of an async function keeps the un-awaited task; a synchronous callee has no
@@ -5265,7 +5643,7 @@ func scanFnOf(c: in LCtx, kind: in String, elem: in Ty, elemN: in NType): Option
 
 /// `contains`, `indexOf`, `lastIndexOf` and `remove` of a value on a list or slice of scalars or
 /// strings: the code generator's scan function compares each element with the value under the
-/// element type's `==` (the text of a `String`).  Other element types keep the AST path.
+/// element type's `==` (the text of a `String`, the fields of a record or union case).  Other element types keep the AST path.
 func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
   if ins.count != 2 or not isListTy(ins[0].ty) {
     return None
@@ -5281,7 +5659,13 @@ func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty)
   }
   val el = match listElemTy(ins[0].ty) { case Some(x) -> x; case None -> return None }
   val elN = match tyToN(c.env, el) { case Some(x) -> x; case None -> return None }
-  if not (isScalarN(elN) or isStringN(elN)) or not tyLowers(c.env, ins[0].ty) {
+  // A union or a record is compared structurally by the code generator's `emitValueEqN`, as the AST path does.
+  val structural = match el {
+    case TNamed(sym, targs) -> targs.count == 0 and
+      (c.env.unions.containsKey(sym.id) or c.env.recs.containsKey(sym.id))
+    case _ -> false
+  }
+  if not (isScalarN(elN) or isStringN(elN) or structural) or not tyLowers(c.env, ins[0].ty) {
     return None
   }
   val wantInt = name == "List.indexOf" or name == "List.lastIndexOf"
@@ -5428,10 +5812,11 @@ func panicWithString(c: in LCtx, m: in Val, line: in Int): Unit {
 
 /// `panic("index <i> out of range for array[<n>]")`.  The message's temporaries live on this
 /// path only, which never returns, so their statement scope is dropped without a release.
-func arrayOobPanic(c: in LCtx, iv: in NValue, n: in Int, line: in Int): Unit {
+func arrayOobPanic(c: in LCtx, iv: in NValue, ity: in NType, n: in Int, line: in Int): Unit {
   pushTemps(c)
   val head = stringLiteral(c, "index ")
-  val idx = borrow(c, scalarToString(c, TPrim(kind = TPInt), Val(ty = NI32, value = iv)))
+  val ikind = match ity { case NI64 -> TPLong; case _ -> TPInt }
+  val idx = borrow(c, scalarToString(c, TPrim(kind = ikind), Val(ty = ity, value = iv)))
   val joined = borrow(c, lowerStringBinary(c, IoAdd, head, idx))
   val tail = stringLiteral(c, " out of range for array[" + toString(n) + "]")
   val msg = borrow(c, lowerStringBinary(c, IoAdd, joined, tail))
@@ -5444,24 +5829,33 @@ func arrayIndexValue(c: in LCtx, idx: in TExpr, n: in Int, line: in Int): Option
   val v = borrow(c, lowerExpr(c, idx))
   match v.ty {
     case NI32 -> ()
+    case NI64 -> ()
     case _ -> {
       c.problems.add("an array index of type " + renderTy(idx.ty))
       return None
     }
   }
+  // A `Long` index is checked at its own width, so a value past `Int` cannot wrap into range, and is then the `i32` GEP index.
+  val narrow = if isI64N(v.ty) {
+    val t = tmp(c)
+    c.insns.add(NTrunc(dest = t, fromTy = NI64, value = v.value, toTy = NI32))
+    NLocal(name = t)
+  } else {
+    v.value
+  }
   if indexProvenInRange(c, idx, n) {
-    return Some(value = v.value)
+    return Some(value = narrow)
   }
   val ok = tmp(c)
-  c.insns.add(NICmp(dest = ok, pred = IUlt, ty = NI32, a = v.value, b = NLitInt(v = n.toLong(), ty = NI32)))
+  c.insns.add(NICmp(dest = ok, pred = IUlt, ty = v.ty, a = v.value, b = NLitInt(v = n.toLong(), ty = v.ty)))
   val okL = newLabel(c, "arr.in")
   val badL = newLabel(c, "arr.oob")
   c.insns.add(NCondBr(cond = NLocal(name = ok), thenLabel = okL, elseLabel = badL))
   startBlock(c, badL)
-  arrayOobPanic(c, v.value, n, line)
+  arrayOobPanic(c, v.value, v.ty, n, line)
   c.insns.add(NBr(label = okL))
   startBlock(c, okL)
-  Some(value = v.value)
+  Some(value = narrow)
 }
 
 /// Whether the index's own type or value proves it in `0 ..< n`: an integer literal, or a value
@@ -5555,9 +5949,44 @@ func arrayPlaceAddr(c: in LCtx, e: in TExpr): Option[NValue] {
         case Some(p) -> Some(value = p.value)
         case None -> None
       }
+      case IkBuffer -> bufferElemPlace(c, recv, idx, e.span.startPos.line)
       case _ -> None
     }
     case _ -> None
+  }
+}
+
+/// The address of element `idx` of the buffer `recv` denotes, when `recv` is a place: an array element of a buffer is written in
+/// place (`rows[0][1] = 5`), after `uniqueBufferChain` made the storage private.
+func bufferElemPlace(c: in LCtx, recv: in TExpr, idx: in TExpr, line: in Int): Option[NValue] {
+  val bty = match tyToN(c.env, recv.ty) { case Some(x) -> x; case None -> return None }
+  val place = match arrayPlaceAddr(c, recv) { case Some(a) -> a; case None -> return None }
+  val held = tmp(c)
+  c.insns.add(NLoad(dest = held, ty = bty, ptr = place))
+  val i = bufferIndex64(c, bty, NLocal(name = held), idx, line)
+  Some(value = bufferElemAddr(c, bty, NLocal(name = held), i))
+}
+
+/// Before an element of an array that is itself an element of a buffer is written: make every buffer on the path private (a shared
+/// one is replaced by a copy), so the write does not reach the buffer's other holders.
+func uniqueBufferChain(c: in LCtx, e: in TExpr): Unit {
+  match e.kind {
+    case XIndex(recv, _, how) -> match how {
+      case IkBuffer -> {
+        uniqueBufferChain(c, recv)
+        match tyToN(c.env, recv.ty) {
+          case Some(bty) -> match arrayPlaceAddr(c, recv) {
+            case Some(place) -> bufferEnsureUnique(c, bty, place)
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      case IkArray -> uniqueBufferChain(c, recv)
+      case _ -> ()
+    }
+    case XField(recv, _) -> uniqueBufferChain(c, recv)
+    case _ -> ()
   }
 }
 
@@ -5706,6 +6135,13 @@ func isBufferTy(t: in Ty): Bool {
   }
 }
 
+func isI32N(t: in NType): Bool {
+  match t {
+    case NI32 -> true
+    case _ -> false
+  }
+}
+
 func isI64N(t: in NType): Bool {
   match t {
     case NI64 -> true
@@ -5834,6 +6270,15 @@ func lowerBufferSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind
     case Some(x) -> x
     case None -> return unsupported(c, "assignment to an element of " + renderTy(recv.ty))
   }
+  match recv.kind {
+    case XIndex(arr, ai, how) -> match how {
+      case IkArray -> if isHeapArray(c, arr.ty) {
+        return lowerBufferSetInList(c, arr, ai, bty, en, recv.ty, idx, op, value, line)
+      }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
   val place = match arrayPlaceAddr(c, recv) {
     case Some(a) -> a
     case None -> return unsupported(c, "a write to an element of a buffer that is not a variable or field")
@@ -5852,6 +6297,84 @@ func lowerBufferSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind
       val prev = tmp(c)
       c.insns.add(NLoad(dest = prev, ty = en, ptr = addr))
       val elemTy = match bufferElemTy(recv.ty) { case Some(e) -> e; case None -> recv.ty }
+      val res = rangeCheckedResult(
+        c,
+        elemTy,
+        lowerBinary(c, iop, opTy(c, elemTy), en, NLocal(name = prev), rhs.value, line),
+        line
+      )
+      c.insns.add(NStore(ty = en, value = res.value, ptr = addr))
+    }
+  }
+  unitVal()
+}
+
+/// `xs[i][j] = v` and `xs[i][j] op= v` where `xs` is an array held as a list of buffers: the buffer is read out of the list;
+/// when another holder shares it, a private copy replaces it in the list (which retains the copy and releases the shared
+/// buffer) before the element is written.
+func lowerBufferSetInList(
+  c: in LCtx,
+  arr: in TExpr,
+  ai: in TExpr,
+  bty: in NType,
+  en: in NType,
+  bufTy: in Ty,
+  idx: in TExpr,
+  op: in AssignKind,
+  value: in TExpr,
+  line: in Int,
+): Val {
+  val n = match heapArrayLen(arr.ty) {
+    case Some(k) -> k
+    case None -> return unsupported(c, "a write to an element of a buffer in " + renderTy(arr.ty))
+  }
+  val l = borrow(c, lowerExpr(c, arr))
+  val iv = match arrayIndexValue(c, ai, n, line) { case Some(x) -> x; case None -> return unitVal() }
+  val wide = tmp(c)
+  c.insns.add(NSExt(dest = wide, fromTy = NI32, value = iv, toTy = NI64))
+  val first = fromSlot(
+    c,
+    callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))),
+    bty
+  )
+  val i = bufferIndex64(c, bty, first.value, idx, line)
+  val rhs = lowerExpr(c, value)
+  val cur0 = fromSlot(
+    c,
+    callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))),
+    bty
+  )
+  val rcPtr = bufferGep(c, bty, cur0.value, 0, None)
+  val rc = tmp(c)
+  c.insns.add(NLoad(dest = rc, ty = NI32, ptr = rcPtr))
+  val shared = icmpV(c, INe, NI32, NLocal(name = rc), NLitInt(v = 1i64, ty = NI32))
+  val copyL = newLabel(c, "bufw.copy")
+  val writeL = newLabel(c, "bufw.write")
+  c.insns.add(NCondBr(cond = shared, thenLabel = copyL, elseLabel = writeL))
+  startBlock(c, copyL)
+  val raw = callRt(c, "lyric_buffer_unique", i8ptr(), arg1(i8ptr(), asI8(c, bty, cur0.value)))
+  val fresh = tmp(c)
+  c.insns.add(NBitcast(dest = fresh, fromTy = i8ptr(), value = raw, toTy = bty))
+  val setArgs: List[NArg] = newList()
+  setArgs.add(NArg(ty = i8ptr(), value = listAsI8(c, l)))
+  setArgs.add(NArg(ty = NI64, value = NLocal(name = wide)))
+  setArgs.add(NArg(ty = NI64, value = slotOf(c, Val(ty = bty, value = NLocal(name = fresh)))))
+  callRtVoid(c, "lyric_list_set", setArgs)
+  releaseRef(c, bty, NLocal(name = fresh))
+  c.insns.add(NBr(label = writeL))
+  startBlock(c, writeL)
+  val cur = fromSlot(
+    c,
+    callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))),
+    bty
+  )
+  val addr = bufferElemAddr(c, bty, cur.value, i)
+  match assignOp(op) {
+    case None -> c.insns.add(NStore(ty = en, value = rhs.value, ptr = addr))
+    case Some(iop) -> {
+      val prev = tmp(c)
+      c.insns.add(NLoad(dest = prev, ty = en, ptr = addr))
+      val elemTy = match bufferElemTy(bufTy) { case Some(e) -> e; case None -> bufTy }
       val res = rangeCheckedResult(
         c,
         elemTy,
@@ -5889,8 +6412,8 @@ func lowerBufferBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], rty: i
 }
 
 /// `XArrayCopy`: an inline array is already a value; an array held as a list is copied (the
-/// kernel's copy retains each element).  An array whose elements are arrays would need a deep
-/// copy and stays on the AST path.
+/// kernel's copy retains each element).  An array whose elements are arrays held as lists is copied
+/// element by element, so the copy shares no storage with its source.
 func lowerArrayCopy(c: in LCtx, inner: in TExpr): Val {
   val v = lowerExpr(c, inner)
   match v.ty {
@@ -5898,28 +6421,73 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Val {
     case _ -> ()
   }
   match inner.ty {
-    case TArray(_, el) -> match el {
-      case TArray(_, _) -> return unsupported(c, "a copy of an array of arrays")
-      case _ -> ()
-    }
+    case TArray(_, _) -> ()
     case _ -> return unsupported(c, "a copy of " + renderTy(inner.ty))
   }
   if not isRefN(v.ty) {
     return unsupported(c, "a copy of " + renderTy(inner.ty))
   }
-  val l = borrow(c, v)
-  val raw = callRt(c, "lyric_list_copy", i8ptr(), arg1(i8ptr(), listAsI8(c, l)))
-  val d = tmp(c)
-  c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = l.ty))
-  Val(ty = l.ty, value = NLocal(name = d), owned = true)
+  copyHeapArray(c, inner.ty, borrow(c, v))
+}
+
+/// A fresh list holding the elements of the array `l` (type `ty`, borrowed), the element arrays copied in turn.
+func copyHeapArray(c: in LCtx, ty: in Ty, l: in Val): Val {
+  val elTy = match ty { case TArray(_, e) -> e; case _ -> return unsupported(c, "a copy of " + renderTy(ty)) }
+  if not isHeapArray(c, elTy) {
+    val raw = callRt(c, "lyric_list_copy", i8ptr(), arg1(i8ptr(), listAsI8(c, l)))
+    val d = tmp(c)
+    c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = l.ty))
+    return Val(ty = l.ty, value = NLocal(name = d), owned = true)
+  }
+  val n = match heapArrayLen(ty) { case Some(k) -> k; case None -> return unsupported(c, "a copy of " + renderTy(ty)) }
+  val elN = match listElemN(c, ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a copy of " + renderTy(ty))
+  }
+  val dst = newListOf(c, ty)
+  if not isRefN(dst.ty) {
+    return dst
+  }
+  val slotName = "acopy" + toString(c.ticker.count + 1) + ".i"
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = slotName, ty = NI32))
+  c.insns.add(NStore(ty = NI32, value = NLitInt(v = 0i64, ty = NI32), ptr = NLocal(name = slotName)))
+  val condL = newLabel(c, "acopy.cond")
+  val bodyL = newLabel(c, "acopy.body")
+  val endL = newLabel(c, "acopy.end")
+  c.insns.add(NBr(label = condL))
+  startBlock(c, condL)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = NI32, ptr = NLocal(name = slotName)))
+  val ok = tmp(c)
+  c.insns.add(NICmp(dest = ok, pred = ISlt, ty = NI32, a = NLocal(name = cur), b = NLitInt(v = n.toLong(), ty = NI32)))
+  c.insns.add(NCondBr(cond = NLocal(name = ok), thenLabel = bodyL, elseLabel = endL))
+  startBlock(c, bodyL)
+  pushTemps(c)
+  val wide = tmp(c)
+  c.insns.add(NSExt(dest = wide, fromTy = NI32, value = NLocal(name = cur), toTy = NI64))
+  val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide)))
+  val el = fromSlot(c, slot, elN)
+  val cp = borrow(c, copyHeapArray(c, elTy, el))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, dst)))
+  args.add(NArg(ty = NI64, value = slotOf(c, cp)))
+  callRtVoid(c, "lyric_list_push", args)
+  popTemps(c)
+  val next = tmp(c)
+  c.insns.add(NAdd(dest = next, ty = NI32, a = NLocal(name = cur), b = NLitInt(v = 1i64, ty = NI32)))
+  c.insns.add(NStore(ty = NI32, value = NLocal(name = next), ptr = NLocal(name = slotName)))
+  c.insns.add(NBr(label = condL))
+  startBlock(c, endL)
+  dst
 }
 
 /// `XZeroValue`: `var a: array[N, T]` without an initializer, which the checker allows only for an
 /// element with a zero value.  An inline array of scalar leaves is `zeroinitializer`.  A record
 /// element's zero is the all-zero bit pattern when the record has no field defaults (`zeroBits`) and
-/// every field is itself zero-bits; a record with a default stays on the AST path, which builds the
-/// checker's zero expression.  An array held as a list has no zero value (a `String` or a reference element has none, T0156), so
-/// those stay on the AST path.
+/// every field is itself zero-bits.  An array held as a list (its elements are heap records) is a
+/// list of `N` zero elements, each built afresh so no two share an instance.  A record with a field
+/// default stays on the AST path, which builds the checker's zero expression.
 func lowerZeroValue(c: in LCtx, ty: in Ty): Val {
   val nt = match tyToN(c.env, ty) {
     case Some(x) -> x
@@ -5932,8 +6500,127 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Val {
       }
       Val(ty = nt, value = NZeroInit(ty = nt))
     }
-    case _ -> unsupported(c, "the zero value of " + renderTy(ty))
+    case _ -> match ty {
+      case TArray(_, _) -> lowerHeapArrayZero(c, ty)
+      case _ -> unsupported(c, "the zero value of " + renderTy(ty))
+    }
   }
+}
+
+func isVoidN(t: in NType): Bool {
+  match t {
+    case NVoid -> true
+    case _ -> false
+  }
+}
+
+/// Whether `t` has a zero value built without a default expression: a scalar, an inline array or by-value
+/// record of such, or a heap record without field defaults whose fields all have one.
+func zeroElemOk(env: in TirLowerEnv, t: in NType): Bool {
+  if isScalarN(t) or arrayZeroOk(env, t) or structZeroOk(env, t) {
+    return true
+  }
+  match heapRecZero(env, t) {
+    case Some(l) -> {
+      for ft in l.fieldTys {
+        if not (isVoidN(ft) or zeroElemOk(env, ft)) {
+          return false
+        }
+      }
+      true
+    }
+    case None -> false
+  }
+}
+
+/// The layout of a heap record of type `t` that has no field default.
+func heapRecZero(env: in TirLowerEnv, t: in NType): Option[TirRecLayout] {
+  match t {
+    case NPtr(_) -> {
+      val want = nTypeToIrString(t)
+      for l in mapValues(env.recs) {
+        if not l.byValue and l.noDefaults and nTypeToIrString(l.ty) == want {
+          return Some(value = l)
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// The zero value of `t` (`zeroElemOk` holds); a heap record is allocated and owned by the caller.
+func zeroElem(c: in LCtx, t: in NType): Val {
+  if isScalarN(t) {
+    return Val(ty = t, value = zeroOf(t))
+  }
+  match heapRecZero(c.env, t) {
+    case Some(lay) -> {
+      val vals: List[Val] = newList()
+      for ft in lay.fieldTys {
+        if isVoidN(ft) {
+          vals.add(unitVal())
+        } else {
+          vals.add(borrow(c, zeroElem(c, ft)))
+        }
+      }
+      val obj = allocHeap(c, lay)
+      var i = 0
+      while i < vals.count {
+        storeHeapField(c, lay, obj, i, vals[i])
+        i = i + 1
+      }
+      Val(ty = lay.ty, value = obj, owned = true)
+    }
+    case None -> Val(ty = t, value = NZeroInit(ty = t))
+  }
+}
+
+/// An array held as a list: `N` zero elements pushed in a counted loop.
+func lowerHeapArrayZero(c: in LCtx, ty: in Ty): Val {
+  val n = match heapArrayLen(ty) {
+    case Some(k) -> k
+    case None -> return unsupported(c, "the zero value of " + renderTy(ty))
+  }
+  val el = match listElemN(c, ty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "the zero value of " + renderTy(ty))
+  }
+  if not zeroElemOk(c.env, el) {
+    return unsupported(c, "the zero value of " + renderTy(ty))
+  }
+  val l = newListOf(c, ty)
+  if not isRefN(l.ty) {
+    return l
+  }
+  val slotName = "zfill" + toString(c.ticker.count + 1) + ".i"
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = slotName, ty = NI32))
+  c.insns.add(NStore(ty = NI32, value = NLitInt(v = 0i64, ty = NI32), ptr = NLocal(name = slotName)))
+  val condL = newLabel(c, "zfill.cond")
+  val bodyL = newLabel(c, "zfill.body")
+  val endL = newLabel(c, "zfill.end")
+  c.insns.add(NBr(label = condL))
+  startBlock(c, condL)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = NI32, ptr = NLocal(name = slotName)))
+  val ok = tmp(c)
+  c.insns.add(NICmp(dest = ok, pred = ISlt, ty = NI32, a = NLocal(name = cur), b = NLitInt(v = n.toLong(), ty = NI32)))
+  c.insns.add(NCondBr(cond = NLocal(name = ok), thenLabel = bodyL, elseLabel = endL))
+  startBlock(c, bodyL)
+  pushTemps(c)
+  val z = borrow(c, zeroElem(c, el))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, l)))
+  args.add(NArg(ty = NI64, value = slotOf(c, z)))
+  callRtVoid(c, "lyric_list_push", args)
+  popTemps(c)
+  val next = tmp(c)
+  c.insns.add(NAdd(dest = next, ty = NI32, a = NLocal(name = cur), b = NLitInt(v = 1i64, ty = NI32)))
+  c.insns.add(NStore(ty = NI32, value = NLocal(name = next), ptr = NLocal(name = slotName)))
+  c.insns.add(NBr(label = condL))
+  startBlock(c, endL)
+  l
 }
 
 /// `a[i] = v` and `a[i] op= v` on an inline array.  The right-hand side is evaluated after the
@@ -5942,6 +6629,7 @@ func lowerArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind,
   if isHeapArray(c, recv.ty) {
     return lowerHeapArraySet(c, recv, idx, op, value, line)
   }
+  uniqueBufferChain(c, recv)
   match arrayElemPlace(c, recv, idx, line) {
     case None -> unitVal()
     case Some(p) -> match p.value {
@@ -5975,7 +6663,18 @@ func lowerArrayLit(c: in LCtx, arrTy: in NType, elems: in List[TExpr]): Val {
   var agg: NValue = NUndef(ty = arrTy)
   var i = 0
   while i < n {
-    val v = lowerExpr(c, elems[i])
+    var v = lowerExpr(c, elems[i])
+    // An integer literal element of an `array[n, Long]`: the element type the context gives it.
+    if isI64N(el) and isI32N(v.ty) {
+      match elems[i].kind {
+        case XLit(TLInt(_)) -> {
+          val w = tmp(c)
+          c.insns.add(NSExt(dest = w, fromTy = NI32, value = v.value, toTy = NI64))
+          v = Val(ty = NI64, value = NLocal(name = w))
+        }
+        case _ -> ()
+      }
+    }
     if nTypeToIrString(v.ty) != nTypeToIrString(el) {
       return unsupported(c, "an array literal element of type " + renderTy(elems[i].ty))
     }
@@ -7956,7 +8655,7 @@ func patBind(c: in LCtx, pat: in TPat, scrut: in Val): Unit {
           if patBinds(elems[i]) {
             match lay.fieldTys[i] {
               case NVoid -> patBind(c, elems[i], unitVal())
-              case _ -> patBind(c, elems[i], loadTupleElem(c, lay, scrut.value, i))
+              case _ -> patBindAny(c, elems[i], loadTupleElem(c, lay, scrut.value, i), elems[i].ty)
             }
           }
           i = i + 1
@@ -7971,13 +8670,20 @@ func patBind(c: in LCtx, pat: in TPat, scrut: in Val): Unit {
         for fp in fields {
           if patBinds(fp.pat) {
             match readRecField(c, lay, scrut.value, fp.field) {
-              case Some(fv) -> patBind(c, fp.pat, fv)
+              case Some(fv) -> patBindAny(c, fp.pat, fv, fp.pat.ty)
               case None -> ()
             }
           }
         }
       }
     }
+    case TpOr(alts) -> bindOrAlts(
+      c,
+      pat,
+      alts,
+      { alt: TPat -> patTest(c, alt, scrut, pat.ty) },
+      { alt: TPat -> patBind(c, alt, scrut) }
+    )
     case _ -> ()
   }
 }
@@ -8025,6 +8731,27 @@ func patBindOwned(c: in LCtx, pat: in TPat, v: in Val): Unit {
               case Some(fv) -> patBindOwned(c, fp.pat, fv)
               case None -> ()
             }
+          }
+        }
+      }
+    }
+    case TpCtor(sym, args) -> match unionOfTy(c, pat.ty) {
+      case None -> c.problems.add("a case pattern on " + renderTy(pat.ty))
+      case Some(ul) -> match mapGet(c.env.cases, sym.id) {
+        case None -> c.problems.add(
+          "a pattern on a case outside the registered unions"
+        )
+        case Some(cr) -> {
+          val u = openUnion(c, ul, Val(ty = v.ty, value = v.value))
+          var i = 0
+          while i < args.count {
+            if patBinds(args[i]) {
+              match ul.cases[cr.index].fieldTys[i] {
+                case NVoid -> patBindOwned(c, args[i], unitVal())
+                case _ -> patBindOwned(c, args[i], loadCaseField(c, u, cr, i))
+              }
+            }
+            i = i + 1
           }
         }
       }
@@ -8097,12 +8824,6 @@ func lowerMatch(c: in LCtx, e: in TExpr, scrutE: in TExpr, arms: in List[TArm], 
   var i = 0
   while i < arms.count {
     val arm = arms[i]
-    if patBinds(arm.pat) {
-      match arm.pat.kind {
-        case TpOr(_) -> c.problems.add("an or-pattern that binds")
-        case _ -> ()
-      }
-    }
     val test = match us { case Some(u) -> patTestU(c, u, arm.pat); case None -> patTest(c, arm.pat, scrut, scrutE.ty) }
     val bindL = newLabel(c, "arm.bind")
     val nextL = newLabel(c, "arm.next")
@@ -8472,6 +9193,11 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
         patBindOwned(c, pat, v)
         discard(c, v)
       }
+      case TpCtor(_, _) -> {
+        val v = lowerExpr(c, init)
+        patBindOwned(c, pat, v)
+        discard(c, v)
+      }
       case _ -> {
         c.problems.add("a destructuring let")
       }
@@ -8646,6 +9372,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLowere
         needMaps = env.needMaps,
         needTasks = env.needTasks,
         needBuffers = env.needBuffers,
+        needWeaks = env.needWeaks,
         needScans = env.needScans,
         needFns = env.needFns,
         needGlobals = env.needGlobals

@@ -295,3 +295,15 @@ pub func hostRunCaptureList(
     Err(error = b.message)
   }
 }
+
+/// The coroutine-context twin of `hostRunCaptureList` (D1041): the same capture, as an async function so
+/// `Std.Process.runCaptureAsync` has one definition on every target.  On this target the capture blocks the
+/// calling thread; the native kernel's twin parks only the calling task.
+pub async func hostRunCaptureListAsync(
+  executable: in String,
+  args: in List[String],
+  stdinContent: in String,
+  timeoutMs: in Int,
+): Result[ProcessCaptureResult, String] {
+  hostRunCaptureList(executable, args, stdinContent, timeoutMs)
+}

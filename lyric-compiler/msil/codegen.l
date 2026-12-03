@@ -3596,6 +3596,10 @@ pub func preRegisterPackageTypeNames(cctx: in CodegenCtx, file0: in SourceFile, 
       case IUnion(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
       case IInterface(decl) -> registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
       case IDistinctType(decl) -> registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
+      // An enum is an I4 in a signature only once `enumTypeNames` knows it, so a package
+      // tokenised before the package declaring an enum it names (a project listing its
+      // packages in any order) encoded the type as a class reference (#9069).
+      case IEnum(decl) -> registerEnumDeclMsil(cctx, pkgName, decl)
       case IProtected(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
       case _ -> ()
     }

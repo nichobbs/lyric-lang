@@ -9005,11 +9005,27 @@ func recDtorName(ri: in NRecInfo): String {
 func recHasNoDefaults(ri: in NRecInfo): Bool {
   for d in ri.fieldDefaults {
     match d {
-      case Some(_) -> return false
+      case Some(e) -> if not isSynthArrayZero(e) { return false }
       case None -> ()
     }
   }
   true
+}
+
+/// The default `lowerArrays` gives an array field the source left without one: a call of the array-fill intrinsic, so the
+/// field is zero-filled like the zero value of its type.
+func isSynthArrayZero(e: in Expr): Bool {
+  match e.kind {
+    case ECall(fn, _) -> match fn.kind {
+      case ETypeApp(f, _) -> match f.kind {
+        case EPath(p) -> p.segments.count == 1 and
+          p.segments[0] == arrayFillIntrinsic()
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 func recHasRefFields(ri: in NRecInfo): Bool {
@@ -10316,6 +10332,10 @@ pub func nativeAsyncTwin(irName: in String, arity: in Int): String {
     "Std.TcpHost.hostReadAsync"
   } else if irName == "Std.TcpHost.hostWrite" and arity == 2 {
     "Std.TcpHost.hostWriteAsync"
+  } else if irName == "Std.Process.runCapture" and arity == 3 {
+    "Std.Process.runCaptureAsync"
+  } else if irName == "Std.Process.runCaptureWithInput" and arity == 4 {
+    "Std.Process.runCaptureWithInputAsync"
   } else {
     ""
   }
@@ -10330,6 +10350,10 @@ pub func nativeAsyncTwinKey(key: in String): String {
     "Std.TcpHost.hostReadAsync/2"
   } else if key == "Std.TcpHost.hostWrite/2" {
     "Std.TcpHost.hostWriteAsync/2"
+  } else if key == "Std.Process.runCapture/3" {
+    "Std.Process.runCaptureAsync/3"
+  } else if key == "Std.Process.runCaptureWithInput/4" {
+    "Std.Process.runCaptureWithInputAsync/4"
   } else {
     ""
   }
@@ -19272,6 +19296,7 @@ record TirUnitMaps {
   maps: Map[String, NType] = newMap()
   tasks: Map[String, NType] = newMap()
   buffers: Map[String, NType] = newMap()
+  weaks: Map[String, NType] = newMap()
   scans: Map[String, String] = newMap()
   asyncFns: Map[Int, String] = newMap()
   protRecs: Map[Int, LlvmTir.TirRecLayout] = newMap()
@@ -19435,6 +19460,19 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
       case Some(n) -> Some(value = listNType(ctx, n))
       case None -> None
     }
+    // `array[N, T]` at a known length is the inline array `[N x T]` when its element is held by value and the list
+    // the AST path uses otherwise (`LlvmTir.arrayType`).
+    case Tir.TArray(len, el) -> match len {
+      case Tir.ALKnown(k) -> match tirInstArg(ctx, known, el) {
+        case Some(n) -> if LlvmTir.tirInlineElemOk(n) {
+          Some(value = NArray(elem = n, size = k))
+        } else {
+          Some(value = listNType(ctx, n))
+        }
+        case None -> None
+      }
+      case _ -> None
+    }
     case Tir.TNamed(bs, bargs) -> {
       // The built-in `buffer[T]` (D185): a counted block registered per element type.
       if bs.id == -2 and bargs.count == 1 {
@@ -19523,6 +19561,7 @@ func registerTirInstances(
   distincts: in Map[Int, NType],
   cases: in Map[Int, LlvmTir.TirCaseRef],
   ifaces: in Map[Int, LlvmTir.TirIfaceLayout],
+  instIr: in Map[Int, String],
 ): Unit {
   val known = tirKnownTypes(recs, unions, enums, distincts)
   // An interface value is its box, so `Option[Loader]` is laid out over it.
@@ -19592,6 +19631,12 @@ func registerTirInstances(
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
             known.add(ii.inst.id, lay.ty)
+            if not ui.inline {
+              instIr.add(ii.inst.id, ui.irName)
+              if not ctx.instMeta.containsKey(ui.irName) {
+                ctx.instMeta.add(ui.irName, NInstInfo(gkey = gkey, argTys = argTys))
+              }
+            }
             match mapGet(inst.instCases, ii.inst.id) {
               case Some(cs) -> {
                 var ci = 0
@@ -19630,10 +19675,15 @@ func registerTirInstances(
                 fieldTys = ri.fieldTys,
                 byValue = ri.byValue,
                 dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
-                zeroBits = ri.byValue and recHasNoDefaults(ri)
+                zeroBits = ri.byValue and recHasNoDefaults(ri),
+                noDefaults = recHasNoDefaults(ri)
               )
               recs.add(ii.inst.id, lay)
               known.add(ii.inst.id, lay.ty)
+              instIr.add(ii.inst.id, ri.irName)
+              if not ctx.instMeta.containsKey(ri.irName) {
+                ctx.instMeta.add(ri.irName, NInstInfo(gkey = gkey, argTys = argTys))
+              }
               progress = true
             }
           }
@@ -20212,6 +20262,7 @@ func tirUnitMaps(
                       byValue = ri.byValue,
                       dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
                       zeroBits = ri.byValue and recHasNoDefaults(ri),
+                      noDefaults = recHasNoDefaults(ri),
                       identityEq = not ri.byValue and not ctx.heapValueRecords.containsKey(ri.irName),
                       valueBoxTy = if ri.byValue and recImplementsInterface(ctx, ri.irName) {
                         byValueBoxType(ctx, recPtrType(ri))
@@ -20309,6 +20360,7 @@ func tirUnitMaps(
   val ifaceIdByName: Map[String, Int] = newMap()
   val ifaceInfoById: Map[Int, NIfaceInfo] = newMap()
   val recIrById: Map[Int, String] = newMap()
+  val instIr: Map[Int, String] = newMap()
   for id in mapKeys(input.names) {
     match mapGet(input.names, id) {
       case None -> ()
@@ -20419,7 +20471,7 @@ func tirUnitMaps(
   val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
-    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces)
+    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces, instIr)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
@@ -20459,6 +20511,50 @@ func tirUnitMaps(
       ifaceInfoById,
       recIrById
     )
+    // An instance of a generic record or union that implements an interface through `impl[T] I for R[T]`: its
+    // vtable is built here, where the AST path builds it on the first upcast (`genericImplVtable`), so the upcast
+    // lowers from TIR.
+    for rid in mapKeys(instIr) {
+      match mapGet(instIr, rid) {
+        case Some(rir) -> {
+          for iid in mapKeys(ifaceInfoById) {
+            match mapGet(ifaceInfoById, iid) {
+              case Some(info) -> {
+                val k = rid.toString() + "|" + iid.toString()
+                if not ifaceVts.containsKey(k) {
+                  if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
+                    ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
+                  } else if not Str.contains(info.key, "<") {
+                    // An instance of a generic interface is paired with its implementer where the impl is registered
+                    // (`Holder<i32>` over `Box__i32`), not here: `genericImplVtable` reads the impl by the interface's
+                    // bare name, so it would build `Box[Int]`'s slots for `Holder<String>`.
+                    match genericImplVtable(ctx, rir, info) {
+                      case Some(g) -> ifaceVts.add(k, g)
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              case None -> ()
+            }
+          }
+        }
+        case None -> ()
+      }
+    }
+    // A by-value instance an interface value boxes (#8010) is laid out with its box, as a non-generic one is.
+    for rid in mapKeys(instIr) {
+      match mapGet(instIr, rid) {
+        case Some(rir) -> match mapGet(recs, rid) {
+          case Some(lay) -> if lay.byValue and recImplementsInterface(ctx, rir) {
+            recs.remove(rid)
+            recs.add(rid, lay.copy(valueBoxTy = byValueBoxType(ctx, lay.ty)))
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
   }
   TirUnitMaps(
     fnNames = fnNames,
@@ -21274,6 +21370,7 @@ func lowerWithTuples(
       maps = maps.maps,
       tasks = maps.tasks,
       buffers = maps.buffers,
+      weaks = maps.weaks,
       scans = maps.scans,
       asyncFns = maps.asyncFns,
       protRecs = maps.protRecs,
@@ -21304,7 +21401,7 @@ func lowerWithTuples(
             instantiated = instantiated + 1
           }
         }
-        if (f.needTuples.count == 0 and f.needFuncs.count == 0 and f.needLists.count == 0 and f.needMaps.count == 0 and f.needTasks.count == 0 and f.needBuffers.count == 0 and f.needScans.count == 0 and instantiated == 0) or attempt >= 8 {
+        if (f.needTuples.count == 0 and f.needFuncs.count == 0 and f.needLists.count == 0 and f.needMaps.count == 0 and f.needTasks.count == 0 and f.needBuffers.count == 0 and f.needWeaks.count == 0 and f.needScans.count == 0 and instantiated == 0) or attempt >= 8 {
           return Err(error = f)
         }
         for n in f.needTuples {
@@ -21333,6 +21430,9 @@ func lowerWithTuples(
         }
         for n in f.needBuffers {
           maps.buffers.add(n.key, bufferNType(ctx, n.elemTy))
+        }
+        for n in f.needWeaks {
+          maps.weaks.add(n.key, weakNType(ctx, n.elemTy))
         }
         for n in f.needScans {
           val scanName = if n.kind == "unionEq" {
