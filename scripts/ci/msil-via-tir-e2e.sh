@@ -106,3 +106,5 @@ check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a generic function' 
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
 check_fixture fields "4 of 4" '21\nab!!\n6\n6\n0\n1\nexit 0\n'
+# `impl` members, calls through an interface and on the concrete type (D970).
+check_fixture impls "9 of 9" 'square 4 has area 16, scaled 48\nrect 2x5 has area 10, scaled 30\n26\n16\nrect 2x5\nexit 0\n'

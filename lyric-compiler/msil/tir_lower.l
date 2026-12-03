@@ -77,6 +77,8 @@ pub record TirLowerEnv {
   /// The unit's enums (symbol id), represented as `Int` ordinals, and the ordinal of each enum case by case symbol id.
   enums: Map[Int, Bool] = newMap()
   enumCases: Map[Int, Int] = newMap()
+  /// The unit's non-generic interfaces (symbol id to class).
+  ifaces: Map[Int, String] = newMap()
   /// A function or a non-generic record of another package of the build or of the bundled standard library, by symbol
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
@@ -286,6 +288,43 @@ pub record TirMethodName {
   arity: Int
 }
 
+/// An `impl` member's DefPath key, `Pkg::Target::$impl(Iface)::name(P1,P2)`, read; `None` for any other key, and for an
+/// impl of a generic target or interface.
+pub func tirImplMethodKey(key: in String): Option[TirMethodName] {
+  match Str.indexOf(key, "::") {
+    case None -> None
+    case Some(sep) -> {
+      val pkg = Str.substring(key, 0, sep)
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "::$impl(") {
+        case None -> None
+        case Some(m) -> {
+          val target = Str.substring(rest, 0, m)
+          val after = Str.substring(rest, m + 8)
+          match Str.indexOf(after, ")::") {
+            case None -> None
+            case Some(close) -> {
+              val iface = Str.substring(after, 0, close)
+              val tail = Str.substring(after, close + 3)
+              match Str.indexOf(tail, "(") {
+                case None -> None
+                case Some(open) -> {
+                  val name = Str.substring(tail, 0, open)
+                  if not Str.endsWith(tail, ")") or Str.contains(target, "[") or Str.contains(target, "::") or Str.contains(iface, "[") or Str.contains(name, "::") or Str.contains(name, "[") {
+                    return None
+                  }
+                  val params = Str.substring(tail, open + 1, tail.length - open - 2)
+                  Some(value = TirMethodName(pkg = pkg, owner = target, name = name, arity = paramCount(params)))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 /// Reads the DefPath key of a method declared in a type's body; `None` for anything else, an `impl` member included.
 pub func tirMethodKey(key: in String): Option[TirMethodName] {
   match Str.indexOf(key, "::") {
@@ -429,7 +468,10 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         case Some(r) -> Some(value = MClass(className = r.className))
         case None -> match mapGet(env.unions, sym.id) {
           case Some(u) -> Some(value = MClass(className = u))
-          case None -> if env.enums.containsKey(sym.id) { Some(value = MInt) } else { None }
+          case None -> match mapGet(env.ifaces, sym.id) {
+            case Some(k) -> Some(value = MClass(className = k))
+            case None -> if env.enums.containsKey(sym.id) { Some(value = MInt) } else { None }
+          }
         }
       }
     }
@@ -1224,6 +1266,45 @@ func keyOfSym(c: in LCtx, sym: in SymbolId): String {
   }
 }
 
+/// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
+/// unchecked), each of the callee's parameter type, then the call.
+func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
+  val skip = if cl.isInstance { 1 } else { 0 }
+  if cl.params.count + skip != args.count {
+    fail(c, "a call with defaulted or omitted arguments")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        match v.ty {
+          case TPrim(TPUnit) -> fail(c, "a Unit argument")
+          case _ -> ()
+        }
+        lowerExpr(c, v)
+        if ai >= skip {
+          match msilTyOf(c.env, v.ty) {
+            case Some(mt) -> if mt != cl.params[ai - skip] { fail(c, "an argument whose type is not the parameter's") }
+            case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+          }
+        }
+      }
+      case _ -> fail(c, "an out or inout argument")
+    }
+    ai = ai + 1
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type is not the callee's") }
+    case None -> fail(c, "a call result of type " + showTy(c, e.ty))
+  }
+  if cl.isInstance {
+    emit(c, MCallvirt(methodToken = cl.token))
+  } else {
+    emit(c, MCall(methodToken = cl.token))
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -1257,42 +1338,17 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
-        case Some(cl) -> {
-          val skip = if cl.isInstance { 1 } else { 0 }
-          if cl.params.count + skip != args.count {
-            fail(c, "a call with defaulted or omitted arguments")
-            return
-          }
-          var ai = 0
-          for a in args {
-            match a {
-              case TArgIn(v) -> {
-                match v.ty {
-                  case TPrim(TPUnit) -> fail(c, "a Unit argument")
-                  case _ -> ()
-                }
-                lowerExpr(c, v)
-                if ai >= skip {
-                  match msilTyOf(c.env, v.ty) {
-                    case Some(mt) -> if mt != cl.params[ai - skip] { fail(c, "an argument whose type is not the parameter's") }
-                    case None -> fail(c, "an argument of type " + showTy(c, v.ty))
-                  }
-                }
-              }
-              case _ -> fail(c, "an out or inout argument")
-            }
-            ai = ai + 1
-          }
-          match msilTyOf(c.env, e.ty) {
-            case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type is not the callee's") }
-            case None -> fail(c, "a call result of type " + showTy(c, e.ty))
-          }
-          if cl.isInstance {
-            emit(c, MCallvirt(methodToken = cl.token))
-          } else {
-            emit(c, MCall(methodToken = cl.token))
-          }
-        }
+        case Some(cl) -> lowerKnownCall(c, e, cl, args)
+      }
+    }
+    case Interface(iface, ifaceArgs, method, typeArgs) -> {
+      if ifaceArgs.count > 0 or typeArgs.count > 0 {
+        fail(c, "a call through a generic interface")
+        return
+      }
+      match mapGet(c.env.callees, method.id) {
+        case Some(cl) -> lowerKnownCall(c, e, cl, args)
+        case None -> fail(c, "a call of an interface method the code generator does not know: " + keyOfSym(c, method))
       }
     }
     case _ -> fail(c, "a call of this kind")
@@ -1323,6 +1379,12 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         }
         case TPInt -> match from { case TPChar -> (); case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int") }
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
+      }
+    }
+    case CvUpcast(_) -> {
+      match msilTyOf(c.env, inner.ty) {
+        case Some(MClass(_)) -> lowerExpr(c, inner)
+        case _ -> fail(c, "an upcast of " + showTy(c, inner.ty))
       }
     }
     case _ -> fail(c, "a conversion")
@@ -2530,11 +2592,34 @@ pub func tirTryMethod(
   declName: in String,
   sig: in TirSig,
 ): Option[TirBody] {
+  tryMethodWith(unit, env, owner, declName, sig, false)
+}
+
+/// The seam for the members of an `impl` block of the non-generic type `owner` (D970): as `tirTryMethod`, for the member
+/// `declName` of an impl.
+pub func tirTryImplMethod(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  sig: in TirSig,
+): Option[TirBody] {
+  tryMethodWith(unit, env, owner, declName, sig, true)
+}
+
+func tryMethodWith(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  sig: in TirSig,
+  isImpl: in Bool,
+): Option[TirBody] {
   val label = owner + "." + declName
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match tirMethodKey(key) {
+      case Some(key) -> match (if isImpl { tirImplMethodKey(key) } else { tirMethodKey(key) }) {
         case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
           found.add(f)
         }
