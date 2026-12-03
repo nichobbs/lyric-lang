@@ -19896,7 +19896,7 @@ func registerTirInstanceFns(
             case Some(b) -> if b > sep + 2 {
               val bare = Str.substring(key, sep + 2, b - sep - 2)
               val ipkg = Str.substring(key, 0, sep)
-              if ipkg == "Std.CollectionsHost" and (bare == "newList" or bare == "newListWithCapacity" or bare == "newMap") {
+              if ipkg == "Std.CollectionsHost" and (bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "dictGetKeys" or bare == "dictGetValues") {
                 intrinsics.add(f.sym.id, bare)
               }
               if ipkg == "Std.Collections" and (bare == "mapKeys" or bare == "mapValues" or bare == "mapGet" or bare == "mapSize") {
@@ -20152,7 +20152,7 @@ func tirUnitMaps(
       case None -> ()
       case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
         case Some(n) -> {
-          if n.pkg == "Std.CollectionsHost" and (n.name == "newList" or n.name == "newListWithCapacity" or n.name == "newMap") {
+          if n.pkg == "Std.CollectionsHost" and (n.name == "newList" or n.name == "newListWithCapacity" or n.name == "newMap" or n.name == "dictGetKeys" or n.name == "dictGetValues") {
             intrinsics.add(id, n.name)
           }
           if n.pkg == "Std.Collections" and (n.name == "mapKeys" or n.name == "mapValues") {
@@ -20629,7 +20629,10 @@ func plainStringLiteral(e: in Expr): Option[String] {
 /// initialiser.
 func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
   match mv.init.kind {
-    case EParen(inner) -> foldedNegativeLiteral(ctx, ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg))
+    case EParen(inner) -> foldedNegativeLiteral(
+      ctx,
+      ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg)
+    )
     case EPrefix(op, operand) -> match op {
       case PreNeg -> {
         val scratch: List[NInsn] = newList()
@@ -21331,6 +21334,10 @@ func lowerWithTuples(
             ensureUnionEqOfType(ctx, n.elemTy)
           } else if n.kind == "listEq" {
             ensureListEq(ctx, n.elemTy)
+          } else if n.kind == "mapKeyHash" {
+            ensureMapKeyHash(ctx, n.elemTy)
+          } else if n.kind == "mapKeyEq" {
+            ensureMapKeyEq(ctx, n.elemTy)
           } else if n.kind == "remove" {
             ensureListRemoveValue(ctx, n.elemTy)
           } else if n.kind == "lastIndexOf" {
