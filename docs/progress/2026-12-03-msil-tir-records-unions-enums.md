@@ -5,3 +5,5 @@
 Records declared in other packages, the bundled standard library or a restored package are resolved through the same registries (D963), by one lookup closure shared with the functions of other packages.
 
 `toString` of the scalars and `println` of `Double` and `Float` lower from TIR as the AST lowering renders them (D964: lowercase `true`/`false`, floating point in the invariant culture).
+
+Reads of module-level `val`s (the inlined literals and the static fields) lower from TIR (D965).
