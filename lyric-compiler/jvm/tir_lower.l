@@ -725,6 +725,10 @@ func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 /// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
 /// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
+  // D995: a `Task[T]` handle is an `Object`: a `Future` from a `spawn` in a `scope`, the value itself from one outside.
+  if isTaskTy(t) {
+    return Some(value = objectJvm())
+  }
   match t {
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
       case Some(cls) -> if args.count == 0 {
@@ -773,6 +777,14 @@ func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
   match e.kind {
     case XConvert(CvErase, _) -> Some(value = objectJvm())
     case _ -> jvmTyOf(c.env, e.ty)
+  }
+}
+
+/// Whether `t` is the checker's built-in `Task[T]`.
+func isTaskTy(t: in Ty): Bool {
+  match t {
+    case TNamed(sym, args) -> isBuiltinSymbol(sym) and args.count == 1 and Str.startsWith(renderTy(t), "Task[")
+    case _ -> false
   }
 }
 
@@ -846,13 +858,17 @@ record LCtx {
   /// is replayed before a `return` or a `break` / `continue` that leaves the region, and runs in a catch-all handler that
   /// rethrows.
   fins: List[Fin] = newList()
+  /// The slots of the `ExecutorService`s of the `scope` blocks being lowered, innermost last: a `spawn` submits to the last.
+  execs: List[Int] = newList()
 }
 
 /// A region protected by a finalizer: `cur` is the label opening the current exception-table segment (a replay of the
 /// finalizer splits the range, so the replay itself is not protected by its own handler), `segStarts` and `segEnds`
 /// the closed segments.
 record Fin {
-  body: TExpr
+  /// The finalizer's code, or `None` for a `scope`'s: closing the executor in `execSlot`.
+  body: Option[TExpr]
+  execSlot: Int
   cur: List[String]
   segStarts: List[String]
   segEnds: List[String]
@@ -1676,7 +1692,20 @@ func concatStrings(c: in LCtx): Unit {
 /// `await e`: an `async func` is a synchronous method on the JVM (docs/44: no suspend point), so its call already
 /// leaves the result and awaiting it is that value; a `Task[T]` handle is joined by the package's `__lyric_await`
 /// helper, which the spawn slice brings.
-func lowerAwait(c: in LCtx, inner: in TExpr): Unit {
+func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  if isTaskTy(inner.ty) {
+    lowerExpr(c, inner)
+    emit(
+      c,
+      LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyric_await", params = [objectJvm()], ret = objectJvm())
+    )
+    match jvmTyOf(c.env, e.ty) {
+      case Some(JVoid) -> emit(c, LPop)
+      case Some(jt) -> emitUnerase(c, jt)
+      case None -> fail(c, "an await of a task of " + showTy(c.env, e.ty))
+    }
+    return
+  }
   match inner.ty {
     case TNamed(sym, _) -> if isBuiltinSymbol(sym) { fail(c, "an await of a task handle"); return }
     case _ -> ()
@@ -4509,13 +4538,172 @@ func catchClassOfName(c: in LCtx, name: in String): Option[String] {
   }
 }
 
+/// `spawn e`: inside a `scope`, a `Callable` that evaluates `e` is submitted to the scope's executor and the `Future` is
+/// the handle; outside one `e` runs at once and its value (boxed) is the handle, as on the AST path (D995).
+func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
+  if c.execs.count == 0 {
+    lowerExpr(c, inner)
+    match jvmTyOf(c.env, inner.ty) {
+      case Some(JVoid) -> emit(c, LAconstNull)
+      case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
+      case None -> fail(c, "a spawn of a value of type " + showTy(c.env, inner.ty))
+    }
+    return
+  }
+  val resTy = inner.ty
+  val cls = dottedToPath(c.env.pkg) + "$TirTask$" + toString(c.env.emitted.shapes.count)
+  c.env.emitted.shapes.add("task#" + cls, cls)
+  val bodyCtx = LCtx(
+    env = c.env,
+    fnSym = c.fnSym,
+    retTy = objectJvm(),
+    retTirTy = resTy,
+    insns = newList(),
+    slots = newMap(),
+    slotTys = newMap(),
+    nextSlot = [1],
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    targets = newMap(),
+    lambdaRet = Some(value = resTy)
+  )
+  val fields: List[LClosureCapture] = newList()
+  emitLoad(c, c.execs[c.execs.count - 1], executorJvm())
+  emit(c, LNew(className = cls))
+  emit(c, LDup)
+  val ctorPs: List[JvmType] = newList()
+  val seen: Map[Int, Bool] = newMap()
+  val ids: List[LocalId] = newList()
+  val w = newWalker(
+    { x: TExpr ->
+      match x.kind {
+        case XLocal(l) -> {
+          if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
+            seen.add(l.id, true)
+            ids.add(l)
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { x: TExpr -> x }
+  )
+  walkExpr(w, inner)
+  for id in ids {
+    val slotTy = match mapGet(c.slotTys, id.id) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a spawned local with no slot")
+        return
+      }
+    }
+    if c.refParams.containsKey(id.id) or c.cells.containsKey(id.id) {
+      fail(c, "a spawn that captures an out, inout or by-reference local")
+      return
+    }
+    val fname = "c" + toString(id.id)
+    fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
+    ctorPs.add(slotTy)
+    emitLocalValue(c, id)
+    emit(bodyCtx, LAload(slot = 0))
+    emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
+    declareLocal(bodyCtx, id, slotTy)
+  }
+  emit(c, LInvokespecial(owner = cls, name = "<init>", params = ctorPs, ret = JVoid))
+  emit(
+    c,
+    LInvokeinterface(
+      owner = "java/util/concurrent/ExecutorService",
+      name = "submit",
+      params = [JRef(className = "java/util/concurrent/Callable")],
+      ret = JRef(className = "java/util/concurrent/Future"),
+      argCount = 2
+    )
+  )
+  lowerExpr(bodyCtx, inner)
+  if bodyCtx.failures.count == 0 {
+    trimDeadTail(bodyCtx)
+    if not endsInJump(bodyCtx) {
+      emitResult(bodyCtx, hasValue(inner.ty), inner.ty)
+    }
+  }
+  if bodyCtx.failures.count > 0 {
+    fail(c, bodyCtx.failures[0])
+    return
+  }
+  c.env.emitted.closures.add(
+    LClosure(
+      closureClass = cls,
+      ifaceClass = "java/util/concurrent/Callable",
+      ifaceMethod = "call",
+      captures = fields,
+      methodParams = newList(),
+      methodRet = objectJvm(),
+      bodyInsns = bodyCtx.insns,
+      bodyMaxLocals = bodyCtx.nextSlot[0],
+      extraMethods = newList()
+    )
+  )
+}
+
+/// `scope { body }`: a virtual-thread executor lives in a temporary for the body and is closed on every way out of it
+/// (`close` waits for the spawned tasks); D995.
+func lowerScope(c: in LCtx, body: in TExpr): Unit {
+  val slot = allocTemp(c, executorJvm())
+  emit(
+    c,
+    LInvokestatic(
+      owner = "java/util/concurrent/Executors",
+      name = "newVirtualThreadPerTaskExecutor",
+      params = newList(),
+      ret = executorJvm()
+    )
+  )
+  emitStore(c, slot, executorJvm())
+  c.execs.add(slot)
+  beginExecFin(c, slot)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  endFin(c, None)
+  c.execs.removeAt(c.execs.count - 1)
+}
+
 /// Opens a region protected by the finalizer `body` (a `finally` or a `defer`): D994.
 func beginFin(c: in LCtx, body: in TExpr): Unit {
+  openFin(c, Some(value = body), -1)
+}
+
+/// A region that closes the executor in `execSlot` when it ends (a `scope` block, D995): `close` waits for the tasks.
+func beginExecFin(c: in LCtx, execSlot: in Int): Unit {
+  openFin(c, None, execSlot)
+}
+
+func openFin(c: in LCtx, body: in Option[TExpr], execSlot: in Int): Unit {
   val s = freshLabel(c)
   markLive(c, s)
   emit(c, LLabel(name = s))
   emit(c, LNop)
-  c.fins.add(Fin(body = body, cur = [s], segStarts = newList(), segEnds = newList()))
+  c.fins.add(Fin(body = body, execSlot = execSlot, cur = [s], segStarts = newList(), segEnds = newList()))
+}
+
+func executorJvm(): JvmType {
+  JRef(className = "java/util/concurrent/ExecutorService")
+}
+
+/// The finalizer's code: its body, or the close of a scope's executor.
+func emitFinBody(c: in LCtx, f: in Fin): Unit {
+  match f.body {
+    case Some(b) -> {
+      lowerExpr(c, b)
+      popValue(c, b.ty)
+    }
+    case None -> {
+      emitLoad(c, f.execSlot, executorJvm())
+      emit(c, LInvokeinterface(owner = "java/util/concurrent/ExecutorService", name = "close", params = newList(), ret = JVoid, argCount = 1))
+    }
+  }
 }
 
 /// Runs the finalizer `i` inline.  The exception range is closed first, so an exception the finalizer throws is not caught
@@ -4533,8 +4721,7 @@ func runFin(c: in LCtx, i: in Int, reopen: in Bool): Unit {
     stash.add(c.fins[i])
     c.fins.removeAt(i)
   }
-  lowerExpr(c, f.body)
-  popValue(c, f.body.ty)
+  emitFinBody(c, f)
   for x in stash {
     c.fins.add(x)
   }
@@ -4631,8 +4818,7 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
     emit(c, LLabel(name = handlerL))
     val ex = allocTemp(c, throwable)
     emitStore(c, ex, throwable)
-    lowerExpr(c, f.body)
-    popValue(c, f.body.ty)
+    emitFinBody(c, f)
     emitLoad(c, ex, throwable)
     emit(c, LAthrow)
   }
@@ -4856,7 +5042,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     }
     case TsTry(body, catches, finallyBody) -> lowerTry(c, body, catches, finallyBody)
     case TsDefer(_) -> fail(c, "a defer")
-    case TsScope(_, _) -> fail(c, "a scope")
+    case TsScope(_, body) -> lowerScope(c, body)
     case TsInvariant(_, _) -> fail(c, "a loop invariant")
   }
 }
@@ -4918,7 +5104,8 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
-    case XAwait(inner) -> lowerAwait(c, inner)
+    case XAwait(inner) -> lowerAwait(c, e, inner)
+    case XSpawn(inner) -> lowerSpawn(c, inner)
     case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, sym, typeArgs)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XField(recv, f) -> lowerField(c, e, recv, f)
