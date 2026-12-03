@@ -10,4 +10,4 @@ The builder now converts every element of a slice, array or `List` literal to th
 
 ## Tests
 
-`tir_build_self_test.l`: a `slice[Long]` and a `List[Long]` literal with an `Int` literal element, and an `Int` variable element, hold only `Long` elements.
+`tir_build_self_test.l`: a `slice[Long]` literal with an `Int` literal element and with an `Int` variable element holds only `Long` elements. The JVM sweep's `scripts/ci/jvm-via-tir/collfallbacks.l` (a `List` literal of another element type) now lowers from TIR, so `jvm-via-tir-e2e.sh` no longer expects the "a list literal element" fallback there.

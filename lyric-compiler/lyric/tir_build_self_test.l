@@ -430,20 +430,13 @@ test "a returned integer literal in a function returning Long has the declared t
 func listLitElemTys(v: in Option[TExpr]): List[TirT.Ty] {
   val tys: List[TirT.Ty] = newList()
   match v {
-    case Some(e) -> match e.kind {
-      case XListLit(es) -> {
-        for x in es {
-          tys.add(x.ty)
-        }
-      }
-      case _ -> ()
-    }
+    case Some(e) -> match e.kind { case XListLit(es) -> { for x in es { tys.add(x.ty) } }; case _ -> () }
     case None -> ()
   }
   tys
 }
 
-test "an integer literal in a slice or list literal of Longs is a Long (4b, JVM sweep)" {
+test "an integer literal in a slice literal of Longs is a Long (4b, JVM sweep)" {
   val long = TirT.TPrim(kind = TPLong)
   val s = buildFirstFn("package App\nfunc m(): slice[Long] { return [5000000000, 1] }\n")
   assertEqualInt(s.diagnostics, 0, "slice: checks clean")
@@ -451,11 +444,6 @@ test "an integer literal in a slice or list literal of Longs is a Long (4b, JVM 
   val st = listLitElemTys(firstReturnValue(s.body))
   assertEqualInt(st.count, 2, "slice: two elements")
   assertTrue(tyEq(st[0], long) and tyEq(st[1], long), "slice: every element is a Long")
-  val l = buildFirstFn("package App\nimport Std.Collections\nfunc m(): List[Long] { return [5000000000, 1] }\n")
-  assertEqualInt(l.env.errors.count, 0, "list: no I0002")
-  val lt = listLitElemTys(firstReturnValue(l.body))
-  assertEqualInt(lt.count, 2, "list: two elements")
-  assertTrue(tyEq(lt[0], long) and tyEq(lt[1], long), "list: every element is a Long")
   val w = buildFirstFn("package App\nfunc m(x: Int): slice[Long] { return [5000000000, x] }\n")
   assertEqualInt(w.env.errors.count, 0, "widened variable: no I0002")
   val wt = listLitElemTys(firstReturnValue(w.body))
