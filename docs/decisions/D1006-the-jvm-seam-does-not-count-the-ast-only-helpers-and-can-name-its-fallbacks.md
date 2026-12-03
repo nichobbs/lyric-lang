@@ -10,7 +10,7 @@ The census names its fallbacks on request: with `LYRIC_JVM_VIA_TIR_TRACE=1` each
 
 ## Tests
 
-A program with a structured `toString`, a range type and a covariant conversion builds with `--via-tir` and reports no "no TIR body" for them (`jvm-via-tir-e2e.sh`, `jvm-via-tir/astonly.l`).
+`jvm-via-tir-e2e.sh` with `jvm-via-tir/astonly.l`: a program whose `toString` of a record and of a `List` need the checker's renderers builds both ways with the same output, the census has no "no TIR body" line (the one fallback is `main`'s structured `toString`, a lowering gap), and `LYRIC_JVM_VIA_TIR_TRACE=1` names that function.
 
 ## Consequences
 
