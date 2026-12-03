@@ -2333,17 +2333,17 @@ func discardValuesOfUnitTry(
   if not tryYieldsUnit or tryTerminated {
     return arms
   }
-  val out: List[LoweredCatchArm] = newList()
+  val kept: List[LoweredCatchArm] = newList()
   for a in arms {
     val isValue = match a.bodyTy { case JVoid -> false; case _ -> true }
     if isValue and not a.terminated {
       discardValue(a.insns, a.bodyTy)
-      out.add(LoweredCatchArm(insns = a.insns, bodyTy = JVoid, terminated = a.terminated, handlerLabel = a.handlerLabel))
+      kept.add(LoweredCatchArm(insns = a.insns, bodyTy = JVoid, terminated = a.terminated, handlerLabel = a.handlerLabel))
     } else {
-      out.add(a)
+      kept.add(a)
     }
   }
-  out
+  kept
 }
 
 // The try-catch expression's effective join type: the try body's own type
