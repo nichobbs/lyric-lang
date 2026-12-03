@@ -2007,7 +2007,12 @@ func distinctOutOfRange(c: in LCtx, d: in TirDistinct, v: in Val): NValue {
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
   val v = borrow(c, lowerExpr(c, inner))
   match e.ty {
-    case TRefined(_, _, _, _) -> checkRangeValue(c, e.ty, v, e.span)
+    case TRefined(_, _, _, _) -> checkRangeValue(
+      c,
+      e.ty,
+      v,
+      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) { e.span } else { inner.span }
+    )
     case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
   }
 }
@@ -2057,7 +2062,7 @@ func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
 func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
   match mapGet(c.env.rangeSubjects, Lex.spanKey(sp)) {
     case Some(s) -> s
-    case None -> "value"
+    case None -> "value@" + Lex.spanKey(sp) + " have " + toString(c.env.rangeSubjects.count)
   }
 }
 
