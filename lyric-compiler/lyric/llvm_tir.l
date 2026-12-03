@@ -2014,7 +2014,7 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
 
 /// `v` checked against the inline range type `ty` (a type that is no range passes through): the panic names the
 /// subject the checker recorded at `sp`.
-func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Span): Val {
+func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
   match ty {
     case TRefined(u, lo, hi, inclusive) -> {
       if isFloatTy(u) {
@@ -2054,7 +2054,7 @@ func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Span): Val {
   }
 }
 
-func rangeSubjectOf(c: in LCtx, sp: in Span): String {
+func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
   match mapGet(c.env.rangeSubjects, Lex.spanKey(sp)) {
     case Some(s) -> s
     case None -> "value"
@@ -7504,7 +7504,7 @@ func assignRef(c: in LCtx, slot: in Slot, op: in AssignKind, value: in TExpr): V
 
 /// `x = e` and `x op= e` on a cell: a local's slot, a by-reference parameter's pointer or a
 /// heap record's field.  A reference is replaced (the new value owned, the old one released).
-func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, value: in TExpr, sp: in Span): Val {
+func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, value: in TExpr, sp: in Lex.Span): Val {
   if isRefN(slot.ty) {
     return assignRef(c, slot, op, value)
   }
@@ -7555,7 +7555,7 @@ func lowerListSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, 
   unitVal()
 }
 
-func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr, sp: in Span): Val {
+func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr, sp: in Lex.Span): Val {
   match op {
     case AkSet -> ()
     case _ -> match place.kind {
