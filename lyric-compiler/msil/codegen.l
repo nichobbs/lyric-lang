@@ -37153,7 +37153,21 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         TirLower.ExNone
                       }
                     }
-                    case None -> TirLower.ExNone
+                    case None -> {
+                      // A module-level `val`: an inlined literal, or a static field of the package's class.
+                      val constKey = tn.pkg + "/" + tn.name
+                      val staticKey = tn.pkg + "." + tn.name
+                      match mapGet(cctx.constValues, constKey) {
+                        case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
+                        case None -> match mapGet(cctx.staticValTokens, staticKey) {
+                          case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
+                            case Some(mt) -> TirLower.ExGlobal(inlined = 0, isInlined = false, token = tok, ty = mt)
+                            case None -> TirLower.ExNone
+                          }
+                          case None -> TirLower.ExNone
+                        }
+                      }
+                    }
                   }
                 }
                 case None -> TirLower.ExNone

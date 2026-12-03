@@ -84,6 +84,8 @@ pub record TirLowerEnv {
 pub union TirExtern {
   case ExCallee(target: TirCallee)
   case ExRecord(layout: TirRecord)
+  /// A module-level `val`: an inlined literal (`isInlined`, `inlined`) or a static field (`token`) of MSIL type `ty`.
+  case ExGlobal(inlined: Int, isInlined: Bool, token: Int, ty: MsilType)
   case ExNone
 }
 
@@ -1965,6 +1967,40 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
   emit(c, MNewobj(ctorToken = r.ctor))
 }
 
+func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty]): Unit {
+  if typeArgs.count > 0 {
+    fail(c, "a read of a generic module value")
+    return
+  }
+  val want = match msilTyOf(c.env, e.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a module value of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  match c.env.externOf(sym.id) {
+    case ExGlobal(v, inl, tok, ty) -> {
+      if ty != want {
+        fail(c, "a module value whose type is not the registered one")
+        return
+      }
+      if inl {
+        match want {
+          case MInt -> emit(c, MLdcI4(v = v))
+          case MChar -> emit(c, MLdcI4(v = v))
+          case MBool -> emit(c, MLdcI4(v = v))
+          case MLong -> emit(c, MLdcI8(v = v.toLong()))
+          case _ -> fail(c, "an inlined module value of type " + showTy(c, e.ty))
+        }
+      } else {
+        emit(c, MLdsfld(fieldToken = tok))
+      }
+    }
+    case _ -> fail(c, "a module value the code generator does not know: " + keyOfSym(c, sym))
+  }
+}
+
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
     return
@@ -1989,6 +2025,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
+    case XGlobal(sym, typeArgs) -> lowerGlobal(c, e, sym, typeArgs)
     case XField(recv, f) -> lowerField(c, e, recv, f)
     case XCopy(base, updates) -> lowerCopy(c, e, base, updates)
     case _ -> fail(c, "expression " + exprKindName(e))
