@@ -70,3 +70,5 @@ check_fixture enums "4 of 4" 'red\ngreen\nred\ntrue\nfalse\ntrue\nexit 0\n'
 check_fixture xpkg "3 of 3" 'a/b\n9\n4\nexit 0\n'
 # A record declared in the bundled standard library, built and read (D963).
 check_fixture xrecords "4 of 4" 'k=v\nstring\nexit 0\n'
+# `toString` of each scalar, interpolation of numbers, `println` of floating point (D964).
+check_fixture tostring "7 of 7" '7,-7\n5000000000\ntruefalse\nq\n1.5/2.25\nn=3 s=x half=1.5\n3.14\n0.30000000000000004\n10000000000\nexit 0\n'
