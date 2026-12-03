@@ -2479,6 +2479,11 @@ func showHelpersIn(
       case None -> ()
     }
   }
+  if tirVerifyIrEnabled() {
+    Console.error(
+      "TIR show helpers: " + pb.pkg.name + " can write " + toString(byKey.count) + " of " + toString(requests.count)
+    )
+  }
   if byKey.count == 0 {
     return none
   }
@@ -2527,7 +2532,7 @@ func showHelpersIn(
 func findFnByName(pb: in TirBuild.PackageBuild, name: in String): Option[SymbolId] {
   for f in pb.pkg.funcs {
     match mapGet(pb.names, f.sym.id) {
-      case Some(k) -> if Str.endsWith(k, "|" + name) or k == name {
+      case Some(k) -> if Str.endsWith(k, "::" + name + "()") {
         return Some(value = f.sym)
       }
       case None -> ()
