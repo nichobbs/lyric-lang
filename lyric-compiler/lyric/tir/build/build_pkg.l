@@ -406,7 +406,7 @@ func foldModuleInit(t: in TExpr): TExpr {
             t
           }
           case XLit(TLFloat(x)) -> if signedNumericTy(t.ty) {
-            TExpr(id = t.id, ty = t.ty, span = t.span, kind = XLit(lit = TLFloat(value = 0.0 - x)))
+            TExpr(id = t.id, ty = t.ty, span = t.span, kind = XLit(lit = TLFloat(value = x * (0.0 - 1.0))))
           } else {
             t
           }

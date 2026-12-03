@@ -2160,6 +2160,15 @@ test "a literal module value is one literal of the declared type (D1035)" {
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
 }
 
+test "a negated zero float literal keeps its sign (D1035)" {
+  val c = censusOf("package App\nval Z: Double = -0.0\nfunc f(): Int { 0 }\n")
+  assertEqualInt(c.pkg.vals.count, 1, "listed")
+  match c.pkg.vals[0].init.kind {
+    case XLit(TLFloat(x)) -> assertTrue(1.0 / x < 0.0, "the literal is negative zero")
+    case _ -> assertTrue(false, "a float literal")
+  }
+}
+
 test "a destructuring module val is counted, not listed (D1035)" {
   val c = censusOf("package App\nval (a, b) = (1, 2)\nval c = 3\nfunc f(): Int { c }\n")
   assertEqualInt(c.pkg.vals.count, 1, "only the single-name val")
