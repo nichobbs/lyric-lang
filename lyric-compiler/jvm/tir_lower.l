@@ -1264,6 +1264,9 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
       case TPrim(TPUInt) -> emit(c, LIconst(v = v.toInt()))
       case TPrim(TPLong) -> emit(c, LLconst(v = v))
       case TPrim(TPULong) -> emit(c, LLconst(v = v))
+      case TPrim(TPNat) -> emit(c, LLconst(v = v))
+      // A `Byte` is the unsigned value in an `int`.
+      case TPrim(TPByte) -> emit(c, LIconst(v = v.and(255).toInt()))
       case TPrim(TPDouble) -> emit(c, LDconst(v = v.toDouble()))
       case TPrim(TPFloat) -> emit(c, LFconst(v = v.toDouble()))
       case _ -> fail(c, "an integer literal of type " + showTy(c.env, e.ty))
@@ -2282,6 +2285,15 @@ func emitNewPrimArray(c: in LCtx, el: in JvmType): Unit {
   }
 }
 
+/// The value of `x` where an array element of JVM type `el` is wanted: a value the erasure pass marked `CvErase` (an element
+/// written into an erased slot) is lowered as it is, the typed array holds it unboxed.
+func lowerArrayElem(c: in LCtx, x: in TExpr): Unit {
+  match x.kind {
+    case XConvert(CvErase, inner) -> lowerExpr(c, inner)
+    case _ -> lowerExpr(c, x)
+  }
+}
+
 /// An array literal of a primitive element: `new T[n]`, each element stored at its index.
 func lowerArrayLit(c: in LCtx, el: in JvmType, elems: in List[TExpr]): Unit {
   emit(c, LIconst(v = elems.count))
@@ -2290,7 +2302,7 @@ func lowerArrayLit(c: in LCtx, el: in JvmType, elems: in List[TExpr]): Unit {
   for x in elems {
     emit(c, LDup)
     emit(c, LIconst(v = i))
-    lowerExpr(c, x)
+    lowerArrayElem(c, x)
     emit(c, arrayStoreInsn(el))
     i = i + 1
   }
@@ -4157,6 +4169,16 @@ func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
 /// `CvErase` and `CvUnerase` (D931): the value of the node's type crosses an erased `Object` slot.  A primitive is
 /// boxed on the way in and checked and unboxed on the way out, a reference is cast to the class of its type on the way out.
 func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Unit {
+  // The read of an element of a typed primitive array is already the unboxed value: nothing to unerase.
+  if not erase {
+    match inner.kind {
+      case XIndex(recv, _, IkArray) -> if isSome(primArrayElemOf(recv.ty)) {
+        lowerExpr(c, inner)
+        return
+      }
+      case _ -> ()
+    }
+  }
   lowerExpr(c, inner)
   match jvmTyOf(c.env, e.ty) {
     case None -> fail(c, "an erased value of type " + showTy(c.env, e.ty))
@@ -4440,7 +4462,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           }
           lowerExpr(c, recv)
           lowerExpr(c, idx)
-          lowerExpr(c, value)
+          lowerArrayElem(c, value)
           emit(c, arrayStoreInsn(el))
         }
         case None -> fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
