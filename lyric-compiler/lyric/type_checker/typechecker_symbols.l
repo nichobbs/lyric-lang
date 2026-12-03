@@ -2383,6 +2383,22 @@ pub func symTableFuncSymOf(tbl: in SymbolTable, fn: in FunctionDecl): Option[Sym
   None
 }
 
+/// `symTableFuncSymOf` for a function of the package `pkg`: when the table holds the items of other packages as well
+/// (a package built after its dependencies sees them), a function of another package with the same name and the same
+/// position in its file (two packages written alike) is not the function (D1036).  A `pkg` that declares no such
+/// function leaves the answer to `symTableFuncSymOf`.
+pub func symTableFuncSymOfIn(tbl: in SymbolTable, pkg: in String, fn: in FunctionDecl): Option[SymbolId] {
+  for s in symTableTryFindAllNamed(tbl, fn.name) {
+    match s.kind {
+      case DKFunc(decl) -> if s.originPackage == pkg and spanKey(decl.span) == spanKey(fn.span) {
+        return Some(value = internDefPath(tbl.interner, funcDefPath(s.originPackage, s.name, decl.params)))
+      }
+      case _ -> ()
+    }
+  }
+  symTableFuncSymOf(tbl, fn)
+}
+
 // The symbol named `name` when no scope judges the lookup (a synthesised
 // contract surface, or no package being checked): the checked package's own
 // first, else the newest registration.
