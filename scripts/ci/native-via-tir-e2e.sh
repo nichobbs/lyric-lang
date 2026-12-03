@@ -1283,6 +1283,22 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/gu_tir.ll" lyric-rt/
 diff -u "$work/gu_tir.out" "$work/gu_asan.out"
 echo "generic interface impl for a generic union under AddressSanitizer: clean"
 
+# Type arguments spelled through an alias (`Box[Meters]`, `List[Label]`, `Option[Meters]`) name the same instances as the
+# underlying type (docs/70 phase 4a, #9370 item 5): every function from TIR, the same output from both paths.
+aisrc=scripts/ci/native-via-tir/aliasinst.l
+"$lyric_bin" build --target native --no-via-tir "$aisrc" -o "$work/ai_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$aisrc" -o "$work/ai_tir" 2> "$work/ai_census.txt" >/dev/null
+cat "$work/ai_census.txt"
+"$work/ai_ast" > "$work/ai_ast.out"
+"$work/ai_tir" > "$work/ai_tir.out"
+diff -u "$work/ai_ast.out" "$work/ai_tir.out"
+printf '6\nab!\n7\n9\n' | diff -u - "$work/ai_tir.out"
+grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/ai_census.txt" || {
+  echo "::error::expected every function of aliasinst.l to be lowered from TIR"
+  exit 1
+}
+echo "alias type arguments: ok"
+
 # A by-value record (all-scalar fields) used as an interface it implements (#9477): copied into a `__box<R>` the
 # interface value owns, whose vtable slots are thunks.  Plain and generic interfaces, called through the interface and
 # on the record, an inherited default; every function lowered from TIR, the same output from both paths, then
