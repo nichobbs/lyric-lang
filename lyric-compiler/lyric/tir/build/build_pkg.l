@@ -391,6 +391,49 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
   )
 }
 
+/// A module value's initialiser with a widened or negated literal as one literal of the declared type (`val N: Long =
+/// 5`, `val M: Int = -3`), which a backend takes as a constant without an instruction (D1035).  Anything else is as
+/// it was built.
+func foldModuleInit(t: in TExpr): TExpr {
+  match t.kind {
+    case XConvert(CvWiden(_), inner) -> match inner.kind { case XLit(_) -> literalAtType(inner, t.ty); case _ -> t }
+    case XCall(Intrinsic(IoNeg), args) -> if args.count == 1 {
+      match args[0] {
+        case TArgIn(v) -> match foldModuleInit(v).kind {
+          case XLit(TLInt(n)) -> if signedNumericTy(t.ty) and n > 0 {
+            TExpr(id = t.id, ty = t.ty, span = t.span, kind = XLit(lit = TLInt(value = 0 - n)))
+          } else {
+            t
+          }
+          case XLit(TLFloat(x)) -> if signedNumericTy(t.ty) {
+            TExpr(id = t.id, ty = t.ty, span = t.span, kind = XLit(lit = TLFloat(value = 0.0 - x)))
+          } else {
+            t
+          }
+          case _ -> t
+        }
+        case _ -> t
+      }
+    } else {
+      t
+    }
+    case _ -> t
+  }
+}
+
+func signedNumericTy(t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> match k {
+      case TPInt -> true
+      case TPLong -> true
+      case TPFloat -> true
+      case TPDouble -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 /// The module-level `val`s and `const`s of `file` as typed declarations (D1035), in declaration order.  An initialiser
 /// is built where no function is, converted to the declared type; a binding that is not one name (a destructuring
 /// `val`) or whose initialiser does not build is left out and counted, never an error: a backend keeps lowering it from
@@ -442,7 +485,8 @@ func buildModuleVals(
         env.generics.add(GenericContext(params = newList(), owners = newList(), stackDepths = newList()))
         val sym = symTableInternDefPath(tbl, topDefPath(pkg, name))
         match buildInitAt(env, it.span, ann, ix) {
-          case Some(t) -> {
+          case Some(t0) -> {
+            val t = foldModuleInit(t0)
             if env.errors.count == 0 {
               res.add(
                 TModuleVal(
