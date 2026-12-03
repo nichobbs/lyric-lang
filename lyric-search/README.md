@@ -81,7 +81,10 @@ interface call; that is harmless, not a workaround.
   refresh and Meilisearch's task queue and attribute declarations
   (`scripts/ci/search-conformance.sh`, dotnet and the JVM). It found that the
   Elasticsearch backend did not wait for a refresh, so `index`, `indexBatch` and
-  `delete` now send `refresh=wait_for`. What the fakes cannot prove is listed in
+  `delete` now send `refresh=wait_for`, so each write returns once it is
+  searchable, which can take up to the index's refresh interval (about one
+  second by default): a loop of single `index` calls is slower than one
+  `indexBatch`. What the fakes cannot prove is listed in
   `lyric-conformance/README.md`.
 * A gated integration test (`tests/search_tests.l`, "integration: live round
   trip...") performs connect, createIndex, index, search, delete and
