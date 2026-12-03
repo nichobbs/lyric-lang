@@ -1,3 +1,5 @@
 # MSIL lowers records, unions, enums and calls of other packages from TIR (docs/70 phase 4c, D962)
 
 `Msil.TirLower` lowers non-generic records (construction, field reads, `.copy`, record patterns), non-generic unions with their case patterns, enums as ordinals and calls of functions of other packages from TIR behind `lyric build --target dotnet --via-tir` (D962). The class, constructor, field and callee tokens come from the registries the AST lowering filled, handed to the lowering as a linkage table; a type or callee the registries do not have, or have with other MSIL types, is a counted fallback. `scripts/ci/msil-via-tir/{records,unions,enums,xpkg}.l` run both ways in `msil-via-tir-e2e.sh`.
+
+Records declared in other packages, the bundled standard library or a restored package are resolved through the same registries (D963), by one lookup closure shared with the functions of other packages.

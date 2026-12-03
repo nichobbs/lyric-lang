@@ -68,3 +68,5 @@ check_fixture unions "5 of 5" '27\n20\n15\n0\nbig circle\ncircle\nsquare\nrect\n
 check_fixture enums "4 of 4" 'red\ngreen\nred\ntrue\nfalse\ntrue\nexit 0\n'
 # Calls of functions of the bundled standard library (D961).
 check_fixture xpkg "3 of 3" 'a/b\n9\n4\nexit 0\n'
+# A record declared in the bundled standard library, built and read (D963).
+check_fixture xrecords "4 of 4" 'k=v\nstring\nexit 0\n'
