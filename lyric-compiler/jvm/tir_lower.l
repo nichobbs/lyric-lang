@@ -873,6 +873,9 @@ record LCtx {
   /// In a lambda body: the lambda's result type.  The body returns an `Object` (the closure ABI), so a value returned is
   /// boxed and a `Unit` is `null`.
   lambdaRet: Option[Ty] = None
+  /// The `Unit` locals, by local id.  A `Unit` is a value on the AST path (D271); here it has no slot and nothing to read:
+  /// the initializer and each assignment are lowered for their effects, a read leaves nothing, as every `Unit` expression.
+  unitLocals: Map[Int, Bool] = newMap()
 }
 
 record LoopLabels {
@@ -4116,6 +4119,16 @@ func popValue(c: in LCtx, t: in Ty): Unit {
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   match place.kind {
     case PlLocal(l) -> {
+      if c.unitLocals.containsKey(l.id) {
+        match op {
+          case AkSet -> {
+            requireSameTy(c, value.ty, place.ty, "an assignment")
+            lowerExpr(c, value)
+          }
+          case _ -> fail(c, "a compound assignment to a Unit local")
+        }
+        return
+      }
       val slot = match mapGet(c.slots, l.id) {
         case Some(s) -> s
         case None -> {
@@ -4299,11 +4312,11 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       }
       requireSameTy(c, init.ty, decl.ty, "a binding")
       lowerExpr(c, init)
-      // A `Unit` local is a value on the AST path (D271), which the TIR lowering does not materialise.
+      // A `Unit` local is a value on the AST path (D271); here it has no slot (`LCtx.unitLocals`).
       if not hasValue(init.ty) {
         match init.ty {
           case TPrim(TPUnit) -> {
-            fail(c, "a Unit local")
+            c.unitLocals.add(decl.id.id, true)
             return
           }
           case _ -> ()
@@ -4850,6 +4863,20 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           return
         }
       }
+      match jt {
+        case JVoid -> {
+          match init {
+            case Some(i) -> {
+              requireSameTy(c, i.ty, decl.ty, "a var initializer")
+              lowerExpr(c, i)
+            }
+            case None -> ()
+          }
+          c.unitLocals.add(decl.id.id, true)
+          return
+        }
+        case _ -> ()
+      }
       match init {
         case Some(i) -> {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
@@ -4986,17 +5013,22 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   }
   match e.kind {
     case XLit(lit) -> lowerLit(c, e, lit)
-    case XLocal(l) -> match mapGet(c.slots, l.id) {
-      case Some(s) -> match mapGet(c.refParams, l.id) {
-        case Some(elem) -> emitRefParamGet(c, s, elem)
-        case None -> if c.cells.containsKey(l.id) {
-          emitCellGet(c, s, match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt })
-        } else {
-          val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
-          emitLoad(c, s, t)
-        }
+    case XLocal(l) -> {
+      if c.unitLocals.containsKey(l.id) {
+        return
       }
-      case None -> fail(c, "a read of a local with no slot")
+      match mapGet(c.slots, l.id) {
+        case Some(s) -> match mapGet(c.refParams, l.id) {
+          case Some(elem) -> emitRefParamGet(c, s, elem)
+          case None -> if c.cells.containsKey(l.id) {
+            emitCellGet(c, s, match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt })
+          } else {
+            val t = match mapGet(c.slotTys, l.id) { case Some(t) -> t; case None -> JInt }
+            emitLoad(c, s, t)
+          }
+        }
+        case None -> fail(c, "a read of a local with no slot")
+      }
     }
     case XCall(callee, args) -> {
       lowerCall(c, e, callee, args)
