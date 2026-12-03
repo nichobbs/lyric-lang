@@ -432,7 +432,29 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         }
       }
     }
+    case TExtern(host) -> match listElemTy(env, t) {
+      case Some(el) -> Some(value = MConcreteList(elemTy = el))
+      case None -> None
+    }
     case _ -> msilOfTy(t)
+  }
+}
+
+/// The element type of a host `List[T]` (`System.Collections.Generic.List`1`), when `T` has an MSIL type that is not `Unit`.
+func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TExtern(host) -> {
+      if host.name == "System.Collections.Generic.List`1" and host.args.count == 1 {
+        match msilTyOf(env, host.args[0]) {
+          case Some(MVoid) -> None
+          case Some(el) -> Some(value = el)
+          case None -> None
+        }
+      } else {
+        None
+      }
+    }
+    case _ -> None
   }
 }
 
@@ -997,7 +1019,76 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
   }
 }
 
+/// The `List` members the builder records by name (`List.count`, `List.add`, ...): the `List<T>` calls of the AST lowering.
+/// True when `name` is one and was lowered.
+func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "List.") or vals.count == 0 {
+    return false
+  }
+  val el = match listElemTy(c.env, vals[0].ty) {
+    case Some(el) -> el
+    case None -> return false
+  }
+  val m = Str.substring(name, 5)
+  if m == "count" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, MListOp(op = LoGetCount, elemTy = el))
+    return true
+  }
+  if m == "add" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, el, vals[1])
+    emit(c, MListOp(op = LoAdd, elemTy = el))
+    return true
+  }
+  if m == "add" and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    lowerElem(c, el, vals[2])
+    emit(c, MListOp(op = LoInsert, elemTy = el))
+    return true
+  }
+  if m == "set" and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    lowerElem(c, el, vals[2])
+    emit(c, MListOp(op = LoSetItem, elemTy = el))
+    return true
+  }
+  if m == "contains" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, el, vals[1])
+    emit(c, MListOp(op = LoContains, elemTy = el))
+    return true
+  }
+  if m == "removeAt" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    emit(c, MListOp(op = LoRemoveAt, elemTy = el))
+    return true
+  }
+  false
+}
+
+/// Lowers `v` as an element of a `List` whose element type is `el`: its type must be the element type.
+func lowerElem(c: in LCtx, el: in MsilType, v: in TExpr): Unit {
+  match msilTyOf(c.env, v.ty) {
+    case Some(t) -> if t != el {
+      fail(c, "a list element whose type is not the list's")
+      return
+    }
+    case None -> {
+      fail(c, "a list element of type " + showTy(c, v.ty))
+      return
+    }
+  }
+  lowerExpr(c, v)
+}
+
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if lowerListBuiltin(c, name, vals) {
+    return
+  }
   if (name == "toString" or Str.endsWith(name, ".toString")) and vals.count == 1 {
     lowerToString(c, vals[0])
     return
@@ -1131,6 +1222,15 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
+      if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newList") {
+        match listElemTy(c.env, e.ty) {
+          case Some(el) -> {
+            emit(c, MListOp(op = LoCtor, elemTy = el))
+            return
+          }
+          case None -> ()
+        }
+      }
       if typeArgs.count > 0 {
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
@@ -1816,7 +1916,10 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         inclusive,
         body
       )
-      case _ -> fail(c, "a for loop over " + showTy(c, iter.ty))
+      case _ -> match listElemTy(c.env, iter.ty) {
+        case Some(el) -> lowerForList(c, label, pat, iter, el, body)
+        case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+      }
     }
     case TsThrow(_) -> fail(c, "a throw")
     case TsTry(_, _, _) -> fail(c, "a try")
@@ -2061,6 +2164,113 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
   }
 }
 
+func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  val el = match listElemTy(c.env, e.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "a list literal of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  emit(c, MListOp(op = LoCtor, elemTy = el))
+  for v in elems {
+    emit(c, MDup)
+    lowerElem(c, el, v)
+    emit(c, MListOp(op = LoAdd, elemTy = el))
+  }
+}
+
+func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
+  match how {
+    case IkList -> {
+      val el = match listElemTy(c.env, recv.ty) {
+        case Some(el) -> el
+        case None -> {
+          fail(c, "an index of " + showTy(c, recv.ty))
+          return
+        }
+      }
+      match idx.ty {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a list index that is not an Int")
+          return
+        }
+      }
+      match msilTyOf(c.env, e.ty) {
+        case Some(t) -> if t != el {
+          fail(c, "a list element read whose type is not the list's")
+          return
+        }
+        case None -> {
+          fail(c, "a list element read of type " + showTy(c, e.ty))
+          return
+        }
+      }
+      lowerExpr(c, recv)
+      lowerExpr(c, idx)
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+    }
+    case _ -> fail(c, "an index of this kind")
+  }
+}
+
+/// `for x in list { body }`: the list is read once, then each element by index, as the AST lowering's loop does.
+func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, el: in MsilType, body: in TExpr): Unit {
+  val listTy = match msilTyOf(c.env, iter.ty) { case Some(t) -> t; case None -> return }
+  val listSlot = newLocal(c, listTy)
+  val idx = newLocal(c, MInt)
+  lowerExpr(c, iter)
+  emit(c, MStloc(slot = listSlot))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = idx))
+  val head = freshLabel(c)
+  val cont = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont))
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdloc(slot = listSlot))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MBrGe(label = done))
+  match pat.kind {
+    case TpWild -> ()
+    case TpBind(decl, None) -> {
+      match msilTyOf(c.env, decl.ty) {
+        case Some(t) -> if t != el {
+          fail(c, "a for loop variable whose type is not the list's")
+          return
+        }
+        case None -> {
+          fail(c, "a for loop variable of type " + showTy(c, decl.ty))
+          return
+        }
+      }
+      val ix = declareLocal(c, decl.id, el)
+      emit(c, MLdloc(slot = listSlot))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emit(c, MStloc(slot = ix))
+    }
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  c.targets.add(cont, true)
+  emit(c, MLabel(id = cont))
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = idx))
+  emit(c, MBr(label = head))
+  target(c, head)
+  emit(c, MLabel(id = done))
+  c.loops.removeAt(c.loops.count - 1)
+}
+
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
     return
@@ -2084,6 +2294,8 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
+    case XListLit(elems) -> lowerListLit(c, e, elems)
+    case XIndex(recv, idx, how) -> lowerIndex(c, e, recv, idx, how)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XGlobal(sym, typeArgs) -> lowerGlobal(c, e, sym, typeArgs)
     case XField(recv, f) -> lowerField(c, e, recv, f)
