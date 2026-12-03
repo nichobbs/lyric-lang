@@ -20031,9 +20031,15 @@ func registerTirInstanceFns(
                   for sk in order {
                     match mapGet(sigs, sk) {
                       case Some(sg) -> if f.isAsync {
-                        // An async instance is called through its AST copy's name; the copy stays the body.
-                        if sg.isAsync and not asyncFns.containsKey(f.sym.id) {
-                          asyncFns.add(f.sym.id, sg.irName)
+                        // An async instance is called through its AST copy's name, and its own TIR body replaces the copy's
+                        // (D1077): the coroutine lowering is the one a non-generic `async func` takes.
+                        if sg.isAsync {
+                          if not asyncFns.containsKey(f.sym.id) {
+                            asyncFns.add(f.sym.id, sg.irName)
+                          }
+                          if not instFns.containsKey(sk) {
+                            instFns.add(sk, f)
+                          }
                         }
                       } else if not sg.isAsync {
                         if not fnNames.containsKey(f.sym.id) {
