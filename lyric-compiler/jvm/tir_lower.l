@@ -778,6 +778,22 @@ func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
   }
 }
 
+/// Whether `t` is applied to a value argument (`Ring[3]`).
+func hasLenArg(t: in Ty): Bool {
+  match t {
+    case TNamed(_, args) -> {
+      for a in args {
+        match a {
+          case TLen(_) -> return true
+          case _ -> ()
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
+}
+
 func objectJvm(): JvmType {
   JRef(className = "java/lang/Object")
 }
@@ -3283,8 +3299,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                     case Some(info) -> if info.cls != cl.owner {
                       fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
                     } else if info.applied {
-                      // A generic application is an `Object` on the stack.
-                      emit(c, LCheckcast(className = cl.owner))
+                      // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
+                      // the AST path, not the one class `cl.owner` names.
+                      if hasLenArg(v.ty) {
+                        fail(c, "a receiver of a type with a value argument: " + showTy(c.env, v.ty))
+                      } else {
+                        emit(c, LCheckcast(className = cl.owner))
+                      }
                     }
                     case None -> ()
                   }
