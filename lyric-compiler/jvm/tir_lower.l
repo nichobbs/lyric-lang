@@ -3999,13 +3999,7 @@ func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
       emit(c, ub)
       // A boxed `Byte` is the signed `java.lang.Byte` `LBoxByte` narrowed it to; the canonical form of a `Byte` value is the
       // unsigned 0..255 in an int, so the unboxed value is masked (D1024, docs/59 section 4.3).
-      match jt {
-        case JByte -> {
-          emit(c, LIconst(v = 255))
-          emit(c, LIand)
-        }
-        case _ -> ()
-      }
+      maskIfByte(c, jt)
     }
     case None -> match jt {
       case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }

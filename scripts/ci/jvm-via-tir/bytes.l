@@ -70,6 +70,19 @@ func utf8Total(s: in String): Int {
   t
 }
 
+val TOP: Byte = 255u8
+
+func throughStatic(): Int {
+  TOP.toInt() + (if TOP == 255u8 { 1000 } else { 0 })
+}
+
+func throughCell(): Int {
+  var b: Byte = 200u8
+  val f = { -> b.toInt() }
+  b = 250u8
+  f() + b.toInt()
+}
+
 func main(): Int {
   Console.println(toString(throughSlice()))
   Console.println(toString(sliceCompare()))
@@ -79,5 +92,7 @@ func main(): Int {
   Console.println(toString(throughRecord()))
   Console.println(toString(throughCall()))
   Console.println(toString(utf8Total("h\u{e9}")))
+  Console.println(toString(throughStatic()))
+  Console.println(toString(throughCell()))
   0
 }
