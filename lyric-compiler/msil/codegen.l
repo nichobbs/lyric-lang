@@ -37166,12 +37166,26 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
               case Some(n) -> {
-                val reg = n.pkg + "." + n.name + "/" + toString(n.arity)
+                val bare = n.pkg + "." + n.name
+                // A function of the build or the standard library is registered under `<fqn>/<arity>`; a restored
+                // one only under `<fqn>`, with its scalar parameters recorded as `object` for the AST path's own
+                // coercions: its real parameter types are in `restoredFuncParamTypes`.
+                val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) { bare + "/" + toString(n.arity) } else { bare }
                 match mapGet(cctx.funcTokens, reg) {
-                  case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
-                    case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
-                      case Some(rt) -> TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = ps, ret = rt))
-                      case None -> TirLower.ExNone
+                  case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
+                    case Some(rt) -> {
+                      val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
+                        case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
+                        case None -> mapGet(cctx.funcParamTypes, reg)
+                      }
+                      match ps {
+                        case Some(pts) -> if pts.count == n.arity {
+                          TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = pts, ret = rt))
+                        } else {
+                          TirLower.ExNone
+                        }
+                        case None -> TirLower.ExNone
+                      }
                     }
                     case None -> TirLower.ExNone
                   }
