@@ -1,0 +1,1688 @@
+//! tir_lower.l - Msil.TirLower: the MSIL backend lowers TIR (docs/70 phase 4c, D961).
+//!
+//! `lowerTirFunction(env, fn, sig)` turns one `TFnDecl` into the body of the `MFunc` the AST lowering would have
+//! produced, reading every type from `TExpr.ty` and every callee from the linkage table in `env`.  It looks up no name
+//! and infers no type.  A function it does not cover returns `Err(TirFallback)` and keeps the AST lowering's `MFunc`;
+//! the reason is counted (`TirCensus`) and printed by the build.  The code generator owns the ABI: the signature the
+//! AST lowering gave the function (`TirSig`) is the signature of the lowered one, and a TIR function whose parameter
+//! or result types do not map to it is refused, so a function lowered from TIR and one lowered from the AST call each
+//! other freely.
+//!
+//! Slice 1 covers scalar functions: `Bool`, `Int`, `Long`, `Float`, `Double`, `Char` and `String` parameters, locals and
+//! results, the arithmetic (checked as D163 says), comparison and logic of those types, `if`, `match` on scalar
+//! patterns, `while`, `loop`, `for` over ranges, `break`, `continue`, `return`, widening conversions, assignment to
+//! locals, direct calls of the unit's functions, string concatenation and `println`.
+package Msil.TirLower
+
+import Std.Core
+import Std.Collections
+import Std.String as Str
+import Std.Environment as Environment
+import Lyric.Symbols
+import Lyric.Tir
+import Msil.Lowering
+
+/// Why a function stayed on the AST path.
+pub record TirFallback {
+  sym: SymbolId
+  reason: String
+}
+
+/// How a callee is invoked: the MethodDef token and the signature the AST lowering registered for it.
+pub record TirCallee {
+  token: Int
+  params: List[MsilType]
+  ret: MsilType
+}
+
+/// The runtime tokens the lowering emits by itself, taken from the code generator's context.
+pub record TirTokens {
+  writeLineStr: Int
+  writeLineInt: Int
+  writeLineLong: Int
+  writeLineChar: Int
+  writeStr: Int
+  concat2: Int
+  objectStaticEquals: Int
+  stringCompareOrdinal: Int
+  exceptionCtor: Int
+}
+
+/// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
+/// runtime tokens, the user-string heap and the DefPath key of each symbol.
+pub record TirLowerEnv {
+  pkg: String
+  callees: Map[Int, TirCallee]
+  tokens: TirTokens
+  internString: (String) -> Int
+  keys: Map[Int, String]
+  keyOf: (Int) -> Option[String]
+  contractsElaborated: Bool
+  checkedArith: Bool
+}
+
+/// The signature the AST lowering gave a function, which the lowered one must have.
+pub record TirSig {
+  params: List[MsilType]
+  ret: MsilType
+}
+
+/// A lowered function body: the instructions and the types of the locals after the parameters.
+pub record TirBody {
+  insns: List[MInsn]
+  locals: List[MsilType]
+}
+
+/// What came of lowering a unit's functions from TIR.
+pub record TirCensus {
+  lowered: List[String]
+  fallbacks: List[String]
+}
+
+pub func newTirCensus(): TirCensus {
+  TirCensus(lowered = newList(), fallbacks = newList())
+}
+
+/// A package's built TIR as one unit of the code generator.
+pub record TirUnitInput {
+  pkg: TPackage
+  names: Map[Int, String]
+  census: TirCensus
+  keyOf: (Int) -> Option[String]
+  contractsElaborated: Bool
+  /// Whether `+`, `-`, `*` and unary `-` on `Int` and `Long` panic on overflow (D163: a user package not marked as
+  /// wrapping); false wraps (the standard library).
+  checkedArith: Bool
+}
+
+/// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
+pub record TirFnName {
+  pkg: String
+  name: String
+  arity: Int
+  /// Whether the key names an instance of a generic function (`name[Int]`).
+  isInstance: Bool
+}
+
+/// Whether the MSIL TIR lowering is on: `lyric build --target dotnet --via-tir` sets `LYRIC_MSIL_VIA_TIR=1`.
+pub func viaTirRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") == "1"
+}
+
+/// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
+/// most frequent first.
+pub func tirCensusLines(c: in TirCensus): List[String] {
+  val total = c.lowered.count + c.fallbacks.count
+  val lines: List[String] = newList()
+  lines.add("msil via-TIR: " + toString(c.lowered.count) + " of " + toString(total) + " functions lowered from TIR")
+  val counts: Map[String, Int] = newMap()
+  val order: List[String] = newList()
+  for f in c.fallbacks {
+    val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
+    match mapGet(counts, reason) {
+      case Some(n) -> counts.add(reason, n + 1)
+      case None -> {
+        counts.add(reason, 1)
+        order.add(reason)
+      }
+    }
+  }
+  var remaining = order.count
+  val emitted: Map[String, Bool] = newMap()
+  while remaining > 0 {
+    var best = ""
+    var bestN = -1
+    for r in order {
+      if not emitted.containsKey(r) {
+        val n = match mapGet(counts, r) { case Some(x) -> x; case None -> 0 }
+        if n > bestN {
+          best = r
+          bestN = n
+        }
+      }
+    }
+    emitted.add(best, true)
+    lines.add("  fallback: " + best + " x " + toString(bestN))
+    remaining = remaining - 1
+  }
+  lines
+}
+
+func paramCount(params: in String): Int {
+  if params.length == 0 {
+    return 0
+  }
+  var depth = 0
+  var n = 1
+  var i = 0
+  while i < params.length {
+    val ch = params[i]
+    if ch == '[' or ch == '(' {
+      depth = depth + 1
+    } else if ch == ']' or ch == ')' {
+      depth = depth - 1
+    } else if ch == ',' and depth == 0 {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+/// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
+/// type's body, an `impl` member or anything else.
+pub func tirTopLevelFn(key: in String): Option[TirFnName] {
+  match Str.indexOf(key, "::") {
+    case None -> None
+    case Some(sep) -> {
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "(") {
+        case None -> None
+        case Some(open) -> {
+          val head = Str.substring(rest, 0, open)
+          if Str.contains(head, "::") or Str.contains(head, "[") or not Str.endsWith(rest, ")") {
+            return None
+          }
+          val params = Str.substring(rest, open + 1, rest.length - open - 2)
+          Some(
+            value = TirFnName(
+              pkg = Str.substring(key, 0, sep),
+              name = head,
+              arity = paramCount(params),
+              isInstance = false
+            )
+          )
+        }
+      }
+    }
+  }
+}
+
+record LoopLabels {
+  label: Option[String]
+  breakLabel: Int
+  continueLabel: Int
+}
+
+record LCtx {
+  env: TirLowerEnv
+  fnSym: SymbolId
+  retTy: MsilType
+  retTirTy: Ty
+  insns: List[MInsn]
+  locals: List[MsilType]
+  /// A parameter's index by local id.
+  params: Map[Int, Int]
+  /// A local's index (among the locals after the parameters) by local id.
+  localIx: Map[Int, Int]
+  slotTys: Map[Int, MsilType]
+  nextLabel: List[Int]
+  failures: List[String]
+  loops: List[LoopLabels]
+  /// Whether control cannot reach the next instruction (after a return, a throw or a jump).
+  dead: List[Bool]
+  /// The labels some emitted jump targets.
+  targets: Map[Int, Bool]
+}
+
+func fail(c: in LCtx, reason: in String): Unit {
+  if c.failures.count == 0 {
+    c.failures.add(reason)
+  }
+}
+
+func freshLabel(c: in LCtx): Int {
+  val n = c.nextLabel[0]
+  c.nextLabel[0] = n + 1
+  n
+}
+
+func isDead(c: in LCtx): Bool {
+  c.dead[0]
+}
+
+func target(c: in LCtx, label: in Int): Unit {
+  c.targets.add(label, true)
+}
+
+func emit(c: in LCtx, i: in MInsn): Unit {
+  c.insns.add(i)
+  match i {
+    case MRet -> {
+      c.dead[0] = true
+    }
+    case MThrow -> {
+      c.dead[0] = true
+    }
+    case MBr(l) -> {
+      target(c, l)
+      c.dead[0] = true
+    }
+    case MBrTrue(l) -> target(c, l)
+    case MBrFalse(l) -> target(c, l)
+    case MBrEq(l) -> target(c, l)
+    case MBrNe(l) -> target(c, l)
+    case MBrLt(l) -> target(c, l)
+    case MBrGt(l) -> target(c, l)
+    case MBrLe(l) -> target(c, l)
+    case MBrGe(l) -> target(c, l)
+    case MLabel(l) -> {
+      if c.dead[0] and c.targets.containsKey(l) {
+        c.dead[0] = false
+      }
+    }
+    case _ -> ()
+  }
+}
+
+/// A label emitted before any jump to it (a loop's head) is live only if control falls into it.
+func emitBackLabel(c: in LCtx, label: in Int): Unit {
+  c.insns.add(MLabel(id = label))
+}
+
+func showTy(c: in LCtx, t: in Ty): String {
+  match t {
+    case TNamed(sym, _) -> match c.env.keyOf(sym.id) {
+      case Some(k) -> k
+      case None -> "#" + toString(sym.id)
+    }
+    case _ -> renderTy(t)
+  }
+}
+
+/// The MSIL type of a scalar `Ty`; `Unit` and `Never` are `MVoid`.
+pub func msilOfTy(t: in Ty): Option[MsilType] {
+  match t {
+    case TPrim(k) -> match k {
+      case TPBool -> Some(value = MBool)
+      case TPInt -> Some(value = MInt)
+      case TPLong -> Some(value = MLong)
+      case TPDouble -> Some(value = MDouble)
+      case TPFloat -> Some(value = MFloat)
+      case TPChar -> Some(value = MChar)
+      case TPString -> Some(value = MString)
+      case TPUnit -> Some(value = MVoid)
+      case _ -> None
+    }
+    case TNever -> Some(value = MVoid)
+    case _ -> None
+  }
+}
+
+func hasValue(t: in Ty): Bool {
+  match t {
+    case TPrim(TPUnit) -> false
+    case TNever -> false
+    case _ -> true
+  }
+}
+
+func exprMsil(c: in LCtx, e: in TExpr): Option[MsilType] {
+  match msilOfTy(e.ty) {
+    case Some(t) -> Some(value = t)
+    case None -> {
+      fail(c, "a value of type " + showTy(c, e.ty))
+      None
+    }
+  }
+}
+
+func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
+  match t {
+    case TPrim(k) -> match k {
+      case TPBool -> Some(value = k)
+      case TPInt -> Some(value = k)
+      case TPLong -> Some(value = k)
+      case TPDouble -> Some(value = k)
+      case TPFloat -> Some(value = k)
+      case TPChar -> Some(value = k)
+      case TPString -> Some(value = k)
+      case _ -> {
+        fail(c, what + " on " + renderTy(t))
+        None
+      }
+    }
+    case _ -> {
+      fail(c, what + " on " + showTy(c, t))
+      None
+    }
+  }
+}
+
+func requireSameTy(c: in LCtx, actual: in Ty, expected: in Ty, what: in String): Unit {
+  if not tyEq(actual, expected) {
+    fail(c, what + " whose type is not the destination's")
+  }
+}
+
+func newLocal(c: in LCtx, t: in MsilType): Int {
+  c.locals.add(t)
+  c.locals.count - 1
+}
+
+func declareLocal(c: in LCtx, id: in LocalId, t: in MsilType): Int {
+  val ix = newLocal(c, t)
+  c.localIx.add(id.id, ix)
+  c.slotTys.add(id.id, t)
+  ix
+}
+
+func emitPanicMessage(c: in LCtx, msg: in String): Unit {
+  emit(c, MLdStr(token = c.env.internString(msg)))
+  emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
+  emit(c, MThrow)
+}
+
+func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
+  match lit {
+    case TLInt(v) -> match e.ty {
+      case TPrim(TPInt) -> emit(c, MLdcI4(v = v.toInt()))
+      case TPrim(TPLong) -> emit(c, MLdcI8(v = v))
+      case _ -> fail(c, "an integer literal of type " + showTy(c, e.ty))
+    }
+    case TLFloat(v) -> match e.ty {
+      case TPrim(TPDouble) -> emit(c, MLdcR8(v = v))
+      case TPrim(TPFloat) -> emit(c, MLdcR4(v = v))
+      case _ -> fail(c, "a float literal of type " + showTy(c, e.ty))
+    }
+    case TLChar(cp) -> emit(c, MLdcI4(v = cp))
+    case TLBool(b) -> emit(c, MLdcI4(v = if b { 1 } else { 0 }))
+    case TLString(s) -> emit(c, MLdStr(token = c.env.internString(s)))
+    case TLUnit -> ()
+  }
+}
+
+func isCheckedKind(k: in TPrimKind): Bool {
+  match k {
+    case TPInt -> true
+    case TPLong -> true
+    case _ -> false
+  }
+}
+
+func isCheckedOp(op: in IntrinsicOp): Bool {
+  match op {
+    case IoAdd -> true
+    case IoSub -> true
+    case IoMul -> true
+    case _ -> false
+  }
+}
+
+func zeroOf(k: in TPrimKind): MInsn {
+  match k {
+    case TPLong -> MLdcI8(v = 0i64)
+    case _ -> MLdcI4(v = 0)
+  }
+}
+
+func opWord(op: in IntrinsicOp): String {
+  match op {
+    case IoAdd -> "addition"
+    case IoSub -> "subtraction"
+    case _ -> "multiplication"
+  }
+}
+
+func typeName(k: in TPrimKind): String {
+  match k {
+    case TPLong -> "Long"
+    case _ -> "Int"
+  }
+}
+
+/// `a op b` on `Int` or `Long` with D163's overflow panic: both operands are on the stack.  The wrapping result is
+/// computed and tested, as the AST path's rewrite does (`contract_elaborator/overflow.l`).
+func lowerCheckedArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  val ty = match k { case TPLong -> MLong; case _ -> MInt }
+  val long = match k { case TPLong -> true; case _ -> false }
+  val msg = "arithmetic overflow: " + typeName(k) + " " + opWord(op)
+  val b = newLocal(c, ty)
+  val a = newLocal(c, ty)
+  emit(c, MStloc(slot = b))
+  emit(c, MStloc(slot = a))
+  val ok = freshLabel(c)
+  match op {
+    case IoMul -> if not long {
+      // The product in 64 bits cannot overflow; it is checked against the `Int` range.
+      val w = newLocal(c, MLong)
+      emit(c, MLdloc(slot = a))
+      emit(c, MConvI8)
+      emit(c, MLdloc(slot = b))
+      emit(c, MConvI8)
+      emit(c, MMul)
+      emit(c, MStloc(slot = w))
+      emit(c, MLdloc(slot = w))
+      emit(c, MLdcI8(v = 0i64 - 2147483648i64))
+      emit(c, MClt)
+      emit(c, MLdloc(slot = w))
+      emit(c, MLdcI8(v = 2147483647i64))
+      emit(c, MCgt)
+      emit(c, MOr)
+      emit(c, MBrFalse(label = ok))
+      emitPanicMessage(c, msg)
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = w))
+      emit(c, MConvI4)
+    } else {
+      val r = newLocal(c, MLong)
+      val failL = freshLabel(c)
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdloc(slot = b))
+      emit(c, MMul)
+      emit(c, MStloc(slot = r))
+      // `-1 * MinValue` overflows without a wrong quotient the division check could see.
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdcI8(v = 0i64 - 1i64))
+      emit(c, MCeq)
+      emit(c, MLdloc(slot = b))
+      emit(c, MLdcI8(v = 0i64 - 9223372036854775807i64 - 1i64))
+      emit(c, MCeq)
+      emit(c, MAnd)
+      emit(c, MBrTrue(label = failL))
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdcI8(v = 0i64))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = ok))
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdcI8(v = 0i64 - 1i64))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = ok))
+      emit(c, MLdloc(slot = r))
+      emit(c, MLdloc(slot = a))
+      emit(c, MDiv)
+      emit(c, MLdloc(slot = b))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = ok))
+      emit(c, MLabel(id = failL))
+      emitPanicMessage(c, msg)
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = r))
+    }
+    case _ -> {
+      val r = newLocal(c, ty)
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdloc(slot = b))
+      match op {
+        case IoAdd -> emit(c, MAdd)
+        case _ -> emit(c, MSub)
+      }
+      emit(c, MStloc(slot = r))
+      // add: (a ^ r) & (b ^ r) < 0; sub: (a ^ b) & (a ^ r) < 0.
+      match op {
+        case IoAdd -> {
+          emit(c, MLdloc(slot = a))
+          emit(c, MLdloc(slot = r))
+          emit(c, MXor)
+          emit(c, MLdloc(slot = b))
+          emit(c, MLdloc(slot = r))
+          emit(c, MXor)
+        }
+        case _ -> {
+          emit(c, MLdloc(slot = a))
+          emit(c, MLdloc(slot = b))
+          emit(c, MXor)
+          emit(c, MLdloc(slot = a))
+          emit(c, MLdloc(slot = r))
+          emit(c, MXor)
+        }
+      }
+      emit(c, MAnd)
+      emit(c, zeroOf(k))
+      emit(c, MClt)
+      emit(c, MBrFalse(label = ok))
+      emitPanicMessage(c, msg)
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = r))
+    }
+  }
+}
+
+func lowerCheckedNeg(c: in LCtx, k: in TPrimKind): Unit {
+  val ty = match k { case TPLong -> MLong; case _ -> MInt }
+  val a = newLocal(c, ty)
+  emit(c, MStloc(slot = a))
+  val ok = freshLabel(c)
+  emit(c, MLdloc(slot = a))
+  match k {
+    case TPLong -> emit(c, MLdcI8(v = 0i64 - 9223372036854775807i64 - 1i64))
+    case _ -> emit(c, MLdcI4(v = 0 - 2147483647 - 1))
+  }
+  emit(c, MCeq)
+  emit(c, MBrFalse(label = ok))
+  emitPanicMessage(c, "arithmetic overflow: " + typeName(k) + " negation")
+  emit(c, MLabel(id = ok))
+  emit(c, MLdloc(slot = a))
+  emit(c, MNeg)
+}
+
+/// The arithmetic instruction of `op` on the operands on the stack.
+func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  val floating = match k { case TPDouble -> true; case TPFloat -> true; case _ -> false }
+  val integer = match k { case TPInt -> true; case TPLong -> true; case _ -> false }
+  if integer and c.env.checkedArith and isCheckedOp(op) {
+    lowerCheckedArith(c, k, op)
+    return
+  }
+  match op {
+    case IoAdd -> if floating or integer { emit(c, MAdd) } else { fail(c, "addition on " + renderTy(TPrim(kind = k))) }
+    case IoSub -> if floating or integer { emit(c, MSub) } else { fail(c, "subtraction on " + renderTy(TPrim(kind = k))) }
+    case IoMul -> if floating or integer { emit(c, MMul) } else { fail(c, "multiplication on " + renderTy(TPrim(kind = k))) }
+    case IoDiv -> if floating or integer { emit(c, MDiv) } else { fail(c, "division on " + renderTy(TPrim(kind = k))) }
+    case IoMod -> if floating or integer { emit(c, MRem) } else { fail(c, "remainder on " + renderTy(TPrim(kind = k))) }
+    case IoBitAnd -> if integer { emit(c, MAnd) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
+    case IoBitOr -> if integer { emit(c, MOr) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
+    case IoBitXor -> if integer { emit(c, MXor) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
+    case _ -> fail(c, "an arithmetic operator")
+  }
+  // A `Float` operation is computed in at least 32 bits and rounded back, as the AST path does.
+  match k {
+    case TPFloat -> emit(c, MConvR4)
+    case _ -> ()
+  }
+}
+
+func isOrdering(op: in IntrinsicOp): Bool {
+  match op {
+    case IoLt -> true
+    case IoLte -> true
+    case IoGt -> true
+    case IoGte -> true
+    case _ -> false
+  }
+}
+
+/// The comparison of the two operands on the stack, leaving a `Bool`.
+func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  val floating = match k { case TPDouble -> true; case TPFloat -> true; case _ -> false }
+  match k {
+    case TPString -> {
+      match op {
+        case IoEq -> emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+        case IoNeq -> {
+          emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+          emit(c, MLdcI4(v = 1))
+          emit(c, MXor)
+        }
+        case _ -> {
+          emit(c, MCall(methodToken = c.env.tokens.stringCompareOrdinal))
+          emit(c, MLdcI4(v = 0))
+          match op {
+            case IoLt -> emit(c, MClt)
+            case IoGt -> emit(c, MCgt)
+            case IoLte -> {
+              emit(c, MCgt)
+              emit(c, MLdcI4(v = 1))
+              emit(c, MXor)
+            }
+            case _ -> {
+              emit(c, MClt)
+              emit(c, MLdcI4(v = 1))
+              emit(c, MXor)
+            }
+          }
+        }
+      }
+    }
+    case _ -> match op {
+      case IoEq -> emit(c, MCeq)
+      case IoNeq -> {
+        emit(c, MCeq)
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      case IoLt -> emit(c, MClt)
+      case IoGt -> emit(c, MCgt)
+      // `a <= b` is `!(a > b)`; on floating point `cgt.un` is "greater or unordered", so NaN compares false.
+      case IoLte -> {
+        if floating { emit(c, MCgt_Un) } else { emit(c, MCgt) }
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      case IoGte -> {
+        if floating { emit(c, MClt_Un) } else { emit(c, MClt) }
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      case _ -> fail(c, "a comparison operator")
+    }
+  }
+}
+
+func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
+  if vals.count != 2 {
+    fail(c, "a malformed binary operator")
+    return
+  }
+  val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
+  if not tyEq(vals[0].ty, vals[1].ty) {
+    fail(c, "an operator on operands of different types")
+    return
+  }
+  if not compare {
+    match k {
+      case TPString -> match op {
+        case IoAdd -> {
+          lowerExpr(c, vals[0])
+          lowerExpr(c, vals[1])
+          emit(c, MCall(methodToken = c.env.tokens.concat2))
+        }
+        case _ -> fail(c, "an arithmetic operator on String")
+      }
+      case TPBool -> fail(c, "an arithmetic operator on Bool")
+      case TPChar -> fail(c, "an arithmetic operator on Char")
+      case _ -> {
+        lowerExpr(c, vals[0])
+        lowerExpr(c, vals[1])
+        lowerArith(c, k, op)
+      }
+    }
+    return
+  }
+  val ordered = isOrdering(op)
+  match k {
+    case TPBool -> if ordered {
+      fail(c, "an ordering of Bool")
+      return
+    }
+    case _ -> ()
+  }
+  lowerExpr(c, vals[0])
+  lowerExpr(c, vals[1])
+  lowerCompare(c, k, op)
+}
+
+func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if vals.count == 0 {
+    if name == "println" {
+      emit(c, MLdStr(token = c.env.internString("")))
+      emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
+    } else {
+      fail(c, "a print with no argument")
+    }
+    return
+  }
+  if vals.count != 1 {
+    fail(c, "a malformed " + name)
+    return
+  }
+  val v = vals[0]
+  val k = match primOf(c, v.ty, name) { case Some(k) -> k; case None -> return }
+  if name == "println" {
+    lowerExpr(c, v)
+    match k {
+      case TPString -> emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
+      case TPInt -> emit(c, MCall(methodToken = c.env.tokens.writeLineInt))
+      case TPLong -> emit(c, MCall(methodToken = c.env.tokens.writeLineLong))
+      case TPChar -> emit(c, MCall(methodToken = c.env.tokens.writeLineChar))
+      case TPBool -> {
+        // Lowercase "true" and "false", not `Console.WriteLine(bool)`'s (#5552).
+        val falseL = freshLabel(c)
+        val afterL = freshLabel(c)
+        emit(c, MBrFalse(label = falseL))
+        emit(c, MLdStr(token = c.env.internString("true")))
+        emit(c, MBr(label = afterL))
+        emit(c, MLabel(id = falseL))
+        c.dead[0] = false
+        emit(c, MLdStr(token = c.env.internString("false")))
+        emit(c, MLabel(id = afterL))
+        c.dead[0] = false
+        emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
+      }
+      case _ -> fail(c, "println of " + renderTy(v.ty))
+    }
+  } else if name == "print" {
+    match k {
+      case TPString -> {
+        lowerExpr(c, v)
+        emit(c, MCall(methodToken = c.env.tokens.writeStr))
+      }
+      case _ -> fail(c, "print of " + renderTy(v.ty))
+    }
+  }
+}
+
+/// The instruction of a numeric conversion method (`x.toLong()`), as the AST lowering emits it.
+func convBuiltin(name: in String): Option[MInsn] {
+  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" {
+    Some(value = MConvI8)
+  } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" {
+    Some(value = MConvR8)
+  } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" {
+    Some(value = MConvR4)
+  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" {
+    Some(value = MConvI4)
+  } else {
+    None
+  }
+}
+
+func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if name == "println" or name == "print" {
+    lowerPrint(c, name, vals)
+  } else if name == "panic" {
+    if vals.count == 1 and isStringTy(vals[0].ty) {
+      lowerExpr(c, vals[0])
+      emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
+      emit(c, MThrow)
+    } else {
+      fail(c, "a malformed panic")
+    }
+  } else if name == "assert" {
+    // `if not cond { panic(msg) }`, as the AST lowering of `assert` has it.
+    if vals.count != 2 or not isStringTy(vals[1].ty) {
+      fail(c, "an assert that is not given a condition and a message")
+      return
+    }
+    val okL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    emit(c, MBrTrue(label = okL))
+    lowerExpr(c, vals[1])
+    emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
+    emit(c, MThrow)
+    emit(c, MLabel(id = okL))
+  } else {
+    match convBuiltin(name) {
+      case None -> fail(c, "the builtin " + name)
+      case Some(i) -> {
+        if vals.count != 1 {
+          fail(c, "a malformed " + name)
+          return
+        }
+        lowerExpr(c, vals[0])
+        emit(c, i)
+      }
+    }
+  }
+}
+
+func isStringTy(t: in Ty): Bool {
+  match t {
+    case TPrim(TPString) -> true
+    case _ -> false
+  }
+}
+
+func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[TArg]): Unit {
+  val vals: List[TExpr] = newList()
+  for a in args {
+    match a {
+      case TArgIn(v) -> vals.add(v)
+      case _ -> fail(c, "an out or inout argument of an intrinsic")
+    }
+  }
+  if c.failures.count > 0 {
+    return
+  }
+  match op {
+    case IoNot -> {
+      if vals.count != 1 {
+        fail(c, "a malformed not")
+        return
+      }
+      lowerExpr(c, vals[0])
+      emit(c, MLdcI4(v = 1))
+      emit(c, MXor)
+    }
+    case IoNeg -> {
+      if vals.count != 1 {
+        fail(c, "a malformed negation")
+        return
+      }
+      val k = match primOf(c, vals[0].ty, "negation") { case Some(k) -> k; case None -> return }
+      // `-2147483648` is the literal negated: there is no `Int.MIN` value to negate with a check.
+      val folded = match vals[0].kind {
+        case XLit(TLInt(v)) -> match k {
+          case TPInt -> {
+            emit(c, MLdcI4(v = (0 - v).toInt()))
+            true
+          }
+          case TPLong -> {
+            emit(c, MLdcI8(v = 0 - v))
+            true
+          }
+          case _ -> false
+        }
+        case _ -> false
+      }
+      if folded {
+        return
+      }
+      lowerExpr(c, vals[0])
+      match k {
+        case TPInt -> if c.env.checkedArith { lowerCheckedNeg(c, k) } else { emit(c, MNeg) }
+        case TPLong -> if c.env.checkedArith { lowerCheckedNeg(c, k) } else { emit(c, MNeg) }
+        case TPDouble -> emit(c, MNeg)
+        case TPFloat -> emit(c, MNeg)
+        case _ -> fail(c, "negation of " + renderTy(vals[0].ty))
+      }
+    }
+    case IoAdd -> lowerBinary(c, vals, op, false)
+    case IoSub -> lowerBinary(c, vals, op, false)
+    case IoMul -> lowerBinary(c, vals, op, false)
+    case IoDiv -> lowerBinary(c, vals, op, false)
+    case IoMod -> lowerBinary(c, vals, op, false)
+    case IoBitAnd -> lowerBinary(c, vals, op, false)
+    case IoBitOr -> lowerBinary(c, vals, op, false)
+    case IoBitXor -> lowerBinary(c, vals, op, false)
+    case IoEq -> lowerBinary(c, vals, op, true)
+    case IoNeq -> lowerBinary(c, vals, op, true)
+    case IoLt -> lowerBinary(c, vals, op, true)
+    case IoLte -> lowerBinary(c, vals, op, true)
+    case IoGt -> lowerBinary(c, vals, op, true)
+    case IoGte -> lowerBinary(c, vals, op, true)
+    case IoBuiltin(name) -> lowerBuiltin(c, name, vals)
+    case _ -> fail(c, "an intrinsic operator")
+  }
+}
+
+func keyOfSym(c: in LCtx, sym: in SymbolId): String {
+  match c.env.keyOf(sym.id) {
+    case Some(k) -> k
+    case None -> "#" + toString(sym.id)
+  }
+}
+
+func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
+  match callee {
+    case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
+    case Direct(sym, typeArgs) -> {
+      if typeArgs.count > 0 {
+        fail(c, "a call of a generic function: " + keyOfSym(c, sym))
+        return
+      }
+      match e.ty {
+        case TNever -> {
+          fail(c, "a call that never returns")
+          return
+        }
+        case _ -> ()
+      }
+      match mapGet(c.env.callees, sym.id) {
+        case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
+        case Some(cl) -> {
+          if cl.params.count != args.count {
+            fail(c, "a call with defaulted or omitted arguments")
+            return
+          }
+          var ai = 0
+          for a in args {
+            match a {
+              case TArgIn(v) -> {
+                lowerExpr(c, v)
+                match msilOfTy(v.ty) {
+                  case Some(mt) -> if mt != cl.params[ai] {
+                    fail(c, "an argument whose type is not the parameter's")
+                  }
+                  case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+                }
+              }
+              case _ -> fail(c, "an out or inout argument")
+            }
+            ai = ai + 1
+          }
+          match msilOfTy(e.ty) {
+            case Some(rt) -> if rt != cl.ret {
+              fail(c, "a call whose result type is not the callee's")
+            }
+            case None -> fail(c, "a call result of type " + showTy(c, e.ty))
+          }
+          emit(c, MCall(methodToken = cl.token))
+        }
+      }
+    }
+    case _ -> fail(c, "a call of this kind")
+  }
+}
+
+func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
+  match kind {
+    case CvWiden(to) -> {
+      val from = match primOf(c, inner.ty, "a widening") { case Some(k) -> k; case None -> return }
+      lowerExpr(c, inner)
+      match to {
+        case TPLong -> match from {
+          case TPInt -> emit(c, MConvI8)
+          case TPChar -> emit(c, MConvI8)
+          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Long")
+        }
+        case TPDouble -> match from {
+          case TPInt -> emit(c, MConvR8)
+          case TPLong -> emit(c, MConvR8)
+          case TPFloat -> emit(c, MConvR8)
+          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Double")
+        }
+        case TPFloat -> match from {
+          case TPInt -> emit(c, MConvR4)
+          case TPLong -> emit(c, MConvR4)
+          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Float")
+        }
+        case TPInt -> match from {
+          case TPChar -> ()
+          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int")
+        }
+        case _ -> fail(c, "a widening to " + renderTy(e.ty))
+      }
+    }
+    case _ -> fail(c, "a conversion")
+  }
+}
+
+func lowerIf(c: in LCtx, e: in TExpr, cond: in TExpr, thenB: in TExpr, elseB: in Option[TExpr]): Unit {
+  val elseL = freshLabel(c)
+  val endL = freshLabel(c)
+  lowerExpr(c, cond)
+  emit(c, MBrFalse(label = elseL))
+  lowerExpr(c, thenB)
+  match elseB {
+    case None -> {
+      if hasValue(thenB.ty) {
+        fail(c, "an if with a value and no else")
+      }
+      emit(c, MLabel(id = elseL))
+    }
+    case Some(eb) -> {
+      if not isDead(c) {
+        emit(c, MBr(label = endL))
+      }
+      emit(c, MLabel(id = elseL))
+      lowerExpr(c, eb)
+      emit(c, MLabel(id = endL))
+      if hasValue(e.ty) {
+        if not (hasValue(thenB.ty) or isNever(thenB.ty)) or not (hasValue(eb.ty) or isNever(eb.ty)) {
+          fail(c, "an if whose branches do not both have a value")
+        }
+      }
+    }
+  }
+}
+
+func isNever(t: in Ty): Bool {
+  match t {
+    case TNever -> true
+    case _ -> false
+  }
+}
+
+func lowerShort(c: in LCtx, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit {
+  match op {
+    case ShAnd -> {
+      val falseL = freshLabel(c)
+      val afterL = freshLabel(c)
+      lowerExpr(c, lhs)
+      emit(c, MBrFalse(label = falseL))
+      lowerExpr(c, rhs)
+      emit(c, MBrFalse(label = falseL))
+      emit(c, MLdcI4(v = 1))
+      emit(c, MBr(label = afterL))
+      emit(c, MLabel(id = falseL))
+      emit(c, MLdcI4(v = 0))
+      emit(c, MLabel(id = afterL))
+      c.dead[0] = false
+    }
+    case ShOr -> {
+      val trueL = freshLabel(c)
+      val afterL = freshLabel(c)
+      lowerExpr(c, lhs)
+      emit(c, MBrTrue(label = trueL))
+      lowerExpr(c, rhs)
+      emit(c, MBrTrue(label = trueL))
+      emit(c, MLdcI4(v = 0))
+      emit(c, MBr(label = afterL))
+      emit(c, MLabel(id = trueL))
+      emit(c, MLdcI4(v = 1))
+      emit(c, MLabel(id = afterL))
+      c.dead[0] = false
+    }
+    case _ -> fail(c, "a short-circuit operator")
+  }
+}
+
+func popValue(c: in LCtx, t: in Ty): Unit {
+  if hasValue(t) and not isDead(c) {
+    emit(c, MPop)
+  }
+}
+
+func loadLocal(c: in LCtx, id: in LocalId): Unit {
+  match mapGet(c.params, id.id) {
+    case Some(p) -> emit(c, MLdarg(slot = p))
+    case None -> match mapGet(c.localIx, id.id) {
+      case Some(ix) -> emit(c, MLdloc(slot = ix))
+      case None -> fail(c, "a read of a local with no slot")
+    }
+  }
+}
+
+func storeLocal(c: in LCtx, id: in LocalId): Unit {
+  match mapGet(c.params, id.id) {
+    case Some(p) -> emit(c, MStarg(slot = p))
+    case None -> match mapGet(c.localIx, id.id) {
+      case Some(ix) -> emit(c, MStloc(slot = ix))
+      case None -> fail(c, "an assignment to a local with no slot")
+    }
+  }
+}
+
+func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
+  match place.kind {
+    case PlLocal(id) -> {
+      requireSameTy(c, value.ty, place.ty, "an assignment")
+      match op {
+        case AkSet -> {
+          lowerExpr(c, value)
+          storeLocal(c, id)
+        }
+        case _ -> {
+          val k = match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+          val iop = match op {
+            case AkAdd -> IoAdd
+            case AkSub -> IoSub
+            case AkMul -> IoMul
+            case AkDiv -> IoDiv
+            case _ -> IoMod
+          }
+          match k {
+            case TPString -> match op {
+              case AkAdd -> {
+                loadLocal(c, id)
+                lowerExpr(c, value)
+                emit(c, MCall(methodToken = c.env.tokens.concat2))
+                storeLocal(c, id)
+              }
+              case _ -> fail(c, "a compound assignment on String")
+            }
+            case TPBool -> fail(c, "a compound assignment on Bool")
+            case TPChar -> fail(c, "a compound assignment on Char")
+            case _ -> {
+              loadLocal(c, id)
+              lowerExpr(c, value)
+              lowerArith(c, k, iop)
+              storeLocal(c, id)
+            }
+          }
+        }
+      }
+    }
+    case _ -> fail(c, "an assignment to a place that is not a local")
+  }
+}
+
+/// Tests the scalar pattern `pat` against the value in local `slot` (of MSIL type `t`), jumping to `onFail` when it does
+/// not match; binds what it binds.
+func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail: in Int): Unit {
+  match pat.kind {
+    case TpWild -> ()
+    case TpBind(decl, inner) -> {
+      match inner {
+        case Some(ip) -> lowerPatTest(c, ip, slot, t, onFail)
+        case None -> ()
+      }
+      match msilOfTy(decl.ty) {
+        case Some(mt) -> if mt != t {
+          fail(c, "a binding whose type is not the scrutinee's")
+          return
+        }
+        case None -> {
+          fail(c, "a binding of type " + showTy(c, decl.ty))
+          return
+        }
+      }
+      val ix = declareLocal(c, decl.id, t)
+      emit(c, MLdloc(slot = slot))
+      emit(c, MStloc(slot = ix))
+    }
+    case TpLit(lit) -> {
+      emit(c, MLdloc(slot = slot))
+      match lit {
+        case TLInt(v) -> match t {
+          case MInt -> emit(c, MLdcI4(v = v.toInt()))
+          case MLong -> emit(c, MLdcI8(v = v))
+          case _ -> fail(c, "an integer pattern on " + renderTy(pat.ty))
+        }
+        case TLChar(cp) -> emit(c, MLdcI4(v = cp))
+        case TLBool(b) -> emit(c, MLdcI4(v = if b { 1 } else { 0 }))
+        case TLString(s) -> emit(c, MLdStr(token = c.env.internString(s)))
+        case _ -> fail(c, "a pattern literal")
+      }
+      match t {
+        case MString -> {
+          emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+          emit(c, MBrFalse(label = onFail))
+        }
+        case MDouble -> fail(c, "a float pattern")
+        case MFloat -> fail(c, "a float pattern")
+        case _ -> emit(c, MBrNe(label = onFail))
+      }
+    }
+    case TpRange(lo, hi, inclusive) -> {
+      match t {
+        case MInt -> ()
+        case MLong -> ()
+        case MChar -> ()
+        case _ -> {
+          fail(c, "a range pattern on " + renderTy(pat.ty))
+          return
+        }
+      }
+      // lo <= x
+      emit(c, MLdloc(slot = slot))
+      pushRangeEnd(c, lo, t)
+      emit(c, MBrLt(label = onFail))
+      emit(c, MLdloc(slot = slot))
+      pushRangeEnd(c, hi, t)
+      if inclusive { emit(c, MBrGt(label = onFail)) } else { emit(c, MBrGe(label = onFail)) }
+    }
+    case TpOr(alts) -> {
+      val okL = freshLabel(c)
+      var i = 0
+      while i < alts.count {
+        val last = i == alts.count - 1
+        val nextL = freshLabel(c)
+        if hasBinding(alts[i]) {
+          fail(c, "an or-pattern that binds")
+          return
+        }
+        lowerPatTest(c, alts[i], slot, t, if last { onFail } else { nextL })
+        if not last {
+          emit(c, MBr(label = okL))
+          emit(c, MLabel(id = nextL))
+          c.dead[0] = false
+        }
+        i = i + 1
+      }
+      emit(c, MLabel(id = okL))
+      c.dead[0] = false
+    }
+    case _ -> fail(c, "a pattern of this kind")
+  }
+}
+
+func hasBinding(p: in TPat): Bool {
+  match p.kind {
+    case TpBind(_, _) -> true
+    case TpOr(alts) -> {
+      for a in alts {
+        if hasBinding(a) {
+          return true
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
+}
+
+func pushRangeEnd(c: in LCtx, lit: in TLit, t: in MsilType): Unit {
+  match lit {
+    case TLInt(v) -> match t {
+      case MLong -> emit(c, MLdcI8(v = v))
+      case _ -> emit(c, MLdcI4(v = v.toInt()))
+    }
+    case TLChar(cp) -> emit(c, MLdcI4(v = cp))
+    case _ -> fail(c, "a range pattern end")
+  }
+}
+
+func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): Unit {
+  val st = match exprMsil(c, scrut) { case Some(t) -> t; case None -> return }
+  match st {
+    case MVoid -> {
+      fail(c, "a match on Unit")
+      return
+    }
+    case _ -> ()
+  }
+  val slot = newLocal(c, st)
+  lowerExpr(c, scrut)
+  emit(c, MStloc(slot = slot))
+  val endL = freshLabel(c)
+  for arm in arms {
+    if isDead(c) {
+      break
+    }
+    val nextL = freshLabel(c)
+    lowerPatTest(c, arm.pat, slot, st, nextL)
+    match arm.guard {
+      case Some(g) -> {
+        lowerExpr(c, g)
+        emit(c, MBrFalse(label = nextL))
+      }
+      case None -> ()
+    }
+    lowerExpr(c, arm.body)
+    if hasValue(e.ty) and not isNever(arm.body.ty) {
+      if not hasValue(arm.body.ty) {
+        fail(c, "a match arm without a value")
+      }
+    }
+    if not isDead(c) {
+      emit(c, MBr(label = endL))
+    }
+    emit(c, MLabel(id = nextL))
+  }
+  // No arm matched: an exhaustive match cannot get here, but the instruction stream must not fall through.
+  if not isDead(c) {
+    emitPanicMessage(c, "match failed")
+  }
+  emit(c, MLabel(id = endL))
+}
+
+func lowerForRange(
+  c: in LCtx,
+  label: in Option[String],
+  pat: in TPat,
+  lo: in TExpr,
+  hi: in TExpr,
+  inclusive: in Bool,
+  body: in TExpr,
+): Unit {
+  val ty = match exprMsil(c, lo) { case Some(t) -> t; case None -> return }
+  match ty {
+    case MInt -> ()
+    case MLong -> ()
+    case _ -> {
+      fail(c, "a for loop over a range of " + renderTy(lo.ty))
+      return
+    }
+  }
+  if not tyEq(lo.ty, hi.ty) {
+    fail(c, "a range whose ends differ in type")
+    return
+  }
+  val counter = newLocal(c, ty)
+  val bound = newLocal(c, ty)
+  lowerExpr(c, lo)
+  emit(c, MStloc(slot = counter))
+  lowerExpr(c, hi)
+  emit(c, MStloc(slot = bound))
+  val head = freshLabel(c)
+  val cont = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont))
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = counter))
+  emit(c, MLdloc(slot = bound))
+  if inclusive { emit(c, MBrGt(label = done)) } else { emit(c, MBrGe(label = done)) }
+  match pat.kind {
+    case TpWild -> ()
+    case TpBind(decl, None) -> {
+      val ix = declareLocal(c, decl.id, ty)
+      emit(c, MLdloc(slot = counter))
+      emit(c, MStloc(slot = ix))
+    }
+    case _ -> fail(c, "a for loop pattern")
+  }
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  // `continue` lands on the increment.
+  c.targets.add(cont, true)
+  emit(c, MLabel(id = cont))
+  if inclusive {
+    // `i == bound` ends an inclusive loop before the increment, so `bound == MaxValue` does not wrap around.
+    emit(c, MLdloc(slot = counter))
+    emit(c, MLdloc(slot = bound))
+    emit(c, MBrEq(label = done))
+  }
+  emit(c, MLdloc(slot = counter))
+  match ty {
+    case MLong -> emit(c, MLdcI8(v = 1i64))
+    case _ -> emit(c, MLdcI4(v = 1))
+  }
+  emit(c, MAdd)
+  emit(c, MStloc(slot = counter))
+  emit(c, MBr(label = head))
+  target(c, head)
+  c.dead[0] = true
+  emit(c, MLabel(id = done))
+  c.loops.removeAt(c.loops.count - 1)
+}
+
+func findLoop(c: in LCtx, label: in Option[String]): Option[LoopLabels] {
+  if c.loops.count == 0 {
+    return None
+  }
+  match label {
+    case None -> Some(value = c.loops[c.loops.count - 1])
+    case Some(name) -> {
+      var i = c.loops.count - 1
+      while i >= 0 {
+        match c.loops[i].label {
+          case Some(l) -> if l == name { return Some(value = c.loops[i]) }
+          case None -> ()
+        }
+        i = i - 1
+      }
+      None
+    }
+  }
+}
+
+func lowerStmt(c: in LCtx, s: in TStmt): Unit {
+  if isDead(c) or c.failures.count > 0 {
+    return
+  }
+  match s.kind {
+    case TsLet(pat, init) -> {
+      match pat.kind {
+        case TpWild -> {
+          lowerExpr(c, init)
+          popValue(c, init.ty)
+        }
+        case TpBind(decl, None) -> {
+          val mt = match msilOfTy(decl.ty) {
+            case Some(t) -> t
+            case None -> {
+              fail(c, "a local of type " + showTy(c, decl.ty))
+              return
+            }
+          }
+          match mt {
+            case MVoid -> {
+              fail(c, "a Unit local")
+              return
+            }
+            case _ -> ()
+          }
+          requireSameTy(c, init.ty, decl.ty, "a let initializer")
+          lowerExpr(c, init)
+          val ix = declareLocal(c, decl.id, mt)
+          emit(c, MStloc(slot = ix))
+        }
+        case _ -> fail(c, "a destructuring let")
+      }
+    }
+    case TsVar(decl, init) -> {
+      val mt = match msilOfTy(decl.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a local of type " + showTy(c, decl.ty))
+          return
+        }
+      }
+      match mt {
+        case MVoid -> {
+          fail(c, "a Unit local")
+          return
+        }
+        case _ -> ()
+      }
+      match init {
+        case Some(i) -> {
+          requireSameTy(c, i.ty, decl.ty, "a var initializer")
+          lowerExpr(c, i)
+        }
+        case None -> fail(c, "a var with no initializer")
+      }
+      val ix = declareLocal(c, decl.id, mt)
+      emit(c, MStloc(slot = ix))
+    }
+    case TsExpr(x) -> {
+      lowerExpr(c, x)
+      popValue(c, x.ty)
+    }
+    case TsReturn(v) -> match v {
+      case Some(x) -> {
+        requireSameTy(c, x.ty, c.retTirTy, "a return value")
+        lowerExpr(c, x)
+        emit(c, MRet)
+      }
+      case None -> emit(c, MRet)
+    }
+    case TsBreak(label) -> match findLoop(c, label) {
+      case Some(l) -> emit(c, MBr(label = l.breakLabel))
+      case None -> fail(c, "a break outside a loop")
+    }
+    case TsContinue(label) -> match findLoop(c, label) {
+      case Some(l) -> emit(c, MBr(label = l.continueLabel))
+      case None -> fail(c, "a continue outside a loop")
+    }
+    case TsWhile(label, cond, body) -> {
+      val head = freshLabel(c)
+      val done = freshLabel(c)
+      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
+      emitBackLabel(c, head)
+      c.targets.add(head, true)
+      val alwaysTrue = match cond.kind { case XLit(TLBool(b)) -> b; case _ -> false }
+      if not alwaysTrue {
+        lowerExpr(c, cond)
+        emit(c, MBrFalse(label = done))
+      }
+      lowerExpr(c, body)
+      popValue(c, body.ty)
+      if not isDead(c) {
+        emit(c, MBr(label = head))
+      }
+      emit(c, MLabel(id = done))
+      c.loops.removeAt(c.loops.count - 1)
+    }
+    case TsLoop(label, body) -> {
+      val head = freshLabel(c)
+      val done = freshLabel(c)
+      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
+      emitBackLabel(c, head)
+      c.targets.add(head, true)
+      lowerExpr(c, body)
+      popValue(c, body.ty)
+      if not isDead(c) {
+        emit(c, MBr(label = head))
+      }
+      emit(c, MLabel(id = done))
+      c.loops.removeAt(c.loops.count - 1)
+    }
+    case TsFor(label, pat, iter, body) -> match iter.kind {
+      case XRange(lo, hi, inclusive) -> lowerForRange(c, label, pat, lo, hi, inclusive, body)
+      case _ -> fail(c, "a for loop over " + showTy(c, iter.ty))
+    }
+    case TsThrow(_) -> fail(c, "a throw")
+    case TsTry(_, _, _) -> fail(c, "a try")
+    case TsDefer(_) -> fail(c, "a defer")
+    case TsScope(_, _) -> fail(c, "a scope")
+    case TsInvariant(_, _) -> fail(c, "a loop invariant")
+  }
+}
+
+func lowerInterp(c: in LCtx, parts: in List[TExpr]): Unit {
+  if parts.count == 0 {
+    emit(c, MLdStr(token = c.env.internString("")))
+    return
+  }
+  var i = 0
+  for p in parts {
+    if not isStringTy(p.ty) {
+      fail(c, "an interpolation part of type " + showTy(c, p.ty))
+      return
+    }
+    lowerExpr(c, p)
+    if i > 0 {
+      emit(c, MCall(methodToken = c.env.tokens.concat2))
+    }
+    i = i + 1
+  }
+}
+
+func exprKindName(e: in TExpr): String {
+  match e.kind {
+    case XLit(_) -> "XLit"
+    case XLocal(_) -> "XLocal"
+    case XGlobal(_, _) -> "XGlobal"
+    case XValueParam(_, _) -> "XValueParam"
+    case XCall(_, _) -> "XCall"
+    case XConstruct(_, _) -> "XConstruct"
+    case XField(_, _) -> "XField"
+    case XCopy(_, _) -> "XCopy"
+    case XArrayCopy(_) -> "XArrayCopy"
+    case XZeroValue(_) -> "XZeroValue"
+    case XIndex(_, _, _) -> "XIndex"
+    case XConvert(_, _) -> "XConvert"
+    case XTuple(_) -> "XTuple"
+    case XListLit(_) -> "XListLit"
+    case XInterp(_) -> "XInterp"
+    case XRange(_, _, _) -> "XRange"
+    case XShort(_, _, _) -> "XShort"
+    case XIf(_, _, _) -> "XIf"
+    case XMatch(_, _, _) -> "XMatch"
+    case XBlock(_, _) -> "XBlock"
+    case XUnsafe(_) -> "XUnsafe"
+    case XLambda(_, _, _) -> "XLambda"
+    case XAwait(_) -> "XAwait"
+    case XSpawn(_) -> "XSpawn"
+    case XYield(_) -> "XYield"
+    case XPropagate(_) -> "XPropagate"
+    case XOld(_) -> "XOld"
+    case XResult -> "XResult"
+    case XForall(_, _, _) -> "XForall"
+    case XExists(_, _, _) -> "XExists"
+    case XAssign(_, _, _) -> "XAssign"
+  }
+}
+
+func lowerExpr(c: in LCtx, e: in TExpr): Unit {
+  if c.failures.count > 0 {
+    return
+  }
+  match e.kind {
+    case XLit(lit) -> lowerLit(c, e, lit)
+    case XLocal(l) -> loadLocal(c, l)
+    case XCall(callee, args) -> lowerCall(c, e, callee, args)
+    case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
+    case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
+    case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
+    case XBlock(stmts, tail) -> {
+      for s in stmts {
+        lowerStmt(c, s)
+      }
+      match tail {
+        case Some(t) -> if not isDead(c) { lowerExpr(c, t) }
+        case None -> ()
+      }
+    }
+    case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
+    case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
+    case XInterp(parts) -> lowerInterp(c, parts)
+    case _ -> fail(c, "expression " + exprKindName(e))
+  }
+}
+
+/// Lowers one function body.  `sig` is the signature the AST lowering gave the function: each parameter and the result of
+/// the TIR must have the MSIL type it has there.
+pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): Result[TirBody, TirFallback] {
+  val body = match fn.body {
+    case Some(b) -> b
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
+  }
+  if fn.typeParams.count > 0 {
+    return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+  }
+  if fn.isGenerator {
+    return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
+  }
+  if fn.isAsync {
+    return Err(error = TirFallback(sym = fn.sym, reason = "an async function"))
+  }
+  val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
+  val hasBarrier = match fn.barrier { case Some(_) -> true; case None -> false }
+  if hasBarrier or hasClauses {
+    return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
+  }
+  val retTy = match msilOfTy(fn.ret) {
+    case Some(t) -> t
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+  }
+  if retTy != sig.ret {
+    return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
+  }
+  if fn.params.count != sig.params.count {
+    return Err(error = TirFallback(sym = fn.sym, reason = "its parameter count differs from the AST lowering's"))
+  }
+  val c = LCtx(
+    env = env,
+    fnSym = fn.sym,
+    retTy = retTy,
+    retTirTy = fn.ret,
+    insns = newList(),
+    locals = newList(),
+    params = newMap(),
+    localIx = newMap(),
+    slotTys = newMap(),
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    dead = [false],
+    targets = newMap()
+  )
+  var pi = 0
+  for p in fn.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter"))
+    }
+    val mt = match msilOfTy(p.local.ty) {
+      case Some(t) -> t
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+    }
+    match mt {
+      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
+      case _ -> ()
+    }
+    if mt != sig.params[pi] {
+      return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
+    }
+    c.params.add(p.local.id.id, pi)
+    c.slotTys.add(p.local.id.id, mt)
+    pi = pi + 1
+  }
+  lowerExpr(c, body)
+  if hasValue(body.ty) {
+    requireSameTy(c, body.ty, fn.ret, "a result")
+  }
+  if c.failures.count > 0 {
+    return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
+  }
+  if not isDead(c) {
+    emit(c, MRet)
+  }
+  Ok(value = TirBody(insns = c.insns, locals = c.locals))
+}
+
+func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Option[TirBody] {
+  unit.census.fallbacks.add(name + ": " + reason)
+  None
+}
+
+/// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR with the signature
+/// `sig` the AST lowering gave it, or `None` (counted with its reason) when the TIR has no body for it or the lowering
+/// does not cover it.
+pub func tirTryFunction(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  declName: in String,
+  arity: in Int,
+  sig: in TirSig,
+): Option[TirBody] {
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 0 {
+    return fallbackOf(unit, declName, "no TIR body")
+  }
+  if found.count > 1 {
+    return fallbackOf(unit, declName, "an overloaded function")
+  }
+  match lowerTirFunction(env, found[0], sig) {
+    case Err(fb) -> fallbackOf(unit, declName, fb.reason)
+    case Ok(body) -> {
+      unit.census.lowered.add(declName)
+      Some(value = body)
+    }
+  }
+}
