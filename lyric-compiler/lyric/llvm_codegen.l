@@ -19509,6 +19509,17 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
   }
 }
 
+/// Whether the function `name` of `pkg` is one the TIR lowering replaces by name (`LlvmTir.lowerCollectionIntrinsic`): the
+/// collection constructors and the map snapshot, size and lookup accessors, whose Lyric bodies the native backend does not
+/// lower.  The one table both the per-unit and the instance registration read.
+func tirCollectionIntrinsic(pkg: in String, name: in String): Bool {
+  if pkg == "Std.CollectionsHost" {
+    return name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "dictGetKeys" or
+      name == "dictGetValues"
+  }
+  pkg == "Std.Collections" and (name == "mapKeys" or name == "mapValues" or name == "mapGet" or name == "mapSize")
+}
+
 /// The code generator's key of the specialisation of the value-generic type `gkey` (`Pkg.Ring`) at `lens`:
 /// `Pkg.Ring__V3` (`valueRecordSpecName`).
 func tirValueSpecKey(gkey: in String, lens: in List[Int]): String {
@@ -19909,10 +19920,7 @@ func registerTirInstanceFns(
             case Some(b) -> if b > sep + 2 {
               val bare = Str.substring(key, sep + 2, b - sep - 2)
               val ipkg = Str.substring(key, 0, sep)
-              if ipkg == "Std.CollectionsHost" and (bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "dictGetKeys" or bare == "dictGetValues") {
-                intrinsics.add(f.sym.id, bare)
-              }
-              if ipkg == "Std.Collections" and (bare == "mapKeys" or bare == "mapValues" or bare == "mapGet" or bare == "mapSize") {
+              if tirCollectionIntrinsic(ipkg, bare) {
                 intrinsics.add(f.sym.id, bare)
               }
               if not Str.contains(bare, "::") and not f.isAsync {
@@ -20165,10 +20173,7 @@ func tirUnitMaps(
       case None -> ()
       case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
         case Some(n) -> {
-          if n.pkg == "Std.CollectionsHost" and (n.name == "newList" or n.name == "newListWithCapacity" or n.name == "newMap" or n.name == "dictGetKeys" or n.name == "dictGetValues") {
-            intrinsics.add(id, n.name)
-          }
-          if n.pkg == "Std.Collections" and (n.name == "mapKeys" or n.name == "mapValues") {
+          if tirCollectionIntrinsic(n.pkg, n.name) {
             intrinsics.add(id, n.name)
           }
         }
