@@ -6533,14 +6533,17 @@ func isVoidN(t: in NType): Bool {
 
 /// Whether `t` has a zero value built without a default expression: a scalar, an inline array or by-value
 /// record of such, or a heap record without field defaults whose fields all have one.
-func zeroElemOk(env: in TirLowerEnv, t: in NType): Bool {
+func zeroElemOk(env: in TirLowerEnv, t: in NType, depth: in Int): Bool {
+  if depth > 8 {
+    return false
+  }
   if isScalarN(t) or arrayZeroOk(env, t) or structZeroOk(env, t) {
     return true
   }
   match heapRecZero(env, t) {
     case Some(l) -> {
       for ft in l.fieldTys {
-        if not (isVoidN(ft) or zeroElemOk(env, ft)) {
+        if not (isVoidN(ft) or zeroElemOk(env, ft, depth + 1)) {
           return false
         }
       }
@@ -6603,7 +6606,7 @@ func lowerHeapArrayZero(c: in LCtx, ty: in Ty): Val {
     case Some(x) -> x
     case None -> return unsupported(c, "the zero value of " + renderTy(ty))
   }
-  if not zeroElemOk(c.env, el) {
+  if not zeroElemOk(c.env, el, 0) {
     return unsupported(c, "the zero value of " + renderTy(ty))
   }
   val l = newListOf(c, ty)
