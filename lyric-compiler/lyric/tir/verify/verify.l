@@ -1091,10 +1091,16 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
     }
     case XForall(bs, w, body) -> visitQuant(c, e, bs, w, body)
     case XExists(bs, w, body) -> visitQuant(c, e, bs, w, body)
-    case XAssign(place, _, value) -> {
+    case XAssign(place, op, value) -> {
       visitExpr(c, value)
       placeMutable(c, e.id, place)
-      expectTy(c, e.id, value.ty, place.ty, "assign-type", "assigned value")
+      // A compound assignment applies the operator to the place's underlying type and checks the result
+      // against a range (D1015), so its operand is the unrefined type.
+      val want = match op {
+        case AkSet -> place.ty
+        case _ -> match place.ty { case TRefined(u, _, _, _) -> u; case t -> t }
+      }
+      expectTy(c, e.id, value.ty, want, "assign-type", "assigned value")
       expectTy(c, e.id, e.ty, tyUnit(), "assign-type", "assignment result")
     }
   }
