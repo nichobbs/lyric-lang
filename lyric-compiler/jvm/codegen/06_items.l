@@ -1222,7 +1222,9 @@ func collectByRefArgNamesStmt(ctx: in FuncCtx, st: in Statement, acc: in List[St
 }
 
 /// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
-/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time.
+/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time (#9621).  The emitter
+/// is fixed (D951), but this compiler is built in stage 1 by the last released compiler, so the workaround goes once a release
+/// carrying D951 is the stage-0 seed (#9630).
 func noHostMember(): Option[TirLower.TirHostMember] {
   None
 }
@@ -1400,16 +1402,40 @@ func tirOrAstImplMethod(
   pkgName: in String,
   targetClass: in String,
   isExternIface: in Bool,
+  inheritsContracts: in Bool,
   m: in LFunc,
 ): LFunc {
   if tir.count == 0 or isExternIface or not startsWith(targetClass, pkgName + "/") {
     return m
   }
   val owner = substring(targetClass, pkgName.length + 1)
-  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true) {
+  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true, inheritsContracts) {
     case Some(f) -> f
     case None -> m
   }
+}
+
+/// Whether the interface `ifaceClass` may have a method with contracts an `impl` inherits: true unless it is declared in
+/// `file` with none (an interface of another package is not known here).
+func ifaceMayHaveContracts(file: in SourceFile, pkgName: in String, ifaceClass: in String): Bool {
+  for it in file.items {
+    match it.kind {
+      case IInterface(decl) -> {
+        if pkgName + "/" + decl.name == ifaceClass {
+          for mem in decl.members {
+            match mem {
+              case IMFunc(fn) -> if fn.contracts.count > 0 { return true }
+              case IMSig(sig) -> if sig.contracts.count > 0 { return true }
+              case _ -> ()
+            }
+          }
+          return false
+        }
+      }
+      case _ -> ()
+    }
+  }
+  true
 }
 
 func lastSegOfRegistryKey(key: in String): String {
@@ -1462,6 +1488,14 @@ func tirOrAstFunc(
 ): LFunc {
   if tir.count == 0 {
     return astLowered
+  }
+  // An `@externTarget` wrapper names a host member and has no expression to lower, whatever stub body it is written with.
+  match findExternTarget(decl) {
+    case Some(_) -> {
+      TirLower.tirNoteExtern(tir[0], decl.name)
+      return astLowered
+    }
+    case None -> ()
   }
   match TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, astLowered.name, astLowered.params, astLowered.ret) {
     case Some(f) -> f
@@ -10267,7 +10301,15 @@ pub func codegenPackageWithSigsSeeded(
                 isExternIfaceHere,
                 genericParamNames(decl.generics)
               )
-              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl)
+              val tirImpl = tirOrAstImplMethod(
+                tir,
+                tirEnv,
+                pkgName,
+                targetClass,
+                isExternIfaceHere,
+                ifaceMayHaveContracts(file, pkgName, ifaceClass),
+                loweredImpl
+              )
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
               if not isExternIfaceHere {

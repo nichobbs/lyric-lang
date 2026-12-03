@@ -301,8 +301,74 @@ func instantiateImpls(c: in MCtx): Unit {
     if instantiateIfaceMethods(c) {
       again = true
     }
+    if instantiateValueMembers(c) {
+      again = true
+    }
     drainWork(c)
   }
+}
+
+/// A value-generic type is specialised whole at each length it is used at (`Ring[3]`, D169): every member of an instance
+/// exists, not only the ones the program calls, so each non-generic member of an instance with a length argument is
+/// instantiated at the instance's arguments (the length parameter is a leading parameter of the member, D469).  True when
+/// it instantiated one that was not yet.
+func instantiateValueMembers(c: in MCtx): Bool {
+  if c.functionsOnly {
+    return false
+  }
+  var any = false
+  var k = 0
+  while k < c.instList.count {
+    val ii = c.instList[k]
+    k = k + 1
+    var hasLen = false
+    for a in ii.args {
+      match a {
+        case TLen(_) -> {
+          hasLen = true
+        }
+        case _ -> ()
+      }
+    }
+    val isType = match mapGet(c.entries, ii.origin.id) {
+      case Some(en) -> match en.kind { case TSkType -> true; case _ -> false }
+      case None -> false
+    }
+    if hasLen and isType {
+      val prefix = symKey(c, ii.origin) + "::"
+      val argKeys = tyKeys(c, ii.args)
+      for id in mapKeys(c.decls) {
+        match mapGet(c.decls, id) {
+          case Some(d) -> {
+            val key = symKey(c, d.sym)
+            if key.startsWith(prefix) and d.typeParams.count == ii.args.count and d.ownerParamCount == ii.args.count {
+              val rest = key.substring(prefix.length, key.length - prefix.length)
+              var open = rest.length
+              var i = 0
+              while i < rest.length and open == rest.length {
+                if rest.substring(i, 1) == "(" {
+                  open = i
+                }
+                i = i + 1
+              }
+              val dk = "vm:" + key + "[" + argKeys + "]"
+              if not rest.substring(0, open).contains("::") and not c.implDone.containsKey(dk) {
+                c.implDone.add(dk, true)
+                match instFn(c, d, ii.args) {
+                  case Some(_) -> {
+                    any = true
+                  }
+                  case None -> ()
+                }
+              }
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+  }
+  any
 }
 
 /// The name a function key spells: `get` of `App::Holder::get(Self)` and of `App::Box[T]::$impl[Int](Holder[T])::get(Box[T])`.
@@ -535,6 +601,85 @@ func monoBundleWith(interner: in DefPathInterner, bundle: in List[PackageBuild],
     tainted = c.tainted,
     implMethodInsts = c.outImplMethods
   )
+}
+
+/// The instances a backend places in one package (D1001): the function declarations and their symbol entries.
+pub record PlacedInstances {
+  funcs: List[TFnDecl]
+  symbols: List[TSymEntry]
+}
+
+/// The package of `r.pkgs` that declares the generic `origin`: the one whose DefPath names, symbols or functions hold its id.
+/// The instances package (the last) is never a home.  `""` when no package declares it.
+func homePackageOf(r: in MonoResult, origin: in SymbolId): String {
+  var i = 0
+  while i < r.pkgs.count {
+    val pb = r.pkgs[i]
+    if pb.pkg.name != instancesPackageName() {
+      if pb.names.containsKey(origin.id) {
+        return pb.pkg.name
+      }
+      for en in pb.pkg.symbols {
+        if symbolIdEq(en.sym, origin) {
+          return pb.pkg.name
+        }
+      }
+      for f in pb.pkg.funcs {
+        if symbolIdEq(f.sym, origin) {
+          return pb.pkg.name
+        }
+      }
+    }
+    i = i + 1
+  }
+  ""
+}
+
+/// Where each instance of `r` lives for a backend that makes a package a unit of its own (D1001, the JVM, where a package is a
+/// class and an instance a static method): the package that declares the instance's generic, so the instance can call that
+/// package's private helpers and a call into a dependency links like any other call into it.  The key is the package name; an
+/// instance whose generic no package declares, and every function of the instances package that is not in the instance table
+/// (an impl-method instance, an equality function the pass adds), is under `instancesPackageName()`.  `MonoResult` is unchanged,
+/// so native, which keeps one instances package (D500), does not see this.
+pub func instancesByPackage(r: in MonoResult): Map[String, PlacedInstances] {
+  val res: Map[String, PlacedInstances] = newMap()
+  if r.pkgs.count == 0 {
+    return res
+  }
+  val last = r.pkgs[r.pkgs.count - 1]
+  if last.pkg.name != instancesPackageName() {
+    return res
+  }
+  val homeOfInst: Map[Int, String] = newMap()
+  for info in r.instances {
+    homeOfInst.add(info.inst.id, homePackageOf(r, info.origin))
+  }
+  for f in last.pkg.funcs {
+    val home = match mapGet(homeOfInst, f.sym.id) {
+      case Some(h) -> if h == "" { instancesPackageName() } else { h }
+      case None -> instancesPackageName()
+    }
+    placedOf(res, home).funcs.add(f)
+  }
+  for en in last.pkg.symbols {
+    val home = match mapGet(homeOfInst, en.sym.id) {
+      case Some(h) -> if h == "" { instancesPackageName() } else { h }
+      case None -> instancesPackageName()
+    }
+    placedOf(res, home).symbols.add(en)
+  }
+  res
+}
+
+func placedOf(m: in Map[String, PlacedInstances], pkg: in String): PlacedInstances {
+  match mapGet(m, pkg) {
+    case Some(p) -> p
+    case None -> {
+      val fresh = PlacedInstances(funcs = newList(), symbols = newList())
+      m.add(pkg, fresh)
+      fresh
+    }
+  }
 }
 
 /// The instance of `generic` at `args` in `r`, if the pass made one: the table the code generator

@@ -5301,18 +5301,6 @@ func byRefPlaceLabel(ex: in Expr): String {
 /// other slot carries it.
 func captureSlotMarker(): String = ".cap."
 
-/// `N0024` (#7891): a variable a closure captures, passed by reference from
-/// inside the closure.  Native captures a `var` by value, so the closure body
-/// holds a borrowed copy of the value: passing that copy's cell would let the
-/// callee release a value the closure's environment still owns, and the
-/// write would never reach the variable.  Rejected at the argument until
-/// captured variables share one cell.
-func capturedByRefArgMessage(name: in String): String {
-  "'" + name + "' is a variable this closure captures, which --target native cannot pass to an out/inout " +
-    "parameter yet: native closures capture a variable's value, not the variable (#7891), so the call would " +
-    "write a copy the variable never sees; pass a local of the closure, or call outside the closure"
-}
-
 /// The address of an `out`/`inout` place, typed as a pointer to the place's
 /// own storage type: a bare local (its `ctx.varSlots` entry already IS a
 /// pointer to its storage, whether that local is a plain `alloca` or itself
@@ -5342,7 +5330,7 @@ func lowerByRefPlace(ctx: in Ctx, insns: in List[NInsn], ex: in Expr): NVal {
         if Str.contains(slot, captureSlotMarker()) {
           panic(
             "error[N0024] " + ex.span.startPos.line.toString() + ":" + ex.span.startPos.column.toString() + ": " +
-              capturedByRefArgMessage(name)
+              LlvmTir.capturedByRefArgMessage(name)
           )
         }
         val actualTy = match mapGet(ctx.varTypes, name) {
@@ -19305,6 +19293,8 @@ record TirUnitMaps {
   intrinsics: Map[Int, String] = newMap()
   /// D163: this unit's integer arithmetic panics on overflow.
   checkedArith: Bool = false
+  /// `LlvmTir.TirUnitInput.rangeSubjects`.
+  rangeSubjects: Map[String, String] = newMap()
   /// `LlvmTir.TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
   /// The IR names of the `extern func` symbols (`LlvmTir.TirLowerEnv.cExterns`).
@@ -19459,6 +19449,8 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         }
       }
     }
+    // `Never` is `Unit`'s void in a layout (`typeToN`), so `Result[Never, String]` is laid out as the AST path does.
+    case Tir.TNever -> Some(value = NVoid)
     case Tir.TFunc(ps, r, isAsync) -> {
       if isAsync {
         return None
@@ -19506,6 +19498,16 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
   }
 }
 
+/// The code generator's key of the specialisation of the value-generic type `gkey` (`Pkg.Ring`) at `lens`:
+/// `Pkg.Ring__V3` (`valueRecordSpecName`).
+func tirValueSpecKey(gkey: in String, lens: in List[Int]): String {
+  val dot = Str.lastIndexOfRaw(gkey, ".")
+  if dot < 0 {
+    return valueRecordSpecName(gkey, lens)
+  }
+  Str.substring(gkey, 0, dot + 1) + valueRecordSpecName(Str.substring(gkey, dot + 1), lens)
+}
+
 /// Register the layouts of the generic records and unions the monomorphiser instantiated (docs/70
 /// section 7.2, D500).  The layout is the one the AST path gives the same instantiation: the code
 /// generator instantiates the generic over the argument types (`instantiateGenericUnionOpt`), so a
@@ -19515,12 +19517,21 @@ func registerTirInstances(
   ctx: in Ctx,
   inst: in LlvmTir.TirUnitInput,
   recs: in Map[Int, LlvmTir.TirRecLayout],
+  protRecs: in Map[Int, LlvmTir.TirRecLayout],
   unions: in Map[Int, LlvmTir.TirUnionLayout],
   enums: in Map[Int, Bool],
   distincts: in Map[Int, NType],
   cases: in Map[Int, LlvmTir.TirCaseRef],
+  ifaces: in Map[Int, LlvmTir.TirIfaceLayout],
 ): Unit {
   val known = tirKnownTypes(recs, unions, enums, distincts)
+  // An interface value is its box, so `Option[Loader]` is laid out over it.
+  for iid in mapKeys(ifaces) {
+    match mapGet(ifaces, iid) {
+      case Some(il) -> known.add(iid, il.boxTy)
+      case None -> ()
+    }
+  }
   for kid in mapKeys(known) {
     match mapGet(known, kid) {
       case Some(kt) -> if not ctx.tirKnownAll.containsKey(kid) { ctx.tirKnownAll.add(kid, kt) }
@@ -19538,7 +19549,7 @@ func registerTirInstances(
       }
       val key = match mapGet(inst.names, ii.inst.id) { case Some(k) -> k; case None -> "" }
       val head = match Str.indexOf(key, "[") { case Some(b) -> Str.substring(key, 0, b); case None -> "" }
-      val gkey = match Str.indexOf(head, "::") {
+      var gkey = match Str.indexOf(head, "::") {
         case Some(sep) -> Str.substring(head, 0, sep) + "." + Str.substring(head, sep + 2)
         case None -> ""
       }
@@ -19546,14 +19557,18 @@ func registerTirInstances(
         continue
       }
       val argTys: List[NType] = newList()
+      val lens: List[Int] = newList()
       var ok = true
       for a in ii.args {
-        match tirInstArg(ctx, known, a) {
-          case Some(n) -> argTys.add(n)
-          case None -> {
-            ok = false
-            if rounds == 1 and LlvmTir.tirTraceRequested() {
-              Console.error("native via-TIR: instance " + key + " has an unregistered argument " + Tir.renderTy(a))
+        match a {
+          case TLen(n) -> lens.add(n)
+          case _ -> match tirInstArg(ctx, known, a) {
+            case Some(n) -> argTys.add(n)
+            case None -> {
+              ok = false
+              if rounds == 1 and LlvmTir.tirTraceRequested() {
+                Console.error("native via-TIR: instance " + key + " has an unregistered argument " + Tir.renderTy(a))
+              }
             }
           }
         }
@@ -19561,8 +19576,18 @@ func registerTirInstances(
       if not ok {
         continue
       }
-      if ctx.genericUnionDefs.containsKey(gkey) {
-        match instantiateGenericUnionOpt(ctx, gkey, argTys) {
+      // A value-generic type is specialised per length before the code generator sees it (`Ring__V3`, D169): the
+      // instance is the specialisation over its remaining type arguments.
+      if lens.count > 0 {
+        gkey = tirValueSpecKey(gkey, lens)
+      }
+      if ctx.genericUnionDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.unionDefs.containsKey(gkey)) {
+        val uiOpt = if ctx.genericUnionDefs.containsKey(gkey) {
+          instantiateGenericUnionOpt(ctx, gkey, argTys)
+        } else {
+          mapGet(ctx.unionDefs, gkey)
+        }
+        match uiOpt {
           case Some(ui) -> {
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
@@ -19581,10 +19606,25 @@ func registerTirInstances(
           }
           case None -> ()
         }
-      } else if ctx.genericRecordDefs.containsKey(gkey) {
-        match instantiateGenericRecordOpt(ctx, gkey, argTys) {
+      } else if ctx.genericRecordDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.recordDefs.containsKey(gkey)) {
+        val riOpt = if ctx.genericRecordDefs.containsKey(gkey) {
+          instantiateGenericRecordOpt(ctx, gkey, argTys)
+        } else {
+          mapGet(ctx.recordDefs, gkey)
+        }
+        match riOpt {
           case Some(ri) -> {
-            if not ctx.protectedRecNames.containsKey(ri.irName) {
+            if ctx.protectedRecNames.containsKey(ri.irName) {
+              // A protected type's instance is a heap object with its lock last, like a non-generic one
+              // (`protRecs`); `known` makes locals and constructions of it lower.
+              val pty = recPtrType(ri)
+              protRecs.add(
+                ii.inst.id,
+                LlvmTir.TirRecLayout(ty = pty, fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
+              )
+              known.add(ii.inst.id, pty)
+              progress = true
+            } else {
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -19781,6 +19821,59 @@ func registerTirInstanceFns(
       case None -> ()
     }
   }
+  // The members of a value-generic type's instance (`Pkg::Ring::push[3](Int)`) are the members of its specialisation
+  // (`Ring__V3`, D169): the symbol is named by the specialisation's own signature and its body is the instance's, found by the
+  // name the AST path gives the member (`Ring__V3.push.__inner` for a protected type's, `Ints__V3.sum` for a record's).
+  for f in inst.pkg.funcs {
+    match mapGet(byInst, f.sym.id) {
+      case None -> ()
+      case Some(ii) -> match mapGet(inst.names, f.sym.id) {
+        case None -> ()
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> ()
+          case Some(sep) -> match Str.indexOf(key, "[") {
+            case None -> ()
+            case Some(b) -> if b > sep + 2 and not f.isAsync {
+              val bare = Str.substring(key, sep + 2, b - sep - 2)
+              val lens: List[Int] = newList()
+              var typeArgs = 0
+              for a in ii.args {
+                match a {
+                  case TLen(n) -> lens.add(n)
+                  case _ -> {
+                    typeArgs = typeArgs + 1
+                  }
+                }
+              }
+              match Str.indexOf(bare, "::") {
+                case None -> ()
+                case Some(m) -> if lens.count > 0 and typeArgs == 0 {
+                  val owner = valueRecordSpecName(Str.substring(bare, 0, m), lens)
+                  val member = Str.substring(bare, m + 2)
+                  val base = Str.substring(key, 0, sep) + "." + owner + "." + member
+                  val arity = f.params.count.toString()
+                  match mapGet(sigs, base + "/" + arity) {
+                    case Some(sg) -> if not sg.isAsync {
+                      if not fnNames.containsKey(f.sym.id) {
+                        fnNames.add(f.sym.id, sg.irName)
+                      }
+                      if not instFns.containsKey(base + ".__inner/" + arity) {
+                        instFns.add(base + ".__inner/" + arity, f)
+                      }
+                      if not instFns.containsKey(base + "/" + arity) {
+                        instFns.add(base + "/" + arity, f)
+                      }
+                    }
+                    case None -> ()
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   val nameUses: Map[String, Int] = newMap()
   for f in inst.pkg.funcs {
     match mapGet(byInst, f.sym.id) {
@@ -19947,6 +20040,7 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
     names = names,
     census = unit.census,
     checkedArith = unit.checkedArith,
+    rangeSubjects = unit.rangeSubjects,
     contractsElaborated = unit.contractsElaborated
   )
 }
@@ -19996,6 +20090,46 @@ func tirUnitMaps(
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
+                val twinKey = tm.pkg + "." + tm.owner + "." + tm.name + "@m/" + ar.toString()
+                sigKey = if sigs.containsKey(twinKey) {
+                  twinKey
+                } else {
+                  tm.pkg + "." + tm.owner + "." + tm.name + "/" + ar.toString()
+                }
+              }
+              case None -> ()
+            }
+          }
+          if sigKey.length > 0 {
+            match mapGet(sigs, sigKey) {
+              case Some(sg) -> if not sg.isAsync { fnNames.add(id, sg.irName) }
+              case None -> ()
+            }
+          }
+        }
+      }
+    }
+  }
+  // A member of another package's type (`Df.B::Counter::bump()`): the declaration is in that package's TIR, so its arity
+  // is the key's parameter count, plus the receiver a protected type's member leaves implicit.
+  for id in mapKeys(input.names) {
+    if declArity.containsKey(id) or fnNames.containsKey(id) {
+      continue
+    }
+    match mapGet(input.names, id) {
+      case None -> ()
+      case Some(key) -> {
+        val kn = LlvmTir.tirKeyParamCount(key)
+        if kn >= 0 {
+          var sigKey = ""
+          match LlvmTir.tirImplMember(key) {
+            case Some(im) -> {
+              val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
+              sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+            }
+            case None -> match LlvmTir.tirTypeMember(key) {
+              case Some(tm) -> {
+                val ar = if ctx.protectedRecNames.containsKey(tm.pkg + "." + tm.owner) { kn + 1 } else { kn }
                 val twinKey = tm.pkg + "." + tm.owner + "." + tm.name + "@m/" + ar.toString()
                 sigKey = if sigs.containsKey(twinKey) {
                   twinKey
@@ -20285,7 +20419,7 @@ func tirUnitMaps(
   val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
-    registerTirInstances(ctx, inputs[1], recs, unions, enums, distincts, cases)
+    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
@@ -20349,6 +20483,7 @@ func tirUnitMaps(
     instKeys = instKeys,
     symNames = input.names,
     checkedArith = input.checkedArith,
+    rangeSubjects = input.rangeSubjects,
     contractsElaborated = input.contractsElaborated,
     cExterns = externIrNames(sigs)
   )
@@ -20493,20 +20628,56 @@ func plainStringLiteral(e: in Expr): Option[String] {
 /// is the hoisted function whose global `registerModuleGlobal` sets up.  False when the symbol is no module
 /// value the code generator holds, or its initialiser is a literal that needs instructions to build (a
 /// string), which stays on the AST path.
+/// The constant of a module-level `val` initialised with a negated numeric literal (`-32601`): lowering `PreNeg` emits an
+/// instruction, so the value is folded here, where the global is an immediate (as the AST path inlines it).  None for any other
+/// initialiser.
+func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
+  match mv.init.kind {
+    case EParen(inner) -> foldedNegativeLiteral(
+      ctx,
+      ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg)
+    )
+    case EPrefix(op, operand) -> match op {
+      case PreNeg -> {
+        val scratch: List[NInsn] = newList()
+        val v = lowerModuleVal(ctx, scratch, ModuleValDef(name = mv.name, init = operand, ty = mv.ty, pkg = mv.pkg))
+        if scratch.count > 0 {
+          return None
+        }
+        match v.value {
+          case NLitInt(x, t) -> Some(value = NVal(ty = v.ty, value = NLitInt(v = 0i64 - x, ty = t)))
+          case NLitFloat(d, t) -> Some(value = NVal(ty = v.ty, value = NLitFloat(v = -1.0 * d, ty = t)))
+          case _ -> None
+        }
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// False, after a trace line naming the check of `resolveTirGlobal` that refused the module-level value `sym`.
+func tirGlobalMiss(sym: in Int, why: in String): Bool {
+  if LlvmTir.tirTraceRequested() {
+    Console.error("native via-TIR: no module-level value for symbol #" + toString(sym) + " (check " + why + ")")
+  }
+  false
+}
+
 func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
   if maps.globals.containsKey(sym) {
     return false
   }
-  val key = match mapGet(maps.symNames, sym) { case Some(k) -> k; case None -> return false }
-  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return false }
+  val key = match mapGet(maps.symNames, sym) { case Some(k) -> k; case None -> return tirGlobalMiss(sym, "2") }
+  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return tirGlobalMiss(sym, "3") }
   val rest = Str.substring(key, sep + 2)
   if Str.contains(rest, "(") or Str.contains(rest, "[") {
-    return false
+    return tirGlobalMiss(sym, "4")
   }
   val pkg = Str.substring(key, 0, sep)
   val mv = match mapGet(ctx.moduleVals, pkg + "." + Str.replace(rest, "::", ".")) {
     case Some(m) -> m
-    case None -> return false
+    case None -> return tirGlobalMiss(sym, "5")
   }
   if isLiteralInit(mv.init) {
     match plainStringLiteral(mv.init) {
@@ -20519,17 +20690,24 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
       }
       case None -> ()
     }
+    match foldedNegativeLiteral(ctx, mv) {
+      case Some(nv) -> {
+        maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = nv.ty, initIr = "", lit = nv.value))
+        return true
+      }
+      case None -> ()
+    }
     val scratch: List[NInsn] = newList()
     val v = lowerModuleVal(ctx, scratch, mv)
     if scratch.count > 0 or nTypeToIrString(v.ty) == "void" {
-      return false
+      return tirGlobalMiss(sym, "6")
     }
     maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = v.ty, initIr = "", lit = v.value))
     return true
   }
   val sig = match mapGet(ctx.sigs, mv.pkg + "." + mvInitFnName(mv.name) + "/0") {
     case Some(sg) -> sg
-    case None -> return false
+    case None -> return tirGlobalMiss(sym, "7")
   }
   val ty = registerModuleGlobal(ctx, sig)
   maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = ty, initIr = sig.irName, lit = NUndef(ty = NVoid)))
@@ -20628,24 +20806,50 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
 /// laid out as the AST path would lay them out, and the instantiation is registered under the
 /// symbol.  False when `fsym` is no instance of a generic function the code generator holds, or an
 /// argument is outside what `LlvmTir.tirInstArgN` covers.
+/// False, after a trace line naming the check of `instantiateTirFnInst` that refused symbol `fsym`.
+func tirInstMiss(fsym: in Int, why: in String): Bool {
+  if LlvmTir.tirTraceRequested() {
+    Console.error("native via-TIR: no instance for symbol #" + toString(fsym) + " (check " + why + ")")
+  }
+  false
+}
+
 func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool {
   val ii = match mapGet(maps.instInfos, fsym) {
     case Some(x) -> x
-    case None -> return instantiateTirOnlyFn(ctx, maps, fsym)
+    case None -> {
+      if instantiateTirOnlyFn(ctx, maps, fsym) {
+        return true
+      }
+      return tirInstMiss(fsym, "0 (no instance info)")
+    }
   }
-  val decl = match mapGet(maps.instDecls, fsym) { case Some(x) -> x; case None -> return false }
-  val key = match mapGet(maps.instKeys, fsym) { case Some(x) -> x; case None -> return false }
+  val decl = match mapGet(maps.instDecls, fsym) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "0a") }
+  val key = match mapGet(maps.instKeys, fsym) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "101") }
   if decl.isAsync {
-    return false
+    return tirInstMiss(fsym, "1")
   }
-  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return false }
-  val br = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return false }
+  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return tirInstMiss(fsym, "102") }
+  val br = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return tirInstMiss(fsym, "103") }
   if br <= sep + 2 {
-    return false
+    return tirInstMiss(fsym, "2")
   }
   val bare = Str.substring(key, sep + 2, br - sep - 2)
   if Str.contains(bare, "::") {
-    return false
+    val ownerName = Str.substring(bare, 0, match Str.indexOf(bare, "::") { case Some(i) -> i; case None -> bare.length })
+    val ownerPkg = Str.substring(key, 0, sep)
+    val ownerLens: List[Int] = newList()
+    for a in ii.args {
+      match a {
+        case TLen(n) -> ownerLens.add(n)
+        case _ -> ()
+      }
+    }
+    val specOwner = if ownerLens.count > 0 { valueRecordSpecName(ownerName, ownerLens) } else { ownerName }
+    if ctx.protectedRecNames.containsKey(ownerPkg + "." + specOwner) {
+      return instantiateTirProtectedMember(ctx, maps, fsym, ii, decl, key, sep, bare)
+    }
+    return instantiateTirMemberInst(ctx, maps, fsym, ii, decl, ownerPkg, bare)
   }
   // The functions the AST lowering of a call replaces by name (`lowerCall`: the reserved map and
   // list accessors, whose Lyric bodies the native backend does not lower) and the host package that
@@ -20653,32 +20857,240 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   // ordinary functions the AST path instantiates on demand.
   val ipkg = Str.substring(key, 0, sep)
   if ipkg == "Std.CollectionsHost" {
-    return false
+    return tirInstMiss(fsym, "3")
   }
   if bare == "mapGet" or bare == "dictGetKeys" or bare == "dictGetValues" or bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "panic" or bare == "print" or bare == "println" {
-    return false
+    return tirInstMiss(fsym, "4")
   }
   val gkey = ipkg + "." + bare + "/" + decl.params.count.toString()
-  val fd = match mapGet(ctx.genericFnDefs, gkey) { case Some(x) -> x; case None -> return false }
-  val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return false }
   val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
   val envTys: List[NType] = newList()
   for a in ii.args {
     match tirInstArg(ctx, known, a) {
       case Some(n) -> envTys.add(n)
-      case None -> return false
+      case None -> return tirInstMiss(fsym, "5")
     }
   }
+  // The AST monomorphiser specialised the generic away (a call made from the body of a generic protected type is
+  // rewritten to a function of the type's parameter), so no generic definition is held: the instance's own TIR
+  // body is lowered, under the name the AST path would give the instantiation.
+  val fd = match mapGet(ctx.genericFnDefs, gkey) {
+    case Some(x) -> x
+    case None -> return instantiateTirBody(
+      ctx,
+      maps,
+      fsym,
+      decl,
+      instIrName(ipkg + "." + bare + "." + decl.params.count.toString(), envTys)
+    )
+  }
+  val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "105") }
   val paramNames = genericParamNamesOf(fd.generics)
   if paramNames.count != envTys.count {
-    return false
+    return tirInstMiss(fsym, "6")
   }
   val inst = ensureFnInst(ctx, pkg, fd, paramNames, envTys, 0)
   if maps.fnNames.containsKey(fsym) {
-    return false
+    return tirInstMiss(fsym, "7")
   }
   maps.fnNames.add(fsym, inst.irName)
   true
+}
+
+/// The instance of a generic member (a method with type parameters of its own, or a method of a generic type) lowered from its
+/// own TIR body under a name of the owner, the method and the arguments.  A protected type's members and the members of a
+/// value-generic specialisation have their own paths.  False when an argument is outside what `tirInstArg` covers or the body does
+/// not lower (the caller stays on the AST path).
+func instantiateTirMemberInst(
+  ctx: in Ctx,
+  maps: in TirUnitMaps,
+  fsym: in Int,
+  ii: in TirMono.InstanceInfo,
+  decl: in Tir.TFnDecl,
+  pkg: in String,
+  bare: in String,
+): Bool {
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val envTys: List[NType] = newList()
+  for a in ii.args {
+    match tirInstArg(ctx, known, a) {
+      case Some(n) -> envTys.add(n)
+      case None -> return tirInstMiss(fsym, "member-argument")
+    }
+  }
+  val name = Str.replace(bare, "::", ".")
+  instantiateTirBody(ctx, maps, fsym, decl, instIrName(pkg + "." + name + "." + decl.params.count.toString(), envTys))
+}
+
+/// The instance `decl` of a generic function lowered from its own TIR body under `irName`, once (`fnInstCache`).
+/// False when the body does not lower: the caller stays on the AST path and nothing is left in the module.
+func instantiateTirBody(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int, decl: in Tir.TFnDecl, irName: in String): Bool {
+  if maps.fnNames.containsKey(fsym) {
+    return tirInstMiss(fsym, "8")
+  }
+  if ctx.fnInstCache.containsKey(irName) {
+    maps.fnNames.add(fsym, irName)
+    return true
+  }
+  maps.fnNames.add(fsym, irName)
+  match lowerWithTuples(ctx, maps, decl) {
+    case Err(f) -> {
+      if f.hard {
+        panic(f.reason)
+      }
+      if LlvmTir.tirTraceRequested() {
+        Console.error("native via-TIR: " + irName + " stays on the AST path: " + f.reason)
+      }
+      maps.fnNames.remove(fsym)
+      false
+    }
+    case Ok(l) -> {
+      for g in l.globals {
+        ctx.globals.add(g)
+      }
+      for xf in l.extraFns {
+        ctx.moduleFns.add(xf)
+      }
+      for cd in l.closures {
+        ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
+        if cd.dtor.length > 0 {
+          ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
+        }
+      }
+      ctx.moduleFns.add(
+        NFunc(
+          name = irName,
+          params = l.fn.params,
+          retTy = l.fn.retTy,
+          isPublic = false,
+          isExtern = false,
+          body = l.fn.body,
+          attributes = l.fn.attributes
+        )
+      )
+      val pts: List[NType] = newList()
+      for pp in l.fn.params {
+        pts.add(pp.ty)
+      }
+      ctx.fnInstCache.add(irName, NFnInst(irName = irName, paramTys = pts, retTy = l.fn.retTy, isAsync = false))
+      true
+    }
+  }
+}
+
+/// The member of an instance of a generic protected type (`Pkg::Store::hit[Int](...)`), which the AST path lowers as the
+/// generic pair `Type.m` (lock, call, unlock) and `Type.m.__inner` through `ensureFnInst` (D176, D922).  The symbol takes
+/// the wrapper's IR name; the TIR body is lowered once per instance as the `__inner` function, and the wrapper is the one
+/// `registerProtectedMethods` builds for a non-generic type, over the instance's layout.  Both are recorded in
+/// `fnInstCache`, so an AST call site of the same instance reuses them.  False when the type is not a generic protected
+/// type, an argument is outside what `tirInstArg` covers, or the body does not lower (the caller stays on the AST path).
+func instantiateTirProtectedMember(
+  ctx: in Ctx,
+  maps: in TirUnitMaps,
+  fsym: in Int,
+  ii: in TirMono.InstanceInfo,
+  decl: in Tir.TFnDecl,
+  key: in String,
+  sep: in Int,
+  bare: in String,
+): Bool {
+  val m = match Str.indexOf(bare, "::") { case Some(i) -> i; case None -> return false }
+  val declOwner = Str.substring(bare, 0, m)
+  val member = Str.substring(bare, m + 2)
+  val pkg = Str.substring(key, 0, sep)
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val envTys: List[NType] = newList()
+  val lens: List[Int] = newList()
+  for a in ii.args {
+    match a {
+      case TLen(n) -> lens.add(n)
+      case _ -> match tirInstArg(ctx, known, a) { case Some(n) -> envTys.add(n); case None -> return false }
+    }
+  }
+  // A value-generic protected type is specialised per length before the code generator sees it (`Slots__V2`, D169).
+  val owner = if lens.count > 0 { valueRecordSpecName(declOwner, lens) } else { declOwner }
+  val gkey = pkg + "." + owner
+  if not ctx.protectedRecNames.containsKey(gkey) or not ctx.genericRecordDefs.containsKey(gkey) or decl.params.count == 0 {
+    return false
+  }
+  val ri = match instantiateGenericRecordOpt(ctx, gkey, envTys) { case Some(r) -> r; case None -> return false }
+  val arity = decl.params.count.toString()
+  val wrapperIr = instIrName(gkey + "." + member + "." + arity, envTys)
+  val innerIr = instIrName(gkey + "." + member + ".__inner." + arity, envTys)
+  if maps.fnNames.containsKey(fsym) {
+    return false
+  }
+  if ctx.fnInstCache.containsKey(wrapperIr) {
+    maps.fnNames.add(fsym, wrapperIr)
+    return true
+  }
+  // Every member of a type with a `when:` barrier wakes the waiting entries at its exit.
+  val prefix = pkg + "::" + declOwner + "::"
+  for did in mapKeys(maps.instDecls) {
+    match mapGet(maps.instDecls, did) {
+      case Some(d) -> if isSomeExpr(d.barrier) {
+        match mapGet(maps.instKeys, did) {
+          case Some(k) -> if Str.startsWith(k, prefix) and Str.contains(k, "[") { maps.notifyFns.add(fsym, true) }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+  maps.fnNames.add(fsym, wrapperIr)
+  match lowerWithTuples(ctx, maps, decl) {
+    case Err(f) -> {
+      if f.hard {
+        panic(f.reason)
+      }
+      if LlvmTir.tirTraceRequested() {
+        Console.error("native via-TIR: " + wrapperIr + " stays on the AST path: " + f.reason)
+      }
+      maps.fnNames.remove(fsym)
+      maps.notifyFns.remove(fsym)
+      false
+    }
+    case Ok(l) -> {
+      for g in l.globals {
+        ctx.globals.add(g)
+      }
+      for xf in l.extraFns {
+        ctx.moduleFns.add(xf)
+      }
+      for cd in l.closures {
+        ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
+        if cd.dtor.length > 0 {
+          ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
+        }
+      }
+      ctx.moduleFns.add(
+        NFunc(
+          name = innerIr,
+          params = l.fn.params,
+          retTy = l.fn.retTy,
+          isPublic = false,
+          isExtern = false,
+          body = l.fn.body,
+          attributes = l.fn.attributes
+        )
+      )
+      val pnames: List[String] = newList()
+      val ptys: List[NType] = newList()
+      val pts: List[NType] = newList()
+      var pi = 0
+      while pi < l.fn.params.count {
+        pts.add(l.fn.params[pi].ty)
+        if pi > 0 {
+          pnames.add(l.fn.params[pi].name)
+          ptys.add(l.fn.params[pi].ty)
+        }
+        pi = pi + 1
+      }
+      ctx.moduleFns.add(synthProtectedWrapper(ctx, ri, recPtrType(ri), wrapperIr, innerIr, pnames, ptys, l.fn.retTy))
+      ctx.fnInstCache.add(wrapperIr, NFnInst(irName = wrapperIr, paramTys = pts, retTy = l.fn.retTy, isAsync = false))
+      true
+    }
+  }
 }
 
 /// The vtables of the implementors of an interface with methods that have type parameters of their own (N0007): each
@@ -20872,6 +21284,7 @@ func lowerWithTuples(
       intrinsics = maps.intrinsics,
       symNames = maps.symNames,
       checkedArith = maps.checkedArith,
+      rangeSubjects = maps.rangeSubjects,
       contractsElaborated = maps.contractsElaborated,
       globals = maps.globals,
       cExterns = maps.cExterns,
@@ -20985,6 +21398,28 @@ func implMemberNameMatches(astName: in String, owner: in String, iface: in Strin
   astName == owner + "." + bare + "." + name
 }
 
+/// Whether some member of the type that the member instance `fsym` belongs to has a `when:` barrier: every member of
+/// such a type wakes the waiting entries at its exit (`notifyFns`).
+func instanceTypeHasBarrier(maps: in TirUnitMaps, fsym: in Int): Bool {
+  val key = match mapGet(maps.instKeys, fsym) { case Some(k) -> k; case None -> return false }
+  val b = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return false }
+  val head = Str.substring(key, 0, b)
+  val last = match Str.lastIndexOf(head, "::") { case Some(i) -> i; case None -> return false }
+  val prefix = Str.substring(head, 0, last + 2)
+  for did in mapKeys(maps.instDecls) {
+    match mapGet(maps.instDecls, did) {
+      case Some(d) -> if isSomeExpr(d.barrier) {
+        match mapGet(maps.instKeys, did) {
+          case Some(k) -> if Str.startsWith(k, prefix) and Str.contains(k, "[") { return true }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+  false
+}
+
 /// The lowering of `fn` from TIR, tried before the AST lowering: `sig` is the signature the AST
 /// path would give it, and None means the function stays on the AST path (the reason is in the
 /// census).  A function the AST lowering cannot lower at all (a record pattern) is reached this way.
@@ -21058,6 +21493,9 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
     match mapGet(maps.instFns, u.pkgName + "." + fn.name + "/" + arity.toString()) {
       case Some(inst) -> {
         decl = Some(value = inst)
+        if Str.endsWith(fn.name, ".__inner") and instanceTypeHasBarrier(maps, inst.sym.id) {
+          maps.notifyFns.add(inst.sym.id, true)
+        }
       }
       case None -> ()
     }
@@ -21072,7 +21510,14 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
   }
   match decl {
     case None -> {
-      census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
+      // The checker's structural-`toString` renderers (`__lyric_str_N`) and covariant conversions
+      // (`__lyric_cov_N`) are appended to the AST after the TIR is built, so the TIR has no body for
+      // them by design: TIR carries the `toString` of the structured type and `CvCovariant` as nodes.
+      // They are dead once the TIR lowering handles those two nodes, and this exemption goes with
+      // the AST path.
+      if not (Str.startsWith(fn.name, "__lyric_str_") or Str.startsWith(fn.name, "__lyric_cov_")) {
+        census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
+      }
       None
     }
     case Some(d) -> {

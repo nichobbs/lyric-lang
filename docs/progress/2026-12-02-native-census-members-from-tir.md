@@ -1,0 +1,3 @@
+# Native: members of other packages' types, generic member instances and Never arguments lower from TIR (D1014)
+
+Part of the whole-sweep census work on #8613 (docs/70 phase 4a). A member of another package's type, a generic member instance without an AST specialisation name, `Never` as an instance argument (`Result[Never, String]`) and a `Never` function used as another result type no longer fall back to the AST lowering on `--target native`. The sweep's fallbacks went from 614 to 292 with D923 to D925; this lowers the project, generic-member and `Never` groups (47 calls with no IR name, 15 `Never` locals, 8 conversions). See D1014 for what remains.

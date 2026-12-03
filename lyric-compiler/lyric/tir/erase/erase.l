@@ -169,6 +169,7 @@ func eraseCopy(c: in ECtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
 func isCollectionIndex(how: in IndexKind): Bool {
   match how {
     case IkList -> true
+    case IkSlice -> true
     case IkMap -> true
     case _ -> false
   }

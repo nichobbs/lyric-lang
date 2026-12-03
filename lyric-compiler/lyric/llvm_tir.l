@@ -21,6 +21,7 @@ import Std.Core
 import Std.Collections
 import Std.Encoding as Encoding
 import Std.Environment as Environment
+import Std.Parse as Parse
 import Std.String as Str
 import Lyric.Lexer as Lex
 import Lyric.LlvmTypes
@@ -73,6 +74,9 @@ pub record TirUnitInput {
   /// Whether `+`, `-`, `*` and unary `-` on `Int`, `Long`, `UInt`, `ULong` and `Byte` panic on
   /// overflow (D163: a debug build of a user package); false wraps (release, the standard library).
   checkedArith: Bool = false
+  /// The text a failed range check names (`Slot field i`) by the span key of the value checked
+  /// (`PipelineOptions.rangeSubjectsOut`); a check with no entry says `value`.
+  rangeSubjects: Map[String, String] = newMap()
   /// Whether the package went through `Lyric.Tir.Contracts` (docs/70 section 7.2, D502): its functions' `requires:` and
   /// `ensures:` are asserts in the body, the clauses staying on the declaration for the verifier.  False for TIR
   /// the contract pass has not seen, whose functions with clauses stay on the AST path.
@@ -248,6 +252,33 @@ pub func tirTypeMember(key: in String): Option[TirImplMember] {
   }
 }
 
+/// The number of parameters a DefPath key lists in its last parameter list (`Pkg::Type::name(P1,P2)` is 2, `Pkg::Type::name()`
+/// is 0); -1 for a key with no parameter list.  A protected member's implicit receiver is not in the list.
+pub func tirKeyParamCount(key: in String): Int {
+  if not Str.endsWith(key, ")") {
+    return -1
+  }
+  var depth = 0
+  var i = key.length - 1
+  while i >= 0 {
+    match Str.charAt(key, i) {
+      case Some(ch) -> {
+        if ch == ')' {
+          depth = depth + 1
+        } else if ch == '(' {
+          depth = depth - 1
+          if depth == 0 {
+            return paramCount(Str.substring(key, i + 1, key.length - i - 2))
+          }
+        }
+      }
+      case None -> ()
+    }
+    i = i - 1
+  }
+  -1
+}
+
 /// What came of lowering a unit's functions from TIR: how many were lowered, and
 /// the reason each of the others stayed on the AST path.
 pub record TirCensus {
@@ -397,6 +428,8 @@ pub record TirLowerEnv {
   /// See `TirUnitInput.checkedArith`.  The contract elaborator's overflow pass rewrites the AST
   /// the TIR is built from, so the lowering emits the same checks itself.
   checkedArith: Bool = false
+  /// See `TirUnitInput.rangeSubjects`.
+  rangeSubjects: Map[String, String] = newMap()
   /// See `TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
   /// The IR names of the C functions (`extern func`) a by-value record may cross, whose calls and
@@ -646,6 +679,10 @@ pub record TirLowered {
 record Slot {
   ptr: String
   ty: NType
+  /// The source name of the local the slot holds, for diagnostics ("" for a temporary).
+  name: String = ""
+  /// A variable a closure captured: its name (the capture is a copy of the value, `N0024` for a by-reference argument).
+  capName: String = ""
 }
 
 record LoopLabels {
@@ -797,6 +834,16 @@ func refuse(c: in LCtx, code: in String, sp: in Lex.Span, why: in String): Val {
   c.hard.add(msg)
   c.problems.add(msg)
   Val(ty = NI32, value = NUndef(ty = NI32))
+}
+
+/// The message of `N0024` (#7891): a variable a closure captures, passed by reference from inside the closure.
+/// Native captures a `var` by value, so the closure body holds a borrowed copy of the value: passing that copy's
+/// cell would let the callee release a value the closure's environment still owns, and the write would never reach
+/// the variable.  Rejected at the argument until captured variables share one cell.
+pub func capturedByRefArgMessage(name: in String): String {
+  "'" + name + "' is a variable this closure captures, which --target native cannot pass to an out/inout " +
+    "parameter yet: native closures capture a variable's value, not the variable (#7891), so the call would " +
+    "write a copy the variable never sees; pass a local of the closure, or call outside the closure"
 }
 
 /// The N0007 text for an interface method the native lowering cannot dispatch yet: one spelling for every refusal
@@ -1119,6 +1166,8 @@ func branchValue(c: in LCtx, x: in TExpr, wantRef: in Bool): Val {
 pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.InstanceInfo], t: in Ty): Option[String] {
   match t {
     case TPrim(k) -> Some(value = primKindName(k))
+    // The AST specialiser spells a length argument `V3` (`Ints.sum__V3`, D169, D173).
+    case TLen(n) -> Some(value = "V" + toString(n))
     case TRefined(u, _, _, _) -> tirAstTypeKey(names, byInst, u)
     case TNamed(sym, args) -> if args.count > 0 {
       None
@@ -1980,6 +2029,105 @@ func distinctOutOfRange(c: in LCtx, d: in TirDistinct, v: in Val): NValue {
   NLocal(name = bad)
 }
 
+/// A value reaching an inline integer range type (`Int range lo ..= hi`, docs/01 section 2.2): panics with
+/// `RangeViolated: value must be in <type>` when it lies outside the bounds, and passes through otherwise.
+/// A float range has no bounds in the type and stays on the AST path.
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
+  val v = borrow(c, lowerExpr(c, inner))
+  match e.ty {
+    case TRefined(_, _, _, _) -> checkRangeValue(
+      c,
+      e.ty,
+      v,
+      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) { e.span } else { inner.span }
+    )
+    case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
+  }
+}
+
+/// `v` checked against the inline range type `ty` (a type that is no range passes through): the panic names the
+/// subject the checker recorded at `sp`.
+func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
+  match ty {
+    case TRefined(u, lo, hi, inclusive) -> {
+      if isFloatTy(u) {
+        return unsupported(c, "a range check on " + renderTy(u))
+      }
+      val uns = isUnsignedTy(u)
+      val bad: List[NValue] = newList()
+      match lo {
+        case Some(l) -> bad.add(icmpV(c, if uns { IUlt } else { ISlt }, v.ty, v.value, intLit(v.ty, l)))
+        case None -> ()
+      }
+      match hi {
+        case Some(h) -> {
+          val pred = if inclusive { if uns { IUgt } else { ISgt } } else { if uns { IUge } else { ISge } }
+          bad.add(icmpV(c, pred, v.ty, v.value, intLit(v.ty, h)))
+        }
+        case None -> ()
+      }
+      if bad.count == 0 {
+        return v
+      }
+      var cond = bad[0]
+      if bad.count == 2 {
+        val d = tmp(c)
+        c.insns.add(NOr(dest = d, ty = NI1, a = bad[0], b = bad[1]))
+        cond = NLocal(name = d)
+      }
+      trapIf(
+        c,
+        cond,
+        "RangeViolated: " + rangeSubjectOf(c, sp) + " must be in " + rangeTypeText(u, lo, hi, inclusive),
+        sp.startPos.line
+      )
+      v
+    }
+    case _ -> v
+  }
+}
+
+/// The subject the checker recorded for the value at `sp`.  A conversion the builder placed on a node whose span is
+/// wider than the value (a generic record's field, retyped at the context's instantiation, carries the
+/// construction's span) takes the one recorded site that span encloses.
+func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
+  match mapGet(c.env.rangeSubjects, Lex.spanKey(sp)) {
+    case Some(s) -> return s
+    case None -> ()
+  }
+  var found = "value"
+  var n = 0
+  for k in mapKeys(c.env.rangeSubjects) {
+    match Str.indexOf(k, ":") {
+      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
+        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
+          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
+            match mapGet(c.env.rangeSubjects, k) {
+              case Some(s) -> {
+                found = s
+                n = n + 1
+              }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if n == 1 { found } else { "value" }
+}
+
+/// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
+func rangeTypeText(u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
+  val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
+  val op = if inclusive { "..=" } else { ".." }
+  val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
+  renderTy(u) + " range " + loText + op + hiText
+}
+
 /// Branch to a panic named `msg` when `cond` holds, and continue otherwise.
 func trapIf(c: in LCtx, cond: in NValue, msg: in String, line: in Int): Unit {
   val trapL = newLabel(c, "ovf.trap")
@@ -2339,7 +2487,7 @@ func declareSlot(c: in LCtx, d: in LocalDecl): Option[Slot] {
       case _ -> {
         val name = "s" + toString(d.id.id) + "." + d.name
         c.allocas.add(NAlloca(dest = name, ty = nt))
-        val slot = Slot(ptr = name, ty = nt)
+        val slot = Slot(ptr = name, ty = nt, name = d.name)
         if c.slots.containsKey(d.id.id) {
           c.slots.remove(d.id.id)
         }
@@ -2379,7 +2527,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Val {
       v
     }
     case XShort(op, l, r) -> lowerShort(c, op, l, r)
-    case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
+    case XAssign(place, op, value) -> lowerAssign(c, place, op, value, e.span)
     case XMatch(scrut, arms, exhaustive) -> lowerMatch(c, e, scrut, arms, exhaustive)
     case XInterp(parts) -> lowerInterp(c, parts)
     case XIndex(recv, idx, how) -> lowerIndex(c, recv, idx, how, e.span.startPos.line)
@@ -3851,7 +3999,14 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     val sname = "s" + toString(liveCaps[ci].local.id) + ".cap"
     ch.allocas.add(NAlloca(dest = sname, ty = capTys[ci]))
     stores.add(NStore(ty = capTys[ci], value = NLocal(name = lv), ptr = NLocal(name = sname)))
-    ch.slots.add(liveCaps[ci].local.id, Slot(ptr = sname, ty = capTys[ci]))
+    ch.slots.add(
+      liveCaps[ci].local.id,
+      Slot(
+        ptr = sname,
+        ty = capTys[ci],
+        capName = if capSlots[ci].name.length > 0 { capSlots[ci].name } else { "a variable" }
+      )
+    )
     ci = ci + 1
   }
   val ptys: List[NType] = newList()
@@ -4031,12 +4186,14 @@ func byRefArg(c: in LCtx, place: in TPlace): NArg {
   val none = NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
   match place.kind {
     case PlLocal(id) -> match mapGet(c.slots, id.id) {
-      case Some(slot) -> match slot.ty {
-        case NVoid -> NArg(ty = NVoid, value = NUndef(ty = NVoid))
-        case _ -> NArg(
-          ty = NPtr(pointee = slot.ty),
-          value = NLocal(name = slot.ptr)
-        )
+      case Some(slot) -> if slot.capName.length > 0 {
+        val _ = refuse(c, "N0024", place.span, capturedByRefArgMessage(slot.capName))
+        none
+      } else {
+        match slot.ty {
+          case NVoid -> NArg(ty = NVoid, value = NUndef(ty = NVoid))
+          case _ -> NArg(ty = NPtr(pointee = slot.ty), value = NLocal(name = slot.ptr))
+        }
       }
       case None -> {
         c.problems.add("a by-reference argument with no slot")
@@ -5788,7 +5945,14 @@ func lowerArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind,
   match arrayElemPlace(c, recv, idx, line) {
     case None -> unitVal()
     case Some(p) -> match p.value {
-      case NLocal(name) -> assignSlot(c, Slot(ptr = name, ty = p.ty), elemTyOf(recv.ty), op, value)
+      case NLocal(name) -> assignSlot(
+        c,
+        Slot(ptr = name, ty = p.ty),
+        elemTyOf(recv.ty),
+        op,
+        value,
+        idx.span
+      )
       case _ -> unsupported(c, "an assignment to an array element")
     }
   }
@@ -7052,6 +7216,9 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvUserdataSlot -> lowerExpr(c, inner)
+    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
+    // A function that never returns used as one with another result: the closure is the same, only its type differs.
+    case CvNeverFn -> lowerExpr(c, inner)
     case CvClosureAsPointer -> {
       val v = borrow(c, lowerExpr(c, inner))
       match v.ty {
@@ -7398,7 +7565,7 @@ func assignRef(c: in LCtx, slot: in Slot, op: in AssignKind, value: in TExpr): V
 
 /// `x = e` and `x op= e` on a cell: a local's slot, a by-reference parameter's pointer or a
 /// heap record's field.  A reference is replaced (the new value owned, the old one released).
-func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, value: in TExpr): Val {
+func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, value: in TExpr, sp: in Lex.Span): Val {
   if isRefN(slot.ty) {
     return assignRef(c, slot, op, value)
   }
@@ -7409,12 +7576,8 @@ func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, va
       val cur = tmp(c)
       c.insns.add(NLoad(dest = cur, ty = slot.ty, ptr = NLocal(name = slot.ptr)))
       val line = value.span.startPos.line
-      val res = rangeCheckedResult(
-        c,
-        placeTy,
-        lowerBinary(c, iop, opTy(c, placeTy), slot.ty, NLocal(name = cur), rhs.value, line),
-        line
-      )
+      val raw = lowerBinary(c, iop, opTy(c, placeTy), slot.ty, NLocal(name = cur), rhs.value, line)
+      val res = checkRangeValue(c, placeTy, rangeCheckedResult(c, placeTy, raw, line), sp)
       c.insns.add(NStore(ty = slot.ty, value = res.value, ptr = NLocal(name = slot.ptr)))
     }
   }
@@ -7453,7 +7616,20 @@ func lowerListSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, 
   unitVal()
 }
 
-func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Val {
+func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr, sp: in Lex.Span): Val {
+  match op {
+    case AkSet -> ()
+    case _ -> match place.kind {
+      case PlIndex(_, _, how) -> match how {
+        case IkArray -> ()
+        case _ -> match place.ty {
+          case TRefined(_, _, _, _) -> return unsupported(c, "a compound assignment to an element of a range type")
+          case _ -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
   match place.kind {
     case PlLocal(id) -> match mapGet(c.slots, id.id) {
       case None -> unsupported(c, "an assignment to a local with no slot")
@@ -7462,7 +7638,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           discard(c, lowerExpr(c, value))
           unitVal()
         }
-        case _ -> assignSlot(c, slot, place.ty, op, value)
+        case _ -> assignSlot(c, slot, place.ty, op, value, sp)
       }
     }
     case PlField(recv, field) -> match heapFieldPlace(c, recv, field) {
@@ -7473,7 +7649,8 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           Slot(ptr = name, ty = fp.ty),
           place.ty,
           op,
-          value
+          value,
+          sp
         )
         case _ -> unsupported(c, "an assignment to a field")
       }
@@ -8543,7 +8720,7 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
       // pointer, so every read and write reaches the caller's storage, and the callee owns
       // nothing (it is never tracked for release).
       params.add(NParam(name = pname, ty = NPtr(pointee = pt)))
-      c.slots.add(p.local.id.id, Slot(ptr = pname, ty = pt))
+      c.slots.add(p.local.id.id, Slot(ptr = pname, ty = pt, name = p.local.name))
     } else {
       params.add(NParam(name = pname, ty = pt))
       match declareSlot(c, p.local) {

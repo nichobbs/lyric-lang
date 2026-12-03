@@ -14199,6 +14199,67 @@ func recordBranchWidening(tbl: in SymbolTable, target: in Type, bt: in Type, b: 
   }
 }
 
+// The case names a pattern tests at its top level: a bare name the checker read as a case (not
+// one it bound as a local), a constructor or record pattern's head, through parentheses, `|` and
+// `name @ pattern`.
+func patternCaseNames(tbl: in SymbolTable, p: in Pattern, acc: in List[String]): Unit {
+  match p.kind {
+    case PParen(inner) -> patternCaseNames(tbl, inner, acc)
+    case POr(ps) -> {
+      for q in ps {
+        patternCaseNames(tbl, q, acc)
+      }
+    }
+    case PBinding(name, inner) -> match inner {
+      case Some(ip) -> patternCaseNames(tbl, ip, acc)
+      case None -> if name != "_" and not tbl.patBindingNodes.containsKey(p.nodeId) {
+        acc.add(name)
+      }
+    }
+    case PConstructor(head, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
+    case PRecord(head, _, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
+    case _ -> ()
+  }
+}
+
+// A scrutinee that is a bare case name several enums share (`match Green` with `Green` in two enums)
+// has no type of its own: a shared case is told apart by the expected type, and a scrutinee has none.
+// For the exhaustiveness proof it takes the first owner (the enum the name resolves to where it is
+// read, as `sharedCaseTypeAgainst` takes it for an expected type that does not own the case) whose
+// cases include every case the arms test; any other type, and an arm set naming no case, stay as
+// they are.
+func settleSharedCaseScrutinee(tbl: in SymbolTable, t: in Type, arms: in List[MatchArm]): Type {
+  val owners = sharedCaseOwnersOf(tbl, t)
+  if owners.count == 0 {
+    return t
+  }
+  val names: List[String] = newList()
+  for arm in arms {
+    patternCaseNames(tbl, arm.pattern, names)
+  }
+  if names.count == 0 {
+    return t
+  }
+  for o in owners {
+    val ty = TyUser(id = o, name = typeNameOfId(tbl, o), args = newList())
+    match finiteCaseNames(tbl, ty) {
+      case Some(caseNames) -> {
+        var all = true
+        for n in names {
+          if not listContainsStr(caseNames, n) {
+            all = false
+          }
+        }
+        if all {
+          return ty
+        }
+      }
+      case None -> ()
+    }
+  }
+  t
+}
+
 // #3362: extracted from `inferExpr`'s `EMatch` case for the same reason as
 // `inferIfExpr` above — `checkBlock` needs to pass the real value-position
 // for a statement-position `match`.
@@ -14228,7 +14289,8 @@ func inferMatchExpr(
     }
     di = di + 1
   }
-  val scrutTy = match mapGet(tbl.exprTypes, scrutinee.nodeId) { case Some(x) -> x; case None -> tyErrorSilent() }
+  val scrutTy0 = match mapGet(tbl.exprTypes, scrutinee.nodeId) { case Some(x) -> x; case None -> tyErrorSilent() }
+  val scrutTy = settleSharedCaseScrutinee(tbl, scrutTy0, arms)
   recordMatchExhaustive(tbl, e, not missing and matchProvedExhaustive(tbl, scrutTy, arms))
   // Typed here without passing through `inferExpr`, so the node's type is
   // recorded here (D366).
@@ -25591,6 +25653,16 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
   }
   val ed = match externDeclOfAnyType(tbl, expected) { case Some(d) -> d; case None -> return false }
   val ad = match externDeclOfAnyType(tbl, actual) { case Some(d) -> d; case None -> return false }
+  // One declaration used at other type arguments (`Map[String, Int]` for `Map[String, String]`) is
+  // another type: the callers have already found the arguments not equivalent, and the host class
+  // being the same says nothing of them.
+  match unrefine(expected) {
+    case TyUser(eid, _, _) -> match unrefine(actual) {
+      case TyUser(aid, _, _) -> if symbolIdEq(eid, aid) { return false }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
   // Two spellings of one host class (`extern type JSet = "java.util.Set"` and
   // `extern type KeyView[K, V] = "java.util.Set"`) are the same host type: a
   // member result is typed by host name and may meet a differently named

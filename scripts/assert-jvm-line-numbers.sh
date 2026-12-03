@@ -26,7 +26,7 @@
 #   2  — the lyric binary is missing (cannot run the check)
 #  77  — skipped: javap unavailable
 #
-# Requires: javap (JDK tools), unzip, java 21.
+# Requires: javap (JDK tools), unzip, java 21 or later.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -254,7 +254,11 @@ unzip -q "$JAR" -d "$EXTRACT_DIR" || true
 DISASM="$WORK_DIR/disasm.txt"
 : > "$DISASM"
 while read -r classfile; do
-  "$JAVAP" -l -p "$classfile" 2>/dev/null >> "$DISASM" || true
+  # `-c` is required with `-l` since JDK 24: `javap -l` alone prints no line
+  # tables there ("bad combination of options") and the table looks missing.
+  # The instruction listing it adds is indented deeper than the method
+  # signatures `lines_for_method` keys on, so it does not disturb the parse.
+  "$JAVAP" -c -l -p "$classfile" 2>/dev/null >> "$DISASM" || true
 done < <(find "$EXTRACT_DIR" -path "*LyricB2Lines*" -name "*.class" -type f)
 
 if [[ ! -s "$DISASM" ]]; then
@@ -265,7 +269,7 @@ fi
 
 # Collect the LineNumberTable line numbers belonging to one method.
 #
-# `javap -l -p` prints, per method:
+# `javap -c -l -p` prints, per method (the instructions are elided here):
 #     public static int step(int);
 #       Code:
 #         LineNumberTable:
@@ -368,7 +372,7 @@ fi
 # path the manifest resolves to (`"LyricB2Lines" = "lines.l"` relative to
 # `$WORK_DIR`) — JVMS §4.7.10 requires a bare file name, and `Jvm.Bridge`
 # builds the attribute from `Path.basename` of the resolved path (#6608).
-# `javap -l -p` (used for the LineNumberTable checks above) never prints the
+# `javap -c -l -p` (used for the LineNumberTable checks above) never prints the
 # SourceFile attribute regardless of whether it exists — only `-v` does —
 # so this is a dedicated pass with its own `javap -v` output, not a re-grep
 # of `$DISASM`.

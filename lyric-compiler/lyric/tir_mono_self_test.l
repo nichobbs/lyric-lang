@@ -266,6 +266,30 @@ test "a value-generic parameter becomes the length" {
   )
 }
 
+test "every member of a value-generic type's instance is instantiated, called or not (D924)" {
+  val m = monoOf(
+    "package App\nprotected type Ring[N: Nat] {\n  var buf: array[N, Int]\n  var filled: Int = 0\n  entry push(v: in Int): Unit {\n    filled = filled + 1\n  }\n  func capacity(): Int = N\n  func count(): Int = filled\n}\nfunc main(): Int {\n  val a: array[3, Int] = [0, 0, 0]\n  val r = Ring(buf = a)\n  r.push(1)\n  r.count()\n}\n"
+  )
+  assertClean(m, "value-generic members")
+  var push = false
+  var capacity = false
+  var count = false
+  for k in instanceKeys(m) {
+    if k.startsWith("App::Ring::push[3]") {
+      push = true
+    }
+    if k.startsWith("App::Ring::capacity[3]") {
+      capacity = true
+    }
+    if k.startsWith("App::Ring::count[3]") {
+      count = true
+    }
+  }
+  assertTrue(push, "the called entry")
+  assertTrue(count, "the called function")
+  assertTrue(capacity, "a member nothing calls is part of the specialisation: " + joinStrings(instanceKeys(m), ";"))
+}
+
 test "a generic function nothing calls leaves no instance" {
   val m = monoOf("package App\nfunc id[T](x: in T): T { x }\nfunc main(): Int { 1 }\n")
   assertClean(m, "uncalled")
@@ -794,4 +818,63 @@ test "functions-only: a member of a generic record stays one generic member (D94
     }
   }
   assertEqualInt(keptGeneric, 1, "the member is kept generic")
+}
+
+// D1001: an instance is placed in the package that declares its generic.
+func placedCount(m: in Map[String, PlacedInstances], pkg: in String): Int {
+  match mapGet(m, pkg) {
+    case Some(p) -> p.funcs.count
+    case None -> 0
+  }
+}
+
+test "a generic of another package has its instance placed in that package (D1001)" {
+  val interner = newDefPathInterner()
+  val noIter: Map[String, ExternIterInfo] = newMap()
+  val noResolvers: List[ExternIterResolver] = newList()
+  val noPkgs: List[ImportedPackage] = newList()
+  val libFile = renumberNodeIds(parse("package Lib\npub func ident[T](x: T): T = x\n").file).file
+  val libCr = checkWithImportedPackagesForTargetIterShared(
+    libFile,
+    noPkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val libPb = buildPackage(newTyConvCtx(libCr.symbols), libCr.symbols, libFile, "Lib")
+  val pkgs: List[ImportedPackage] = newList()
+  pkgs.add(ImportedPackage(name = "Lib", items = libFile.items, imports = newList(), wholeImports = newList()))
+  val appFile = renumberNodeIds(parse("package App\nimport Lib\nfunc main(): Int = ident(1)\n").file).file
+  val appCr = checkWithImportedPackagesForTargetIterShared(
+    appFile,
+    pkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val appPb = buildPackage(newTyConvCtx(appCr.symbols), appCr.symbols, appFile, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(libPb)
+  bundle.add(appPb)
+  val r = monoBundleFunctionsOnly(interner, bundle)
+  assertEqualInt(r.instances.count, 1, "one instance, ident at Int")
+  val placed = instancesByPackage(r)
+  assertEqualInt(placedCount(placed, "Lib"), 1, "placed in Lib, which declares ident")
+  assertEqualInt(placedCount(placed, "App"), 0, "none in App, which only calls it")
+}
+
+test "an instance of a generic of the same package is placed in it, and nothing is lost (D1001)" {
+  val m = monoOfWith("package App\nfunc twice[T](x: T): T = x\nfunc main(): Int = twice(2)\n", true)
+  val placed = instancesByPackage(m.r)
+  assertEqualInt(placedCount(placed, "App"), 1, "the instance is in App")
+  assertEqualInt(placedCount(placed, instancesPackageName()), 0, "nothing stays in the instances package")
+  var total = 0
+  for k in mapKeys(placed) {
+    total = total + placedCount(placed, k)
+  }
+  assertEqualInt(total, instancesOf(m).pkg.funcs.count, "every instance function is placed once")
 }

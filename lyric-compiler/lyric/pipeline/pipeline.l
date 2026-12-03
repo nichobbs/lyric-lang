@@ -200,6 +200,12 @@ pub record MiddleEndOptions {
   /// for a call the checker did not resolve to a declaration, which keeps the
   /// backend's own lookup.
   calleeSitesOut: Map[String, String] = newMap()
+  /// Receives, for every value the checker found flowing into an inline range type at a position the
+  /// elaborator's own checks do not cover (`SymbolTable.rangeCheckSites`, #8031), the text a failed check names
+  /// (`Slot field i`), keyed by `recordCopySiteKey` of the value's span; a compound assignment's entry
+  /// (`rangeCompoundSites`) is keyed by the assignment's span.  A backend that lowers from TIR, where the
+  /// conversion node carries no subject, reads it to word the `RangeViolated` panic as the managed targets do.
+  rangeSubjectsOut: Map[String, String] = newMap()
   /// Receives the type checker's `typeArgCalleeSites` for the file: the
   /// callees written as a generic function under explicit type arguments
   /// (`f[Int](...)`), which the `?` and `await` hoists leave in their calls
@@ -2829,6 +2835,18 @@ pub func pipeCheckFront(
       case None -> ()
     }
   }
+  for rk in mapKeys(tcRes.symbols.rangeCheckSites) {
+    match mapGet(tcRes.symbols.rangeCheckSites, rk) {
+      case Some(rs) -> if not opts.rangeSubjectsOut.containsKey(rk) { opts.rangeSubjectsOut.add(rk, rs.subject) }
+      case None -> ()
+    }
+  }
+  for rk in mapKeys(tcRes.symbols.rangeCompoundSites) {
+    match mapGet(tcRes.symbols.rangeCompoundSites, rk) {
+      case Some(rs) -> if not opts.rangeSubjectsOut.containsKey(rk) { opts.rangeSubjectsOut.add(rk, rs.subject) }
+      case None -> ()
+    }
+  }
   for ck in mapKeys(tcRes.symbols.calleeSites) {
     match mapGet(tcRes.symbols.calleeSites, ck) {
       case Some(dp) -> if not opts.calleeSitesOut.containsKey(ck) { opts.calleeSitesOut.add(ck, dp) }
@@ -3111,6 +3129,76 @@ func pipeWeaveEarly(
   Some(value = res.file.copy(items = items))
 }
 
+func isGenericItemWithBody(it: in Item): Bool {
+  match it.kind {
+    case IFunc(gd) -> {
+      val isGen = match gd.generics { case Some(_) -> true; case None -> false }
+      val hasBody = match gd.body { case Some(_) -> true; case None -> false }
+      isGen and hasBody
+    }
+    case _ -> false
+  }
+}
+
+/// The generic functions another package specialises, for a target that specialises them from source (dotnet and the
+/// JVM; native instantiates the lowered ones itself): the checked source as it stood before the front's lowering, with
+/// the elaborator's contract and boundary checks in it (D928, D957).  The front lowers a body's array, buffer, record
+/// and overflow operations over the type parameters, and a consumer's check of the specialisation takes the unlowered
+/// form, as it does a function parsed from source: a buffer's `result.length` lowered to `result[0].count` failed it
+/// (#9571).  The checker functions the elaborator wrote for a generic invariant type have no checked form, so those
+/// come from the elaborated file.
+func exportGenericsBeforeLowering(
+  opts: in MiddleEndOptions,
+  elaboratedFile: in SourceFile,
+  ifaces: in List[InterfaceDecl],
+  records: in List[RecordDecl],
+  caseSites: in Map[String, Bool],
+  syms: in SymbolTable,
+): Unit {
+  if opts.checkedSourceOut.count > 0 {
+    val pre = opts.checkedSourceOut[opts.checkedSourceOut.count - 1]
+    val generics: List[Item] = newList()
+    for it in pre.items {
+      if isGenericItemWithBody(it) {
+        generics.add(it)
+      }
+    }
+    if generics.count > 0 {
+      val resolved = SelfFields.resolveSelfFieldsInFile(pre.copy(items = generics), records, caseSites)
+      val done = stripMethodTypeApps(
+        qualifySharedCaseReads(
+          elaborateFileWithTypes(
+            resolved,
+            ifaces,
+            records,
+            caseSites,
+            opts.contractsEnabled,
+            InvariantBoundary(
+              foreign = invariantBoundaryTypes(syms, true),
+              local = invariantBoundaryTypes(syms, false)
+            )
+          ),
+          syms.qualifiedCaseReads
+        ),
+        syms.typeArgCalleeSites
+      )
+      for gi in done.items {
+        if isGenericItemWithBody(gi) {
+          opts.genericItemsOut.add(gi)
+        }
+      }
+    }
+  }
+  for gi in elaboratedFile.items {
+    match gi.kind {
+      case IFunc(gd) -> if isGenericItemWithBody(gi) and Str.startsWith(gd.name, "__lyric_checked_") {
+        opts.genericItemsOut.add(gi)
+      }
+      case _ -> ()
+    }
+  }
+}
+
 pub func pipeCheckAndMono(
   fileIn: in SourceFile,
   importedPkgs: in List[ImportedPackage],
@@ -3216,17 +3304,14 @@ pub func pipeCheckAndMono(
   } else {
     derivedLens1
   }
-  for gi in derivedLens.items {
-    match gi.kind {
-      case IFunc(gd) -> {
-        val isGen = match gd.generics { case Some(_) -> true; case None -> false }
-        val hasBody = match gd.body { case Some(_) -> true; case None -> false }
-        if isGen and hasBody {
-          opts.genericItemsOut.add(gi)
-        }
+  if opts.nativeIntrinsics {
+    for gi in derivedLens.items {
+      if isGenericItemWithBody(gi) {
+        opts.genericItemsOut.add(gi)
       }
-      case _ -> ()
     }
+  } else {
+    exportGenericsBeforeLowering(opts, derivedLens, monoIfaceDecls, monoRecordDecls, caseSites, tcRes.symbols)
   }
   val monoRes0 = monoFileWithLambdaTypes(
     derivedLens,
@@ -3391,7 +3476,7 @@ func elaboratedGenericKey(d: in FunctionDecl): String {
 /// checker) appended: the source another package specialises (D928, #9466).  Elaboration runs per package before mono, so
 /// a consumer that specialised the checked source got no check in its copy.
 pub func pipeWithElaboratedGenerics(checked: in SourceFile, elaborated: in List[Item]): SourceFile {
-  if elaborated.count == 0 or isStdlibOrigin(Str.joinList(".", checked.packageDecl.path.segments)) {
+  if elaborated.count == 0 {
     return checked
   }
   val byKey: Map[String, Item] = newMap()
@@ -3439,9 +3524,6 @@ pub func pipeAddElaboratedGenericFuncs(
   pkgImports: in List[String],
   dest: in List[FunctionDecl],
 ): Unit {
-  if isStdlibOrigin(pkgName) {
-    return
-  }
   val carried: List[FunctionDecl] = newList()
   pipeAddGenericFuncs(pipeWithElaboratedGenerics(checked, elaborated).items, pkgName, pkgImports, true, false, carried)
   for d in carried {
@@ -3451,13 +3533,10 @@ pub func pipeAddElaboratedGenericFuncs(
 
 /// `list` with the generic functions the package `pkgName` declared replaced by `replacements`, at the place the first
 /// of them held.  Mono merges the imported functions by name and the first wins, so the replacement keeps the order the
-/// raw copies had.  The standard library's packages keep theirs.
+/// raw copies had.
 pub func pipeReplacePackageGenerics(
   list: in List[FunctionDecl], pkgName: in String, replacements: in List[FunctionDecl]
 ): Unit {
-  if isStdlibOrigin(pkgName) {
-    return
-  }
   val kept: List[FunctionDecl] = newList()
   var placed = false
   for d in list {
@@ -3484,13 +3563,6 @@ pub func pipeReplacePackageGenerics(
   }
 }
 
-/// The standard library's own generics are specialised unchecked: the `buffer[T]` functions' `ensures: result.length == ...`
-/// evaluate false in a consumer's specialisation though the lengths are right (#9571), so enforcing them would break
-/// every consumer.  The packages of a project, restored packages and the ecosystem libraries are enforced.
-func isStdlibOrigin(origin: in String): Bool {
-  origin == "Std" or Str.startsWith(origin, "Std.")
-}
-
 /// The contracts of another package's generic function, enforced in each of its specialisations
 /// (D928, #9484).  The contract elaborator runs on a package before mono, and a consumer specialises
 /// the generic from its source as parsed, so the specialised copy carried the `contracts` list but no
@@ -3509,7 +3581,7 @@ func elaborateImportedGenerics(
   for d in decls {
     val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
     val origin = originPkgOf(d.annotations)
-    if isGeneric and d.contracts.count > 0 and origin.length > 0 and not isStdlibOrigin(origin) {
+    if isGeneric and d.contracts.count > 0 and origin.length > 0 {
       elaborated.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
     } else {
       elaborated.add(d)
@@ -4848,7 +4920,7 @@ func recheckSpecRound(
   while ri < round.count {
     val sp = round[ri]
     val cd = checkDecls[ri]
-    val lo = bodySpanOffset(cd, true)
+    val lo = siteSpanStart(cd)
     val hi = bodySpanOffset(cd, false)
     var firstError = ""
     for d in res.diagnostics {
@@ -6227,6 +6299,21 @@ func intListContainsPipe(xs: in List[Int], v: in Int): Bool {
     }
   }
   false
+}
+
+// Where the nodes a specialisation's check records sites for start: the function's own start, not its body's.  The
+// elaborator copies each contract clause's expressions into the body as the assertions that run, and those nodes keep
+// the clause's spans, which lie between the signature and the body.  A clause's lowering sites (a buffer's
+// `result.length`) were left out of the body range, so the assertion kept the unlowered `.length` (#9571).
+func siteSpanStart(fd: in FunctionDecl): Int {
+  val bodyStart = bodySpanOffset(fd, true)
+  // An offset of 0 means the declaration carries no span (a synthesised one), so its body's start is all there is.
+  val fnStart = fd.span.startPos.offset
+  if fnStart > 0 and fnStart < bodyStart {
+    fnStart
+  } else {
+    bodyStart
+  }
 }
 
 // Where a function's body starts (`start`) or ends in its source; 0 for none.
