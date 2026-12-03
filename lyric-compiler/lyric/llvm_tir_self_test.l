@@ -1295,3 +1295,39 @@ test "an impl member of a generic interface instance is named by the interface's
     case None -> assertTrue(false, "an impl member key of a plain interface is read")
   }
 }
+
+// D1076: a literal module-level value's typed initialiser lowers to a constant, at its declared width.
+test "lowerConstInit: a typed literal is a constant and anything needing an instruction is not" {
+  match lowerConstInit("P", intLit(1, 5)) {
+    case Some(cv) -> {
+      assertEqual(nTypeToIrString(cv.ty), "i32", "an Int literal is i32")
+      match cv.value {
+        case NLitInt(v, _) -> assertTrue(v == 5i64, "the value")
+        case _ -> assertTrue(false, "an Int literal is an integer constant")
+      }
+    }
+    case None -> assertTrue(false, "an Int literal is a constant")
+  }
+  val longLit = ex(2, TPrim(TPLong), XLit(lit = TLInt(value = 7)))
+  match lowerConstInit("P", longLit) {
+    case Some(cv) -> assertEqual(nTypeToIrString(cv.ty), "i64", "a Long literal is i64")
+    case None -> assertTrue(false, "a Long literal is a constant")
+  }
+  val dbl = ex(3, TPrim(TPDouble), XLit(lit = TLFloat(value = 2.5)))
+  match lowerConstInit("P", dbl) {
+    case Some(cv) -> assertEqual(nTypeToIrString(cv.ty), "double", "a Double literal is double")
+    case None -> assertTrue(false, "a Double literal is a constant")
+  }
+  match lowerConstInit("P", strLit(4, "lit")) {
+    case Some(cv) -> {
+      assertTrue(cv.hasText, "a String literal is its text")
+      assertEqual(cv.text, "lit", "the text")
+    }
+    case None -> assertTrue(false, "a String literal is a constant")
+  }
+  val sum = plus(7, intLit(5, 1), intLit(6, 2))
+  match lowerConstInit("P", sum) {
+    case Some(_) -> assertTrue(false, "an addition needs an instruction, so it is no constant")
+    case None -> ()
+  }
+}

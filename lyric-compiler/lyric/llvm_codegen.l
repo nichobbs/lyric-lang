@@ -19309,6 +19309,8 @@ func enumCaseNames(ctx: in Ctx, enumKey: in String): List[String] {
 /// What the TIR lowering needs from the code generator for one unit, built once per unit: the
 /// IR name of each function symbol, and the layout of each record it registered.
 record TirUnitMaps {
+  /// The module-level values of the bundle, by symbol (D1035): a literal one is inlined from its typed initialiser.
+  modVals: Map[Int, Tir.TModuleVal] = newMap()
   fnNames: Map[Int, String]
   recs: Map[Int, LlvmTir.TirRecLayout]
   unions: Map[Int, LlvmTir.TirUnionLayout]
@@ -20538,7 +20540,19 @@ func tirUnitMaps(
       recIrById
     )
   }
+  val modVals: Map[Int, Tir.TModuleVal] = newMap()
+  for mv in input.pkg.vals {
+    modVals.add(mv.sym.id, mv)
+  }
+  if inputs.count > 1 {
+    for mv in inputs[1].sharedVals {
+      if not modVals.containsKey(mv.sym.id) {
+        modVals.add(mv.sym.id, mv)
+      }
+    }
+  }
   TirUnitMaps(
+    modVals = modVals,
     fnNames = fnNames,
     recs = recs,
     unions = unions,
@@ -20758,6 +20772,24 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
     case None -> return tirGlobalMiss(sym, "5")
   }
   if isLiteralInit(mv.init) {
+    // The typed initialiser the builder gives the value, when it has one (D1076); the AST literal below is the fallback.
+    match mapGet(maps.modVals, sym) {
+      case Some(tmv) -> match LlvmTir.lowerConstInit(ctx.mainPkg, tmv.init) {
+        case Some(cv) -> {
+          if cv.hasText {
+            maps.globals.add(
+              sym,
+              LlvmTir.TirGlobalRef(ty = cv.ty, initIr = "", lit = NUndef(ty = NVoid), hasText = true, text = cv.text)
+            )
+          } else {
+            maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = cv.ty, initIr = "", lit = cv.value))
+          }
+          return true
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
     match plainStringLiteral(mv.init) {
       case Some(text) -> {
         maps.globals.add(
