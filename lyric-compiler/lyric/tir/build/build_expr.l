@@ -7960,7 +7960,13 @@ func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp,
     case AssPlus -> match place.ty { case TPrim(TPString) -> stringPart(env, vt); case _ -> vt }
     case _ -> vt
   }
-  val v = match coerceArg(env, appended, place.ty) { case Some(c) -> c; case None -> return None }
+  // A compound assignment checks its result against a range type, not its right-hand side, which the
+  // operator applies to the place's underlying type.
+  val operandTy = match op {
+    case AssEq -> place.ty
+    case _ -> match place.ty { case TRefined(u, _, _, _) -> u; case t -> t }
+  }
+  val v = match coerceArg(env, appended, operandTy) { case Some(c) -> c; case None -> return None }
   Some(value = mkExpr(e, tyUnit(), XAssign(place = place, op = assignKindOf(op), value = v)))
 }
 
