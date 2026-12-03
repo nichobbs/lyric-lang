@@ -843,6 +843,61 @@ test -s "$work/cv_tir.msg" || { echo "::error::no precondition message"; cat "$w
 diff -u "$work/cv_ast.msg" "$work/cv_tir.msg"
 echo "contracts: ok"
 
+# The clauses an `impl` member inherits from its interface (docs/70 phase 3c, D1032): lowered from TIR, the same
+# output, and the same panic message as the AST path (which names the member by its target type) when an inherited
+# clause is violated.
+isrc=scripts/ci/native-via-tir/ifacecontracts.l
+"$lyric_bin" build --target native --no-via-tir "$isrc" -o "$work/i_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$isrc" -o "$work/i_tir" 2> "$work/i_census.txt" >/dev/null
+cat "$work/i_census.txt"
+"$work/i_ast" > "$work/i_ast.out"
+"$work/i_tir" > "$work/i_tir.out"
+diff -u "$work/i_ast.out" "$work/i_tir.out"
+printf '5\n3\n' | diff -u - "$work/i_tir.out"
+grep -q '^native via-TIR: 3 of 3 functions lowered from TIR' "$work/i_census.txt" || {
+  echo "::error::expected every function of ifacecontracts.l to be lowered from TIR"
+  exit 1
+}
+sed -e 's|^  println(toString(through(p, 10, 2)))|  println(toString(through(p, 10, 0)))|' "$isrc" > "$work/ifacecontracts_violated.l"
+"$lyric_bin" build --target native --no-via-tir "$work/ifacecontracts_violated.l" -o "$work/iv_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$work/ifacecontracts_violated.l" -o "$work/iv_tir" 2> "$work/iv_census.txt" >/dev/null
+if grep -q '^  fallback:' "$work/iv_census.txt"; then
+  cat "$work/iv_census.txt"
+  echo "::error::the violated inherited-clause program has a TIR fallback"
+  exit 1
+fi
+for which in ast tir; do
+  if "$work/iv_$which" > /dev/null 2> "$work/iv_$which.err"; then
+    echo "::error::the $which build did not panic on a violated inherited precondition"
+    exit 1
+  fi
+done
+grep -o 'PreconditionViolated: .*' "$work/iv_ast.err" | head -1 > "$work/iv_ast.msg"
+grep -o 'PreconditionViolated: .*' "$work/iv_tir.err" | head -1 > "$work/iv_tir.msg"
+test -s "$work/iv_tir.msg" || { echo "::error::no inherited precondition message"; cat "$work/iv_tir.err"; exit 1; }
+diff -u "$work/iv_ast.msg" "$work/iv_tir.msg"
+echo "interface contracts: ok"
+
+# Structural `toString` (docs/70 phase 3c, D1034): the rendering functions the type checker synthesises are ordinary typed
+# functions in the TIR, so every function lowers from TIR and the output is the AST path's.
+ssrc=scripts/ci/native-via-tir/structtostring.l
+"$lyric_bin" build --target native --no-via-tir "$ssrc" -o "$work/ss_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$ssrc" -o "$work/ss_tir" 2> "$work/ss_census.txt" >/dev/null
+cat "$work/ss_census.txt"
+"$work/ss_ast" > "$work/ss_ast.out"
+"$work/ss_tir" > "$work/ss_tir.out"
+diff -u "$work/ss_ast.out" "$work/ss_tir.out"
+printf 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n' | diff -u - "$work/ss_tir.out"
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/ss_census.txt" || {
+  echo "::error::expected every function of structtostring.l to be lowered from TIR"
+  exit 1
+}
+if grep -q '^  fallback:' "$work/ss_census.txt"; then
+  echo "::error::structtostring.l has a TIR fallback"
+  exit 1
+fi
+echo "structural toString: ok"
+
 # `List.set`, wrapping integer methods and `default()` (docs/70 phase 4a part 8, D855): every function from TIR, the
 # same output.
 wsrc=scripts/ci/native-via-tir/wrapping.l
@@ -1271,6 +1326,22 @@ diff -u "$work/sc_ast.out" "$work/sc_tir.out"
 printf '11\n10\n' | diff -u - "$work/sc_tir.out"
 if grep -q '^  fallback:' "$work/sc_census.txt"; then
   echo "::error::the shared-case project has a TIR fallback"
+  exit 1
+fi
+
+# Two packages written alike (docs/70 phase 3c, D1036): a package built after another sees its items, and a function of
+# the same name at the same position in its file must not take the other package's symbol, which swapped the two
+# `run` functions between their units and left both on the AST path.
+snf=scripts/ci/native-via-tir/samenames/lyric.toml
+"$lyric_bin" build --manifest "$snf" --target native --no-via-tir -o "$work/sn_ast" >/dev/null
+"$lyric_bin" build --manifest "$snf" --target native --via-tir -o "$work/sn_tir" 2> "$work/sn_census.txt" >/dev/null
+cat "$work/sn_census.txt"
+"$work/sn_ast" > "$work/sn_ast.out"
+"$work/sn_tir" > "$work/sn_tir.out"
+diff -u "$work/sn_ast.out" "$work/sn_tir.out"
+printf '11\n12\n' | diff -u - "$work/sn_tir.out"
+if grep -q '^  fallback:' "$work/sn_census.txt"; then
+  echo "::error::the same-names project has a TIR fallback"
   exit 1
 fi
 

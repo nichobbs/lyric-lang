@@ -156,6 +156,8 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
   val sites: Map[String, String] = newMap()
   val counter: List[Int] = newList()
   counter.add(firstSynthNodeId())
+  ctx.curPkg.clear()
+  ctx.curPkg.add(modulePathJoin(file.packageDecl.path.segments))
   noteImplOwners(ctx, tbl, file)
   for it in file.items {
     match it.kind {
@@ -179,7 +181,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
               }
             }
             case None -> {
-              val fsym = symTableFuncSymOf(tbl, decl)
+              val fsym = symTableFuncSymOfIn(tbl, ctx.curPkg[0], decl)
               failed.add(
                 FnBuildFailure(
                   name = decl.name,
@@ -396,7 +398,13 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
 /// it was built.
 func foldModuleInit(t: in TExpr): TExpr {
   match t.kind {
-    case XConvert(CvWiden(_), inner) -> match inner.kind { case XLit(_) -> literalAtType(inner, t.ty); case _ -> t }
+    case XConvert(CvWiden(_), inner0) -> {
+      val inner = foldModuleInit(inner0)
+      match inner.kind {
+        case XLit(_) -> literalAtType(inner, t.ty)
+        case _ -> t
+      }
+    }
     case XCall(Intrinsic(IoNeg), args) -> if args.count == 1 {
       match args[0] {
         case TArgIn(v) -> match foldModuleInit(v).kind {

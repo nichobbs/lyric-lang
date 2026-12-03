@@ -513,6 +513,8 @@ pub func tirBundledCensusLines(pkg: in String, c: in TirCensus): List[String] {
     if first {
       first = false
       lines.add("jvm via-TIR bundled " + pkg + ": " + Str.substring(l, "jvm via-TIR: ".length))
+    } else if Str.startsWith(l, "    fallback fn ") {
+      lines.add("    bundled fallback fn " + pkg + ": " + Str.substring(l, "    fallback fn ".length))
     } else {
       lines.add("  bundled fallback: " + pkg + ": " + Str.substring(l, "  fallback: ".length))
     }
@@ -560,6 +562,12 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     emitted.add(best, true)
     lines.add("  fallback: " + best + " x " + toString(bestN))
     remaining = remaining - 1
+  }
+  // `LYRIC_JVM_VIA_TIR_TRACE=1` names each function kept on the AST path with its reason, as the native trace does.
+  if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" {
+    for f in c.fallbacks {
+      lines.add("    fallback fn " + f)
+    }
   }
   lines
 }
@@ -633,6 +641,39 @@ func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
                 case Some(_) -> Some(value = cls)
                 case None -> None
               }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// The JVM class of an opaque type, `Pkg/Name`, when the code generator emits one.  An opaque type is a value of its class
+/// wherever it appears (a local, a parameter, a result); its fields are private behind `$name` accessors, so a construction
+/// or a field access still falls back (`recordClassOf` does not name it).
+func opaqueClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.entries, sym.id) {
+    case None -> None
+    case Some(en) -> {
+      val isType = match en.kind { case TSkType -> true; case _ -> false }
+      if not isType {
+        return None
+      }
+      match keyOfSym(env, sym) {
+        case None -> None
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> None
+          case Some(sep) -> {
+            val name = Str.substring(key, sep + 2)
+            if Str.contains(name, "::") {
+              return None
+            }
+            val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name
+            if env.lookups.isOpaque(cls) {
+              Some(value = cls)
+            } else {
+              None
             }
           }
         }
@@ -753,7 +794,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
           case None -> if args.count == 0 {
             match ifaceClassOf(env, sym) {
               case Some(cls) -> Some(value = JRef(className = cls))
-              case None -> None
+              case None -> match opaqueClassOf(env, sym) {
+                case Some(cls) -> Some(value = JRef(className = cls))
+                case None -> None
+              }
             }
           } else {
             None
@@ -4966,6 +5010,11 @@ pub func lowerTirFunctionAs(
   )
 }
 
+/// A function the checker or the contract elaborator synthesises into the AST after the TIR is built (D1006).
+func isAstOnlyHelper(name: in String): Bool {
+  Str.startsWith(name, "__lyric_str_") or Str.startsWith(name, "__lyric_cov_") or Str.startsWith(name, "__lyric_range_")
+}
+
 /// Counts a function whose wrapper is emitted from its `@externTarget` declaration, which the TIR seam does not lower.
 pub func tirNoteExtern(unit: in TirUnitInput, name: in String): Unit {
   unit.census.externs.add(name)
@@ -5001,6 +5050,12 @@ pub func tirTryFunction(
     }
   }
   if found.count == 0 {
+    // The checker's structural-`toString` renderers, covariant conversions and range checkers are appended to the AST
+    // after the TIR is built, so the TIR has no body for them by design: it carries the `toString` of the structured
+    // type, `CvCovariant` and `CvRangeCheck` as nodes.  They are not counted, and go with the AST lowering.
+    if isAstOnlyHelper(declName) {
+      return None
+    }
     return fallbackOf(unit, declName, "no TIR body")
   }
   if found.count > 1 {
