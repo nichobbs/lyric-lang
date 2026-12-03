@@ -184,14 +184,7 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
             return None
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)
-          Some(
-            value = TirFnName(
-              pkg = Str.substring(key, 0, sep),
-              name = head,
-              arity = paramCount(params),
-              isInstance = false
-            )
-          )
+          Some(value = TirFnName(pkg = Str.substring(key, 0, sep), name = head, arity = paramCount(params), isInstance = false))
         }
       }
     }
@@ -282,10 +275,7 @@ func emitBackLabel(c: in LCtx, label: in Int): Unit {
 
 func showTy(c: in LCtx, t: in Ty): String {
   match t {
-    case TNamed(sym, _) -> match c.env.keyOf(sym.id) {
-      case Some(k) -> k
-      case None -> "#" + toString(sym.id)
-    }
+    case TNamed(sym, _) -> match c.env.keyOf(sym.id) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
     case _ -> renderTy(t)
   }
 }
@@ -566,8 +556,16 @@ func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
   }
   match op {
     case IoAdd -> if floating or integer { emit(c, MAdd) } else { fail(c, "addition on " + renderTy(TPrim(kind = k))) }
-    case IoSub -> if floating or integer { emit(c, MSub) } else { fail(c, "subtraction on " + renderTy(TPrim(kind = k))) }
-    case IoMul -> if floating or integer { emit(c, MMul) } else { fail(c, "multiplication on " + renderTy(TPrim(kind = k))) }
+    case IoSub -> if floating or integer {
+      emit(c, MSub)
+    } else {
+      fail(c, "subtraction on " + renderTy(TPrim(kind = k)))
+    }
+    case IoMul -> if floating or integer {
+      emit(c, MMul)
+    } else {
+      fail(c, "multiplication on " + renderTy(TPrim(kind = k)))
+    }
     case IoDiv -> if floating or integer { emit(c, MDiv) } else { fail(c, "division on " + renderTy(TPrim(kind = k))) }
     case IoMod -> if floating or integer { emit(c, MRem) } else { fail(c, "remainder on " + renderTy(TPrim(kind = k))) }
     case IoBitAnd -> if integer { emit(c, MAnd) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
@@ -635,12 +633,20 @@ func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
       case IoGt -> emit(c, MCgt)
       // `a <= b` is `!(a > b)`; on floating point `cgt.un` is "greater or unordered", so NaN compares false.
       case IoLte -> {
-        if floating { emit(c, MCgt_Un) } else { emit(c, MCgt) }
+        if floating {
+          emit(c, MCgt_Un)
+        } else {
+          emit(c, MCgt)
+        }
         emit(c, MLdcI4(v = 1))
         emit(c, MXor)
       }
       case IoGte -> {
-        if floating { emit(c, MClt_Un) } else { emit(c, MClt) }
+        if floating {
+          emit(c, MClt_Un)
+        } else {
+          emit(c, MClt)
+        }
         emit(c, MLdcI4(v = 1))
         emit(c, MXor)
       }
@@ -681,10 +687,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
   val ordered = isOrdering(op)
   match k {
-    case TPBool -> if ordered {
-      fail(c, "an ordering of Bool")
-      return
-    }
+    case TPBool -> if ordered { fail(c, "an ordering of Bool"); return }
     case _ -> ()
   }
   lowerExpr(c, vals[0])
@@ -911,9 +914,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
               case TArgIn(v) -> {
                 lowerExpr(c, v)
                 match msilOfTy(v.ty) {
-                  case Some(mt) -> if mt != cl.params[ai] {
-                    fail(c, "an argument whose type is not the parameter's")
-                  }
+                  case Some(mt) -> if mt != cl.params[ai] { fail(c, "an argument whose type is not the parameter's") }
                   case None -> fail(c, "an argument of type " + showTy(c, v.ty))
                 }
               }
@@ -922,9 +923,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             ai = ai + 1
           }
           match msilOfTy(e.ty) {
-            case Some(rt) -> if rt != cl.ret {
-              fail(c, "a call whose result type is not the callee's")
-            }
+            case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type is not the callee's") }
             case None -> fail(c, "a call result of type " + showTy(c, e.ty))
           }
           emit(c, MCall(methodToken = cl.token))
@@ -957,10 +956,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           case TPLong -> emit(c, MConvR4)
           case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Float")
         }
-        case TPInt -> match from {
-          case TPChar -> ()
-          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int")
-        }
+        case TPInt -> match from { case TPChar -> (); case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int") }
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
       }
     }
@@ -1119,10 +1115,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         case None -> ()
       }
       match msilOfTy(decl.ty) {
-        case Some(mt) -> if mt != t {
-          fail(c, "a binding whose type is not the scrutinee's")
-          return
-        }
+        case Some(mt) -> if mt != t { fail(c, "a binding whose type is not the scrutinee's"); return }
         case None -> {
           fail(c, "a binding of type " + showTy(c, decl.ty))
           return
@@ -1171,7 +1164,11 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       emit(c, MBrLt(label = onFail))
       emit(c, MLdloc(slot = slot))
       pushRangeEnd(c, hi, t)
-      if inclusive { emit(c, MBrGt(label = onFail)) } else { emit(c, MBrGe(label = onFail)) }
+      if inclusive {
+        emit(c, MBrGt(label = onFail))
+      } else {
+        emit(c, MBrGe(label = onFail))
+      }
     }
     case TpOr(alts) -> {
       val okL = freshLabel(c)
@@ -1215,10 +1212,7 @@ func hasBinding(p: in TPat): Bool {
 
 func pushRangeEnd(c: in LCtx, lit: in TLit, t: in MsilType): Unit {
   match lit {
-    case TLInt(v) -> match t {
-      case MLong -> emit(c, MLdcI8(v = v))
-      case _ -> emit(c, MLdcI4(v = v.toInt()))
-    }
+    case TLInt(v) -> match t { case MLong -> emit(c, MLdcI8(v = v)); case _ -> emit(c, MLdcI4(v = v.toInt())) }
     case TLChar(cp) -> emit(c, MLdcI4(v = cp))
     case _ -> fail(c, "a range pattern end")
   }
@@ -1303,7 +1297,11 @@ func lowerForRange(
   emitBackLabel(c, head)
   emit(c, MLdloc(slot = counter))
   emit(c, MLdloc(slot = bound))
-  if inclusive { emit(c, MBrGt(label = done)) } else { emit(c, MBrGe(label = done)) }
+  if inclusive {
+    emit(c, MBrGt(label = done))
+  } else {
+    emit(c, MBrGe(label = done))
+  }
   match pat.kind {
     case TpWild -> ()
     case TpBind(decl, None) -> {
@@ -1471,7 +1469,15 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       c.loops.removeAt(c.loops.count - 1)
     }
     case TsFor(label, pat, iter, body) -> match iter.kind {
-      case XRange(lo, hi, inclusive) -> lowerForRange(c, label, pat, lo, hi, inclusive, body)
+      case XRange(lo, hi, inclusive) -> lowerForRange(
+        c,
+        label,
+        pat,
+        lo,
+        hi,
+        inclusive,
+        body
+      )
       case _ -> fail(c, "a for loop over " + showTy(c, iter.ty))
     }
     case TsThrow(_) -> fail(c, "a throw")
@@ -1654,11 +1660,7 @@ func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Opti
 /// `sig` the AST lowering gave it, or `None` (counted with its reason) when the TIR has no body for it or the lowering
 /// does not cover it.
 pub func tirTryFunction(
-  unit: in TirUnitInput,
-  env: in TirLowerEnv,
-  declName: in String,
-  arity: in Int,
-  sig: in TirSig,
+  unit: in TirUnitInput, env: in TirLowerEnv, declName: in String, arity: in Int, sig: in TirSig
 ): Option[TirBody] {
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {

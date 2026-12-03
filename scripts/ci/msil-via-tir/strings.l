@@ -39,11 +39,11 @@ func order(a: in String, b: in String): Int {
 }
 
 func joined(n: in Int): String {
-  var out = ""
+  var acc = ""
   for i in 0 .. n {
-    out = out + sign(i - 1) + ","
+    acc = acc + sign(i - 1) + ","
   }
-  out
+  acc
 }
 
 func shout(s: in String): String {

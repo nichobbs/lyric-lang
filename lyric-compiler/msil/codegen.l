@@ -36877,7 +36877,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                 match mapGet(cctx.funcTokens, reg) {
                   case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
                     case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
-                      case Some(rt) -> callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = ps, ret = rt))
+                      case Some(rt) -> callees.add(
+                        f.sym.id,
+                        TirLower.TirCallee(token = tok, params = ps, ret = rt)
+                      )
                       case None -> ()
                     }
                     case None -> ()
