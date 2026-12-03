@@ -6,6 +6,8 @@ package TuplesViaTir
 import Std.Core
 import Std.Console as Console
 
+extern type JSystem = "java.lang.System"
+
 func pair(a: in Int, b: in String): (Int, String) {
   (a, b)
 }
@@ -26,12 +28,9 @@ func implies(a: in Bool, b: in Bool): Bool {
   a implies b
 }
 
-func orDefault(s: in String?, d: in String): String {
+func orDefault(name: in String, d: in String): String {
+  val s: String? = JSystem.getenv(name)
   s ?? d
-}
-
-func missing(): String? {
-  null
 }
 
 func main(): Unit {
@@ -40,6 +39,6 @@ func main(): Unit {
   Console.println(toString(total((20, 22))))
   Console.println(toString(implies(true, false)))
   Console.println(toString(implies(false, false)))
-  Console.println(orDefault("set", "none"))
-  Console.println(orDefault(missing(), "none"))
+  Console.println(orDefault("LYRIC_NO_SUCH_VARIABLE_9F3A", "none"))
+  Console.println(toString(orDefault("PATH", "none").length > 0))
 }
