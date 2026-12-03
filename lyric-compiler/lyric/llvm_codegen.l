@@ -10316,6 +10316,10 @@ pub func nativeAsyncTwin(irName: in String, arity: in Int): String {
     "Std.TcpHost.hostReadAsync"
   } else if irName == "Std.TcpHost.hostWrite" and arity == 2 {
     "Std.TcpHost.hostWriteAsync"
+  } else if irName == "Std.Process.runCapture" and arity == 3 {
+    "Std.Process.runCaptureAsync"
+  } else if irName == "Std.Process.runCaptureWithInput" and arity == 4 {
+    "Std.Process.runCaptureWithInputAsync"
   } else {
     ""
   }
@@ -10330,6 +10334,10 @@ pub func nativeAsyncTwinKey(key: in String): String {
     "Std.TcpHost.hostReadAsync/2"
   } else if key == "Std.TcpHost.hostWrite/2" {
     "Std.TcpHost.hostWriteAsync/2"
+  } else if key == "Std.Process.runCapture/3" {
+    "Std.Process.runCaptureAsync/3"
+  } else if key == "Std.Process.runCaptureWithInput/4" {
+    "Std.Process.runCaptureWithInputAsync/4"
   } else {
     ""
   }
@@ -19318,6 +19326,7 @@ record TirUnitMaps {
   maps: Map[String, NType] = newMap()
   tasks: Map[String, NType] = newMap()
   buffers: Map[String, NType] = newMap()
+  weaks: Map[String, NType] = newMap()
   scans: Map[String, String] = newMap()
   asyncFns: Map[Int, String] = newMap()
   protRecs: Map[Int, LlvmTir.TirRecLayout] = newMap()
@@ -19339,6 +19348,8 @@ record TirUnitMaps {
   intrinsics: Map[Int, String] = newMap()
   /// D163: this unit's integer arithmetic panics on overflow.
   checkedArith: Bool = false
+  /// `LlvmTir.TirUnitInput.rangeSubjects`.
+  rangeSubjects: Map[String, String] = newMap()
   /// `LlvmTir.TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
   /// The IR names of the `extern func` symbols (`LlvmTir.TirLowerEnv.cExterns`).
@@ -19578,6 +19589,7 @@ func registerTirInstances(
   distincts: in Map[Int, NType],
   cases: in Map[Int, LlvmTir.TirCaseRef],
   ifaces: in Map[Int, LlvmTir.TirIfaceLayout],
+  instIr: in Map[Int, String],
 ): Unit {
   val known = tirKnownTypes(recs, unions, enums, distincts)
   // An interface value is its box, so `Option[Loader]` is laid out over it.
@@ -19647,6 +19659,12 @@ func registerTirInstances(
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
             known.add(ii.inst.id, lay.ty)
+            if not ui.inline {
+              instIr.add(ii.inst.id, ui.irName)
+              if not ctx.instMeta.containsKey(ui.irName) {
+                ctx.instMeta.add(ui.irName, NInstInfo(gkey = gkey, argTys = argTys))
+              }
+            }
             match mapGet(inst.instCases, ii.inst.id) {
               case Some(cs) -> {
                 var ci = 0
@@ -19689,6 +19707,10 @@ func registerTirInstances(
               )
               recs.add(ii.inst.id, lay)
               known.add(ii.inst.id, lay.ty)
+              instIr.add(ii.inst.id, ri.irName)
+              if not ctx.instMeta.containsKey(ri.irName) {
+                ctx.instMeta.add(ri.irName, NInstInfo(gkey = gkey, argTys = argTys))
+              }
               progress = true
             }
           }
@@ -20092,6 +20114,7 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
     names = names,
     census = unit.census,
     checkedArith = unit.checkedArith,
+    rangeSubjects = unit.rangeSubjects,
     contractsElaborated = unit.contractsElaborated
   )
 }
@@ -20357,6 +20380,7 @@ func tirUnitMaps(
   val ifaceIdByName: Map[String, Int] = newMap()
   val ifaceInfoById: Map[Int, NIfaceInfo] = newMap()
   val recIrById: Map[Int, String] = newMap()
+  val instIr: Map[Int, String] = newMap()
   for id in mapKeys(input.names) {
     match mapGet(input.names, id) {
       case None -> ()
@@ -20467,7 +20491,7 @@ func tirUnitMaps(
   val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
-    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces)
+    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces, instIr)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
@@ -20507,6 +20531,50 @@ func tirUnitMaps(
       ifaceInfoById,
       recIrById
     )
+    // An instance of a generic record or union that implements an interface through `impl[T] I for R[T]`: its
+    // vtable is built here, where the AST path builds it on the first upcast (`genericImplVtable`), so the upcast
+    // lowers from TIR.
+    for rid in mapKeys(instIr) {
+      match mapGet(instIr, rid) {
+        case Some(rir) -> {
+          for iid in mapKeys(ifaceInfoById) {
+            match mapGet(ifaceInfoById, iid) {
+              case Some(info) -> {
+                val k = rid.toString() + "|" + iid.toString()
+                if not ifaceVts.containsKey(k) {
+                  if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
+                    ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
+                  } else if not Str.contains(info.key, "<") {
+                    // An instance of a generic interface is paired with its implementer where the impl is registered
+                    // (`Holder<i32>` over `Box__i32`), not here: `genericImplVtable` reads the impl by the interface's
+                    // bare name, so it would build `Box[Int]`'s slots for `Holder<String>`.
+                    match genericImplVtable(ctx, rir, info) {
+                      case Some(g) -> ifaceVts.add(k, g)
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              case None -> ()
+            }
+          }
+        }
+        case None -> ()
+      }
+    }
+    // A by-value instance an interface value boxes (#8010) is laid out with its box, as a non-generic one is.
+    for rid in mapKeys(instIr) {
+      match mapGet(instIr, rid) {
+        case Some(rir) -> match mapGet(recs, rid) {
+          case Some(lay) -> if lay.byValue and recImplementsInterface(ctx, rir) {
+            recs.remove(rid)
+            recs.add(rid, lay.copy(valueBoxTy = byValueBoxType(ctx, lay.ty)))
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
   }
   TirUnitMaps(
     fnNames = fnNames,
@@ -20531,6 +20599,7 @@ func tirUnitMaps(
     instKeys = instKeys,
     symNames = input.names,
     checkedArith = input.checkedArith,
+    rangeSubjects = input.rangeSubjects,
     contractsElaborated = input.contractsElaborated,
     cExterns = externIrNames(sigs)
   )
@@ -21327,6 +21396,7 @@ func lowerWithTuples(
       maps = maps.maps,
       tasks = maps.tasks,
       buffers = maps.buffers,
+      weaks = maps.weaks,
       scans = maps.scans,
       asyncFns = maps.asyncFns,
       protRecs = maps.protRecs,
@@ -21337,6 +21407,7 @@ func lowerWithTuples(
       intrinsics = maps.intrinsics,
       symNames = maps.symNames,
       checkedArith = maps.checkedArith,
+      rangeSubjects = maps.rangeSubjects,
       contractsElaborated = maps.contractsElaborated,
       globals = maps.globals,
       cExterns = maps.cExterns,
@@ -21356,7 +21427,7 @@ func lowerWithTuples(
             instantiated = instantiated + 1
           }
         }
-        if (f.needTuples.count == 0 and f.needFuncs.count == 0 and f.needLists.count == 0 and f.needMaps.count == 0 and f.needTasks.count == 0 and f.needBuffers.count == 0 and f.needScans.count == 0 and instantiated == 0) or attempt >= 8 {
+        if (f.needTuples.count == 0 and f.needFuncs.count == 0 and f.needLists.count == 0 and f.needMaps.count == 0 and f.needTasks.count == 0 and f.needBuffers.count == 0 and f.needWeaks.count == 0 and f.needScans.count == 0 and instantiated == 0) or attempt >= 8 {
           return Err(error = f)
         }
         for n in f.needTuples {
@@ -21385,6 +21456,9 @@ func lowerWithTuples(
         }
         for n in f.needBuffers {
           maps.buffers.add(n.key, bufferNType(ctx, n.elemTy))
+        }
+        for n in f.needWeaks {
+          maps.weaks.add(n.key, weakNType(ctx, n.elemTy))
         }
         for n in f.needScans {
           val scanName = if n.kind == "unionEq" {

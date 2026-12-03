@@ -2701,6 +2701,25 @@ test "a brace lambda's empty parenthesised parameter list formats as the bare ar
   assertTrue(Str.contains(inBlockOut, "() -> 2"), "the else block's paren-arrow lambda keeps its parentheses")
 }
 
+test "a parameterless brace lambda written without an arrow formats as the bare arrow (#9622)" {
+  // `{ n = n + 1 }` and `{ -> n = n + 1 }` parse to the same parameterless lambda; the
+  // formatter writes the arrow, which the loss-check used to refuse as a changed token.
+  val src = "package P\n\nfunc main(): Int {\n  var n = 0\n  val bump = { n = n + 1 }\n  bump()\n  n\n}\n"
+  val c = formatSourceChecked(src)
+  assertTrue(fmtCheckIsOk(c), "arrowless lambda: round-trips, not refused")
+  val once = format(parse(src))
+  assertTrue(Str.contains(once, "val bump = { -> n = n + 1 }"), "arrowless lambda: canonical bare arrow")
+  assertEqual(once, format(parse(once)), "arrowless lambda: idempotent")
+  val arg = "package P\n\nval r = orElse(Some(value = 42), { Some(value = 99) })\n"
+  assertTrue(fmtCheckIsOk(formatSourceChecked(arg)), "arrowless lambda in a call argument: round-trips")
+}
+
+test "the loss-check still refuses a changed arrow outside a brace lambda head" {
+  assertTrue(structuralSequenceDiff("f({ n = 1 })", "f({ -> n = 1 })") == "", "a brace lambda head")
+  assertTrue(structuralSequenceDiff("f({ a -> 5 })", "f({ a 5 })") != "", "a parameter list's arrow stays")
+  assertTrue(structuralSequenceDiff("val h = () -> 5", "val h = () 5") != "", "a paren-arrow lambda's arrow stays")
+}
+
 test "the loss-check still refuses a dropped empty parameter list outside a brace lambda" {
   assertTrue(structuralSequenceDiff("val h = () -> 5", "val h = -> 5") != "", "paren-arrow lambda")
   assertTrue(structuralSequenceDiff("f({ () -> 5 })", "f({ -> 5 })") == "", "brace lambda")

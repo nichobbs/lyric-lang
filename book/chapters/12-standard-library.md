@@ -413,7 +413,9 @@ func main(): Unit {
 ```
 
 An integral number in the `Long` range is `JInt`; a fraction, an exponent
-or a larger integer is `JFloat`. Object fields keep their order, and a
+or a larger integer is `JFloat`. `writeValue` keeps the case: a whole-number
+`JFloat` is written with a fraction (`2.0`, not `2`), so it reads back as a
+`JFloat` on every target. Object fields keep their order, and a
 duplicate key is kept, with the accessors reading the last one.
 
 ### Config-field annotations at runtime: `Std.AnnotationMeta`
