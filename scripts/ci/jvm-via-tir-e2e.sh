@@ -110,7 +110,7 @@ check_fixture shadows "6 of 6" '2\n1\n205\n'
 check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a Byte in a boxed or erased slot" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
 # The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
 # too; the guard keeps the renderers from ever being counted as a missing body again (D1006).
-check_fixture astonly "ASTONLY_N" 'P(x = 1, y = 2)\n[7]\n'
+check_fixture astonly "3 of 3" 'P(x = 1, y = 2)\n[7]\n'
 if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
