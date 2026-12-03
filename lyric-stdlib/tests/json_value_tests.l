@@ -219,8 +219,14 @@ test "a JFloat inside an array and an object keeps its case through writeValue a
     case Ok(v) -> match v {
       case JArray(items) -> {
         assertEqualInt(items.count, 2, "two items")
-        match items[0] { case JFloat(_) -> (); case _ -> assertTrue(false, "the first item stays JFloat") }
-        match items[1] { case JInt(_) -> (); case _ -> assertTrue(false, "the second item stays JInt") }
+        match items[0] {
+          case JFloat(_) -> ()
+          case _ -> assertTrue(false, "the first item stays JFloat")
+        }
+        match items[1] {
+          case JInt(_) -> ()
+          case _ -> assertTrue(false, "the second item stays JInt")
+        }
       }
       case _ -> assertTrue(false, "expected an array")
     }
@@ -228,7 +234,10 @@ test "a JFloat inside an array and an object keeps its case through writeValue a
   match parseValue(writeValueIndented(doc, 2)) {
     case Err(e) -> assertTrue(false, "unexpected error (indented): " + e.message())
     case Ok(v) -> match v {
-      case JArray(items) -> match items[0] { case JFloat(_) -> (); case _ -> assertTrue(false, "indented: JFloat") }
+      case JArray(items) -> match items[0] {
+        case JFloat(_) -> ()
+        case _ -> assertTrue(false, "indented: JFloat")
+      }
       case _ -> assertTrue(false, "expected an array (indented)")
     }
   }
