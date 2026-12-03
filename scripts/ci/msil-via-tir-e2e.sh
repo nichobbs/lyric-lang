@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# msil-via-tir-e2e.sh - `lyric build --target dotnet --via-tir` end to end
+# (docs/70 phase 4c, D961): the functions TIR covers are lowered from TIR, the
+# rest stay on the AST path, and the program prints what the AST path's does.
+#
+# Builds each fixture of scripts/ci/msil-via-tir/ twice (--no-via-tir and
+# --via-tir), runs both under `dotnet`, requires identical output and exit code
+# and the output the program is specified to print, and requires the via-TIR
+# build's census to report every function lowered from TIR (a fallback is a
+# regression of the lowering, printed with its reason).
+#
+# Usage: LYRIC_BIN=<lyric> bash scripts/ci/msil-via-tir-e2e.sh
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
+
+lyric_bin="${LYRIC_BIN:-./bin/lyric}"
+work="$(mktemp -d "${TMPDIR:-/tmp}/msil-via-tir.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+# build_and_run <name> <ast|tir>: prints nothing; leaves $work/<name>.<mode>.out (stdout and the exit code) and .err.
+build_and_run() {
+  local name="$1" mode="$2" flag="--no-via-tir"
+  [ "$mode" = tir ] && flag="--via-tir"
+  mkdir -p "$work/$mode"
+  "$lyric_bin" build --target dotnet "$flag" "scripts/ci/msil-via-tir/$name.l" -o "$work/$mode/$name.dll" \
+    2> "$work/$name.$mode.census.txt" >/dev/null
+  local rc=0
+  (cd "$work/$mode" && dotnet exec "$name.dll" > "$work/$name.$mode.out" 2> "$work/$name.$mode.err") || rc=$?
+  echo "exit $rc" >> "$work/$name.$mode.out"
+}
+
+# check_fixture <name> <expected census> <expected output (printf format, including the exit line)>
+check_fixture() {
+  local name="$1" census="$2" expected="$3"
+  build_and_run "$name" ast
+  build_and_run "$name" tir
+  cat "$work/$name.tir.census.txt"
+  diff -u "$work/$name.ast.out" "$work/$name.tir.out"
+  # An uncaught panic: the same first line of the message on both builds.
+  diff -u <(head -1 "$work/$name.ast.err") <(head -1 "$work/$name.tir.err")
+  grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.tir.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: outputs identical and as specified"
+}
+
+# Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
+check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
+# Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
+check_fixture strings "8 of 8" 'Hello, world\nabab\nneg\nzero\npos\nfirst\nsecond\nother\n-1\n0\n1\nneg,zero,pos,\nhey!\ntrue\nfalse\nx\ntrue\n\nexit 0\n'
+# D163: checked arithmetic on Int and Long, the boundary values that do not overflow, then an uncaught overflow.
+check_fixture overflow "8 of 8" '2147483647\n-2147483648\n-2147483648\n2147483647\n2147395600\n-2147483648\n-2147483648\n-2147483647\n9223372036854775807\n-9223372036854775808\n9223372030926249001\n-9223372036854775808\n-9223372036854775807\n-9223372036854775808\nexit 134\n'

@@ -1607,6 +1607,7 @@ pub func compileToNativeWithFeatures(
   val optsRecvOut: Map[String, String] = newMap()
   val optsCallArities: Map[String, Int] = newMap()
   val optsCallees: Map[String, String] = newMap()
+  val optsRangeSubjects: Map[String, String] = newMap()
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
   val tirInterner: List[DefPathInterner] = newList()
   if LlvmTir.viaTirRequested() {
@@ -1627,7 +1628,8 @@ pub func compileToNativeWithFeatures(
     optsCallees,
     LlvmTir.viaTirRequested(),
     optsTirOut,
-    sharedInterner = tirInterner
+    sharedInterner = tirInterner,
+    rangeSubjectsOut = optsRangeSubjects
   )
   val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, noImportedGenFuncs, pipeInterfaceDecls(importedItemsForMono), pipeRecordDecls(importedItemsForMono), noTemplates, opts, None) {
     case Some(f) -> f
@@ -1789,7 +1791,9 @@ pub func compileToNativeWithFeatures(
     }
     val arith: Map[String, Bool] = newMap()
     arith.add(optsTirOut[0].pkg.name, not hasWrappingArith(userFile))
-    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, contractsEnabled)
+    val subjects: Map[String, Map[String, String]] = newMap()
+    subjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
+    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, subjects, contractsEnabled)
     tirInputs = match mapGet(monoInputs, optsTirOut[0].pkg.name) { case Some(t) -> t; case None -> newList() }
     for pb in stdBuilds {
       match mapGet(monoInputs, pb.pkg.name) {
@@ -2053,6 +2057,7 @@ pub func compileProjectToNativeWithShape(
   val ownBuilds: List[TirBuild.PackageBuild] = newList()
   val ownBuildIdx: List[Int] = newList()
   val ownArith: Map[String, Bool] = newMap()
+  val ownRangeSubjects: Map[String, Map[String, String]] = newMap()
   val stdBuilds: List[TirBuild.PackageBuild] = newList()
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
   val ownRecvClasses: List[Map[String, String]] = newList()
@@ -2080,6 +2085,7 @@ pub func compileProjectToNativeWithShape(
     val optsRecvOut: Map[String, String] = newMap()
     val optsCallArities: Map[String, Int] = newMap()
     val optsCallees: Map[String, String] = newMap()
+    val optsRangeSubjects: Map[String, String] = newMap()
     val optsGenericItems: List[Item] = newList()
     val optsForeignRecords: List[ForeignValueRecord] = newList()
     val optsIface: List[IfaceBuild.IfaceOutcome] = newList()
@@ -2101,7 +2107,8 @@ pub func compileProjectToNativeWithShape(
       LlvmTir.viaTirRequested(),
       optsTirOut,
       projDepDefaults,
-      projInterner
+      projInterner,
+      optsRangeSubjects
     )
     val siblingGenerics = siblingGenericFuncs(
       importedPkgs,
@@ -2133,6 +2140,7 @@ pub func compileProjectToNativeWithShape(
       ownBuilds.add(optsTirOut[0])
       ownBuildIdx.add(ownTir.count)
       ownArith.add(optsTirOut[0].pkg.name, not hasWrappingArith(checked))
+      ownRangeSubjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
     }
     ownTir.add(ownTirInputs)
     ownRecvClasses.add(optsRecvOut)
@@ -2351,7 +2359,7 @@ pub func compileProjectToNativeWithShape(
     for pb in stdBuilds {
       builds.add(pb)
     }
-    val monoInputs = monoTirInputs(projInterner[0], builds, ownArith, contractsEnabled)
+    val monoInputs = monoTirInputs(projInterner[0], builds, ownArith, ownRangeSubjects, contractsEnabled)
     var obi = 0
     while obi < ownBuilds.count {
       match mapGet(monoInputs, ownBuilds[obi].pkg.name) {
@@ -2729,6 +2737,7 @@ func nativeMiddleEndOptions(
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   sharedInterner: in List[DefPathInterner] = newList(),
+  rangeSubjectsOut: in Map[String, String] = newMap(),
 ): MiddleEndOptions {
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
   MiddleEndOptions(
@@ -2748,6 +2757,7 @@ func nativeMiddleEndOptions(
     memberRecvClassesOut = recvClassesOut,
     methodCallAritiesOut = aritiesOut,
     calleeSitesOut = calleesOut,
+    rangeSubjectsOut = rangeSubjectsOut,
     typeArgCalleesOut = newMap(),
     genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = foreignRecordsOut,
@@ -3337,6 +3347,7 @@ func monoTirInputs(
   interner: in DefPathInterner,
   builds: in List[TirBuild.PackageBuild],
   checkedArith: in Map[String, Bool],
+  rangeSubjects: in Map[String, Map[String, String]],
   ownContracts: in Bool,
 ): Map[String, List[LlvmTir.TirUnitInput]] {
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
@@ -3416,7 +3427,8 @@ func monoTirInputs(
         names = pb.names,
         census = LlvmTir.newTirCensus(),
         contractsElaborated = true,
-        checkedArith = match mapGet(checkedArith, pb.pkg.name) { case Some(b) -> b; case None -> false }
+        checkedArith = match mapGet(checkedArith, pb.pkg.name) { case Some(b) -> b; case None -> false },
+        rangeSubjects = match mapGet(rangeSubjects, pb.pkg.name) { case Some(m) -> m; case None -> newMap() }
       )
     )
     l.add(instIn)
