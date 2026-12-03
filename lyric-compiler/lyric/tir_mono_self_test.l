@@ -878,3 +878,20 @@ test "an instance of a generic of the same package is placed in it, and nothing 
   }
   assertEqualInt(total, instancesOf(m).pkg.funcs.count, "every instance function is placed once")
 }
+
+test "a module value's initialiser is monomorphised with the package (D1035)" {
+  val m = monoOf("package App\nfunc ident[T](x: T): T = x\nval ANSWER: Int = ident(42)\nfunc main(): Int { ANSWER }\n")
+  assertClean(m, "a module value that calls a generic")
+  var vals = 0
+  for pb in m.r.pkgs {
+    vals = vals + pb.pkg.vals.count
+  }
+  assertEqualInt(vals, 1, "the value is kept")
+  var instances = 0
+  for k in fnKeys(m) {
+    if k.contains("ident[Int]") {
+      instances = instances + 1
+    }
+  }
+  assertEqualInt(instances, 1, "the generic the initialiser calls has its instance: " + joinStrings(fnKeys(m), "; "))
+}

@@ -832,6 +832,25 @@ pub func typeEntries(tbl: in SymbolTable): List[TSymEntry] {
 
 /// Record the module value or function value `sym` a body reads, with the type the checker
 /// gave the reading.  A `val` and a `const` are not assignable.
+/// The entry of a module value the package declares: its kind says `val` or `const` (a read of it noted `TSkVal`).
+func noteModuleValSym(env: in BuildEnv, sym: in SymbolId, ty: in Ty, isConst: in Bool): Unit {
+  if env.syms.containsKey(sym.id) {
+    env.syms.remove(sym.id)
+  }
+  env.syms.add(
+    sym.id,
+    TSymEntry(
+      sym = sym,
+      kind = if isConst { TSkConst } else { TSkVal },
+      typeParamCount = 0,
+      sig = None,
+      fields = newList(),
+      ty = Some(value = ty),
+      mutable = false
+    )
+  )
+}
+
 func noteGlobalSym(env: in BuildEnv, sym: in SymbolId, ty: in Ty): Unit {
   if env.syms.containsKey(sym.id) {
     return

@@ -4728,6 +4728,10 @@ func annotatedTy(env: in BuildEnv, te: in TypeExpr): Option[Ty] {
 /// The initializer of a binding as a value of the annotated type, or as built when
 /// there is no annotation.
 func buildInit(env: in BuildEnv, s: in Statement, ann0: in Option[TypeExpr], init: in Expr): Option[TExpr] {
+  buildInitAt(env, s.span, ann0, init)
+}
+
+func buildInitAt(env: in BuildEnv, sp: in Span, ann0: in Option[TypeExpr], init: in Expr): Option[TExpr] {
   // A binding with no annotation whose initializer leaves a type argument open (`val o = None`)
   // has the type the checker resolved from the uses of the name (`resolveOpenBindingSites`).
   val ann: Option[TypeExpr] = match ann0 {
@@ -4767,9 +4771,9 @@ func buildInit(env: in BuildEnv, s: in Statement, ann0: in Option[TypeExpr], ini
             "I0002: the builder has no case for an annotated binding conversion from " + renderTyNamed(env, t.ty) + " to " +
               renderTyNamed(env, want) +
               " at " +
-              toString(s.span.startPos.line) +
+              toString(sp.startPos.line) +
               ":" +
-              toString(s.span.startPos.column)
+              toString(sp.startPos.column)
           )
           None
         }

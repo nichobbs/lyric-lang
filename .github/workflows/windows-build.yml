@@ -66,6 +66,12 @@ on:
 permissions:
   contents: write
 
+# A newer push to a PR supersedes its run in flight (Windows runners are
+# scarce). Release and manual runs get a unique group and are never cancelled.
+concurrency:
+  group: windows-build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_NOLOGO: true

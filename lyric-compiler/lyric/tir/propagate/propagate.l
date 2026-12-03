@@ -93,10 +93,15 @@ func lowerOne(c: in PCtx, ret: in Ty, e: in TExpr, inner: in TExpr): TExpr {
   val ot = inner.ty
   val oargs = argsOf(ot)
   val rargs = argsOf(ret)
-  val resultShape = isNamed(ot, c.cs.resultSym) and isNamed(ret, c.cs.resultSym) and oargs.count == 2 and rargs.count == 2
+  val resultShape = isNamed(ot, c.cs.resultSym) and isNamed(ret, c.cs.resultSym) and oargs.count == 2 and
+    rargs.count == 2
   // The checker accepts an operand whose error type widens to the function's (`Int` to `Long`): the failure is
   // rebuilt with the error converted, as it is rebuilt at the function's declared type.
-  val errWiden: Option[ConvKind] = if resultShape and not tyEq(oargs[1], rargs[1]) { widenKind(oargs[1], rargs[1]) } else { None }
+  val errWiden: Option[ConvKind] = if resultShape and not tyEq(oargs[1], rargs[1]) {
+    widenKind(oargs[1], rargs[1])
+  } else {
+    None
+  }
   val isResult = resultShape and (tyEq(oargs[1], rargs[1]) or isSome(errWiden))
   val isOption = isNamed(ot, c.cs.optionSym) and isNamed(ret, c.cs.optionSym) and oargs.count == 1 and rargs.count == 1
   if not isResult and not isOption {
@@ -234,9 +239,10 @@ pub func lowerPropagateBundle(interner: in DefPathInterner, bundle: in List[Pack
     for f in pb.pkg.funcs {
       fns.add(lowerPropagateFn(f, cs, nn, diags))
     }
+    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> lowerPropagateFn(f, cs, nn, diags) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls),
+        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,
