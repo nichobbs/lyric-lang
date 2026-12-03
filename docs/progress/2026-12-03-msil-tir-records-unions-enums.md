@@ -9,3 +9,5 @@ Records declared in other packages, the bundled standard library or a restored p
 Reads of module-level `val`s (the inlined literals and the static fields) lower from TIR (D965).
 
 The instance methods a non-generic record declares in its body, and calls of them, lower from TIR through their own seam (D966).
+
+Calls of the functions of restored packages (registered under the bare FQN, with their declared parameter types in `restoredFuncParamTypes`) lower from TIR (D967); about 66 percent of the functions of the dotnet self-test sweep now lower from TIR.
