@@ -878,3 +878,22 @@ test "an instance of a generic of the same package is placed in it, and nothing 
   }
   assertEqualInt(total, instancesOf(m).pkg.funcs.count, "every instance function is placed once")
 }
+
+test "an async generic function and a generic at an array type each get an instance with a body (D1035)" {
+  val m = monoOf(
+    "package App\nasync func later(v: Int): Int { v }\nfunc firstOf[T](a: T, b: T, v: Int): T { a }\nasync func firstGenericAwait[T](x: T, y: T): T {\n  firstOf(x, y, await later(1))\n}\nfunc ident[T](x: T): T = x\nasync func run(): Int {\n  val a: array[4, Int] = [1, 2, 3, 4]\n  val b = ident(a)\n  val r = await firstGenericAwait(3, 4)\n  r + b[0]\n}\nfunc main(): Int { 0 }\n"
+  )
+  assertClean(m, "async generic and array instances")
+  var asyncInst = 0
+  var arrInst = 0
+  for k in fnKeys(m) {
+    if k.contains("firstGenericAwait[Int]") and k.endsWith("/0") {
+      asyncInst = asyncInst + 1
+    }
+    if k.contains("ident[array") and k.endsWith("/0") {
+      arrInst = arrInst + 1
+    }
+  }
+  assertEqualInt(asyncInst, 1, "one instance of the async generic: " + joinStrings(fnKeys(m), "; "))
+  assertEqualInt(arrInst, 1, "one instance of ident at the array type: " + joinStrings(fnKeys(m), "; "))
+}
