@@ -36920,10 +36920,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                 }
                 if complete {
                   match mapGet(cctx.recordCtorTokens, className) {
-                    case Some(ctor) -> records.add(
-                      en.sym.id,
-                      TirLower.TirRecord(className = className, ctor = ctor, fields = fields)
-                    )
+                    case Some(ctor) -> records.add(en.sym.id, TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
                     case None -> ()
                   }
                 }
@@ -36986,7 +36983,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                             match mapGet(cctx.recordCtorTokens, caseFqn) {
                               case Some(ctor) -> {
                                 val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
-                                built.add(cs.id, TirLower.TirCase(className = caseFqn, unionClass = unionFqn, ctor = ctor, instanceTok = single, fields = cfields))
+                                built.add(
+                                  cs.id,
+                                  TirLower.TirCase(className = caseFqn, unionClass = unionFqn, ctor = ctor, instanceTok = single, fields = cfields)
+                                )
                               }
                               case None -> {
                                 unionOk = false
@@ -37137,10 +37137,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       val typeEntryByKey: Map[String, TSymEntry] = newMap()
       for en in unit.pkg.symbols {
         match en.kind {
-          case TSkType -> match mapGet(unit.names, en.sym.id) {
-            case Some(k) -> typeEntryByKey.add(k, en)
-            case None -> ()
-          }
+          case TSkType -> match mapGet(unit.names, en.sym.id) { case Some(k) -> typeEntryByKey.add(k, en); case None -> () }
           case _ -> ()
         }
       }
@@ -37286,7 +37283,11 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                 // A function of the build or the standard library is registered under `<fqn>/<arity>`; a restored
                 // one only under `<fqn>`, with its scalar parameters recorded as `object` for the AST path's own
                 // coercions: its real parameter types are in `restoredFuncParamTypes`.
-                val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) { bare + "/" + toString(n.arity) } else { bare }
+                val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) {
+                  bare + "/" + toString(n.arity)
+                } else {
+                  bare
+                }
                 match mapGet(cctx.funcTokens, reg) {
                   case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
                     case Some(rt) -> {
@@ -37352,7 +37353,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
                         case None -> match mapGet(cctx.staticValTokens, staticKey) {
                           case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
-                            case Some(mt) -> TirLower.ExGlobal(inlined = 0, isInlined = false, token = tok, ty = mt)
+                            case Some(mt) -> TirLower.ExGlobal(
+                              inlined = 0,
+                              isInlined = false,
+                              token = tok,
+                              ty = mt
+                            )
                             case None -> TirLower.ExNone
                           }
                           case None -> TirLower.ExNone
@@ -39802,7 +39808,16 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
       case RMFunc(fn) -> {
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
-        methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)))
+        methods.add(
+          tirTryRecordMethodMsil(
+            cctx,
+            fn,
+            pkgName,
+            className,
+            generics,
+            lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)
+          )
+        )
       }
       case _ -> {
       }
@@ -47817,7 +47832,9 @@ pub func collectImplEntriesMsil(
             case IMplFunc(fn0) -> {
               val fn = if isExternal { fn0 } else { implSelfSpellingMsil(cctx, file, pkgName, ifaceName, fn0) }
               val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
-              methods.add(if isExternal { astImpl } else { tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl) })
+              methods.add(
+                if isExternal { astImpl } else { tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl) }
+              )
               implNames.add(fn.name)
             }
             case IMplAssoc(_) -> {
