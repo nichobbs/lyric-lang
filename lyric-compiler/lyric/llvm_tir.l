@@ -73,6 +73,9 @@ pub record TirUnitInput {
   /// Whether `+`, `-`, `*` and unary `-` on `Int`, `Long`, `UInt`, `ULong` and `Byte` panic on
   /// overflow (D163: a debug build of a user package); false wraps (release, the standard library).
   checkedArith: Bool = false
+  /// The text a failed range check names (`Slot field i`) by the span key of the value checked
+  /// (`PipelineOptions.rangeSubjectsOut`); a check with no entry says `value`.
+  rangeSubjects: Map[String, String] = newMap()
   /// Whether the package went through `Lyric.Tir.Contracts` (docs/70 section 7.2, D502): its functions' `requires:` and
   /// `ensures:` are asserts in the body, the clauses staying on the declaration for the verifier.  False for TIR
   /// the contract pass has not seen, whose functions with clauses stay on the AST path.
@@ -397,6 +400,8 @@ pub record TirLowerEnv {
   /// See `TirUnitInput.checkedArith`.  The contract elaborator's overflow pass rewrites the AST
   /// the TIR is built from, so the lowering emits the same checks itself.
   checkedArith: Bool = false
+  /// See `TirUnitInput.rangeSubjects`.
+  rangeSubjects: Map[String, String] = newMap()
   /// See `TirUnitInput.contractsElaborated`.
   contractsElaborated: Bool = false
   /// The IR names of the C functions (`extern func`) a by-value record may cross, whose calls and
@@ -2002,6 +2007,15 @@ func distinctOutOfRange(c: in LCtx, d: in TirDistinct, v: in Val): NValue {
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
   val v = borrow(c, lowerExpr(c, inner))
   match e.ty {
+    case TRefined(_, _, _, _) -> checkRangeValue(c, e.ty, v, e.span)
+    case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
+  }
+}
+
+/// `v` checked against the inline range type `ty` (a type that is no range passes through): the panic names the
+/// subject the checker recorded at `sp`.
+func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Span): Val {
+  match ty {
     case TRefined(u, lo, hi, inclusive) -> {
       if isFloatTy(u) {
         return unsupported(c, "a range check on " + renderTy(u))
@@ -2028,10 +2042,22 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
         c.insns.add(NOr(dest = d, ty = NI1, a = bad[0], b = bad[1]))
         cond = NLocal(name = d)
       }
-      trapIf(c, cond, "RangeViolated: value must be in " + rangeTypeText(u, lo, hi, inclusive), e.span.startPos.line)
+      trapIf(
+        c,
+        cond,
+        "RangeViolated: " + rangeSubjectOf(c, sp) + " must be in " + rangeTypeText(u, lo, hi, inclusive),
+        sp.startPos.line
+      )
       v
     }
-    case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
+    case _ -> v
+  }
+}
+
+func rangeSubjectOf(c: in LCtx, sp: in Span): String {
+  match mapGet(c.env.rangeSubjects, Lex.spanKey(sp)) {
+    case Some(s) -> s
+    case None -> "value"
   }
 }
 
@@ -2442,7 +2468,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Val {
       v
     }
     case XShort(op, l, r) -> lowerShort(c, op, l, r)
-    case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
+    case XAssign(place, op, value) -> lowerAssign(c, place, op, value, e.span)
     case XMatch(scrut, arms, exhaustive) -> lowerMatch(c, e, scrut, arms, exhaustive)
     case XInterp(parts) -> lowerInterp(c, parts)
     case XIndex(recv, idx, how) -> lowerIndex(c, recv, idx, how, e.span.startPos.line)
@@ -5860,7 +5886,14 @@ func lowerArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind,
   match arrayElemPlace(c, recv, idx, line) {
     case None -> unitVal()
     case Some(p) -> match p.value {
-      case NLocal(name) -> assignSlot(c, Slot(ptr = name, ty = p.ty), elemTyOf(recv.ty), op, value)
+      case NLocal(name) -> assignSlot(
+        c,
+        Slot(ptr = name, ty = p.ty),
+        elemTyOf(recv.ty),
+        op,
+        value,
+        idx.span
+      )
       case _ -> unsupported(c, "an assignment to an array element")
     }
   }
@@ -7471,7 +7504,7 @@ func assignRef(c: in LCtx, slot: in Slot, op: in AssignKind, value: in TExpr): V
 
 /// `x = e` and `x op= e` on a cell: a local's slot, a by-reference parameter's pointer or a
 /// heap record's field.  A reference is replaced (the new value owned, the old one released).
-func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, value: in TExpr): Val {
+func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, value: in TExpr, sp: in Span): Val {
   if isRefN(slot.ty) {
     return assignRef(c, slot, op, value)
   }
@@ -7482,12 +7515,8 @@ func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, va
       val cur = tmp(c)
       c.insns.add(NLoad(dest = cur, ty = slot.ty, ptr = NLocal(name = slot.ptr)))
       val line = value.span.startPos.line
-      val res = rangeCheckedResult(
-        c,
-        placeTy,
-        lowerBinary(c, iop, opTy(c, placeTy), slot.ty, NLocal(name = cur), rhs.value, line),
-        line
-      )
+      val raw = lowerBinary(c, iop, opTy(c, placeTy), slot.ty, NLocal(name = cur), rhs.value, line)
+      val res = checkRangeValue(c, placeTy, rangeCheckedResult(c, placeTy, raw, line), sp)
       c.insns.add(NStore(ty = slot.ty, value = res.value, ptr = NLocal(name = slot.ptr)))
     }
   }
@@ -7526,7 +7555,20 @@ func lowerListSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, 
   unitVal()
 }
 
-func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Val {
+func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr, sp: in Span): Val {
+  match op {
+    case AkSet -> ()
+    case _ -> match place.kind {
+      case PlIndex(_, _, how) -> match how {
+        case IkArray -> ()
+        case _ -> match place.ty {
+          case TRefined(_, _, _, _) -> return unsupported(c, "a compound assignment to an element of a range type")
+          case _ -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
   match place.kind {
     case PlLocal(id) -> match mapGet(c.slots, id.id) {
       case None -> unsupported(c, "an assignment to a local with no slot")
@@ -7535,7 +7577,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           discard(c, lowerExpr(c, value))
           unitVal()
         }
-        case _ -> assignSlot(c, slot, place.ty, op, value)
+        case _ -> assignSlot(c, slot, place.ty, op, value, sp)
       }
     }
     case PlField(recv, field) -> match heapFieldPlace(c, recv, field) {
@@ -7546,7 +7588,8 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           Slot(ptr = name, ty = fp.ty),
           place.ty,
           op,
-          value
+          value,
+          sp
         )
         case _ -> unsupported(c, "an assignment to a field")
       }
