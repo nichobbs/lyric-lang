@@ -4172,10 +4172,7 @@ func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Uni
   // The read of an element of a typed primitive array is already the unboxed value: nothing to unerase.
   if not erase {
     match inner.kind {
-      case XIndex(recv, _, IkArray) -> if isSome(primArrayElemOf(recv.ty)) {
-        lowerExpr(c, inner)
-        return
-      }
+      case XIndex(recv, _, IkArray) -> if isSome(primArrayElemOf(recv.ty)) { lowerExpr(c, inner); return }
       case _ -> ()
     }
   }
@@ -4465,7 +4462,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           lowerArrayElem(c, value)
           emit(c, arrayStoreInsn(el))
         }
-        case None -> fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
+        case None -> fail(
+          c,
+          "an assignment to an index of " +
+            showTy(c.env, recv.ty)
+        )
       }
       case (IkMap, AkSet) -> if isMapTy(recv.ty) {
         lowerExpr(c, recv)
@@ -5215,7 +5216,14 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         body
       )
       case _ -> match iter.ty {
-        case TArray(_, elem) -> lowerForPrimArray(c, label, pat, iter, elem, body)
+        case TArray(_, elem) -> lowerForPrimArray(
+          c,
+          label,
+          pat,
+          iter,
+          elem,
+          body
+        )
         case TSlice(elem) -> lowerForSlice(
           c,
           label,
