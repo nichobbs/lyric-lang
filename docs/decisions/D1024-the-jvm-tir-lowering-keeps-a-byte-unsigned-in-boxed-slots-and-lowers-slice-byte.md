@@ -1,6 +1,6 @@
 # D1024 - The JVM TIR lowering keeps a `Byte` unsigned in boxed slots and lowers `slice[Byte]` (docs/70 phase 4b, slice 35)
 
-**Status:** accepted; supersedes item 4 of D991 (`slice[Byte]` stays on the AST path), which is no longer true. (the coordinator approved the representation as the one the AST path emits) and implemented for boxed slots, `slice[Byte]` as `Object[]`, fields, statics, cells, literals, comparisons and call results; the host-array conversion (`byte[]` at a host call) is D991 item 3 and still a fallback.
+**Status:** accepted (the coordinator approved the representation as the one the AST path emits) and implemented for boxed slots, `slice[Byte]` as `Object[]`, fields, statics, cells, literals, comparisons and call results; the host-array conversion (`byte[]` at a host call) is D991 item 3 and still a fallback. Supersedes item 4 of D991 (`slice[Byte]` stays on the AST path), which is no longer true.
 
 ## Context
 
