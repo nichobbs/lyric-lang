@@ -37433,64 +37433,62 @@ func isExternUnionMsil(cctx: in CodegenCtx, className: in String): Bool {
 
 /// The case `key` (`Pkg::Union::Case`) of a non-generic union of another package, as the code generator laid it out.
 func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
-  match Str.indexOf(key, "::") {
+  val sep = String.indexOfRaw(key, "::")
+  if sep < 0 {
+    return TirLower.ExNone
+  }
+  val pkg = key.substring(0, sep)
+  val rest = key.substring(sep + 2, key.length - sep - 2)
+  val m = String.indexOfRaw(rest, "::")
+  if m < 0 {
+    return TirLower.ExNone
+  }
+  val unionFqn = pkg + "." + rest.substring(0, m)
+  val caseName = rest.substring(m + 2, rest.length - m - 2)
+  val caseFqn = unionFqn + "_" + caseName
+  if String.indexOfRaw(caseName, "::") >= 0 or String.indexOfRaw(caseName, "(") >= 0 or cctx.genericTypeArity.containsKey(unionFqn) {
+    return TirLower.ExNone
+  }
+  match mapGet(cctx.caseParentUnion, caseFqn) {
+    case Some(parent) -> if parent != unionFqn { return TirLower.ExNone }
+    case None -> return TirLower.ExNone
+  }
+  match mapGet(cctx.recordCtorTokens, caseFqn) {
     case None -> TirLower.ExNone
-    case Some(sep) -> {
-      val pkg = Str.substring(key, 0, sep)
-      val rest = Str.substring(key, sep + 2)
-      match Str.indexOf(rest, "::") {
-        case None -> TirLower.ExNone
-        case Some(m) -> {
-          val unionFqn = pkg + "." + Str.substring(rest, 0, m)
-          val caseName = Str.substring(rest, m + 2)
-          val caseFqn = unionFqn + "_" + caseName
-          if Str.contains(caseName, "::") or Str.contains(caseName, "(") or cctx.genericTypeArity.containsKey(unionFqn) {
-            return TirLower.ExNone
-          }
-          match mapGet(cctx.caseParentUnion, caseFqn) {
-            case Some(parent) -> if parent != unionFqn { return TirLower.ExNone }
-            case None -> return TirLower.ExNone
-          }
-          match mapGet(cctx.recordCtorTokens, caseFqn) {
-            case None -> TirLower.ExNone
-            case Some(ctor) -> {
-              val fields: List[TirLower.TirField] = newList()
-              var pos = 0
-              var complete = true
-              while complete and cctx.fieldTokens.containsKey(caseFqn + "/field" + toString(pos)) {
-                val fk = caseFqn + "/field" + toString(pos)
-                match mapGet(cctx.fieldTokens, fk) {
-                  case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
-                    case Some(mt) -> fields.add(
-                      TirLower.TirField(name = "field" + toString(pos), token = tok, ty = mt)
-                    )
-                    case None -> {
-                      complete = false
-                    }
-                  }
-                  case None -> {
-                    complete = false
-                  }
-                }
-                pos = pos + 1
-              }
-              if not complete {
-                return TirLower.ExNone
-              }
-              val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
-              TirLower.ExCase(
-                layout = TirLower.TirCase(
-                  className = caseFqn,
-                  unionClass = unionFqn,
-                  ctor = ctor,
-                  instanceTok = single,
-                  fields = fields
-                )
-              )
+    case Some(ctor) -> {
+      val fields: List[TirLower.TirField] = newList()
+      var pos = 0
+      var complete = true
+      while complete and cctx.fieldTokens.containsKey(caseFqn + "/field" + toString(pos)) {
+        val fk = caseFqn + "/field" + toString(pos)
+        match mapGet(cctx.fieldTokens, fk) {
+          case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+            case Some(mt) -> fields.add(
+              TirLower.TirField(name = "field" + toString(pos), token = tok, ty = mt)
+            )
+            case None -> {
+              complete = false
             }
           }
+          case None -> {
+            complete = false
+          }
         }
+        pos = pos + 1
       }
+      if not complete {
+        return TirLower.ExNone
+      }
+      val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
+      TirLower.ExCase(
+        layout = TirLower.TirCase(
+          className = caseFqn,
+          unionClass = unionFqn,
+          ctor = ctor,
+          instanceTok = single,
+          fields = fields
+        )
+      )
     }
   }
 }
