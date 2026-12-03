@@ -20496,6 +20496,19 @@ func tirUnitMaps(
         case None -> ()
       }
     }
+    // A by-value instance an interface value boxes (#8010) is laid out with its box, as a non-generic one is.
+    for rid in mapKeys(instIr) {
+      match mapGet(instIr, rid) {
+        case Some(rir) -> match mapGet(recs, rid) {
+          case Some(lay) -> if lay.byValue and recImplementsInterface(ctx, rir) {
+            recs.remove(rid)
+            recs.add(rid, lay.copy(valueBoxTy = byValueBoxType(ctx, lay.ty)))
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
   }
   TirUnitMaps(
     fnNames = fnNames,
