@@ -42,6 +42,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
+import Lyric.Tir.{TSymEntry}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -36933,6 +36934,94 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           }
         }
       }
+      val unions: Map[Int, String] = newMap()
+      val tirCases: Map[Int, TirLower.TirCase] = newMap()
+      val entryOf: Map[Int, TSymEntry] = newMap()
+      for en in unit.pkg.symbols {
+        entryOf.add(en.sym.id, en)
+      }
+      for uid in mapKeys(unit.cases) {
+        match mapGet(entryOf, uid) {
+          case Some(uen) -> match mapGet(unit.names, uid) {
+            case Some(ukey) -> match TirLower.tirTypeKey(ukey) {
+              case Some(un) -> if un.pkg == pkgName and uen.typeParamCount == 0 {
+                val unionFqn = pkgName + "." + un.name
+                var unionOk = true
+                val built: Map[Int, TirLower.TirCase] = newMap()
+                match mapGet(unit.cases, uid) {
+                  case Some(csyms) -> {
+                    for cs in csyms {
+                      match mapGet(unit.names, cs.id) {
+                        case Some(ckey) -> match TirLower.tirCaseName(ckey) {
+                          case Some(cn) -> {
+                            val caseFqn = unionFqn + "_" + cn
+                            val cfields: List[TirLower.TirField] = newList()
+                            match mapGet(entryOf, cs.id) {
+                              case Some(cen) -> {
+                                var fi = 0
+                                for f in cen.fields {
+                                  val k1 = caseFqn + "/" + f.name
+                                  val k2 = caseFqn + "/field" + toString(fi)
+                                  val key = if cctx.fieldTokens.containsKey(k1) { k1 } else { k2 }
+                                  match mapGet(cctx.fieldTokens, key) {
+                                    case Some(tok) -> match mapGet(cctx.fieldMsilTypes, key) {
+                                      case Some(mt) -> cfields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
+                                      case None -> {
+                                        unionOk = false
+                                      }
+                                    }
+                                    case None -> {
+                                      unionOk = false
+                                    }
+                                  }
+                                  fi = fi + 1
+                                }
+                              }
+                              case None -> {
+                                unionOk = false
+                              }
+                            }
+                            match mapGet(cctx.recordCtorTokens, caseFqn) {
+                              case Some(ctor) -> {
+                                val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
+                                built.add(cs.id, TirLower.TirCase(className = caseFqn, ctor = ctor, singleton = single, fields = cfields))
+                              }
+                              case None -> {
+                                unionOk = false
+                              }
+                            }
+                          }
+                          case None -> {
+                            unionOk = false
+                          }
+                        }
+                        case None -> {
+                          unionOk = false
+                        }
+                      }
+                    }
+                  }
+                  case None -> {
+                    unionOk = false
+                  }
+                }
+                if unionOk {
+                  unions.add(uid, unionFqn)
+                  for bk in mapKeys(built) {
+                    match mapGet(built, bk) {
+                      case Some(bc) -> tirCases.add(bk, bc)
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
       val env = TirLower.TirLowerEnv(
         pkg = pkgName,
         callees = callees,
@@ -36952,7 +37041,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         keyOf = unit.keyOf,
         contractsElaborated = unit.contractsElaborated,
         checkedArith = unit.checkedArith,
-        records = records
+        records = records,
+        unions = unions,
+        cases = tirCases
       )
       cctx.tirEnvs.add(pkgName, env)
       env
