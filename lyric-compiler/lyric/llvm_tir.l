@@ -1217,6 +1217,14 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
         }
       }
     }
+    // The AST specialiser spells `array[4, Int]` `ArrV4_Int` (`Lyric.Mono.typeExprKey`).
+    case TArray(len, el) -> match len {
+      case ALKnown(n) -> match tirAstTypeKey(names, byInst, el) {
+        case Some(k) -> Some(value = "ArrV" + toString(n) + "_" + k)
+        case None -> None
+      }
+      case _ -> None
+    }
     case TExtern(h) -> {
       // `List[Int]` and `Map[K, V]` are the extern `List<T>` and `Dictionary<K, V>`; the AST name spells the
       // argument as the source did, the surface name and its arguments.
