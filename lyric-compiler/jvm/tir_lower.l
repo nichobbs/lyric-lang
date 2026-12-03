@@ -2414,6 +2414,43 @@ func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
   emit(c, LAthrow)
   emit(c, LLabel(name = ok))
   emitLoad(c, t, JInt)
+
+/// A `byte[]` on the stack as the slice the TIR lowering represents `slice[Byte]` as (D991, D1024): an `Object[]` of the signed
+/// `java.lang.Byte`s, which is what `LBoxByte` makes.
+func emitBoxBytes(c: in LCtx): Unit {
+  val byteArr = JArray(elem = JByte)
+  val arr = objectArrayJvm()
+  val src = allocTemp(c, byteArr)
+  val dst = allocTemp(c, arr)
+  val idx = allocTemp(c, JInt)
+  val head = freshLabel(c)
+  val done = freshLabel(c)
+  emitStore(c, src, byteArr)
+  emitLoad(c, src, byteArr)
+  emit(c, LArraylength)
+  emit(c, LAnewarray(className = "java/lang/Object"))
+  emitStore(c, dst, arr)
+  emit(c, LIconst(v = 0))
+  emitStore(c, idx, JInt)
+  emit(c, LLabel(name = head))
+  emitLoad(c, idx, JInt)
+  emitLoad(c, src, byteArr)
+  emit(c, LArraylength)
+  emit(c, LIfIcmpge(label = done))
+  emitLoad(c, dst, arr)
+  emitLoad(c, idx, JInt)
+  emitLoad(c, src, byteArr)
+  emitLoad(c, idx, JInt)
+  emit(c, LBaload)
+  emit(c, LBoxByte)
+  emit(c, LAastore)
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIadd)
+  emitStore(c, idx, JInt)
+  emit(c, LGoto(label = head))
+  emit(c, LLabel(name = done))
+  emitLoad(c, dst, arr)
 }
 
 /// `recv[idx]`: a `String`'s character, or a `List`'s element as an `Object` (the erasure pass wraps the read).
@@ -3123,6 +3160,28 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
       }
       case None -> fail(c, "toString of " + showTy(c.env, vals[0].ty))
     }
+    return
+  }
+  if name == "stringToUtf8Bytes" and vals.count == 1 and isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    emit(
+      c,
+      LGetstatic(
+        owner = "java/nio/charset/StandardCharsets",
+        name = "UTF_8",
+        t = JRef(className = "java/nio/charset/Charset")
+      )
+    )
+    emit(
+      c,
+      LInvokevirtual(
+        owner = "java/lang/String",
+        name = "getBytes",
+        params = [JRef(className = "java/nio/charset/Charset")],
+        ret = JArray(elem = JByte)
+      )
+    )
+    emitBoxBytes(c)
     return
   }
   if lowerStringBuiltin(c, name, vals, resTy) {
