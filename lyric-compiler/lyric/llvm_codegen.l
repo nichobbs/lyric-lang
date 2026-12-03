@@ -19820,6 +19820,7 @@ func registerTirInstanceFns(
   fnNames: in Map[Int, String],
   intrinsics: in Map[Int, String],
   instFns: in Map[String, Tir.TFnDecl],
+  asyncFns: in Map[Int, String],
   unitPkg: in String,
 ): Unit {
   val inst = inputs[1]
@@ -19956,7 +19957,7 @@ func registerTirInstanceFns(
               if tirCollectionIntrinsic(ipkg, bare) {
                 intrinsics.add(f.sym.id, bare)
               }
-              if not Str.contains(bare, "::") and not f.isAsync {
+              if not Str.contains(bare, "::") {
                 var astName = bare + tirOverloadMark(names, ii.origin.id)
                 var ok = true
                 for a in ii.args {
@@ -20000,7 +20001,12 @@ func registerTirInstanceFns(
                   }
                   for sk in order {
                     match mapGet(sigs, sk) {
-                      case Some(sg) -> if not sg.isAsync {
+                      case Some(sg) -> if f.isAsync {
+                        // An async instance is called through its AST copy's name; the copy stays the body.
+                        if sg.isAsync and not asyncFns.containsKey(f.sym.id) {
+                          asyncFns.add(f.sym.id, sg.irName)
+                        }
+                      } else if not sg.isAsync {
                         if not fnNames.containsKey(f.sym.id) {
                           fnNames.add(f.sym.id, sg.irName)
                         }
@@ -20138,6 +20144,10 @@ func tirUnitMaps(
           match LlvmTir.tirImplMember(key) {
             case Some(im) -> {
               sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              // A protected type's members, an `impl` method's included, are registered under the bare name (D1013).
+              if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
+                sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
+              }
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
@@ -20177,6 +20187,9 @@ func tirUnitMaps(
             case Some(im) -> {
               val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
               sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
+                sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
+              }
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
@@ -20468,7 +20481,7 @@ func tirUnitMaps(
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
     registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces)
-    registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
+    registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, asyncFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
     }
