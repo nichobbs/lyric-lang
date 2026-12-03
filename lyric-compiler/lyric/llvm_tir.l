@@ -1727,6 +1727,11 @@ pub func tirListElemOk(nt: in NType): Bool {
   listElemOk(nt)
 }
 
+/// Whether `nt` is an element an inline array holds (`arrayType`).
+pub func tirInlineElemOk(nt: in NType): Bool {
+  inlineElemN(nt)
+}
+
 /// Whether `nt` is a map key the lowering supports.
 pub func tirMapKeyOk(nt: in NType): Bool {
   isStringN(nt) or isScalarN(nt)

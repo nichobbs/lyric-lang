@@ -19433,6 +19433,19 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
       case Some(n) -> Some(value = listNType(ctx, n))
       case None -> None
     }
+    case Tir.TArray(len, e) -> match len {
+      case Tir.ALKnown(k) -> match tirInstArg(ctx, known, e) {
+        case Some(n) -> if LlvmTir.tirInlineElemOk(n) {
+          Some(value = NArray(elem = n, size = k))
+        } else if LlvmTir.tirListElemOk(n) {
+          Some(value = listNType(ctx, n))
+        } else {
+          None
+        }
+        case None -> None
+      }
+      case _ -> None
+    }
     case Tir.TNamed(bs, bargs) -> {
       // The built-in `buffer[T]` (D185): a counted block registered per element type.
       if bs.id == -2 and bargs.count == 1 {
