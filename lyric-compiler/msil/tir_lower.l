@@ -110,6 +110,9 @@ pub record TirRecord {
 /// instanceTok instance of a nullary case (0 for a case with fields) and the fields.
 pub record TirCase {
   className: String
+  /// The union's class: a value of the case is converted to it, so the branches of an `if` or `match` that build different
+  /// cases agree on a type.
+  unionClass: String
   ctor: Int
   instanceTok: Int
   fields: List[TirField]
@@ -1156,6 +1159,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           for a in args {
             match a {
               case TArgIn(v) -> {
+                match v.ty {
+                  case TPrim(TPUnit) -> fail(c, "a Unit argument")
+                  case _ -> ()
+                }
                 lowerExpr(c, v)
                 if ai >= skip {
                   match msilTyOf(c.env, v.ty) {
@@ -1904,6 +1911,7 @@ func lowerCaseConstruct(c: in LCtx, cs: in TirCase, fields: in List[TExpr]): Uni
   }
   if fields.count == 0 and cs.instanceTok != 0 {
     emit(c, MLdsfld(fieldToken = cs.instanceTok))
+    emit(c, MCastclassByName(className = cs.unionClass))
     return
   }
   var i = 0
@@ -1912,6 +1920,7 @@ func lowerCaseConstruct(c: in LCtx, cs: in TirCase, fields: in List[TExpr]): Uni
     i = i + 1
   }
   emit(c, MNewobj(ctorToken = cs.ctor))
+  emit(c, MCastclassByName(className = cs.unionClass))
 }
 
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
