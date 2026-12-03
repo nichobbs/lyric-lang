@@ -67,6 +67,9 @@ pub record TirLowerEnv {
   /// The unit's enums (symbol id), represented as `Int` ordinals, and the ordinal of each enum case by case symbol id.
   enums: Map[Int, Bool] = newMap()
   enumCases: Map[Int, Int] = newMap()
+  /// A function of another package of the build or of the bundled standard library, by symbol id: the token and
+  /// signature the code generator registered for it under `<package>.<name>/<arity>`.
+  externCallee: (Int) -> Option[TirCallee] = { id: Int -> None }
 }
 
 /// A field of a record as the code generator laid it out: its name, FieldDef token and MSIL type.
@@ -1003,7 +1006,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         }
         case _ -> ()
       }
-      match mapGet(c.env.callees, sym.id) {
+      val known = match mapGet(c.env.callees, sym.id) {
+        case Some(cl) -> Some(value = cl)
+        case None -> c.env.externCallee(sym.id)
+      }
+      match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
         case Some(cl) -> {
           if cl.params.count != args.count {

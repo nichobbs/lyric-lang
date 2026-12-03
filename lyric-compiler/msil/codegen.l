@@ -37093,7 +37093,28 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         unions = unions,
         cases = tirCases,
         enums = enums,
-        enumCases = enumCaseOrds
+        enumCases = enumCaseOrds,
+        externCallee = { id: Int ->
+          match unit.keyOf(id) {
+            case Some(key) -> match TirLower.tirTopLevelFn(key) {
+              case Some(n) -> {
+                val reg = n.pkg + "." + n.name + "/" + toString(n.arity)
+                match mapGet(cctx.funcTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
+                    case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
+                      case Some(rt) -> Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+                      case None -> None
+                    }
+                    case None -> None
+                  }
+                  case None -> None
+                }
+              }
+              case None -> None
+            }
+            case None -> None
+          }
+        }
       )
       cctx.tirEnvs.add(pkgName, env)
       env
