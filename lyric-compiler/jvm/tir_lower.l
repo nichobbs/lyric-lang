@@ -4224,7 +4224,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
 /// tuple works as a `Map` key), holding each element boxed.  Typed `Object` in descriptors; a pattern reads an element back by
 /// index and unerases it to its own type.
 func lowerTuple(c: in LCtx, elems: in List[TExpr]): Unit {
-  val cls = tupleClassName(c.env.pkg)
+  val cls = tupleClassName(dottedToPath(c.env.pkg))
   markHelper(c, keyEqHelperName())
   markHelper(c, tupleClassHelperName())
   emit(c, LNew(className = cls))
