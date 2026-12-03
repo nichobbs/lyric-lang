@@ -1088,11 +1088,29 @@ func emitNewCell(c: in LCtx, t: in JvmType): Unit {
   }
 }
 
+/// A `Byte` read back from a `byte` field, array element or static is the sign-extended value: the canonical form is the unsigned
+/// 0..255 (D1024), so it is masked.
+func maskIfByte(c: in LCtx, t: in JvmType): Unit {
+  match t {
+    case JByte -> {
+      emit(c, LIconst(v = 255))
+      emit(c, LIand)
+    }
+    case _ -> ()
+  }
+}
+
+func emitGetfieldMasked(c: in LCtx, owner: in String, name: in String, t: in JvmType): Unit {
+  emit(c, LGetfield(owner = owner, name = name, t = t))
+  maskIfByte(c, t)
+}
+
 /// Pushes the value of the local whose cell is in `slot`.
 func emitCellGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
   emit(c, LAload(slot = slot))
   emit(c, LIconst(v = 0))
   emit(c, arrayLoadInsn(elem))
+  maskIfByte(c, elem)
 }
 
 /// Gives the local `id` a fresh cell holding the value on the stack: a declaration (or a parameter's entry) of a local
@@ -3624,7 +3642,10 @@ func lowerGlobalRead(c: in LCtx, sym: in SymbolId, typeArgs: in List[Ty]): Unit 
     return
   }
   match globalOf(c, sym, "a global read") {
-    case Some((name, t)) -> emit(c, LGetstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
+    case Some((name, t)) -> {
+      emit(c, LGetstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
+      maskIfByte(c, t)
+    }
     case None -> ()
   }
 }
@@ -3693,7 +3714,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     return
   }
   lowerRecordRecv(c, recv, info)
-  emit(c, LGetfield(owner = info.cls, name = f.name, t = info.fields[f.index].ty))
+  emitGetfieldMasked(c, info.cls, f.name, info.fields[f.index].ty)
 }
 
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
@@ -4322,7 +4343,7 @@ func lowerCtorPattern(
       case _ -> {
         val fld = info.fields[i]
         emitLoad(c, caseSlot, caseTy)
-        emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        emitGetfieldMasked(c, info.cls, fld.name, fld.ty)
         var valueTy = fld.ty
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, a.ty) {
@@ -4392,7 +4413,7 @@ func lowerRecordPattern(
         }
         val fld = info.fields[i]
         emitLoad(c, clsSlot, clsTy)
-        emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        emitGetfieldMasked(c, info.cls, fld.name, fld.ty)
         var valueTy = fld.ty
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, fp.pat.ty) {
