@@ -200,6 +200,12 @@ pub record MiddleEndOptions {
   /// for a call the checker did not resolve to a declaration, which keeps the
   /// backend's own lookup.
   calleeSitesOut: Map[String, String] = newMap()
+  /// Receives, for every value the checker found flowing into an inline range type at a position the
+  /// elaborator's own checks do not cover (`SymbolTable.rangeCheckSites`, #8031), the text a failed check names
+  /// (`Slot field i`), keyed by `recordCopySiteKey` of the value's span; a compound assignment's entry
+  /// (`rangeCompoundSites`) is keyed by the assignment's span.  A backend that lowers from TIR, where the
+  /// conversion node carries no subject, reads it to word the `RangeViolated` panic as the managed targets do.
+  rangeSubjectsOut: Map[String, String] = newMap()
   /// Receives the type checker's `typeArgCalleeSites` for the file: the
   /// callees written as a generic function under explicit type arguments
   /// (`f[Int](...)`), which the `?` and `await` hoists leave in their calls
@@ -2942,6 +2948,18 @@ pub func pipeCheckFront(
   for ak in mapKeys(tcRes.symbols.methodCallArities) {
     match mapGet(tcRes.symbols.methodCallArities, ak) {
       case Some(n) -> if not opts.methodCallAritiesOut.containsKey(ak) { opts.methodCallAritiesOut.add(ak, n) }
+      case None -> ()
+    }
+  }
+  for rk in mapKeys(tcRes.symbols.rangeCheckSites) {
+    match mapGet(tcRes.symbols.rangeCheckSites, rk) {
+      case Some(rs) -> if not opts.rangeSubjectsOut.containsKey(rk) { opts.rangeSubjectsOut.add(rk, rs.subject) }
+      case None -> ()
+    }
+  }
+  for rk in mapKeys(tcRes.symbols.rangeCompoundSites) {
+    match mapGet(tcRes.symbols.rangeCompoundSites, rk) {
+      case Some(rs) -> if not opts.rangeSubjectsOut.containsKey(rk) { opts.rangeSubjectsOut.add(rk, rs.subject) }
       case None -> ()
     }
   }
