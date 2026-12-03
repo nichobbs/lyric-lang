@@ -1511,6 +1511,35 @@ pub func findStaticField(autoFfi: in AutoFfiCtx, ci: in ClassInfo, fieldName: in
   None
 }
 
+// Locate a public field (static or instance) named `fieldName` on `ci` or a superclass, with the class that declares it.
+pub func findHostField(autoFfi: in AutoFfiCtx, ci: in ClassInfo, fieldName: in String): Option[ClassMethod] {
+  var i = 0
+  while i < ci.fields.count {
+    if ci.fields[i].name == fieldName {
+      return Some(value = ci.fields[i])
+    }
+    i = i + 1
+  }
+  var superBin = ci.superName
+  while superBin.length > 0 and superBin != "java/lang/Object" {
+    loadClass(autoFfi, superBin.replace("/", "."))
+    val superIdx = findCacheIdx(autoFfi, superBin)
+    if superIdx < 0 {
+      return None
+    }
+    val sup = autoFfi.cacheVals[superIdx]
+    var j = 0
+    while j < sup.fields.count {
+      if sup.fields[j].name == fieldName {
+        return Some(value = sup.fields[j])
+      }
+      j = j + 1
+    }
+    superBin = superNameOf(sup)
+  }
+  None
+}
+
 // The declared static field named `fieldName` on exactly this class, if any.
 func fieldInClass(ci: in ClassInfo, fieldName: in String): Option[ClassMethod] {
   var i = 0

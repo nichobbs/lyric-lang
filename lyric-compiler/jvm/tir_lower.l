@@ -59,6 +59,13 @@ pub record TirHostMember {
   isInterface: Bool
 }
 
+/// A public field of a host class as the metadata gives it: the class that declares it, its JVM type and whether it is static.
+pub record TirHostField {
+  owner: String
+  ty: JvmType
+  isStatic: Bool
+}
+
 /// What the code generator answers from its own registries (docs/70 section 9.5): the invocation of a function by
 /// `<jvm package path>/<name>`, the fields of a class by its JVM name, and whether a class is an opaque type.
 pub record TirLookups {
@@ -76,6 +83,8 @@ pub record TirLookups {
   /// A member of a host class by the class's dotted name, the member's name, its kind (0 static method, 1 instance method,
   /// 2 constructor) and the JVM types of the arguments after the receiver: the overload the metadata gives.
   hostMember: (String, String, Int, List[JvmType]) -> Option[TirHostMember]
+  /// A public field of a host class by the class's dotted name and the field's name, looked up on the class and its superclasses.
+  hostField: (String, String) -> Option[TirHostField]
 }
 
 pub func noTirLookups(): TirLookups {
@@ -87,7 +96,8 @@ pub func noTirLookups(): TirLookups {
     global = { k: String -> None },
     isEnum = { k: String -> false },
     isInterface = { k: String -> false },
-    hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None }
+    hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None },
+    hostField = { cls: String, name: String -> None }
   )
 }
 
@@ -3092,8 +3102,6 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
 /// boundary, and an array or a slice is converted, none of which this lowering does yet.
 func isPlainHostTy(t: in JvmType): Bool {
   match t {
-    case JByte -> false
-    case JChar -> false
     case JArray(_) -> false
     case JVoid -> false
     case _ -> true
@@ -3120,6 +3128,14 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   val kind = match m.kind {
     case HMMethod -> if m.isStatic { 0 } else { 1 }
     case HMConstructor -> 2
+    case HMFieldGet -> {
+      lowerHostFieldGet(c, m, args)
+      return
+    }
+    case HMPropertyGet -> {
+      lowerHostFieldGet(c, m, args)
+      return
+    }
     case _ -> {
       fail(c, "a host member that is a property, field or indexer")
       return
@@ -3241,6 +3257,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
     emit(c, LInvokevirtual(owner = hm.owner, name = hm.name, params = hm.params, ret = hm.ret))
   }
   if kind != 2 {
+    guardHostResult(c, hm.ret)
     // The value the call leaves must be the one the TIR node's type is (the builder wrote any conversion as a node).
     match jvmTyOf(c.env, m.ret) {
       case Some(want) -> if typeDescriptor(want) != typeDescriptor(hm.ret) {
@@ -3251,6 +3268,79 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       }
       case None -> fail(c, "a host call result of type " + showTy(c.env, m.ret))
     }
+  }
+}
+
+/// A `Byte` is the unsigned value in an `int`: the low eight bits.
+func maskUnsignedByte(c: in LCtx): Unit {
+  emit(c, LIconst(v = 255))
+  emit(c, LIand)
+}
+
+/// What a value a host member yields needs at the boundary: a `char` is checked not to be a surrogate half (a Lyric `Char`
+/// is a Unicode scalar value, docs/01 section 2.1, #8225) and a `byte` becomes the unsigned value.
+func guardHostResult(c: in LCtx, t: in JvmType): Unit {
+  match t {
+    case JChar -> {
+      markHelper(c, "__lyricFfiChar")
+      emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricFfiChar", params = [JChar], ret = JChar))
+    }
+    case JByte -> maskUnsignedByte(c)
+    case _ -> ()
+  }
+}
+
+/// A read of a public field of a host class (a JDK constant such as `Duration.ZERO`, or an instance field): `getstatic`, or
+/// `getfield` on the receiver.
+func lowerHostFieldGet(c: in LCtx, m: in HostMemberRef, args: in List[TArg]): Unit {
+  val bare = match Str.indexOf(m.owner.name, "`") {
+    case Some(i) -> Str.substring(m.owner.name, 0, i)
+    case None -> m.owner.name
+  }
+  val hf = match c.env.lookups.hostField(bare, m.name) {
+    case Some(x) -> x
+    case None -> {
+      fail(c, "a host field the metadata does not resolve: " + bare + "." + m.name)
+      return
+    }
+  }
+  if hf.isStatic {
+    if args.count != 0 {
+      fail(c, "a static host field read with a receiver")
+      return
+    }
+    emit(c, LGetstatic(owner = hf.owner, name = m.name, t = hf.ty))
+  } else {
+    if args.count != 1 {
+      fail(c, "an instance host field read without a receiver")
+      return
+    }
+    match args[0] {
+      case TArgIn(v) -> {
+        lowerExpr(c, v)
+        adaptTo(
+          c,
+          match exprJvmTy(c, v) { case Some(t) -> t; case None -> objectJvm() },
+          JRef(className = hf.owner),
+          "a host receiver"
+        )
+      }
+      case _ -> {
+        fail(c, "an out or inout receiver of a host field")
+        return
+      }
+    }
+    emit(c, LGetfield(owner = hf.owner, name = m.name, t = hf.ty))
+  }
+  guardHostResult(c, hf.ty)
+  match jvmTyOf(c.env, m.ret) {
+    case Some(want) -> if typeDescriptor(want) != typeDescriptor(hf.ty) {
+      match (want, hf.ty) {
+        case (JRef(_), JRef(_)) -> ()
+        case _ -> fail(c, "a host field whose type is not the Lyric type's representation")
+      }
+    }
+    case None -> fail(c, "a host field of type " + showTy(c.env, m.ret))
   }
 }
 
@@ -3267,6 +3357,10 @@ func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
     case (JLong, JDouble) -> emit(c, LL2d)
     case (JFloat, JDouble) -> emit(c, LF2d)
     case (JInt, JFloat) -> emit(c, LI2f)
+    case (JChar, JInt) -> ()
+    case (JChar, JLong) -> emit(c, LI2l)
+    case (JChar, JDouble) -> emit(c, LI2d)
+    case (JByte, JInt) -> maskUnsignedByte(c)
     case (JBoolean, JInt) -> fail(c, "a boolean passed as an int")
     case (JRef(_), _) -> fail(c, "a reference passed for a primitive host parameter")
     case _ -> fail(c, "a host argument whose representation is not the parameter's")
