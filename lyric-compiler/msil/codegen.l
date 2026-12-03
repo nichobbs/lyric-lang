@@ -37150,7 +37150,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           boxChar = boxTypeRef(cctx, MChar),
           invariantCulture = cctx.tokInvariantCulture,
           doubleToStringInv = cctx.tokDoubleToStringInv,
-          singleToStringInv = cctx.tokSingleToStringInv
+          singleToStringInv = cctx.tokSingleToStringInv,
+          stringGetLength = cctx.tokStringGetLength
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,

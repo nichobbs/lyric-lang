@@ -55,6 +55,7 @@ pub record TirTokens {
   invariantCulture: Int
   doubleToStringInv: Int
   singleToStringInv: Int
+  stringGetLength: Int
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -1089,6 +1090,11 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) {
     return
   }
+  if name == "String.length" and vals.count == 1 and isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    emit(c, MCallvirt(methodToken = c.env.tokens.stringGetLength))
+    return
+  }
   if (name == "toString" or Str.endsWith(name, ".toString")) and vals.count == 1 {
     lowerToString(c, vals[0])
     return
@@ -1419,6 +1425,81 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
   }
 }
 
+/// `recv.f = value` and `recv.f op= value` on a field of a non-generic record: the receiver is evaluated once.
+func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr): Unit {
+  val r = match recordOf(c, f.owner, "a field assignment") { case Some(r) -> r; case None -> return }
+  if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
+    fail(c, "a field assignment to " + f.name + " that the code generator does not know")
+    return
+  }
+  val fld = r.fields[f.index]
+  match msilTyOf(c.env, recv.ty) {
+    case Some(MClass(cn)) -> if cn != r.className {
+      fail(c, "a field assignment through a receiver of another class")
+      return
+    }
+    case _ -> {
+      fail(c, "a field assignment through a receiver of type " + showTy(c, recv.ty))
+      return
+    }
+  }
+  match op {
+    case AkSet -> {
+      lowerExpr(c, recv)
+      lowerFieldValue(c, fld, value)
+      emit(c, MStfld(fieldToken = fld.token))
+    }
+    case _ -> {
+      val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+      match msilTyOf(c.env, value.ty) {
+        case Some(t) -> if t != fld.ty {
+          fail(c, "a compound assignment whose type is not the field's")
+          return
+        }
+        case None -> return
+      }
+      val iop = match op {
+        case AkAdd -> IoAdd
+        case AkSub -> IoSub
+        case AkMul -> IoMul
+        case AkDiv -> IoDiv
+        case _ -> IoMod
+      }
+      val tmp = newLocal(c, MClass(className = r.className))
+      lowerExpr(c, recv)
+      emit(c, MStloc(slot = tmp))
+      emit(c, MLdloc(slot = tmp))
+      emit(c, MLdloc(slot = tmp))
+      emit(c, MLdfld(fieldToken = fld.token))
+      match k {
+        case TPString -> match op {
+          case AkAdd -> {
+            lowerExpr(c, value)
+            emit(c, MCall(methodToken = c.env.tokens.concat2))
+          }
+          case _ -> {
+            fail(c, "a compound assignment on String")
+            return
+          }
+        }
+        case TPBool -> {
+          fail(c, "a compound assignment on Bool")
+          return
+        }
+        case TPChar -> {
+          fail(c, "a compound assignment on Char")
+          return
+        }
+        case _ -> {
+          lowerExpr(c, value)
+          lowerArith(c, k, iop)
+        }
+      }
+      emit(c, MStfld(fieldToken = fld.token))
+    }
+  }
+}
+
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   match place.kind {
     case PlLocal(id) -> {
@@ -1459,7 +1540,8 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         }
       }
     }
-    case _ -> fail(c, "an assignment to a place that is not a local")
+    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
+    case _ -> fail(c, "an assignment to a place that is not a local or a field")
   }
 }
 
