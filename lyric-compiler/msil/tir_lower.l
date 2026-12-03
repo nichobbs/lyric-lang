@@ -64,6 +64,9 @@ pub record TirLowerEnv {
   /// The unit's non-generic unions (symbol id to class) and their cases (case symbol id to case).
   unions: Map[Int, String] = newMap()
   cases: Map[Int, TirCase] = newMap()
+  /// The unit's enums (symbol id), represented as `Int` ordinals, and the ordinal of each enum case by case symbol id.
+  enums: Map[Int, Bool] = newMap()
+  enumCases: Map[Int, Int] = newMap()
 }
 
 /// A field of a record as the code generator laid it out: its name, FieldDef token and MSIL type.
@@ -349,7 +352,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         case Some(r) -> Some(value = MClass(className = r.className))
         case None -> match mapGet(env.unions, sym.id) {
           case Some(u) -> Some(value = MClass(className = u))
-          case None -> None
+          case None -> if env.enums.containsKey(sym.id) { Some(value = MInt) } else { None }
         }
       }
     }
@@ -735,6 +738,29 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
     return
+  }
+  val isEnum = match vals[0].ty {
+    case TNamed(sym, _) -> c.env.enums.containsKey(sym.id)
+    case _ -> false
+  }
+  if isEnum and tyEq(vals[0].ty, vals[1].ty) {
+    match op {
+      case IoEq -> {
+        lowerExpr(c, vals[0])
+        lowerExpr(c, vals[1])
+        emit(c, MCeq)
+        return
+      }
+      case IoNeq -> {
+        lowerExpr(c, vals[0])
+        lowerExpr(c, vals[1])
+        emit(c, MCeq)
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+        return
+      }
+      case _ -> ()
+    }
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   if not tyEq(vals[0].ty, vals[1].ty) {
@@ -1247,6 +1273,19 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
     }
     case TpCtor(sym, args) -> {
+      match mapGet(c.env.enumCases, sym.id) {
+        case Some(ord) -> {
+          if args.count != 0 {
+            fail(c, "an enum case pattern with a payload")
+            return
+          }
+          emit(c, MLdloc(slot = slot))
+          emit(c, MLdcI4(v = ord))
+          emit(c, MBrNe(label = onFail))
+          return
+        }
+        case None -> ()
+      }
       val cs = match mapGet(c.env.cases, sym.id) {
         case Some(cs) -> cs
         case None -> {
@@ -1728,6 +1767,17 @@ func lowerCaseConstruct(c: in LCtx, cs: in TirCase, fields: in List[TExpr]): Uni
 }
 
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
+  match mapGet(c.env.enumCases, sym.id) {
+    case Some(ord) -> {
+      if fields.count != 0 {
+        fail(c, "an enum case with a payload")
+        return
+      }
+      emit(c, MLdcI4(v = ord))
+      return
+    }
+    case None -> ()
+  }
   match mapGet(c.env.cases, sym.id) {
     case Some(cs) -> {
       lowerCaseConstruct(c, cs, fields)

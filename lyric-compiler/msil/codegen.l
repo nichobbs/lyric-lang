@@ -36936,6 +36936,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       }
       val unions: Map[Int, String] = newMap()
       val tirCases: Map[Int, TirLower.TirCase] = newMap()
+      val enums: Map[Int, Bool] = newMap()
+      val enumCaseOrds: Map[Int, Int] = newMap()
       val entryOf: Map[Int, TSymEntry] = newMap()
       for en in unit.pkg.symbols {
         entryOf.add(en.sym.id, en)
@@ -37005,6 +37007,52 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                     unionOk = false
                   }
                 }
+                if not unionOk {
+                  // An enum has no case classes: its cases are ordinals, in declaration order.
+                  var enumOk = true
+                  var ord = 0
+                  val ords: Map[Int, Int] = newMap()
+                  match mapGet(unit.cases, uid) {
+                    case Some(csyms) -> {
+                      for cs in csyms {
+                        match mapGet(unit.names, cs.id) {
+                          case Some(ckey) -> match TirLower.tirCaseName(ckey) {
+                            case Some(cn) -> match mapGet(cctx.enumCaseOrdinalsByPkgType, pkgName + "::" + un.name + "." + cn) {
+                              case Some(o) -> {
+                                if o != ord {
+                                  enumOk = false
+                                }
+                                ords.add(cs.id, o)
+                              }
+                              case None -> {
+                                enumOk = false
+                              }
+                            }
+                            case None -> {
+                              enumOk = false
+                            }
+                          }
+                          case None -> {
+                            enumOk = false
+                          }
+                        }
+                        ord = ord + 1
+                      }
+                    }
+                    case None -> {
+                      enumOk = false
+                    }
+                  }
+                  if enumOk {
+                    enums.add(uid, true)
+                    for ek in mapKeys(ords) {
+                      match mapGet(ords, ek) {
+                        case Some(o) -> enumCaseOrds.add(ek, o)
+                        case None -> ()
+                      }
+                    }
+                  }
+                }
                 if unionOk {
                   unions.add(uid, unionFqn)
                   for bk in mapKeys(built) {
@@ -37043,7 +37091,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         checkedArith = unit.checkedArith,
         records = records,
         unions = unions,
-        cases = tirCases
+        cases = tirCases,
+        enums = enums,
+        enumCases = enumCaseOrds
       )
       cctx.tirEnvs.add(pkgName, env)
       env
