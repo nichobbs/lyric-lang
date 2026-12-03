@@ -19272,6 +19272,7 @@ record TirUnitMaps {
   maps: Map[String, NType] = newMap()
   tasks: Map[String, NType] = newMap()
   buffers: Map[String, NType] = newMap()
+  weaks: Map[String, NType] = newMap()
   scans: Map[String, String] = newMap()
   asyncFns: Map[Int, String] = newMap()
   protRecs: Map[Int, LlvmTir.TirRecLayout] = newMap()
@@ -20629,7 +20630,10 @@ func plainStringLiteral(e: in Expr): Option[String] {
 /// initialiser.
 func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
   match mv.init.kind {
-    case EParen(inner) -> foldedNegativeLiteral(ctx, ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg))
+    case EParen(inner) -> foldedNegativeLiteral(
+      ctx,
+      ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg)
+    )
     case EPrefix(op, operand) -> match op {
       case PreNeg -> {
         val scratch: List[NInsn] = newList()
@@ -21267,6 +21271,7 @@ func lowerWithTuples(
       maps = maps.maps,
       tasks = maps.tasks,
       buffers = maps.buffers,
+      weaks = maps.weaks,
       scans = maps.scans,
       asyncFns = maps.asyncFns,
       protRecs = maps.protRecs,
@@ -21296,7 +21301,7 @@ func lowerWithTuples(
             instantiated = instantiated + 1
           }
         }
-        if (f.needTuples.count == 0 and f.needFuncs.count == 0 and f.needLists.count == 0 and f.needMaps.count == 0 and f.needTasks.count == 0 and f.needBuffers.count == 0 and f.needScans.count == 0 and instantiated == 0) or attempt >= 8 {
+        if (f.needTuples.count == 0 and f.needFuncs.count == 0 and f.needLists.count == 0 and f.needMaps.count == 0 and f.needTasks.count == 0 and f.needBuffers.count == 0 and f.needWeaks.count == 0 and f.needScans.count == 0 and instantiated == 0) or attempt >= 8 {
           return Err(error = f)
         }
         for n in f.needTuples {
@@ -21325,6 +21330,9 @@ func lowerWithTuples(
         }
         for n in f.needBuffers {
           maps.buffers.add(n.key, bufferNType(ctx, n.elemTy))
+        }
+        for n in f.needWeaks {
+          maps.weaks.add(n.key, weakNType(ctx, n.elemTy))
         }
         for n in f.needScans {
           val scanName = if n.kind == "unionEq" {
