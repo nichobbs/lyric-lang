@@ -776,8 +776,6 @@ func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
-/// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
-/// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 /// The JVM element type of an `array[N, T]` whose element is a primitive (`Int`, `Long`, `Float`, `Double`, `Byte`, `Bool`, `Char`,
 /// `UInt`, `ULong`, `Nat`), which is the typed Java array of D167; `None` for any other array.
 func primArrayElemOf(t: in Ty): Option[JvmType] {
@@ -794,6 +792,8 @@ func primArrayElemOf(t: in Ty): Option[JvmType] {
   }
 }
 
+/// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
+/// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   match t {
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
