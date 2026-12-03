@@ -389,6 +389,10 @@ pub record TirLowerEnv {
   /// found missing.
   buffers: Map[String, NType] = newMap()
   needBuffers: List[TirListNeed] = newList()
+  /// The `NativeWeak[T]` types (D1042), keyed by `renderTy` of the target type, and the ones a lowering
+  /// found missing.
+  weaks: Map[String, NType] = newMap()
+  needWeaks: List[TirListNeed] = newList()
   /// The code generator's list scan functions (`indexOf`, `lastIndexOf` and `remove` of an
   /// element equal to a value), keyed `<kind>|<renderTy of the element>`, and the ones a lowering
   /// found missing.
@@ -660,6 +664,7 @@ pub record TirFallback {
   needMaps: List[TirMapNeed] = newList()
   needTasks: List[TirListNeed] = newList()
   needBuffers: List[TirListNeed] = newList()
+  needWeaks: List[TirListNeed] = newList()
   needScans: List[TirScanNeed] = newList()
   needFns: List[Int] = newList()
   needGlobals: List[Int] = newList()
@@ -923,7 +928,19 @@ func isStringN(t: in NType): Bool {
 /// struct that starts with the ARC header).
 func isRefN(t: in NType): Bool {
   match t {
-    case NPtr(pointee) -> match pointee { case NStruct(_, fields) -> startsWithArcHeader(fields); case _ -> false }
+    case NPtr(pointee) -> match pointee {
+      case NStruct(name, fields) -> startsWithArcHeader(fields) or Str.startsWith(name, "__weak<")
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// A `NativeWeak[T]` value: a pointer to the empty marker struct the code generator names for its target, counted
+/// through the weak-count runtime helpers (#5504).
+func isWeakN(t: in NType): Bool {
+  match t {
+    case NPtr(pointee) -> match pointee { case NStruct(name, _) -> Str.startsWith(name, "__weak<"); case _ -> false }
     case _ -> false
   }
 }
@@ -980,11 +997,11 @@ func asI8(c: in LCtx, ty: in NType, v: in NValue): NValue {
 }
 
 func retainRef(c: in LCtx, ty: in NType, v: in NValue): Unit {
-  callRtVoid(c, "lyric_retain", arg1(i8ptr(), asI8(c, ty, v)))
+  callRtVoid(c, if isWeakN(ty) { "lyric_weak_retain" } else { "lyric_retain" }, arg1(i8ptr(), asI8(c, ty, v)))
 }
 
 func releaseRef(c: in LCtx, ty: in NType, v: in NValue): Unit {
-  callRtVoid(c, "lyric_release", arg1(i8ptr(), asI8(c, ty, v)))
+  callRtVoid(c, if isWeakN(ty) { "lyric_weak_release" } else { "lyric_release" }, arg1(i8ptr(), asI8(c, ty, v)))
 }
 
 /// A reference this code owns: a borrowed one is retained, an owned one is taken as it is.
@@ -1289,6 +1306,8 @@ func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
     case TSlice(_) -> listType(env, t)
     case TExtern(h) -> if h.name == "lyric.native.NativePtr`1" {
       nativePtrType(env, h)
+    } else if h.name == "lyric.native.NativeWeak`1" and h.args.count == 1 {
+      weakType(env, h.args[0])
     } else if h.name == "System.Collections.Generic.Dictionary`2" {
       mapType(env, h)
     } else {
@@ -1583,6 +1602,31 @@ func taskType(env: in TirLowerEnv, elem: in Ty): Option[NType] {
   }
 }
 
+/// `NativeWeak[T]` (D1042): the weak-counted pointer to a marker struct named for its target, registered by the
+/// code generator per target type (see `listType`).  The target must be a reference.
+func weakType(env: in TirLowerEnv, target: in Ty): Option[NType] {
+  val tn = match tyToN(env, target) { case Some(x) -> x; case None -> return None }
+  if not isRefN(tn) {
+    return None
+  }
+  val key = renderTy(target)
+  match mapGet(env.weaks, key) {
+    case Some(nt) -> Some(value = nt)
+    case None -> {
+      var seen = false
+      for n in env.needWeaks {
+        if n.key == key {
+          seen = true
+        }
+      }
+      if not seen {
+        env.needWeaks.add(TirListNeed(key = key, elemTy = tn))
+      }
+      None
+    }
+  }
+}
+
 /// `buffer[T]` (D185): a counted block of packed `Plain` elements, registered by the code generator per
 /// element type (see `listType`).
 func bufferType(env: in TirLowerEnv, elem: in Ty): Option[NType] {
@@ -1664,9 +1708,11 @@ func isAggN(t: in NType): Bool {
 }
 
 /// The element flag the list and map kernels dispatch on: 1 for a counted element (a reference,
-/// or the box of a by-value aggregate), 0 for a scalar.
+/// or the box of a by-value aggregate), 2 for a weak one (counted through the weak-count helpers), 0 for a scalar.
 func elemFlag(t: in NType): Int {
-  if isRefN(t) or isAggN(t) {
+  if isWeakN(t) {
+    2
+  } else if isRefN(t) or isAggN(t) {
     1
   } else {
     0
@@ -4470,6 +4516,12 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     return unsupported(c, "builtin " + name + " with " + toString(ins.count) + " arguments")
   }
   val arg = ins[0]
+  if name == "NativeWeak" {
+    return lowerNativeWeak(c, rty, arg)
+  }
+  if name == "upgrade" {
+    return lowerWeakUpgrade(c, rty, arg)
+  }
   if name == "array.length" {
     val n = match arg.ty {
       case TArray(len, _) -> match len { case ALKnown(k) -> Some(value = k); case _ -> None }
@@ -4866,7 +4918,7 @@ func emitTaskComplete(c: in LCtx, v: in Val): Unit {
     case NVoid -> ()
     case _ -> if isScalarN(v.ty) or isRefN(v.ty) {
       slotV = slotOf(c, v)
-      isRef = if isRefN(v.ty) { 1i64 } else { 0i64 }
+      isRef = if isWeakN(v.ty) { 2i64 } else if isRefN(v.ty) { 1i64 } else { 0i64 }
     } else {
       c.problems.add("an async result of this type")
     }
@@ -4946,6 +4998,85 @@ func lowerAsyncCall(c: in LCtx, e: in TExpr, irName: in String, args: in List[TA
     return task
   }
   unwrapTask(c, task, rt)
+}
+
+/// `NativeWeak(x)` (D1042): the weak reference to a heap object, sharing its address behind the weak marker type.  It owns
+/// one weak count on the target, taken here and released when the value is dropped.
+func lowerNativeWeak(c: in LCtx, rty: in Ty, arg: in TExpr): Val {
+  val wty = match tyToN(c.env, rty) {
+    case Some(t) -> t
+    case None -> return unsupported(c, "a NativeWeak of " + renderTy(arg.ty))
+  }
+  val target = borrow(c, lowerExpr(c, arg))
+  if not isRefN(target.ty) or isWeakN(target.ty) {
+    return unsupported(c, "a NativeWeak of a value that is no heap reference")
+  }
+  val d = tmp(c)
+  c.insns.add(NBitcast(dest = d, fromTy = target.ty, value = target.value, toTy = wty))
+  retainRef(c, wty, NLocal(name = d))
+  Val(ty = wty, value = NLocal(name = d), owned = true)
+}
+
+/// `w.upgrade()` (D1042): `Some(target)` while the target has a strong reference, `None` once it is gone.  The runtime's
+/// upgrade takes a strong count when it succeeds; the `Some` takes its own, so this releases the one the upgrade took.
+func lowerWeakUpgrade(c: in LCtx, rty: in Ty, arg: in TExpr): Val {
+  val ul = match unionOfTy(c, rty) {
+    case Some(u) -> u
+    case None -> return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  val uid = match rty {
+    case TNamed(sym, _) -> sym.id
+    case _ -> return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  var someIdx = 0 - 1
+  var noneIdx = 0 - 1
+  var k = 0
+  while k < ul.cases.count {
+    if ul.cases[k].fieldTys.count == 1 {
+      someIdx = k
+    } else if ul.cases[k].fieldTys.count == 0 {
+      noneIdx = k
+    }
+    k = k + 1
+  }
+  if someIdx < 0 or noneIdx < 0 or ul.cases.count != 2 {
+    return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  val target = ul.cases[someIdx].fieldTys[0]
+  if not isRefN(target) {
+    return unsupported(c, "an upgrade to " + renderTy(rty))
+  }
+  val w = borrow(c, lowerExpr(c, arg))
+  if not isWeakN(w.ty) {
+    return unsupported(c, "an upgrade of " + renderTy(arg.ty))
+  }
+  val up = callRt(c, "lyric_weak_upgrade", i8ptr(), arg1(i8ptr(), asI8(c, w.ty, w.value)))
+  val isNull = tmp(c)
+  c.insns.add(NICmp(dest = isNull, pred = IEq, ty = i8ptr(), a = up, b = NLitNull(ty = i8ptr())))
+  val someL = newLabel(c, "weak.some")
+  val noneL = newLabel(c, "weak.none")
+  val joinL = newLabel(c, "weak.join")
+  c.ticker.add(0)
+  val slot = "weak.slot." + toString(c.ticker.count)
+  c.allocas.add(NAlloca(dest = slot, ty = ul.ty))
+  c.insns.add(NCondBr(cond = NLocal(name = isNull), thenLabel = noneL, elseLabel = someL))
+  startBlock(c, someL)
+  val typed = tmp(c)
+  c.insns.add(NBitcast(dest = typed, fromTy = i8ptr(), value = up, toTy = target))
+  val vals: List[Val] = newList()
+  vals.add(Val(ty = target, value = NLocal(name = typed)))
+  val some = buildCaseFromVals(c, TirCaseRef(unionId = uid, index = someIdx), ul, vals)
+  releaseRef(c, target, NLocal(name = typed))
+  c.insns.add(NStore(ty = ul.ty, value = some.value, ptr = NLocal(name = slot)))
+  c.insns.add(NBr(label = joinL))
+  startBlock(c, noneL)
+  val none = buildCaseFromVals(c, TirCaseRef(unionId = uid, index = noneIdx), ul, newList())
+  c.insns.add(NStore(ty = ul.ty, value = none.value, ptr = NLocal(name = slot)))
+  c.insns.add(NBr(label = joinL))
+  startBlock(c, joinL)
+  val r = tmp(c)
+  c.insns.add(NLoad(dest = r, ty = ul.ty, ptr = NLocal(name = slot)))
+  Val(ty = ul.ty, value = NLocal(name = r), owned = not ul.inline)
 }
 
 /// `spawn f(x)` of an async function keeps the un-awaited task; a synchronous callee has no
@@ -8648,6 +8779,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLowere
         needMaps = env.needMaps,
         needTasks = env.needTasks,
         needBuffers = env.needBuffers,
+        needWeaks = env.needWeaks,
         needScans = env.needScans,
         needFns = env.needFns,
         needGlobals = env.needGlobals
