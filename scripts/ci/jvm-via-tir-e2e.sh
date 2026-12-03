@@ -107,7 +107,7 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a list literal element" "a Byte in a boxed or erased slot" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a Byte in a boxed or erased slot" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
 # The checker's `__lyric_str_N` renderers are appended after the TIR is built, so they have no TIR body by design and
 # are not counted (D1006): the one fallback is `main`'s structured `toString`, named by the trace.
 check_fallbacks astonly 'P(x = 1, y = 2)\n[7]\n' 'toString of'
@@ -123,6 +123,8 @@ grep -q '^    fallback fn main: toString of' "$work/astonly.trace.txt" || {
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
+# Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
+check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n'
 check_fixture closures "10 of 10" '42\n42\n15\n4\noh hey!\n112\n7\n6\n'
 # `toString` of `Double` (D985): .NET's text, through the package helper.
 check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+20\n'

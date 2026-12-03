@@ -3354,7 +3354,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
         case _ -> ()
       }
       match buildAll(env, xs) {
-        case Some(ts) -> Some(value = mkExpr(e, ty, XListLit(elems = rangeCheckedElems(env, ts, ty))))
+        case Some(ts) -> Some(value = mkExpr(e, ty, XListLit(elems = literalElems(env, ts, ty))))
         case None -> None
       }
     }
@@ -7960,7 +7960,13 @@ func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp,
     case AssPlus -> match place.ty { case TPrim(TPString) -> stringPart(env, vt); case _ -> vt }
     case _ -> vt
   }
-  val v = match coerceArg(env, appended, place.ty) { case Some(c) -> c; case None -> return None }
+  // A compound assignment checks its result against a range type, not its right-hand side, which the
+  // operator applies to the place's underlying type.
+  val operandTy = match op {
+    case AssEq -> place.ty
+    case _ -> match place.ty { case TRefined(u, _, _, _) -> u; case t -> t }
+  }
+  val v = match coerceArg(env, appended, operandTy) { case Some(c) -> c; case None -> return None }
   Some(value = mkExpr(e, tyUnit(), XAssign(place = place, op = assignKindOf(op), value = v)))
 }
 
@@ -8275,16 +8281,16 @@ func retypeTupleLiteral(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr]
   Some(value = TExpr(id = t.id, ty = ty, span = t.span, kind = XTuple(elems = converted)))
 }
 
-/// The elements of a list literal the checker typed as a `List` of a range type (`val xs: List[Int range 0 ..= 3] =
-/// [n]`): each converted to the element type, so the range check applies to it as it does to an element added or
-/// assigned later (#8031).  A literal of any other type keeps its elements.
-func rangeCheckedElems(env: in BuildEnv, ts: in List[TExpr], ty: in Ty): List[TExpr] {
+/// The elements of a list, slice or array literal, each as a value of the literal's element type: an integer literal
+/// where another integer type is wanted is a literal of that type (`val xs: slice[Long] = [5000000000, 1]` holds a
+/// `Long` `1`), any other element of another type is converted by a node of its own, and an element of a range type
+/// is range-checked as one added or assigned later is (`val xs: List[Int range 0 ..= 3] = [n]`, #8031).  An element
+/// that cannot be converted is kept, uncounted, as it was.
+func literalElems(env: in BuildEnv, ts: in List[TExpr], ty: in Ty): List[TExpr] {
   val el = match ty {
+    case TSlice(e) -> e
+    case TArray(_, e) -> e
     case TExtern(h) -> if h.args.count == 1 and isListHostName(h.name) { h.args[0] } else { return ts }
-    case _ -> return ts
-  }
-  match el {
-    case TRefined(_, _, _, _) -> ()
     case _ -> return ts
   }
   val converted: List[TExpr] = newList()

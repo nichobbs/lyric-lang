@@ -762,6 +762,8 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
+    // D991: a slice is an `Object[]` of boxed elements; a `slice[Byte]` stays on the AST path (its two representations).
+    case TSlice(elem) -> match elem { case TPrim(TPByte) -> None; case _ -> Some(value = objectArrayJvm()) }
     case _ -> jvmTypeOfTy(t)
   }
 }
@@ -1988,6 +1990,91 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   false
 }
 
+/// The `slice` members the builder records by name: `length` is `arraylength`, and `append`, `concat` and `slice` make a
+/// fresh `Object[]` with `java.util.Arrays` so a slice value is never aliased by an operation (D991).  True when `name` is one.
+func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "slice.") or vals.count == 0 {
+    return false
+  }
+  if isNone(jvmTyOf(c.env, vals[0].ty)) {
+    return false
+  }
+  match vals[0].ty {
+    case TSlice(_) -> ()
+    case _ -> return false
+  }
+  val arr = objectArrayJvm()
+  val m = Str.substring(name, 6)
+  if m == "length" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, LArraylength)
+    return true
+  }
+  if m == "append" and vals.count == 2 {
+    val a = allocTemp(c, arr)
+    val r = allocTemp(c, arr)
+    lowerExpr(c, vals[0])
+    emitStore(c, a, arr)
+    emitLoad(c, a, arr)
+    emitLoad(c, a, arr)
+    emit(c, LArraylength)
+    emit(c, LIconst(v = 1))
+    emit(c, LIadd)
+    emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
+    emitStore(c, r, arr)
+    emitLoad(c, r, arr)
+    emitLoad(c, a, arr)
+    emit(c, LArraylength)
+    lowerBoxed(c, vals[1])
+    emit(c, LAastore)
+    emitLoad(c, r, arr)
+    return true
+  }
+  if m == "concat" and vals.count == 2 {
+    val a = allocTemp(c, arr)
+    val b = allocTemp(c, arr)
+    val r = allocTemp(c, arr)
+    lowerExpr(c, vals[0])
+    emitStore(c, a, arr)
+    lowerExpr(c, vals[1])
+    emitStore(c, b, arr)
+    emitLoad(c, a, arr)
+    emitLoad(c, a, arr)
+    emit(c, LArraylength)
+    emitLoad(c, b, arr)
+    emit(c, LArraylength)
+    emit(c, LIadd)
+    emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
+    emitStore(c, r, arr)
+    emitLoad(c, b, arr)
+    emit(c, LIconst(v = 0))
+    emitLoad(c, r, arr)
+    emitLoad(c, a, arr)
+    emit(c, LArraylength)
+    emitLoad(c, b, arr)
+    emit(c, LArraylength)
+    emit(
+      c,
+      LInvokestatic(
+        owner = "java/lang/System",
+        name = "arraycopy",
+        params = [objectJvm(), JInt, objectJvm(), JInt, JInt],
+        ret = JVoid
+      )
+    )
+    emitLoad(c, r, arr)
+    return true
+  }
+  if m == "slice" and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    lowerExpr(c, vals[2])
+    emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOfRange", params = [arr, JInt, JInt], ret = arr))
+    return true
+  }
+  false
+}
+
 /// `recv[idx]`: a `String`'s character, or a `List`'s element as an `Object` (the erasure pass wraps the read).
 func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
   match how {
@@ -2008,6 +2095,19 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
         // The element is left as the `Object` it is: the erasure pass wraps the read in `CvUnerase`, which casts it.
         listCall(c, "get", ps, objectJvm())
       }
+    }
+    case IkSlice -> match recv.ty {
+      case TSlice(_) -> {
+        lowerExpr(c, recv)
+        lowerExpr(c, idx)
+        // Unlike a `List` read, the builder does not wrap a slice read in `CvUnerase`: the element is unboxed or cast here.
+        emit(c, LAaload)
+        match jvmTyOf(c.env, e.ty) {
+          case Some(jt) -> emitUnerase(c, jt)
+          case None -> fail(c, "an element of type " + showTy(c.env, e.ty))
+        }
+      }
+      case _ -> fail(c, "an index of " + showTy(c.env, recv.ty))
     }
     case IkMap -> if isMapTy(recv.ty) {
       lowerExpr(c, recv)
@@ -2064,6 +2164,69 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   val ps: List[JvmType] = newList()
   ps.add(JInt)
   listCall(c, "get", ps, objectJvm())
+  emitUnerase(c, jt)
+  emitStore(c, declSlot, jt)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  emit(c, LLabel(name = step))
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIadd)
+  emitStore(c, idx, JInt)
+  jumpTo(c, head)
+  emit(c, LLabel(name = done))
+  c.loops.removeAt(c.loops.count - 1)
+}
+
+/// `for x in slice { body }` over a `slice[T]` (an `Object[]`, D991): by index up to the array's length, each element unerased
+/// to the loop variable's type.
+func lowerForSlice(
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr
+): Unit {
+  val jt = match jvmTyOf(c.env, elem) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a for loop over elements of type " + showTy(c.env, elem))
+      return
+    }
+  }
+  if isNone(jvmTyOf(c.env, iter.ty)) {
+    fail(c, "a for loop over " + showTy(c.env, iter.ty))
+    return
+  }
+  val declSlot = match pat.kind {
+    case TpBind(decl, inner) -> match inner {
+      case None -> allocSlot(c, decl.id, jt)
+      case Some(_) -> {
+        fail(c, "a for loop pattern")
+        return
+      }
+    }
+    case TpWild -> allocTemp(c, jt)
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  val arr = objectArrayJvm()
+  val arrSlot = allocTemp(c, arr)
+  val idx = allocTemp(c, JInt)
+  lowerExpr(c, iter)
+  emitStore(c, arrSlot, arr)
+  emit(c, LIconst(v = 0))
+  emitStore(c, idx, JInt)
+  val head = freshLabel(c)
+  val step = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step))
+  emit(c, LLabel(name = head))
+  emitLoad(c, idx, JInt)
+  emitLoad(c, arrSlot, arr)
+  emit(c, LArraylength)
+  emit(c, LIfIcmpge(label = done))
+  emitLoad(c, arrSlot, arr)
+  emitLoad(c, idx, JInt)
+  emit(c, LAaload)
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
   lowerExpr(c, body)
@@ -2316,6 +2479,9 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
     return
   }
   if lowerListBuiltin(c, name, vals) {
+    return
+  }
+  if lowerSliceBuiltin(c, name, vals) {
     return
   }
   if lowerMapBuiltin(c, name, vals) {
@@ -2838,7 +3004,32 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
 }
 
 /// `[a, b, c]` as a `List`: a fresh `ArrayList`, each element boxed.  A slice or array literal falls back.
+func lowerSliceLit(c: in LCtx, elemTy: in Ty, elems: in List[TExpr]): Unit {
+  emit(c, LIconst(v = elems.count))
+  emit(c, LAnewarray(className = "java/lang/Object"))
+  var i = 0
+  for x in elems {
+    requireSameTy(c, x.ty, elemTy, "a slice literal element")
+    emit(c, LDup)
+    emit(c, LIconst(v = i))
+    lowerBoxed(c, x)
+    emit(c, LAastore)
+    i = i + 1
+  }
+}
+
 func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  match e.ty {
+    case TSlice(elemTy) -> {
+      if isNone(jvmTyOf(c.env, e.ty)) {
+        fail(c, "a literal of type " + showTy(c.env, e.ty))
+      } else {
+        lowerSliceLit(c, elemTy, elems)
+      }
+      return
+    }
+    case _ -> ()
+  }
   match listElemOf(e.ty) {
     case None -> fail(c, "a literal of type " + showTy(c.env, e.ty))
     case Some(elemTy) -> {
@@ -3565,6 +3756,7 @@ func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
     }
     case None -> match jt {
       case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+      case JArray(_) -> emit(c, LCheckcast(className = "[Ljava/lang/Object;"))
       case _ -> ()
     }
   }
@@ -4444,12 +4636,30 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         inclusive,
         body
       )
-      case _ -> match listElemOf(iter.ty) {
-        case Some(elem) -> lowerForList(c, label, pat, iter, elem, body)
-        case None -> fail(
+      case _ -> match iter.ty {
+        case TSlice(elem) -> lowerForSlice(
           c,
-          "a for loop over " + showTy(c.env, iter.ty)
+          label,
+          pat,
+          iter,
+          elem,
+          body
         )
+        case _ -> match listElemOf(iter.ty) {
+          case Some(elem) -> lowerForList(
+            c,
+            label,
+            pat,
+            iter,
+            elem,
+            body
+          )
+          case None -> fail(
+            c,
+            "a for loop over " +
+              showTy(c.env, iter.ty)
+          )
+        }
       }
     }
     case TsThrow(x) -> match x.ty {
