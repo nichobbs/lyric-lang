@@ -30,7 +30,8 @@ func addK(k: in Int): Int {
 
 func counter(): Int {
   var n = 0
-  val bump = { -> n = n + 1 }
+  // The arrowless spelling on purpose: `lyric fmt` accepts it and writes `{ -> n = n + 1 }` (#9622).
+  val bump = { n = n + 1 }
   runUnit(bump)
   runUnit(bump)
   n
