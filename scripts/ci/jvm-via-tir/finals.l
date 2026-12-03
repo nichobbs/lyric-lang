@@ -99,6 +99,14 @@ func deferredEarly(n: in Int, log: in List[String]): Int {
   4
 }
 
+func endsInReturn(n: in Int, log: in List[String]): Int {
+  defer {
+    log.add("d")
+  }
+  val x = match n { case 0 -> 5; case _ -> return 9 }
+  return x + 1
+}
+
 func dump(log: in List[String]): String {
   var s = ""
   for x in log {
@@ -126,5 +134,7 @@ func main(): Int {
   Console.println(toString(deferredEarly(1, g)) + " " + dump(g))
   val h: List[String] = newList()
   Console.println(toString(deferredEarly(0, h)) + " " + dump(h))
+  val k: List[String] = newList()
+  Console.println(toString(endsInReturn(0, k)) + toString(endsInReturn(1, k)) + " " + dump(k))
   0
 }

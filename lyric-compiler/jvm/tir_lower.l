@@ -4583,21 +4583,32 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
   val i = c.fins.count - 1
   val f = c.fins[i]
   val afterL = freshLabel(c)
-  var tmp = -1
-  match value {
-    case Some(jt) -> {
-      tmp = allocTemp(c, jt)
-      emitStore(c, tmp, jt)
+  if endsInJump(c) {
+    // The region's code ends in a return, a throw or a jump: there is no fall-off to run the finalizer on, and nothing
+    // (no value, no store) to carry, so only the exception range is closed.
+    val endL = freshLabel(c)
+    markLive(c, endL)
+    emit(c, LLabel(name = endL))
+    f.segStarts.add(f.cur[0])
+    f.segEnds.add(endL)
+    c.fins.removeAt(i)
+  } else {
+    var tmp = -1
+    match value {
+      case Some(jt) -> {
+        tmp = allocTemp(c, jt)
+        emitStore(c, tmp, jt)
+      }
+      case None -> ()
     }
-    case None -> ()
+    runFin(c, i, false)
+    c.fins.removeAt(i)
+    match value {
+      case Some(jt) -> emitLoad(c, tmp, jt)
+      case None -> ()
+    }
+    jumpTo(c, afterL)
   }
-  runFin(c, i, false)
-  c.fins.removeAt(i)
-  match value {
-    case Some(jt) -> emitLoad(c, tmp, jt)
-    case None -> ()
-  }
-  jumpTo(c, afterL)
   if f.segStarts.count > 0 {
     val handlerL = freshLabel(c)
     val throwable = JRef(className = "java/lang/Throwable")
