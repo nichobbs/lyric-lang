@@ -421,8 +421,39 @@ func violation(kind: in String, owner: in String, keyword: in String, text: in S
   kind + ": " + owner + " " + keyword + " " + text
 }
 
+/// `key` without the `$impl(Interface)` segment of an `impl` member's path: the AST path names the member by its
+/// target type and name (`App.Impl.div`), and the segment's own parenthesis must not cut the name short (D1033).
+func withoutImplSegment(key: in String): String {
+  val marker = "::$impl("
+  var at = -1
+  var i = 0
+  while i + marker.length <= key.length {
+    if key.substring(i, marker.length) == marker {
+      at = i
+      i = key.length
+    }
+    i = i + 1
+  }
+  if at < 0 {
+    return key
+  }
+  var depth = 1
+  var j = at + marker.length
+  while j < key.length and depth > 0 {
+    val ch = key.substring(j, 1)
+    if ch == "(" {
+      depth = depth + 1
+    } else if ch == ")" {
+      depth = depth - 1
+    }
+    j = j + 1
+  }
+  key.substring(0, at) + key.substring(j, key.length - j)
+}
+
 /// `owner` as the contract messages name a function: its DefPath key without the parameter list, `::` as `.`.
-pub func ownerNameOf(key: in String): String {
+pub func ownerNameOf(key0: in String): String {
+  val key = withoutImplSegment(key0)
   var cut = key.length
   var i = 0
   while i < key.length {

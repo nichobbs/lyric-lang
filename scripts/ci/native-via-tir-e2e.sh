@@ -842,6 +842,41 @@ test -s "$work/cv_tir.msg" || { echo "::error::no precondition message"; cat "$w
 diff -u "$work/cv_ast.msg" "$work/cv_tir.msg"
 echo "contracts: ok"
 
+# The clauses an `impl` member inherits from its interface (docs/70 phase 3c, D1032): lowered from TIR, the same
+# output, and the same panic message as the AST path (which names the member by its target type) when an inherited
+# clause is violated.
+isrc=scripts/ci/native-via-tir/ifacecontracts.l
+"$lyric_bin" build --target native --no-via-tir "$isrc" -o "$work/i_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$isrc" -o "$work/i_tir" 2> "$work/i_census.txt" >/dev/null
+cat "$work/i_census.txt"
+"$work/i_ast" > "$work/i_ast.out"
+"$work/i_tir" > "$work/i_tir.out"
+diff -u "$work/i_ast.out" "$work/i_tir.out"
+printf '5\n3\n' | diff -u - "$work/i_tir.out"
+grep -q '^native via-TIR: 3 of 3 functions lowered from TIR' "$work/i_census.txt" || {
+  echo "::error::expected every function of ifacecontracts.l to be lowered from TIR"
+  exit 1
+}
+sed -e 's|^  println(toString(through(p, 10, 2)))|  println(toString(through(p, 10, 0)))|' "$isrc" > "$work/ifacecontracts_violated.l"
+"$lyric_bin" build --target native --no-via-tir "$work/ifacecontracts_violated.l" -o "$work/iv_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$work/ifacecontracts_violated.l" -o "$work/iv_tir" 2> "$work/iv_census.txt" >/dev/null
+if grep -q '^  fallback:' "$work/iv_census.txt"; then
+  cat "$work/iv_census.txt"
+  echo "::error::the violated inherited-clause program has a TIR fallback"
+  exit 1
+fi
+for which in ast tir; do
+  if "$work/iv_$which" > /dev/null 2> "$work/iv_$which.err"; then
+    echo "::error::the $which build did not panic on a violated inherited precondition"
+    exit 1
+  fi
+done
+grep -o 'PreconditionViolated: .*' "$work/iv_ast.err" | head -1 > "$work/iv_ast.msg"
+grep -o 'PreconditionViolated: .*' "$work/iv_tir.err" | head -1 > "$work/iv_tir.msg"
+test -s "$work/iv_tir.msg" || { echo "::error::no inherited precondition message"; cat "$work/iv_tir.err"; exit 1; }
+diff -u "$work/iv_ast.msg" "$work/iv_tir.msg"
+echo "interface contracts: ok"
+
 # `List.set`, wrapping integer methods and `default()` (docs/70 phase 4a part 8, D855): every function from TIR, the
 # same output.
 wsrc=scripts/ci/native-via-tir/wrapping.l

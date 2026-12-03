@@ -2054,6 +2054,29 @@ test "a function builds as a TFnDecl with modes, contracts and its own entry" {
   assertTrue(own, "an entry for the declared function")
 }
 
+test "an impl member of a same-file interface builds with the interface's clauses over its own parameter names (D1032)" {
+  val c = censusOf(
+    "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n    ensures: result >= a\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, x: in Int, y: in Int): Int\n    requires: x >= 0\n  { x / y + x }\n}\n"
+  )
+  assertEqualInt(c.built, c.total, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  var seen = false
+  for f in c.pkg.funcs {
+    if f.params.count == 3 {
+      seen = true
+      assertEqualInt(f.preconds.count, 2, "the inherited requires and the member's own")
+      assertEqualInt(f.postconds.count, 1, "the inherited ensures")
+    }
+  }
+  assertTrue(seen, "the impl member is a declaration")
+}
+
+test "an impl member whose parameter takes another parameter's interface name stays uncovered (D1032)" {
+  val c = censusOf(
+    "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, b: in Int, a: in Int): Int { b / a }\n}\n"
+  )
+  assertTrue(c.built < c.total, "the member is not built, the AST path renames its clauses")
+}
+
 test "a return in a lambda takes the lambda's result type where the checker left it open (D768)" {
   val c = censusOf(
     "package App\nrecord R[S] {\n  last: S\n  n: Int\n}\nunion Res[T] {\n  case Good(v: T)\n  case Bad(m: String)\n}\nfunc make(n: Int): Res[Int] {\n  Good(v = n)\n}\nfunc run[S](x: S): Res[R[S]] {\n  val body: (Int) -> Res[R[S]] = { d: Int ->\n    val a = match make(d) { case Good(t) -> t; case Bad(m) -> return Bad(m = m) }\n    Good(v = R(last = x, n = a))\n  }\n  body(3)\n}\n"
