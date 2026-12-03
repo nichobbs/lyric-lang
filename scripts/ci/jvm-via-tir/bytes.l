@@ -61,6 +61,15 @@ func throughCall(): Int {
   b.toInt() * 1000 + c.toInt() + (if c > b then 10000 else 0)
 }
 
+func utf8Total(s: in String): Int {
+  val b = stringToUtf8Bytes(s)
+  var t = b.length * 1000
+  for x in b {
+    t = t + x.toInt()
+  }
+  t
+}
+
 func main(): Int {
   Console.println(toString(throughSlice()))
   Console.println(toString(sliceCompare()))
@@ -69,5 +78,6 @@ func main(): Int {
   Console.println(toString(throughList()))
   Console.println(toString(throughRecord()))
   Console.println(toString(throughCall()))
+  Console.println(toString(utf8Total("h\u{e9}")))
   0
 }
