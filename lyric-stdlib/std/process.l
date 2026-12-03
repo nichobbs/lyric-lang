@@ -123,6 +123,39 @@ pub func runCaptureWithInput(
   }
 }
 
+/// `runCapture` for an async caller (D1041): the same capture and result, awaited in place.  On `--target native`
+/// a call of `runCapture` inside an `async func` is lowered as a call of this function, so the capture parks
+/// only the calling task instead of blocking the scheduler thread (`nativeAsyncTwin` in llvm_codegen.l and
+/// `coroAsyncTwin` in llvm_tir.l; the bridge keeps it reachable through `nativeAsyncTwinKey`).  Changing its
+/// signature silently disables that redirect: update those sites together.
+@experimental
+pub async func runCaptureAsync(
+  executable: in String, args: in List[String], timeoutMs: in Int
+): Result[ProcessResult, String]
+  requires: timeoutMs >= 0
+{
+  match hostRunCaptureListAsync(executable, args, "", timeoutMs) {
+    case Ok(raw) -> Ok(value = projectResult(raw))
+    case Err(e) -> Err(error = e)
+  }
+}
+
+/// `runCaptureWithInput` for an async caller; see `runCaptureAsync`.
+@experimental
+pub async func runCaptureWithInputAsync(
+  executable: in String,
+  args: in List[String],
+  stdin: in String,
+  timeoutMs: in Int,
+): Result[ProcessResult, String]
+  requires: timeoutMs >= 0
+{
+  match hostRunCaptureListAsync(executable, args, stdin, timeoutMs) {
+    case Ok(raw) -> Ok(value = projectResult(raw))
+    case Err(e) -> Err(error = e)
+  }
+}
+
 // ── Piped (long-lived bidirectional stdio) subprocess API ────────────────────
 /// A running child process with piped stdin/stdout, for interactive or
 /// streaming protocols (e.g. an MCP server's stdio transport) rather than a

@@ -41,6 +41,7 @@ import Lyric.ContractElaborator as CE
 import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
+import Msil.TirLower as TirLower
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -932,6 +933,10 @@ pub record CodegenCtx {
   // and panics only when the real count EXCEEDS the prediction — the
   // unfixable-after-the-fact direction the generator path also panics on.
   smFieldCountPredictions: Map[String, Int]
+  // The TIR of each package of the build by package name, and the linkage table the TIR lowering reads for it, built
+  // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
+  tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
+  tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -36837,6 +36842,125 @@ func emitFreeHandleMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
   insns.add(MCall(methodToken = gcHandleMemberTokMsil(cctx, "Free")))
 }
 
+/// The TIR lowering's linkage table for `pkgName` (docs/70 section 9.5, D961), built once from the registries
+/// `addPackageTokens` filled: a function of the unit that no other function of the unit shares its name and arity with
+/// is callable by the token and signature registered under `<pkg>.<name>/<arity>`.
+func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
+  match mapGet(cctx.tirEnvs, pkgName) {
+    case Some(env) -> env
+    case None -> {
+      val counts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirTopLevelFn(key) {
+            case Some(n) -> {
+              val k = n.name + "/" + toString(f.params.count)
+              match mapGet(counts, k) {
+                case Some(c) -> counts.add(k, c + 1)
+                case None -> counts.add(k, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      val callees: Map[Int, TirLower.TirCallee] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirTopLevelFn(key) {
+            case Some(n) -> {
+              val k = n.name + "/" + toString(f.params.count)
+              val unique = match mapGet(counts, k) { case Some(c) -> c == 1; case None -> false }
+              val reg = pkgName + "." + k
+              if unique and n.pkg == pkgName {
+                match mapGet(cctx.funcTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
+                    case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
+                      case Some(rt) -> callees.add(
+                        f.sym.id,
+                        TirLower.TirCallee(token = tok, params = ps, ret = rt)
+                      )
+                      case None -> ()
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      val env = TirLower.TirLowerEnv(
+        pkg = pkgName,
+        callees = callees,
+        tokens = TirLower.TirTokens(
+          writeLineStr = cctx.tokWriteLineStr,
+          writeLineInt = cctx.tokWriteLineInt,
+          writeLineLong = cctx.tokWriteLineLong,
+          writeLineChar = cctx.tokWriteLineChar,
+          writeStr = cctx.tokWriteStr,
+          concat2 = cctx.tokConcat2,
+          objectStaticEquals = cctx.tokObjectStaticEquals,
+          stringCompareOrdinal = cctx.tokStringCompareOrdinal,
+          exceptionCtor = cctx.tokExceptionCtor
+        ),
+        internString = { s: String -> ctxInternUs(cctx.lctx, s) },
+        keys = unit.names,
+        keyOf = unit.keyOf,
+        contractsElaborated = unit.contractsElaborated,
+        checkedArith = unit.checkedArith
+      )
+      cctx.tirEnvs.add(pkgName, env)
+      env
+    }
+  }
+}
+
+/// The seam of the TIR lowering (docs/70 phase 4c, D961): `astFn`, the AST lowering of `decl`, keeps its header and gets
+/// the body lowered from the package's TIR when the TIR covers the function and its types are the AST lowering's.
+func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astFn: in MFunc): MFunc {
+  if not TirLower.viaTirRequested() {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val sig = TirLower.TirSig(params = astFn.params, ret = astFn.ret)
+      match TirLower.tirTryFunction(unit, env, decl.name, decl.params.count, sig) {
+        case None -> astFn
+        case Some(body) -> {
+          val insns: List[MInsn] = newList()
+          // Any function named `main` pins the culture, as the AST lowering does.
+          if decl.name == "main" {
+            insns.add(MCall(methodToken = cctx.tokInvariantCulture))
+            insns.add(MCall(methodToken = cctx.tokSetCurrentCulture))
+            insns.add(MCall(methodToken = cctx.tokInvariantCulture))
+            insns.add(MCall(methodToken = cctx.tokSetDefaultThreadCulture))
+          }
+          for i in body.insns {
+            insns.add(i)
+          }
+          MFunc(
+            flags = astFn.flags,
+            name = astFn.name,
+            params = astFn.params,
+            ret = astFn.ret,
+            insns = insns,
+            maxStack = computeMaxStackMsil(insns),
+            locals = body.locals,
+            paramNames = astFn.paramNames
+          )
+        }
+      }
+    }
+  }
+}
+
 pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
   enterTypeScopeOriginMsil(cctx, decl, pkgName)
   val lowered = lowerFuncMsilScoped(cctx, decl, pkgName)
@@ -48271,7 +48395,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             )
           }
         } else {
-          fns.add(lowerFuncMsil(cctx, decl, pkgName))
+          fns.add(tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName)))
         }
         if isMainFuncMsil(decl) {
           hasMain = true
