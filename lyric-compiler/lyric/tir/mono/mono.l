@@ -13,6 +13,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Verify
+import Lyric.Tir.Walk
 
 /// Whether `en` is the declaration of a generic type the pass replaces by instances.
 func isGenericTypeEntry(en: in TSymEntry): Bool {
@@ -504,18 +505,83 @@ func instantiateImpl(c: in MCtx, im: in TImplDecl, args: in List[Ty], key: in St
 /// the last package of the result.  A generic use the bundle cannot instantiate (its declaration did
 /// not build) stays as written and is counted in `unresolved`.
 pub func monoBundle(interner: in DefPathInterner, bundle: in List[PackageBuild]): MonoResult {
-  monoBundleWith(interner, bundle, false)
+  monoBundleWith(interner, bundle, false, newMap())
+}
+
+/// Whether a generic function of `bundle` stringifies a value whose type is a parameter or mentions one (D1093): the
+/// bundle's instances can hold a `toString` of a structured type the checker wrote no renderer for.
+pub func holdsGenericToString(bundle: in List[PackageBuild]): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XCall(callee, args) -> match callee {
+          case Intrinsic(op) -> match op {
+            case IoBuiltin(name) -> if (name == "toString" or name.endsWith(".toString")) and args.count == 1 {
+              match args[0] {
+                case TArgIn(v) -> if hasParam(v.ty) {
+                  found.add(true)
+                }
+                case _ -> ()
+              }
+            }
+            case _ -> ()
+          }
+          case _ -> ()
+        }
+        case _ -> ()
+      }
+      None
+    },
+    { e: TExpr -> e }
+  )
+  for pb in bundle {
+    for f in pb.pkg.funcs {
+      if f.typeParams.count > 0 {
+        match f.body {
+          case Some(b) -> {
+            walkExpr(w, b)
+          }
+          case None -> ()
+        }
+      }
+    }
+  }
+  found.count > 0
+}
+
+/// `monoBundle` given the renderer of each structured type a generic body's `toString` is instantiated at, by `tyKey`
+/// (D1093).  `MonoResult.showRequests` lists the types it was asked for.
+pub func monoBundleShown(
+  interner: in DefPathInterner, bundle: in List[PackageBuild], showFns: in Map[String, SymbolId]
+): MonoResult {
+  monoBundleWith(interner, bundle, false, showFns)
 }
 
 /// `monoBundle` under the JVM's policy (D947, docs/70 §7.3): generic functions are replaced by their instances and the
 /// generic records, unions and interfaces, their members and the impls over them stay as declared, with applications such
 /// as `Option[Int]` intact, so a generic type is one class and every crossing of its erased slots is the erasure pass's.
 pub func monoBundleFunctionsOnly(interner: in DefPathInterner, bundle: in List[PackageBuild]): MonoResult {
-  monoBundleWith(interner, bundle, true)
+  monoBundleWith(interner, bundle, true, newMap())
 }
 
-func monoBundleWith(interner: in DefPathInterner, bundle: in List[PackageBuild], functionsOnly: in Bool): MonoResult {
+/// `monoBundleFunctionsOnly` given the renderers, as `monoBundleShown`.
+pub func monoBundleFunctionsOnlyShown(
+  interner: in DefPathInterner, bundle: in List[PackageBuild], showFns: in Map[String, SymbolId]
+): MonoResult {
+  monoBundleWith(interner, bundle, true, showFns)
+}
+
+func monoBundleWith(
+  interner: in DefPathInterner, bundle: in List[PackageBuild], functionsOnly: in Bool, showFns: in Map[String, SymbolId]
+): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
+  for sk in mapKeys(showFns) {
+    match mapGet(showFns, sk) {
+      case Some(h) -> c.showFns.add(sk, h)
+      case None -> ()
+    }
+  }
   val res: List[PackageBuild] = newList()
   for pb in bundle {
     val fns: List[TFnDecl] = newList()
@@ -599,7 +665,8 @@ func monoBundleWith(interner: in DefPathInterner, bundle: in List[PackageBuild],
     diags = c.diags,
     unresolved = c.unresolved,
     tainted = c.tainted,
-    implMethodInsts = c.outImplMethods
+    implMethodInsts = c.outImplMethods,
+    showRequests = c.showRequests
   )
 }
 

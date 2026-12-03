@@ -486,6 +486,61 @@ func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg])
   Some(value = XCall(callee = Intrinsic(op = IoNot), args = one))
 }
 
+/// Whether `t`, an instance's type, is one a structural renderer is written for: a record, a union, an enum, a collection, a
+/// tuple or a slice.  A scalar, a `String`, an extern, a function or an array is rendered by the host.
+func isShowable(t: in Ty): Bool {
+  match t {
+    case TTuple(_) -> true
+    case TSlice(_) -> true
+    case TNamed(sym, _) -> not isBuiltinSymbol(sym)
+    case _ -> false
+  }
+}
+
+/// `toString(x)` in a generic body, where `x` has a type that is a parameter or mentions one (D1093): the checker recorded
+/// no renderer for it, because it saw no concrete type.  In an instance the type is concrete, so the call is noted for the
+/// pipeline (`MonoResult.showRequests`), and when the pipeline has written the renderer (`MCtx.showFns`) it becomes
+/// `__lyric_str_N(x, 0)`, as the checker spells a concrete site.  A type with no renderer keeps the built-in.
+func showAtInstance(
+  c: in MCtx, s: in Subst, callee: in Callee, args: in List[TArg], mapped: in List[TArg], sp: in Span
+): Option[TExprKind] {
+  match callee {
+    case Intrinsic(op) -> match op {
+      case IoBuiltin(name) -> if name != "toString" and not name.endsWith(".toString") {
+        return None
+      }
+      case _ -> return None
+    }
+    case _ -> return None
+  }
+  if args.count != 1 or mapped.count != 1 {
+    return None
+  }
+  val a = match args[0] { case TArgIn(v) -> v; case _ -> return None }
+  if not hasParam(a.ty) {
+    return None
+  }
+  val st = sTy(s, a.ty)
+  if hasParam(st) or not isShowable(st) {
+    return None
+  }
+  val key = tyKey(c, st)
+  if not c.showSeen.containsKey(key) {
+    c.showSeen.add(key, true)
+    c.showRequests.add(ShowRequest(key = key, ty = st))
+  }
+  match mapGet(c.showFns, key) {
+    case Some(helper) -> {
+      val zero = TExpr(id = freshNode(c), ty = tyInt(), span = sp, kind = XLit(lit = TLInt(value = 0i64)))
+      val callArgs: List[TArg] = newList()
+      callArgs.add(mapped[0])
+      callArgs.add(TArgIn(value = zero))
+      Some(value = XCall(callee = Direct(sym = helper, typeArgs = newList()), args = callArgs))
+    }
+    case None -> None
+  }
+}
+
 /// A literal node of type `ty`.
 func zeroLit(c: in MCtx, ty: in Ty, sp: in Span, lit: in TLit): TExpr {
   TExpr(id = freshNode(c), ty = ty, span = sp, kind = XLit(lit = lit))
@@ -621,9 +676,12 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       }
       val mc = mCallee(c, s, callee)
       noteIfaceCallee(c, mc)
-      match eqAtRecord(c, e, mc, argList) {
-        case Some(rewritten) -> rewritten
-        case None -> XCall(callee = mc, args = argList)
+      match showAtInstance(c, s, callee, args, argList, e.span) {
+        case Some(shown) -> shown
+        case None -> match eqAtRecord(c, e, mc, argList) {
+          case Some(rewritten) -> rewritten
+          case None -> XCall(callee = mc, args = argList)
+        }
       }
     }
     case XConstruct(sym, fields) -> XConstruct(

@@ -84,6 +84,16 @@ pub record MonoResult {
   /// The functions of `pkgs` (by symbol id) that call a generic function whose declaration is not in
   /// the bundle: its signature stays generic, so the verifier cannot accept the rewritten call.
   tainted: Map[Int, Bool]
+  /// The builtin `toString` calls an instance body holds at a structured type its generic body names by a parameter
+  /// (D1093): the type and its key, in the order met.  The pipeline writes each one's renderer and runs the pass again
+  /// with `showFns`.
+  showRequests: List[ShowRequest] = newList()
+}
+
+/// A builtin `toString` of a value whose type, in an instance, is `ty`: its `tyKey` is the name a renderer is found by.
+pub record ShowRequest {
+  key: String
+  ty: Ty
 }
 
 record Pending {
@@ -142,6 +152,11 @@ record MCtx {
   /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
   /// interfaces over them stay as declared with their applications intact.
   functionsOnly: Bool = false
+  /// The renderer of each structured type a builtin `toString` is asked for in an instance, by `tyKey` (D1093): the
+  /// pipeline's input to the pass.
+  showFns: Map[String, SymbolId] = newMap()
+  showSeen: Map[String, Bool] = newMap()
+  showRequests: List[ShowRequest] = newList()
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
