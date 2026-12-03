@@ -248,6 +248,33 @@ pub func tirTypeMember(key: in String): Option[TirImplMember] {
   }
 }
 
+/// The number of parameters a DefPath key lists in its last parameter list (`Pkg::Type::name(P1,P2)` is 2, `Pkg::Type::name()`
+/// is 0); -1 for a key with no parameter list.  A protected member's implicit receiver is not in the list.
+pub func tirKeyParamCount(key: in String): Int {
+  if not Str.endsWith(key, ")") {
+    return -1
+  }
+  var depth = 0
+  var i = key.length - 1
+  while i >= 0 {
+    match Str.charAt(key, i) {
+      case Some(ch) -> {
+        if ch == ')' {
+          depth = depth + 1
+        } else if ch == '(' {
+          depth = depth - 1
+          if depth == 0 {
+            return paramCount(Str.substring(key, i + 1, key.length - i - 2))
+          }
+        }
+      }
+      case None -> ()
+    }
+    i = i - 1
+  }
+  -1
+}
+
 /// What came of lowering a unit's functions from TIR: how many were lowered, and
 /// the reason each of the others stayed on the AST path.
 pub record TirCensus {
@@ -7077,6 +7104,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvUserdataSlot -> lowerExpr(c, inner)
+    // A function that never returns used as one with another result: the closure is the same, only its type differs.
+    case CvNeverFn -> lowerExpr(c, inner)
     case CvClosureAsPointer -> {
       val v = borrow(c, lowerExpr(c, inner))
       match v.ty {
