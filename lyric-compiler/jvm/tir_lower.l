@@ -726,6 +726,8 @@ func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 /// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   match t {
+    // D996: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
+    case TParam(_, index) -> if index >= 0 { Some(value = objectJvm()) } else { None }
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
       case Some(cls) -> if args.count == 0 {
         Some(value = JRef(className = cls))
@@ -3241,14 +3243,6 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
         return
       }
-      if typeArgs.count > 0 {
-        fail(
-          c,
-          "a call of a generic function: " +
-            (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
-        )
-        return
-      }
       match calleeFor(c, sym, args.count) {
         case None -> fail(
           c,
@@ -3278,6 +3272,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                   match recordOf(c, v.ty, "a receiver") {
                     case Some(info) -> if info.cls != cl.owner {
                       fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
+                    } else if info.applied {
+                      // A generic application is an `Object` on the stack.
+                      emit(c, LCheckcast(className = cl.owner))
                     }
                     case None -> ()
                   }
@@ -3323,7 +3320,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
 /// another class for a `Self` or an erased result, so a reference result is cast to the class the TIR expects.
 func adaptCallResult(c: in LCtx, e: in TExpr, ret: in JvmType): Unit {
   match ret {
-    case JRef(_) -> match exprJvmTy(c, e) { case Some(want) -> adaptTo(c, ret, want, "a call result"); case None -> () }
+    // An erased result (`Object`) read at a primitive type stays an `Object`: the erasure pass wraps the call in `CvUnerase`.
+    case JRef(_) -> match exprJvmTy(c, e) {
+      case Some(JRef(cls)) -> adaptTo(c, ret, JRef(className = cls), "a call result")
+      case Some(JArray(el)) -> adaptTo(c, ret, JArray(elem = el), "a call result")
+      case Some(_) -> ()
+      case None -> ()
+    }
     case JArray(_) -> match exprJvmTy(c, e) {
       case Some(want) -> adaptTo(c, ret, want, "a call result")
       case None -> ()
@@ -4835,9 +4838,6 @@ pub func lowerTirFunctionAs(
   val body = match fn.body {
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
-  }
-  if fn.typeParams.count > 0 {
-    return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
   }
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
