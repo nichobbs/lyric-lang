@@ -1,7 +1,7 @@
 //! tuples.l - tuples, `implies` and `??` lowered from TIR on the JVM (docs/70 phase 4b, D1053): a tuple is the package's
 //! `__LyricTuple` (an `ArrayList` of boxed elements, `Object` in descriptors), a tuple pattern reads an element back by
 //! index, `a implies b` is `not a or b` and `a ?? b` is the value of `a` unless it is null.
-package TuplesViaTir
+package Fixtures.TuplesViaTir
 
 import Std.Core
 import Std.Collections
