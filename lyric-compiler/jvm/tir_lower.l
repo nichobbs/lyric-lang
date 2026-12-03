@@ -641,6 +641,39 @@ func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
+/// The JVM class of an opaque type, `Pkg/Name`, when the code generator emits one.  An opaque type is a value of its class
+/// wherever it appears (a local, a parameter, a result); its fields are private behind `$name` accessors, so a construction
+/// or a field access still falls back (`recordClassOf` does not name it).
+func opaqueClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.entries, sym.id) {
+    case None -> None
+    case Some(en) -> {
+      val isType = match en.kind { case TSkType -> true; case _ -> false }
+      if not isType {
+        return None
+      }
+      match keyOfSym(env, sym) {
+        case None -> None
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> None
+          case Some(sep) -> {
+            val name = Str.substring(key, sep + 2)
+            if Str.contains(name, "::") {
+              return None
+            }
+            val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name
+            if env.lookups.isOpaque(cls) {
+              Some(value = cls)
+            } else {
+              None
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 /// The JVM class of a union case of the unit, `Pkg/Union$Case`, from the DefPath key `Pkg::Union::Case`.
 func caseClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   match keyOfSym(env, sym) {
@@ -753,7 +786,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
           case None -> if args.count == 0 {
             match ifaceClassOf(env, sym) {
               case Some(cls) -> Some(value = JRef(className = cls))
-              case None -> None
+              case None -> match opaqueClassOf(env, sym) {
+                case Some(cls) -> Some(value = JRef(className = cls))
+                case None -> None
+              }
             }
           } else {
             None
