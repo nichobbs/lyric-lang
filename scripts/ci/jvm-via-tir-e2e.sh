@@ -131,6 +131,8 @@ check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fallbacks unitcapture '1\n' 'a captured local with no slot'
+# A generic function of another package called with concrete types, and `mapGet` (D1082).
+check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
 # Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).
 check_fixture unsignedrange "4 of 4" 'tiny\nlow\nhigh\ntiny\nlow\nhigh\n4000000000\n'
 # Tuples, `implies` and `??` (D1053).

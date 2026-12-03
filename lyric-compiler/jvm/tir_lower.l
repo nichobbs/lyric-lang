@@ -3657,6 +3657,48 @@ func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
   }
 }
 
+/// `mapGet(map, key)`: `Some(value)` when the key is present, `None` otherwise, as the AST lowering has it (the generic function's
+/// own body reads the map through a host call with an `out` argument).  The map and the boxed key wait in locals so the stack is
+/// empty at the branch targets.
+func lowerMapGet(c: in LCtx, args: in List[TArg]): Unit {
+  val mapV = match args[0] { case TArgIn(v) -> v; case _ -> { fail(c, "an out or inout map"); return } }
+  val keyV = match args[1] { case TArgIn(v) -> v; case _ -> { fail(c, "an out or inout key"); return } }
+  if not isMapTy(mapV.ty) {
+    fail(c, "a mapGet of " + showTy(c.env, mapV.ty))
+    return
+  }
+  val hm = JRef(className = "java/util/HashMap")
+  val mSlot = allocTemp(c, hm)
+  lowerExpr(c, mapV)
+  emitStore(c, mSlot, hm)
+  val kSlot = allocTemp(c, objectJvm())
+  lowerBoxed(c, keyV)
+  emitStore(c, kSlot, objectJvm())
+  val opt = JRef(className = "Std/Core/Option")
+  val rSlot = allocTemp(c, opt)
+  val noneL = freshLabel(c)
+  val doneL = freshLabel(c)
+  emitLoad(c, mSlot, hm)
+  emitLoad(c, kSlot, objectJvm())
+  mapCall(c, "containsKey", objectParams(1), JBoolean)
+  emit(c, LIfeq(label = noneL))
+  emit(c, LNew(className = "Std/Core/Option$Some"))
+  emit(c, LDup)
+  emitLoad(c, mSlot, hm)
+  emitLoad(c, kSlot, objectJvm())
+  mapCall(c, "get", objectParams(1), objectJvm())
+  emit(c, LInvokespecial(owner = "Std/Core/Option$Some", name = "<init>", params = objectParams(1), ret = JVoid))
+  emitStore(c, rSlot, opt)
+  emit(c, LGoto(label = doneL))
+  emit(c, LLabel(name = noneL))
+  emit(c, LNew(className = "Std/Core/Option$None"))
+  emit(c, LDup)
+  emit(c, LInvokespecial(owner = "Std/Core/Option$None", name = "<init>", params = newList(), ret = JVoid))
+  emitStore(c, rSlot, opt)
+  emit(c, LLabel(name = doneL))
+  emitLoad(c, rSlot, opt)
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -3675,6 +3717,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if args.count == 2 and isStdFn(c, sym, "Std.Collections", "mapGet") {
+        lowerMapGet(c, args)
         return
       }
       if args.count == 1 and isStdFn(c, sym, "Std.CollectionsHost", "newListWithCapacity") {
