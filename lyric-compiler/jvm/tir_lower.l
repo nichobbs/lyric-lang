@@ -745,6 +745,22 @@ func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 
 /// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
 /// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
+/// The JVM element type of an `array[N, T]` whose element is a primitive (`Int`, `Long`, `Float`, `Double`, `Byte`, `Bool`, `Char`,
+/// `UInt`, `ULong`, `Nat`), which is the typed Java array of D167; `None` for any other array.
+func primArrayElemOf(t: in Ty): Option[JvmType] {
+  match t {
+    case TArray(_, el) -> match el {
+      case TPrim(k) -> match k {
+        case TPUnit -> None
+        case TPString -> None
+        case _ -> jvmTypeOfTy(el)
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   match t {
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
@@ -775,6 +791,12 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
+    // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`,
+    // which this lowering does not cover yet.
+    case TArray(_, _) -> match primArrayElemOf(t) {
+      case Some(el) -> Some(value = JArray(elem = el))
+      case None -> None
+    }
     // A tuple is an `Object` in a descriptor, an `ArrayList` of boxed elements at runtime (`lowerTuple`).
     case TTuple(_) -> Some(value = objectJvm())
     // A nullable is an `Object` in a descriptor: `null` or the value (a reference as it is).
@@ -2147,6 +2169,22 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
         listCall(c, "get", ps, objectJvm())
       }
     }
+    case IkArray -> match primArrayElemOf(recv.ty) {
+      case Some(el) -> {
+        if not isIntTy(idx.ty) {
+          fail(c, "an array index of type " + showTy(c.env, idx.ty))
+          return
+        }
+        lowerExpr(c, recv)
+        lowerExpr(c, idx)
+        emit(c, arrayLoadInsn(el))
+        match el {
+          case JByte -> maskUnsignedByte(c)
+          case _ -> ()
+        }
+      }
+      case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
+    }
     case IkSlice -> match recv.ty {
       case TSlice(_) -> {
         lowerExpr(c, recv)
@@ -2217,6 +2255,125 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   listCall(c, "get", ps, objectJvm())
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  emit(c, LLabel(name = step))
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIadd)
+  emitStore(c, idx, JInt)
+  jumpTo(c, head)
+  emit(c, LLabel(name = done))
+  c.loops.removeAt(c.loops.count - 1)
+}
+
+/// `new T[n]` for a primitive element type `el` (the length on the stack).
+func emitNewPrimArray(c: in LCtx, el: in JvmType): Unit {
+  match el {
+    case JBoolean -> emit(c, LNewarray(typeCode = 4))
+    case JChar -> emit(c, LNewarray(typeCode = 5))
+    case JFloat -> emit(c, LNewarray(typeCode = 6))
+    case JDouble -> emit(c, LNewarray(typeCode = 7))
+    case JByte -> emit(c, LNewarray(typeCode = 8))
+    case JShort -> emit(c, LNewarray(typeCode = 9))
+    case JInt -> emit(c, LNewarray(typeCode = 10))
+    case JLong -> emit(c, LNewarray(typeCode = 11))
+    case _ -> fail(c, "an array of a type with no primitive array form")
+  }
+}
+
+/// An array literal of a primitive element: `new T[n]`, each element stored at its index.
+func lowerArrayLit(c: in LCtx, el: in JvmType, elems: in List[TExpr]): Unit {
+  emit(c, LIconst(v = elems.count))
+  emitNewPrimArray(c, el)
+  var i = 0
+  for x in elems {
+    emit(c, LDup)
+    emit(c, LIconst(v = i))
+    lowerExpr(c, x)
+    emit(c, arrayStoreInsn(el))
+    i = i + 1
+  }
+}
+
+/// `XArrayCopy`: a fresh array with the elements of `inner` (a primitive has no identity, so one `Arrays.copyOf` is the whole
+/// value copy, as the AST lowering has it).
+func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
+  match primArrayElemOf(inner.ty) {
+    case None -> fail(c, "a copy of " + showTy(c.env, inner.ty))
+    case Some(el) -> {
+      val arr = JArray(elem = el)
+      lowerExpr(c, inner)
+      emit(c, LDup)
+      emit(c, LArraylength)
+      emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
+    }
+  }
+}
+
+/// `XZeroValue`: the all-zero array of a known length.
+func lowerArrayZero(c: in LCtx, t: in Ty): Unit {
+  match t {
+    case TArray(len, _) -> match (len, primArrayElemOf(t)) {
+      case (ALKnown(n), Some(el)) -> {
+        emit(c, LIconst(v = n))
+        emitNewPrimArray(c, el)
+      }
+      case _ -> fail(c, "a zero value of " + showTy(c.env, t))
+    }
+    case _ -> fail(c, "a zero value of " + showTy(c.env, t))
+  }
+}
+
+/// `for x in array { body }` over an `array[N, T]` of a primitive: by index up to the array's length.
+func lowerForPrimArray(
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr
+): Unit {
+  val el = match primArrayElemOf(iter.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a for loop over " + showTy(c.env, iter.ty))
+      return
+    }
+  }
+  val declSlot = match pat.kind {
+    case TpBind(decl, inner) -> match inner {
+      case None -> allocSlot(c, decl.id, el)
+      case Some(_) -> {
+        fail(c, "a for loop pattern")
+        return
+      }
+    }
+    case TpWild -> allocTemp(c, el)
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  val arr = JArray(elem = el)
+  val arrSlot = allocTemp(c, arr)
+  val idx = allocTemp(c, JInt)
+  lowerExpr(c, iter)
+  emitStore(c, arrSlot, arr)
+  emit(c, LIconst(v = 0))
+  emitStore(c, idx, JInt)
+  val head = freshLabel(c)
+  val step = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step))
+  emit(c, LLabel(name = head))
+  emitLoad(c, idx, JInt)
+  emitLoad(c, arrSlot, arr)
+  emit(c, LArraylength)
+  emit(c, LIfIcmpge(label = done))
+  emitLoad(c, arrSlot, arr)
+  emitLoad(c, idx, JInt)
+  emit(c, arrayLoadInsn(el))
+  match el {
+    case JByte -> maskUnsignedByte(c)
+    case _ -> ()
+  }
+  emitStore(c, declSlot, el)
   lowerExpr(c, body)
   popValue(c, body.ty)
   emit(c, LLabel(name = step))
@@ -2502,6 +2659,16 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   }
   if name == "println" or name == "print" {
     lowerPrint(c, name, vals)
+    return
+  }
+  if name == "array.length" and vals.count == 1 {
+    match primArrayElemOf(vals[0].ty) {
+      case Some(_) -> {
+        lowerExpr(c, vals[0])
+        emit(c, LArraylength)
+      }
+      case None -> fail(c, "the length of " + showTy(c.env, vals[0].ty))
+    }
     return
   }
   if name == "String.length" and vals.count == 1 {
@@ -3141,6 +3308,13 @@ func lowerSliceLit(c: in LCtx, elemTy: in Ty, elems: in List[TExpr]): Unit {
 }
 
 func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  match primArrayElemOf(e.ty) {
+    case Some(el) -> {
+      lowerArrayLit(c, el, elems)
+      return
+    }
+    case None -> ()
+  }
   match e.ty {
     case TSlice(elemTy) -> {
       if isNone(jvmTyOf(c.env, e.ty)) {
@@ -4257,6 +4431,20 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             showTy(c.env, recv.ty)
         )
       }
+      case (IkArray, AkSet) -> match primArrayElemOf(recv.ty) {
+        case Some(el) -> {
+          requireSameTy(c, value.ty, place.ty, "an array element assignment")
+          if not isIntTy(idx.ty) {
+            fail(c, "an array index of type " + showTy(c.env, idx.ty))
+            return
+          }
+          lowerExpr(c, recv)
+          lowerExpr(c, idx)
+          lowerExpr(c, value)
+          emit(c, arrayStoreInsn(el))
+        }
+        case None -> fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
+      }
       case (IkMap, AkSet) -> if isMapTy(recv.ty) {
         lowerExpr(c, recv)
         lowerBoxed(c, idx)
@@ -5005,6 +5193,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         body
       )
       case _ -> match iter.ty {
+        case TArray(_, elem) -> lowerForPrimArray(c, label, pat, iter, elem, body)
         case TSlice(elem) -> lowerForSlice(
           c,
           label,
@@ -5100,6 +5289,8 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
     case XLambda(ps, caps, lbody) -> lowerLambda(c, e, ps, caps, lbody)
     case XListLit(elems) -> lowerListLit(c, e, elems)
+    case XArrayCopy(inner) -> lowerArrayCopy(c, inner)
+    case XZeroValue(zt) -> lowerArrayZero(c, zt)
     case XTuple(elems) -> lowerTuple(c, elems)
     case XShort(op, lhs, rhs) -> lowerShort(c, e, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
@@ -5135,8 +5326,6 @@ func exprKindName(e: in TExpr): String {
     case XConstruct(_, _) -> "XConstruct"
     case XField(_, _) -> "XField"
     case XCopy(_, _) -> "XCopy"
-    case XArrayCopy(_) -> "XArrayCopy"
-    case XZeroValue(_) -> "XZeroValue"
     case XIndex(_, _, _) -> "XIndex"
     case XConvert(_, _) -> "XConvert"
     case XTuple(_) -> "XTuple"
@@ -5158,6 +5347,8 @@ func exprKindName(e: in TExpr): String {
     case XForall(_, _, _) -> "XForall"
     case XExists(_, _, _) -> "XExists"
     case XAssign(_, _, _) -> "XAssign"
+    case XArrayCopy(_) -> "XArrayCopy"
+    case XZeroValue(_) -> "XZeroValue"
   }
 }
 
