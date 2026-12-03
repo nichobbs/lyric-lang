@@ -860,6 +860,13 @@ func isStringTy(t: in Ty): Bool {
   }
 }
 
+func isIntTy(t: in Ty): Bool {
+  match t {
+    case TPrim(TPInt) -> true
+    case _ -> false
+  }
+}
+
 record LCtx {
   env: TirLowerEnv
   fnSym: SymbolId
@@ -1688,7 +1695,7 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     case IoLte -> lowerBinary(c, vals, op, true)
     case IoGt -> lowerBinary(c, vals, op, true)
     case IoGte -> lowerBinary(c, vals, op, true)
-    case IoBuiltin(name) -> lowerBuiltin(c, name, vals)
+    case IoBuiltin(name) -> lowerBuiltin(c, name, vals, e.ty)
     case _ -> fail(c, "an intrinsic operator")
   }
 }
@@ -2318,7 +2325,7 @@ func emitRefParamGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
 
 /// `String` methods, with the AST lowering's Java spellings: `trim` is `strip`, the case conversions take `Locale.ROOT` (as
 /// .NET's invariant ones do), `substring(start, count)` takes a length where Java takes an end index.  True when `name` is one.
-func lowerStringBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+func lowerStringBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in Ty): Bool {
   if not Str.startsWith(name, "String.") or vals.count == 0 or not isStringTy(vals[0].ty) {
     return false
   }
@@ -2349,6 +2356,37 @@ func lowerStringBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool
     lowerExpr(c, vals[1])
     lowerExpr(c, vals[2])
     stringCall(c, "replace", [seqTy, seqTy], strTy)
+    return true
+  }
+  if vals.count == 2 and m == "codeUnitAt" {
+    // The raw UTF-16 unit as an `Int`: `charAt` without the surrogate check of `s[i]`.
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    stringCall(c, "charAt", [JInt], JChar)
+    return true
+  }
+  if vals.count == 1 and (m == "normalize" or m == "isNormalized") {
+    // NFC, as the MSIL backend's `Normalize()` and `IsNormalized()` default to.
+    lowerExpr(c, vals[0])
+    val formTy = JRef(className = "java/text/Normalizer$Form")
+    emit(c, LGetstatic(owner = "java/text/Normalizer$Form", name = "NFC", t = formTy))
+    emit(
+      c,
+      LInvokestatic(
+        owner = "java/text/Normalizer",
+        name = m,
+        params = [seqTy, formTy],
+        ret = if m == "normalize" { strTy } else { JBoolean }
+      )
+    )
+    return true
+  }
+  // The raw host search, `-1` when absent, which is what the node's type is without `import Std.String`; with it the
+  // method spelling is the `Option[Int]` function of `Std.String`, a call of its own.
+  if vals.count == 2 and (m == "indexOf" or m == "lastIndexOf") and isStringTy(vals[1].ty) and isIntTy(resTy) {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    stringCall(c, m, [strTy], JInt)
     return true
   }
   if vals.count == 2 and m == "substring" {
@@ -2417,7 +2455,7 @@ func lowerBitBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   false
 }
 
-func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in Ty): Unit {
   if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
     lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
     return
@@ -2431,7 +2469,7 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
     val okL = freshLabel(c)
     lowerExpr(c, vals[0])
     emit(c, LIfne(label = okL))
-    lowerBuiltin(c, "panic", [vals[1]])
+    lowerBuiltin(c, "panic", [vals[1]], resTy)
     emit(c, LLabel(name = okL))
     return
   }
@@ -2509,7 +2547,7 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
     }
     return
   }
-  if lowerStringBuiltin(c, name, vals) {
+  if lowerStringBuiltin(c, name, vals, resTy) {
     return
   }
   if lowerListBuiltin(c, name, vals) {
