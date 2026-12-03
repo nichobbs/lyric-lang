@@ -38,6 +38,10 @@ func unsigned(n: in Int): Int {
   JByte.toUnsignedInt(n.toByte())
 }
 
+func parsedSigned(s: in String): Int {
+  JByte.parseByte(s).toInt()
+}
+
 func main(): Unit {
   Console.println(toString(isDigit('7')))
   Console.println(toString(isDigit('x')))
@@ -46,4 +50,5 @@ func main(): Unit {
   Console.println(toString(pi()))
   Console.println(toString(parsed("100").toInt()))
   Console.println(toString(unsigned(200)))
+  Console.println(toString(parsedSigned("-56")))
 }

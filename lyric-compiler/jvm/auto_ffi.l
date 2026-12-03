@@ -1511,7 +1511,8 @@ pub func findStaticField(autoFfi: in AutoFfiCtx, ci: in ClassInfo, fieldName: in
   None
 }
 
-// Locate a public field (static or instance) named `fieldName` on `ci` or a superclass, with the class that declares it.
+// Locate a public field (static or instance) named `fieldName` on `ci` or a superclass.  `ClassInfo.fields` holds the public
+// fields only; the caller names `ci`, not the declaring class, as the owner (the JVM resolves a field on its superclasses).
 pub func findHostField(autoFfi: in AutoFfiCtx, ci: in ClassInfo, fieldName: in String): Option[ClassMethod] {
   var i = 0
   while i < ci.fields.count {
