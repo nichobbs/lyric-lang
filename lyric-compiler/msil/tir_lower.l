@@ -33,6 +33,8 @@ pub record TirCallee {
   token: Int
   params: List[MsilType]
   ret: MsilType
+  /// An instance method (`callvirt`): the receiver is the first argument of the TIR call and is not in `params`.
+  isInstance: Bool = false
 }
 
 /// The runtime tokens the lowering emits by itself, taken from the code generator's context.
@@ -269,6 +271,46 @@ pub func tirCaseName(key: in String): Option[String] {
       None
     }
     case None -> None
+  }
+}
+
+/// A method declared in a type's body, `Pkg::Type::name(P1,P2)` (the receiver is the first parameter).
+pub record TirMethodName {
+  pkg: String
+  owner: String
+  name: String
+  arity: Int
+}
+
+/// Reads the DefPath key of a method declared in a type's body; `None` for anything else, an `impl` member included.
+pub func tirMethodKey(key: in String): Option[TirMethodName] {
+  match Str.indexOf(key, "::") {
+    case None -> None
+    case Some(sep) -> {
+      val pkg = Str.substring(key, 0, sep)
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "(") {
+        case None -> None
+        case Some(open) -> {
+          val head = Str.substring(rest, 0, open)
+          if not Str.endsWith(rest, ")") or Str.contains(head, "$") or Str.contains(head, "[") {
+            return None
+          }
+          match Str.indexOf(head, "::") {
+            case None -> None
+            case Some(hs) -> {
+              val owner = Str.substring(head, 0, hs)
+              val name = Str.substring(head, hs + 2)
+              if Str.contains(name, "::") or Str.contains(owner, "::") {
+                return None
+              }
+              val params = Str.substring(rest, open + 1, rest.length - open - 2)
+              Some(value = TirMethodName(pkg = pkg, owner = owner, name = name, arity = paramCount(params)))
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -1105,7 +1147,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
         case Some(cl) -> {
-          if cl.params.count != args.count {
+          val skip = if cl.isInstance { 1 } else { 0 }
+          if cl.params.count + skip != args.count {
             fail(c, "a call with defaulted or omitted arguments")
             return
           }
@@ -1114,9 +1157,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             match a {
               case TArgIn(v) -> {
                 lowerExpr(c, v)
-                match msilTyOf(c.env, v.ty) {
-                  case Some(mt) -> if mt != cl.params[ai] { fail(c, "an argument whose type is not the parameter's") }
-                  case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+                if ai >= skip {
+                  match msilTyOf(c.env, v.ty) {
+                    case Some(mt) -> if mt != cl.params[ai - skip] { fail(c, "an argument whose type is not the parameter's") }
+                    case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+                  }
                 }
               }
               case _ -> fail(c, "an out or inout argument")
@@ -1127,7 +1172,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type is not the callee's") }
             case None -> fail(c, "a call result of type " + showTy(c, e.ty))
           }
-          emit(c, MCall(methodToken = cl.token))
+          if cl.isInstance {
+            emit(c, MCallvirt(methodToken = cl.token))
+          } else {
+            emit(c, MCall(methodToken = cl.token))
+          }
         }
       }
     }
@@ -2035,6 +2084,16 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
 /// Lowers one function body.  `sig` is the signature the AST lowering gave the function: each parameter and the result of
 /// the TIR must have the MSIL type it has there.
 pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): Result[TirBody, TirFallback] {
+  lowerTirFunctionAs(env, fn, sig, false)
+}
+
+/// Lowers a function, or with `isMethod` an instance method: the first parameter is the receiver (argument 0, not in `sig`).
+pub func lowerTirFunctionAs(
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  sig: in TirSig,
+  isMethod: in Bool,
+): Result[TirBody, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
@@ -2060,7 +2119,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
   if retTy != sig.ret {
     return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
   }
-  if fn.params.count != sig.params.count {
+  if fn.params.count != sig.params.count + (if isMethod { 1 } else { 0 }) {
     return Err(error = TirFallback(sym = fn.sym, reason = "its parameter count differs from the AST lowering's"))
   }
   val c = LCtx(
@@ -2093,7 +2152,12 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
       case _ -> ()
     }
-    if mt != sig.params[pi] {
+    if isMethod and pi == 0 {
+      match mt {
+        case MClass(_) -> ()
+        case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
+      }
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
     }
     c.params.add(p.local.id.id, pi)
@@ -2146,6 +2210,44 @@ pub func tirTryFunction(
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(body) -> {
       unit.census.lowered.add(declName)
+      Some(value = body)
+    }
+  }
+}
+
+/// The seam for the instance methods a record declares in its body: `declName` of the record `owner` (its simple name),
+/// lowered from the unit's TIR with the signature the AST lowering gave it (without the receiver), or `None` (counted
+/// with its reason).
+pub func tirTryMethod(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  sig: in TirSig,
+): Option[TirBody] {
+  val label = owner + "." + declName
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirMethodKey(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 0 {
+    return fallbackOf(unit, label, "no TIR body")
+  }
+  if found.count > 1 {
+    return fallbackOf(unit, label, "an overloaded method")
+  }
+  match lowerTirFunctionAs(env, found[0], sig, true) {
+    case Err(fb) -> fallbackOf(unit, label, fb.reason)
+    case Ok(body) -> {
+      unit.census.lowered.add(label)
       Some(value = body)
     }
   }

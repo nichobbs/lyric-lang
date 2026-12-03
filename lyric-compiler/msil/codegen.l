@@ -37070,6 +37070,67 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case None -> ()
         }
       }
+      // The instance methods a record of the unit declares in its body, by symbol id.
+      val methodCounts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirMethodKey(key) {
+            case Some(mn) -> {
+              val mk = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+              match mapGet(methodCounts, mk) {
+                case Some(c) -> methodCounts.add(mk, c + 1)
+                case None -> methodCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      val recordClasses: Map[String, Bool] = newMap()
+      for rk in mapKeys(records) {
+        match mapGet(records, rk) {
+          case Some(r) -> recordClasses.add(r.className, true)
+          case None -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 {
+              val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+              val single = match mapGet(methodCounts, reg) { case Some(c) -> c == 1; case None -> false }
+              if single and recordClasses.containsKey(pkgName + "." + mn.owner) {
+                match mapGet(cctx.methodTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                    case Some(rt) -> {
+                      val mps: List[MsilType] = newList()
+                      var mi = 0
+                      var mok = true
+                      while mi < mn.arity - 1 {
+                        match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                          case Some(pt) -> mps.add(pt)
+                          case None -> {
+                            mok = false
+                          }
+                        }
+                        mi = mi + 1
+                      }
+                      if mok {
+                        callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                      }
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
       val env = TirLower.TirLowerEnv(
         pkg = pkgName,
         callees = callees,
@@ -37179,6 +37240,41 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       )
       cctx.tirEnvs.add(pkgName, env)
       env
+    }
+  }
+}
+
+/// The seam for the instance methods of a record (D966): the body of `astFn`, the AST lowering of the method `decl` of
+/// the non-generic record `className`, lowered from TIR when it covers it.
+func tirTryRecordMethodMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  className: in String,
+  generics: in List[String],
+  astFn: in MFunc,
+): MFunc {
+  if not TirLower.viaTirRequested() or generics.count > 0 {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryMethod(unit, env, owner, decl.name, TirLower.TirSig(params = astFn.params, ret = astFn.ret)) {
+        case None -> astFn
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
     }
   }
 }
@@ -39541,7 +39637,7 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
       case RMFunc(fn) -> {
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
-        methods.add(lowerRecordMethodMsil(cctx, fn, pkgName, className, generics))
+        methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)))
       }
       case _ -> {
       }
