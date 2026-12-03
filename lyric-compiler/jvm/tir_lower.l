@@ -1803,6 +1803,9 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
     xs.add(LF2l)
   } else if name == "Float.toDouble" {
     xs.add(LF2d)
+  } else if name == "UInt.toUInt" or name == "ULong.toULong" {
+    // The marker the middle end writes on an unsigned operand: the value as it is.
+    ()
   } else {
     return None
   }
@@ -4387,6 +4390,33 @@ func testPatRange(
   }
 }
 
+/// A range pattern on a `UInt` or `ULong` (`isLong`): the bounds are ordered unsigned, as `case 3000000000 ..= 4000000000` is.
+func testPatRangeUnsigned(
+  c: in LCtx,
+  lo: in TLit,
+  hi: in TLit,
+  inclusive: in Bool,
+  slot: in Int,
+  t: in JvmType,
+  onFail: in String,
+  isLong: in Bool,
+): Unit {
+  val owner = if isLong { "java/lang/Long" } else { "java/lang/Integer" }
+  val operand = if isLong { JLong } else { JInt }
+  emitLoad(c, slot, t)
+  pushPatLit(c, lo, t)
+  emit(c, LInvokestatic(owner = owner, name = "compareUnsigned", params = [operand, operand], ret = JInt))
+  emit(c, LIflt(label = onFail))
+  emitLoad(c, slot, t)
+  pushPatLit(c, hi, t)
+  emit(c, LInvokestatic(owner = owner, name = "compareUnsigned", params = [operand, operand], ret = JInt))
+  if inclusive {
+    emit(c, LIfgt(label = onFail))
+  } else {
+    emit(c, LIfge(label = onFail))
+  }
+}
+
 /// Tests the pattern against the scrutinee in `slot`: jumps to `onFail` on a mismatch, binds on a match.
 func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail: in String): Unit {
   match pat.kind {
@@ -4410,9 +4440,10 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
     case TpCtor(sym, args) -> lowerCtorPattern(c, pat, sym, args, slot, t, onFail)
     case TpRecord(sym, fields) -> lowerRecordPattern(c, pat, sym, fields, slot, t, onFail)
     case TpRange(lo, hi, inclusive) -> match pat.ty {
-      // The bounds are compared as signed `int` and `long`, which an unsigned scrutinee at or above 2^31 or 2^63 is not.
-      case TPrim(TPUInt) -> fail(c, "a range pattern on a UInt")
-      case TPrim(TPULong) -> fail(c, "a range pattern on a ULong")
+      // A `UInt` or `ULong` scrutinee at or above 2^31 or 2^63 is negative as a signed `int` or `long`: the bounds are
+      // compared with `Integer.compareUnsigned` and `Long.compareUnsigned`.
+      case TPrim(TPUInt) -> testPatRangeUnsigned(c, lo, hi, inclusive, slot, t, onFail, false)
+      case TPrim(TPULong) -> testPatRangeUnsigned(c, lo, hi, inclusive, slot, t, onFail, true)
       case _ -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
     }
     case TpTuple(elems) -> lowerTuplePattern(c, elems, slot, t, onFail)
