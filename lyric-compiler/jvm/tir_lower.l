@@ -780,10 +780,10 @@ func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
   }
 }
 
-/// Whether `t` is the checker's built-in `Task[T]`.
+/// Whether `t` is the checker's built-in `Task[T]`, the built-in type with id -1 (`builtinTaskTypeId`).
 func isTaskTy(t: in Ty): Bool {
   match t {
-    case TNamed(sym, args) -> isBuiltinSymbol(sym) and args.count == 1 and Str.startsWith(renderTy(t), "Task[")
+    case TNamed(sym, args) -> sym.id == -1 and args.count == 1
     case _ -> false
   }
 }
