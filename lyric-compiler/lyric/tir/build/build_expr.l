@@ -4758,6 +4758,11 @@ func buildInitAt(env: in BuildEnv, sp: in Span, ann0: in Option[TypeExpr], init:
       match convertValue(env, t, want) {
         case Some(c) -> Some(value = c)
         case None -> {
+          // A numeric literal takes the numeric type it is written for (`val d: Double = 1`).
+          val retyped = literalAtType(t, want)
+          if not tyEq(retyped.ty, t.ty) and tyEq(retyped.ty, want) {
+            return Some(value = retyped)
+          }
           // An annotation the checker spelled from the initializer's own type (`localBindingTypeSites`) names
           // no range, so a function value over a range subtype keeps the type it was built at.
           if ann0.isNone() {
