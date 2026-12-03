@@ -742,13 +742,9 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         }
         case None -> match enumClassOf(env, sym) {
           case Some(cls) -> Some(value = JRef(className = cls))
-          case None -> if args.count == 0 {
-            match ifaceClassOf(env, sym) {
-              case Some(cls) -> Some(value = JRef(className = cls))
-              case None -> None
-            }
-          } else {
-            None
+          case None -> match ifaceClassOf(env, sym) {
+            case Some(cls) -> if args.count == 0 { Some(value = JRef(className = cls)) } else { Some(value = objectJvm()) }
+            case None -> None
           }
         }
       }
@@ -3377,8 +3373,8 @@ func lowerInterfaceCall(
   typeArgs: in List[Ty],
   args: in List[TArg],
 ): Unit {
-  if ifaceArgs.count > 0 or typeArgs.count > 0 {
-    fail(c, "a call through a generic interface")
+  if typeArgs.count > 0 {
+    fail(c, "a call of a generic method through an interface")
     return
   }
   val cls = match ifaceClassOf(c.env, iface) {
@@ -3428,6 +3424,9 @@ func lowerInterfaceCall(
             case None -> fail(c, "an argument of type " + showTy(c.env, v.ty))
           }
           slots = slots + (if isWide(cl.params[ai - 1]) { 2 } else { 1 })
+        } else if ifaceArgs.count > 0 {
+          // A value of a generic interface is an `Object` on the stack (D1023).
+          emit(c, LCheckcast(className = cls))
         }
       }
       case _ -> fail(c, "an out or inout argument")
