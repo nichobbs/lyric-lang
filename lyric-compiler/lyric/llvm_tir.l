@@ -5834,7 +5834,16 @@ func arrayOobPanic(c: in LCtx, iv: in NValue, ity: in NType, n: in Int, line: in
 
 /// The `i32` index of an access to an `array[n, _]`, panicking when it is outside `0 ..< n`.
 func arrayIndexValue(c: in LCtx, idx: in TExpr, n: in Int, line: in Int): Option[NValue] {
-  val v = borrow(c, lowerExpr(c, idx))
+  val v0 = borrow(c, lowerExpr(c, idx))
+  // A `Byte` index is unsigned: widened to `Int`, it is checked like any other.
+  val v = match v0.ty {
+    case NI8 -> {
+      val w = tmp(c)
+      c.insns.add(NZExt(dest = w, fromTy = NI8, value = v0.value, toTy = NI32))
+      Val(ty = NI32, value = NLocal(name = w))
+    }
+    case _ -> v0
+  }
   match v.ty {
     case NI32 -> ()
     case NI64 -> ()
