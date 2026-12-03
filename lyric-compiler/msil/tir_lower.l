@@ -46,6 +46,13 @@ pub record TirTokens {
   objectStaticEquals: Int
   stringCompareOrdinal: Int
   exceptionCtor: Int
+  objToString: Int
+  boxInt: Int
+  boxLong: Int
+  boxChar: Int
+  invariantCulture: Int
+  doubleToStringInv: Int
+  singleToStringInv: Int
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -834,7 +841,10 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   }
   val v = vals[0]
   val k = match primOf(c, v.ty, name) { case Some(k) -> k; case None -> return }
-  if name == "println" {
+  if name == "println" and (k == TPDouble or k == TPFloat) {
+    lowerToString(c, v)
+    emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
+  } else if name == "println" {
     lowerExpr(c, v)
     match k {
       case TPString -> emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
@@ -883,7 +893,66 @@ func convBuiltin(name: in String): Option[MInsn] {
   }
 }
 
+/// The `String` of the scalar value `v`, as the AST lowering renders it: `true` and `false` in lowercase, floating point
+/// in the invariant culture, the other scalars through `Object.ToString()` of the boxed value.
+func lowerToString(c: in LCtx, v: in TExpr): Unit {
+  match v.ty {
+    case TPrim(TPUnit) -> {
+      emit(c, MLdStr(token = c.env.internString("()")))
+      return
+    }
+    case _ -> ()
+  }
+  val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
+  lowerExpr(c, v)
+  match k {
+    case TPString -> ()
+    case TPInt -> {
+      emit(c, MBox(typeToken = c.env.tokens.boxInt))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPLong -> {
+      emit(c, MBox(typeToken = c.env.tokens.boxLong))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPChar -> {
+      emit(c, MBox(typeToken = c.env.tokens.boxChar))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPBool -> {
+      val falseL = freshLabel(c)
+      val afterL = freshLabel(c)
+      emit(c, MBrFalse(label = falseL))
+      emit(c, MLdStr(token = c.env.internString("true")))
+      emit(c, MBr(label = afterL))
+      emit(c, MLabel(id = falseL))
+      emit(c, MLdStr(token = c.env.internString("false")))
+      emit(c, MLabel(id = afterL))
+      c.dead[0] = false
+    }
+    case TPDouble -> {
+      val slot = newLocal(c, MDouble)
+      emit(c, MStloc(slot = slot))
+      emit(c, MLdloca(slot = slot))
+      emit(c, MCall(methodToken = c.env.tokens.invariantCulture))
+      emit(c, MCall(methodToken = c.env.tokens.doubleToStringInv))
+    }
+    case TPFloat -> {
+      val slot = newLocal(c, MFloat)
+      emit(c, MStloc(slot = slot))
+      emit(c, MLdloca(slot = slot))
+      emit(c, MCall(methodToken = c.env.tokens.invariantCulture))
+      emit(c, MCall(methodToken = c.env.tokens.singleToStringInv))
+    }
+    case _ -> fail(c, "toString of " + renderTy(v.ty))
+  }
+}
+
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if (name == "toString" or Str.endsWith(name, ".toString")) and vals.count == 1 {
+    lowerToString(c, vals[0])
+    return
+  }
   if name == "println" or name == "print" {
     lowerPrint(c, name, vals)
   } else if name == "panic" {

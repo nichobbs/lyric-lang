@@ -37082,7 +37082,14 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           concat2 = cctx.tokConcat2,
           objectStaticEquals = cctx.tokObjectStaticEquals,
           stringCompareOrdinal = cctx.tokStringCompareOrdinal,
-          exceptionCtor = cctx.tokExceptionCtor
+          exceptionCtor = cctx.tokExceptionCtor,
+          objToString = cctx.tokObjToString,
+          boxInt = boxTypeRef(cctx, MInt),
+          boxLong = boxTypeRef(cctx, MLong),
+          boxChar = boxTypeRef(cctx, MChar),
+          invariantCulture = cctx.tokInvariantCulture,
+          doubleToStringInv = cctx.tokDoubleToStringInv,
+          singleToStringInv = cctx.tokSingleToStringInv
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
