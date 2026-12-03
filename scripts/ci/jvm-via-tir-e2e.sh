@@ -122,6 +122,8 @@ check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+2
 check_fixture strsearch "6 of 6" '1\n3\n-1\n-1\n131\n1\nfalse\ntrue\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
+# `String + Char` and the checked narrowings to `Char` (D1056).
+check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
 check_fixture unitlocals "3 of 3" '0\n3\n'
 # Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).

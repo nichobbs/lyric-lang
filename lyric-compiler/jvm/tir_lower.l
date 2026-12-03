@@ -59,7 +59,8 @@ pub record TirHostMember {
   isInterface: Bool
 }
 
-/// A public field of a host class as the metadata gives it: the class that declares it, its JVM type and whether it is static.
+/// A public field of a host class as the metadata gives it: the class it was looked up on (the JVM resolves the field on its
+/// superclasses), its JVM type and whether it is static.
 pub record TirHostField {
   owner: String
   ty: JvmType
@@ -2571,6 +2572,35 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   if lowerBitBuiltin(c, name, vals) {
     return
   }
+  // `T.default` of a specialised generic: the zero of the type (`null` for a reference, as the AST lowering's erased form is).
+  if name == "default" and vals.count == 0 {
+    match jvmTyOf(c.env, resTy) {
+      case Some(JVoid) -> ()
+      case Some(t) -> zeroOf(c, t)
+      case None -> fail(c, "a default of type " + showTy(c.env, resTy))
+    }
+    return
+  }
+  // The checked narrowings to `Char` (D-progress-1006): the value must be a scalar value of the BMP.
+  if (name == "Int.toChar" or name == "Long.toChar" or name == "Double.toChar") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    val isD = name == "Double.toChar"
+    if name == "Int.toChar" {
+      emit(c, LI2l)
+    }
+    val helper = if isD { "__lyricToCharD" } else { "__lyricToChar" }
+    markHelper(c, helper)
+    emit(
+      c,
+      LInvokestatic(
+        owner = dottedToPath(c.env.pkg),
+        name = helper,
+        params = [if isD { JDouble } else { JLong }],
+        ret = JChar
+      )
+    )
+    return
+  }
   match convBuiltin(name) {
     case None -> fail(c, "builtin " + name)
     case Some(insns) -> {
@@ -2616,6 +2646,17 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
   if isStringTy(vals[0].ty) {
     if not isStringTy(vals[1].ty) {
+      // `s + c` appends the character: `String.valueOf(char)`, then the concatenation.
+      match (vals[1].ty, op) {
+        case (TPrim(TPChar), IoAdd) -> {
+          lowerExpr(c, vals[0])
+          lowerExpr(c, vals[1])
+          emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JChar], ret = stringJvm()))
+          concatStrings(c)
+          return
+        }
+        case _ -> ()
+      }
       fail(c, "a String operator with an operand of type " + showTy(c.env, vals[1].ty))
       return
     }
@@ -4094,7 +4135,6 @@ func lowerShort(c: in LCtx, e: in TExpr, op: in ShortOp, lhs: in TExpr, rhs: in 
       emitUnerase(c, rt)
       emit(c, LLabel(name = done))
     }
-    case _ -> fail(c, "an operator")
   }
 }
 
