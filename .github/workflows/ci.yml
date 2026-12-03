@@ -4758,7 +4758,7 @@ jobs:
         if: ${{ !cancelled() }}
         background: true
         working-directory: ${{ github.workspace }}
-        run: for t in json_value json_rpc json_rpc_stdio; do bash scripts/ci/self-test.sh --summary "${t}_tests.l ran (--target jvm)" --target jvm lyric-stdlib/tests/${t}_tests.l || exit 1; done
+        run: for t in json_value json_value_http_server_import json_rpc json_rpc_stdio; do bash scripts/ci/self-test.sh --summary "${t}_tests.l ran (--target jvm)" --target jvm lyric-stdlib/tests/${t}_tests.l || exit 1; done
 
       - name: Std.AnnotationMeta test coverage on JVM (native lyric test --target jvm)
         if: ${{ !cancelled() }}
@@ -7151,7 +7151,7 @@ jobs:
       # formerly lyric-jsonrpc.  Their JVM half runs in the JVM batch job.
       - name: Std.JsonValue and Std.JsonRpc test coverage (native lyric test)
         working-directory: ${{ github.workspace }}
-        run: for t in json_value json_rpc json_rpc_stdio; do bash scripts/ci/self-test.sh --target dotnet lyric-stdlib/tests/${t}_tests.l || exit 1; done
+        run: for t in json_value json_value_http_server_import json_rpc json_rpc_stdio; do bash scripts/ci/self-test.sh --target dotnet lyric-stdlib/tests/${t}_tests.l || exit 1; done
 
       # Std.AnnotationMeta (#7180): reads the Lyric.AnnotationMeta resource the
       # compiler embeds in the test's own assembly.  Its JVM half runs in the
