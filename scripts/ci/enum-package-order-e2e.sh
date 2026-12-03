@@ -24,13 +24,12 @@ for target in "${targets[@]}"; do
     rm -rf "$work/p"
     cp -r scripts/ci/enum-package-order-project "$work/p"
     cp "$work/p/lyric.$order.toml" "$work/p/lyric.toml"
-    (cd "$work/p" && "$lyric_bin" build --manifest lyric.toml --target "$target" -o "$work/out-$target-$order" >/dev/null)
-    if [ "$target" = jvm ]; then
-      java -jar "$work/out-$target-$order" > "$work/$target-$order.txt"
-    else
-      dotnet exec "$work/out-$target-$order" > "$work/$target-$order.txt"
-    fi
-    printf 'beta\ngamma\nalpha\n' | diff -u - "$work/$target-$order.txt" || {
+    (cd "$work/p" && "$lyric_bin" run --manifest lyric.toml --target "$target") > "$work/$target-$order.txt" 2> "$work/$target-$order.err" || {
+      cat "$work/$target-$order.err"
+      echo "::error::$target, $order: build or run failed"
+      exit 1
+    }
+    grep -v "^built " "$work/$target-$order.txt" | diff -u <(printf 'beta\ngamma\nalpha\n') - || {
       echo "::error::$target, $order: wrong output"
       exit 1
     }
