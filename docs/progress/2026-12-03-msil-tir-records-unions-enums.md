@@ -13,3 +13,5 @@ The instance methods a non-generic record declares in its body, and calls of the
 Calls of the functions of restored packages (registered under the bare FQN, with their declared parameter types in `restoredFuncParamTypes`) lower from TIR (D967); about 66 percent of the functions of the dotnet self-test sweep now lower from TIR.
 
 Host `List[T]` values (`newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt`, `for`) lower from TIR as the `MListOp` instructions of the AST lowering (D968).
+
+Assignment to the fields of a record, compound assignment on a field and `String.length` lower from TIR (D969).

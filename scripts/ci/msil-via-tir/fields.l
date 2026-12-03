@@ -2,7 +2,7 @@
 //! 4c, D969); `msil-via-tir-e2e.sh` runs it both ways.
 package FieldsViaTirMsil
 
-record Acc {
+ref record Acc {
   var total: Int
   var label: String
   var scale: Double

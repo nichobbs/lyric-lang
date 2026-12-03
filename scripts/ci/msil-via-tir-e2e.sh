@@ -104,3 +104,5 @@ check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a generic function' 'a parameter of type func'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
+# Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
+check_fixture fields "4 of 4" '21\nab!!\n6\n6\n0\n1\nexit 0\n'
