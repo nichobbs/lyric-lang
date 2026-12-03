@@ -1846,8 +1846,13 @@ func isStdFn(c: in LCtx, sym: in SymbolId, pkg: in String, name: in String): Boo
   match keyOfSym(c.env, sym) {
     case Some(k) -> match tirTopLevelFn(k) {
       case Some(n) -> n.pkg == pkg and
-        (n.name == name or
-          (n.isInstance and (Str.startsWith(n.name, name + "__") or Str.startsWith(n.name, name + "["))))
+        (
+          n.name == name or
+            (
+              n.isInstance and
+                (Str.startsWith(n.name, name + "__") or Str.startsWith(n.name, name + "["))
+            )
+        )
       case None -> false
     }
     case None -> false

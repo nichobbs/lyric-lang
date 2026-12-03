@@ -1236,7 +1236,11 @@ func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Opti
     case Some(ci) -> match findHostField(autoFfi, ci, name) {
       case None -> None
       case Some(f) -> Some(
-        value = TirLower.TirHostField(owner = ci.binaryName, ty = descStrToJvmType(f.descriptor), isStatic = f.isStatic)
+        value = TirLower.TirHostField(
+          owner = ci.binaryName,
+          ty = descStrToJvmType(f.descriptor),
+          isStatic = f.isStatic
+        )
       )
     }
   }

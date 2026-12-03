@@ -7,8 +7,11 @@ import Std.Core
 import Std.Console as Console
 
 extern type JCharacter = "java.lang.Character"
+
 extern type JByte = "java.lang.Byte"
+
 extern type JInteger = "java.lang.Integer"
+
 extern type JMath = "java.lang.Math"
 
 func isDigit(c: in Char): Bool {
