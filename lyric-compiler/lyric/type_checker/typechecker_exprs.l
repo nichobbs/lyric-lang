@@ -25653,6 +25653,16 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
   }
   val ed = match externDeclOfAnyType(tbl, expected) { case Some(d) -> d; case None -> return false }
   val ad = match externDeclOfAnyType(tbl, actual) { case Some(d) -> d; case None -> return false }
+  // One declaration used at other type arguments (`Map[String, Int]` for `Map[String, String]`) is
+  // another type: the callers have already found the arguments not equivalent, and the host class
+  // being the same says nothing of them.
+  match unrefine(expected) {
+    case TyUser(eid, _, _) -> match unrefine(actual) {
+      case TyUser(aid, _, _) -> if symbolIdEq(eid, aid) { return false }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
   // Two spellings of one host class (`extern type JSet = "java.util.Set"` and
   // `extern type KeyView[K, V] = "java.util.Set"`) are the same host type: a
   // member result is typed by host name and may meet a differently named
