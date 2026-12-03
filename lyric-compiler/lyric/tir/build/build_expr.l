@@ -4874,7 +4874,13 @@ func buildFnCore(
   val sigOnly = mode != 0
   val gc = GenericContext(params = newList(), owners = newList(), stackDepths = newList())
   val names = extractGenericNames(fn.generics)
-  val sym = if env.symOverride.count > 0 { Some(value = env.symOverride[0]) } else { symTableFuncSymOf(tbl, fn) }
+  val sym = if env.symOverride.count > 0 {
+    Some(value = env.symOverride[0])
+  } else if env.ctx.curPkg.count > 0 {
+    symTableFuncSymOfIn(tbl, env.ctx.curPkg[0], fn)
+  } else {
+    symTableFuncSymOf(tbl, fn)
+  }
   // A member of a generic type or `impl` has the owner's parameters first and its own after, all
   // indexed under the member's symbol.  The checker keys the owner's by the owner and the member's
   // own by `Owner.fn`; both are bound to the member here.
@@ -9141,7 +9147,7 @@ func buildStdFormatCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[T
   val sliceTy = TirT.TSlice(element = tyString())
   match symTableTryFindInPackage(tbl, "Std.String", "formatArgs") {
     case Some(s) -> match s.kind {
-      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+      case DKFunc(decl) -> match symTableFuncSymOfIn(tbl, "Std.String", decl) {
         case Some(id) -> {
           if not env.syms.containsKey(id.id) {
             val ps: List[TParamTy] = newList()
@@ -9192,7 +9198,7 @@ func buildStdSplitCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[TE
   }
   match symTableTryFindInPackage(tbl, "Std.String", "split") {
     case Some(s) -> match s.kind {
-      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+      case DKFunc(decl) -> match symTableFuncSymOfIn(tbl, "Std.String", decl) {
         case Some(id) -> {
           if not env.syms.containsKey(id.id) {
             val ps: List[TParamTy] = newList()

@@ -1329,6 +1329,22 @@ if grep -q '^  fallback:' "$work/sc_census.txt"; then
   exit 1
 fi
 
+# Two packages written alike (docs/70 phase 3c, D1036): a package built after another sees its items, and a function of
+# the same name at the same position in its file must not take the other package's symbol, which swapped the two
+# `run` functions between their units and left both on the AST path.
+snf=scripts/ci/native-via-tir/samenames/lyric.toml
+"$lyric_bin" build --manifest "$snf" --target native --no-via-tir -o "$work/sn_ast" >/dev/null
+"$lyric_bin" build --manifest "$snf" --target native --via-tir -o "$work/sn_tir" 2> "$work/sn_census.txt" >/dev/null
+cat "$work/sn_census.txt"
+"$work/sn_ast" > "$work/sn_ast.out"
+"$work/sn_tir" > "$work/sn_tir.out"
+diff -u "$work/sn_ast.out" "$work/sn_tir.out"
+printf '11\n12\n' | diff -u - "$work/sn_tir.out"
+if grep -q '^  fallback:' "$work/sn_census.txt"; then
+  echo "::error::the same-names project has a TIR fallback"
+  exit 1
+fi
+
 # Integer overflow (D163): the checks the elaborator would have rewritten into the AST.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-overflow-e2e.sh
 

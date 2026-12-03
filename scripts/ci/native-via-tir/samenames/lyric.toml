@@ -1,0 +1,17 @@
+# Two packages written alike (a record, an interface impl and a function of the same names at the same positions), for
+# native-via-tir-e2e.sh (docs/70 phase 3c, D1036): each package's function must keep its own symbol.
+[package]
+name        = "Lyric.ViaTirSameNames"
+version     = "0.1.0"
+description = "Two packages with a record and a function of the same names."
+authors     = ["Lyric authors"]
+license     = "Apache-2.0"
+
+[project]
+name   = "Lyric.ViaTirSameNames"
+output = "single"
+
+[project.packages]
+"Same.A"   = "src/a.l"
+"Same.B"   = "src/b.l"
+"Same.App" = "src/app.l"

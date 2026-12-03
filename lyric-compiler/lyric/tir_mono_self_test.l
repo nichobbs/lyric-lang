@@ -904,7 +904,7 @@ func sharedCheck(
   val noIter: Map[String, ExternIterInfo] = newMap()
   val noResolvers: List[ExternIterResolver] = newList()
   val file = renumberNodeIds(parse(src).file).file
-  val cr = checkWithImportedPackagesForTargetIterShared(file, pkgs, true, SMSUnchecked, noIter, noResolvers, interner)
+  val cr = checkWithImportedPackagesForTargetIterShared(file, pkgs, true, SMSUnchecked, noIter, noResolvers, interner);
   (file, cr)
 }
 
@@ -914,11 +914,18 @@ test "two packages that declare a record and a function of the same names keep b
   val srcA = "package Pa\ninterface AIfc {\n  func value(): Int\n}\npub record Widget { n: Int }\nimpl AIfc for Widget {\n  func value(): Int { self.n + 1 }\n}\npub func run(): Int { Widget(n = 10).value() }\n"
   val srcB = "package Pb\ninterface BIfc {\n  func value(): Int\n}\npub record Widget { n: Int }\nimpl BIfc for Widget {\n  func value(): Int { self.n + 2 }\n}\npub func run(): Int { Widget(n = 10).value() }\n"
   val (fa, ca) = sharedCheck(srcA, none, interner)
-  val (fb, cb) = sharedCheck(srcB, none, interner)
+  val aPkg = ImportedPackage(name = "Pa", items = fa.items, imports = newList(), wholeImports = newList())
+  val seenByB: List[ImportedPackage] = newList()
+  seenByB.add(aPkg)
+  val (fb, cb) = sharedCheck(srcB, seenByB, interner)
   val pkgs: List[ImportedPackage] = newList()
-  pkgs.add(ImportedPackage(name = "Pa", items = fa.items, imports = newList(), wholeImports = newList()))
+  pkgs.add(aPkg)
   pkgs.add(ImportedPackage(name = "Pb", items = fb.items, imports = newList(), wholeImports = newList()))
-  val (fm, cm) = sharedCheck("package App\nimport Pa\nimport Pb\nfunc main(): Int { Pa.run() + Pb.run() }\n", pkgs, interner)
+  val (fm, cm) = sharedCheck(
+    "package App\nimport Pa\nimport Pb\nfunc main(): Int { Pa.run() + Pb.run() }\n",
+    pkgs,
+    interner
+  )
   val bundle: List[PackageBuild] = newList()
   bundle.add(buildPackage(newTyConvCtx(ca.symbols), ca.symbols, fa, "Pa"))
   bundle.add(buildPackage(newTyConvCtx(cb.symbols), cb.symbols, fb, "Pb"))
@@ -940,4 +947,17 @@ test "two packages that declare a record and a function of the same names keep b
     }
   }
   assertEqualInt(runs, 2, "both run functions are in the output: " + keys)
+  for pb in r.pkgs {
+    if pb.pkg.name == "Pa" or pb.pkg.name == "Pb" {
+      for f in pb.pkg.funcs {
+        match mapGet(pb.names, f.sym.id) {
+          case Some(k) -> assertTrue(
+            k.startsWith(pb.pkg.name + "::"),
+            "a function of " + pb.pkg.name + " carries a symbol of that package: " + k
+          )
+          case None -> ()
+        }
+      }
+    }
+  }
 }
