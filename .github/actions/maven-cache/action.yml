@@ -1,0 +1,58 @@
+name: Maven cache
+description: >-
+  Restore the Maven local repository (~/.m2/repository) that `lyric restore
+  --target jvm` and the resolver build download into, so a job fetches from
+  Maven Central only what the warming job has not stored (#9552, D1011).
+
+# One key for every job on every runner OS: scripts/ci/maven-cache-key.sh
+# digests resolver/pom.xml, every [maven] table and every lyric.lock, and the
+# cache is archived cross-OS (it holds jars and poms, nothing OS-specific).  The
+# restore key falls back to the newest cache of any earlier digest, so a changed
+# table downloads only the new coordinates.
+#
+# Jobs only READ (the default).  Every job used to save under this one key, so
+# the first to finish decided its contents: a job that resolved only the
+# resolver's own plugins stored a cache that held no io.grpc poms, every later
+# job saw an exact hit, and none of them ever stored what it had downloaded
+# (D1011).  The `maven-warm` job in ci.yml resolves every manifest and passes
+# `save: 'true'`, the one place the cache is written.
+# Run it after the job's checkout (the key script reads tracked files).
+
+inputs:
+  save:
+    description: "'true' in the one warming job: restore, then store the cache at job end when the exact key missed."
+    required: false
+    default: 'false'
+
+outputs:
+  cache-hit:
+    description: "'true' when the exact key was restored."
+    value: ${{ steps.restore.outputs.cache-hit || steps.warm.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compute the Maven cache key
+      id: key
+      shell: bash
+      run: echo "digest=$(bash scripts/ci/maven-cache-key.sh)" >> "$GITHUB_OUTPUT"
+    - name: Restore Maven artifacts
+      id: restore
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.m2/repository
+        key: maven-m2-${{ steps.key.outputs.digest }}
+        restore-keys: |
+          maven-m2-
+        enableCrossOsArchive: true
+    - name: Restore Maven artifacts, store them at job end
+      id: warm
+      if: inputs.save == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/.m2/repository
+        key: maven-m2-${{ steps.key.outputs.digest }}
+        restore-keys: |
+          maven-m2-
+        enableCrossOsArchive: true

@@ -389,6 +389,44 @@ func isWidenTo(t: in TExpr, want: in Ty): Bool {
   }
 }
 
+func firstReturnValue(b: in Option[TExpr]): Option[TExpr] {
+  match b {
+    case Some(body) -> match body.kind {
+      case XBlock(stmts, _) -> {
+        for st in stmts {
+          match st.kind {
+            case TsReturn(v) -> return v
+            case _ -> ()
+          }
+        }
+        None
+      }
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
+test "a returned Int in a function returning Long is a widening node, as the tail is (#9559)" {
+  val r = buildFirstFn("package App\nfunc m(x: Int): Long { return x }\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, "no I0002")
+  match firstReturnValue(r.body) {
+    case Some(v) -> assertTrue(isWidenTo(v, TirT.TPrim(kind = TPLong)), "a widening to Long")
+    case None -> assertTrue(false, "a returned value")
+  }
+}
+
+test "a returned integer literal in a function returning Long has the declared type (#9559)" {
+  val r = buildFirstFn("package App\nfunc m(): Long { return 7 }\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, "no I0002")
+  match firstReturnValue(r.body) {
+    case Some(v) -> assertTrue(tyEq(v.ty, TirT.TPrim(kind = TPLong)), "typed Long")
+    case None -> assertTrue(false, "a returned value")
+  }
+}
+
 test "a named argument keeps its slot and a positional one takes the free slot" {
   val r = buildFirstFn("package App\nfunc m(): Int { k(a = 1, 2) }\nfunc k(a: Int, b: Int): Int { a }\n")
   assertEqualInt(r.diagnostics, 0, "checks clean")
@@ -2981,6 +3019,109 @@ test "a bare call of a sibling method is called on the enclosing method's self" 
     "package App\nrecord Acc {\n  n: Int\n  func m(self: in Acc, x: in Int): Int { self.n + x }\n  func viaSibling(self: in Acc): Int {\n    m(1)\n  }\n}\n"
   )
   assertBuildsAndVerifies(pb, 2, "Acc.m and viaSibling")
+}
+
+/// The arguments of the first call among the statements of the block `e`.
+func firstCallArgsOfBlock(e: in TExpr): Option[List[TArg]] {
+  match e.kind {
+    case XBlock(stmts, _) -> {
+      for st in stmts {
+        match st.kind {
+          case TsExpr(x) -> match x.kind { case XCall(_, args) -> return Some(value = args); case _ -> () }
+          case _ -> ()
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+test "an inout argument's place carries the argument's source span (#9605)" {
+  val pb = packageOf(
+    "package App\nfunc bump(x: inout Int): Unit { x = x + 1 }\nfunc f(): Int {\n  var n = 1\n  bump(n)\n  n\n}\n"
+  )
+  assertEqualInt(pb.built, pb.total, "builds")
+  var seen = false
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> match firstCallArgsOfBlock(b) {
+        case Some(args) -> match args[0] {
+          case TArgInout(pl) -> {
+            seen = true
+            assertEqualInt(pl.span.startPos.line, 5, "on the call's line")
+            assertEqualInt(pl.span.startPos.column, 8, "at the argument's column")
+          }
+          case _ -> assertTrue(false, "an inout argument")
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  assertTrue(seen, "the call was found")
+}
+
+test "a throw statement builds as a throw of its operand (#9606)" {
+  val pb = packageOf("package App\nfunc f(n: Int): Int {\n  if n < 0 {\n    throw \"negative\"\n  }\n  n\n}\n")
+  assertEqualInt(
+    pb.built,
+    pb.total,
+    if pb.failed.count > 0 and pb.failed[0].messages.count > 0 { pb.failed[0].messages[0] } else { "built" }
+  )
+  val ds = verifyPackage(pb.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
+/// The symbol of the first call in `e`, anywhere in its blocks and tails.
+func firstDirectCallee(e: in TExpr): Option[SymbolId] {
+  match e.kind {
+    case XCall(callee, _) -> match callee { case Direct(sym, _) -> Some(value = sym); case _ -> None }
+    case XBlock(stmts, tail) -> {
+      for st in stmts {
+        match st.kind {
+          case TsExpr(x) -> match firstDirectCallee(x) { case Some(s) -> return Some(value = s); case None -> () }
+          case _ -> ()
+        }
+      }
+      match tail {
+        case Some(t) -> firstDirectCallee(t)
+        case None -> None
+      }
+    }
+    case _ -> None
+  }
+}
+
+test "a bare call shadowed by a sibling method is a call of the method (#9577)" {
+  val pb = packageOf(
+    "package App\nfunc probe(): Int { 1 }\nrecord H {\n  n: Int\n  func probe(self: in H): Int { 2 }\n  func viaBare(self: in H): Int {\n    probe()\n  }\n}\n"
+  )
+  assertEqualInt(
+    pb.built,
+    pb.total,
+    if pb.failed.count > 0 and pb.failed[0].messages.count > 0 { pb.failed[0].messages[0] } else { "built" }
+  )
+  var checked = false
+  for f in pb.pkg.funcs {
+    if f.params.count == 1 and f.span.startPos.line == 6 {
+      match f.body {
+        case Some(b) -> match firstDirectCallee(b) {
+          case Some(callee) -> {
+            checked = true
+            for g in pb.pkg.funcs {
+              if symbolIdEq(g.sym, callee) {
+                assertEqualInt(g.params.count, 1, "the callee is the method, which takes self")
+              }
+            }
+          }
+          case None -> assertTrue(false, "a direct call")
+        }
+        case None -> assertTrue(false, "a body")
+      }
+    }
+  }
+  assertTrue(checked, "the calling method was found")
 }
 
 test "a value passed to a host object parameter is boxed, an Int to a small host integer narrows (D597)" {

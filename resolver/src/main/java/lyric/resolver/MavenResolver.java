@@ -11,8 +11,10 @@ import org.eclipse.aether.collection.CollectRequest;
 import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.repository.LocalRepository;
 import org.eclipse.aether.repository.RemoteRepository;
+import org.eclipse.aether.repository.RepositoryPolicy;
 import org.eclipse.aether.resolution.ArtifactResult;
 import org.eclipse.aether.resolution.DependencyRequest;
+import org.eclipse.aether.resolution.DependencyResolutionException;
 import org.eclipse.aether.resolution.DependencyResult;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.supplier.SessionBuilderSupplier;
@@ -52,17 +54,54 @@ import java.util.stream.Collectors;
  *    "classes": [{ "className": "...", "methods": [...] }] }]
  * }</pre>
  *
+ * <p>Optional request fields: {@code "retry"} ({@code maxAttempts},
+ * {@code baseDelayMs}, {@code maxDelayMs}), {@code "centralUrl"} (the URL the
+ * {@code "central"} repository stands for) and {@code "fallbackRepositories"}
+ * (URLs that take Central's place, in order, once Central's transient failures
+ * outlast the retries; default Google's mirror, {@code []} for none).
+ *
  * <p>See docs/31-maven-linking.md §3 for the full protocol spec (D052).
  */
 public class MavenResolver {
 
     private static final String CENTRAL_URL = "https://repo1.maven.org/maven2/";
+    /**
+     * Google's public mirror of Maven Central, tried when Central keeps
+     * answering with a transient failure (D1012).  It serves the same
+     * coordinates and checksum files; override or disable it with the request's
+     * {@code "fallbackRepositories"}.
+     */
+    static final String DEFAULT_FALLBACK_URL =
+        "https://maven-central.storage-download.googleapis.com/maven2/";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     public static void main(String[] args) throws Exception {
         String input = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
         JsonNode req = JSON.readTree(input);
+        try {
+            System.out.println(resolve(req, RetryPolicy.fromRequest(req.path("retry"))));
+        } catch (ResolutionFailure failure) {
+            System.err.println(failure.getMessage());
+            System.exit(1);
+        }
+    }
 
+    /**
+     * Resolve the request's coordinates and return the JSON result array.
+     *
+     * <p>Transient download failures (HTTP 429, 500, 502, 503, 504, connection
+     * resets and timeouts) are retried under {@code policy}: the whole
+     * resolution is re-run on a fresh session, which refetches only the
+     * artifacts the local repository does not hold yet.  A permanent failure
+     * (404, 401, 403, a checksum mismatch, a malformed POM) fails at once.
+     *
+     * <p>When only transient failures remain after the retries and the request
+     * uses {@code central}, the resolution is repeated against each fallback
+     * mirror in turn (see the class comment).
+     *
+     * @throws ResolutionFailure naming the coordinate and the HTTP status.
+     */
+    static String resolve(JsonNode req, RetryPolicy policy) throws Exception {
         // Parse request.
         List<Coordinate> coordinates = new ArrayList<>();
         for (JsonNode c : req.get("coordinates")) {
@@ -89,44 +128,57 @@ public class MavenResolver {
         Files.createDirectories(Paths.get(cacheDir));
         Files.createDirectories(Paths.get(outputDir));
 
-        // Build remote repository list.
-        List<RemoteRepository> remoteRepos = new ArrayList<>();
-        for (String repo : repos) {
-            if ("central".equals(repo)) {
-                remoteRepos.add(new RemoteRepository.Builder(
-                    "central", "default", CENTRAL_URL).build());
+        // The "central" repository is tried at the request's centralUrl first
+        // and then at each fallback mirror in turn, each under the full retry
+        // policy; only transient failures move on to the next one.
+        boolean usesCentral = repos.isEmpty() || repos.contains("central");
+        List<String> centralUrls = new ArrayList<>();
+        centralUrls.add(req.path("centralUrl").asText(CENTRAL_URL));
+        if (usesCentral) {
+            if (req.has("fallbackRepositories")) {
+                for (JsonNode f : req.get("fallbackRepositories")) {
+                    centralUrls.add(f.asText());
+                }
             } else {
-                String id = "extra-" + remoteRepos.size();
-                remoteRepos.add(new RemoteRepository.Builder(id, "default", repo).build());
+                centralUrls.add(DEFAULT_FALLBACK_URL);
             }
         }
-        if (remoteRepos.isEmpty()) {
-            remoteRepos.add(new RemoteRepository.Builder(
-                "central", "default", CENTRAL_URL).build());
-        }
 
-        // Set up Maven Resolver.
-        RepositorySystem system = new RepositorySystemSupplier().get();
-        RepositorySystemSession.SessionBuilder sessionBuilder =
-            new SessionBuilderSupplier(system).get();
-        sessionBuilder.withLocalRepositories(new LocalRepository(new File(cacheDir)));
-        RepositorySystemSession session = sessionBuilder.build();
-
-        // Collect and resolve the full dependency graph.
-        CollectRequest collectRequest = new CollectRequest();
-        for (Coordinate c : coordinates) {
-            collectRequest.addDependency(
-                new Dependency(
-                    new DefaultArtifact(
-                        c.group + ":" + c.artifact + ":" + c.version),
-                    "compile"));
+        DependencyResult depResult = null;
+        List<String> failed = new ArrayList<>();
+        ResolutionFailure last = null;
+        for (String centralUrl : centralUrls) {
+            List<RemoteRepository> remoteRepos = remoteRepositories(repos, centralUrl);
+            CollectRequest collectRequest = new CollectRequest();
+            for (Coordinate c : coordinates) {
+                collectRequest.addDependency(
+                    new Dependency(
+                        new DefaultArtifact(
+                            c.group + ":" + c.artifact + ":" + c.version),
+                        "compile"));
+            }
+            for (RemoteRepository r : remoteRepos) {
+                collectRequest.addRepository(r);
+            }
+            try {
+                depResult = resolveWithRetry(collectRequest, cacheDir, policy);
+                break;
+            } catch (ResolutionFailure failure) {
+                failed.add(failure.getMessage());
+                last = failure;
+                if (!failure.transientOnly || !usesCentral) {
+                    throw combined(failed, failure);
+                }
+                int next = failed.size();
+                if (next < centralUrls.size()) {
+                    System.err.println("lyric-resolver: " + failure.getMessage()
+                        + "; falling back to " + centralUrls.get(next));
+                }
+            }
         }
-        for (RemoteRepository r : remoteRepos) {
-            collectRequest.addRepository(r);
+        if (depResult == null) {
+            throw combined(failed, last);
         }
-
-        DependencyRequest depRequest = new DependencyRequest(collectRequest, null);
-        DependencyResult depResult = system.resolveDependencies(session, depRequest);
 
         // Collect results and copy JARs to outputDir.
         ArrayNode output = JSON.createArrayNode();
@@ -171,7 +223,92 @@ public class MavenResolver {
             output.add(entry);
         }
 
-        System.out.println(JSON.writeValueAsString(output));
+        return JSON.writeValueAsString(output);
+    }
+
+    /**
+     * The repositories of a request.  {@code "central"} is the one that falls
+     * back, so it keeps the id {@code central} whatever URL it stands for: the
+     * local repository records the id an artifact came from, and an artifact
+     * fetched from a mirror must satisfy a later request for Central.  Central
+     * and its mirrors verify checksums strictly: a mismatch or a missing
+     * checksum fails the transfer, never a warning.
+     */
+    private static List<RemoteRepository> remoteRepositories(List<String> repos, String centralUrl) {
+        RepositoryPolicy strict = new RepositoryPolicy(
+            true, RepositoryPolicy.UPDATE_POLICY_DAILY, RepositoryPolicy.CHECKSUM_POLICY_FAIL);
+        List<RemoteRepository> remoteRepos = new ArrayList<>();
+        for (String repo : repos) {
+            if ("central".equals(repo)) {
+                remoteRepos.add(new RemoteRepository.Builder("central", "default", centralUrl)
+                    .setPolicy(strict).build());
+            } else {
+                String id = "extra-" + remoteRepos.size();
+                remoteRepos.add(new RemoteRepository.Builder(id, "default", repo).build());
+            }
+        }
+        if (remoteRepos.isEmpty()) {
+            remoteRepos.add(new RemoteRepository.Builder("central", "default", centralUrl)
+                .setPolicy(strict).build());
+        }
+        return remoteRepos;
+    }
+
+    private static ResolutionFailure combined(List<String> messages, ResolutionFailure last) {
+        if (messages.size() <= 1) {
+            return last;
+        }
+        return new ResolutionFailure(String.join("\n", messages), last, last.transientOnly);
+    }
+
+    /**
+     * Resolve {@code collectRequest} under {@code policy}, re-running the whole
+     * resolution on a fresh session after a transient failure.  The transport's
+     * own retry (a short, linear wait that honours Retry-After up to the
+     * policy's cap) absorbs a brief rate limit; the policy's exponential
+     * backoff covers the rest.
+     *
+     * @throws ResolutionFailure with {@code transientOnly} set when only
+     *         transient failures remained after the last attempt.
+     */
+    private static DependencyResult resolveWithRetry(
+            CollectRequest collectRequest, String cacheDir, RetryPolicy policy) throws Exception {
+        RepositorySystem system = new RepositorySystemSupplier().get();
+        int attempt = 1;
+        while (true) {
+            RepositorySystemSession.SessionBuilder sessionBuilder =
+                new SessionBuilderSupplier(system).get();
+            sessionBuilder.withLocalRepositories(new LocalRepository(new File(cacheDir)));
+            // The 2.x transport reads aether.transport.http.* (the older
+            // aether.connector.http.* keys of resolver/.mvn/maven.config are
+            // not consulted); config properties outrank -D system properties.
+            sessionBuilder.setConfigProperty("aether.transport.http.retryHandler.count", "2");
+            sessionBuilder.setConfigProperty(
+                "aether.transport.http.retryHandler.interval", Long.toString(policy.baseDelayMs));
+            sessionBuilder.setConfigProperty(
+                "aether.transport.http.retryHandler.intervalMax", Long.toString(policy.maxDelayMs));
+            sessionBuilder.setConfigProperty(
+                "aether.transport.http.retryHandler.serviceUnavailable", "429,500,502,503,504");
+            RepositorySystemSession session = sessionBuilder.build();
+            try {
+                return system.resolveDependencies(
+                    session, new DependencyRequest(collectRequest, null));
+            } catch (DependencyResolutionException ex) {
+                List<TransferFailure> failures = TransferFailure.collect(ex);
+                boolean transientOnly = !failures.isEmpty()
+                    && failures.stream().allMatch(TransferFailure::isTransient);
+                if (!transientOnly || attempt >= policy.maxAttempts) {
+                    throw new ResolutionFailure(
+                        TransferFailure.describe(ex, failures, attempt), ex, transientOnly);
+                }
+                long delay = policy.delayMs(attempt);
+                System.err.println("lyric-resolver: " + TransferFailure.summary(failures)
+                    + "; attempt " + attempt + " of " + policy.maxAttempts
+                    + ", retrying in " + delay + " ms");
+                Thread.sleep(delay);
+                attempt++;
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

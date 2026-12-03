@@ -627,6 +627,32 @@ func resolveParamsFuncAlias(aliasTargets: in Map[String, TypeExpr], params: in L
   resolved
 }
 
+// A by-reference parameter typed as a constructible generic record (`c: inout Cell[String]`) is read from its place
+// as the erased `Object`, so a field access through it named `java/lang/Object` (#9466).  Narrow the value to the
+// record's class and rebind the name to a fresh slot of it, carrying the reference bookkeeping, as
+// `emitSelfParamChecksJvm` does for `Self` and pass 3 does for an `in` parameter (#6691).
+func narrowHolderRecordParam(
+  ctx: in FuncCtx,
+  insns: in List[LInsn],
+  p: in Param,
+  valueSlot: in Int,
+  refSlot: in Int,
+  elemTy: in JvmType,
+): Unit {
+  match recordParamClassOf(p.ty, ctx) {
+    case Some(cls) -> {
+      val narrowedTy = JRef(className = cls)
+      insns.add(LAload(slot = valueSlot))
+      insns.add(LCheckcast(className = cls))
+      val narrowed = allocSlot(ctx, p.name, narrowedTy)
+      emitStore(insns, narrowed, narrowedTy)
+      ctx.refParamSlot.add(narrowed, refSlot)
+      ctx.refParamElemType.add(narrowed, elemTy)
+    }
+    case None -> ()
+  }
+}
+
 // Allocate JVM local slots for a static (free) function's parameters, set up
 // `out`/`inout` parameter bindings, and emit the entry-prologue read of each
 // (#1763, D183).  Parameter slots are allocated first, in declaration order,
@@ -692,6 +718,7 @@ pub func setupStaticParamSlotsAndHolders(
     insns.add(LAload(slot = hs))
     emitRefGet(ctx, insns, elemTy)
     emitStore(insns, valueSlot, elemTy)
+    narrowHolderRecordParam(ctx, insns, params[holderIdx[hi]], valueSlot, hs, elemTy)
     hi = hi + 1
   }
   // Pass 3 (#6691): for every plain `in`-mode parameter whose declared type
@@ -788,6 +815,7 @@ pub func setupInstanceParamSlotsAndHolders(
     insns.add(LAload(slot = hs))
     emitRefGet(ctx, insns, elemTy)
     emitStore(insns, valueSlot, elemTy)
+    narrowHolderRecordParam(ctx, insns, params[holderIdx[hi]], valueSlot, hs, elemTy)
     hi = hi + 1
   }
   // #6691: see `setupStaticParamSlotsAndHolders`'s matching pass 3 — a
@@ -1193,31 +1221,221 @@ func collectByRefArgNamesStmt(ctx: in FuncCtx, st: in Statement, acc: in List[St
   }
 }
 
+/// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
+/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time (#9621).  The emitter
+/// is fixed (D951), but this compiler is built in stage 1 by the last released compiler, so the workaround goes once a release
+/// carrying D951 is the stage-0 seed (#9630).
+func noHostMember(): Option[TirLower.TirHostMember] {
+  None
+}
+
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
 /// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
 func tirEnvOfPackage(
-  tir: in List[TirLower.TirUnitInput], pkgPath: in String, funcSigs: in Map[String, JvmFuncSig]
+  tir: in List[TirLower.TirUnitInput],
+  pkgPath: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  opaqueTypes: in Map[String, Bool],
+  moduleVals: in Map[String, JvmType],
+  enumClasses: in Map[String, Bool],
+  ifaceClasses: in Map[String, Bool],
+  autoFfi: in AutoFfiCtx,
 ): TirLower.TirLowerEnv {
   if tir.count == 0 {
     return TirLower.emptyTirLowerEnv()
   }
-  TirLower.buildTirLowerEnv(
-    tir[0],
-    pkgPath,
-    { key: String ->
+  val lookups = TirLower.TirLookups(
+    callee = { key: String ->
       match mapGet(funcSigs, key) {
         case Some(sig) -> Some(
           value = TirLower.TirCallee(
             owner = sig.owner,
-            name = lastSegOfRegistryKey(key),
+            name = jvmDotMethodNameFromDeclName(lastSegOfRegistryKey(key)),
             params = sig.params,
             ret = sig.ret
           )
         )
         case None -> None
       }
+    },
+    method = { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(sig) -> if sig.paramModes.count > 0 and anyByRefMode(sig.paramModes) {
+          None
+        } else {
+          Some(
+            value = TirLower.TirCallee(
+              owner = sig.owner,
+              name = sig.jvmMethodName,
+              params = sig.params,
+              ret = sig.ret,
+              isInstance = true,
+              isInterface = sig.isIface
+            )
+          )
+        }
+        case None -> None
+      }
+    },
+    layout = { cls: String ->
+      match mapGet(caseFields, cls) {
+        case Some(fields) -> {
+          val res: List[TirLower.TirField] = newList()
+          for f in fields {
+            res.add(TirLower.TirField(name = f.name, ty = f.ty))
+          }
+          Some(value = res)
+        }
+        case None -> None
+      }
+    },
+    isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
+    global = { name: String -> mapGet(moduleVals, name) },
+    isEnum = { cls: String -> enumClasses.containsKey(cls) },
+    isInterface = { cls: String -> ifaceClasses.containsKey(cls) },
+    hostMember = { fqn: String, name: String, kind: Int, argTys: List[JvmType] ->
+      match loadClass(autoFfi, fqn) {
+        case None -> noHostMember()
+        case Some(ci) -> {
+          val descs: List[String] = newList()
+          for t in argTys {
+            descs.add(jvmTypeToDescStr(t))
+          }
+          val noFlags: List[Bool] = newList()
+          val found = if kind == 2 {
+            findBestConstructor(autoFfi, ci, descs, noFlags)
+          } else if kind == 0 {
+            findBestMethod(autoFfi, ci, name, descs, true, noFlags)
+          } else {
+            findBestInstanceMethod(autoFfi, ci, name, descs, noFlags)
+          }
+          match found {
+            case None -> noHostMember()
+            case Some(mm) -> {
+              val ps: List[JvmType] = newList()
+              for d in parseDescriptorParams(mm.descriptor) {
+                ps.add(descStrToJvmType(d))
+              }
+              Some(
+                value = TirLower.TirHostMember(
+                  owner = ci.binaryName,
+                  name = name,
+                  params = ps,
+                  ret = descStrToJvmType(returnDescFromMethodDesc(mm.descriptor)),
+                  isStatic = mm.isStatic,
+                  isInterface = ci.isInterface
+                )
+              )
+            }
+          }
+        }
+      }
     }
   )
+  TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
+}
+
+/// Takes the classes and helpers the TIR lowering synthesised for the function it just lowered: the place references of
+/// its by-reference arguments join the package's closure classes, once per class name.
+func drainTirEmitted(
+  env: in TirLower.TirLowerEnv, closureAcc: in List[LClosure], usedRuntimeHelpers: in List[String]
+): Unit {
+  val pending = env.emitted
+  for cl in pending.closures.toArray() {
+    var have = false
+    for known in closureAcc.toArray() {
+      if known.closureClass == cl.closureClass {
+        have = true
+      }
+    }
+    if not have {
+      closureAcc.add(cl)
+    }
+  }
+  while pending.closures.count > 0 {
+    pending.closures.removeAt(pending.closures.count - 1)
+  }
+  for h in pending.helpers.toArray() {
+    if not runtimeHelperUsed(usedRuntimeHelpers, h) {
+      usedRuntimeHelpers.add(h)
+    }
+  }
+  while pending.helpers.count > 0 {
+    pending.helpers.removeAt(pending.helpers.count - 1)
+  }
+}
+
+func anyByRefMode(modes: in List[ParamMode]): Bool {
+  for m in modes {
+    match m {
+      case PMIn -> ()
+      case _ -> return true
+    }
+  }
+  false
+}
+
+/// The instance method `m` of the record `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST
+/// lowering on its descriptor, `m` otherwise.
+func tirOrAstMethod(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  recordName: in String,
+  m: in LFunc,
+): LFunc {
+  if tir.count == 0 {
+    return m
+  }
+  match TirLower.tirTryMethod(tir[0], env, recordName, m.name, m.name, m.params, m.ret, false) {
+    case Some(f) -> f
+    case None -> m
+  }
+}
+
+/// An `impl` member `m` of the target class `targetClass` lowered from TIR when the target is a type of this package and
+/// the TIR lowering covers it, `m` otherwise.  An `impl` of an extern interface keeps the AST lowering (its descriptor
+/// comes from the class metadata).
+func tirOrAstImplMethod(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  pkgName: in String,
+  targetClass: in String,
+  isExternIface: in Bool,
+  inheritsContracts: in Bool,
+  m: in LFunc,
+): LFunc {
+  if tir.count == 0 or isExternIface or not startsWith(targetClass, pkgName + "/") {
+    return m
+  }
+  val owner = substring(targetClass, pkgName.length + 1)
+  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true, inheritsContracts) {
+    case Some(f) -> f
+    case None -> m
+  }
+}
+
+/// Whether the interface `ifaceClass` may have a method with contracts an `impl` inherits: true unless it is declared in
+/// `file` with none (an interface of another package is not known here).
+func ifaceMayHaveContracts(file: in SourceFile, pkgName: in String, ifaceClass: in String): Bool {
+  for it in file.items {
+    match it.kind {
+      case IInterface(decl) -> {
+        if pkgName + "/" + decl.name == ifaceClass {
+          for mem in decl.members {
+            match mem {
+              case IMFunc(fn) -> if fn.contracts.count > 0 { return true }
+              case IMSig(sig) -> if sig.contracts.count > 0 { return true }
+              case _ -> ()
+            }
+          }
+          return false
+        }
+      }
+      case _ -> ()
+    }
+  }
+  true
 }
 
 func lastSegOfRegistryKey(key: in String): String {
@@ -1234,6 +1452,30 @@ func lastSegOfRegistryKey(key: in String): String {
   } else {
     key.substring(lastSlash + 1, key.length - lastSlash - 1)
   }
+}
+
+/// The JVM classes of the interfaces the file declares.
+func ownInterfaceClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IInterface(decl) -> res.add(pkgName + "/" + decl.name, true)
+      case _ -> ()
+    }
+  }
+  res
+}
+
+/// The JVM classes of the enums the file declares.
+func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IEnum(decl) -> res.add(pkgName + "/" + decl.name, true)
+      case _ -> ()
+    }
+  }
+  res
 }
 
 /// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
@@ -9273,6 +9515,129 @@ func makeToCharDoubleHelperFunc(pkgName: in String): LFunc {
   LFunc(flags = 0x0009, name = "__lyricToCharD", params = ps, ret = JChar, insns = insns, maxStack = 4, maxLocals = 2)
 }
 
+// `static String __lyricDStr(double)` and `__lyricFStr(float)`: the text of a `Double` or `Float` as .NET renders it
+// (`String.valueOf` and the normalisation of #4688), as a method the TIR lowering calls where the AST lowering emits the
+// sequence inline.
+func makeFloatingStringHelperFunc(
+  pkgName: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  ctors: in Map[String, String],
+  externTypes: in Map[String, String],
+  autoFfi: in AutoFfiCtx,
+  moduleVals: in Map[String, JvmType],
+  configFieldTypes: in Map[String, JvmType],
+  opaqueTypes: in Map[String, Bool],
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  importsStdString: in Bool,
+  aliasTargets: in Map[String, TypeExpr],
+  isFloat: in Bool,
+): LFunc {
+  val strTy = JRef(className = "java/lang/String")
+  val vTy = if isFloat { JFloat } else { JDouble }
+  val ctx = makeFuncCtx(
+    pkgName,
+    pkgName,
+    funcSigs,
+    caseFields,
+    ctors,
+    externTypes,
+    autoFfi,
+    strTy,
+    moduleVals,
+    configFieldTypes,
+    opaqueTypes,
+    closureAcc,
+    usedRuntimeHelpers,
+    importsStdString,
+    aliasTargets
+  )
+  allocSlot(ctx, "__fs_v", vTy)
+  val insns: List[LInsn] = newList()
+  emitLoad(insns, 0, vTy)
+  val voPs: List[JvmType] = newList()
+  voPs.add(vTy)
+  insns.add(LInvokestatic(owner = "java/lang/String", name = "valueOf", params = voPs, ret = strTy))
+  if isFloat {
+    emitNormalizeFloatString(ctx, insns)
+  } else {
+    emitNormalizeDoubleString(ctx, insns)
+  }
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(vTy)
+  LFunc(
+    flags = 0x0009,
+    name = if isFloat { "__lyricFStr" } else { "__lyricDStr" },
+    params = ps,
+    ret = strTy,
+    insns = insns,
+    maxStack = 32,
+    maxLocals = ctx.slotTicker.count
+  )
+}
+
+// The `Double` and `Float` text helpers (D985), each only when a lowered function called it.  A function of their own: the
+// package function that calls this is too large for the stage-0 emitter to add to without an invalid stack (ilverify).
+func addFloatingStringHelpers(
+  fns: in List[LFunc],
+  pkgName: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  ctors: in Map[String, String],
+  externTypes: in Map[String, String],
+  autoFfi: in AutoFfiCtx,
+  moduleVals: in Map[String, JvmType],
+  configFieldTypes: in Map[String, JvmType],
+  opaqueTypes: in Map[String, Bool],
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  importsStdString: in Bool,
+  aliasTargets: in Map[String, TypeExpr],
+): Unit {
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricDStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        false
+      )
+    )
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        true
+      )
+    )
+  }
+}
+
 func makeAwaitHelperFunc(): LFunc {
   val objTy = JRef(className = "java/lang/Object")
   val insns: List[LInsn] = newList()
@@ -9779,7 +10144,6 @@ pub func codegenPackageWithSigsSeeded(
   val pkgName = segmentsToJvmPath(file.packageDecl.path.segments)
   val funcsClass = pkgName
   indexByRefCallees(funcSigs)
-  val tirEnv = tirEnvOfPackage(tir, pkgName, funcSigs)
 
   // #6124: whether THIS FILE has `import Std.String` in scope — see
   // `FuncCtx.importsStdString`.  Computed once per file and threaded through
@@ -9818,6 +10182,17 @@ pub func codegenPackageWithSigsSeeded(
   val opaqueTypes: Map[String, Bool] = newMap()
   collectFileOpaque(file, pkgName, opaqueTypes)
   addSeededOpaqueClasses(externTypes, opaqueTypes)
+  val tirEnv = tirEnvOfPackage(
+    tir,
+    pkgName,
+    funcSigs,
+    caseFields,
+    opaqueTypes,
+    moduleVals,
+    ownEnumClasses(file, pkgName),
+    ownInterfaceClasses(file, pkgName),
+    autoFfi
+  )
 
   val fns: List[LFunc] = newList()
   val items: List[LPackageItem] = newList()
@@ -9918,9 +10293,19 @@ pub func codegenPackageWithSigsSeeded(
                 isExternIfaceHere,
                 genericParamNames(decl.generics)
               )
-              implFuncs.add(loweredImpl)
+              val tirImpl = tirOrAstImplMethod(
+                tir,
+                tirEnv,
+                pkgName,
+                targetClass,
+                isExternIfaceHere,
+                ifaceMayHaveContracts(file, pkgName, ifaceClass),
+                loweredImpl
+              )
+              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+              implFuncs.add(tirImpl)
               if not isExternIfaceHere {
-                match implBridgeJvm(targetClass, ifaceClass, loweredImpl, funcSigs) {
+                match implBridgeJvm(targetClass, ifaceClass, tirImpl, funcSigs) {
                   case Some(bridge) -> implFuncs.add(bridge)
                   case None -> ()
                 }
@@ -10041,6 +10426,7 @@ pub func codegenPackageWithSigsSeeded(
             aliasTargets
           )
           fns.add(tirOrAstFunc(tir, tirEnv, decl, astLowered))
+          drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
           if isMainFunc(decl) {
             hasMain = true
             mainHasArgs = decl.params.count == 1
@@ -10088,8 +10474,9 @@ pub func codegenPackageWithSigsSeeded(
         )
         val mergedMethods: List[LFunc] = newList()
         for fn in baseRec.methods.toArray() {
-          mergedMethods.add(fn)
+          mergedMethods.add(tirOrAstMethod(tir, tirEnv, decl.name, fn))
         }
+        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
         for fn in implFuncs.toArray() {
           mergedMethods.add(fn)
         }
@@ -10705,6 +11092,22 @@ pub func codegenPackageWithSigsSeeded(
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricToCharD") {
     fns.add(makeToCharDoubleHelperFunc(funcsClass))
   }
+  addFloatingStringHelpers(
+    fns,
+    pkgName,
+    funcSigs,
+    caseFields,
+    ctors,
+    externTypes,
+    autoFfi,
+    moduleVals,
+    configFieldTypes,
+    opaqueTypes,
+    closureAcc,
+    usedRuntimeHelpers,
+    importsStdString,
+    aliasTargets
+  )
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFfiChar") {
     fns.add(makeFfiCharHelperFunc())
   }

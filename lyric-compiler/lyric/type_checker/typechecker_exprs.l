@@ -11143,23 +11143,19 @@ func invariantCheckerPath(tbl: in SymbolTable, sym: in Symbol): Option[String] {
   )
 }
 
-func symbolIsNonGenericInvariantType(sym: in Symbol): Bool {
+/// A record, exposed record or opaque type, generic or not: the kinds that can carry `invariant:` clauses (whether
+/// one does is whether its checker exists).
+func symbolIsInvariantCandidate(sym: in Symbol): Bool {
   match sym.kind {
-    case DKRecord(_, rd) -> genericsAbsent(rd.generics)
-    case DKExposedRec(_, rd) -> genericsAbsent(rd.generics)
-    case DKOpaque(_, od) -> genericsAbsent(od.generics)
+    case DKRecord(_, _) -> true
+    case DKExposedRec(_, _) -> true
+    case DKOpaque(_, _) -> true
     case _ -> false
   }
 }
 
-func genericsAbsent(g: in Option[GenericParams]): Bool {
-  match g {
-    case None -> true
-    case Some(_) -> false
-  }
-}
-
-/// The non-generic invariant-bearing types a public function's signature can
+/// The invariant-bearing types, generic ones included (the checker of a generic type takes its type arguments
+/// from the value it is given), a public function's signature can
 /// name, keyed by the name a signature spells (`Url`, `Std.Http.Url`), valued
 /// by the dotted path of the type's checker.  `imported` selects the types
 /// declared in another package (the public-boundary parameter and result
@@ -11182,7 +11178,7 @@ pub func invariantBoundaryTypes(tbl: in SymbolTable, imported: in Bool): Map[Str
       i = i + 1
       continue
     }
-    if sym.isImported == imported and symbolIsNonGenericInvariantType(sym) {
+    if sym.isImported == imported and symbolIsInvariantCandidate(sym) {
       match invariantCheckerPath(tbl, sym) {
         case Some(path) -> {
           if not found.containsKey(sym.name) {
@@ -14203,6 +14199,67 @@ func recordBranchWidening(tbl: in SymbolTable, target: in Type, bt: in Type, b: 
   }
 }
 
+// The case names a pattern tests at its top level: a bare name the checker read as a case (not
+// one it bound as a local), a constructor or record pattern's head, through parentheses, `|` and
+// `name @ pattern`.
+func patternCaseNames(tbl: in SymbolTable, p: in Pattern, acc: in List[String]): Unit {
+  match p.kind {
+    case PParen(inner) -> patternCaseNames(tbl, inner, acc)
+    case POr(ps) -> {
+      for q in ps {
+        patternCaseNames(tbl, q, acc)
+      }
+    }
+    case PBinding(name, inner) -> match inner {
+      case Some(ip) -> patternCaseNames(tbl, ip, acc)
+      case None -> if name != "_" and not tbl.patBindingNodes.containsKey(p.nodeId) {
+        acc.add(name)
+      }
+    }
+    case PConstructor(head, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
+    case PRecord(head, _, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
+    case _ -> ()
+  }
+}
+
+// A scrutinee that is a bare case name several enums share (`match Green` with `Green` in two enums)
+// has no type of its own: a shared case is told apart by the expected type, and a scrutinee has none.
+// For the exhaustiveness proof it takes the first owner (the enum the name resolves to where it is
+// read, as `sharedCaseTypeAgainst` takes it for an expected type that does not own the case) whose
+// cases include every case the arms test; any other type, and an arm set naming no case, stay as
+// they are.
+func settleSharedCaseScrutinee(tbl: in SymbolTable, t: in Type, arms: in List[MatchArm]): Type {
+  val owners = sharedCaseOwnersOf(tbl, t)
+  if owners.count == 0 {
+    return t
+  }
+  val names: List[String] = newList()
+  for arm in arms {
+    patternCaseNames(tbl, arm.pattern, names)
+  }
+  if names.count == 0 {
+    return t
+  }
+  for o in owners {
+    val ty = TyUser(id = o, name = typeNameOfId(tbl, o), args = newList())
+    match finiteCaseNames(tbl, ty) {
+      case Some(caseNames) -> {
+        var all = true
+        for n in names {
+          if not listContainsStr(caseNames, n) {
+            all = false
+          }
+        }
+        if all {
+          return ty
+        }
+      }
+      case None -> ()
+    }
+  }
+  t
+}
+
 // #3362: extracted from `inferExpr`'s `EMatch` case for the same reason as
 // `inferIfExpr` above — `checkBlock` needs to pass the real value-position
 // for a statement-position `match`.
@@ -14232,7 +14289,8 @@ func inferMatchExpr(
     }
     di = di + 1
   }
-  val scrutTy = match mapGet(tbl.exprTypes, scrutinee.nodeId) { case Some(x) -> x; case None -> tyErrorSilent() }
+  val scrutTy0 = match mapGet(tbl.exprTypes, scrutinee.nodeId) { case Some(x) -> x; case None -> tyErrorSilent() }
+  val scrutTy = settleSharedCaseScrutinee(tbl, scrutTy0, arms)
   recordMatchExhaustive(tbl, e, not missing and matchProvedExhaustive(tbl, scrutTy, arms))
   // Typed here without passing through `inferExpr`, so the node's type is
   // recorded here (D366).
@@ -21369,7 +21427,8 @@ func inferExprCore(
       checkExplicitTypeArgCall(sc, tbl, sigs, diag, fn, args, argTypes, e.span, e.nodeId)
       // Try direct-sig lookup first.
       val ambiguousPick: List[ResolvedSignature] = newList()
-      val directSig = findDirectSigPick(sc, tbl, sigs, fn, args, argTypes, ambiguousPick)
+      val directSig0 = findDirectSigPick(sc, tbl, sigs, fn, args, argTypes, ambiguousPick)
+      val directSig = if isMemberCallee { siblingMethodOverFreeFunction(sc, tbl, fn, directSig0) } else { directSig0 }
       match directSig {
         case Some(ds) -> {
           noteBareCalleeFunc(tbl, fn, ds.originPackage)
@@ -25594,6 +25653,16 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
   }
   val ed = match externDeclOfAnyType(tbl, expected) { case Some(d) -> d; case None -> return false }
   val ad = match externDeclOfAnyType(tbl, actual) { case Some(d) -> d; case None -> return false }
+  // One declaration used at other type arguments (`Map[String, Int]` for `Map[String, String]`) is
+  // another type: the callers have already found the arguments not equivalent, and the host class
+  // being the same says nothing of them.
+  match unrefine(expected) {
+    case TyUser(eid, _, _) -> match unrefine(actual) {
+      case TyUser(aid, _, _) -> if symbolIdEq(eid, aid) { return false }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
   // Two spellings of one host class (`extern type JSet = "java.util.Set"` and
   // `extern type KeyView[K, V] = "java.util.Set"`) are the same host type: a
   // member result is typed by host name and may meet a differently named
@@ -26958,6 +27027,26 @@ func reportAmbiguousDefaultCall(
       span
     )
   )
+}
+
+/// A bare call `m(x)` inside a body of type `T` where `T` declares a method `m` and the package a free function `m`:
+/// the method wins (#6489), but the by-name pick found the free function.  No pick is returned then, so the call is
+/// the method call the member path records (#9577); every other pick is left as it was.
+func siblingMethodOverFreeFunction(
+  sc: in Scope, tbl: in SymbolTable, fn: in Expr, picked: in Option[ResolvedSignature]
+): Option[ResolvedSignature] {
+  val name = match fn.kind {
+    case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { return picked }
+    case _ -> return picked
+  }
+  val selfTid = match typeIdOfType(sc.selfType) { case Some(t) -> t; case None -> return picked }
+  if symTableMethodSigs(tbl, selfTid, name).count == 0 {
+    return picked
+  }
+  match picked {
+    case Some(ps) -> match symTableFuncDefPathKey(tbl, ps, name, true) { case Some(_) -> None; case None -> picked }
+    case None -> None
+  }
 }
 
 // Record the function a call through `fn` resolved to (`calleeSites`, D336),

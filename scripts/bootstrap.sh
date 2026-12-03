@@ -52,6 +52,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$REPO_ROOT/.bootstrap"
 STAGE0_PUBLISH_DIR="$BUILD_DIR/stage0-publish"
+# shellcheck source=lib/download-retry.sh
+source "$REPO_ROOT/scripts/lib/download-retry.sh"
 STAGE0_BIN="$BUILD_DIR/stage0/lyric"
 STAGE1_DIR="$BUILD_DIR/stage1"
 # Stage 2 is the isolated self-hosted ship/test toolchain root.  `lib/` holds the
@@ -342,25 +344,15 @@ try_bootstrap_from_release() {
   temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/lyric-release.XXXXXX")"
   trap "rm -rf '$temp_dir'" RETURN
 
-  # Try to download the release binary
+  # Try to download the release binary.  download_with_retry retries 429/5xx
+  # and dropped connections with bounded backoff and fails at once on 404;
+  # it never judges the bytes, so the checksum below stays the only gate.
   info "  Downloading..."
   local archive_path="${temp_dir}/lyric.${archive_suffix}"
-  if command -v curl &>/dev/null; then
-    if curl -sSL "$download_url" -o "$archive_path" 2>/dev/null; then
-      info "  Download successful"
-    else
-      info "  Download failed"
-      return 1
-    fi
-  elif command -v wget &>/dev/null; then
-    if wget -q "$download_url" -O "$archive_path" 2>/dev/null; then
-      info "  Download successful"
-    else
-      info "  Download failed"
-      return 1
-    fi
+  if download_with_retry "$download_url" "$archive_path"; then
+    info "  Download successful"
   else
-    info "  SKIP: Neither curl nor wget found"
+    info "  Download failed"
     return 1
   fi
 
@@ -369,18 +361,8 @@ try_bootstrap_from_release() {
   if [[ "${LYRIC_BOOTSTRAP_SKIP_CHECKSUM:-0}" != "1" ]]; then
     local shasums_url="https://github.com/nichobbs/lyric-lang/releases/download/${release_tag}/SHASUMS256.txt"
     local shasums_path="${temp_dir}/SHASUMS256.txt"
-    if command -v curl &>/dev/null; then
-      if ! curl -fsSL "$shasums_url" -o "$shasums_path" 2>/dev/null || [[ ! -s "$shasums_path" ]]; then
-        info "  ERROR: Failed to download SHASUMS256.txt from ${shasums_url}"
-        return 1
-      fi
-    elif command -v wget &>/dev/null; then
-      if ! wget -q "$shasums_url" -O "$shasums_path" 2>/dev/null || [[ ! -s "$shasums_path" ]]; then
-        info "  ERROR: Failed to download SHASUMS256.txt from ${shasums_url}"
-        return 1
-      fi
-    else
-      info "  ERROR: Neither curl nor wget found to download SHASUMS256.txt"
+    if ! download_with_retry "$shasums_url" "$shasums_path" || [[ ! -s "$shasums_path" ]]; then
+      info "  ERROR: Failed to download SHASUMS256.txt from ${shasums_url}"
       return 1
     fi
     local expected_sha=""

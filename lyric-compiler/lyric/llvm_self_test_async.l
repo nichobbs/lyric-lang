@@ -764,3 +764,43 @@ test "a lambda captures a name used only inside an await" {
   val r = compileAndRun(src)
   assertEqualInt(r.exitCode, 42, "the lambda captured k, used only under await: 41 + 1")
 }
+
+test "an async interface method takes a bare Self argument through an interface value (ASan)" {
+  val src = "package T\n" + "interface Joiner {\n" + "  async func join(self: in Self, other: in Self): Int\n" + "}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "record Val {\n  v: Int\n}\n" +
+    "impl Joiner for Cell {\n" +
+    "  async func join(self: in Cell, other: in Cell): Int = self.w * 10 + other.w\n" +
+    "}\n" +
+    "impl Joiner for Val {\n" +
+    "  async func join(self: in Val, other: in Val): Int = self.v * 10 + other.v\n" +
+    "}\n" +
+    "async func run(p: in Joiner, q: in Joiner): Int {\n  await p.join(q)\n}\n" +
+    "func main(): Int {\n  await run(Cell(w = 2), Cell(w = 3)) + await run(Val(v = 1), Val(v = 4))\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 37, "23 + 14, each Self argument unboxed, leak-free")
+}
+
+test "an async interface method that returns Self is refused with N0007 (not an obscure slot error)" {
+  val src = "package T\n" + "interface Stepper {\n" + "  async func again(self: in Self): Self\n" + "}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "impl Stepper for Cell {\n" +
+    "  async func again(self: in Cell): Cell = Cell(w = self.w + 1)\n" +
+    "}\n" +
+    "async func run(p: in Stepper): Int {\n  val q = await p.again()\n  1\n}\n" +
+    "func main(): Int {\n  await run(Cell(w = 2))\n}\n"
+  assertNativeCodegenPanics(src, "an async method that returns Self is not supported", "async Self result")
+}
+
+test "a generic interface method that takes an inout argument is refused with N0007 (#9551)" {
+  val src = "package T\n" + "interface Swapper {\n" +
+    "  func swap[U](self: in Self, other: inout Self, tag: in U): Int\n" +
+    "}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "impl Swapper for Cell {\n" +
+    "  func swap[U](self: in Cell, other: inout Cell, tag: in U): Int = self.w\n" +
+    "}\n" +
+    "func run(p: in Swapper, q: inout Swapper): Int = p.swap(q, 7)\n" +
+    "func main(): Int {\n  var q: Swapper = Cell(w = 3)\n  run(Cell(w = 2), q)\n}\n"
+  assertNativeCodegenPanics(src, "takes an out or inout argument is deferred (#9551)", "generic inout Self")
+}

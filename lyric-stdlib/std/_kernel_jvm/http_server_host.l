@@ -93,6 +93,23 @@ pub func acceptOutcome(e: in TcpError): AcceptOutcome {
   }
 }
 
+val lifetimeGate: Mutex = Mutex.new()
+
+/// A process-wide lock that is never created or freed by anyone, for the one
+/// decision a shared object cannot make about itself: whether it is still
+/// there. `Std.HttpServer` holds it while it checks a listener's `released`
+/// flag and registers a caller, and while it frees the listener's lock, so a
+/// call that begins after a stop returned never locks a freed lock (#9349).
+/// Not reentrant; hold it only for a short critical section that does not
+/// block.
+pub func lifetimeGateLock(): Unit {
+  lifetimeGate.lock()
+}
+
+pub func lifetimeGateUnlock(): Unit {
+  lifetimeGate.unlock()
+}
+
 /// A reentrant mutual-exclusion lock, held per thread.
 pub func newMutex(): Mutex {
   Mutex.new()

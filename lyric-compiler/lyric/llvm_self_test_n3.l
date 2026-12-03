@@ -236,3 +236,73 @@ test "by-value implementer: an interface value outlives the record it was made f
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 0, "3 + 6 read through boxes held by a record")
 }
+
+test "an interface method with type parameters of its own, on by-value implementers (N0007, ASan)" {
+  val src = "package T\n" + "interface Mapper {\n" + "  func map[U](self: in Self, d: in U): U\n" +
+    "  func twice[U](self: in Self, a: in U, b: in U): Int\n" +
+    "  func plain(self: in Self): Int\n" +
+    "}\n" +
+    "record P {\n  n: Int\n}\n" +
+    "record Q {\n  a: Int\n  b: Int\n}\n" +
+    "impl Mapper for P {\n" +
+    "  func map[U](self: in P, d: in U): U = d\n" +
+    "  func twice[U](self: in P, a: in U, b: in U): Int = self.n * 2\n" +
+    "  func plain(self: in P): Int = self.n\n" +
+    "}\n" +
+    "impl Mapper for Q {\n" +
+    "  func map[U](self: in Q, d: in U): U = d\n" +
+    "  func twice[U](self: in Q, a: in U, b: in U): Int = self.a + self.b\n" +
+    "  func plain(self: in Q): Int = self.a\n" +
+    "}\n" +
+    "func viaInt(m: in Mapper): Int = m.map(5)\n" +
+    "func viaString(m: in Mapper): String = m.map[String](\"x\")\n" +
+    "func both(m: in Mapper): Int = m.twice(1, 2) + m.twice(\"a\", \"b\") + m.plain()\n" +
+    "func main(): Int {\n" +
+    "  viaInt(P(n = 1)) + viaInt(Q(a = 2, b = 3)) + both(P(n = 4)) + both(Q(a = 2, b = 3)) + viaString(P(n = 1)).length\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 43, "5 + 5 + 20 + 12 + 1, every slot reached through its thunk, leak-free")
+}
+
+test "a protected type upcast to an interface is called through the vtable, under its lock (ASan)" {
+  val src = "package T\n" + "interface Tally {\n" + "  func bump(self: in Self, by: in Int): Int\n" +
+    "  func total(self: in Self): Int\n" +
+    "}\n" +
+    "protected type Counter {\n  var n: Int = 0\n}\n" +
+    "impl Tally for Counter {\n" +
+    "  func bump(self: in Counter, by: in Int): Int {\n    n = n + by\n    n\n  }\n" +
+    "  func total(self: in Counter): Int = n\n" +
+    "}\n" +
+    "func drive(t: in Tally): Int {\n  val a = t.bump(3)\n  val b = t.bump(4)\n  a * 100 + b * 10 + t.total()\n}\n" +
+    "func main(): Int {\n  val c = Counter()\n  drive(c)\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, (3 * 100 + 7 * 10 + 7) % 256, "3, then 7, then total 7 through the interface, leak-free")
+}
+
+test "a generic interface method that takes and returns the bare Self, on heap and by-value implementers (#9551, ASan)" {
+  val src = "package T\n" + "interface Pairing {\n" + "  func pair[U](self: in Self, other: in Self, tag: in U): Int\n" +
+    "  func echo[U](self: in Self, tag: in U): Self\n" +
+    "  func weight(self: in Self): Int\n" +
+    "}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "record Val {\n  v: Int\n}\n" +
+    "impl Pairing for Cell {\n" +
+    "  func pair[U](self: in Cell, other: in Cell, tag: in U): Int = self.w * 10 + other.w\n" +
+    "  func echo[U](self: in Cell, tag: in U): Cell = Cell(w = self.w + 1)\n" +
+    "  func weight(self: in Cell): Int = self.w\n" +
+    "}\n" +
+    "impl Pairing for Val {\n" +
+    "  func pair[U](self: in Val, other: in Val, tag: in U): Int = self.v * 10 + other.v\n" +
+    "  func echo[U](self: in Val, tag: in U): Val = Val(v = self.v + 1)\n" +
+    "  func weight(self: in Val): Int = self.v\n" +
+    "}\n" +
+    "func run(p: in Pairing, q: in Pairing): Int = p.pair(q, 7) + p.pair(q, \"s\")\n" +
+    "func again(p: in Pairing): Int = p.echo(1).weight()\n" +
+    "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3)) + run(Val(v = 1), Val(v = 4)) + again(Cell(w = 5)) + again(Val(v = 7))\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(
+    r.exitCode,
+    88,
+    "46 + 28 + 6 + 8, every Self argument unboxed and every Self result reboxed, leak-free"
+  )
+}

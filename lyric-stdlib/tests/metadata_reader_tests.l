@@ -939,6 +939,7 @@ func expectedClrValueTypes(): List[String] {
   xs.add("System.TimeSpan")
   xs.add("System.DateTimeOffset")
   xs.add("System.Threading.CancellationToken")
+  xs.add("System.Threading.CancellationTokenRegistration")
   xs.add("System.Globalization.NumberStyles")
   xs.add("System.Text.RegularExpressions.RegexOptions")
   xs.add("System.Text.Json.JsonElement")

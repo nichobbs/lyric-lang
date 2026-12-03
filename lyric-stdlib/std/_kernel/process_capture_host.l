@@ -14,6 +14,7 @@ package Std.ProcessCaptureHost
 import Std.Core
 import Std.Collections
 import Std.ProcessArgs
+import Std.TimeHost
 
 // ── BCL extern types ───────────────────────────────────────────────────────
 extern type Psi = "System.Diagnostics.ProcessStartInfo"
@@ -150,7 +151,21 @@ func streamCopyTo(src: in Stream, dst: in MemStream): Task {
 // Block for up to `ms` milliseconds until the drain Task completes.
 // Returns true on completion, false on timeout.
 func drainWaitMs(t: in Task, ms: in Int): Bool {
-  t.Wait(ms)
+  if ms < 0 {
+    return t.Wait(ms)
+  }
+  // The BCL wait counts a millisecond tick clock and can return up to a few
+  // ms before `ms` have elapsed (#9419); wait again for what is left.
+  val deadline = hostDeadlineAfterMs(ms)
+  var done = t.Wait(ms)
+  while not done {
+    val left = hostMillisUntilDeadline(deadline)
+    if left <= 0 {
+      return false
+    }
+    done = t.Wait(left)
+  }
+  return true
 }
 
 // Seek the MemStream back to the start so the StreamReader sees the full

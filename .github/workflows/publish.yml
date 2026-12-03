@@ -244,13 +244,12 @@ jobs:
         with:
           global-json-file: bootstrap/global.json
 
-      - name: Set up Java 22 (for the Maven resolver jar)
+      - name: Set up Java 25 (for the Maven resolver jar)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
-          cache: maven
-          cache-dependency-path: resolver/pom.xml
+          java-version: '25'
+      - uses: ./.github/actions/maven-cache
 
       - name: Build stage 2 (self-hosted compiler)
         shell: bash
@@ -487,13 +486,12 @@ jobs:
         with:
           global-json-file: bootstrap/global.json
 
-      - name: Set up Java 22 (for the Maven resolver jar)
+      - name: Set up Java 25 (for the Maven resolver jar)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
-          cache: maven
-          cache-dependency-path: resolver/pom.xml
+          java-version: '25'
+      - uses: ./.github/actions/maven-cache
 
       # docs/44-jvm-production-readiness-plan.md finding M-7: bundle
       # lyric-resolver.jar into the NuGet global tool too (Lyric.Cli.Aot.csproj
@@ -678,11 +676,12 @@ jobs:
       # Maven resolver for any library with a [maven] table — this silently
       # failed lyric-grpc/-web/-mq/-session on every release until the
       # per-library logs were fixed (#5615) and the error became visible.
-      - name: Set up Java 22 (for the Maven resolver jar)
+      - name: Set up Java 25 (for the Maven resolver jar)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
+      - uses: ./.github/actions/maven-cache
 
       # Reuse the self-contained binary build-standalone already published to
       # this release instead of rebuilding the whole compiler (stage 2 + AOT)

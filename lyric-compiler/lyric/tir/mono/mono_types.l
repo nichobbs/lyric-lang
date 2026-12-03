@@ -139,6 +139,9 @@ record MCtx {
   outImplMethods: List[ImplMethodInst] = newList()
   /// How many entries of `work` have been produced, in slot 0.
   workDone: List[Int] = newList()
+  /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
+  /// interfaces over them stay as declared with their applications intact.
+  functionsOnly: Bool = false
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
@@ -414,7 +417,7 @@ func maxKeyLength(): Int {
 /// `None` when `sym` is not a generic declaration of the bundle (a built-in, an interface, a
 /// distinct type, a type whose declaration the bundle lacks) or `args` is not closed.
 func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId] {
-  if sym.id <= 0 or args.count == 0 or anyParam(args) {
+  if c.functionsOnly or sym.id <= 0 or args.count == 0 or anyParam(args) {
     return None
   }
   val en = match mapGet(c.entries, sym.id) { case Some(e) -> e; case None -> return None }
@@ -613,6 +616,14 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
   }
   match mapGet(c.decls, sym.id) {
     case Some(d) -> {
+      // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
+      // mention the caller's own parameters stays generic (the caller is one erased body too).
+      if c.functionsOnly and (d.ownerParamCount > 0 or anyParam(args)) {
+        if not c.tainted.containsKey(c.cur[0]) {
+          c.tainted.add(c.cur[0], true)
+        }
+        return None
+      }
       if d.typeParams.count != args.count {
         addDiag(
           c,

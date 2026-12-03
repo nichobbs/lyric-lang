@@ -1,0 +1,12 @@
+[package]
+name = "ViaTirProject"
+version = "0.1.0"
+
+[project]
+name = "ViaTirProject"
+output = "single"
+output_assembly = "ViaTirProject.dll"
+
+[project.packages]
+"XLib" = "lib"
+"XApp" = "app"

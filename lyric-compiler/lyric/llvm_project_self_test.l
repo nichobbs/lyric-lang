@@ -2551,6 +2551,29 @@ test "a default expression means the names of the package that declares it (ASan
   }
 }
 
+test "throw is refused with its line, function and package (#9606)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    sourcePackage(
+      "Th.Lib",
+      "package Th.Lib\n" + "pub func fail(code: in Int): Int {\n" + "  throw \"x\"\n" + "}\n",
+      true
+    )
+  )
+  pkgs.add(
+    sourcePackage(
+      "Th.Main",
+      "package Th.Main\n" + "import Th.Lib\n" + "func main(): Int {\n" + "  fail(1)\n" + "}\n",
+      false
+    )
+  )
+  assertPanicsWith(
+    "a throw in a dependency's function is located in that function",
+    "error[N0007] 3:3: 'throw' is not supported for --target native (D-N-003: panics abort), in function 'fail' of package 'Th.Lib'",
+    { -> val _ = compileAndRunProject(pkgs) }
+  )
+}
+
 test "try/catch is refused with its line, function and package (#9136)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(

@@ -122,6 +122,34 @@ Maven support extends the same command for JVM targets:
    the surface that will be in scope; the generator is idempotent and
    deterministic (sorted by name, locked to the version).
 
+**Transient download failures (D997).** Maven Central rate-limits (HTTP 429)
+and occasionally answers 5xx; a restore must not fail a build for that. The
+resolver retries a transient failure (HTTP 429, 500, 502, 503, 504, and
+connections that reset or time out) on two layers: the transport's own short
+retry (two attempts, honouring `Retry-After` up to 60 s) and an outer
+exponential backoff (up to five attempts, 2 s doubling to a 60 s cap), each
+outer attempt re-resolving on a fresh session so only the artifacts the local
+repository does not hold yet are fetched again. A permanent failure (404, 401,
+403, a checksum mismatch, a malformed POM) fails at once without a retry.
+The message names the coordinate, the repository and the status, for example
+`lyric-resolver: cannot download io.grpc:grpc-core:jar:1.65.0 from central
+(https://repo1.maven.org/maven2/): HTTP 429 Too Many Requests (after 5
+attempts)`. The request JSON accepts an optional `"retry"` object
+(`maxAttempts`, `baseDelayMs`, `maxDelayMs`) so the tests run against a local
+stub repository without waiting. When Central's transient failures outlast
+those retries the resolver resolves again against `"fallbackRepositories"`
+(default Google's mirror,
+`https://maven-central.storage-download.googleapis.com/maven2/`; `[]` disables
+it), keeping the repository id `central` so cached artifacts serve either
+location; `"centralUrl"` names the URL `central` stands for. Central and the
+mirrors verify checksums strictly (policy `fail`): a mismatch or a missing
+checksum is a permanent failure, never retried or sent to a mirror (D1012). CI caches `~/.m2/repository`, keyed on
+`resolver/pom.xml`, the `[maven]` tables and `lyric.lock` files
+(`scripts/ci/maven-cache-key.sh`, `.github/actions/maven-cache`), one key for
+every runner OS. One job, `maven-warm` in `ci.yml`, resolves every manifest
+with a `[maven]` table (`scripts/ci/warm-maven-cache.sh`) and is the only
+writer; every other job restores (D1011).
+
 Only direct `[maven]` dependencies receive auto-shims. Transitive
 dependencies are resolved and materialised for the runtime classpath but
 do not get shims unless the user declares them explicitly (keeps the

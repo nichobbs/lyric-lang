@@ -395,6 +395,17 @@ while `lyric.exe` is running, by renaming replaced files to `<name>.old`.
 `lyric upgrade --github` runs it on Windows; `install.ps1.sha256` pins its
 digest.
 
+**Transient download failures (D998).** All three downloaders (`install.sh`,
+`install.ps1` and the stage-0 download in `scripts/bootstrap.sh`, through
+`scripts/lib/download-retry.sh`) retry HTTP 429, 500, 502, 503, 504 and dropped
+connections a bounded number of times with exponential backoff, honouring
+`Retry-After`, and fail at once on 404 and other client errors. The retry only
+fetches bytes: the SHA-256 check against `SHASUMS256.txt` is unchanged and a
+mismatch is never retried. CI additionally caches the stage-0 release by
+version (`.github/actions/stage0-cache`: every job that runs `bootstrap.sh`,
+including the `managed` jobs of `native-platforms.yml` and `windows-build.yml`),
+so a job downloads it only when a new release is cut.
+
 ```sh
 # Install latest:
 curl -fsSL https://raw.githubusercontent.com/nichobbs/lyric-lang/main/scripts/install.sh | sh

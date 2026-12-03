@@ -18,7 +18,7 @@ at the end of this chapter for the authoritative status.
 The `lyric-proto` library provides a pure-Lyric proto3 wire-format encoder
 and decoder. No `.proto` file compilation step is required; messages are
 built as an ordered list of `ProtoField` values and encoded in one call.
-`.NET` is the only implemented target — JVM is Phase 6 (planned).
+It builds for `dotnet` and the JVM from the same source (no externs).
 
 ```toml
 [dependencies]
@@ -159,8 +159,10 @@ func main(): Unit {
 The package ships one backend, the in-process broker, which is pure Lyric
 and behaves the same on `dotnet` and `jvm`. Networked brokers (RabbitMQ, Azure
 Service Bus, SQS, Kafka) are not in the package: they belong in separate
-packages that implement `MessageQueue` and `QueueConsumer` and run the
-conformance suite `Testing.Conformance.Mq`. See `lyric-mq/README.md`.
+packages (`Lyric.Mq.ActiveMq`, `Lyric.Mq.RabbitMq` and `Lyric.Mq.Sqs` in
+`lyric-ecosystem`) that implement `MessageQueue` and `QueueConsumer` and run the
+conformance suite `Testing.Conformance.Mq` from `lyric-conformance`. See
+`lyric-mq/README.md`.
 
 ```toml
 [dependencies]
@@ -295,8 +297,7 @@ async func indexUser(id: in String, name: in String): Result[Search.IndexResult,
 
 `lyric-i18n` loads translations from a JSON blob (or a directory of
 per-locale files) and resolves translated strings with `{placeholder}`
-substitution. It is stable on `dotnet` and stable on `jvm` (one known
-gap, #5439).
+substitution. It is stable on `dotnet` and on `jvm`.
 
 ```toml
 [dependencies]
@@ -385,7 +386,7 @@ service live in a separate
 repository, [`nichobbs/lyric-ecosystem`](https://github.com/nichobbs/lyric-ecosystem),
 one package per backend (D552, D561). Each backend implements the interface,
 re-exports it with `pub use`, and passes the interface's conformance suite
-from `lyric-testing` on every target its manifest claims in `[package]
+from `lyric-conformance` on every target its manifest claims in `[package]
 targets`; a build for a target it does not claim fails with `F0054`.
 
 Application code depends on the interface and picks the backend where it is
@@ -530,20 +531,20 @@ usage, configuration, surprises, pinned library versions and known gaps.
 
 ## Library availability matrix
 
-This matrix summarises which backends are real on which target; each library's README is the detailed source, and the two must agree. The Stability column is the library's `[package] stability` manifest field: `stable` (the backends the library ships are real), `experimental` (real but its surface may still change; its README says `@experimental`) or `incomplete` (a headline backend is not implemented). `lyric publish` refuses an `incomplete` package (`F0052`), and `scripts/ci/check-library-stability.sh` fails CI when a library's README `**Stability:**` line and its manifest disagree. A backend marked `NOT_IMPLEMENTED` returns an explicit error; it is not a silent no-op. SDK-bound backends are separate packages in `nichobbs/lyric-ecosystem`, listed under [Backends in lyric-ecosystem](#backends-in-lyric-ecosystem) (D552, D561, docs/71). At v1.0 the graphics and UI libraries are experimental and the native and wasm32 targets are outside the SemVer guarantee (D548), and a library's `requires:` and `ensures:` clauses are not enforced across the package boundary for its consumers (D549).
+This matrix summarises which backends are real on which target; each library's README is the detailed source, and the two must agree. The Stability column is the library's `[package] stability` manifest field: `stable` (the backends the library ships are real), `experimental` (real but its surface may still change; its README says `@experimental`) or `incomplete` (a headline backend is not implemented). `lyric publish` refuses an `incomplete` package (`F0052`), and `scripts/ci/check-library-stability.sh` fails CI when a library's README `**Stability:**` line and its manifest disagree. No library in this repository ships a backend that only returns `NOT_IMPLEMENTED`; D552 removed them. SDK-bound backends are separate packages in `nichobbs/lyric-ecosystem`, listed under [Backends in lyric-ecosystem](#backends-in-lyric-ecosystem) (D552, D561, docs/71). At v1.0 the graphics and UI libraries are experimental and the native and wasm32 targets are outside the SemVer guarantee (D548), and a library's `requires:` and `ensures:` clauses are not enforced across the package boundary for its consumers (D549 item 2; D549 item 1, shipping `NOT_IMPLEMENTED` backends labelled, was superseded by D552).
 
 | Library | Stability | .NET | JVM | Status |
 |---|---|---|---|---|
 | lyric-proto | stable | stable | stable (suite in the JVM ecosystem CI job) | D067 |
 | lyric-grpc | experimental | client + server (unary, server, client and bidirectional streaming, metadata, deadlines) + rate limiting real | client + server + rate limiting real | D068, D281, D287, D802, D804, D805, D806 |
 | lyric-otel | experimental | recording + OTLP/HTTP export (traces, metrics) real | recording + OTLP/HTTP export (traces, metrics) real | D055, D069 |
-| lyric-mq | experimental | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | D056, D552 |
+| lyric-mq | experimental | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | D056, D552; the broker also passes its suite on native |
 | lyric-mail | stable | `smtp`, `ses`, `sendgrid` real | `smtp`, `ses`, `sendgrid` real | D062; `targets = ["dotnet", "jvm"]` |
 | lyric-storage | experimental | local filesystem (the only in-tree backend); S3, Azure Blob and GCS in `lyric-ecosystem` | local filesystem (the only in-tree backend); S3, Azure Blob and GCS in `lyric-ecosystem` | D056, D552 |
 | lyric-search | experimental | implemented over HTTP (#5408) and tested against a fake engine, not yet a real cluster | same code, same tests (default `elasticsearch` backend in CI) | D056 |
 | lyric-i18n | stable | stable | stable (suite in CI) | D-progress-628 |
 | lyric-feature-flags | stable | stable | stable | D-progress-627 |
-| lyric-jobs | experimental | `InProcessJobScheduler` real; Quartz.NET in `Lyric.Jobs.QuartzNet`, Hangfire in `Lyric.Jobs.Hangfire` | `InProcessJobScheduler` real, suite in CI; Quartz in `Lyric.Jobs.Quartz` | D-progress-633, D552 |
+| lyric-jobs | experimental | `InProcessJobScheduler` real; Quartz.NET in `Lyric.Jobs.QuartzNet`, Hangfire in `Lyric.Jobs.Hangfire` | `InProcessJobScheduler` real, suite in CI; Quartz in `Lyric.Jobs.Quartz` | D-progress-633, D552; the scheduler also works on native (D604) |
 | lyric-ws | stable | stable | stable for `Ws.startServer` (the same pure-Lyric RFC 6455 server over `Std.TcpHost` as dotnet, with fragmented messages and keepalive pings; the loopback suite runs in CI); on every target `send`/`broadcast` queue per connection so one slow consumer cannot stall the rest, with write, idle and handshake timeouts and a connection cap in `WsServerOptions`, and `Ws.startServerTls` serves wss (docs/73 S8: no `permessage-deflate`, Autobahn not yet in CI); a `Web.addWebSocket` endpoint is served over `Std.HttpServer.takeConnection` on every target, the JVM included, since docs/73 S6 (D791), and `lyric-ws` has no Maven dependency since docs/73 S7b (D796) | D-progress-634, D787, D792 to D796 |
 | lyric-session | stable | stable | stable (`InProcessSessionStore` real, suite in CI); the Redis backend is `Lyric.Session.Redis` in `lyric-ecosystem`; `targets = ["dotnet", "jvm", "native"]` | D-progress-631, D614 |
 | lyric-auth | stable | stable | stable (JWT/API-key verification and `Auth.Aspects.ValidateKey` real, suite in CI) | D-progress-630 |
@@ -558,6 +559,7 @@ This matrix summarises which backends are real on which target; each library's R
 | lyric-logging | stable | stable | stable (suite in CI) | D054 |
 | lyric-forms | experimental | experimental | experimental | D137; see Chapter 31 |
 | lyric-mcp | experimental | experimental, real (stdio, spawned-child round trips) | experimental, real | D129, D133 |
+| lyric-generator-sdk | stable | stable (API types of the `SourceGenerator` plugin point) | stable (suite in the JVM ecosystem CI job) | D207 |
 | lyric-docker | experimental | Unix-socket client real | Unix-socket client real (JDK 16+); named pipes planned | D056, D-progress-541 |
 | lyric-ui | experimental | experimental | experimental | D137, D139; see Chapter 31 |
 

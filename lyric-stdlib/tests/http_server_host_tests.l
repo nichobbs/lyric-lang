@@ -145,10 +145,11 @@ test "ensureThreadCapacity(1) lets 150 parked tasks all start promptly" {
   ensureThreadCapacity(1)
   val started = newSem(0)
   val release = newSem(0)
+  val finished = newSem(0)
   val count = 150
   var i = 0
   while i < count {
-    startTask({ -> semPost(started); semWait(release) })
+    startTask({ -> semPost(started); semWait(release); semPost(finished) })
     i = i + 1
   }
   var seen = 0
@@ -166,9 +167,18 @@ test "ensureThreadCapacity(1) lets 150 parked tasks all start promptly" {
     semPost(release)
     i = i + 1
   }
+  // Every task must be out of its wait before the semaphores are freed: on
+  // native `releaseSem` destroys the condition variable a task still waking
+  // from `semWait` would use (a `pthread_cond_wait` panic on macOS, #9569).
+  i = 0
+  while i < count {
+    semWait(finished)
+    i = i + 1
+  }
   assertEqualInt(seen, count, "every parked task started within 10 s")
   releaseSem(started)
   releaseSem(release)
+  releaseSem(finished)
 }
 
 test "startTask runs its work on another thread" {

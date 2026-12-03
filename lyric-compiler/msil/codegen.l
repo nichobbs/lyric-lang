@@ -16423,6 +16423,12 @@ func lowerMatchExprMsil(
   val armTys: List[MsilType] = newList()
   val armNextLs: List[Int] = newList()
   val armRets: List[Bool] = newList()
+  // Bare nullary arms lowered before any concrete sibling fixed the canonical
+  // type arguments (arm index, offset of the body in the arm's buffer): they
+  // were built from the scrutinee-seeded guess or erased, and are lowered again
+  // once the sibling arms are known (#9621).
+  val guessedBareArms: List[Int] = newList()
+  val guessedBareStarts: List[Int] = newList()
   // Bare-nullary-case arm type inference (#3920): a bare `None` arm carries no
   // `T`, so it erases to `Option_None<object>` while a concrete sibling builds
   // `Option_Some<Expr>`; a downstream `match` then `isinst`s `Option_None`1<Expr>`
@@ -16493,6 +16499,10 @@ func lowerMatchExprMsil(
       }
     }
     val bare = (not hasEntryHint) and armBodyIsBareNullaryCaseMsil(cctx, fctx, arm.body)
+    if bare and runBest == 0 {
+      guessedBareArms.add(i)
+      guessedBareStarts.add(armInsns.count)
+    }
     val bareColl = (not hasEntryHint) and armBodyIsBareNewCollMsil(arm.body)
     val armTy = if bare and runningCanon.count > 0 {
       val savedH = pushHintArgsDirectMsil(fctx, runningCanon)
@@ -16542,6 +16552,26 @@ func lowerMatchExprMsil(
     armNextLs.add(nextArmL)
     armRets.add(ret)
     i = i + 1
+  }
+  // A bare `None` reached before any concrete sibling took the scrutinee's own
+  // type arguments (a guess that is right only for an identity-preserving
+  // rewrite).  A concrete sibling lowered after it knows the result's type
+  // arguments, so build the bare arm again with those (#9621).  A bare
+  // nullary-case path reads no local and has no side effect, so lowering it
+  // again after its arm's scope has closed is equivalent to lowering it in place.
+  if runBest > 0 {
+    var gi = 0
+    while gi < guessedBareArms.count {
+      val ai = guessedBareArms[gi]
+      val buf = armBuffers[ai]
+      while buf.count > guessedBareStarts[gi] {
+        buf.removeAt(buf.count - 1)
+      }
+      val savedG = pushHintArgsDirectMsil(fctx, runningCanon)
+      armTys[ai] = lowerExprOrBlockMsil(cctx, fctx, buf, arms[ai].body)
+      restoreHintTyArgs(fctx, savedG)
+      gi = gi + 1
+    }
   }
   fillTupleHolesMsil(cctx, fctx, armBuffers, armTys, armRets, tupleHoles)
 
@@ -23030,6 +23060,67 @@ func lowerGenericRecvCallMsil(
   None
 }
 
+/// `xs.set(i, v)` on a `List` and `m.set(k, v)` on a `Map`, the receiver already on the stack: the same store the
+/// indexed assignment `xs[i] = v` emits (`lowerAssignExprMsil`), so the element is widened, unboxed and stored exactly as
+/// that form does.  None for a receiver that is not a collection, so a user type's own `set` is left to its lookup.
+func lowerCollectionSetMsil(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  recv: in Expr,
+  recvTy: in MsilType,
+  args: in List[CallArg],
+): Option[MsilType] {
+  val keyExpr = callArgExpr(args[0])
+  val valExpr = callArgExpr(args[1])
+  match recvTy {
+    case MMapOf(_, _) -> {
+      insns.add(MCastclass(typeToken = cctx.tokDictObjTypeSpec))
+      val kTy = lowerExprMsil(cctx, fctx, insns, keyExpr)
+      collSlotArgMsil(cctx, insns, kTy, collElemSlotTyMsil(recvTy), recvTy)
+      val vTy = lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, collValueSlotTyMsil(recvTy))
+      collSlotArgMsil(cctx, insns, vTy, collValueSlotTyMsil(recvTy), recvTy)
+      insns.add(MCallvirt(methodToken = cctx.tokDictObjSetItem))
+      Some(value = MVoid)
+    }
+    case MConcreteMap(mk, mv) -> {
+      emitDictCastRecv(cctx, insns, recvTy)
+      val kTy = widenPrimToSlotMsil(insns, lowerExprMsil(cctx, fctx, insns, keyExpr), mk)
+      coerceCallArgMsil(cctx, insns, kTy, mk)
+      collBoxIfNeeded(cctx, insns, kTy, recvTy)
+      val vTy = widenPrimToSlotMsil(insns, lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, mv), mv)
+      coerceCallArgMsil(cctx, insns, vTy, mv)
+      collBoxIfNeeded(cctx, insns, vTy, recvTy)
+      emitDictSetItem(cctx, insns, recvTy)
+      Some(value = MVoid)
+    }
+    case MConcreteList(le) -> {
+      emitListCastRecv(cctx, insns, recvTy)
+      lowerExprMsil(cctx, fctx, insns, keyExpr)
+      val vTy = widenPrimToSlotMsil(insns, lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, le), le)
+      coerceCallArgMsil(cctx, insns, vTy, le)
+      collBoxIfNeeded(cctx, insns, vTy, recvTy)
+      emitListSetItem(cctx, insns, recvTy)
+      Some(value = MVoid)
+    }
+    case MArray(_) -> panic(sliceElementStorePanicMsil())
+    case _ -> if isListRecvMsil(recvTy) or erasedRecvIsStdListMsil(cctx, fctx, recvTy, recv) {
+      insns.add(MCastclass(typeToken = cctx.tokListObjTypeSpec))
+      lowerExprMsil(cctx, fctx, insns, keyExpr)
+      val vTy = widenPrimToSlotMsil(
+        insns,
+        lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, collElemSlotTyMsil(recvTy)),
+        collElemSlotTyMsil(recvTy)
+      )
+      boxIfNeededMsil(cctx, insns, vTy)
+      insns.add(MCallvirt(methodToken = cctx.tokListObjSetItem))
+      Some(value = MVoid)
+    } else {
+      None
+    }
+  }
+}
+
 func lowerMethodCallMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -23644,6 +23735,13 @@ func lowerMethodCallMsil(
       }
     }
     case _ -> {
+    }
+  }
+  // `xs.set(i, v)` and `m.set(k, v)` (docs/01 section 5.6, D694) store as `xs[i] = v` and `m[k] = v` do (#9542).
+  if memberName == "set" and args.count == 2 {
+    match lowerCollectionSetMsil(cctx, fctx, insns, recv, recvTy, args) {
+      case Some(t) -> return t
+      case None -> ()
     }
   }
   if memberName == "add" {
@@ -37197,12 +37295,13 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
             // any declared return type) and leaves nothing on the stack; push
             // retTy's zero/default value before `ret` so the JIT doesn't fault
             // with InvalidProgramException on an empty-stack `ret` (#5652).
-            // Mirrors the FBBlock arm above via the same helper, but skips its
-            // MObject-boxing arm (unreachable here: this arm previously never
-            // coerced anything, so widening it beyond the MVoid case is out of
-            // scope for this fix).
-            if exprTailTy == MVoid and retTy != MVoid {
-              pushDefaultValueMsil(cctx, fctx, insns, retTy)
+            // The tail value is also coerced to the declared return exactly as
+            // the FBBlock arm does: an `object` result (a call through an
+            // interface to a method with type parameters of its own, whose
+            // erased `U` is instantiated at `Int`) is unboxed, not returned as
+            // the boxed reference (#9533).
+            if retTy != MVoid {
+              coerceTrailingToRetMsil(cctx, fctx, insns, exprTailTy, retTy)
             }
             // The inverse direction (#6511's `mqKernelClose` ReturnVoid): a
             // `Unit`-returning EXPRESSION body whose trailing expression still
@@ -37799,8 +37898,8 @@ func lowerMethodBodyTailMsil(
       val exprTailTy = lowerExprMsil(cctx, fctx, insns, e)
       popEnumHintMsil(fctx)
       popCollExpect(fctx)
-      if exprTailTy == MVoid and retTy != MVoid {
-        pushDefaultValueMsil(cctx, fctx, insns, retTy)
+      if retTy != MVoid {
+        coerceTrailingToRetMsil(cctx, fctx, insns, exprTailTy, retTy)
       }
       // Mirror of lowerFuncMsil's FBExpr arm (#6511 ReturnVoid): a `Unit`-
       // returning expression body whose trailing expression pushed a value

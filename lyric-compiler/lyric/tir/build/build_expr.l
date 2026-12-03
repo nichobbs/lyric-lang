@@ -4462,7 +4462,10 @@ func buildStmt(env: in BuildEnv, s: in Statement): Option[TStmt] {
         case None -> None
       }
     }
-    case SThrow(_) -> uncoveredStmt(env, s, "a throw")
+    case SThrow(x) -> match buildExpr(env, x) {
+      case Some(te) -> Some(value = stmtOf(s, TsThrow(expr = te)))
+      case None -> None
+    }
     case STry(body, catches, fin) -> {
       val tb = match loopBody(env, body) { case Some(x) -> x; case None -> return None }
       val tcs: List[TCatch] = newList()
@@ -6071,15 +6074,21 @@ func buildToStringMethod(
 }
 
 /// The value of a `return` of the function being built (not of a lambda) at the function's declared result type when
-/// that is an interface the value's type implements: the upcast is written, so the postcondition pass binds the
-/// returned value at the declared type (`return StaticFileMiddleware(...)` from a function returning `Middleware`).
-/// Any other value is returned as built.
+/// that is an interface the value's type implements (the upcast is written, so the postcondition pass binds the
+/// returned value at the declared type: `return StaticFileMiddleware(...)` from a function returning `Middleware`)
+/// or a wider number (`return 7` from a function returning `Long`: the widening is a node, as for the tail, and an
+/// integer literal that fits is the literal at the declared type, #9559).  Any other value is returned as built.
 func returnedAsDeclared(env: in BuildEnv, t: in TExpr): TExpr {
   if env.lambdas.count > 0 or env.retTy.count == 0 or tyEq(t.ty, env.retTy[0]) {
     return t
   }
   match convertValue(env, t, env.retTy[0]) {
-    case Some(c) -> match c.kind { case XConvert(CvUpcast(_), _) -> c; case _ -> t }
+    case Some(c) -> match c.kind {
+      case XConvert(CvUpcast(_), _) -> c
+      case XConvert(CvWiden(_), _) -> c
+      case XConvert(_, _) -> t
+      case _ -> if tyEq(c.ty, env.retTy[0]) { c } else { t }
+    }
     case None -> t
   }
 }
@@ -7865,6 +7874,13 @@ record LambdaSig {
 /// The place an assignment writes: a local, a record field or an element.  An assignment
 /// to a global, or through `self` or a host member, is counted.
 func buildPlace(env: in BuildEnv, target: in Expr): Option[TPlace] {
+  match buildPlaceAt(env, target) {
+    case Some(p) -> Some(value = p.copy(span = target.span))
+    case None -> None
+  }
+}
+
+func buildPlaceAt(env: in BuildEnv, target: in Expr): Option[TPlace] {
   // A local is assigned at the type it was declared at, whether or not the checker recorded a type
   // for the target (a local bound to an unchecked host result, `chunk = s.readNBytes(4)`).  Where the checker did
   // record a type for the target it agrees with the declared one (an assignment of another type is rejected by the
@@ -9319,12 +9335,12 @@ func placeInSourceOrder(env: in BuildEnv, pl: in TPlace, order: in Int, hoisted:
     case PlField(recv, f) -> if isPlaceLike(recv) {
       pl
     } else {
-      TPlace(ty = pl.ty, kind = PlField(recv = hoistOperand(env, recv, order, hoisted), field = f))
+      TPlace(ty = pl.ty, kind = PlField(recv = hoistOperand(env, recv, order, hoisted), field = f), span = pl.span)
     }
     case PlIndex(recv, idx, how) -> {
       val r = if isPlaceLike(recv) { recv } else { hoistOperand(env, recv, order, hoisted) }
       val i = if isPlaceLike(idx) { idx } else { hoistOperand(env, idx, order, hoisted) }
-      TPlace(ty = pl.ty, kind = PlIndex(recv = r, idx = i, how = how))
+      TPlace(ty = pl.ty, kind = PlIndex(recv = r, idx = i, how = how), span = pl.span)
     }
     case _ -> pl
   }

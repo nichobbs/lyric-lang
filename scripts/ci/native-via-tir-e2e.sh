@@ -631,7 +631,8 @@ echo "methods under AddressSanitizer: clean"
 
 # Protected types (docs/70 phase 4a): an entry's or function's body reads and writes the object's
 # fields and `main` constructs the object (with its mutex) from TIR (the lock stays in the AST path's
-# wrapper), then under AddressSanitizer.
+# wrapper; a `when:` barrier is covered by llvm_project_self_test.l and protected_byref_self_test.l),
+# then under AddressSanitizer.
 prsrc=scripts/ci/native-via-tir/protected.l
 "$lyric_bin" build --target native --no-via-tir "$prsrc" -o "$work/pr_ast" >/dev/null
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$prsrc" -o "$work/pr_tir" 2> "$work/pr_census.txt" >/dev/null
@@ -1277,6 +1278,36 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/ui_tir.ll" lyric-rt/
 "$work/ui_asan" > "$work/ui_asan.out"
 diff -u "$work/ui_tir.out" "$work/ui_asan.out"
 echo "impl for a union under AddressSanitizer: clean"
+
+# `config { }` fields (docs/70 phase 4a): each field's reader function is added before the check, so the TIR builder
+# builds its body and no initialiser stays on the AST path.
+cfgsrc=scripts/ci/native-via-tir/config.l
+"$lyric_bin" build --target native --no-via-tir "$cfgsrc" -o "$work/c_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$cfgsrc" -o "$work/c_tir" 2> "$work/c_census.txt" >/dev/null
+cat "$work/c_census.txt"
+"$work/c_ast" > "$work/c_ast.out"
+"$work/c_tir" > "$work/c_tir.out"
+diff -u "$work/c_ast.out" "$work/c_tir.out"
+printf '8080\n5000000000\n0.5\n2.25\ntrue\nsvc\n-3\n' | diff -u - "$work/c_tir.out"
+if grep -q '^  fallback:' "$work/c_census.txt"; then
+  echo "::error::config.l has a TIR fallback"
+  exit 1
+fi
+
+# A `match` on a bare case name two packages' enums share (docs/70 phase 4a): the scrutinee has no type of its own, the
+# checker settles it against the arms and proves the match exhaustive, so nothing falls back for want of a proof.
+scf=scripts/ci/native-via-tir/sharedcase/lyric.toml
+"$lyric_bin" build --manifest "$scf" --target native --no-via-tir -o "$work/sc_ast" >/dev/null
+"$lyric_bin" build --manifest "$scf" --target native --via-tir -o "$work/sc_tir" 2> "$work/sc_census.txt" >/dev/null
+cat "$work/sc_census.txt"
+"$work/sc_ast" > "$work/sc_ast.out"
+"$work/sc_tir" > "$work/sc_tir.out"
+diff -u "$work/sc_ast.out" "$work/sc_tir.out"
+printf '11\n10\n' | diff -u - "$work/sc_tir.out"
+if grep -q '^  fallback:' "$work/sc_census.txt"; then
+  echo "::error::the shared-case project has a TIR fallback"
+  exit 1
+fi
 
 # Integer overflow (D163): the checks the elaborator would have rewritten into the AST.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-overflow-e2e.sh

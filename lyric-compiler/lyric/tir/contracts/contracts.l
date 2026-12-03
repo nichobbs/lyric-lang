@@ -26,6 +26,9 @@ record CCtx {
   olds: List[TExpr]
   oldLocals: List[LocalDecl]
   oldIdx: List[Int]
+  /// The binders a fresh clone renumbered (old local id to new), so a clause cloned per exit keeps each local defined once.
+  /// Never cleared: a context serves the clauses of one function, whose local ids are unique, so a context must not be reused across functions.
+  renames: Map[Int, Int]
   resultLocal: Option[LocalDecl]
   exits: Option[ExitPlan]
 }
@@ -78,6 +81,7 @@ func newCCtx(nn: in List[Int]): CCtx {
     olds = newList(),
     oldLocals = newList(),
     oldIdx = oi,
+    renames = newMap(),
     resultLocal = None,
     exits = None
   )
@@ -105,6 +109,32 @@ func newLocal(c: in CCtx, name: in String, ty: in Ty): LocalDecl {
   LocalDecl(id = LocalId(id = n), name = name, ty = ty, mutable = false)
 }
 
+/// A binder of a cloned clause: renumbered when the clone is fresh, so the original and each copy define distinct locals.
+func cBinder(c: in CCtx, d: in LocalDecl): LocalDecl {
+  if c.fresh {
+    val nd = newLocal(c, d.name, d.ty)
+    c.renames.add(d.id.id, nd.id.id)
+    LocalDecl(id = nd.id, name = d.name, ty = d.ty, mutable = d.mutable)
+  } else {
+    d
+  }
+}
+
+func cBinders(c: in CCtx, ds: in List[LocalDecl]): List[LocalDecl] {
+  val res: List[LocalDecl] = newList()
+  for d in ds {
+    res.add(cBinder(c, d))
+  }
+  res
+}
+
+func cLocalId(c: in CCtx, l: in LocalId): LocalId {
+  match mapGet(c.renames, l.id) {
+    case Some(n) -> LocalId(id = n)
+    case None -> l
+  }
+}
+
 func cOptExpr(c: in CCtx, o: in Option[TExpr]): Option[TExpr] {
   match o {
     case Some(e) -> Some(value = cExpr(c, e))
@@ -130,12 +160,12 @@ func cArg(c: in CCtx, a: in TArg): TArg {
 
 func cPlace(c: in CCtx, p: in TPlace): TPlace {
   val k: TPlaceKind = match p.kind {
-    case PlLocal(_) -> p.kind
+    case PlLocal(l) -> PlLocal(local = cLocalId(c, l))
     case PlGlobal(_) -> p.kind
     case PlField(recv, f) -> PlField(recv = cExpr(c, recv), field = f)
     case PlIndex(recv, idx, how) -> PlIndex(recv = cExpr(c, recv), idx = cExpr(c, idx), how = how)
   }
-  TPlace(ty = p.ty, kind = k)
+  TPlace(ty = p.ty, kind = k, span = p.span)
 }
 
 func cCallee(c: in CCtx, callee: in Callee): Callee {
@@ -148,7 +178,7 @@ func cCallee(c: in CCtx, callee: in Callee): Callee {
 func cPat(c: in CCtx, p: in TPat): TPat {
   val k: TPatKind = match p.kind {
     case TpBind(d, inner) -> TpBind(
-      decl = d,
+      decl = cBinder(c, d),
       inner = match inner {
         case Some(i) -> Some(value = cPat(c, i))
         case None -> None
@@ -282,7 +312,7 @@ func cExpr(c: in CCtx, e: in TExpr): TExpr {
   }
   val k: TExprKind = match e.kind {
     case XLit(_) -> e.kind
-    case XLocal(_) -> e.kind
+    case XLocal(l) -> XLocal(local = cLocalId(c, l))
     case XGlobal(_, _) -> e.kind
     case XValueParam(_, _) -> e.kind
     case XCall(callee, args) -> {
@@ -333,11 +363,14 @@ func cExpr(c: in CCtx, e: in TExpr): TExpr {
     case XLambda(ps, caps, body) -> match c.exits {
       // A `return` inside a lambda leaves the lambda, not the function.
       case Some(_) -> e.kind
-      case None -> XLambda(
-        params = ps,
-        captures = caps,
-        body = cExpr(c, body)
-      )
+      case None -> {
+        val nps = cBinders(c, ps)
+        val ncaps: List[Capture] = newList()
+        for cp in caps {
+          ncaps.add(Capture(local = cLocalId(c, cp.local), mode = cp.mode))
+        }
+        XLambda(params = nps, captures = ncaps, body = cExpr(c, body))
+      }
     }
     case XAwait(i) -> XAwait(inner = cExpr(c, i))
     case XSpawn(i) -> XSpawn(inner = cExpr(c, i))
@@ -345,16 +378,14 @@ func cExpr(c: in CCtx, e: in TExpr): TExpr {
     case XPropagate(i) -> XPropagate(inner = cExpr(c, i))
     case XOld(i) -> XOld(inner = cExpr(c, i))
     case XResult -> e.kind
-    case XForall(bs, w, body) -> XForall(
-      binders = bs,
-      whereExpr = cOptExpr(c, w),
-      body = cExpr(c, body)
-    )
-    case XExists(bs, w, body) -> XExists(
-      binders = bs,
-      whereExpr = cOptExpr(c, w),
-      body = cExpr(c, body)
-    )
+    case XForall(bs, w, body) -> {
+      val nbs = cBinders(c, bs)
+      XForall(binders = nbs, whereExpr = cOptExpr(c, w), body = cExpr(c, body))
+    }
+    case XExists(bs, w, body) -> {
+      val nbs = cBinders(c, bs)
+      XExists(binders = nbs, whereExpr = cOptExpr(c, w), body = cExpr(c, body))
+    }
     case XAssign(p, op, v) -> XAssign(place = cPlace(c, p), op = op, value = cExpr(c, v))
   }
   TExpr(id = cNid(c, e.id), ty = e.ty, span = e.span, kind = k)
@@ -400,6 +431,7 @@ func postAsserts(c: in CCtx, plan: in ExitPlan, result: in Option[LocalDecl]): L
       olds = newList(),
       oldLocals = plan.oldLocals,
       oldIdx = oldIdx,
+      renames = newMap(),
       resultLocal = result,
       exits = None
     )
@@ -539,6 +571,7 @@ pub func elaborateFnWith(
     olds = newList(),
     oldLocals = newList(),
     oldIdx = newOldIdx(),
+    renames = newMap(),
     resultLocal = None,
     exits = None
   )
@@ -559,6 +592,7 @@ pub func elaborateFnWith(
       olds = newList(),
       oldLocals = newList(),
       oldIdx = newOldIdx(),
+      renames = newMap(),
       resultLocal = None,
       exits = None
     )
@@ -579,6 +613,7 @@ pub func elaborateFnWith(
       olds = newList(),
       oldLocals = newList(),
       oldIdx = newOldIdx(),
+      renames = newMap(),
       resultLocal = None,
       exits = None
     )
@@ -624,6 +659,7 @@ pub func elaborateFnWith(
     olds = newList(),
     oldLocals = newList(),
     oldIdx = newOldIdx(),
+    renames = newMap(),
     resultLocal = None,
     exits = Some(value = plan)
   )
