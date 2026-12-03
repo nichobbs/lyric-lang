@@ -1996,6 +1996,53 @@ func distinctOutOfRange(c: in LCtx, d: in TirDistinct, v: in Val): NValue {
   NLocal(name = bad)
 }
 
+/// A value reaching an inline integer range type (`Int range lo ..= hi`, docs/01 section 2.2): panics with
+/// `RangeViolated: value must be in <type>` when it lies outside the bounds, and passes through otherwise.
+/// A float range has no bounds in the type and stays on the AST path.
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
+  val v = borrow(c, lowerExpr(c, inner))
+  match e.ty {
+    case TRefined(u, lo, hi, inclusive) -> {
+      if isFloatTy(u) {
+        return unsupported(c, "a range check on " + renderTy(u))
+      }
+      val uns = isUnsignedTy(u)
+      val bad: List[NValue] = newList()
+      match lo {
+        case Some(l) -> bad.add(icmpV(c, if uns { IUlt } else { ISlt }, v.ty, v.value, intLit(v.ty, l)))
+        case None -> ()
+      }
+      match hi {
+        case Some(h) -> {
+          val pred = if inclusive { if uns { IUgt } else { ISgt } } else { if uns { IUge } else { ISge } }
+          bad.add(icmpV(c, pred, v.ty, v.value, intLit(v.ty, h)))
+        }
+        case None -> ()
+      }
+      if bad.count == 0 {
+        return v
+      }
+      var cond = bad[0]
+      if bad.count == 2 {
+        val d = tmp(c)
+        c.insns.add(NOr(dest = d, ty = NI1, a = bad[0], b = bad[1]))
+        cond = NLocal(name = d)
+      }
+      trapIf(c, cond, "RangeViolated: value must be in " + rangeTypeText(u, lo, hi, inclusive), e.span.startPos.line)
+      v
+    }
+    case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
+  }
+}
+
+/// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
+func rangeTypeText(u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
+  val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
+  val op = if inclusive { "..=" } else { ".." }
+  val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
+  renderTy(u) + " range " + loText + op + hiText
+}
+
 /// Branch to a panic named `msg` when `cond` holds, and continue otherwise.
 func trapIf(c: in LCtx, cond: in NValue, msg: in String, line: in Int): Unit {
   val trapL = newLabel(c, "ovf.trap")
@@ -7077,6 +7124,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvUserdataSlot -> lowerExpr(c, inner)
+    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
     case CvClosureAsPointer -> {
       val v = borrow(c, lowerExpr(c, inner))
       match v.ty {
