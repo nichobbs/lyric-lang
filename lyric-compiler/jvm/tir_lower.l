@@ -1803,6 +1803,16 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
     xs.add(LF2l)
   } else if name == "Float.toDouble" {
     xs.add(LF2d)
+  } else if name == "UInt.toULong" {
+    // Zero-extends: the unsigned value as a `long`.
+    xs.add(LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedLong", params = [JInt], ret = JLong))
+  } else if name == "Byte.toULong" {
+    xs.add(LIconst(v = 255))
+    xs.add(LIand)
+    xs.add(LI2l)
+  } else if name == "Byte.toUInt" {
+    xs.add(LIconst(v = 255))
+    xs.add(LIand)
   } else if name == "UInt.toUInt" or name == "ULong.toULong" {
     // The marker the middle end writes on an unsigned operand: the value as it is.
     ()
