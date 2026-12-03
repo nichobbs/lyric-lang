@@ -67,11 +67,17 @@ pub record TirLowerEnv {
   /// The unit's enums (symbol id), represented as `Int` ordinals, and the ordinal of each enum case by case symbol id.
   enums: Map[Int, Bool] = newMap()
   enumCases: Map[Int, Int] = newMap()
-  /// A function of another package of the build or of the bundled standard library, by symbol id: the token and
-  /// signature the code generator registered for it under `<package>.<name>/<arity>`.
-  externCallee: (Int) -> Option[TirCallee] = { id: Int -> None }
-  /// A non-generic record of another package of the build or of the bundled standard library, by symbol id.
-  externRecord: (Int) -> Option[TirRecord] = { id: Int -> None }
+  /// A function or a non-generic record of another package of the build or of the bundled standard library, by symbol
+  /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
+  /// record's class, constructor and fields.
+  externOf: (Int) -> TirExtern = { id: Int -> ExNone }
+}
+
+/// What the code generator knows of a symbol of another package.
+pub union TirExtern {
+  case ExCallee(callee: TirCallee)
+  case ExRecord(record: TirRecord)
+  case ExNone
 }
 
 /// A field of a record as the code generator laid it out: its name, FieldDef token and MSIL type.
@@ -350,7 +356,10 @@ func showTy(c: in LCtx, t: in Ty): String {
 func recordById(env: in TirLowerEnv, id: in Int): Option[TirRecord] {
   match mapGet(env.records, id) {
     case Some(r) -> Some(value = r)
-    case None -> env.externRecord(id)
+    case None -> match env.externOf(id) {
+      case ExRecord(r) -> Some(value = r)
+      case _ -> None
+    }
   }
 }
 
@@ -1017,7 +1026,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       val known = match mapGet(c.env.callees, sym.id) {
         case Some(cl) -> Some(value = cl)
-        case None -> c.env.externCallee(sym.id)
+        case None -> match c.env.externOf(sym.id) {
+          case ExCallee(cl) -> Some(value = cl)
+          case _ -> None
+        }
       }
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
