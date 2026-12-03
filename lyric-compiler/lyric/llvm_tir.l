@@ -2349,10 +2349,10 @@ func lowerAggregateEquality(
   }
   match nty {
     case NArray(_, _) -> {
-      if not aggEqOk(c.env, nty, 0) {
+      if not aggEqOk(c, nty, Some(value = ty), 0) {
         return unsupported(c, "an operator on the aggregate " + renderTy(ty))
       }
-      val acc = aggEq(c, nty, a, b, line)
+      val acc = aggEq(c, nty, Some(value = ty), a, b, line)
       if isEq {
         acc
       } else {
@@ -2391,19 +2391,23 @@ func valueRecOf(env: in TirLowerEnv, t: in NType): Option[TirRecLayout] {
 
 /// Whether structural equality of two values of type `t` is an unrolled comparison of scalars: a scalar, an inline array of at
 /// most 64 elements, or a by-value record, of such.  `depth` bounds a recursive record.
-func aggEqOk(env: in TirLowerEnv, t: in NType, depth: in Int): Bool {
+func aggEqOk(c: in LCtx, t: in NType, ty: in Option[Ty], depth: in Int): Bool {
   if depth > 8 {
     return false
   }
   if isScalarN(t) {
     return true
   }
+  match ty {
+    case Some(x) -> if isSome(unionOfTy(c, x)) { return true }
+    case None -> ()
+  }
   match t {
-    case NArray(el, n) -> n <= 64 and aggEqOk(env, el, depth + 1)
-    case NStruct(_, _) -> match valueRecOf(env, t) {
+    case NArray(el, n) -> n <= 64 and aggEqOk(c, el, elemTyOpt(ty), depth + 1)
+    case NStruct(_, _) -> match valueRecOf(c.env, t) {
       case Some(l) -> {
         for ft in l.fieldTys {
-          if not aggEqOk(env, ft, depth + 1) {
+          if not aggEqOk(c, ft, None, depth + 1) {
             return false
           }
         }
@@ -2415,9 +2419,22 @@ func aggEqOk(env: in TirLowerEnv, t: in NType, depth: in Int): Bool {
   }
 }
 
+func elemTyOpt(ty: in Option[Ty]): Option[Ty] {
+  match ty {
+    case Some(t) -> match t { case TArray(_, e) -> Some(value = e); case _ -> None }
+    case None -> None
+  }
+}
+
 /// `a == b` on two values of a type `aggEqOk` holds for, as an `i1`.  Structural equality: a NaN float equals a NaN float
 /// (`une x, x` holds exactly for a NaN).
-func aggEq(c: in LCtx, t: in NType, a: in NValue, b: in NValue, line: in Int): Val {
+func aggEq(c: in LCtx, t: in NType, ty: in Option[Ty], a: in NValue, b: in NValue, line: in Int): Val {
+  match ty {
+    case Some(x) -> if isSome(unionOfTy(c, x)) {
+      return lowerUnionEq(c, IoEq, x, Val(ty = t, value = a), Val(ty = t, value = b))
+    }
+    case None -> ()
+  }
   if isScalarN(t) {
     val d = tmp(c)
     if isFloatN(t) {
@@ -2441,7 +2458,7 @@ func aggEq(c: in LCtx, t: in NType, a: in NValue, b: in NValue, line: in Int): V
         c.insns.add(NExtractValue(dest = x, aggTy = t, agg = a, index = i))
         val y = tmp(c)
         c.insns.add(NExtractValue(dest = y, aggTy = t, agg = b, index = i))
-        acc = andV(c, acc, aggEq(c, el, NLocal(name = x), NLocal(name = y), line))
+        acc = andV(c, acc, aggEq(c, el, elemTyOpt(ty), NLocal(name = x), NLocal(name = y), line))
         i = i + 1
       }
     }
@@ -2454,7 +2471,7 @@ func aggEq(c: in LCtx, t: in NType, a: in NValue, b: in NValue, line: in Int): V
             c.insns.add(NExtractValue(dest = x, aggTy = t, agg = a, index = i))
             val y = tmp(c)
             c.insns.add(NExtractValue(dest = y, aggTy = t, agg = b, index = i))
-            acc = andV(c, acc, aggEq(c, l.fieldTys[i], NLocal(name = x), NLocal(name = y), line))
+            acc = andV(c, acc, aggEq(c, l.fieldTys[i], None, NLocal(name = x), NLocal(name = y), line))
           }
           i = i + 1
         }
@@ -4325,6 +4342,7 @@ func byRefArgCopy(c: in LCtx, place: in TPlace, copyIn: in Bool, copyOuts: in Li
 }
 
 func inlineArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Bool, copyOuts: in List[CopyOut]): NArg {
+  uniqueBufferChain(c, recv)
   match arrayElemPlace(c, recv, idx, idx.span.startPos.line) {
     case Some(p) -> {
       val name = "elem.tmp" + toString(c.ticker.count + 1)
@@ -5769,9 +5787,44 @@ func arrayPlaceAddr(c: in LCtx, e: in TExpr): Option[NValue] {
         case Some(p) -> Some(value = p.value)
         case None -> None
       }
+      case IkBuffer -> bufferElemPlace(c, recv, idx, e.span.startPos.line)
       case _ -> None
     }
     case _ -> None
+  }
+}
+
+/// The address of element `idx` of the buffer `recv` denotes, when `recv` is a place: an array element of a buffer is written in
+/// place (`rows[0][1] = 5`), after `uniqueBufferChain` made the storage private.
+func bufferElemPlace(c: in LCtx, recv: in TExpr, idx: in TExpr, line: in Int): Option[NValue] {
+  val bty = match tyToN(c.env, recv.ty) { case Some(x) -> x; case None -> return None }
+  val place = match arrayPlaceAddr(c, recv) { case Some(a) -> a; case None -> return None }
+  val held = tmp(c)
+  c.insns.add(NLoad(dest = held, ty = bty, ptr = place))
+  val i = bufferIndex64(c, bty, NLocal(name = held), idx, line)
+  Some(value = bufferElemAddr(c, bty, NLocal(name = held), i))
+}
+
+/// Before an element of an array that is itself an element of a buffer is written: make every buffer on the path private (a shared
+/// one is replaced by a copy), so the write does not reach the buffer's other holders.
+func uniqueBufferChain(c: in LCtx, e: in TExpr): Unit {
+  match e.kind {
+    case XIndex(recv, _, how) -> match how {
+      case IkBuffer -> {
+        uniqueBufferChain(c, recv)
+        match tyToN(c.env, recv.ty) {
+          case Some(bty) -> match arrayPlaceAddr(c, recv) {
+            case Some(place) -> bufferEnsureUnique(c, bty, place)
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      case IkArray -> uniqueBufferChain(c, recv)
+      case _ -> ()
+    }
+    case XField(recv, _) -> uniqueBufferChain(c, recv)
+    case _ -> ()
   }
 }
 
@@ -6407,6 +6460,7 @@ func lowerArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind,
   if isHeapArray(c, recv.ty) {
     return lowerHeapArraySet(c, recv, idx, op, value, line)
   }
+  uniqueBufferChain(c, recv)
   match arrayElemPlace(c, recv, idx, line) {
     case None -> unitVal()
     case Some(p) -> match p.value {
