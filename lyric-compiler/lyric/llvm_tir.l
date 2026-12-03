@@ -4765,7 +4765,33 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
   if name == "buffer.toSlice" and isBufferTy(arg.ty) {
     return lowerBufferToSlice(c, arg, rty)
   }
+  if name == "String.normalize" or name == "String.isNormalized" {
+    return lowerStringNormalize(c, name, line)
+  }
   unsupported(c, "builtin " + name)
+}
+
+/// `s.normalize()` and `s.isNormalized()`: Unicode normalisation is not ported to `lyric-rt` (#7304), so native refuses
+/// them as the AST path does.  Inside `Std.String` (the two wrappers' own bodies, which reachability marks for any
+/// `x.normalize()` by its bare name) the refusal is a runtime panic, so a program that never calls the String method still
+/// builds; anywhere else it is a compile-time failure naming the method.
+func lowerStringNormalize(c: in LCtx, name: in String, line: in Int): Val {
+  val method = Str.substring(name, 7)
+  if Str.startsWith(c.fnName, "Std.String.") {
+    emitPanic(
+      c,
+      "String ." + method +
+        "() is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)",
+      line
+    )
+    val trapTy = if method == "normalize" { lyricStringNType() } else { NI1 }
+    return Val(ty = trapTy, value = NUndef(ty = trapTy))
+  }
+  val msg = "Lyric.LlvmCodegen: String member '." + method +
+    "' is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)"
+  c.hard.add(msg)
+  c.problems.add(msg)
+  Val(ty = NI32, value = NUndef(ty = NI32))
 }
 
 /// `a.toSlice()` on an array: a fresh slice holding a copy of the elements.  A heap array is a list, so
