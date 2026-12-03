@@ -752,8 +752,8 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
-    // D991: a slice is an `Object[]` of boxed elements; a `slice[Byte]` stays on the AST path (its two representations).
-    case TSlice(elem) -> match elem { case TPrim(TPByte) -> None; case _ -> Some(value = objectArrayJvm()) }
+    // D991: a slice is an `Object[]` of boxed elements, a `slice[Byte]` one of `java.lang.Byte` (D1024).
+    case TSlice(_) -> Some(value = objectArrayJvm())
     case _ -> jvmTypeOfTy(t)
   }
 }
@@ -1157,7 +1157,7 @@ func emitResult(c: in LCtx, has: in Bool, ty: in Ty): Unit {
     case Some(_) -> {
       if has {
         match jvmTyOf(c.env, ty) {
-          case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
+          case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
           case None -> fail(c, "a lambda result of type " + showTy(c.env, ty))
         }
       } else {
@@ -1219,6 +1219,8 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
     case TLInt(v) -> match e.ty {
       case TPrim(TPInt) -> emit(c, LIconst(v = v.toInt()))
       case TPrim(TPUInt) -> emit(c, LIconst(v = v.toInt()))
+      // A `Byte` is held as the unsigned 0..255 in an int (D1024).
+      case TPrim(TPByte) -> emit(c, LIconst(v = v.toInt().and(255)))
       case TPrim(TPLong) -> emit(c, LLconst(v = v))
       case TPrim(TPULong) -> emit(c, LLconst(v = v))
       case TPrim(TPDouble) -> emit(c, LDconst(v = v.toDouble()))
@@ -1925,7 +1927,7 @@ func lowerBoxed(c: in LCtx, v: in TExpr): Unit {
   lowerExpr(c, v)
   match exprJvmTy(c, v) {
     case Some(JVoid) -> fail(c, "a Unit value in a collection, which the AST lowering keeps as a value (D271)")
-    case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
+    case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
     case None -> fail(c, "a collection element of type " + showTy(c.env, v.ty))
   }
 }
@@ -3763,18 +3765,6 @@ func boxOf(t: in JvmType): Option[LInsn] {
   }
 }
 
-/// A `Byte` crossing a boxed or erased slot is left to the AST lowering, which canonicalises its two representations (a signed
-/// JVM `byte` and the unsigned value, docs/59): true when it recorded the fallback.
-func rejectByteBox(c: in LCtx, jt: in JvmType): Bool {
-  match jt {
-    case JByte -> {
-      fail(c, "a Byte in a boxed or erased slot")
-      true
-    }
-    case _ -> false
-  }
-}
-
 /// The boxed class and the unboxing instruction of a primitive.
 func unboxOf(t: in JvmType): Option[(String, LInsn)] {
   match t {
@@ -3818,13 +3808,19 @@ func emitUneraseSlice(c: in LCtx): Unit {
 
 /// The `Object` on the stack, taken as a value of JVM type `jt`: a primitive is checked and unboxed, a reference is cast.
 func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
-  if rejectByteBox(c, jt) {
-    return
-  }
   match unboxOf(jt) {
     case Some((cls, ub)) -> {
       emit(c, LCheckcast(className = cls))
       emit(c, ub)
+      // A boxed `Byte` is the signed `java.lang.Byte` `LBoxByte` narrowed it to; the canonical form of a `Byte` value is the
+      // unsigned 0..255 in an int, so the unboxed value is masked (D1024, docs/59 section 4.3).
+      match jt {
+        case JByte -> {
+          emit(c, LIconst(v = 255))
+          emit(c, LIand)
+        }
+        case _ -> ()
+      }
     }
     case None -> match jt {
       case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
@@ -3843,9 +3839,7 @@ func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Uni
     case Some(jt) -> match jt {
       // A `Unit` value in an erased slot (`Ok(())`) is `null`, as the AST lowering writes it; reading one leaves nothing.
       case JVoid -> if erase { emit(c, LAconstNull) } else { emit(c, LPop) }
-      case _ -> if erase and rejectByteBox(c, jt) {
-        ()
-      } else if erase {
+      case _ -> if erase {
         match boxOf(jt) {
           case Some(bx) -> emit(c, bx)
           case None -> ()
@@ -3900,7 +3894,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvBoxToHost(_) -> {
       lowerExpr(c, inner)
       match exprJvmTy(c, inner) {
-        case Some(t) -> if not rejectByteBox(c, t) { match boxOf(t) { case Some(b) -> emit(c, b); case None -> () } }
+        case Some(t) -> match boxOf(t) { case Some(b) -> emit(c, b); case None -> () }
         case None -> fail(c, "a value of type " + showTy(c.env, inner.ty) + " passed as a host object")
       }
     }
