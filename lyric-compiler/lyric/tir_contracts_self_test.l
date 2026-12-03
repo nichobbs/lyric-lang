@@ -733,3 +733,9 @@ test "a method of a pub record and an impl member are public boundaries, a metho
   val ds = verifyPackage(done[0].pkg, newList())
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
 }
+
+test "an impl member's message names the target type and the member, as the AST path does (D1033)" {
+  assertEqual(ownerNameOf("App::Impl::$impl(Div)::div(Self,Int)"), "App.Impl.div", "the interface segment is dropped")
+  assertEqual(ownerNameOf("App::Box[Int]::$impl(Show[(Int)])::show(Self)"), "App.Box[Int].show", "nested parentheses")
+  assertEqual(ownerNameOf("App::f(Int)"), "App.f", "a plain function")
+}

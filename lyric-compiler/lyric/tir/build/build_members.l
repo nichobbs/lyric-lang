@@ -33,6 +33,125 @@ pub record MemberSite {
   /// Whether the member is part of the public invariant boundary (D512): a method of a `pub` record, or an `impl`
   /// member (docs/08 §7.1).
   isPublic: Bool = false
+  /// The `requires:`/`ensures:` clauses an `impl` member inherits from its interface's method of the same file
+  /// (docs/01 §6.1.1, D1032), written over `inheritedNames`, the interface method's parameter names.
+  inherited: List[ContractClause] = newList()
+  inheritedNames: List[String] = newList()
+  /// Whether the interface's clauses exist but cannot be stated here (a generic interface, or a name the interface
+  /// method's parameters share with a different parameter of the member): the member then stays uncovered, so the
+  /// AST path, which renames the clauses, keeps asserting them.
+  inheritedUnsound: Bool = false
+}
+
+/// What an `impl` member inherits from its interface: see `MemberSite.inherited`.
+record InheritedClauses {
+  clauses: List[ContractClause]
+  names: List[String]
+  unsound: Bool
+}
+
+func noInherited(): InheritedClauses {
+  InheritedClauses(clauses = newList(), names = newList(), unsound = false)
+}
+
+/// The interface of `file` an `impl` names, by its last path segment.
+func ifaceOfFile(file: in SourceFile, decl: in ImplDecl): Option[InterfaceDecl] {
+  val segs = decl.iface.head.segments
+  if segs.count == 0 {
+    return None
+  }
+  for it in file.items {
+    match it.kind {
+      case IInterface(idecl) -> if idecl.name == segs[segs.count - 1] { return Some(value = idecl) }
+      case _ -> ()
+    }
+  }
+  None
+}
+
+func contractClauseSpan(c: in ContractClause): Option[Span] {
+  match c {
+    case CCRequires(_, sp) -> Some(value = sp)
+    case CCEnsures(_, sp) -> Some(value = sp)
+    case _ -> None
+  }
+}
+
+/// Whether `own` already holds the clause written at `sp`: an interface default copied into the `impl` keeps its
+/// clauses, which are the member's own and are not asserted twice (#7291).
+func holdsClauseAt(own: in List[ContractClause], sp: in Span): Bool {
+  for c in own {
+    match contractClauseSpan(c) {
+      case Some(csp) -> if sameSpan(csp, sp) { return true }
+      case None -> ()
+    }
+  }
+  false
+}
+
+/// The clauses of the interface method `fn` implements, matched to the member's parameters by position (an
+/// implementation may rename a parameter freely).  A signature whose arity differs is not the method implemented,
+/// and nothing is inherited from it, as on the AST path (`inheritedClauses`).
+func inheritedClausesOf(file: in SourceFile, decl: in ImplDecl, fn: in FunctionDecl): InheritedClauses {
+  val iface = match ifaceOfFile(file, decl) { case Some(i) -> i; case None -> return noInherited() }
+  for m in iface.members {
+    val sig: Option[FunctionSig] = match m {
+      case IMSig(s) -> if s.name == fn.name { Some(value = s) } else { None }
+      case IMFunc(f) -> if f.name == fn.name {
+        Some(
+          value = FunctionSig(
+            docComments = f.docComments,
+            isAsync = f.isAsync,
+            name = f.name,
+            generics = f.generics,
+            params = f.params,
+            ret = f.ret,
+            whereClause = f.whereClause,
+            contracts = f.contracts,
+            span = f.span,
+            annotations = f.annotations
+          )
+        )
+      } else {
+        None
+      }
+      case IMAssoc(_) -> None
+    }
+    match sig {
+      case Some(sg) -> {
+        if sg.params.count != fn.params.count {
+          return noInherited()
+        }
+        val clauses: List[ContractClause] = newList()
+        for c in sg.contracts {
+          match contractClauseSpan(c) {
+            case Some(sp) -> if not holdsClauseAt(fn.contracts, sp) { clauses.add(c) }
+            case None -> ()
+          }
+        }
+        if clauses.count == 0 {
+          return noInherited()
+        }
+        val names: List[String] = newList()
+        var unsound = isSome(iface.generics)
+        var i = 0
+        while i < sg.params.count {
+          names.add(sg.params[i].name)
+          var j = 0
+          while j < fn.params.count {
+            if j != i and fn.params[j].name == sg.params[i].name {
+              unsound = true
+            }
+            j = j + 1
+          }
+          i = i + 1
+        }
+        return InheritedClauses(clauses = clauses, names = names, unsound = unsound)
+      }
+      case None -> ()
+    }
+  }
+  noInherited()
 }
 
 /// An entry as the function the builder builds: its `when:` clause stays among the contracts.
@@ -174,6 +293,7 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
         for m in decl.members {
           match m {
             case IMplFunc(fn) -> if isSome(fn.body) {
+              val inh = inheritedClausesOf(file, decl, fn)
               res.add(
                 MemberSite(
                   name = "impl." + fn.name,
@@ -183,7 +303,10 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
                   implTarget = Some(value = decl.target),
                   isEntry = false,
                   owner = owner,
-                  isPublic = true
+                  isPublic = true,
+                  inherited = inh.clauses,
+                  inheritedNames = inh.names,
+                  inheritedUnsound = inh.unsound
                 )
               )
             }
@@ -420,10 +543,21 @@ func buildMemberInner(
       }
     }
   }
+  if site.inheritedUnsound {
+    noteUncovered(env, "an impl member whose interface clauses cannot be stated on the member")
+    env.errors.add("I0002: the interface clauses of the member cannot be stated: " + site.name)
+    return None
+  }
   env.symOverride.add(sym)
   env.memberOwner.add(site.owner)
   for inv in site.invariants {
     env.memberInvs.add(inv)
+  }
+  for c in site.inherited {
+    env.inheritedClauses.add(c)
+  }
+  for n in site.inheritedNames {
+    env.inheritedNames.add(n)
   }
   if site.isPublic {
     env.memberPublic.add(true)

@@ -3329,7 +3329,14 @@ func bundledTirOf(
       return None
     }
   }
-  val pb = TirBuild.buildPackage(TirBuild.newTyConvCtx(tcRes.symbols), tcRes.symbols, file0, pkg)
+  val tirSrc = pipeTirSource(
+    file0,
+    tcRes,
+    { f1: SourceFile ->
+      checkWithImportedPackagesForTargetIterShared(f1, visible, true, SMSUnchecked, noIterElems, noResolvers, interner)
+    }
+  )
+  val pb = TirBuild.buildPackage(TirBuild.newTyConvCtx(tirSrc.check.symbols), tirSrc.check.symbols, tirSrc.file, pkg)
   if LlvmTir.tirTraceRequested() {
     for failed in pb.failed {
       if failed.messages.count > 0 {
