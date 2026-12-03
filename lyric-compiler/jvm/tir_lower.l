@@ -4701,7 +4701,16 @@ func emitFinBody(c: in LCtx, f: in Fin): Unit {
     }
     case None -> {
       emitLoad(c, f.execSlot, executorJvm())
-      emit(c, LInvokeinterface(owner = "java/util/concurrent/ExecutorService", name = "close", params = newList(), ret = JVoid, argCount = 1))
+      emit(
+        c,
+        LInvokeinterface(
+          owner = "java/util/concurrent/ExecutorService",
+          name = "close",
+          params = newList(),
+          ret = JVoid,
+          argCount = 1
+        )
+      )
     }
   }
 }
