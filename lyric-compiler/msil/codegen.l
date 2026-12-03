@@ -36894,6 +36894,41 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case None -> ()
         }
       }
+      val records: Map[Int, TirLower.TirRecord] = newMap()
+      for en in unit.pkg.symbols {
+        if en.isRecord and en.typeParamCount == 0 {
+          match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName {
+                val className = pkgName + "." + tn.name
+                val fields: List[TirLower.TirField] = newList()
+                var complete = cctx.recordCtorTokens.containsKey(className)
+                for f in en.fields {
+                  val fk = className + "/" + f.name
+                  match mapGet(cctx.fieldTokens, fk) {
+                    case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                      case Some(mt) -> fields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
+                      case None -> complete = false
+                    }
+                    case None -> complete = false
+                  }
+                }
+                if complete {
+                  match mapGet(cctx.recordCtorTokens, className) {
+                    case Some(ctor) -> records.add(
+                      en.sym.id,
+                      TirLower.TirRecord(className = className, ctor = ctor, fields = fields)
+                    )
+                    case None -> ()
+                  }
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
       val env = TirLower.TirLowerEnv(
         pkg = pkgName,
         callees = callees,
@@ -36912,7 +36947,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         keys = unit.names,
         keyOf = unit.keyOf,
         contractsElaborated = unit.contractsElaborated,
-        checkedArith = unit.checkedArith
+        checkedArith = unit.checkedArith,
+        records = records
       )
       cctx.tirEnvs.add(pkgName, env)
       env
