@@ -1223,6 +1223,24 @@ grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/ai_census.tx
 }
 echo "alias type arguments: ok"
 
+# Module-level values (docs/70 phase 4a, step 2 of the AST-path deletion): literal initialisers inlined at each use at the
+# declared width (Int, Long, Byte, Double, Char, Bool, String, negated), and the initialisers that run on first read in
+# dependency order (a value reading another, one calling a function, one building a String).  Every function from TIR,
+# the same output from both paths.
+mvsrc=scripts/ci/native-via-tir/modulevals.l
+"$lyric_bin" build --target native --no-via-tir "$mvsrc" -o "$work/mv_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$mvsrc" -o "$work/mv_tir" 2> "$work/mv_census.txt" >/dev/null
+cat "$work/mv_census.txt"
+"$work/mv_ast" > "$work/mv_ast.out"
+"$work/mv_tir" > "$work/mv_tir.out"
+diff -u "$work/mv_ast.out" "$work/mv_tir.out"
+printf '5 7 -3 -9\n200 2.5 -0.5 q\ntrue lit\n11 21 xy\n12\n' | diff -u - "$work/mv_tir.out"
+grep -q '^native via-TIR: 5 of 5 functions lowered from TIR' "$work/mv_census.txt" || {
+  echo "::error::expected every function of modulevals.l to be lowered from TIR"
+  exit 1
+}
+echo "module-level values: ok"
+
 # A by-value record (all-scalar fields) used as an interface it implements (#9477): copied into a `__box<R>` the
 # interface value owns, whose vtable slots are thunks.  Plain and generic interfaces, called through the interface and
 # on the record, an inherited default; every function lowered from TIR, the same output from both paths, then
