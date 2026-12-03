@@ -7833,7 +7833,7 @@ func patBind(c: in LCtx, pat: in TPat, scrut: in Val): Unit {
           if patBinds(elems[i]) {
             match lay.fieldTys[i] {
               case NVoid -> patBind(c, elems[i], unitVal())
-              case _ -> patBind(c, elems[i], loadTupleElem(c, lay, scrut.value, i))
+              case _ -> patBindAny(c, elems[i], loadTupleElem(c, lay, scrut.value, i), elems[i].ty)
             }
           }
           i = i + 1
@@ -7848,7 +7848,7 @@ func patBind(c: in LCtx, pat: in TPat, scrut: in Val): Unit {
         for fp in fields {
           if patBinds(fp.pat) {
             match readRecField(c, lay, scrut.value, fp.field) {
-              case Some(fv) -> patBind(c, fp.pat, fv)
+              case Some(fv) -> patBindAny(c, fp.pat, fv, fp.pat.ty)
               case None -> ()
             }
           }
