@@ -13,3 +13,5 @@ Still on the AST path: generic interfaces and impls, impls whose target is not a
 ## Verification
 
 `scripts/ci/msil-via-tir/impls.l` (two records implementing one interface, calls on the interface and on the concrete type, `self.method()` inside an impl member), run both ways by `msil-via-tir-e2e.sh`: every function lowers and the output equals the AST build's.
+
+An `impl` member whose interface declares contracts for it stays on the AST path: an implementing method inherits them and the TIR does not carry them (method_contracts_self_test.l pinned this). An interface not declared in the impl's file is treated the same way.

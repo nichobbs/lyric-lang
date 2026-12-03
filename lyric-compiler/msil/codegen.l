@@ -37493,6 +37493,30 @@ func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   }
 }
 
+/// Whether the interface `ifaceName` may give its member `name` contracts an implementing method inherits (the AST
+/// lowering enforces them in the member's body; the TIR does not carry them): true when the member declares any, and
+/// when the interface is not declared in `file`.
+func ifaceMemberMayHaveContractsMsil(
+  file: in SourceFile, pkgName: in String, ifaceName: in String, name: in String
+): Bool {
+  for item in file.items {
+    match item.kind {
+      case IInterface(decl) -> if pkgName + "." + decl.name == ifaceName {
+        for m in decl.members {
+          match m {
+            case IMSig(sig) -> if sig.name == name and sig.contracts.count > 0 { return true }
+            case IMFunc(fn) -> if fn.name == name and fn.contracts.count > 0 { return true }
+            case IMAssoc(_) -> ()
+          }
+        }
+        return false
+      }
+      case _ -> ()
+    }
+  }
+  true
+}
+
 /// The seam for the members of an `impl` block of a non-generic record (D970): the body of `astFn`, the AST lowering of
 /// the member `decl`, lowered from TIR when it covers it.
 func tirTryImplMethodMsil(
@@ -47911,7 +47935,11 @@ pub func collectImplEntriesMsil(
               val fn = if isExternal { fn0 } else { implSelfSpellingMsil(cctx, file, pkgName, ifaceName, fn0) }
               val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
               methods.add(
-                if isExternal { astImpl } else { tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl) }
+                if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
+                  astImpl
+                } else {
+                  tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
+                }
               )
               implNames.add(fn.name)
             }
