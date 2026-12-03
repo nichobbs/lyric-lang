@@ -729,7 +729,7 @@ func codeTokens(source: in String): List[String] {
     }
     i = i + 1
   }
-  dropEmptyLambdaParens(acc)
+  dropLambdaHeadArrow(dropEmptyLambdaParens(acc))
 }
 
 /// `toks` without the `(` `)` of every brace lambda's empty parameter list:
@@ -750,6 +750,25 @@ func dropEmptyLambdaParens(toks: in List[String]): List[String] {
       toks[i + 2] == "->"
     if emptyHead {
       i = i + 2
+    } else {
+      acc.add(toks[i])
+      i = i + 1
+    }
+  }
+  acc
+}
+
+/// `toks` without the `->` that directly follows a `{`: a parameterless brace lambda
+/// written without an arrow (`{ n = n + 1 }`) parses to the same `ELambda` as `{ -> n = n + 1 }`,
+/// and the formatter writes the canonical `{ -> e }`, so the arrow it adds is not a lost or
+/// changed token (#9622).  A `->` anywhere else, after a parameter list included, still compares
+/// token by token.
+func dropLambdaHeadArrow(toks: in List[String]): List[String] {
+  val acc: List[String] = newList()
+  var i = 0
+  while i < toks.count {
+    if toks[i] == "->" and i > 0 and toks[i - 1] == "{" {
+      i = i + 1
     } else {
       acc.add(toks[i])
       i = i + 1
