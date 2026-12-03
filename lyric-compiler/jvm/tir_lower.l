@@ -3250,6 +3250,16 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
         )
         case Some(cl) -> {
+          // A free generic function the AST path specialises at its call sites has no erased method to call; only a member of
+          // a generic type, one method of the type's class, is called through its erased signature (D996).
+          if typeArgs.count > 0 and not cl.isInstance {
+            fail(
+              c,
+              "a call of a generic function: " +
+                (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
+            )
+            return
+          }
           val skip = if cl.isInstance { 1 } else { 0 }
           if cl.params.count + skip != args.count {
             fail(c, "a call with defaulted or omitted arguments")
