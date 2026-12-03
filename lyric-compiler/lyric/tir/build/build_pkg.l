@@ -327,6 +327,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
       case _ -> ()
     }
   }
+  val moduleVals = buildModuleVals(ctx, counter, syms, sums, sites, eqPkg, file)
   val all: Map[Int, TSymEntry] = newMap()
   for sk in mapKeys(syms) {
     match mapGet(syms, sk) {
@@ -371,7 +372,13 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     }
   }
   PackageBuild(
-    pkg = TPackage(name = name, symbols = entries, funcs = funcs, impls = buildImplDecls(ctx, tbl, file, implMembers)),
+    pkg = TPackage(
+      name = name,
+      symbols = entries,
+      funcs = funcs,
+      impls = buildImplDecls(ctx, tbl, file, implMembers),
+      vals = moduleVals
+    ),
     failed = failed,
     total = total,
     built = built,
@@ -382,6 +389,90 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     eqFns = eqFns,
     fieldDefaults = fieldDefaults
   )
+}
+
+/// The module-level `val`s and `const`s of `file` as typed declarations (D1035), in declaration order.  An initialiser
+/// is built where no function is, converted to the declared type; a binding that is not one name (a destructuring
+/// `val`) or whose initialiser does not build is left out and counted, never an error: a backend keeps lowering it from
+/// the AST until it does.
+func buildModuleVals(
+  ctx: in TyConvCtx,
+  counter: in List[Int],
+  syms: in Map[Int, TSymEntry],
+  sums: in Map[String, Int],
+  sites: in Map[String, String],
+  pkg: in String,
+  file: in SourceFile,
+): List[TModuleVal] {
+  val res: List[TModuleVal] = newList()
+  val tbl = ctx.tbl
+  for it in file.items {
+    var name = ""
+    var ann: Option[TypeExpr] = None
+    var init: Option[Expr] = None
+    var isConst = false
+    var counted = false
+    match it.kind {
+      case IConst(decl) -> {
+        name = decl.name
+        ann = Some(value = decl.ty)
+        init = Some(value = decl.init)
+        isConst = true
+      }
+      case IVal(decl) -> match decl.pattern.kind {
+        case PBinding(n, None) -> {
+          name = n
+          ann = decl.ty
+          init = Some(value = decl.init)
+        }
+        case _ -> {
+          counted = true
+        }
+      }
+      case _ -> ()
+    }
+    val env = newBuildEnvSharing(ctx, counter)
+    if counted {
+      noteUncovered(env, "a module value that is not one name")
+      absorbEnv(env, syms, sums, sites)
+    }
+    match init {
+      case Some(ix) -> {
+        pushScope(env)
+        env.generics.add(GenericContext(params = newList(), owners = newList(), stackDepths = newList()))
+        val sym = symTableInternDefPath(tbl, topDefPath(pkg, name))
+        match buildInitAt(env, it.span, ann, ix) {
+          case Some(t) -> {
+            if env.errors.count == 0 {
+              res.add(
+                TModuleVal(
+                  sym = sym,
+                  name = name,
+                  ty = t.ty,
+                  isConst = isConst,
+                  isPub = isSome(it.visibility),
+                  init = t,
+                  span = it.span
+                )
+              )
+              noteModuleValSym(env, sym, t.ty, isConst)
+            } else {
+              noteUncovered(env, "a module value whose initialiser does not build: " + env.errors[0])
+            }
+          }
+          case None -> {
+            noteUncovered(
+              env,
+              "a module value whose initialiser does not build" + (if env.errors.count > 0 { ": " + env.errors[0] } else { "" })
+            )
+          }
+        }
+        absorbEnv(env, syms, sums, sites)
+      }
+      case None -> ()
+    }
+  }
+  res
 }
 
 func noteRecordEqFn(

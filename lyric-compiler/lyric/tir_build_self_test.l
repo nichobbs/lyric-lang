@@ -2125,6 +2125,29 @@ test "a function builds as a TFnDecl with modes, contracts and its own entry" {
   assertTrue(own, "an entry for the declared function")
 }
 
+test "module values are typed declarations in declaration order (D1035)" {
+  val c = censusOf(
+    "package App\nval LIMIT: Int = 7\npub val BASE: Long = 5i64\nval NEXT = LIMIT + 1\nfunc f(): Int { NEXT }\n"
+  )
+  assertEqualInt(c.pkg.vals.count, 3, "three module values: " + Str.joinList("; ", mapKeys(c.uncovered)))
+  assertEqual(c.pkg.vals[0].name, "LIMIT", "declaration order")
+  assertFalse(c.pkg.vals[0].isConst, "a val")
+  assertTrue(c.pkg.vals[1].isPub, "pub")
+  assertFalse(c.pkg.vals[2].isPub, "not pub")
+  assertTrue(tyEq(c.pkg.vals[1].ty, TPrim(kind = TPLong)), "the declared type")
+  assertTrue(tyEq(c.pkg.vals[2].ty, tyInt()), "the type of the initialiser")
+  assertTrue(tyEq(c.pkg.vals[2].init.ty, tyInt()), "the initialiser has the value's type")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
+}
+
+test "a destructuring module val is counted, not listed (D1035)" {
+  val c = censusOf("package App\nval (a, b) = (1, 2)\nval c = 3\nfunc f(): Int { c }\n")
+  assertEqualInt(c.pkg.vals.count, 1, "only the single-name val")
+  assertEqual(c.pkg.vals[0].name, "c", "the one listed")
+  assertTrue(c.uncovered.containsKey("a module value that is not one name"), "the pattern is counted")
+}
+
 test "a return in a lambda takes the lambda's result type where the checker left it open (D768)" {
   val c = censusOf(
     "package App\nrecord R[S] {\n  last: S\n  n: Int\n}\nunion Res[T] {\n  case Good(v: T)\n  case Bad(m: String)\n}\nfunc make(n: Int): Res[Int] {\n  Good(v = n)\n}\nfunc run[S](x: S): Res[R[S]] {\n  val body: (Int) -> Res[R[S]] = { d: Int ->\n    val a = match make(d) { case Good(t) -> t; case Bad(m) -> return Bad(m = m) }\n    Good(v = R(last = x, n = a))\n  }\n  body(3)\n}\n"

@@ -518,3 +518,35 @@ pub record TPackage {
   /// The package's module-level values, in declaration order (D1035).  A pass that rebuilds the package keeps them.
   vals: List[TModuleVal] = newList()
 }
+
+/// A module value's initialiser as the body of a function with no parameters (D1035): a pass written over functions
+/// rewrites it, and `moduleValWithBody` puts the rewritten body back.
+pub func moduleValAsFn(v: in TModuleVal): TFnDecl {
+  TFnDecl(
+    sym = v.sym,
+    typeParams = newList(),
+    params = newList(),
+    ret = v.ty,
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = v.init),
+    span = v.span
+  )
+}
+
+pub func moduleValWithBody(v: in TModuleVal, f: in TFnDecl): TModuleVal {
+  match f.body {
+    case Some(b) -> v.copy(init = b)
+    case None -> v
+  }
+}
+
+/// `vals` with `f` applied to each initialiser as the body of a function.
+pub func mapModuleVals(vals: in List[TModuleVal], f: in (TFnDecl) -> TFnDecl): List[TModuleVal] {
+  val res: List[TModuleVal] = newList()
+  for v in vals {
+    res.add(moduleValWithBody(v, f(moduleValAsFn(v))))
+  }
+  res
+}
