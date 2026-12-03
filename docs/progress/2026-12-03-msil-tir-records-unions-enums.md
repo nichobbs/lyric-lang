@@ -7,3 +7,5 @@ Records declared in other packages, the bundled standard library or a restored p
 `toString` of the scalars and `println` of `Double` and `Float` lower from TIR as the AST lowering renders them (D964: lowercase `true`/`false`, floating point in the invariant culture).
 
 Reads of module-level `val`s (the inlined literals and the static fields) lower from TIR (D965).
+
+The instance methods a non-generic record declares in its body, and calls of them, lower from TIR through their own seam (D966).

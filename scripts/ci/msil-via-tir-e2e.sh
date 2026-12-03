@@ -74,3 +74,5 @@ check_fixture xrecords "4 of 4" 'k=v\nstring\nexit 0\n'
 check_fixture tostring "7 of 7" '7,-7\n5000000000\ntruefalse\nq\n1.5/2.25\nn=3 s=x half=1.5\n3.14\n0.30000000000000004\n10000000000\nexit 0\n'
 # Module-level `val`s: an inlined `Int` literal, a `String`, a `Double` and a `Long` static field (D965).
 check_fixture globals "4 of 4" '100\n7\nhi there\n5\n5000000001\nexit 0\n'
+# Instance methods a record declares in its body, and calls of them (D966).
+check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
