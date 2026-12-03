@@ -1,6 +1,6 @@
 # D1046: the native collection intrinsics share one table, and alias type arguments are pinned by an e2e
 
-Status: accepted (docs/70 phase 4a, #8613; #9370 items 4 and 5; follows D1045).
+Status: accepted (docs/70 phase 4a, #8613; #9370 items 4 and 5; follows D1044).
 
 ## Decision
 
