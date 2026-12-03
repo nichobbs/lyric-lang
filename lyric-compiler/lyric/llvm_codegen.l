@@ -19521,6 +19521,7 @@ func registerTirInstances(
   distincts: in Map[Int, NType],
   cases: in Map[Int, LlvmTir.TirCaseRef],
   ifaces: in Map[Int, LlvmTir.TirIfaceLayout],
+  instIr: in Map[Int, String],
 ): Unit {
   val known = tirKnownTypes(recs, unions, enums, distincts)
   // An interface value is its box, so `Option[Loader]` is laid out over it.
@@ -19590,6 +19591,12 @@ func registerTirInstances(
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
             known.add(ii.inst.id, lay.ty)
+            if not ui.inline {
+              instIr.add(ii.inst.id, ui.irName)
+              if not ctx.instMeta.containsKey(ui.irName) {
+                ctx.instMeta.add(ui.irName, NInstInfo(gkey = gkey, argTys = argTys))
+              }
+            }
             match mapGet(inst.instCases, ii.inst.id) {
               case Some(cs) -> {
                 var ci = 0
@@ -19632,6 +19639,10 @@ func registerTirInstances(
               )
               recs.add(ii.inst.id, lay)
               known.add(ii.inst.id, lay.ty)
+              instIr.add(ii.inst.id, ri.irName)
+              if not ctx.instMeta.containsKey(ri.irName) {
+                ctx.instMeta.add(ri.irName, NInstInfo(gkey = gkey, argTys = argTys))
+              }
               progress = true
             }
           }
@@ -20306,6 +20317,7 @@ func tirUnitMaps(
   val ifaceIdByName: Map[String, Int] = newMap()
   val ifaceInfoById: Map[Int, NIfaceInfo] = newMap()
   val recIrById: Map[Int, String] = newMap()
+  val instIr: Map[Int, String] = newMap()
   for id in mapKeys(input.names) {
     match mapGet(input.names, id) {
       case None -> ()
@@ -20416,7 +20428,7 @@ func tirUnitMaps(
   val privDecls: Map[String, Tir.TFnDecl] = newMap()
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
-    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces)
+    registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces, instIr)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
@@ -20456,6 +20468,32 @@ func tirUnitMaps(
       ifaceInfoById,
       recIrById
     )
+    // An instance of a generic record or union that implements an interface through `impl[T] I for R[T]`: its
+    // vtable is built here, where the AST path builds it on the first upcast (`genericImplVtable`), so the upcast
+    // lowers from TIR.
+    for rid in mapKeys(instIr) {
+      match mapGet(instIr, rid) {
+        case Some(rir) -> for iid in mapKeys(ifaceInfoById) {
+          match mapGet(ifaceInfoById, iid) {
+            case Some(info) -> {
+              val k = rid.toString() + "|" + iid.toString()
+              if not ifaceVts.containsKey(k) {
+                if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
+                  ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
+                } else {
+                  match genericImplVtable(ctx, rir, info) {
+                    case Some(g) -> ifaceVts.add(k, g)
+                    case None -> ()
+                  }
+                }
+              }
+            }
+            case None -> ()
+          }
+        }
+        case None -> ()
+      }
+    }
   }
   TirUnitMaps(
     fnNames = fnNames,
