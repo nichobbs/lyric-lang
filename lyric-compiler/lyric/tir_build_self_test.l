@@ -2158,7 +2158,6 @@ test "a function builds as a TFnDecl with modes, contracts and its own entry" {
   assertTrue(own, "an entry for the declared function")
 }
 
-<<<<<<< HEAD
 test "module values are typed declarations in declaration order (D1035)" {
   val c = censusOf(
     "package App\nval LIMIT: Int = 7\npub val BASE: Long = 5i64\nval NEXT = LIMIT + 1\nfunc f(): Int { NEXT }\n"
@@ -2209,7 +2208,8 @@ test "a destructuring module val is counted, not listed (D1035)" {
   assertEqualInt(c.pkg.vals.count, 1, "only the single-name val")
   assertEqual(c.pkg.vals[0].name, "c", "the one listed")
   assertTrue(c.uncovered.containsKey("a module value that is not one name"), "the pattern is counted")
-=======
+}
+
 test "an impl member of a same-file interface builds with the interface's clauses over its own parameter names (D1032)" {
   val c = censusOf(
     "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n    ensures: result >= a\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, x: in Int, y: in Int): Int\n    requires: x >= 0\n  { x / y + x }\n}\n"
@@ -2231,7 +2231,6 @@ test "an impl member whose parameter takes another parameter's interface name st
     "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, b: in Int, a: in Int): Int { b / a }\n}\n"
   )
   assertTrue(c.built < c.total, "the member is not built, the AST path renames its clauses")
->>>>>>> origin/main
 }
 
 test "a return in a lambda takes the lambda's result type where the checker left it open (D768)" {

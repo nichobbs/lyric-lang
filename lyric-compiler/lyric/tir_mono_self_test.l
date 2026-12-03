@@ -894,6 +894,7 @@ test "a module value's initialiser is monomorphised with the package (D1035)" {
     }
   }
   assertEqualInt(instances, 1, "the generic the initialiser calls has its instance: " + joinStrings(fnKeys(m), "; "))
+}
 
 test "an async generic function and a generic at an array type each get an instance with a body (D1035)" {
   val m = monoOf(
