@@ -8136,7 +8136,9 @@ func addSeededOpaqueClasses(externTypes: in Map[String, String], into: in Map[St
 
 // The classes of the interfaces or enums of other packages of the bundle (`~ifaceK~` / `~enumK~` keys of
 // `collectFileDeclaredTypeFqns`), as the JVM class names the TIR lowering asks about (D993).
-func seededKindClasses(externTypes: in Map[String, String], marker: in String, own: in Map[String, Bool]): Map[String, Bool] {
+func seededKindClasses(
+  externTypes: in Map[String, String], marker: in String, own: in Map[String, Bool]
+): Map[String, Bool] {
   val res: Map[String, Bool] = newMap()
   for k in mapKeys(own) {
     res.add(k, true)
