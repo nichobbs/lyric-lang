@@ -4618,13 +4618,11 @@ func lowerEnumToString(c: in LCtx, sym: in SymbolId, arg: in TExpr): Val {
 
 /// The leaves the AST path lowers specially inside a coroutine: they park the task instead of
 /// blocking the scheduler.  `sleepMillis` and the fd waits lower here (`lowerCoroLeaf`); the
-/// process capture and the socket twins return a `Result`, so a coroutine that calls one stays on
-/// the AST path until generic unions lower.  Keep in step with `lowerResolvedSigCall`,
+/// socket leaves go to their async twin (`coroAsyncTwin`), so a leaf with no twin reaching the
+/// coroutine path stays on the AST path.  Keep in step with `lowerResolvedSigCall`,
 /// `tryEmitIoLeaf` and `nativeAsyncTwin` in llvm_codegen.l.
 func isCoroLeaf(irName: in String): Bool {
   irName == "Std.Time.sleepMillis" or irName == "Std.IoWait.waitFd" or irName == "Std.IoWait.waitFd2" or
-    irName == "Std.Process.runCapture" or
-    irName == "Std.Process.runCaptureWithInput" or
     irName == "Std.TcpHost.hostAccept" or
     irName == "Std.TcpHost.hostRead" or
     irName == "Std.TcpHost.hostWrite"
@@ -4641,6 +4639,10 @@ func coroAsyncTwin(irName: in String, arity: in Int): String {
     "Std.TcpHost.hostReadAsync"
   } else if irName == "Std.TcpHost.hostWrite" and arity == 2 {
     "Std.TcpHost.hostWriteAsync"
+  } else if irName == "Std.Process.runCapture" and arity == 3 {
+    "Std.Process.runCaptureAsync"
+  } else if irName == "Std.Process.runCaptureWithInput" and arity == 4 {
+    "Std.Process.runCaptureWithInputAsync"
   } else {
     ""
   }

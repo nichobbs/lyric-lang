@@ -10316,6 +10316,10 @@ pub func nativeAsyncTwin(irName: in String, arity: in Int): String {
     "Std.TcpHost.hostReadAsync"
   } else if irName == "Std.TcpHost.hostWrite" and arity == 2 {
     "Std.TcpHost.hostWriteAsync"
+  } else if irName == "Std.Process.runCapture" and arity == 3 {
+    "Std.Process.runCaptureAsync"
+  } else if irName == "Std.Process.runCaptureWithInput" and arity == 4 {
+    "Std.Process.runCaptureWithInputAsync"
   } else {
     ""
   }
@@ -10330,6 +10334,10 @@ pub func nativeAsyncTwinKey(key: in String): String {
     "Std.TcpHost.hostReadAsync/2"
   } else if key == "Std.TcpHost.hostWrite/2" {
     "Std.TcpHost.hostWriteAsync/2"
+  } else if key == "Std.Process.runCapture/3" {
+    "Std.Process.runCaptureAsync/3"
+  } else if key == "Std.Process.runCaptureWithInput/4" {
+    "Std.Process.runCaptureWithInputAsync/4"
   } else {
     ""
   }
