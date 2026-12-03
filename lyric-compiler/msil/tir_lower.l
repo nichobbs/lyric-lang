@@ -75,8 +75,8 @@ pub record TirLowerEnv {
 
 /// What the code generator knows of a symbol of another package.
 pub union TirExtern {
-  case ExCallee(callee: TirCallee)
-  case ExRecord(record: TirRecord)
+  case ExCallee(target: TirCallee)
+  case ExRecord(layout: TirRecord)
   case ExNone
 }
 

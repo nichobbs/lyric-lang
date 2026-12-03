@@ -37102,7 +37102,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                 match mapGet(cctx.funcTokens, reg) {
                   case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
                     case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
-                      case Some(rt) -> TirLower.ExCallee(callee = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+                      case Some(rt) -> TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = ps, ret = rt))
                       case None -> TirLower.ExNone
                     }
                     case None -> TirLower.ExNone
@@ -37141,7 +37141,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         pos = pos + 1
                       }
                       if complete and fields.count > 0 {
-                        TirLower.ExRecord(record = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                        TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
                       } else {
                         TirLower.ExNone
                       }
