@@ -19447,6 +19447,8 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         }
       }
     }
+    // `Never` is `Unit`'s void in a layout (`typeToN`), so `Result[Never, String]` is laid out as the AST path does.
+    case Tir.TNever -> Some(value = NVoid)
     case Tir.TFunc(ps, r, isAsync) -> {
       if isAsync {
         return None
@@ -20085,6 +20087,46 @@ func tirUnitMaps(
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
+                val twinKey = tm.pkg + "." + tm.owner + "." + tm.name + "@m/" + ar.toString()
+                sigKey = if sigs.containsKey(twinKey) {
+                  twinKey
+                } else {
+                  tm.pkg + "." + tm.owner + "." + tm.name + "/" + ar.toString()
+                }
+              }
+              case None -> ()
+            }
+          }
+          if sigKey.length > 0 {
+            match mapGet(sigs, sigKey) {
+              case Some(sg) -> if not sg.isAsync { fnNames.add(id, sg.irName) }
+              case None -> ()
+            }
+          }
+        }
+      }
+    }
+  }
+  // A member of another package's type (`Df.B::Counter::bump()`): the declaration is in that package's TIR, so its arity
+  // is the key's parameter count, plus the receiver a protected type's member leaves implicit.
+  for id in mapKeys(input.names) {
+    if declArity.containsKey(id) or fnNames.containsKey(id) {
+      continue
+    }
+    match mapGet(input.names, id) {
+      case None -> ()
+      case Some(key) -> {
+        val kn = LlvmTir.tirKeyParamCount(key)
+        if kn >= 0 {
+          var sigKey = ""
+          match LlvmTir.tirImplMember(key) {
+            case Some(im) -> {
+              val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
+              sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+            }
+            case None -> match LlvmTir.tirTypeMember(key) {
+              case Some(tm) -> {
+                val ar = if ctx.protectedRecNames.containsKey(tm.pkg + "." + tm.owner) { kn + 1 } else { kn }
                 val twinKey = tm.pkg + "." + tm.owner + "." + tm.name + "@m/" + ar.toString()
                 sigKey = if sigs.containsKey(twinKey) {
                   twinKey
@@ -20787,7 +20829,20 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   val bare = Str.substring(key, sep + 2, br - sep - 2)
   if Str.contains(bare, "::") {
-    return instantiateTirProtectedMember(ctx, maps, fsym, ii, decl, key, sep, bare)
+    val ownerName = Str.substring(bare, 0, match Str.indexOf(bare, "::") { case Some(i) -> i; case None -> bare.length })
+    val ownerPkg = Str.substring(key, 0, sep)
+    val ownerLens: List[Int] = newList()
+    for a in ii.args {
+      match a {
+        case TLen(n) -> ownerLens.add(n)
+        case _ -> ()
+      }
+    }
+    val specOwner = if ownerLens.count > 0 { valueRecordSpecName(ownerName, ownerLens) } else { ownerName }
+    if ctx.protectedRecNames.containsKey(ownerPkg + "." + specOwner) {
+      return instantiateTirProtectedMember(ctx, maps, fsym, ii, decl, key, sep, bare)
+    }
+    return instantiateTirMemberInst(ctx, maps, fsym, ii, decl, ownerPkg, bare)
   }
   // The functions the AST lowering of a call replaces by name (`lowerCall`: the reserved map and
   // list accessors, whose Lyric bodies the native backend does not lower) and the host package that
@@ -20833,6 +20888,31 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   maps.fnNames.add(fsym, inst.irName)
   true
+}
+
+/// The instance of a generic member (a method with type parameters of its own, or a method of a generic type) lowered from its
+/// own TIR body under a name of the owner, the method and the arguments.  A protected type's members and the members of a
+/// value-generic specialisation have their own paths.  False when an argument is outside what `tirInstArg` covers or the body does
+/// not lower (the caller stays on the AST path).
+func instantiateTirMemberInst(
+  ctx: in Ctx,
+  maps: in TirUnitMaps,
+  fsym: in Int,
+  ii: in TirMono.InstanceInfo,
+  decl: in Tir.TFnDecl,
+  pkg: in String,
+  bare: in String,
+): Bool {
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val envTys: List[NType] = newList()
+  for a in ii.args {
+    match tirInstArg(ctx, known, a) {
+      case Some(n) -> envTys.add(n)
+      case None -> return tirInstMiss(fsym, "member-argument")
+    }
+  }
+  val name = Str.replace(bare, "::", ".")
+  instantiateTirBody(ctx, maps, fsym, decl, instIrName(pkg + "." + name + "." + decl.params.count.toString(), envTys))
 }
 
 /// The instance `decl` of a generic function lowered from its own TIR body under `irName`, once (`fnInstCache`).
