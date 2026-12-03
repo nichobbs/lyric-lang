@@ -1309,6 +1309,11 @@ lyric lint --manifest <lyric.toml>     # project mode: override manifest discove
 #        L007 package-private type in a pub signature
 # Exit codes: 0 = clean, 1 = errors (or warnings with --error-on-warning)
 
+# Internal compiler errors
+# An exception that escapes the compiler prints "lyric: internal compiler error" with the
+# exception type, message, inner chain and stack trace to stderr and exits 70 (EX_SOFTWARE).
+# That is a compiler bug: report it with the command line and the output.
+
 # Documentation
 lyric doc <file.l>                     # generate Markdown docs from doc comments + contracts
 lyric doc                              # project mode: generate docs/ for all project source files
