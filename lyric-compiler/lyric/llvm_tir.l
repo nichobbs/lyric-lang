@@ -1320,6 +1320,9 @@ func inlineElemN(t: in NType): Bool {
   }
 }
 
+/// Whether an array element of type `en` is held by value, so `array[N, T]` is the inline `[N x T]`.
+pub func tirInlineElemOk(en: in NType): Bool = inlineElemN(en)
+
 /// `array[N, T]` with a known length: the inline LLVM array `[N x T]` when the element is held
 /// by value, otherwise the reference-counted list the AST path uses, whose copy at a store is the
 /// builder's `XArrayCopy` node.

@@ -9005,11 +9005,27 @@ func recDtorName(ri: in NRecInfo): String {
 func recHasNoDefaults(ri: in NRecInfo): Bool {
   for d in ri.fieldDefaults {
     match d {
-      case Some(_) -> return false
+      case Some(e) -> if not isSynthArrayZero(e) { return false }
       case None -> ()
     }
   }
   true
+}
+
+/// The default `lowerArrays` gives an array field the source left without one: a call of the array-fill intrinsic, so the
+/// field is zero-filled like the zero value of its type.
+func isSynthArrayZero(e: in Expr): Bool {
+  match e.kind {
+    case ECall(fn, _) -> match fn.kind {
+      case ETypeApp(f, _) -> match f.kind {
+        case EPath(p) -> p.segments.count == 1 and
+          p.segments[0] == arrayFillIntrinsic()
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 func recHasRefFields(ri: in NRecInfo): Bool {
@@ -19434,6 +19450,19 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
     case Tir.TSlice(e) -> match tirInstArg(ctx, known, e) {
       case Some(n) -> Some(value = listNType(ctx, n))
       case None -> None
+    }
+    // `array[N, T]` at a known length is the inline array `[N x T]` when its element is held by value and the list
+    // the AST path uses otherwise (`LlvmTir.arrayType`).
+    case Tir.TArray(len, el) -> match len {
+      case Tir.ALKnown(k) -> match tirInstArg(ctx, known, el) {
+        case Some(n) -> if LlvmTir.tirInlineElemOk(n) {
+          Some(value = NArray(elem = n, size = k))
+        } else {
+          Some(value = listNType(ctx, n))
+        }
+        case None -> None
+      }
+      case _ -> None
     }
     case Tir.TNamed(bs, bargs) -> {
       // The built-in `buffer[T]` (D185): a counted block registered per element type.
