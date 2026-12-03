@@ -523,24 +523,6 @@ func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
 }
 
 /// The MSIL type of a scalar `Ty`; `Unit` and `Never` are `MVoid`.
-pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
-  match t {
-    case TNamed(sym, args) -> {
-      if args.count > 0 {
-        return None
-      }
-      match mapGet(env.records, sym.id) {
-        case Some(r) -> Some(value = MClass(className = r.className))
-        case None -> match mapGet(env.unions, sym.id) {
-          case Some(u) -> Some(value = MClass(className = u))
-          case None -> if env.enums.containsKey(sym.id) { Some(value = MInt) } else { None }
-        }
-      }
-    }
-    case _ -> msilOfTy(t)
-  }
-}
-
 pub func msilOfTy(t: in Ty): Option[MsilType] {
   match t {
     case TPrim(k) -> match k {
