@@ -1813,6 +1813,11 @@ pub func tirListElemOk(nt: in NType): Bool {
   listElemOk(nt)
 }
 
+/// Whether `nt` is a heap reference a `NativeWeak[T]` can point at.
+pub func tirWeakTargetOk(nt: in NType): Bool {
+  isRefN(nt) and not isWeakN(nt)
+}
+
 /// Whether `nt` is a map key the lowering supports.
 pub func tirMapKeyOk(nt: in NType): Bool {
   isStringN(nt) or isScalarN(nt)
@@ -2213,7 +2218,11 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
       c,
       e.ty,
       v,
-      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) { e.span } else { inner.span }
+      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) {
+        e.span
+      } else {
+        inner.span
+      }
     )
     case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
   }
@@ -2291,7 +2300,11 @@ func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
       case None -> ()
     }
   }
-  if n == 1 { found } else { "value" }
+  if n == 1 {
+    found
+  } else {
+    "value"
+  }
 }
 
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.

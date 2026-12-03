@@ -19526,7 +19526,12 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         case None -> None
       }
     }
-    case Tir.TExtern(h) -> if h.name == "System.Collections.Generic.List`1" and h.args.count == 1 {
+    case Tir.TExtern(h) -> if h.name == "lyric.native.NativeWeak`1" and h.args.count == 1 {
+      match tirInstArg(ctx, known, h.args[0]) {
+        case Some(n) -> if LlvmTir.tirWeakTargetOk(n) { Some(value = weakNType(ctx, n)) } else { None }
+        case None -> None
+      }
+    } else if h.name == "System.Collections.Generic.List`1" and h.args.count == 1 {
       match tirInstArg(ctx, known, h.args[0]) {
         case Some(n) -> if LlvmTir.tirListElemOk(n) { Some(value = listNType(ctx, n)) } else { None }
         case None -> None
