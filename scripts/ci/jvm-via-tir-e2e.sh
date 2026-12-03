@@ -118,6 +118,8 @@ check_fixture closures "10 of 10" '42\n42\n15\n4\noh hey!\n112\n7\n6\n'
 check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+20\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
+# A `Byte` in a boxed or erased slot and `slice[Byte]` (D1024): the canonical 0..255 form through a slice, `Option`, `List`, a record field and a call result.
+check_fixture bytes "8 of 8" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
 # A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
 check_fixture geniface "6 of 6" '3\nhi!\n6\n'
 # Members of a generic type and calls of them (D1022): `T` erased to `Object`, the receiver cast, the result unerased.

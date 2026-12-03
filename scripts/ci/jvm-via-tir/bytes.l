@@ -51,6 +51,16 @@ func throughRecord(): Int {
   p.b.toInt() + (if p.b == 255u8 { 1000 } else { 0 })
 }
 
+func makeByte(n: in Int): Byte {
+  n.toByte()
+}
+
+func throughCall(): Int {
+  val b = makeByte(300)
+  val c = makeByte(200)
+  b.toInt() * 1000 + c.toInt() + (if c > b then 10000 else 0)
+}
+
 func main(): Int {
   Console.println(toString(throughSlice()))
   Console.println(toString(sliceCompare()))
@@ -58,5 +68,6 @@ func main(): Int {
   Console.println(toString(throughOption()))
   Console.println(toString(throughList()))
   Console.println(toString(throughRecord()))
+  Console.println(toString(throughCall()))
   0
 }

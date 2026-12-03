@@ -3401,6 +3401,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
 /// The result of a call as the class the node's type names: the function the AST lowering emitted may return `Object` or
 /// another class for a `Self` or an erased result, so a reference result is cast to the class the TIR expects.
 func adaptCallResult(c: in LCtx, e: in TExpr, ret: in JvmType): Unit {
+  // `ireturn` from a method returning `byte` narrows the value to the signed byte; the canonical form is the unsigned one (D1024).
+  maskIfByte(c, ret)
   match ret {
     // An erased result (`Object`) read at a primitive type stays an `Object`: the erasure pass wraps the call in `CvUnerase`.
     case JRef(_) -> match exprJvmTy(c, e) {
