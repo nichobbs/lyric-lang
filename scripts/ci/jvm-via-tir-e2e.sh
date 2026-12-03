@@ -107,7 +107,7 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a Byte in a boxed or erased slot" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
@@ -119,7 +119,7 @@ check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+2
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
 # A `Byte` in a boxed or erased slot and `slice[Byte]` (D1024): the canonical 0..255 form through a slice, `Option`, `List`, a record field and a call result.
-check_fixture bytes "8 of 8" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
+check_fixture bytes "9 of 9" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
 # A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
 check_fixture geniface "6 of 6" '3\nhi!\n6\n'
 # Members of a generic type and calls of them (D1022): `T` erased to `Object`, the receiver cast, the result unerased.

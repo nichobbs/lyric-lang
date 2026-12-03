@@ -1,5 +1,5 @@
 //! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981):
-//! a compound assignment to a list element, `indexOf`, and an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), a `Unit` local (a value on the AST path, D271), a `match` over a tuple, a `Byte` in a boxed slot, a range pattern on a `UInt`, an `impl` method of an interface method with `ensures:`, a `Unit` in a collection, and a lambda passed to a host member (`Thread.new`).  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
+//! a compound assignment to a list element, `indexOf`, and an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), a `Unit` local (a value on the AST path, D271), a `match` over a tuple, a range pattern on a `UInt`, an `impl` method of an interface method with `ensures:`, a `Unit` in a collection, and a lambda passed to a host member (`Thread.new`).  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
 //! output and a counted fallback with its reason for each, next to a function that does lower.
 package CollFallbacksViaTirJvm
 
