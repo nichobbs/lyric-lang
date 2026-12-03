@@ -2062,7 +2062,7 @@ func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
 func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
   match mapGet(c.env.rangeSubjects, Lex.spanKey(sp)) {
     case Some(s) -> s
-    case None -> "value@" + Lex.spanKey(sp) + " have " + toString(c.env.rangeSubjects.count)
+    case None -> "value@" + Lex.spanKey(sp) + " have " + Str.joinList(",", mapKeys(c.env.rangeSubjects))
   }
 }
 
