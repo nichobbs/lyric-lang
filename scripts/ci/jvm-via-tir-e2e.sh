@@ -125,7 +125,7 @@ check_fixture strsearch "6 of 6" '1\n3\n-1\n-1\n131\n1\nfalse\ntrue\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
 # `array[N, T]` of a primitive element: the typed Java array (D1081).
-check_fixture arrays "7 of 7" '24\n27\n7\n203\n199\n'
+check_fixture arrays "10 of 10" '24\n27\n7\n203\n199\nac2\nxz\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).

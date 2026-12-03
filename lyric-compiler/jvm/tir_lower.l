@@ -827,11 +827,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
-    // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`,
-    // which this lowering does not cover yet.
+    // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`.
     case TArray(_, _) -> match primArrayElemOf(t) {
       case Some(el) -> Some(value = JArray(elem = el))
-      case None -> None
+      case None -> Some(value = JRef(className = "java/util/ArrayList"))
     }
     // A tuple is an `Object` in a descriptor, an `ArrayList` of boxed elements at runtime (`lowerTuple`).
     case TTuple(_) -> Some(value = objectJvm())
@@ -1945,6 +1944,11 @@ func listElemOf(t: in Ty): Option[Ty] {
     } else {
       None
     }
+    // D167: an `array[N, T]` of a non-primitive element is an `ArrayList`, as `List[T]` is.
+    case TArray(_, el) -> match primArrayElemOf(t) {
+      case Some(_) -> None
+      case None -> Some(value = el)
+    }
     case _ -> None
   }
 }
@@ -2222,7 +2226,18 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           case _ -> ()
         }
       }
-      case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
+      case None -> match listElemOf(recv.ty) {
+        case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
+        case Some(_) -> {
+          if not isIntTy(idx.ty) {
+            fail(c, "an array index of type " + showTy(c.env, idx.ty))
+            return
+          }
+          lowerExpr(c, recv)
+          lowerExpr(c, idx)
+          listCall(c, "get", [JInt], objectJvm())
+        }
+      }
     }
     case IkSlice -> match recv.ty {
       case TSlice(_) -> {
@@ -2344,7 +2359,26 @@ func lowerArrayLit(c: in LCtx, el: in JvmType, elems: in List[TExpr]): Unit {
 /// value copy, as the AST lowering has it).
 func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
   match primArrayElemOf(inner.ty) {
-    case None -> fail(c, "a copy of " + showTy(c.env, inner.ty))
+    case None -> match inner.ty {
+      // An array held as a list is copied shallowly, as native does (`lyric_list_copy`); a nested array would need its
+      // elements copied in turn, which stays on the AST path.
+      case TArray(_, TArray(_, _)) -> fail(c, "a copy of an array of arrays")
+      case TArray(_, _) -> {
+        emit(c, LNew(className = "java/util/ArrayList"))
+        emit(c, LDup)
+        lowerExpr(c, inner)
+        emit(
+          c,
+          LInvokespecial(
+            owner = "java/util/ArrayList",
+            name = "<init>",
+            params = [JRef(className = "java/util/Collection")],
+            ret = JVoid
+          )
+        )
+      }
+      case _ -> fail(c, "a copy of " + showTy(c.env, inner.ty))
+    }
     case Some(el) -> {
       val arr = JArray(elem = el)
       lowerExpr(c, inner)
@@ -2711,7 +2745,13 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
         lowerExpr(c, vals[0])
         emit(c, LArraylength)
       }
-      case None -> fail(c, "the length of " + showTy(c.env, vals[0].ty))
+      case None -> match listElemOf(vals[0].ty) {
+        case Some(_) -> {
+          lowerExpr(c, vals[0])
+          listCall(c, "size", newList(), JInt)
+        }
+        case None -> fail(c, "the length of " + showTy(c.env, vals[0].ty))
+      }
     }
     return
   }
@@ -4566,11 +4606,21 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           lowerArrayElem(c, value)
           emit(c, arrayStoreInsn(el))
         }
-        case None -> fail(
-          c,
-          "an assignment to an index of " +
-            showTy(c.env, recv.ty)
-        )
+        case None -> match listElemOf(recv.ty) {
+          case None -> fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
+          case Some(_) -> {
+            requireSameTy(c, value.ty, place.ty, "an array element assignment")
+            if not isIntTy(idx.ty) {
+              fail(c, "an array index of type " + showTy(c.env, idx.ty))
+              return
+            }
+            lowerExpr(c, recv)
+            lowerExpr(c, idx)
+            lowerBoxed(c, value)
+            listCall(c, "set", [JInt, objectJvm()], objectJvm())
+            emit(c, LPop)
+          }
+        }
       }
       case (IkMap, AkSet) -> if isMapTy(recv.ty) {
         lowerExpr(c, recv)
@@ -5320,14 +5370,11 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         body
       )
       case _ -> match iter.ty {
-        case TArray(_, elem) -> lowerForPrimArray(
-          c,
-          label,
-          pat,
-          iter,
-          elem,
-          body
-        )
+        case TArray(_, elem) -> if isSome(primArrayElemOf(iter.ty)) {
+          lowerForPrimArray(c, label, pat, iter, elem, body)
+        } else {
+          lowerForList(c, label, pat, iter, elem, body)
+        }
         case TSlice(elem) -> lowerForSlice(
           c,
           label,
