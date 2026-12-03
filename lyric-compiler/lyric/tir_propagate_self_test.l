@@ -118,6 +118,22 @@ test "several ? in one function each lower" {
   assertLowered(l, "two")
 }
 
+test "a ? whose error type widens to the function's lowers with the error converted (D1007)" {
+  val l = lowerOf(
+    "package Std.Core\nunion Result[T, E] { case Ok(value: T)\n case Err(error: E) }\nunion Option[T] { case Some(value: T)\n case None }\nfunc half(x: Int): Result[Int, Int] {\n  if x % 2 == 0 { Ok(value = x / 2) } else { Err(error = 7) }\n}\nfunc f(x: Int): Result[Int, Long] {\n  val a = half(x)?\n  Ok(value = a)\n}\n"
+  )
+  assertEqualInt(countProps(l.before), 1, "one ? before")
+  assertEqualInt(countProps(l.pb), 0, "none after")
+  assertLowered(l, "widening error")
+}
+
+test "a ? whose error type does not widen is left as written and reported" {
+  val l = lowerOf(
+    "package Std.Core\nunion Result[T, E] { case Ok(value: T)\n case Err(error: E) }\nunion Option[T] { case Some(value: T)\n case None }\nfunc half(x: Int): Result[Int, Long] {\n  if x % 2 == 0 { Ok(value = x / 2) } else { Err(error = 7) }\n}\nfunc f(x: Int): Result[Int, Int] {\n  val a = half(x)?\n  Ok(value = a)\n}\n"
+  )
+  assertTrue(l.diagnostics > 0 or l.diags.count > 0, "a narrowing error type is not lowered silently")
+}
+
 test "a function without ? is untouched" {
   val l = lowerOf(
     "package Std.Core\nunion Result[T, E] { case Ok(value: T)\n case Err(error: E) }\nunion Option[T] { case Some(value: T)\n case None }\nfunc f(x: Int): Int { x + 1 }\n"

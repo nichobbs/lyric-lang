@@ -5339,7 +5339,7 @@ func inArgs(ts: in List[TExpr]): List[TArg] {
 /// (docs/01 §4.1: `Byte < Int < Long`, `Byte < UInt < ULong`, `Float < Double`), and `Nat` to
 /// `Long` (a `Nat` is a non-negative `Long`, docs/01 §2.1), which a conversion method on a
 /// `Nat`-backed subtype yields.
-func widenKind(from: in Ty, to: in Ty): Option[ConvKind] {
+pub func widenKind(from: in Ty, to: in Ty): Option[ConvKind] {
   match from {
     case TPrim(f) -> match to {
       case TPrim(t) -> {
