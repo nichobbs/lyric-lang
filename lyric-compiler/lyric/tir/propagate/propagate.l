@@ -3,7 +3,7 @@
 //! `XPropagate(e)` becomes a block that binds the operand and matches it: the success case yields its payload,
 //! the failure case `return`s the failure rebuilt at the function's declared type (`Err(x)` of `Result[U, E]`,
 //! `None` of `Option[U]`), as `Lyric.Propagate` does on the AST.  The monad is the operand's: a `Result` operand
-//! needs a `Result` result with the same error type, an `Option` operand an `Option` result; a lambda's result is
+//! needs a `Result` result with the same error type or one it widens to (`Int` to `Long`), an `Option` operand an `Option` result; a lambda's result is
 //! its own function type's.  Any other use is reported and left as written (the checker rejects it with F0020).
 //! Operand-position hoisting, which the stack-machine backends need, is the await-hoisting pass's job (§7.2).
 package Lyric.Tir.Propagate
@@ -93,8 +93,11 @@ func lowerOne(c: in PCtx, ret: in Ty, e: in TExpr, inner: in TExpr): TExpr {
   val ot = inner.ty
   val oargs = argsOf(ot)
   val rargs = argsOf(ret)
-  val isResult = isNamed(ot, c.cs.resultSym) and isNamed(ret, c.cs.resultSym) and oargs.count == 2 and rargs.count == 2 and
-    tyEq(oargs[1], rargs[1])
+  val resultShape = isNamed(ot, c.cs.resultSym) and isNamed(ret, c.cs.resultSym) and oargs.count == 2 and rargs.count == 2
+  // The checker accepts an operand whose error type widens to the function's (`Int` to `Long`): the failure is
+  // rebuilt with the error converted, as it is rebuilt at the function's declared type.
+  val errWiden: Option[ConvKind] = if resultShape and not tyEq(oargs[1], rargs[1]) { widenKind(oargs[1], rargs[1]) } else { None }
+  val isResult = resultShape and (tyEq(oargs[1], rargs[1]) or isSome(errWiden))
   val isOption = isNamed(ot, c.cs.optionSym) and isNamed(ret, c.cs.optionSym) and oargs.count == 1 and rargs.count == 1
   if not isResult and not isOption {
     c.diags.add("`?` on " + renderTy(ot) + " in a function returning " + renderTy(ret) + " has no lowering")
@@ -119,7 +122,12 @@ func lowerOne(c: in PCtx, ret: in Ty, e: in TExpr, inner: in TExpr): TExpr {
   if isResult {
     val x = pLocal(c, "__lyric_err", oargs[1])
     failPats.add(pBind(c, x, sp))
-    failFields.add(pRead(c, x, sp))
+    match errWiden {
+      case Some(k) -> failFields.add(
+        TExpr(id = pNode(c), ty = rargs[1], span = sp, kind = XConvert(kind = k, inner = pRead(c, x, sp)))
+      )
+      case None -> failFields.add(pRead(c, x, sp))
+    }
     failSym = c.cs.errSym
   }
   val rets: List[TStmt] = newList()
