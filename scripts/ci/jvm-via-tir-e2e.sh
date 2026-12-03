@@ -108,6 +108,18 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
 check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a Byte in a boxed or erased slot" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+# The checker's `__lyric_str_N` renderers are appended after the TIR is built, so they have no TIR body by design and
+# are not counted (D1006): the one fallback is `main`'s structured `toString`, named by the trace.
+check_fallbacks astonly 'P(x = 1, y = 2)\n[7]\n' 'toString of'
+if grep -q "no TIR body" "$work/astonly.census.txt"; then
+  echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
+  exit 1
+fi
+LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/astonly.l -o "$work/astonly.trace.jar" 2> "$work/astonly.trace.txt" >/dev/null
+grep -q '^    fallback fn main: toString of' "$work/astonly.trace.txt" || {
+  echo "::error::astonly: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
+  exit 1
+}
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # An opaque type of another package (D992): `StringBuilder` as a local, parameter and result.
