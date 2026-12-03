@@ -528,7 +528,7 @@ func mkExpr(e: in Expr, ty: in Ty, kind: in TExprKind): TExpr {
 /// `sp`, or the no-source span for the distinct span `Lyric.Pipeline.distinctSynthSpans` gave a synthesised node so that
 /// the checker records what it resolves there (D1034): a node nobody wrote has no position to report.
 func sourceSpanOf(sp: in Span): Span {
-  if sp.startPos.offset >= 1000000000 {
+  if sp.startPos.offset >= synthSpanOffsetBase() {
     noSourceSpan()
   } else {
     sp
@@ -5033,6 +5033,7 @@ func buildFnCore(
       }
       ai = ai + 1
     }
+    // The inherited clauses come first: `inheritedHere` below counts them off the front.
     val ownThenInherited: List[ContractClause] = newList()
     for c in env.inheritedClauses {
       ownThenInherited.add(c)

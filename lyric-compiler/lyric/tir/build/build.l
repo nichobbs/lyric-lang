@@ -52,6 +52,12 @@ pub record TyConvCtx {
   curPkg: List[String] = newList()
 }
 
+/// The offset from which a span is one `Lyric.Pipeline.distinctSynthSpans` gave a synthesised node; a source file
+/// is never that long.
+pub func synthSpanOffsetBase(): Int {
+  1000000000
+}
+
 pub func newTyConvCtx(tbl: in SymbolTable): TyConvCtx {
   TyConvCtx(tbl = tbl, ownerSyms = newMap(), ownerParams = newMap(), selfIface = None)
 }

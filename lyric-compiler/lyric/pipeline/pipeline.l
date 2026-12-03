@@ -2649,7 +2649,7 @@ func distinctSynthSpans(file: in SourceFile): SourceFile {
   val fresh = { sp: Span ->
     if sp.startPos.line <= 0 and sp.startPos.offset == 0 and sp.endPos.offset == 0 {
       next[0] = next[0] + 1
-      val p = Position(offset = 1000000000 + next[0], line = 1, column = 1, fileId = sp.startPos.fileId)
+      val p = Position(offset = TirBuild.synthSpanOffsetBase() + next[0], line = 1, column = 1, fileId = sp.startPos.fileId)
       Span(startPos = p, endPos = p)
     } else {
       sp
@@ -2814,9 +2814,9 @@ pub func pipeCheckFront(
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
-      pipeReportPropagateCensus(opts.pkgLabel, tcRes.symbols, pb)
+      pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
-      pipeReportContractsCensus(opts.pkgLabel, tcRes.symbols, pb)
+      pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
     }
     if gateTo(sink, opts.pkgLabel, opts.filePaths, pipeTirDiagnostics(tirSrc.check.symbols, pb)) {
       return None
