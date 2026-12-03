@@ -1,0 +1,12 @@
+[package]
+name = "ImportedIfaceImpl"
+version = "0.1.0"
+
+[project]
+name = "ImportedIfaceImpl"
+output = "single"
+output_assembly = "ImportedIfaceImpl.dll"
+
+[project.packages]
+"IFlags" = "flags"
+"IApp" = "app"

@@ -1054,6 +1054,11 @@ jobs:
         background: true
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/bitwise_self_test.l
+      - name: Unit try with a value-yielding catch arm self-test (native lyric test)
+        if: ${{ !cancelled() }}
+        background: true
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/unit_try_value_catch_self_test.l
 
       # `List.set` and `Map.set` (#9542); the JVM run of the List cases is in compiler-self-tests-jvm.
       - name: Collection set self-tests (native lyric test)
@@ -4011,6 +4016,11 @@ jobs:
         background: true
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci/self-test.sh --target jvm lyric-compiler/lyric/bitwise_self_test.l
+      - name: Unit try with a value-yielding catch arm self-test on JVM (native lyric test --target jvm)
+        if: ${{ !cancelled() }}
+        background: true
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci/self-test.sh --target jvm lyric-compiler/lyric/unit_try_value_catch_self_test.l
       - name: Collection set self-test on JVM (native lyric test --target jvm)
         if: ${{ !cancelled() }}
         background: true

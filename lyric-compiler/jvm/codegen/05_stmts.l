@@ -2319,6 +2319,31 @@ func firstValueArmIndex(arms: in List[LoweredCatchArm]): Int {
   -1
 }
 
+// A try body that falls through yielding Unit types the whole try-catch as Unit, so a
+// value a catch arm ends in (`list.add(x)` lowers to a call returning `boolean`) can only be
+// read by a Unit context, which discards it: drop it here so the join is void instead of
+// J004 (#9069).  A try body that produces a value, or one that cannot fall through, keeps
+// the join type the arms decide.
+func discardValuesOfUnitTry(
+  resultTy: in JvmType, tryTerminated: in Bool, arms: in List[LoweredCatchArm]
+): List[LoweredCatchArm] {
+  val tryYieldsUnit = match resultTy { case JVoid -> true; case _ -> false }
+  if not tryYieldsUnit or tryTerminated {
+    return arms
+  }
+  val kept: List[LoweredCatchArm] = newList()
+  for a in arms {
+    val isValue = match a.bodyTy { case JVoid -> false; case _ -> true }
+    if isValue and not a.terminated {
+      discardValue(a.insns, a.bodyTy)
+      kept.add(LoweredCatchArm(insns = a.insns, bodyTy = JVoid, terminated = a.terminated, handlerLabel = a.handlerLabel))
+    } else {
+      kept.add(a)
+    }
+  }
+  kept
+}
+
 // The try-catch expression's effective join type: the try body's own type
 // when it produces one, else the first value-producing arm's type — computed
 // from the COMPLETE set of pre-lowered arms, never accumulated in emission
@@ -2419,7 +2444,7 @@ func lowerTryCatchExpr(ctx: in FuncCtx, insns: in List[LInsn], body: in Block, c
   // fall-through `goto` (dead code after `athrow` breaks verification) —
   // the `readTextOrPanic` shape.
   val tryTerminated = lastInsnIsTerminator(insns)
-  val arms = lowerCatchArmsBuffered(ctx, catches)
+  val arms = discardValuesOfUnitTry(resultTy, tryTerminated, lowerCatchArmsBuffered(ctx, catches))
   val joinTy = effectiveCatchJoinTy(resultTy, arms)
   validateCatchJoinEdges(ctx, "try-catch", resultTy, tryTerminated, arms, catches)
   match joinTy {
@@ -2521,7 +2546,7 @@ func lowerTryCatchFinallyExpr(
   // from the try body plus ALL arms (never in emission order), and reject
   // every fall-through-to-join Unit edge up front.
   val tryTerminated = lastInsnIsTerminator(insns)
-  val arms = lowerCatchArmsBuffered(ctx, catches)
+  val arms = discardValuesOfUnitTry(resultTy, tryTerminated, lowerCatchArmsBuffered(ctx, catches))
   // The finally block is only auto-replayed inside the try body and
   // catch-arm bodies above; drop it from the shared stack before the
   // catch-all / normal-path copies below, which lower it directly.
