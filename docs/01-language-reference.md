@@ -2114,7 +2114,8 @@ task until it completes, and spawned tasks genuinely interleave under
 the runtime's cooperative scheduler (the async leaves inside an async
 body: `Std.Time.sleepMillis` suspends only the calling task, and
 `Std.Process.runCapture` captures its subprocess without blocking the
-other tasks, D-N-023).
+other tasks, D-N-023; an in-coroutine call is a call of the
+`Std.Process.runCaptureAsync` twin, D1041).
 `scope { }` is a lexical block whose ARC releases and `defer` blocks
 run at scope exit. Of the guarantees above, completion-before-exit
 holds when every spawned task is awaited (the compiler rejects a task

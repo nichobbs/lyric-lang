@@ -10316,6 +10316,10 @@ pub func nativeAsyncTwin(irName: in String, arity: in Int): String {
     "Std.TcpHost.hostReadAsync"
   } else if irName == "Std.TcpHost.hostWrite" and arity == 2 {
     "Std.TcpHost.hostWriteAsync"
+  } else if irName == "Std.Process.runCapture" and arity == 3 {
+    "Std.Process.runCaptureAsync"
+  } else if irName == "Std.Process.runCaptureWithInput" and arity == 4 {
+    "Std.Process.runCaptureWithInputAsync"
   } else {
     ""
   }
@@ -10330,6 +10334,10 @@ pub func nativeAsyncTwinKey(key: in String): String {
     "Std.TcpHost.hostReadAsync/2"
   } else if key == "Std.TcpHost.hostWrite/2" {
     "Std.TcpHost.hostWriteAsync/2"
+  } else if key == "Std.Process.runCapture/3" {
+    "Std.Process.runCaptureAsync/3"
+  } else if key == "Std.Process.runCaptureWithInput/4" {
+    "Std.Process.runCaptureWithInputAsync/4"
   } else {
     ""
   }
@@ -20629,7 +20637,10 @@ func plainStringLiteral(e: in Expr): Option[String] {
 /// initialiser.
 func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
   match mv.init.kind {
-    case EParen(inner) -> foldedNegativeLiteral(ctx, ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg))
+    case EParen(inner) -> foldedNegativeLiteral(
+      ctx,
+      ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg)
+    )
     case EPrefix(op, operand) -> match op {
       case PreNeg -> {
         val scratch: List[NInsn] = newList()
