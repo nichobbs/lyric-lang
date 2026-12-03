@@ -1581,9 +1581,6 @@ func lowerMapSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, v
 /// result type (see `listType`).
 func taskType(env: in TirLowerEnv, elem: in Ty): Option[NType] {
   val en = match tyToN(env, elem) { case Some(x) -> x; case None -> return None }
-  if isStructN(en) {
-    return None
-  }
   val key = renderTy(elem)
   match mapGet(env.tasks, key) {
     case Some(nt) -> Some(value = nt)
@@ -4916,7 +4913,15 @@ func emitTaskComplete(c: in LCtx, v: in Val): Unit {
   var isRef = 0i64
   match v.ty {
     case NVoid -> ()
-    case _ -> if isScalarN(v.ty) or isRefN(v.ty) {
+    case _ -> if isAggN(v.ty) {
+      // A by-value result is boxed and the box's only reference moves into the task, as the AST path hands it over.
+      val box = boxAgg(c, v)
+      val bt = boxPtrTy(v.ty)
+      val d = tmp(c)
+      c.insns.add(NPtrToInt(dest = d, fromTy = bt, value = box, toTy = NI64))
+      slotV = NLocal(name = d)
+      isRef = 1i64
+    } else if isScalarN(v.ty) or isRefN(v.ty) {
       slotV = slotOf(c, v)
       isRef = if isWeakN(v.ty) { 2i64 } else if isRefN(v.ty) { 1i64 } else { 0i64 }
     } else {
