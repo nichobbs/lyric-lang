@@ -774,6 +774,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
+    // A tuple is an `Object` in a descriptor, an `ArrayList` of boxed elements at runtime (`lowerTuple`).
+    case TTuple(_) -> Some(value = objectJvm())
+    // A nullable is an `Object` in a descriptor: `null` or the value (a reference as it is).
+    case TNullable(_) -> Some(value = objectJvm())
     // D991: a slice is an `Object[]` of boxed elements; a `slice[Byte]` stays on the AST path (its two representations).
     case TSlice(elem) -> match elem { case TPrim(TPByte) -> None; case _ -> Some(value = objectArrayJvm()) }
     case _ -> jvmTypeOfTy(t)
@@ -1842,7 +1846,8 @@ func isStdFn(c: in LCtx, sym: in SymbolId, pkg: in String, name: in String): Boo
   match keyOfSym(c.env, sym) {
     case Some(k) -> match tirTopLevelFn(k) {
       case Some(n) -> n.pkg == pkg and
-        (n.name == name or (n.isInstance and Str.startsWith(n.name, name + "__")))
+        (n.name == name or
+          (n.isInstance and (Str.startsWith(n.name, name + "__") or Str.startsWith(n.name, name + "["))))
       case None -> false
     }
     case None -> false
@@ -4011,7 +4016,7 @@ func lowerIf(c: in LCtx, e: in TExpr, cond: in TExpr, thenB: in TExpr, elseB: in
   emit(c, LLabel(name = endL))
 }
 
-func lowerShort(c: in LCtx, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit {
+func lowerShort(c: in LCtx, e: in TExpr, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit {
   match op {
     case ShAnd -> {
       val no = freshLabel(c)
@@ -4035,7 +4040,40 @@ func lowerShort(c: in LCtx, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit 
       emit(c, LIconst(v = 1))
       emit(c, LLabel(name = done))
     }
-    case _ -> fail(c, "an implies or coalesce operator")
+    case ShImplies -> {
+      // `a implies b` is `not a or b`.
+      val yes = freshLabel(c)
+      val done = freshLabel(c)
+      lowerExpr(c, lhs)
+      emit(c, LIfeq(label = yes))
+      lowerExpr(c, rhs)
+      emit(c, LGoto(label = done))
+      emit(c, LLabel(name = yes))
+      emit(c, LIconst(v = 1))
+      emit(c, LLabel(name = done))
+    }
+    case ShCoalesce -> {
+      // `a ?? b`: the value of `a` when it is not null (cast to the result's type), `b` otherwise.
+      val rt = match jvmTyOf(c.env, e.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a coalesce of type " + showTy(c.env, e.ty))
+          return
+        }
+      }
+      val keep = freshLabel(c)
+      val done = freshLabel(c)
+      lowerExpr(c, lhs)
+      emit(c, LDup)
+      emit(c, LIfnonnull(label = keep))
+      emit(c, LPop)
+      lowerExpr(c, rhs)
+      emit(c, LGoto(label = done))
+      emit(c, LLabel(name = keep))
+      emitUnerase(c, rt)
+      emit(c, LLabel(name = done))
+    }
+    case _ -> fail(c, "an operator")
   }
 }
 
@@ -4174,6 +4212,53 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       case _ -> fail(c, "a compound assignment to a global")
     }
     case _ -> fail(c, "an assignment to an element or global")
+  }
+}
+
+/// A tuple value: an instance of the package's `__LyricTuple` (an `ArrayList` whose `equals` and `hashCode` are structural, so a
+/// tuple works as a `Map` key), holding each element boxed.  Typed `Object` in descriptors; a pattern reads an element back by
+/// index and unerases it to its own type.
+func lowerTuple(c: in LCtx, elems: in List[TExpr]): Unit {
+  val cls = tupleClassName(c.env.pkg)
+  markHelper(c, keyEqHelperName())
+  markHelper(c, tupleClassHelperName())
+  emit(c, LNew(className = cls))
+  emit(c, LDup)
+  emit(c, LInvokespecial(owner = cls, name = "<init>", params = newList(), ret = JVoid))
+  for x in elems {
+    emit(c, LDup)
+    lowerBoxed(c, x)
+    listCall(c, "add", objectParams(1), JBoolean)
+    emit(c, LPop)
+  }
+}
+
+/// A tuple pattern: each non-wildcard element is read from the `ArrayList` by index, unerased to its own type and matched.
+func lowerTuplePattern(c: in LCtx, elems: in List[TPat], slot: in Int, t: in JvmType, onFail: in String): Unit {
+  var i = 0
+  for ep in elems {
+    match ep.kind {
+      case TpWild -> ()
+      case _ -> {
+        match jvmTyOf(c.env, ep.ty) {
+          case None -> {
+            fail(c, "a pattern over a tuple element of type " + showTy(c.env, ep.ty))
+            return
+          }
+          case Some(et) -> {
+            emitLoad(c, slot, t)
+            emit(c, LCheckcast(className = "java/util/ArrayList"))
+            emit(c, LIconst(v = i))
+            listCall(c, "get", [JInt], objectJvm())
+            emitUnerase(c, et)
+            val sub = allocTemp(c, et)
+            emitStore(c, sub, et)
+            lowerPatTest(c, ep, sub, et, onFail)
+          }
+        }
+      }
+    }
+    i = i + 1
   }
 }
 
@@ -4325,6 +4410,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
       case TPrim(TPULong) -> fail(c, "a range pattern on a ULong")
       case _ -> testPatRange(c, lo, hi, inclusive, slot, t, onFail)
     }
+    case TpTuple(elems) -> lowerTuplePattern(c, elems, slot, t, onFail)
     case TpOr(alts) -> {
       val ok = freshLabel(c)
       for a in alts {
@@ -4878,7 +4964,8 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
     case XLambda(ps, caps, lbody) -> lowerLambda(c, e, ps, caps, lbody)
     case XListLit(elems) -> lowerListLit(c, e, elems)
-    case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
+    case XTuple(elems) -> lowerTuple(c, elems)
+    case XShort(op, lhs, rhs) -> lowerShort(c, e, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
     case XBlock(stmts, tail) -> {
       for s in stmts {

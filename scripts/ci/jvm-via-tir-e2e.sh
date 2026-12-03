@@ -103,7 +103,7 @@ check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23
 # `List` values (D949): `newList`, `add`, `set`, `removeAt`, `contains`, `count`, indexing, assignment to an index, `for`.
 check_fixture lists "9 of 9" '5\n20\n0\n99\n20\na,bc,\nx\n12\n'
 # A `List` with a reserved capacity and `clear` (D1052).
-check_fixture listcap "4 of 4" '4\n4\n0\n0\n'
+check_fixture listcap "3 of 3" '4\n4\n0\n0\n'
 # `Map` values (D981): `newMap`, `add`, `containsKey`, `remove`, `count`, indexing and assignment to an index.
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
@@ -122,6 +122,8 @@ check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+2
 check_fixture strsearch "6 of 6" '1\n3\n-1\n-1\n131\n1\nfalse\ntrue\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
+# Tuples, `implies` and `??` (D1053).
+check_fixture tuples "8 of 8" 'zero:a\n7b\n42\nfalse\ntrue\nset\nnone\n'
 # Host members with `Char` and `Byte` values and host constants (D1051).
 check_fixture hostmembers "7 of 7" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
