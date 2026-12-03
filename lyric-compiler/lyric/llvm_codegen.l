@@ -15179,6 +15179,52 @@ func lowerMapEq(ctx: in Ctx, insns: in List[NInsn], valTy: in NType, a: in NVal,
   NVal(ty = NI1, value = NLocal(name = ne))
 }
 
+/// `i1 <name>(i8* a, i8* b)` over two by-value values of type `t` (a record or an inline array), compared field by field
+/// under `emitValueEqN`'s rules (D172: a `Float` is equal when `==` holds or both are `NaN`).  For a TIR lowering that
+/// compares two by-value records the monomorphiser left as an `==` (`LlvmTir.lowerValueEq`).
+func ensureValueEqOfType(ctx: in Ctx, t: in NType): String {
+  val fnName = "__value.eq." + mangleNTypeArg(t)
+  if not ctx.unionEqFns.containsKey(fnName) {
+    ctx.unionEqFns.add(fnName, true)
+    ctx.moduleFns.add(synthValueEq(ctx, t, fnName))
+  }
+  fnName
+}
+
+func synthValueEq(mctx: in Ctx, t: in NType, fnName: in String): NFunc {
+  val ctx = freshFnCtx(mctx, mctx.mainPkg, NI1)
+  val body: List[NInsn] = newList()
+  body.add(NLabel(name = "entry"))
+  val p8 = NPtr(pointee = NI8)
+  body.add(NBitcast(dest = "pa", fromTy = p8, value = NLocal(name = "ra"), toTy = NPtr(pointee = t)))
+  body.add(NBitcast(dest = "pb", fromTy = p8, value = NLocal(name = "rb"), toTy = NPtr(pointee = t)))
+  body.add(NLoad(dest = "va", ty = t, ptr = NLocal(name = "pa")))
+  body.add(NLoad(dest = "vb", ty = t, ptr = NLocal(name = "pb")))
+  val eq = emitValueEqN(ctx, body, t, "va", "vb")
+  body.add(NRet(ty = NI1, value = NLocal(name = eq)))
+  val params: List[NParam] = newList()
+  params.add(NParam(name = "ra", ty = p8))
+  params.add(NParam(name = "rb", ty = p8))
+  val attrs: List[String] = newList()
+  val finalBody: List[NInsn] = newList()
+  finalBody.add(NLabel(name = "entry"))
+  appendInsns(finalBody, ctx.allocas)
+  var bi = 1
+  while bi < body.count {
+    finalBody.add(body[bi])
+    bi = bi + 1
+  }
+  NFunc(
+    name = fnName,
+    params = params,
+    retTy = NI1,
+    isPublic = false,
+    isExtern = false,
+    body = finalBody,
+    attributes = attrs
+  )
+}
+
 /// The synthesised equality function of the union whose object type is `t` (the heap pointer or the
 /// inline struct), for a TIR lowering that compares two unions (`LlvmTir.lowerUnionEq`).
 func ensureUnionEqOfType(ctx: in Ctx, t: in NType): String {
@@ -20890,6 +20936,12 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   if paramNames.count != envTys.count {
     return tirInstMiss(fsym, "6")
   }
+  // The instance's own TIR body is lowered under the name the AST copy would have (`ensureFnInst`), so an AST call site
+  // of the same instance reuses it; a body that does not lower leaves the AST copy to be made (#9370 item 3).
+  val tirIr = instIrName(pkg + "." + fd.name + "." + fd.params.count.toString(), envTys)
+  if instantiateTirBody(ctx, maps, fsym, decl, tirIr) {
+    return true
+  }
   val inst = ensureFnInst(ctx, pkg, fd, paramNames, envTys, 0)
   if maps.fnNames.containsKey(fsym) {
     return tirInstMiss(fsym, "7")
@@ -21339,6 +21391,8 @@ func lowerWithTuples(
             ensureUnionEqOfType(ctx, n.elemTy)
           } else if n.kind == "listEq" {
             ensureListEq(ctx, n.elemTy)
+          } else if n.kind == "valueEq" {
+            ensureValueEqOfType(ctx, n.elemTy)
           } else if n.kind == "mapKeyHash" {
             ensureMapKeyHash(ctx, n.elemTy)
           } else if n.kind == "mapKeyEq" {

@@ -1470,6 +1470,42 @@ func lowerMapEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val)
   Val(ty = NI1, value = NLocal(name = eq))
 }
 
+/// Whether `t` is a by-value record the lowering has a layout for (a generic instance included).
+func isByValueRecordTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match mapGet(c.env.recs, sym.id) { case Some(r) -> r.byValue; case None -> false }
+    case _ -> false
+  }
+}
+
+/// `a == b` and `a != b` on two by-value records the monomorphiser left as an `IoEq` (an instance whose field is a
+/// `Float`, which is not a plain compare, D172): both are spilled to stack slots and compared by the code generator's
+/// synthesised field-by-field equality (kind `valueEq`).
+func lowerValueEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, nt: in NType, a: in Val, b: in Val): Val {
+  val fn = match scanFnOf(c, "valueEq", ty, nt) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "an equality on " + renderTy(ty) + " not yet synthesised")
+  }
+  val sa = tmp(c)
+  c.allocas.add(NAlloca(dest = sa, ty = nt))
+  c.insns.add(NStore(ty = nt, value = a.value, ptr = NLocal(name = sa)))
+  val sb = tmp(c)
+  c.allocas.add(NAlloca(dest = sb, ty = nt))
+  c.insns.add(NStore(ty = nt, value = b.value, ptr = NLocal(name = sb)))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = asI8(c, NPtr(pointee = nt), NLocal(name = sa))))
+  args.add(NArg(ty = i8ptr(), value = asI8(c, NPtr(pointee = nt), NLocal(name = sb))))
+  val eq = callRt(c, fn, NI1, args)
+  match op {
+    case IoNeq -> {
+      val ne = tmp(c)
+      c.insns.add(NXor(dest = ne, ty = NI1, a = eq, b = NLitInt(v = 1i64, ty = NI1)))
+      Val(ty = NI1, value = NLocal(name = ne))
+    }
+    case _ -> Val(ty = NI1, value = eq)
+  }
+}
+
 /// An empty map whose keys are records, unions or arrays: `lyric_map_new_custom` over the hash and equality functions the
 /// code generator synthesises for the key type (`mapKeyHash`, `mapKeyEq`).
 func newStructuredKeyMapOf(c: in LCtx, mt: in NType, keyTy: in Ty, kv: in List[NType]): Val {
@@ -3480,6 +3516,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             lowerListEq(c, op, ins[0].ty, a, b)
           } else if isEqualityOp(op) and isMapTy(ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
             lowerMapEq(c, op, ins[0].ty, a, b)
+          } else if isEqualityOp(op) and isByValueRecordTy(c, ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
+            lowerValueEq(c, op, ins[0].ty, nt, a, b)
           } else if isStructN(nt) or isRefN(nt) {
             unsupported(c, "an operator on " + renderTy(ins[0].ty))
           } else if nTypeToIrString(a.ty) != nTypeToIrString(b.ty) {
