@@ -427,6 +427,29 @@ test "a returned integer literal in a function returning Long has the declared t
   }
 }
 
+func listLitElemTys(v: in Option[TExpr]): List[TirT.Ty] {
+  val tys: List[TirT.Ty] = newList()
+  match v {
+    case Some(e) -> match e.kind { case XListLit(es) -> { for x in es { tys.add(x.ty) } }; case _ -> () }
+    case None -> ()
+  }
+  tys
+}
+
+test "an integer literal in a slice literal of Longs is a Long (4b, JVM sweep)" {
+  val long = TirT.TPrim(kind = TPLong)
+  val s = buildFirstFn("package App\nfunc m(): slice[Long] { return [5000000000, 1] }\n")
+  assertEqualInt(s.diagnostics, 0, "slice: checks clean")
+  assertEqualInt(s.env.errors.count, 0, "slice: no I0002")
+  val st = listLitElemTys(firstReturnValue(s.body))
+  assertEqualInt(st.count, 2, "slice: two elements")
+  assertTrue(tyEq(st[0], long) and tyEq(st[1], long), "slice: every element is a Long")
+  val w = buildFirstFn("package App\nfunc m(x: Int): slice[Long] { return [5000000000, x] }\n")
+  assertEqualInt(w.env.errors.count, 0, "widened variable: no I0002")
+  val wt = listLitElemTys(firstReturnValue(w.body))
+  assertTrue(wt.count == 2 and tyEq(wt[1], long), "an Int variable element is widened to Long")
+}
+
 test "a named argument keeps its slot and a positional one takes the free slot" {
   val r = buildFirstFn("package App\nfunc m(): Int { k(a = 1, 2) }\nfunc k(a: Int, b: Int): Int { a }\n")
   assertEqualInt(r.diagnostics, 0, "checks clean")
