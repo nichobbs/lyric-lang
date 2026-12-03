@@ -1309,6 +1309,11 @@ lyric lint --manifest <lyric.toml>     # project mode: override manifest discove
 #        L007 package-private type in a pub signature
 # Exit codes: 0 = clean, 1 = errors (or warnings with --error-on-warning)
 
+# Internal compiler errors
+# An exception that escapes the compiler prints "lyric: internal compiler error" with the
+# exception type, message, inner chain and stack trace to stderr and exits 70 (EX_SOFTWARE).
+# That is a compiler bug: report it with the command line and the output.
+
 # Documentation
 lyric doc <file.l>                     # generate Markdown docs from doc comments + contracts
 lyric doc                              # project mode: generate docs/ for all project source files
@@ -1459,6 +1464,9 @@ lyric repl --verbose                   # REPL with diagnostic output on each eva
 # Tooling
 lyric --sdk-info                       # print SDK root, stdlib DLL path, and version information
 lyric public-api-diff <old.dll> <new.dll>  # diff pub surfaces, per package for multi-package DLLs; exits 0 (compatible) or 2 (breaking)
+lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the functions the typed IR covers from
+                                       # it and prints `msil via-TIR: N of M functions lowered from TIR` with each
+                                       # fallback's reason; --no-via-tir (LYRIC_MSIL_VIA_TIR=0) is the AST baseline
 ```
 
 ### CLI environment variables
