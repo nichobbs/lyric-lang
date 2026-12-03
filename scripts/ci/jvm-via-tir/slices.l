@@ -2,6 +2,7 @@
 package SlicesViaTirJvm
 
 import Std.Core
+import Std.Collections
 import Std.Console as Console
 
 record Bag {
@@ -104,6 +105,21 @@ func holdsSlice(): Int {
   t + h.v.length
 }
 
+func listToSlice(): Int {
+  val xs: List[Int] = newList()
+  xs.add(4)
+  xs.add(5)
+  val a = xs.toArray()
+  a.length * 10 + a[1]
+}
+
+func sliceToList(): Int {
+  val s: slice[Int] = [7, 8, 9]
+  val l = s.toList()
+  l.add(1)
+  l.count + l[0]
+}
+
 func main(): Int {
   Console.println(toString(sumSlice([1, 2, 3])))
   Console.println(toString(lengths()))
@@ -117,5 +133,7 @@ func main(): Int {
   Console.println(toString(empties()))
   Console.println(mixed())
   Console.println(toString(holdsSlice()))
+  Console.println(toString(listToSlice()))
+  Console.println(toString(sliceToList()))
   0
 }

@@ -1984,6 +1984,12 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     listCall(c, "contains", objectParams(1), JBoolean)
     return true
   }
+  if m == "toArray" and vals.count == 1 {
+    // A fresh `Object[]` of the boxed elements, the representation of a slice (D991).
+    lowerExpr(c, vals[0])
+    listCall(c, "toArray", newList(), objectArrayJvm())
+    return true
+  }
   if m == "removeAt" and vals.count == 2 {
     lowerExpr(c, vals[0])
     lowerExpr(c, vals[1])
@@ -2014,6 +2020,25 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
   if m == "length" and vals.count == 1 {
     lowerExpr(c, vals[0])
     emit(c, LArraylength)
+    return true
+  }
+  if m == "toList" and vals.count == 1 {
+    emit(c, LNew(className = "java/util/ArrayList"))
+    emit(c, LDup)
+    lowerExpr(c, vals[0])
+    emit(
+      c,
+      LInvokestatic(owner = "java/util/Arrays", name = "asList", params = [arr], ret = JRef(className = "java/util/List"))
+    )
+    emit(
+      c,
+      LInvokespecial(
+        owner = "java/util/ArrayList",
+        name = "<init>",
+        params = [JRef(className = "java/util/Collection")],
+        ret = JVoid
+      )
+    )
     return true
   }
   if m == "append" and vals.count == 2 {
