@@ -21,6 +21,7 @@ import Std.Core
 import Std.Collections
 import Std.Encoding as Encoding
 import Std.Environment as Environment
+import Std.Parse as Parse
 import Std.String as Str
 import Lyric.Lexer as Lex
 import Lyric.LlvmTypes
@@ -2059,11 +2060,37 @@ func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
   }
 }
 
+/// The subject the checker recorded for the value at `sp`.  A conversion the builder placed on a node whose span is
+/// wider than the value (a generic record's field, retyped at the context's instantiation, carries the
+/// construction's span) takes the one recorded site that span encloses.
 func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
   match mapGet(c.env.rangeSubjects, Lex.spanKey(sp)) {
-    case Some(s) -> s
-    case None -> "value@" + Lex.spanKey(sp) + " have " + Str.joinList(",", mapKeys(c.env.rangeSubjects))
+    case Some(s) -> return s
+    case None -> ()
   }
+  var found = "value"
+  var n = 0
+  for k in mapKeys(c.env.rangeSubjects) {
+    match Str.indexOf(k, ":") {
+      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
+        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
+          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
+            match mapGet(c.env.rangeSubjects, k) {
+              case Some(s) -> {
+                found = s
+                n = n + 1
+              }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if n == 1 { found } else { "value" }
 }
 
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
