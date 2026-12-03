@@ -736,6 +736,8 @@ record LCtx {
   closures: List[TirClosureDef]
   /// Lowering the body of an async function: a return completes the task and joins `coro.final`.
   coro: Bool = false
+  /// Non-empty while the alternatives of an or-pattern bind their shared locals: a local already declared keeps its slot.
+  reuseSlots: List[Bool] = newList()
   /// A protected member's `when:` guard: the body waits on the receiver's lock until it holds.
   barrier: Option[TExpr] = None
   /// A protected member of a type with a barrier: every exit wakes the waiting entries.
@@ -2042,7 +2044,11 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
       c,
       e.ty,
       v,
-      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) { e.span } else { inner.span }
+      if c.env.rangeSubjects.containsKey(Lex.spanKey(e.span)) {
+        e.span
+      } else {
+        inner.span
+      }
     )
     case _ -> unsupported(c, "a range check to " + renderTy(e.ty))
   }
@@ -2120,7 +2126,11 @@ func rangeSubjectOf(c: in LCtx, sp: in Lex.Span): String {
       case None -> ()
     }
   }
-  if n == 1 { found } else { "value" }
+  if n == 1 {
+    found
+  } else {
+    "value"
+  }
 }
 
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
@@ -2544,6 +2554,12 @@ func assignOp(k: in AssignKind): Option[IntrinsicOp] {
 }
 
 func declareSlot(c: in LCtx, d: in LocalDecl): Option[Slot] {
+  if c.reuseSlots.count > 0 {
+    match mapGet(c.slots, d.id.id) {
+      case Some(existing) -> match existing.ty { case NVoid -> return None; case _ -> return Some(value = existing) }
+      case None -> ()
+    }
+  }
   match tyToN(c.env, d.ty) {
     case None -> {
       c.problems.add("a local of type " + renderTyIn(c.env, d.ty))
@@ -3293,6 +3309,68 @@ func bindBorrowed(c: in LCtx, decl: in LocalDecl, v: in Val): Unit {
   }
 }
 
+/// The locals `pat` binds, each once (the alternatives of an or-pattern bind the same ones).
+func patDecls(pat: in TPat, acc: in List[LocalDecl]): Unit {
+  match pat.kind {
+    case TpBind(decl, inner) -> {
+      acc.add(decl)
+      match inner {
+        case Some(p) -> patDecls(p, acc)
+        case None -> ()
+      }
+    }
+    case TpCtor(_, args) -> {
+      for a in args {
+        patDecls(a, acc)
+      }
+    }
+    case TpRecord(_, fields) -> {
+      for fp in fields {
+        patDecls(fp.pat, acc)
+      }
+    }
+    case TpTuple(elems) -> {
+      for e in elems {
+        patDecls(e, acc)
+      }
+    }
+    case TpTypeTest(inner, _) -> patDecls(inner, acc)
+    case TpOr(alts) -> if alts.count > 0 { patDecls(alts[0], acc) }
+    case _ -> ()
+  }
+}
+
+/// Declare the slots an or-pattern's alternatives share, then run `bindAlt` for each alternative on its own block: the one
+/// whose test holds stores into the shared slots (the last needs no test: the arm's test said some alternative holds).
+func bindOrAlts(c: in LCtx, pat: in TPat, alts: in List[TPat], test: in (TPat) -> Val, bindAlt: in (TPat) -> Unit): Unit {
+  val decls: List[LocalDecl] = newList()
+  patDecls(pat, decls)
+  for d in decls {
+    val _ = declareSlot(c, d)
+  }
+  c.reuseSlots.add(true)
+  val doneL = newLabel(c, "or.done")
+  var i = 0
+  while i < alts.count {
+    if i == alts.count - 1 {
+      bindAlt(alts[i])
+      c.insns.add(NBr(label = doneL))
+    } else {
+      val t = test(alts[i])
+      val bindL = newLabel(c, "or.bind")
+      val nextL = newLabel(c, "or.next")
+      c.insns.add(NCondBr(cond = t.value, thenLabel = bindL, elseLabel = nextL))
+      startBlock(c, bindL)
+      bindAlt(alts[i])
+      c.insns.add(NBr(label = doneL))
+      startBlock(c, nextL)
+    }
+    i = i + 1
+  }
+  startBlock(c, doneL)
+  c.reuseSlots.removeAt(c.reuseSlots.count - 1)
+}
+
 /// Store the matched parts into the locals `pat` binds.
 func patBindU(c: in LCtx, u: in UnionScrut, pat: in TPat): Unit {
   match pat.kind {
@@ -3330,6 +3408,13 @@ func patBindU(c: in LCtx, u: in UnionScrut, pat: in TPat): Unit {
         }
       }
     }
+    case TpOr(alts) -> bindOrAlts(
+      c,
+      pat,
+      alts,
+      { alt: TPat -> patTestU(c, u, alt) },
+      { alt: TPat -> patBindU(c, u, alt) }
+    )
     case _ -> ()
   }
 }
@@ -4664,9 +4749,9 @@ func lowerBufferToSlice(c: in LCtx, arg: in TExpr, rty: in Ty): Val {
     case Some(x) -> x
     case None -> return unsupported(c, "toSlice of " + renderTy(arg.ty))
   }
-  val out = newListOf(c, rty)
-  if not isRefN(out.ty) {
-    return out
+  val dst = newListOf(c, rty)
+  if not isRefN(dst.ty) {
+    return dst
   }
   val b = borrow(c, lowerExpr(c, arg))
   val n = bufferLen64(c, bty, b.value)
@@ -4689,7 +4774,7 @@ func lowerBufferToSlice(c: in LCtx, arg: in TExpr, rty: in Ty): Val {
   val ev = tmp(c)
   c.insns.add(NLoad(dest = ev, ty = en, ptr = addr))
   val args: List[NArg] = newList()
-  args.add(NArg(ty = i8ptr(), value = listAsI8(c, out)))
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, dst)))
   args.add(NArg(ty = NI64, value = slotOf(c, Val(ty = en, value = NLocal(name = ev)))))
   callRtVoid(c, "lyric_list_push", args)
   popTemps(c)
@@ -4698,7 +4783,7 @@ func lowerBufferToSlice(c: in LCtx, arg: in TExpr, rty: in Ty): Val {
   c.insns.add(NStore(ty = NI64, value = NLocal(name = next), ptr = NLocal(name = slotName)))
   c.insns.add(NBr(label = condL))
   startBlock(c, endL)
-  out
+  dst
 }
 
 /// `toString` of an enum value: the text of its case name, picked by the ordinal.
@@ -6022,10 +6107,18 @@ func lowerBufferSetInList(
   val iv = match arrayIndexValue(c, ai, n, line) { case Some(x) -> x; case None -> return unitVal() }
   val wide = tmp(c)
   c.insns.add(NSExt(dest = wide, fromTy = NI32, value = iv, toTy = NI64))
-  val first = fromSlot(c, callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))), bty)
+  val first = fromSlot(
+    c,
+    callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))),
+    bty
+  )
   val i = bufferIndex64(c, bty, first.value, idx, line)
   val rhs = lowerExpr(c, value)
-  val cur0 = fromSlot(c, callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))), bty)
+  val cur0 = fromSlot(
+    c,
+    callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))),
+    bty
+  )
   val rcPtr = bufferGep(c, bty, cur0.value, 0, None)
   val rc = tmp(c)
   c.insns.add(NLoad(dest = rc, ty = NI32, ptr = rcPtr))
@@ -6045,7 +6138,11 @@ func lowerBufferSetInList(
   releaseRef(c, bty, NLocal(name = fresh))
   c.insns.add(NBr(label = writeL))
   startBlock(c, writeL)
-  val cur = fromSlot(c, callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))), bty)
+  val cur = fromSlot(
+    c,
+    callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide))),
+    bty
+  )
   val addr = bufferElemAddr(c, bty, cur.value, i)
   match assignOp(op) {
     case None -> c.insns.add(NStore(ty = en, value = rhs.value, ptr = addr))
@@ -6117,17 +6214,14 @@ func copyHeapArray(c: in LCtx, ty: in Ty, l: in Val): Val {
     c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = l.ty))
     return Val(ty = l.ty, value = NLocal(name = d), owned = true)
   }
-  val n = match heapArrayLen(ty) {
-    case Some(k) -> k
-    case None -> return unsupported(c, "a copy of " + renderTy(ty))
-  }
+  val n = match heapArrayLen(ty) { case Some(k) -> k; case None -> return unsupported(c, "a copy of " + renderTy(ty)) }
   val elN = match listElemN(c, ty) {
     case Some(x) -> x
     case None -> return unsupported(c, "a copy of " + renderTy(ty))
   }
-  val out = newListOf(c, ty)
-  if not isRefN(out.ty) {
-    return out
+  val dst = newListOf(c, ty)
+  if not isRefN(dst.ty) {
+    return dst
   }
   val slotName = "acopy" + toString(c.ticker.count + 1) + ".i"
   c.ticker.add(0)
@@ -6151,7 +6245,7 @@ func copyHeapArray(c: in LCtx, ty: in Ty, l: in Val): Val {
   val el = fromSlot(c, slot, elN)
   val cp = borrow(c, copyHeapArray(c, elTy, el))
   val args: List[NArg] = newList()
-  args.add(NArg(ty = i8ptr(), value = listAsI8(c, out)))
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, dst)))
   args.add(NArg(ty = NI64, value = slotOf(c, cp)))
   callRtVoid(c, "lyric_list_push", args)
   popTemps(c)
@@ -6160,7 +6254,7 @@ func copyHeapArray(c: in LCtx, ty: in Ty, l: in Val): Val {
   c.insns.add(NStore(ty = NI32, value = NLocal(name = next), ptr = NLocal(name = slotName)))
   c.insns.add(NBr(label = condL))
   startBlock(c, endL)
-  out
+  dst
 }
 
 /// `XZeroValue`: `var a: array[N, T]` without an initializer, which the checker allows only for an
@@ -8346,6 +8440,13 @@ func patBind(c: in LCtx, pat: in TPat, scrut: in Val): Unit {
         }
       }
     }
+    case TpOr(alts) -> bindOrAlts(
+      c,
+      pat,
+      alts,
+      { alt: TPat -> patTest(c, alt, scrut, pat.ty) },
+      { alt: TPat -> patBind(c, alt, scrut) }
+    )
     case _ -> ()
   }
 }
@@ -8393,6 +8494,27 @@ func patBindOwned(c: in LCtx, pat: in TPat, v: in Val): Unit {
               case Some(fv) -> patBindOwned(c, fp.pat, fv)
               case None -> ()
             }
+          }
+        }
+      }
+    }
+    case TpCtor(sym, args) -> match unionOfTy(c, pat.ty) {
+      case None -> c.problems.add("a case pattern on " + renderTy(pat.ty))
+      case Some(ul) -> match mapGet(c.env.cases, sym.id) {
+        case None -> c.problems.add(
+          "a pattern on a case outside the registered unions"
+        )
+        case Some(cr) -> {
+          val u = openUnion(c, ul, Val(ty = v.ty, value = v.value))
+          var i = 0
+          while i < args.count {
+            if patBinds(args[i]) {
+              match ul.cases[cr.index].fieldTys[i] {
+                case NVoid -> patBindOwned(c, args[i], unitVal())
+                case _ -> patBindOwned(c, args[i], loadCaseField(c, u, cr, i))
+              }
+            }
+            i = i + 1
           }
         }
       }
@@ -8465,12 +8587,6 @@ func lowerMatch(c: in LCtx, e: in TExpr, scrutE: in TExpr, arms: in List[TArm], 
   var i = 0
   while i < arms.count {
     val arm = arms[i]
-    if patBinds(arm.pat) {
-      match arm.pat.kind {
-        case TpOr(_) -> c.problems.add("an or-pattern that binds")
-        case _ -> ()
-      }
-    }
     val test = match us { case Some(u) -> patTestU(c, u, arm.pat); case None -> patTest(c, arm.pat, scrut, scrutE.ty) }
     val bindL = newLabel(c, "arm.bind")
     val nextL = newLabel(c, "arm.next")
@@ -8836,6 +8952,11 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
         discard(c, v)
       }
       case TpRecord(_, _) -> {
+        val v = lowerExpr(c, init)
+        patBindOwned(c, pat, v)
+        discard(c, v)
+      }
+      case TpCtor(_, _) -> {
         val v = lowerExpr(c, init)
         patBindOwned(c, pat, v)
         discard(c, v)
