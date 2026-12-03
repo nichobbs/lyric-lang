@@ -64,3 +64,5 @@ check_fixture overflow "8 of 8" '2147483647\n-2147483648\n-2147483648\n214748364
 check_fixture records "7 of 7" '7\n11\n0\npt@x\n8\n4\n2\n3\nother\n8\nexit 0\n'
 # Unions (D961): cases with and without payloads, `match` with bindings and guards, a record pattern in a case.
 check_fixture unions "5 of 5" '27\n20\n15\n0\nbig circle\ncircle\nsquare\nrect\ndot\nempty\n12\ntrue\nfalse\nexit 0\n'
+# Enums (D961): the cases as ordinals, `match` and `==`.
+check_fixture enums "4 of 4" 'red\ngreen\nred\ntrue\nfalse\ntrue\nexit 0\n'
