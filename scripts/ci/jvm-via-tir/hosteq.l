@@ -6,6 +6,7 @@ import Std.Core
 import Std.Console as Console
 
 extern type JInteger = "java.lang.Integer"
+
 extern type JStringBuilder = "java.lang.StringBuilder"
 
 func sameInt(a: in Int, b: in Int): Bool {
