@@ -20473,22 +20473,24 @@ func tirUnitMaps(
     // lowers from TIR.
     for rid in mapKeys(instIr) {
       match mapGet(instIr, rid) {
-        case Some(rir) -> for iid in mapKeys(ifaceInfoById) {
-          match mapGet(ifaceInfoById, iid) {
-            case Some(info) -> {
-              val k = rid.toString() + "|" + iid.toString()
-              if not ifaceVts.containsKey(k) {
-                if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
-                  ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
-                } else {
-                  match genericImplVtable(ctx, rir, info) {
-                    case Some(g) -> ifaceVts.add(k, g)
-                    case None -> ()
+        case Some(rir) -> {
+          for iid in mapKeys(ifaceInfoById) {
+            match mapGet(ifaceInfoById, iid) {
+              case Some(info) -> {
+                val k = rid.toString() + "|" + iid.toString()
+                if not ifaceVts.containsKey(k) {
+                  if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
+                    ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
+                  } else {
+                    match genericImplVtable(ctx, rir, info) {
+                      case Some(g) -> ifaceVts.add(k, g)
+                      case None -> ()
+                    }
                   }
                 }
               }
+              case None -> ()
             }
-            case None -> ()
           }
         }
         case None -> ()
@@ -20667,7 +20669,10 @@ func plainStringLiteral(e: in Expr): Option[String] {
 /// initialiser.
 func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
   match mv.init.kind {
-    case EParen(inner) -> foldedNegativeLiteral(ctx, ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg))
+    case EParen(inner) -> foldedNegativeLiteral(
+      ctx,
+      ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg)
+    )
     case EPrefix(op, operand) -> match op {
       case PreNeg -> {
         val scratch: List[NInsn] = newList()
