@@ -1,6 +1,6 @@
 # D991 - `slice[T]` is one JVM representation on the TIR path: `Object[]` of boxed elements (docs/70 phase 4b, slice 28)
 
-**Status:** accepted; implementation follows in the same series of PRs. Supersedes nothing; refines D1001 item 5 (generic bodies) only in that a slice of a generic element is no longer a reason to fall back.
+**Status:** accepted; implemented for the lowering of slice values (items 1, 2 and 4); item 3 (the host-array conversion at a host call) is not implemented yet and a slice at a host call stays a fallback. Supersedes nothing; refines D1001 item 5 (generic bodies) only in that a slice of a generic element is no longer a reason to fall back.
 
 ## Context
 
@@ -23,4 +23,4 @@ The TIR carries the type of every expression, so the lowering needs no hand-writ
 
 ## Tests
 
-`scripts/ci/jvm-via-tir/slices.l`, run both ways by `jvm-via-tir-e2e.sh` with every function lowered from TIR: literal, index read and write, `length`, `append`, `concat`, `slice`, `for` over `slice[String]`/`slice[Int]`/`slice[Long]`, a slice passed to and returned from an AST-path function (`collfallbacks.l` partner), a slice field, and `stringToUtfNBytes`.
+`scripts/ci/jvm-via-tir/slices.l`, run both ways by `jvm-via-tir-e2e.sh` with every function lowered from TIR: literal (including an empty one), index read, `length`, `append`, `concat`, `slice`, `for` over `slice[Int]`/`slice[Long]`/`slice[String]`/`slice[Bool]`, `slice[Double]`, a slice of slices, a slice field of a record and a slice passed to and returned from a function. Not covered yet: `stringToUtfNBytes` (a `slice[Byte]`, item 4) and a slice crossing into a function that stayed on the AST path (the boundary representation is the one the AST path already has, and the other fixtures that mix the two paths cover the call).

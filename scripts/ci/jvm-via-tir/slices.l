@@ -65,6 +65,32 @@ func bagTotal(b: in Bag): Int {
   sumSlice(b.items)
 }
 
+func nested(): Int {
+  val rows: slice[slice[Int]] = [[1, 2], [3, 4, 5]]
+  var t = 0
+  for r in rows {
+    t = t + r.length * 10 + r[0]
+  }
+  t
+}
+
+func empties(): Int {
+  val xs: slice[Int] = []
+  xs.length
+}
+
+func mixed(): String {
+  val ds: slice[Double] = [1.5, 2.5]
+  val bs: slice[Bool] = [true, false, true]
+  var n = 0
+  for b in bs {
+    if b {
+      n = n + 1
+    }
+  }
+  toString(ds[0] + ds[1]) + "/" + toString(n)
+}
+
 func main(): Int {
   Console.println(toString(sumSlice([1, 2, 3])))
   Console.println(toString(lengths()))
@@ -74,5 +100,8 @@ func main(): Int {
   Console.println(toString(grown()))
   Console.println(toString(middle()))
   Console.println(toString(bagTotal(makeBag())))
+  Console.println(toString(nested()))
+  Console.println(toString(empties()))
+  Console.println(mixed())
   0
 }
