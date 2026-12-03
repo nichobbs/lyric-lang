@@ -523,8 +523,14 @@ pub func tirBundledCensusLines(pkg: in String, c: in TirCensus): List[String] {
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
-  val externNote = if c.externs.count > 0 { " (" + toString(c.externs.count) + " extern wrappers emitted from their declarations)" } else { "" }
-  lines.add("jvm via-TIR: " + toString(c.lowered.count) + " of " + toString(total) + " functions lowered from TIR" + externNote)
+  val externNote = if c.externs.count > 0 {
+    " (" + toString(c.externs.count) + " extern wrappers emitted from their declarations)"
+  } else {
+    ""
+  }
+  lines.add(
+    "jvm via-TIR: " + toString(c.lowered.count) + " of " + toString(total) + " functions lowered from TIR" + externNote
+  )
   val counts: Map[String, Int] = newMap()
   val order: List[String] = newList()
   for f in c.fallbacks {
