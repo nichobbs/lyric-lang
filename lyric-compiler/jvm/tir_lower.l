@@ -3732,6 +3732,26 @@ func unboxOf(t: in JvmType): Option[(String, LInsn)] {
   }
 }
 
+/// The `Object` on the stack, taken as a slice (D991).  A slice a function lowered from TIR builds is an `Object[]`, but one
+/// the AST path builds from a bracket literal and keeps in an erased slot (a generic record's field, a type argument) is the
+/// `ArrayList` the literal is: a `List` is copied to an array, anything else is cast.
+func emitUneraseSlice(c: in LCtx): Unit {
+  val notList = freshLabel(c)
+  val done = freshLabel(c)
+  emit(c, LDup)
+  emit(c, LInstanceof(className = "java/util/List"))
+  emit(c, LIfeq(label = notList))
+  emit(c, LCheckcast(className = "java/util/List"))
+  emit(
+    c,
+    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objectArrayJvm(), argCount = 1)
+  )
+  emit(c, LGoto(label = done))
+  emit(c, LLabel(name = notList))
+  emit(c, LCheckcast(className = "[Ljava/lang/Object;"))
+  emit(c, LLabel(name = done))
+}
+
 /// The `Object` on the stack, taken as a value of JVM type `jt`: a primitive is checked and unboxed, a reference is cast.
 func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
   if rejectByteBox(c, jt) {
@@ -3744,7 +3764,7 @@ func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
     }
     case None -> match jt {
       case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
-      case JArray(_) -> emit(c, LCheckcast(className = "[Ljava/lang/Object;"))
+      case JArray(_) -> emitUneraseSlice(c)
       case _ -> ()
     }
   }

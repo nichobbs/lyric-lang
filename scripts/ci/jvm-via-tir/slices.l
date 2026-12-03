@@ -91,6 +91,19 @@ func mixed(): String {
   toString(ds[0] + ds[1]) + "/" + toString(n)
 }
 
+record Holder[T] {
+  v: T
+}
+
+func holdsSlice(): Int {
+  val h = Holder(v = [10, 20, 30])
+  var t = 0
+  for x in h.v {
+    t = t + x
+  }
+  t + h.v.length
+}
+
 func main(): Int {
   Console.println(toString(sumSlice([1, 2, 3])))
   Console.println(toString(lengths()))
@@ -103,5 +116,6 @@ func main(): Int {
   Console.println(toString(nested()))
   Console.println(toString(empties()))
   Console.println(mixed())
+  Console.println(toString(holdsSlice()))
   0
 }
