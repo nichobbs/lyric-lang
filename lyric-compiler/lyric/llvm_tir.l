@@ -4304,10 +4304,18 @@ func heapArrayElemCopy(c: in LCtx, recv: in TExpr, idx: in TExpr, copyIn: in Boo
   if copyIn {
     val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listI8, NI64, NLocal(name = wide)))
     val cur = fromSlot(c, slot, el)
-    if isRefN(el) {
-      retainRef(c, el, cur.value)
+    val elTy = elemTyOf(recv.ty)
+    if isHeapArray(c, elTy) {
+      // A row of an array of arrays is the callee's own copy (D179): the temporary holds a fresh list, not the row the
+      // array still holds, so neither sees the other's write during the call.
+      val fresh = copyHeapArray(c, elTy, cur)
+      c.insns.add(NStore(ty = el, value = fresh.value, ptr = NLocal(name = name)))
+    } else {
+      if isRefN(el) {
+        retainRef(c, el, cur.value)
+      }
+      c.insns.add(NStore(ty = el, value = cur.value, ptr = NLocal(name = name)))
     }
-    c.insns.add(NStore(ty = el, value = cur.value, ptr = NLocal(name = name)))
   } else {
     c.insns.add(NStore(ty = el, value = zeroOf(el), ptr = NLocal(name = name)))
   }
