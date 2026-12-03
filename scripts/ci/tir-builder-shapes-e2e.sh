@@ -2283,6 +2283,22 @@ func main(): Int {
 }
 LYRIC
 
+# A binary operator between an Int and a Long operand, on either side (#9078): the builder states the
+# widening on the narrower operand, so a backend never sees two operand types.
+check mixed_width_binary 0 <<'LYRIC'
+package Shapes13
+
+func main(): Int {
+  val i: Int = 2147483647
+  val l: Long = 1i64
+  val a = i + l
+  val b = l + i
+  val c = l < i
+  if a == 2147483648i64 and b == 2147483648i64 and c == true { return 0 }
+  return 1
+}
+LYRIC
+
 # A match arm of a type from a package the file does not import joined with an open `newList()` (D769): the
 # checker spells the join's type by its package (`Rep.A.Prop`), which the builder resolves without the
 # file's import rule, as a spelling the checker made and no source of the file's.
