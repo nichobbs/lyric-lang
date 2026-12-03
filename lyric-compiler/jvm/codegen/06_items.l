@@ -1307,7 +1307,6 @@ func tirEnvOfPackage(
     global = { name: String -> mapGet(moduleVals, name) },
     isEnum = { cls: String -> enumClasses.containsKey(cls) },
     isInterface = { cls: String -> ifaceClasses.containsKey(cls) },
-    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) },
     hostMember = { fqn: String, name: String, kind: Int, argTys: List[JvmType] ->
       match loadClass(autoFfi, fqn) {
         case None -> noHostMember()
@@ -1345,7 +1344,8 @@ func tirEnvOfPackage(
           }
         }
       }
-    }
+    },
+    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }

@@ -102,6 +102,8 @@ check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23\n44\n200\n'
 # `List` values (D949): `newList`, `add`, `set`, `removeAt`, `contains`, `count`, indexing, assignment to an index, `for`.
 check_fixture lists "9 of 9" '5\n20\n0\n99\n20\na,bc,\nx\n12\n'
+# A `List` with a reserved capacity and `clear` (D1052).
+check_fixture listcap "4 of 4" '4\n4\n0\n0\n'
 # `Map` values (D981): `newMap`, `add`, `containsKey`, `remove`, `count`, indexing and assignment to an index.
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.

@@ -1997,6 +1997,11 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     listCall(c, "contains", objectParams(1), JBoolean)
     return true
   }
+  if m == "clear" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    listCall(c, "clear", newList(), JVoid)
+    return true
+  }
   if m == "removeAt" and vals.count == 2 {
     lowerExpr(c, vals[0])
     lowerExpr(c, vals[1])
@@ -3385,6 +3390,18 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if args.count == 1 and isStdFn(c, sym, "Std.CollectionsHost", "newListWithCapacity") {
+        match args[0] {
+          case TArgIn(cap) -> {
+            emit(c, LNew(className = "java/util/ArrayList"))
+            emit(c, LDup)
+            lowerExpr(c, cap)
+            emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+          }
+          case _ -> fail(c, "an out or inout capacity")
+        }
         return
       }
       if typeArgs.count > 0 {
