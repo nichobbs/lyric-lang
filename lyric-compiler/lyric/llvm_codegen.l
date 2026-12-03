@@ -9005,11 +9005,27 @@ func recDtorName(ri: in NRecInfo): String {
 func recHasNoDefaults(ri: in NRecInfo): Bool {
   for d in ri.fieldDefaults {
     match d {
-      case Some(_) -> return false
+      case Some(e) -> if not isSynthArrayZero(e) { return false }
       case None -> ()
     }
   }
   true
+}
+
+/// The default `lowerArrays` gives an array field the source left without one: a call of the array-fill intrinsic, so the
+/// field is zero-filled like the zero value of its type.
+func isSynthArrayZero(e: in Expr): Bool {
+  match e.kind {
+    case ECall(fn, _) -> match fn.kind {
+      case ETypeApp(f, _) -> match f.kind {
+        case EPath(p) -> p.segments.count == 1 and
+          p.segments[0] == arrayFillIntrinsic()
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 func recHasRefFields(ri: in NRecInfo): Bool {
@@ -15187,6 +15203,52 @@ func lowerMapEq(ctx: in Ctx, insns: in List[NInsn], valTy: in NType, a: in NVal,
   NVal(ty = NI1, value = NLocal(name = ne))
 }
 
+/// `i1 <name>(i8* a, i8* b)` over two by-value values of type `t` (a record or an inline array), compared field by field
+/// under `emitValueEqN`'s rules (D172: a `Float` is equal when `==` holds or both are `NaN`).  For a TIR lowering that
+/// compares two by-value records the monomorphiser left as an `==` (`LlvmTir.lowerValueEq`).
+func ensureValueEqOfType(ctx: in Ctx, t: in NType): String {
+  val fnName = "__value.eq." + mangleNTypeArg(t)
+  if not ctx.unionEqFns.containsKey(fnName) {
+    ctx.unionEqFns.add(fnName, true)
+    ctx.moduleFns.add(synthValueEq(ctx, t, fnName))
+  }
+  fnName
+}
+
+func synthValueEq(mctx: in Ctx, t: in NType, fnName: in String): NFunc {
+  val ctx = freshFnCtx(mctx, mctx.mainPkg, NI1)
+  val body: List[NInsn] = newList()
+  body.add(NLabel(name = "entry"))
+  val p8 = NPtr(pointee = NI8)
+  body.add(NBitcast(dest = "pa", fromTy = p8, value = NLocal(name = "ra"), toTy = NPtr(pointee = t)))
+  body.add(NBitcast(dest = "pb", fromTy = p8, value = NLocal(name = "rb"), toTy = NPtr(pointee = t)))
+  body.add(NLoad(dest = "va", ty = t, ptr = NLocal(name = "pa")))
+  body.add(NLoad(dest = "vb", ty = t, ptr = NLocal(name = "pb")))
+  val eq = emitValueEqN(ctx, body, t, "va", "vb")
+  body.add(NRet(ty = NI1, value = NLocal(name = eq)))
+  val params: List[NParam] = newList()
+  params.add(NParam(name = "ra", ty = p8))
+  params.add(NParam(name = "rb", ty = p8))
+  val attrs: List[String] = newList()
+  val finalBody: List[NInsn] = newList()
+  finalBody.add(NLabel(name = "entry"))
+  appendInsns(finalBody, ctx.allocas)
+  var bi = 1
+  while bi < body.count {
+    finalBody.add(body[bi])
+    bi = bi + 1
+  }
+  NFunc(
+    name = fnName,
+    params = params,
+    retTy = NI1,
+    isPublic = false,
+    isExtern = false,
+    body = finalBody,
+    attributes = attrs
+  )
+}
+
 /// The synthesised equality function of the union whose object type is `t` (the heap pointer or the
 /// inline struct), for a TIR lowering that compares two unions (`LlvmTir.lowerUnionEq`).
 func ensureUnionEqOfType(ctx: in Ctx, t: in NType): String {
@@ -19444,6 +19506,19 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
       case Some(n) -> Some(value = listNType(ctx, n))
       case None -> None
     }
+    // `array[N, T]` at a known length is the inline array `[N x T]` when its element is held by value and the list
+    // the AST path uses otherwise (`LlvmTir.arrayType`).
+    case Tir.TArray(len, el) -> match len {
+      case Tir.ALKnown(k) -> match tirInstArg(ctx, known, el) {
+        case Some(n) -> if LlvmTir.tirInlineElemOk(n) {
+          Some(value = NArray(elem = n, size = k))
+        } else {
+          Some(value = listNType(ctx, n))
+        }
+        case None -> None
+      }
+      case _ -> None
+    }
     case Tir.TNamed(bs, bargs) -> {
       // The built-in `buffer[T]` (D185): a counted block registered per element type.
       if bs.id == -2 and bargs.count == 1 {
@@ -19505,6 +19580,17 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
       case None -> LlvmTir.tirInstArgN(ctx.tirKnownAll, t)
     }
   }
+}
+
+/// Whether the function `name` of `pkg` is one the TIR lowering replaces by name (`LlvmTir.lowerCollectionIntrinsic`): the
+/// collection constructors and the map snapshot, size and lookup accessors, whose Lyric bodies the native backend does not
+/// lower.  The one table both the per-unit and the instance registration read.
+func tirCollectionIntrinsic(pkg: in String, name: in String): Bool {
+  if pkg == "Std.CollectionsHost" {
+    return name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "dictGetKeys" or
+      name == "dictGetValues"
+  }
+  pkg == "Std.Collections" and (name == "mapKeys" or name == "mapValues" or name == "mapGet" or name == "mapSize")
 }
 
 /// The code generator's key of the specialisation of the value-generic type `gkey` (`Pkg.Ring`) at `lens`:
@@ -19646,7 +19732,8 @@ func registerTirInstances(
                 fieldTys = ri.fieldTys,
                 byValue = ri.byValue,
                 dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
-                zeroBits = ri.byValue and recHasNoDefaults(ri)
+                zeroBits = ri.byValue and recHasNoDefaults(ri),
+                noDefaults = recHasNoDefaults(ri)
               )
               recs.add(ii.inst.id, lay)
               known.add(ii.inst.id, lay.ty)
@@ -19918,10 +20005,7 @@ func registerTirInstanceFns(
             case Some(b) -> if b > sep + 2 {
               val bare = Str.substring(key, sep + 2, b - sep - 2)
               val ipkg = Str.substring(key, 0, sep)
-              if ipkg == "Std.CollectionsHost" and (bare == "newList" or bare == "newListWithCapacity" or bare == "newMap") {
-                intrinsics.add(f.sym.id, bare)
-              }
-              if ipkg == "Std.Collections" and (bare == "mapKeys" or bare == "mapValues" or bare == "mapGet" or bare == "mapSize") {
+              if tirCollectionIntrinsic(ipkg, bare) {
                 intrinsics.add(f.sym.id, bare)
               }
               if not Str.contains(bare, "::") and not f.isAsync {
@@ -20175,10 +20259,7 @@ func tirUnitMaps(
       case None -> ()
       case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
         case Some(n) -> {
-          if n.pkg == "Std.CollectionsHost" and (n.name == "newList" or n.name == "newListWithCapacity" or n.name == "newMap") {
-            intrinsics.add(id, n.name)
-          }
-          if n.pkg == "Std.Collections" and (n.name == "mapKeys" or n.name == "mapValues") {
+          if tirCollectionIntrinsic(n.pkg, n.name) {
             intrinsics.add(id, n.name)
           }
         }
@@ -20232,6 +20313,7 @@ func tirUnitMaps(
                       byValue = ri.byValue,
                       dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
                       zeroBits = ri.byValue and recHasNoDefaults(ri),
+                      noDefaults = recHasNoDefaults(ri),
                       identityEq = not ri.byValue and not ctx.heapValueRecords.containsKey(ri.irName),
                       valueBoxTy = if ri.byValue and recImplementsInterface(ctx, ri.irName) {
                         byValueBoxType(ctx, recPtrType(ri))
@@ -20954,6 +21036,12 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   if paramNames.count != envTys.count {
     return tirInstMiss(fsym, "6")
   }
+  // The instance's own TIR body is lowered under the name the AST copy would have (`ensureFnInst`), so an AST call site
+  // of the same instance reuses it; a body that does not lower leaves the AST copy to be made (#9370 item 3).
+  val tirIr = instIrName(pkg + "." + fd.name + "." + fd.params.count.toString(), envTys)
+  if instantiateTirBody(ctx, maps, fsym, decl, tirIr) {
+    return true
+  }
   val inst = ensureFnInst(ctx, pkg, fd, paramNames, envTys, 0)
   if maps.fnNames.containsKey(fsym) {
     return tirInstMiss(fsym, "7")
@@ -21408,6 +21496,12 @@ func lowerWithTuples(
             ensureUnionEqOfType(ctx, n.elemTy)
           } else if n.kind == "listEq" {
             ensureListEq(ctx, n.elemTy)
+          } else if n.kind == "valueEq" {
+            ensureValueEqOfType(ctx, n.elemTy)
+          } else if n.kind == "mapKeyHash" {
+            ensureMapKeyHash(ctx, n.elemTy)
+          } else if n.kind == "mapKeyEq" {
+            ensureMapKeyEq(ctx, n.elemTy)
           } else if n.kind == "remove" {
             ensureListRemoveValue(ctx, n.elemTy)
           } else if n.kind == "lastIndexOf" {

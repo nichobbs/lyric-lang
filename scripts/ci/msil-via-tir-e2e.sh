@@ -60,3 +60,11 @@ check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n600000000
 check_fixture strings "8 of 8" 'Hello, world\nabab\nneg\nzero\npos\nfirst\nsecond\nother\n-1\n0\n1\nneg,zero,pos,\nhey!\ntrue\nfalse\nx\ntrue\n\nexit 0\n'
 # D163: checked arithmetic on Int and Long, the boundary values that do not overflow, then an uncaught overflow.
 check_fixture overflow "8 of 8" '2147483647\n-2147483648\n-2147483648\n2147483647\n2147395600\n-2147483648\n-2147483648\n-2147483647\n9223372036854775807\n-9223372036854775808\n9223372030926249001\n-9223372036854775808\n-9223372036854775807\n-9223372036854775808\nexit 134\n'
+# Records (D961): construction with defaults, field reads, nested records and `.copy`.
+check_fixture records "7 of 7" '7\n11\n0\npt@x\n8\n4\n2\n3\nother\n8\nexit 0\n'
+# Unions (D961): cases with and without payloads, `match` with bindings and guards, a record pattern in a case.
+check_fixture unions "5 of 5" '27\n20\n15\n0\nbig circle\ncircle\nsquare\nrect\ndot\nempty\n12\ntrue\nfalse\nexit 0\n'
+# Enums (D961): the cases as ordinals, `match` and `==`.
+check_fixture enums "4 of 4" 'red\ngreen\nred\ntrue\nfalse\ntrue\nexit 0\n'
+# Calls of functions of the bundled standard library (D961).
+check_fixture xpkg "3 of 3" 'a/b\n9\n4\nexit 0\n'
