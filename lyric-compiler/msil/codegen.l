@@ -42,6 +42,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
+import Lyric.Tir.{TSymEntry}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -36898,6 +36899,181 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case None -> ()
         }
       }
+      val records: Map[Int, TirLower.TirRecord] = newMap()
+      for en in unit.pkg.symbols {
+        if en.isRecord and en.typeParamCount == 0 {
+          match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName {
+                val className = pkgName + "." + tn.name
+                val fields: List[TirLower.TirField] = newList()
+                var complete = cctx.recordCtorTokens.containsKey(className)
+                for f in en.fields {
+                  val fk = className + "/" + f.name
+                  match mapGet(cctx.fieldTokens, fk) {
+                    case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                      case Some(mt) -> fields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
+                      case None -> {
+                        complete = false
+                      }
+                    }
+                    case None -> {
+                      complete = false
+                    }
+                  }
+                }
+                if complete {
+                  match mapGet(cctx.recordCtorTokens, className) {
+                    case Some(ctor) -> records.add(
+                      en.sym.id,
+                      TirLower.TirRecord(className = className, ctor = ctor, fields = fields)
+                    )
+                    case None -> ()
+                  }
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+      val unions: Map[Int, String] = newMap()
+      val tirCases: Map[Int, TirLower.TirCase] = newMap()
+      val enums: Map[Int, Bool] = newMap()
+      val enumCaseOrds: Map[Int, Int] = newMap()
+      val entryOf: Map[Int, TSymEntry] = newMap()
+      for en in unit.pkg.symbols {
+        entryOf.add(en.sym.id, en)
+      }
+      for uid in mapKeys(unit.cases) {
+        match mapGet(entryOf, uid) {
+          case Some(uen) -> match mapGet(unit.names, uid) {
+            case Some(ukey) -> match TirLower.tirTypeKey(ukey) {
+              case Some(un) -> if un.pkg == pkgName and uen.typeParamCount == 0 {
+                val unionFqn = pkgName + "." + un.name
+                var unionOk = true
+                val built: Map[Int, TirLower.TirCase] = newMap()
+                match mapGet(unit.cases, uid) {
+                  case Some(csyms) -> {
+                    for cs in csyms {
+                      match mapGet(unit.names, cs.id) {
+                        case Some(ckey) -> match TirLower.tirCaseName(ckey) {
+                          case Some(cn) -> {
+                            val caseFqn = unionFqn + "_" + cn
+                            val cfields: List[TirLower.TirField] = newList()
+                            match mapGet(entryOf, cs.id) {
+                              case Some(cen) -> {
+                                var fi = 0
+                                for f in cen.fields {
+                                  val k1 = caseFqn + "/" + f.name
+                                  val k2 = caseFqn + "/field" + toString(fi)
+                                  val key = if cctx.fieldTokens.containsKey(k1) { k1 } else { k2 }
+                                  match mapGet(cctx.fieldTokens, key) {
+                                    case Some(tok) -> match mapGet(cctx.fieldMsilTypes, key) {
+                                      case Some(mt) -> cfields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
+                                      case None -> {
+                                        unionOk = false
+                                      }
+                                    }
+                                    case None -> {
+                                      unionOk = false
+                                    }
+                                  }
+                                  fi = fi + 1
+                                }
+                              }
+                              case None -> {
+                                unionOk = false
+                              }
+                            }
+                            match mapGet(cctx.recordCtorTokens, caseFqn) {
+                              case Some(ctor) -> {
+                                val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
+                                built.add(cs.id, TirLower.TirCase(className = caseFqn, unionClass = unionFqn, ctor = ctor, instanceTok = single, fields = cfields))
+                              }
+                              case None -> {
+                                unionOk = false
+                              }
+                            }
+                          }
+                          case None -> {
+                            unionOk = false
+                          }
+                        }
+                        case None -> {
+                          unionOk = false
+                        }
+                      }
+                    }
+                  }
+                  case None -> {
+                    unionOk = false
+                  }
+                }
+                if not unionOk {
+                  // An enum has no case classes: its cases are ordinals, in declaration order.
+                  var enumOk = true
+                  var ord = 0
+                  val ords: Map[Int, Int] = newMap()
+                  match mapGet(unit.cases, uid) {
+                    case Some(csyms) -> {
+                      for cs in csyms {
+                        match mapGet(unit.names, cs.id) {
+                          case Some(ckey) -> match TirLower.tirCaseName(ckey) {
+                            case Some(cn) -> match mapGet(cctx.enumCaseOrdinalsByPkgType, pkgName + "::" + un.name + "." + cn) {
+                              case Some(o) -> {
+                                if o != ord {
+                                  enumOk = false
+                                }
+                                ords.add(cs.id, o)
+                              }
+                              case None -> {
+                                enumOk = false
+                              }
+                            }
+                            case None -> {
+                              enumOk = false
+                            }
+                          }
+                          case None -> {
+                            enumOk = false
+                          }
+                        }
+                        ord = ord + 1
+                      }
+                    }
+                    case None -> {
+                      enumOk = false
+                    }
+                  }
+                  if enumOk {
+                    enums.add(uid, true)
+                    for ek in mapKeys(ords) {
+                      match mapGet(ords, ek) {
+                        case Some(o) -> enumCaseOrds.add(ek, o)
+                        case None -> ()
+                      }
+                    }
+                  }
+                }
+                if unionOk {
+                  unions.add(uid, unionFqn)
+                  for bk in mapKeys(built) {
+                    match mapGet(built, bk) {
+                      case Some(bc) -> tirCases.add(bk, bc)
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
       val env = TirLower.TirLowerEnv(
         pkg = pkgName,
         callees = callees,
@@ -36916,7 +37092,33 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         keys = unit.names,
         keyOf = unit.keyOf,
         contractsElaborated = unit.contractsElaborated,
-        checkedArith = unit.checkedArith
+        checkedArith = unit.checkedArith,
+        records = records,
+        unions = unions,
+        cases = tirCases,
+        enums = enums,
+        enumCases = enumCaseOrds,
+        externCallee = { id: Int ->
+          match unit.keyOf(id) {
+            case Some(key) -> match TirLower.tirTopLevelFn(key) {
+              case Some(n) -> {
+                val reg = n.pkg + "." + n.name + "/" + toString(n.arity)
+                match mapGet(cctx.funcTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
+                    case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
+                      case Some(rt) -> Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+                      case None -> None
+                    }
+                    case None -> None
+                  }
+                  case None -> None
+                }
+              }
+              case None -> None
+            }
+            case None -> None
+          }
+        }
       )
       cctx.tirEnvs.add(pkgName, env)
       env
