@@ -2114,7 +2114,8 @@ task until it completes, and spawned tasks genuinely interleave under
 the runtime's cooperative scheduler (the async leaves inside an async
 body: `Std.Time.sleepMillis` suspends only the calling task, and
 `Std.Process.runCapture` captures its subprocess without blocking the
-other tasks, D-N-023).
+other tasks, D-N-023; an in-coroutine call is a call of the
+`Std.Process.runCaptureAsync` twin, D1041).
 `scope { }` is a lexical block whose ARC releases and `defer` blocks
 run at scope exit. Of the guarantees above, completion-before-exit
 holds when every spawned task is awaited (the compiler rejects a task
@@ -3666,7 +3667,7 @@ The bootstrap formatter works directly from the parsed AST; it does not require 
 - Opening brace `{` is inline when there are no contract or where clauses; on its own line when they are present.
 - One blank line between top-level items.
 - Contract clauses (`requires:`, `ensures:`, `invariant:`) each on their own line, indented 2 spaces under the function signature.
-- A brace lambda with no parameters is written `{ -> e }`; the equivalent `{ () -> e }` is rewritten to it. A non-empty parameter list keeps the spelling it was written in, with or without parentheses.
+- A brace lambda with no parameters is written `{ -> e }`; the equivalent `{ () -> e }` and the arrowless `{ e }` are rewritten to it (#8200, #9622). A non-empty parameter list keeps the spelling it was written in, with or without parentheses.
 - A `forall`/`exists` body keeps the form it was written in: in braces (`forall (k: Byte) { e }`), bare (`forall (k: Byte) e`), or after `implies`, bare or in braces (`forall (k: Byte) where g implies e`, `forall (k: Byte) where g implies { e }`, #8322). A body too long for the line goes on the lines below the binders, after `implies` for that form (#8305).
 - Trailing newline; no trailing whitespace per line.
 

@@ -145,6 +145,9 @@ pub func emptyTirLowerEnv(): TirLowerEnv {
 pub record TirCensus {
   lowered: List[String]
   fallbacks: List[String]
+  /// The `@externTarget` functions, whose wrapper the code generator emits from the declaration (it names a host member
+  /// and has no expression to lower): neither lowered from TIR nor a fallback.
+  externs: List[String] = newList()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -520,7 +523,14 @@ pub func tirBundledCensusLines(pkg: in String, c: in TirCensus): List[String] {
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
-  lines.add("jvm via-TIR: " + toString(c.lowered.count) + " of " + toString(total) + " functions lowered from TIR")
+  val externNote = if c.externs.count > 0 {
+    " (" + toString(c.externs.count) + " extern wrappers emitted from their declarations)"
+  } else {
+    ""
+  }
+  lines.add(
+    "jvm via-TIR: " + toString(c.lowered.count) + " of " + toString(total) + " functions lowered from TIR" + externNote
+  )
   val counts: Map[String, Int] = newMap()
   val order: List[String] = newList()
   for f in c.fallbacks {
@@ -2137,12 +2147,8 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       case TSlice(_) -> {
         lowerExpr(c, recv)
         lowerExpr(c, idx)
-        // Unlike a `List` read, the builder does not wrap a slice read in `CvUnerase`: the element is unboxed or cast here.
+        // The element is left as the `Object` it is: the erasure pass wraps the read in `CvUnerase`, which casts it.
         emit(c, LAaload)
-        match jvmTyOf(c.env, e.ty) {
-          case Some(jt) -> emitUnerase(c, jt)
-          case None -> fail(c, "an element of type " + showTy(c.env, e.ty))
-        }
       }
       case _ -> fail(c, "an index of " + showTy(c.env, recv.ty))
     }
@@ -5301,6 +5307,11 @@ pub func lowerTirFunctionAs(
       maxLocals = c.nextSlot[0]
     )
   )
+}
+
+/// Counts a function whose wrapper is emitted from its `@externTarget` declaration, which the TIR seam does not lower.
+pub func tirNoteExtern(unit: in TirUnitInput, name: in String): Unit {
+  unit.census.externs.add(name)
 }
 
 func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Option[LFunc] {
