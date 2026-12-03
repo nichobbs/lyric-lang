@@ -1229,8 +1229,17 @@ func noHostMember(): Option[TirLower.TirHostMember] {
   None
 }
 
-func noHostField(): Option[TirLower.TirHostField] {
-  None
+/// A public field of the host class `fqn` as the JDK metadata gives it, looked up on the class and its superclasses.
+func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Option[TirLower.TirHostField] {
+  match loadClass(autoFfi, fqn) {
+    case None -> None
+    case Some(ci) -> match findHostField(autoFfi, ci, name) {
+      case None -> None
+      case Some(f) -> Some(
+        value = TirLower.TirHostField(owner = ci.binaryName, ty = descStrToJvmType(f.descriptor), isStatic = f.isStatic)
+      )
+    }
+  }
 }
 
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
@@ -1298,21 +1307,7 @@ func tirEnvOfPackage(
     global = { name: String -> mapGet(moduleVals, name) },
     isEnum = { cls: String -> enumClasses.containsKey(cls) },
     isInterface = { cls: String -> ifaceClasses.containsKey(cls) },
-    hostField = { fqn: String, name: String ->
-      match loadClass(autoFfi, fqn) {
-        case None -> noHostField()
-        case Some(ci) -> match findHostField(autoFfi, ci, name) {
-          case None -> noHostField()
-          case Some(f) -> Some(
-            value = TirLower.TirHostField(
-              owner = ci.binaryName,
-              ty = descStrToJvmType(f.descriptor),
-              isStatic = f.isStatic
-            )
-          )
-        }
-      }
-    },
+    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) },
     hostMember = { fqn: String, name: String, kind: Int, argTys: List[JvmType] ->
       match loadClass(autoFfi, fqn) {
         case None -> noHostMember()
