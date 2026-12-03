@@ -3778,7 +3778,13 @@ func emitUneraseSlice(c: in LCtx): Unit {
   emit(c, LCheckcast(className = "java/util/List"))
   emit(
     c,
-    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objectArrayJvm(), argCount = 1)
+    LInvokeinterface(
+      owner = "java/util/List",
+      name = "toArray",
+      params = newList(),
+      ret = objectArrayJvm(),
+      argCount = 1
+    )
   )
   emit(c, LGoto(label = done))
   emit(c, LLabel(name = notList))
