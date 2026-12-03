@@ -46,6 +46,8 @@ pub record TirTokens {
   objectStaticEquals: Int
   stringCompareOrdinal: Int
   exceptionCtor: Int
+  /// The TypeRef token of `System.Exception`, the type every `catch` clause names.
+  exceptionType: Int
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -262,6 +264,8 @@ record LoopLabels {
   label: Option[String]
   breakLabel: Int
   continueLabel: Int
+  /// The protected-region depth the loop was entered at: a jump out of a deeper region must `leave`.
+  tryDepth: Int
 }
 
 record LCtx {
@@ -283,6 +287,12 @@ record LCtx {
   dead: List[Bool]
   /// The labels some emitted jump targets.
   targets: Map[Int, Bool]
+  /// How many protected regions (try bodies, catch handlers) enclose the code being lowered.
+  tryDepth: List[Int]
+  /// The local a `return` inside a protected region stashes its value in (-1: none yet).
+  retSlot: List[Int]
+  /// The function epilogue label a `return` inside a protected region leaves to (-1: none yet).
+  epilogue: List[Int]
 }
 
 func fail(c: in LCtx, reason: in String): Unit {
@@ -315,6 +325,10 @@ func emit(c: in LCtx, i: in MInsn): Unit {
       c.dead[0] = true
     }
     case MBr(l) -> {
+      target(c, l)
+      c.dead[0] = true
+    }
+    case MLeave(l) -> {
       target(c, l)
       c.dead[0] = true
     }
@@ -380,6 +394,7 @@ pub func msilOfTy(t: in Ty): Option[MsilType] {
       case _ -> None
     }
     case TNever -> Some(value = MVoid)
+    case TException -> Some(value = MObject)
     case _ -> None
   }
 }
@@ -745,10 +760,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     fail(c, "a malformed binary operator")
     return
   }
-  val isEnum = match vals[0].ty {
-    case TNamed(sym, _) -> c.env.enums.containsKey(sym.id)
-    case _ -> false
-  }
+  val isEnum = match vals[0].ty { case TNamed(sym, _) -> c.env.enums.containsKey(sym.id); case _ -> false }
   if isEnum and tyEq(vals[0].ty, vals[1].ty) {
     match op {
       case IoEq -> {
@@ -1488,7 +1500,7 @@ func lowerForRange(
   val head = freshLabel(c)
   val cont = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont))
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont, tryDepth = c.tryDepth[0]))
   emitBackLabel(c, head)
   emit(c, MLdloc(slot = counter))
   emit(c, MLdloc(slot = bound))
@@ -1529,6 +1541,157 @@ func lowerForRange(
   c.dead[0] = true
   emit(c, MLabel(id = done))
   c.loops.removeAt(c.loops.count - 1)
+}
+
+/// A jump to `label` of a loop entered at region depth `loopDepth`: `leave` out of a deeper protected region, else `br`.
+func emitJump(c: in LCtx, label: in Int, loopDepth: in Int): Unit {
+  if c.tryDepth[0] > loopDepth {
+    emit(c, MLeave(label = label))
+  } else {
+    emit(c, MBr(label = label))
+  }
+}
+
+/// Places a handler's first label: control enters it from the CLR's unwinder, whatever precedes it.
+func beginHandler(c: in LCtx, label: in Int): Unit {
+  emit(c, MLabel(id = label))
+  c.dead[0] = false
+}
+
+func leaveTo(c: in LCtx, label: in Int): Unit {
+  if not isDead(c) {
+    emit(c, MLeave(label = label))
+  }
+}
+
+/// `finally` handler [start, end) over the try region starting at `tryStart`.
+func lowerFinallyHandler(c: in LCtx, tryStart: in Int, fb: in TExpr): Unit {
+  val finStart = freshLabel(c)
+  val finEnd = freshLabel(c)
+  beginHandler(c, finStart)
+  lowerExpr(c, fb)
+  popValue(c, fb.ty)
+  emit(c, MEndfinally)
+  c.dead[0] = true
+  emit(c, MLabel(id = finEnd))
+  emit(
+    c,
+    MEHClause(
+      flags = 2,
+      tryStart = tryStart,
+      tryEnd = finStart,
+      handlerStart = finStart,
+      handlerEnd = finEnd,
+      catchToken = 0
+    )
+  )
+}
+
+func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], fin: in Option[TExpr]): Unit {
+  val hasFin = match fin { case Some(_) -> true; case None -> false }
+  if catches.count == 0 and not hasFin {
+    lowerExpr(c, body)
+    popValue(c, body.ty)
+    return
+  }
+  val tryStart = freshLabel(c)
+  val after = freshLabel(c)
+  val tryEnd = freshLabel(c)
+  emit(c, MLabel(id = tryStart))
+  c.tryDepth[0] = c.tryDepth[0] + 1
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  c.tryDepth[0] = c.tryDepth[0] - 1
+  leaveTo(c, after)
+  emit(c, MLabel(id = tryEnd))
+  for k in catches {
+    val hStart = freshLabel(c)
+    val hEnd = freshLabel(c)
+    beginHandler(c, hStart)
+    match k.binding {
+      case Some(d) -> {
+        val ix = declareLocal(c, d.id, MObject)
+        emit(c, MStloc(slot = ix))
+      }
+      case None -> emit(c, MPop)
+    }
+    c.tryDepth[0] = c.tryDepth[0] + 1
+    lowerExpr(c, k.body)
+    popValue(c, k.body.ty)
+    c.tryDepth[0] = c.tryDepth[0] - 1
+    leaveTo(c, after)
+    emit(c, MLabel(id = hEnd))
+    emit(
+      c,
+      MEHClause(
+        flags = 0,
+        tryStart = tryStart,
+        tryEnd = tryEnd,
+        handlerStart = hStart,
+        handlerEnd = hEnd,
+        catchToken = c.env.tokens.exceptionType
+      )
+    )
+  }
+  match fin {
+    case Some(fb) -> lowerFinallyHandler(c, tryStart, fb)
+    case None -> ()
+  }
+  emit(c, MLabel(id = after))
+}
+
+/// The statements of a block from `start`, then its tail.  A `defer` makes the rest of the block (and the tail) the body
+/// of a `try` whose `finally` is the deferred block, so it runs last-in first-out on every way out of the block.
+func lowerBlockFrom(c: in LCtx, stmts: in List[TStmt], start: in Int, tail: in Option[TExpr]): Unit {
+  var i = start
+  while i < stmts.count {
+    match stmts[i].kind {
+      case TsDefer(db) -> {
+        if not isDead(c) and c.failures.count == 0 {
+          lowerDefer(c, stmts, i, db, tail)
+        }
+        return
+      }
+      case _ -> lowerStmt(c, stmts[i])
+    }
+    i = i + 1
+  }
+  match tail {
+    case Some(t) -> if not isDead(c) { lowerExpr(c, t) }
+    case None -> ()
+  }
+}
+
+func lowerDefer(c: in LCtx, stmts: in List[TStmt], at: in Int, db: in TExpr, tail: in Option[TExpr]): Unit {
+  var resultSlot = -1
+  match tail {
+    case Some(t) -> if hasValue(t.ty) {
+      match exprMsil(c, t) {
+        case Some(mt) -> {
+          resultSlot = newLocal(c, mt)
+        }
+        case None -> return
+      }
+    }
+    case None -> ()
+  }
+  val tryStart = freshLabel(c)
+  val after = freshLabel(c)
+  val tryEnd = freshLabel(c)
+  emit(c, MLabel(id = tryStart))
+  c.tryDepth[0] = c.tryDepth[0] + 1
+  lowerBlockFrom(c, stmts, at + 1, tail)
+  if resultSlot >= 0 and not isDead(c) {
+    emit(c, MStloc(slot = resultSlot))
+  }
+  c.tryDepth[0] = c.tryDepth[0] - 1
+  leaveTo(c, after)
+  emit(c, MLabel(id = tryEnd))
+  lowerFinallyHandler(c, tryStart, db)
+  emit(c, MLabel(id = after))
+  if resultSlot >= 0 and not isDead(c) {
+    emit(c, MLdloc(slot = resultSlot))
+  }
 }
 
 func findLoop(c: in LCtx, label: in Option[String]): Option[LoopLabels] {
@@ -1604,36 +1767,57 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         case Some(i) -> {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
           lowerExpr(c, i)
+          val ix = declareLocal(c, decl.id, mt)
+          emit(c, MStloc(slot = ix))
         }
-        case None -> fail(c, "a var with no initializer")
+        // The locals are zero-initialised (`.locals init`): a `var` the builder declares for a `try` that yields a value.
+        case None -> {
+          val ix = declareLocal(c, decl.id, mt);
+          ()
+        }
       }
-      val ix = declareLocal(c, decl.id, mt)
-      emit(c, MStloc(slot = ix))
     }
     case TsExpr(x) -> {
       lowerExpr(c, x)
       popValue(c, x.ty)
     }
-    case TsReturn(v) -> match v {
-      case Some(x) -> {
-        requireSameTy(c, x.ty, c.retTirTy, "a return value")
-        lowerExpr(c, x)
+    case TsReturn(v) -> {
+      val inRegion = c.tryDepth[0] > 0
+      match v {
+        case Some(x) -> {
+          requireSameTy(c, x.ty, c.retTirTy, "a return value")
+          lowerExpr(c, x)
+        }
+        case None -> ()
+      }
+      if inRegion {
+        // A `ret` inside a protected region is invalid IL: stash the value and `leave` to the epilogue.
+        if c.retTy != MVoid {
+          if c.retSlot[0] < 0 {
+            c.retSlot[0] = newLocal(c, c.retTy)
+          }
+          emit(c, MStloc(slot = c.retSlot[0]))
+        }
+        if c.epilogue[0] < 0 {
+          c.epilogue[0] = freshLabel(c)
+        }
+        emit(c, MLeave(label = c.epilogue[0]))
+      } else {
         emit(c, MRet)
       }
-      case None -> emit(c, MRet)
     }
     case TsBreak(label) -> match findLoop(c, label) {
-      case Some(l) -> emit(c, MBr(label = l.breakLabel))
+      case Some(l) -> emitJump(c, l.breakLabel, l.tryDepth)
       case None -> fail(c, "a break outside a loop")
     }
     case TsContinue(label) -> match findLoop(c, label) {
-      case Some(l) -> emit(c, MBr(label = l.continueLabel))
+      case Some(l) -> emitJump(c, l.continueLabel, l.tryDepth)
       case None -> fail(c, "a continue outside a loop")
     }
     case TsWhile(label, cond, body) -> {
       val head = freshLabel(c)
       val done = freshLabel(c)
-      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
+      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, tryDepth = c.tryDepth[0]))
       emitBackLabel(c, head)
       c.targets.add(head, true)
       val alwaysTrue = match cond.kind { case XLit(TLBool(b)) -> b; case _ -> false }
@@ -1652,7 +1836,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     case TsLoop(label, body) -> {
       val head = freshLabel(c)
       val done = freshLabel(c)
-      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
+      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, tryDepth = c.tryDepth[0]))
       emitBackLabel(c, head)
       c.targets.add(head, true)
       lowerExpr(c, body)
@@ -1676,9 +1860,15 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       case _ -> fail(c, "a for loop over " + showTy(c, iter.ty))
     }
     case TsThrow(_) -> fail(c, "a throw")
-    case TsTry(_, _, _) -> fail(c, "a try")
-    case TsDefer(_) -> fail(c, "a defer")
-    case TsScope(_, _) -> fail(c, "a scope")
+    case TsTry(body, catches, fin) -> lowerTry(c, body, catches, fin)
+    case TsDefer(_) -> fail(c, "a defer outside a block")
+    case TsScope(binding, body) -> match binding {
+      case Some(_) -> fail(c, "a scope with a handle")
+      case None -> {
+        lowerExpr(c, body)
+        popValue(c, body.ty)
+      }
+    }
     case TsInvariant(_, _) -> fail(c, "a loop invariant")
   }
 }
@@ -1751,10 +1941,7 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr): Unit {
   match msilTyOf(c.env, value.ty) {
-    case Some(t) -> if t != f.ty {
-      fail(c, "a value for field " + f.name + " whose type is not the field's")
-      return
-    }
+    case Some(t) -> if t != f.ty { fail(c, "a value for field " + f.name + " whose type is not the field's"); return }
     case None -> {
       fail(c, "a field value of type " + showTy(c, value.ty))
       return
@@ -1831,10 +2018,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     }
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(t) -> if t != r.fields[f.index].ty {
-      fail(c, "a field read whose type is not the field's")
-      return
-    }
+    case Some(t) -> if t != r.fields[f.index].ty { fail(c, "a field read whose type is not the field's"); return }
     case None -> {
       fail(c, "a field read of type " + showTy(c, e.ty))
       return
@@ -1847,13 +2031,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
 /// `base.copy(f = v, ...)`: `base` is evaluated once, then the updates in source order, then the record is built from the
 /// updated values and the other fields of `base`.
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
-  val sym = match base.ty {
-    case TNamed(s, _) -> s
-    case _ -> {
-      fail(c, "a copy of " + showTy(c, base.ty))
-      return
-    }
-  }
+  val sym = match base.ty { case TNamed(s, _) -> s; case _ -> { fail(c, "a copy of " + showTy(c, base.ty)); return } }
   val r = match recordOf(c, sym, "a copy") { case Some(r) -> r; case None -> return }
   val baseTy = match msilTyOf(c.env, base.ty) { case Some(t) -> t; case None -> return }
   val baseSlot = newLocal(c, baseTy)
@@ -1895,15 +2073,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
     case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
-    case XBlock(stmts, tail) -> {
-      for s in stmts {
-        lowerStmt(c, s)
-      }
-      match tail {
-        case Some(t) -> if not isDead(c) { lowerExpr(c, t) }
-        case None -> ()
-      }
-    }
+    case XBlock(stmts, tail) -> lowerBlockFrom(c, stmts, 0, tail)
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
@@ -1959,7 +2129,10 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
     failures = newList(),
     loops = newList(),
     dead = [false],
-    targets = newMap()
+    targets = newMap(),
+    tryDepth = [0],
+    retSlot = [-1],
+    epilogue = [-1]
   )
   var pi = 0
   for p in fn.params {
@@ -1990,6 +2163,13 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
     return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
   }
   if not isDead(c) {
+    emit(c, MRet)
+  }
+  if c.epilogue[0] >= 0 {
+    emit(c, MLabel(id = c.epilogue[0]))
+    if c.retSlot[0] >= 0 {
+      emit(c, MLdloc(slot = c.retSlot[0]))
+    }
     emit(c, MRet)
   }
   Ok(value = TirBody(insns = c.insns, locals = c.locals))

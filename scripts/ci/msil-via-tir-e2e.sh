@@ -68,3 +68,7 @@ check_fixture unions "5 of 5" '27\n20\n15\n0\nbig circle\ncircle\nsquare\nrect\n
 check_fixture enums "4 of 4" 'red\ngreen\nred\ntrue\nfalse\ntrue\nexit 0\n'
 # Calls of functions of the bundled standard library (D961).
 check_fixture xpkg "3 of 3" 'a/b\n9\n4\nexit 0\n'
+# try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
+check_fixture trycatch "8 of 8" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\nexit 0\n'
+# defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
+check_fixture defer "6 of 6" 'body\nsecond deferred\nfirst deferred\ncleanup\n1\nnot early\ncleanup\n2\n33\nran on panic\ncaught\nouter defer\ndone\nexit 0\n'

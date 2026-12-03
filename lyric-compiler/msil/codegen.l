@@ -37086,7 +37086,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           concat2 = cctx.tokConcat2,
           objectStaticEquals = cctx.tokObjectStaticEquals,
           stringCompareOrdinal = cctx.tokStringCompareOrdinal,
-          exceptionCtor = cctx.tokExceptionCtor
+          exceptionCtor = cctx.tokExceptionCtor,
+          exceptionType = 0x01000000 + cctx.trException
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
