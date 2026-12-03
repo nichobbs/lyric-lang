@@ -36,7 +36,7 @@ func main(): Unit {
   Console.println(firstDot("abc").toString())
   Console.println(lastDot("abc").toString())
   Console.println(unitSum("AB").toString())
-  Console.println(composed("e\u{0301}").length.toString())
-  Console.println(isComposed("e\u{0301}").toString())
+  Console.println(composed("é").length.toString())
+  Console.println(isComposed("é").toString())
   Console.println(isComposed("abc").toString())
 }
