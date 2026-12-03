@@ -1820,6 +1820,39 @@ test "an annotated binding widens its initializer to the annotation" {
   assertTrue(convShape(firstLetInit(r.body)) == "widen", convShape(firstLetInit(r.body)))
 }
 
+func binaryOperandShapes(e: in Option[TExpr]): String {
+  match e {
+    case Some(x) -> match x.kind {
+      case XCall(_, args) -> {
+        var shapes = ""
+        for a in args {
+          match a {
+            case TArgIn(v) -> {
+              shapes = shapes + convShape(Some(value = v)) + " "
+            }
+            case _ -> {
+              shapes = shapes + "place "
+            }
+          }
+        }
+        shapes
+      }
+      case _ -> "not a call"
+    }
+    case None -> "absent"
+  }
+}
+
+test "a mixed-width binary operator widens the narrower operand on whichever side it is (#9078, D1031)" {
+  val l = buildFirstFn("package App\nfunc f(n: Int, m: Long): Long {\n  val s = n + m\n  s\n}\n")
+  assertTrue(l.env.errors.count == 0, if l.env.errors.count > 0 { l.env.errors[0] } else { "no I0002" })
+  assertEqual(binaryOperandShapes(firstLetInit(l.body)), "widen none ", "the Int on the left widens")
+  val r = buildFirstFn("package App\nfunc f(n: Int, m: Long): Long {\n  val s = m + n\n  s\n}\n")
+  assertEqual(binaryOperandShapes(firstLetInit(r.body)), "none widen ", "the Int on the right widens")
+  val same = buildFirstFn("package App\nfunc f(n: Int, m: Int): Int {\n  val s = n + m\n  s\n}\n")
+  assertEqual(binaryOperandShapes(firstLetInit(same.body)), "none none ", "operands of one type are left as they are")
+}
+
 test "an annotated binding that needs no conversion has none" {
   val r = buildFirstFn("package App\nfunc f(n: Int): Int {\n  val a: Int = n\n  a\n}\n")
   assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
