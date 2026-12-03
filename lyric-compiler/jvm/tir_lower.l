@@ -4612,14 +4612,8 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
   if f.segStarts.count > 0 {
     val handlerL = freshLabel(c)
     val throwable = JRef(className = "java/lang/Throwable")
-    markLive(c, handlerL)
-    emit(c, LLabel(name = handlerL))
-    val ex = allocTemp(c, throwable)
-    emitStore(c, ex, throwable)
-    lowerExpr(c, f.body)
-    popValue(c, f.body.ty)
-    emitLoad(c, ex, throwable)
-    emit(c, LAthrow)
+    // The entries are meta-instructions: listed before the handler's code so that code, which ends in a throw, is the last
+    // instruction (a later return the caller emits is then recognised as unreachable).
     var k = 0
     while k < f.segStarts.count {
       emit(
@@ -4633,6 +4627,14 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
       )
       k = k + 1
     }
+    markLive(c, handlerL)
+    emit(c, LLabel(name = handlerL))
+    val ex = allocTemp(c, throwable)
+    emitStore(c, ex, throwable)
+    lowerExpr(c, f.body)
+    popValue(c, f.body.ty)
+    emitLoad(c, ex, throwable)
+    emit(c, LAthrow)
   }
   emit(c, LLabel(name = afterL))
 }
