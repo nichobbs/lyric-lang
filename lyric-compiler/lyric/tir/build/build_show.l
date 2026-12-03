@@ -31,14 +31,14 @@ func checkerPrimOf(k: in TirT.TPrimKind): PrimType {
 }
 
 func checkerTypesOf(tbl: in SymbolTable, ts: in List[TirT.Ty]): Option[List[Type]] {
-  val out: List[Type] = newList()
+  val res: List[Type] = newList()
   for t in ts {
     match checkerTypeOf(tbl, t) {
-      case Some(x) -> out.add(x)
+      case Some(x) -> res.add(x)
       case None -> return None
     }
   }
-  Some(value = out)
+  Some(value = res)
 }
 
 /// The checker's type of the closed TIR type `t` over `tbl`: the types a structural renderer is written for (scalars,
