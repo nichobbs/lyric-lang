@@ -36908,9 +36908,13 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                   match mapGet(cctx.fieldTokens, fk) {
                     case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
                       case Some(mt) -> fields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
-                      case None -> complete = false
+                      case None -> {
+                        complete = false
+                      }
                     }
-                    case None -> complete = false
+                    case None -> {
+                      complete = false
+                    }
                   }
                 }
                 if complete {
