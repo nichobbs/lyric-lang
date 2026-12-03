@@ -4783,7 +4783,14 @@ func constraintRefToJvmClass(cr: in ConstraintRef, pkgName: in String, externTyp
 // `implIfaceIsExternalClr` on the MSIL side (`msil/codegen.l`).
 func implIfaceExternDottedFqn(cr: in ConstraintRef, externTypes: in Map[String, String]): Option[String] {
   if cr.head.segments.count == 1 {
-    mapGet(externTypes, cr.head.segments[0])
+    // `externTypes` also maps the Lyric types of the imported packages, so a bare name an
+    // imported package declares as a Lyric interface (`collectFileDeclaredTypeFqns`
+    // marks it) is not a JDK interface (#9069).
+    if externTypes.containsKey("~lyriciface~" + cr.head.segments[0]) {
+      None
+    } else {
+      mapGet(externTypes, cr.head.segments[0])
+    }
   } else {
     None
   }
@@ -7670,6 +7677,9 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         }
       }
       case IInterface(decl) -> {
+        if not into.containsKey("~lyriciface~" + decl.name) {
+          into.add("~lyriciface~" + decl.name, pkgDotted + "." + decl.name)
+        }
         // Interfaces are emitted as real JVM interfaces; a consumer's
         // interface-typed binding (`bucket: StorageBucket` in a test module)
         // otherwise carries the in-package guess.

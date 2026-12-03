@@ -26,6 +26,7 @@
 package Jvm.TryCatchExprSelfTest
 
 import Std.Core
+import Std.Collections
 import Std.Testing
 
 // try/catch in expression position where BOTH arms yield an Int.  The trailing
@@ -168,4 +169,51 @@ func caughtAsException(fail: in Bool): String {
 test "catch Exception catches a panic, like catch Bug" {
   assertEqual(caughtAsException(false), "ok", "no panic")
   assertEqual(caughtAsException(true), "caught: boom", "the panic is caught with its message")
+}
+
+// A try body that yields Unit with a catch arm ending in `list.add(..)` (a call the JVM lowers
+// to one returning `boolean`) is Unit-typed throughout, in a branch, a loop body and a match
+// arm alike; it used to be J004 (#9069).
+func mayPanicUnit(n: in Int): Unit {
+  if n > 1 {
+    panic("boom")
+  }
+}
+
+func unitTryAddsInCatch(n: in Int, log: in List[String]): Unit {
+  if n > 0 {
+    try {
+      mayPanicUnit(n)
+    } catch Bug as _ {
+      log.add("branch")
+    }
+  } else {
+    log.add("else")
+  }
+  var i = 0
+  while i < 2 {
+    try {
+      mayPanicUnit(n)
+    } catch Bug as _ {
+      log.add("loop")
+    }
+    i = i + 1
+  }
+  match n {
+    case 5 -> try {
+      mayPanicUnit(n)
+    } catch Bug as _ {
+      log.add("match")
+    }
+    case _ -> ()
+  }
+}
+
+test "a Unit try body with a value-yielding catch arm compiles and runs (#9069)" {
+  val log: List[String] = newList()
+  unitTryAddsInCatch(5, log)
+  assertEqualInt(log.count, 4, "branch, two loop iterations and the match arm each caught once")
+  val quiet: List[String] = newList()
+  unitTryAddsInCatch(0, quiet)
+  assertEqualInt(quiet.count, 1, "no panic: only the else branch added")
 }

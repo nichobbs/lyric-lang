@@ -465,6 +465,20 @@ if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/multi-file-package-merge-e2e.sh dotnet jvm
   ran="$ran multi-file-package-merge-e2e"
 fi
+# #9069: an enum's representation does not depend on the order `[project.packages]` lists the packages in (D1061),
+# and an unqualified `impl` of another package's Lyric interface is a Lyric impl on the JVM (D1062).
+idx=$((idx + 1))
+if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
+  echo "=== scripts/ci/enum-package-order-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/enum-package-order-e2e.sh dotnet jvm
+  ran="$ran enum-package-order-e2e"
+fi
+idx=$((idx + 1))
+if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
+  echo "=== scripts/ci/jvm-imported-iface-impl-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-imported-iface-impl-e2e.sh
+  ran="$ran jvm-imported-iface-impl-e2e"
+fi
 # docs/70 §9.6, D327: a library build embeds its package interface and
 # `lyric interface dump` reads it back, both targets (Java 21, as above).
 idx=$((idx + 1))
