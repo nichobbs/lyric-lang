@@ -112,6 +112,14 @@ test "a field that only mentions a type parameter is not an erased slot" {
   assertEqualInt(m[0] + m[1], 0, "no marker")
 }
 
+test "reading an element of a slice marks the read, as a List read is" {
+  val l = eraseOf("package App\nfunc first(xs: in slice[Int]): Int { xs[0] }\n")
+  assertErased(l, "slice read")
+  val m = marks(l.pb)
+  assertEqualInt(m[0], 0, "no erase")
+  assertEqualInt(m[1], 1, "one unerase")
+}
+
 test "a record copy marks the replaced erased field" {
   val l = eraseOf(BOX + "func upd(b: in Box[Int], n: in Int): Box[Int] { b.copy(value = n) }\n")
   assertErased(l, "copy")

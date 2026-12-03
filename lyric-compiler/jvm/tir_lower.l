@@ -2092,12 +2092,8 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       case TSlice(_) -> {
         lowerExpr(c, recv)
         lowerExpr(c, idx)
-        // Unlike a `List` read, the builder does not wrap a slice read in `CvUnerase`: the element is unboxed or cast here.
+        // The element is left as the `Object` it is: the erasure pass wraps the read in `CvUnerase`, which casts it.
         emit(c, LAaload)
-        match jvmTyOf(c.env, e.ty) {
-          case Some(jt) -> emitUnerase(c, jt)
-          case None -> fail(c, "an element of type " + showTy(c.env, e.ty))
-        }
       }
       case _ -> fail(c, "an index of " + showTy(c.env, recv.ty))
     }
