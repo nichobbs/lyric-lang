@@ -19,10 +19,13 @@ output_assembly = "Testing.dll"
 
 [project.packages]
 "Testing" = "src/testing.l"
+"Testing.Conformance.Db" = "src/conformance_db.l"
+"Testing.Ws" = "src/ws_mock.l"
 
 [project.tests]
 "Testing.TestingTests" = "tests/testing_tests.l"
 "Testing.ConformanceTests" = "tests/conformance_tests.l"
+"Testing.WsMockTests" = "tests/ws_mock_tests.l"
 
 # The conformance suites (`Testing.Conformance.*`) are the `Lyric.Conformance`
 # package (lyric-conformance/, docs/decisions/D604): this package's own
@@ -39,3 +42,12 @@ output_assembly = "Testing.dll"
 "Lyric.Jobs"     = { workspace = true }
 "Lyric.Search"   = { workspace = true }
 "Lyric.I18n"     = { workspace = true }
+"Lyric.Ws"       = { workspace = true }
+
+# The SQLite run of the Db suite (tests/conformance_tests.l) loads the ADO.NET
+# drivers `Lyric.Db` binds, and a consumer declares the NuGet packages of the
+# libraries it uses; the versions are lyric-db's.  On the JVM the drivers come
+# from lyric-db's [maven] table through `lyric restore`.
+[nuget]
+"Npgsql" = "8.0.3"
+"Microsoft.Data.Sqlite" = "8.0.3"
