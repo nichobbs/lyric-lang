@@ -20735,7 +20735,7 @@ func tirImplVtable(
       case _ -> ()
     }
   }
-  val decl = match implDecl { case Some(d) -> d; case None -> return tirVtableMiss(rir, info) }
+  val decl = match implDecl { case Some(d) -> d; case None -> return None }
   val ifDot = lastDotIndex(info.key)
   val ifaceNamed = if ifDot > 0 { Str.substring(info.key, ifDot + 1, info.key.length - ifDot - 1) } else { info.key }
   val ifaceBare = match Str.indexOf(ifaceNamed, "<") {
