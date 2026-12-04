@@ -3538,7 +3538,7 @@ pub func lowerTirFunctionAs(
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
   val hasBarrier = match fn.barrier { case Some(_) -> true; case None -> false }
-  if hasBarrier or hasClauses {
+  if hasBarrier or (hasClauses and not env.contractsElaborated) {
     return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
   }
   val retTy = match msilTyOf(env, fn.ret) {
