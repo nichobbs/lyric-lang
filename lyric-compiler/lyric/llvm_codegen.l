@@ -20588,49 +20588,6 @@ func tirUnitMaps(
       ifaceInfoById,
       recIrById
     )
-    // An instance of a generic record or union that implements an interface through `impl[T] I for R[T]`: its
-    // vtable is built here, where the AST path builds it on the first upcast (`genericImplVtable`), so the upcast
-    // lowers from TIR.
-    for rid in mapKeys(instIr) {
-      match mapGet(instIr, rid) {
-        case Some(rir) -> {
-          for iid in mapKeys(ifaceInfoById) {
-            match mapGet(ifaceInfoById, iid) {
-              case Some(info) -> {
-                val k = rid.toString() + "|" + iid.toString()
-                if not ifaceVts.containsKey(k) {
-                  if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
-                    ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
-                  } else {
-                    // `genericImplVtable` reads the impl by the interface's bare name and pairs an instance of a generic
-                    // interface with the record only when the impl's specialised signatures are the interface instance's.
-                    match genericImplVtable(ctx, rir, info) {
-                      case Some(g) -> ifaceVts.add(k, g)
-                      case None -> ()
-                    }
-                  }
-                }
-              }
-              case None -> ()
-            }
-          }
-        }
-        case None -> ()
-      }
-    }
-    // A by-value instance an interface value boxes (#8010) is laid out with its box, as a non-generic one is.
-    for rid in mapKeys(instIr) {
-      match mapGet(instIr, rid) {
-        case Some(rir) -> match mapGet(recs, rid) {
-          case Some(lay) -> if lay.byValue and recImplementsInterface(ctx, rir) {
-            recs.remove(rid)
-            recs.add(rid, lay.copy(valueBoxTy = byValueBoxType(ctx, lay.ty)))
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
-    }
   }
   val modVals: Map[Int, Tir.TModuleVal] = newMap()
   for mv in input.pkg.vals {
@@ -20643,7 +20600,7 @@ func tirUnitMaps(
       }
     }
   }
-  TirUnitMaps(
+  val maps = TirUnitMaps(
     modVals = modVals,
     fnNames = fnNames,
     recs = recs,
@@ -20671,6 +20628,170 @@ func tirUnitMaps(
     contractsElaborated = input.contractsElaborated,
     cExterns = externIrNames(sigs)
   )
+  if inputs.count > 1 {
+    tirGenericImplVtables(ctx, maps, inputs[1], instIr, ifaceInfoById)
+  }
+  maps
+}
+
+/// The vtables of the instances of generic records and unions that implement an interface through `impl[T] I for R[T]`
+/// (#8300): each slot names the TIR instance of the impl's member (D1108), lowered here under the name the AST copy of
+/// the member would have, so the instance and an AST call of it are one function whichever is reached first.  An
+/// impl whose members the TIR does not hold falls back to the AST specialisation (`genericImplVtable`), after a trace line.
+/// Runs once `maps` exists, since lowering a member needs it.  The by-value instances an interface value boxes (#8010)
+/// are laid out with their box afterwards, as a non-generic one is.
+func tirGenericImplVtables(
+  ctx: in Ctx,
+  maps: in TirUnitMaps,
+  inst: in LlvmTir.TirUnitInput,
+  instIr: in Map[Int, String],
+  ifaceInfoById: in Map[Int, NIfaceInfo],
+): Unit {
+  for rid in mapKeys(instIr) {
+    match mapGet(instIr, rid) {
+      case Some(rir) -> {
+        for iid in mapKeys(ifaceInfoById) {
+          match mapGet(ifaceInfoById, iid) {
+            case Some(info) -> {
+              val k = rid.toString() + "|" + iid.toString()
+              if not maps.ifaceVts.containsKey(k) {
+                if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
+                  maps.ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
+                } else {
+                  match tirImplVtable(ctx, maps, inst, rid, iid, rir, info) {
+                    case Some(g) -> maps.ifaceVts.add(k, g)
+                    case None -> ()
+                  }
+                }
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  for rid in mapKeys(instIr) {
+    match mapGet(instIr, rid) {
+      case Some(rir) -> match mapGet(maps.recs, rid) {
+        case Some(lay) -> if lay.byValue and recImplementsInterface(ctx, rir) {
+          maps.recs.remove(rid)
+          maps.recs.add(rid, lay.copy(valueBoxTy = byValueBoxType(ctx, lay.ty)))
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+}
+
+/// None, after a trace line: the instance `rir` has a TIR impl of `info` but no vtable could be built from it, so the
+/// upcasts to the interface stay on the AST path.
+func tirVtableMiss(rir: in String, info: in NIfaceInfo): Option[String] {
+  if LlvmTir.tirTraceRequested() {
+    Console.error("native via-TIR: no vtable of " + rir + " for " + info.key + " from its TIR impl")
+  }
+  None
+}
+
+/// The method name an instance key of an `impl` member spells: `get` of `Pkg::Box[T]::$impl[Int](Holder[T])::get(Box[T])`.
+func tirImplInstanceMethod(key: in String): Option[String] {
+  val marker = match Str.indexOf(key, "::$impl[") { case Some(i) -> i; case None -> return None }
+  val rest = Str.substring(key, marker)
+  val close = match Str.indexOf(rest, ")::") { case Some(i) -> i; case None -> return None }
+  val tail = Str.substring(rest, close + 3)
+  match Str.indexOf(tail, "(") {
+    case Some(open) -> Some(value = Str.substring(tail, 0, open))
+    case None -> None
+  }
+}
+
+/// The vtable of the instance `rir` (symbol `rid`) of a generic record or union for the interface `iid` over the TIR impl
+/// of that instance: one slot per interface method, naming the member's TIR instance.  None when the instance has no such
+/// impl, a method has no member in it, or a member's body does not lower (the AST specialisation stands in).
+func tirImplVtable(
+  ctx: in Ctx,
+  maps: in TirUnitMaps,
+  inst: in LlvmTir.TirUnitInput,
+  rid: in Int,
+  iid: in Int,
+  rir: in String,
+  info: in NIfaceInfo,
+): Option[String] {
+  val im = match mapGet(ctx.instMeta, rir) { case Some(x) -> x; case None -> return None }
+  val recOpt = mapGet(ctx.recordDefs, rir)
+  val selfTy = match recOpt {
+    case Some(ri) -> recPtrType(ri)
+    case None -> match mapGet(ctx.unionDefs, rir) {
+      case Some(ui) -> unionPtrType(ui)
+      case None -> return None
+    }
+  }
+  var implDecl: Option[Tir.TImplDecl] = None
+  for d in inst.pkg.impls {
+    match d.target {
+      case Tir.TNamed(tsym, _) -> if tsym.id == rid and d.iface.id == iid { implDecl = Some(value = d) }
+      case _ -> ()
+    }
+  }
+  val decl = match implDecl { case Some(d) -> d; case None -> return None }
+  val ifDot = lastDotIndex(info.key)
+  val ifaceNamed = if ifDot > 0 { Str.substring(info.key, ifDot + 1, info.key.length - ifDot - 1) } else { info.key }
+  val ifaceBare = match Str.indexOf(ifaceNamed, "<") {
+    case Some(lt) -> Str.substring(ifaceNamed, 0, lt)
+    case None -> ifaceNamed
+  }
+  val recDot = lastDotIndex(im.gkey)
+  if recDot <= 0 {
+    return tirVtableMiss(rir, info)
+  }
+  val recBare = Str.substring(im.gkey, recDot + 1, im.gkey.length - recDot - 1)
+  val pkg = Str.substring(im.gkey, 0, recDot)
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val implIrs: List[String] = newList()
+  var i = 0
+  while i < info.methodNames.count {
+    var member: Option[Int] = None
+    for m in decl.members {
+      match mapGet(inst.names, m.id) {
+        case Some(mk) -> match tirImplInstanceMethod(mk) {
+          case Some(n) -> if n == info.methodNames[i] { member = Some(value = m.id) }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+    val msym = match member { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
+    match mapGet(maps.fnNames, msym) {
+      case Some(nm) -> implIrs.add(nm)
+      case None -> {
+        val mdecl = match mapGet(maps.instDecls, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
+        val mii = match mapGet(maps.instInfos, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
+        if mdecl.isAsync or mdecl.params.count != info.methodParamTys[i].count + 1 {
+          return tirVtableMiss(rir, info)
+        }
+        val envTys: List[NType] = newList()
+        for a in mii.args {
+          match tirInstArg(ctx, known, a) {
+            case Some(n) -> envTys.add(n)
+            case None -> return tirVtableMiss(rir, info)
+          }
+        }
+        val irName = instIrName(
+          pkg + "." + implMethodName(recBare, ifaceBare, info.methodNames[i]) + "." +
+            mdecl.params.count.toString(),
+          envTys
+        )
+        if not instantiateTirBody(ctx, maps, msym, mdecl, irName) {
+          return tirVtableMiss(rir, info)
+        }
+        implIrs.add(irName)
+      }
+    }
+    i = i + 1
+  }
+  Some(value = emitGenericImplVtable(ctx, rir, info, recOpt, selfTy, implIrs))
 }
 
 /// The IR names of the signatures that are `extern func` symbols.
@@ -20793,53 +20914,6 @@ func registerTirIfaceInstances(
   }
 }
 
-/// The text of an initialiser that is a plain string literal, possibly parenthesised.
-func plainStringLiteral(e: in Expr): Option[String] {
-  match e.kind {
-    case ELiteral(lit) -> match lit {
-      case LString(text) -> Some(value = text)
-      case LTripleString(text) -> Some(value = text)
-      case LRawString(text) -> Some(value = text)
-      case _ -> None
-    }
-    case EParen(inner) -> plainStringLiteral(inner)
-    case _ -> None
-  }
-}
-
-/// The module-level `val` or `const` a TIR read names, found by the symbol's DefPath key (`Pkg::name`): a
-/// literal initialiser that lowers to a constant is inlined, as the AST path inlines it; any other initialiser
-/// is the hoisted function whose global `registerModuleGlobal` sets up.  False when the symbol is no module
-/// value the code generator holds, or its initialiser is a literal that needs instructions to build (a
-/// string), which stays on the AST path.
-/// The constant of a module-level `val` initialised with a negated numeric literal (`-32601`): lowering `PreNeg` emits an
-/// instruction, so the value is folded here, where the global is an immediate (as the AST path inlines it).  None for any other
-/// initialiser.
-func foldedNegativeLiteral(ctx: in Ctx, mv: in ModuleValDef): Option[NVal] {
-  match mv.init.kind {
-    case EParen(inner) -> foldedNegativeLiteral(
-      ctx,
-      ModuleValDef(name = mv.name, init = inner, ty = mv.ty, pkg = mv.pkg)
-    )
-    case EPrefix(op, operand) -> match op {
-      case PreNeg -> {
-        val scratch: List[NInsn] = newList()
-        val v = lowerModuleVal(ctx, scratch, ModuleValDef(name = mv.name, init = operand, ty = mv.ty, pkg = mv.pkg))
-        if scratch.count > 0 {
-          return None
-        }
-        match v.value {
-          case NLitInt(x, t) -> Some(value = NVal(ty = v.ty, value = NLitInt(v = 0i64 - x, ty = t)))
-          case NLitFloat(d, t) -> Some(value = NVal(ty = v.ty, value = NLitFloat(v = -1.0 * d, ty = t)))
-          case _ -> None
-        }
-      }
-      case _ -> None
-    }
-    case _ -> None
-  }
-}
-
 /// False, after a trace line naming the check of `resolveTirGlobal` that refused the module-level value `sym`.
 func tirGlobalMiss(sym: in Int, why: in String): Bool {
   if LlvmTir.tirTraceRequested() {
@@ -20848,6 +20922,10 @@ func tirGlobalMiss(sym: in Int, why: in String): Bool {
   false
 }
 
+/// The module-level `val` or `const` a TIR read names, found by the symbol's DefPath key (`Pkg::name`): a literal
+/// initialiser is the constant `LlvmTir.lowerConstInit` makes of its typed initialiser (D1076), inlined at each use; any
+/// other initialiser is the hoisted function whose global `registerModuleGlobal` sets up.  False when the symbol is no
+/// module value the code generator holds, or its literal has no typed initialiser (the function then stays on the AST path).
 func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
   if maps.globals.containsKey(sym) {
     return false
@@ -20882,35 +20960,8 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
       }
       case None -> ()
     }
-    // The AST literal: no typed initialiser (the builder did not list the value, or it is no constant).  The census counts
-    // these; the fallback goes with the AST path.
-    if LlvmTir.tirTraceRequested() {
-      Console.error("native via-TIR: module value " + key + " takes the AST literal")
-    }
-    match plainStringLiteral(mv.init) {
-      case Some(text) -> {
-        maps.globals.add(
-          sym,
-          LlvmTir.TirGlobalRef(ty = lyricStringNType(), initIr = "", lit = NUndef(ty = NVoid), hasText = true, text = text)
-        )
-        return true
-      }
-      case None -> ()
-    }
-    match foldedNegativeLiteral(ctx, mv) {
-      case Some(nv) -> {
-        maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = nv.ty, initIr = "", lit = nv.value))
-        return true
-      }
-      case None -> ()
-    }
-    val scratch: List[NInsn] = newList()
-    val v = lowerModuleVal(ctx, scratch, mv)
-    if scratch.count > 0 or nTypeToIrString(v.ty) == "void" {
-      return tirGlobalMiss(sym, "6")
-    }
-    maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = v.ty, initIr = "", lit = v.value))
-    return true
+    // No typed initialiser (the builder did not list the value) or no constant: the function stays on the AST path.
+    return tirGlobalMiss(sym, "6")
   }
   val sig = match mapGet(ctx.sigs, mv.pkg + "." + mvInitFnName(mv.name) + "/0") {
     case Some(sg) -> sg
@@ -25667,6 +25718,18 @@ func genericImplVtable(ctx: in Ctx, rir: in String, info: in NIfaceInfo): Option
     implIrs.add(ensureFnInst(ctx, pkg, fd, paramNames, envTys, 1).irName)
     i = i + 1
   }
+  Some(value = emitGenericImplVtable(ctx, rir, info, recOpt, selfTy, implIrs))
+}
+
+/// The vtable global of the instance `rir` for `info` over the IR names of the impl's members, once; its name.
+func emitGenericImplVtable(
+  ctx: in Ctx,
+  rir: in String,
+  info: in NIfaceInfo,
+  recOpt: in Option[NRecInfo],
+  selfTy: in NType,
+  implIrs: in List[String],
+): String {
   val vtName = ifaceVtableGlobalName(rir, info)
   if not ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
     val byValueRec = match recOpt { case Some(ri) -> if ri.byValue { Some(value = ri) } else { None }; case None -> None }
@@ -25703,7 +25766,7 @@ func genericImplVtable(ctx: in Ctx, rir: in String, info: in NIfaceInfo): Option
     )
     ctx.ifaceVtables.add(rir + "|" + info.key, vtName)
   }
-  Some(value = vtName)
+  vtName
 }
 
 /// Every method of the interface needs a function in the impl: `Lyric.ImplDefaults` copies a default method into an
