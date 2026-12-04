@@ -20660,17 +20660,7 @@ func tirGenericImplVtables(
                 } else {
                   match tirImplVtable(ctx, maps, inst, rid, iid, rir, info) {
                     case Some(g) -> maps.ifaceVts.add(k, g)
-                    case None -> match genericImplVtable(ctx, rir, info) {
-                      case Some(g) -> {
-                        if LlvmTir.tirTraceRequested() {
-                          Console.error(
-                            "native via-TIR: the vtable of " + rir + " for " + info.key + " takes the AST specialisation of its impl"
-                          )
-                        }
-                        maps.ifaceVts.add(k, g)
-                      }
-                      case None -> ()
-                    }
+                    case None -> ()
                   }
                 }
               }
@@ -20694,6 +20684,15 @@ func tirGenericImplVtables(
       case None -> ()
     }
   }
+}
+
+/// None, after a trace line: the instance `rir` has a TIR impl of `info` but no vtable could be built from it, so the
+/// upcasts to the interface stay on the AST path.
+func tirVtableMiss(rir: in String, info: in NIfaceInfo): Option[String] {
+  if LlvmTir.tirTraceRequested() {
+    Console.error("native via-TIR: no vtable of " + rir + " for " + info.key + " from its TIR impl")
+  }
+  None
 }
 
 /// The method name an instance key of an `impl` member spells: `get` of `Pkg::Box[T]::$impl[Int](Holder[T])::get(Box[T])`.
@@ -20736,7 +20735,7 @@ func tirImplVtable(
       case _ -> ()
     }
   }
-  val decl = match implDecl { case Some(d) -> d; case None -> return None }
+  val decl = match implDecl { case Some(d) -> d; case None -> return tirVtableMiss(rir, info) }
   val ifDot = lastDotIndex(info.key)
   val ifaceNamed = if ifDot > 0 { Str.substring(info.key, ifDot + 1, info.key.length - ifDot - 1) } else { info.key }
   val ifaceBare = match Str.indexOf(ifaceNamed, "<") {
@@ -20745,7 +20744,7 @@ func tirImplVtable(
   }
   val recDot = lastDotIndex(im.gkey)
   if recDot <= 0 {
-    return None
+    return tirVtableMiss(rir, info)
   }
   val recBare = Str.substring(im.gkey, recDot + 1, im.gkey.length - recDot - 1)
   val pkg = Str.substring(im.gkey, 0, recDot)
@@ -20763,20 +20762,20 @@ func tirImplVtable(
         case None -> ()
       }
     }
-    val msym = match member { case Some(x) -> x; case None -> return None }
+    val msym = match member { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
     match mapGet(maps.fnNames, msym) {
       case Some(nm) -> implIrs.add(nm)
       case None -> {
-        val mdecl = match mapGet(maps.instDecls, msym) { case Some(x) -> x; case None -> return None }
-        val mii = match mapGet(maps.instInfos, msym) { case Some(x) -> x; case None -> return None }
+        val mdecl = match mapGet(maps.instDecls, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
+        val mii = match mapGet(maps.instInfos, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
         if mdecl.isAsync or mdecl.params.count != info.methodParamTys[i].count + 1 {
-          return None
+          return tirVtableMiss(rir, info)
         }
         val envTys: List[NType] = newList()
         for a in mii.args {
           match tirInstArg(ctx, known, a) {
             case Some(n) -> envTys.add(n)
-            case None -> return None
+            case None -> return tirVtableMiss(rir, info)
           }
         }
         val irName = instIrName(
@@ -20785,7 +20784,7 @@ func tirImplVtable(
           envTys
         )
         if not instantiateTirBody(ctx, maps, msym, mdecl, irName) {
-          return None
+          return tirVtableMiss(rir, info)
         }
         implIrs.add(irName)
       }
