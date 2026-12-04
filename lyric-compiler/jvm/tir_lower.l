@@ -1945,10 +1945,7 @@ func listElemOf(t: in Ty): Option[Ty] {
       None
     }
     // D167: an `array[N, T]` of a non-primitive element is an `ArrayList`, as `List[T]` is.
-    case TArray(_, el) -> match primArrayElemOf(t) {
-      case Some(_) -> None
-      case None -> Some(value = el)
-    }
+    case TArray(_, el) -> match primArrayElemOf(t) { case Some(_) -> None; case None -> Some(value = el) }
     case _ -> None
   }
 }
@@ -4612,7 +4609,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           emit(c, arrayStoreInsn(el))
         }
         case None -> match listElemOf(recv.ty) {
-          case None -> fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
+          case None -> fail(
+            c,
+            "an assignment to an index of " +
+              showTy(c.env, recv.ty)
+          )
           case Some(_) -> {
             requireSameTy(c, value.ty, place.ty, "an array element assignment")
             if not isIntTy(idx.ty) {
