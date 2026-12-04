@@ -620,6 +620,9 @@ record Ctx {
   // function sharing the impl method's bare name and arity would
   // otherwise shadow it.
   implDirectMethods: Map[String, String]
+  // The member of each non-generic `impl` of every package, keyed `<type symbol>|<interface symbol>|<method>`
+  // (`LlvmTir.TirLowerEnv.implDirect`); an `impl` of a dependency's type lives in the dependency's TIR.
+  implDirectMembers: Map[String, Int]
   // Protected-type record irNames (N3.4): marks which `recordDefs` entries
   // are protected types (a trailing `__mutex: i8*` field, construction
   // routes through `lowerProtectedConstructArgs`) rather than plain records.
@@ -7025,6 +7028,7 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
     ifaceBareNameOwners = mod.ifaceBareNameOwners,
     ifaceVtables = mod.ifaceVtables,
     implDirectMethods = mod.implDirectMethods,
+    implDirectMembers = mod.implDirectMembers,
     protectedRecNames = mod.protectedRecNames,
     heapOnlyRecs = mod.heapOnlyRecs,
     nativeDtors = mod.nativeDtors,
@@ -7553,6 +7557,8 @@ record TirUnitMaps {
   ifaces: Map[Int, LlvmTir.TirIfaceLayout] = newMap()
   ifaceMethods: Map[Int, LlvmTir.TirIfaceMethodRef] = newMap()
   ifaceVts: Map[String, String] = newMap()
+  /// `LlvmTir.TirLowerEnv.implDirect`.
+  implDirect: Map[String, Int] = newMap()
   /// `LlvmTir.TirLowerEnv.notifyFns`.
   notifyFns: Map[Int, Bool] = newMap()
   intrinsics: Map[Int, String] = newMap()
@@ -8809,6 +8815,7 @@ func tirUnitMaps(
     ifaces = ifaces,
     ifaceMethods = ifaceMethods,
     ifaceVts = ifaceVts,
+    implDirect = ctx.implDirectMembers,
     instFns = instFns,
     instInfos = instInfos,
     instDecls = instDecls,
@@ -8894,6 +8901,18 @@ func tirVtableMiss(rir: in String, info: in NIfaceInfo, member: in String, why: 
 /// bracketed, never parenthesised).
 func tirImplInstanceMethod(key: in String): Option[String] {
   val marker = match Str.indexOf(key, "::$impl[") { case Some(i) -> i; case None -> return None }
+  val rest = Str.substring(key, marker)
+  val close = match Str.indexOf(rest, ")::") { case Some(i) -> i; case None -> return None }
+  val tail = Str.substring(rest, close + 3)
+  match Str.indexOf(tail, "(") {
+    case Some(open) -> Some(value = Str.substring(tail, 0, open))
+    case None -> None
+  }
+}
+
+/// The method name a member key of a non-generic `impl` spells: `<Pkg>::<Type>::$impl(<Interface>)::<method>(<parameter types>)`.
+func tirImplMemberName(key: in String): Option[String] {
+  val marker = match Str.indexOf(key, "::$impl") { case Some(i) -> i; case None -> return None }
   val rest = Str.substring(key, marker)
   val close = match Str.indexOf(rest, ")::") { case Some(i) -> i; case None -> return None }
   val tail = Str.substring(rest, close + 3)
@@ -9736,6 +9755,7 @@ func lowerWithTuples(
       ifaces = maps.ifaces,
       ifaceMethods = maps.ifaceMethods,
       ifaceVts = maps.ifaceVts,
+      implDirect = maps.implDirect,
       notifyFns = maps.notifyFns,
       intrinsics = maps.intrinsics,
       symNames = maps.symNames,
@@ -10228,6 +10248,7 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
     ifaceBareNameOwners = newMap(),
     ifaceVtables = newMap(),
     implDirectMethods = newMap(),
+    implDirectMembers = newMap(),
     protectedRecNames = newMap(),
     heapOnlyRecs = newMap(),
     nativeDtors = newMap(),
@@ -10309,6 +10330,26 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
   var mainIr = ""
   var mainIsAsync = false
   val mapsByPkg: Map[String, TirUnitMaps] = newMap()
+  for pu in units {
+    if pu.tir.count > 0 {
+      for d in pu.tir[0].pkg.impls {
+        match d.target {
+          case Tir.TNamed(tsym, targs) -> if targs.count == 0 and d.typeParams.count == 0 {
+            for m in d.members {
+              match mapGet(pu.tir[0].names, m.id) {
+                case Some(mk) -> match tirImplMemberName(mk) {
+                  case Some(n) -> ctx.implDirectMembers.add(tsym.id.toString() + "|" + d.iface.id.toString() + "|" + n, m.id)
+                  case None -> ()
+                }
+                case None -> ()
+              }
+            }
+          }
+          case _ -> ()
+        }
+      }
+    }
+  }
   var ui = 0
   while ui < units.count {
     val u = units[ui]

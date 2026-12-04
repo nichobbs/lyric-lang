@@ -451,6 +451,11 @@ pub record TirLowerEnv {
   ifaces: Map[Int, TirIfaceLayout] = newMap()
   ifaceMethods: Map[Int, TirIfaceMethodRef] = newMap()
   ifaceVts: Map[String, String] = newMap()
+  /// The member of a non-generic `impl` that implements an interface method, keyed
+  /// `<implementing type symbol>|<interface symbol>|<method name>`: a call whose receiver is that concrete type
+  /// upcast for the call binds to it directly when an argument is passed by reference (the cell protocol of a call
+  /// through an interface value needs an interface-typed place).
+  implDirect: Map[String, Int] = newMap()
   /// The protected members (by function symbol) that wake the entries waiting on a `when:` barrier at every exit:
   /// each member of a type that has a barrier member.
   notifyFns: Map[Int, Bool] = newMap()
@@ -7844,10 +7849,64 @@ func refuseVia(c: in LCtx, hard: in Bool, code: in String, sp: in Lex.Span, why:
   }
 }
 
+record DirectCall {
+  callee: Callee
+  args: List[TArg]
+}
+
+/// A call through an interface method on a concrete receiver upcast for the call, with an argument passed by
+/// reference: the call to the implementing member of the `impl`, the receiver unwrapped from the upcast.
+func devirtualised(c: in LCtx, method: in SymbolId, args: in List[TArg]): Option[DirectCall] {
+  var byRef = false
+  for a in args {
+    match a {
+      case TArgIn(_) -> ()
+      case _ -> {
+        byRef = true
+      }
+    }
+  }
+  if not byRef {
+    return None
+  }
+  val mr = match mapGet(c.env.ifaceMethods, method.id) { case Some(x) -> x; case None -> return None }
+  val il = match mapGet(c.env.ifaces, mr.ifaceId) { case Some(x) -> x; case None -> return None }
+  if mr.slot < 0 or mr.slot >= il.methods.count {
+    return None
+  }
+  val inner = match args[0] {
+    case TArgIn(v) -> match v.kind {
+      case XConvert(kind, i) -> match kind { case CvUpcast(_) -> i; case _ -> return None }
+      case _ -> return None
+    }
+    case _ -> return None
+  }
+  val tsym = match inner.ty {
+    case TNamed(sym, targs) -> if targs.count == 0 { sym.id } else { return None }
+    case _ -> return None
+  }
+  val key = toString(tsym) + "|" + toString(mr.ifaceId) + "|" + il.methods[mr.slot].name
+  val member = match mapGet(c.env.implDirect, key) { case Some(m) -> m; case None -> return None }
+  val rest: List[TArg] = newList()
+  rest.add(TArgIn(value = inner))
+  var i = 1
+  while i < args.count {
+    rest.add(args[i])
+    i = i + 1
+  }
+  Some(value = DirectCall(callee = Direct(sym = SymbolId(id = member), typeArgs = newList()), args = rest))
+}
+
 /// A call of a plain interface method: the erased object and the vtable come out of the box, the
 /// vtable slot holds the method, which takes the object as `i8*` and then the arguments.
 func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List[Ty], args: in List[TArg]): Val {
   val viaIface = recvIsIfaceValue(args)
+  if not viaIface and args.count > 1 and targs.count == 0 {
+    match devirtualised(c, method, args) {
+      case Some(direct) -> return lowerCall(c, e, direct.callee, direct.args)
+      case None -> ()
+    }
+  }
   val mr = match mapGet(c.env.ifaceMethods, method.id) {
     case Some(x) -> x
     case None -> return unsupported(c, "an interface method with no slot")
