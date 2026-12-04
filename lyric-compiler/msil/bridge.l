@@ -34,6 +34,8 @@ import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.Tir.Build as TirBuild
+import Lyric.Tir.Mono as TirMono
+import Lyric.Tir.{TFnDecl}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -104,27 +106,95 @@ pub func compileToMsil(source: in String, outputPath: in String, stdlibSources: 
 // Seed lctx.stdCoreResultOk2Row / stdCoreResultErr2Row / stdCoreResultRow from
 // the ffiTypeRefs map that registerStdlibArtifactTokens just populated.  Called
 // from both compile entry points so the range-subtype tryFrom factory (#1501) can wrap Err values (#3115).
-/// The package `pb` built as the unit the MSIL TIR lowering reads (docs/70 phase 4c, D961).
-func tirUnitOfMsil(
-  pb: in TirBuild.PackageBuild,
+/// The TIR of a bundle as the units the MSIL TIR lowering reads (docs/70 phase 4c, D961, D975): `?` becomes a match and
+/// an early return (section 7.2, D972), then one `Tir.Mono` run over the whole bundle under the function-only policy
+/// (D947) makes the instances of generic functions.  `units` is by package name; `instUnit` is the instances package as a
+/// unit and `byHome` has its instance functions by the package that declares their generic (D1001, D975).
+record MsilTirBundle {
+  units: Map[String, TirLower.TirUnitInput]
+  censuses: Map[String, TirLower.TirCensus]
+  instUnit: Option[TirLower.TirUnitInput]
+  byHome: Map[String, List[TFnDecl]]
+}
+
+/// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping`) as the bundle's units.
+func msilBundleTir(
   interner: in DefPathInterner,
-  census: in TirLower.TirCensus,
-  file: in SourceFile,
-): TirLower.TirUnitInput {
-  // `?` becomes a match and an early return (docs/70 section 7.2, D972), as on the other backends.
-  val one: List[TirBuild.PackageBuild] = newList()
-  one.add(pb)
-  val prop = pipePropagateTir(interner, one).pkgs
-  val built = if prop.count == 1 { prop[0] } else { pb }
-  TirLower.TirUnitInput(
-    pkg = built.pkg,
-    names = built.names,
-    census = census,
-    keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-    contractsElaborated = false,
-    checkedArith = not hasWrappingArith(file),
-    cases = built.cases
-  )
+  builds: in List[TirBuild.PackageBuild],
+  wrapping: in Map[String, Bool],
+): MsilTirBundle {
+  val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
+  if builds.count == 0 {
+    return res
+  }
+  val prop = pipePropagateTir(interner, builds).pkgs
+  val propagated = if prop.count == builds.count { prop } else { builds }
+  val mono = pipeMonoTirFunctionsOnly(interner, propagated)
+  val pkgs = mono.pkgs
+  val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
+  val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
+  var i = 0
+  while i < own {
+    val built = pkgs[i]
+    val census = TirLower.newTirCensus()
+    res.censuses.add(built.pkg.name, census)
+    res.units.add(
+      built.pkg.name,
+      TirLower.TirUnitInput(
+        pkg = built.pkg,
+        names = built.names,
+        census = census,
+        keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+        contractsElaborated = false,
+        checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
+        cases = built.cases
+      )
+    )
+    i = i + 1
+  }
+  if hasInstances {
+    val last = pkgs[pkgs.count - 1]
+    val isInstance: Map[Int, Bool] = newMap()
+    for info in mono.instances {
+      isInstance.add(info.inst.id, true)
+    }
+    val placed = TirMono.instancesByPackage(mono)
+    for home in mapKeys(placed) {
+      if home != TirMono.instancesPackageName() {
+        match mapGet(placed, home) {
+          case Some(pl) -> {
+            val fns: List[TFnDecl] = newList()
+            for f in pl.funcs {
+              if isInstance.containsKey(f.sym.id) {
+                fns.add(f)
+              }
+            }
+            if fns.count > 0 {
+              res.byHome.add(home, fns)
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+    return MsilTirBundle(
+      units = res.units,
+      censuses = res.censuses,
+      instUnit = Some(
+        value = TirLower.TirUnitInput(
+          pkg = last.pkg,
+          names = last.names,
+          census = TirLower.newTirCensus(),
+          keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+          contractsElaborated = false,
+          checkedArith = true,
+          cases = last.cases
+        )
+      ),
+      byHome = res.byHome
+    )
+  }
+  res
 }
 
 func printTirCensusMsil(census: in TirLower.TirCensus): Unit {
@@ -431,9 +501,31 @@ pub func compileToMsilWithVersion(
   val emptyNugetPaths: List[String] = newList()
   val verParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(pkgName, emptyArtifacts, emptyNugetPaths, verParts[0], verParts[1])
-  val singleFileCensus = TirLower.newTirCensus()
+  var singleFileCensus = TirLower.newTirCensus()
+  var singleFileInstUnit: Option[TirLower.TirUnitInput] = None
+  var singleFileInstByHome: Map[String, List[TFnDecl]] = newMap()
   if singleFileTirOut.count > 0 and singleFileTirInterner.count > 0 {
-    cctx.tirUnits.add(pkgName, tirUnitOfMsil(singleFileTirOut[0], singleFileTirInterner[0], singleFileCensus, file))
+    val one: List[TirBuild.PackageBuild] = newList()
+    one.add(singleFileTirOut[0])
+    val wrap: Map[String, Bool] = newMap()
+    wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
+    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap)
+    for un in mapKeys(tb.units) {
+      match mapGet(tb.units, un) {
+        case Some(u) -> cctx.tirUnits.add(pkgName, u)
+        case None -> ()
+      }
+    }
+    for cn in mapKeys(tb.censuses) {
+      match mapGet(tb.censuses, cn) {
+        case Some(cs) -> {
+          singleFileCensus = cs
+        }
+        case None -> ()
+      }
+    }
+    singleFileInstUnit = tb.instUnit
+    singleFileInstByHome = tb.byHome
   }
   // #6596: whole-build (here: whole-file) field-write lock-safety audit —
   // must run BEFORE `lowerRecordMsil` for any record in `file` so the
@@ -513,7 +605,18 @@ pub func compileToMsilWithVersion(
   // pipeline gate the build, instead of proceeding to lower invalid IR.
   useMethodCallAritiesMsil(cctx, singleFileCallArities)
   useMemberRecvClassesMsil(cctx, singleFileOptsRecvOut)
+  // The instances of generic functions `Tir.Mono` made, lowered from TIR alone (D975), before any caller is lowered.
+  val singleFileInstItems = match singleFileInstUnit {
+    case Some(iu) -> tirInstancesMsil(cctx, iu, singleFileInstByHome)
+    case None -> {
+      val none: List[MPackageItem] = newList()
+      none
+    }
+  }
   val pkg = codegenMPackage(liftedFile, cctx)
+  for ii in singleFileInstItems {
+    pkg.items.add(ii)
+  }
   if TirLower.viaTirRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(singleFileCensus)
   }
@@ -1411,15 +1514,45 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // falling back to the bare package name even when the real path was
   // already known.
   val mpkgs: List[MPackage] = newList()
+  // The bundle's TIR: one `?` pass and one `Tir.Mono` run over every package that built (D975), then the instances of
+  // generic functions, lowered once every package's rows are reserved and before any caller is lowered.
+  val projTirBuilds: List[TirBuild.PackageBuild] = newList()
+  val projTirWrapping: Map[String, Bool] = newMap()
+  var tbi = 0
+  while tbi < liftedFiles.count {
+    if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
+      projTirBuilds.add(perPkgTir[tbi][0])
+      projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
+    }
+    tbi = tbi + 1
+  }
+  val projTirBundle = if projTirInterner.count > 0 {
+    msilBundleTir(projTirInterner[0], projTirBuilds, projTirWrapping)
+  } else {
+    msilBundleTir(newDefPathInterner(), projTirBuilds, projTirWrapping)
+  }
+  for un in mapKeys(projTirBundle.units) {
+    match mapGet(projTirBundle.units, un) {
+      case Some(u) -> cctx.tirUnits.add(un, u)
+      case None -> ()
+    }
+  }
+  val projInstItems = match projTirBundle.instUnit {
+    case Some(iu) -> tirInstancesMsil(cctx, iu, projTirBundle.byHome)
+    case None -> {
+      val none: List[MPackageItem] = newList()
+      none
+    }
+  }
   var ci = 0
   while ci < liftedFiles.count {
     useMethodCallAritiesMsil(cctx, perPkgCallArities[ci])
     useCalleeSitesMsil(cctx, perPkgCalleeSites[ci])
     useMemberRecvClassesMsil(cctx, perPkgRecvClasses[ci])
-    val tirCensus = TirLower.newTirCensus()
     val tirPkgName = segmentsToString(liftedFiles[ci].packageDecl.path.segments)
-    if perPkgTir[ci].count > 0 and projTirInterner.count > 0 {
-      cctx.tirUnits.add(tirPkgName, tirUnitOfMsil(perPkgTir[ci][0], projTirInterner[0], tirCensus, perPkgFiles[ci]))
+    val tirCensus = match mapGet(projTirBundle.censuses, tirPkgName) {
+      case Some(cs) -> cs
+      case None -> TirLower.newTirCensus()
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
     if TirLower.viaTirRequested() and perPkgTir[ci].count > 0 {
@@ -1451,6 +1584,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // at the very end, means no package's predicted tokens ever need to
   // account for a closure row landing before them.
   if mpkgs.count > 0 {
+    for ii in projInstItems {
+      mpkgs[mpkgs.count - 1].items.add(ii)
+    }
     val closureItems = drainLambdaClosureRecordsMsil(cctx)
     var clzi = 0
     while clzi < closureItems.count {
