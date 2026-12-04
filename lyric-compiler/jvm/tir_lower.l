@@ -4527,7 +4527,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     case None -> ()
   }
   lowerRecordRecv(c, recv, info)
-  emit(c, LGetfield(owner = info.cls, name = f.name, t = layoutTy))
+  emitGetfieldMasked(c, info.cls, f.name, layoutTy)
 }
 
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
