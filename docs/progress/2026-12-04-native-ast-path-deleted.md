@@ -1,0 +1,3 @@
+# Native: the AST lowering path is deleted (D1073, D1110)
+
+Docs/70 phase 4a part 21. `--target native` lowers every function from TIR; a function the lowering refuses fails the build with its reason. The AST lowering and the call graph under it are removed from `llvm_codegen.l` (337 functions). The sweep of the deletion fixed four gaps the AST path had covered (buffer list bridges, `Std.CollectionsHost` generics, the N0099 generator diagnostic, N0024 for a captured variable passed by reference) and aligned the TIR contract pass with the AST elaborator's quantifier rule (D1110). `native-via-tir-e2e.sh` and `native-via-tir-overflow-e2e.sh` assert the panic texts literally; `native-fallback-report.sh` is retired. See `docs/decisions/D1073-*.md` and `D1110-*.md`.
