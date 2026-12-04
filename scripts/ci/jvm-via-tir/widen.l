@@ -5,6 +5,13 @@ package Fixtures.WidenViaTir
 import Std.Core
 import Std.Console as Console
 
+val BIG: Byte = 250u8
+
+func bigAsInt(): Int {
+  val i: Int = BIG
+  i
+}
+
 func byteInt(b: in Byte): Int {
   val i: Int = b
   i + 1
@@ -24,5 +31,6 @@ func main(): Int {
   Console.println(toString(byteInt(200.toByte())))
   Console.println(toString(byteUInt(200.toByte())))
   Console.println(toString(uintWide(4000000000)))
+  Console.println(toString(bigAsInt()))
   0
 }

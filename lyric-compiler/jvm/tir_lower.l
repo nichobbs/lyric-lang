@@ -4689,9 +4689,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case (TPLong, TPDouble) -> emit(c, LL2d)
         case (TPLong, TPFloat) -> emit(c, LL2f)
         case (TPFloat, TPDouble) -> emit(c, LF2d)
-        // A `Byte` is held as its unsigned value in an `int`, so it already is the `Int` or `UInt`.
-        case (TPByte, TPInt) -> ()
-        case (TPByte, TPUInt) -> ()
+        // A `Byte` read may still be the signed JVM `byte` (docs/59): the unsigned value is the low eight bits, a no-op when it is
+        // already masked.
+        case (TPByte, TPInt) -> maskUnsignedByte(c)
+        case (TPByte, TPUInt) -> maskUnsignedByte(c)
         // A `UInt` is an `int` holding the unsigned value: a `ULong` takes it zero-extended.
         case (TPUInt, TPULong) -> {
           emit(c, LI2l)
@@ -5635,10 +5636,15 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   val ctorPs: List[JvmType] = newList()
   val seen: Map[Int, Bool] = newMap()
   val ids: List[LocalId] = newList()
+  val arrayLocals: Map[Int, Bool] = newMap()
   val w = newWalker(
     { x: TExpr ->
       match x.kind {
         case XLocal(l) -> {
+          match x.ty {
+            case TArray(_, _) -> if not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, true) }
+            case _ -> ()
+          }
           if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
             seen.add(l.id, true)
             ids.add(l)
@@ -5652,6 +5658,11 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   )
   walkExpr(w, inner)
   for id in ids {
+    // An `array[N, T]` handed to a task is a copy (docs/01); the capture here shares the array, so it stays on the AST path.
+    if arrayLocals.containsKey(id.id) {
+      fail(c, "a spawn that captures an array")
+      return
+    }
     val slotTy = match mapGet(c.slotTys, id.id) {
       case Some(t) -> t
       case None -> {

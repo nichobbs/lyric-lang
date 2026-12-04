@@ -150,7 +150,7 @@ check_fixture compound "4 of 4" '10\n10000000004\nx!4\n29\nab3\n'
 # `Set` values: `newSet`, `setAdd`, `setContains`, `setRemove`, `setSize` (D1087).
 check_fixture sets "10 of 10" '4\ntrue\nfalse\ntrue\nfalse\n3\n2\ntrue\n'
 # Widening a `Byte` to `Int` and `UInt`, and a `UInt` to `ULong` (D1088).
-check_fixture widen "4 of 4" '201\n200\n4000000000\n'
+check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
