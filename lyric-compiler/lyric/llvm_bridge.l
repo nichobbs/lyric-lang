@@ -3332,7 +3332,7 @@ func bundledTirOf(
   val recheck = { f1: SourceFile ->
     checkWithImportedPackagesForTargetIterShared(f1, visible, true, SMSUnchecked, noIterElems, noResolvers, interner)
   }
-  val tirSrc = pipeTirSource(file0, tcRes, recheck)
+  val tirSrc = pipeTirSource(file0, tcRes, true, recheck)
   val pb0 = TirBuild.buildPackage(TirBuild.newTyConvCtx(tirSrc.check.symbols), tirSrc.check.symbols, tirSrc.file, pkg)
   val pb = pb0.copy(
     host = Some(

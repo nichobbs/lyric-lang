@@ -877,3 +877,35 @@ test "an impl whose members are declared verifies; a missing member and an unclo
   val pkgOpen = TPackage(name = "P", symbols = es, funcs = fns, impls = open)
   assertEqual(rulesOf(verifyPackage(pkgOpen, newList())), "closed-type", "an argument over another owner's parameter")
 }
+
+func moduleValOf(s: in Int, ty: in Ty, init: in TExpr): TModuleVal {
+  TModuleVal(sym = sym(s), name = "V", ty = ty, isConst = false, isPub = false, init = init, span = noSourceSpan())
+}
+
+test "a module value's initialiser is verified as a body of the value's type (D1035)" {
+  val es: List[TSymEntry] = newList()
+  es.add(
+    TSymEntry(
+      sym = sym(40),
+      kind = TSkVal,
+      typeParamCount = 0,
+      sig = None,
+      fields = newList(),
+      ty = Some(tyInt()),
+      mutable = false
+    )
+  )
+  val fns: List[TFnDecl] = newList()
+  val good: List[TModuleVal] = newList()
+  good.add(moduleValOf(40, tyInt(), lit(1, 7i64)))
+  val pkgOk = TPackage(name = "P", symbols = es, funcs = fns, vals = good)
+  assertEqualInt(verifyPackage(pkgOk, newList()).count, 0, "an Int initialiser of an Int value")
+  val bad: List[TModuleVal] = newList()
+  bad.add(moduleValOf(40, tyString(), lit(1, 7i64)))
+  val pkgBad = TPackage(name = "P", symbols = es, funcs = fns, vals = bad)
+  assertTrue(verifyPackage(pkgBad, newList()).count > 0, "an Int initialiser of a String value is rejected")
+  val unknown: List[TModuleVal] = newList()
+  unknown.add(moduleValOf(41, tyInt(), lit(1, 7i64)))
+  val pkgUnknown = TPackage(name = "P", symbols = es, funcs = fns, vals = unknown)
+  assertTrue(verifyPackage(pkgUnknown, newList()).count > 0, "a value with no symbol entry is rejected")
+}

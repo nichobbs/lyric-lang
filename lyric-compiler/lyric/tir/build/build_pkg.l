@@ -343,6 +343,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
       case _ -> ()
     }
   }
+  val moduleVals = buildModuleVals(ctx, counter, syms, sums, sites, eqPkg, file)
   val all: Map[Int, TSymEntry] = newMap()
   for sk in mapKeys(syms) {
     match mapGet(syms, sk) {
@@ -387,7 +388,13 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     }
   }
   PackageBuild(
-    pkg = TPackage(name = name, symbols = entries, funcs = funcs, impls = buildImplDecls(ctx, tbl, file, implMembers)),
+    pkg = TPackage(
+      name = name,
+      symbols = entries,
+      funcs = funcs,
+      impls = buildImplDecls(ctx, tbl, file, implMembers),
+      vals = moduleVals
+    ),
     failed = failed,
     total = total,
     built = built,
@@ -398,6 +405,140 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     eqFns = eqFns,
     fieldDefaults = fieldDefaults
   )
+}
+
+/// A module value's initialiser with a widened or negated literal as one literal of the declared type (`val N: Long =
+/// 5`, `val M: Int = -3`), which a backend takes as a constant without an instruction (D1035).  Anything else is as
+/// it was built.
+func foldModuleInit(t: in TExpr): TExpr {
+  match t.kind {
+    case XConvert(CvWiden(_), inner0) -> {
+      val inner = foldModuleInit(inner0)
+      match inner.kind {
+        case XLit(_) -> literalAtType(inner, t.ty)
+        case _ -> t
+      }
+    }
+    case XCall(Intrinsic(IoNeg), args) -> if args.count == 1 {
+      match args[0] {
+        case TArgIn(v) -> match foldModuleInit(v).kind {
+          case XLit(TLInt(n)) -> if signedNumericTy(t.ty) and n > 0 {
+            TExpr(id = t.id, ty = t.ty, span = t.span, kind = XLit(lit = TLInt(value = 0 - n)))
+          } else {
+            t
+          }
+          case XLit(TLFloat(x)) -> if signedNumericTy(t.ty) {
+            TExpr(id = t.id, ty = t.ty, span = t.span, kind = XLit(lit = TLFloat(value = x * (0.0 - 1.0))))
+          } else {
+            t
+          }
+          case _ -> t
+        }
+        case _ -> t
+      }
+    } else {
+      t
+    }
+    case _ -> t
+  }
+}
+
+func signedNumericTy(t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> match k {
+      case TPInt -> true
+      case TPLong -> true
+      case TPFloat -> true
+      case TPDouble -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// The module-level `val`s and `const`s of `file` as typed declarations (D1035), in declaration order.  An initialiser
+/// is built where no function is, converted to the declared type; a binding that is not one name (a destructuring
+/// `val`) or whose initialiser does not build is left out and counted, never an error: a backend keeps lowering it from
+/// the AST until it does.
+func buildModuleVals(
+  ctx: in TyConvCtx,
+  counter: in List[Int],
+  syms: in Map[Int, TSymEntry],
+  sums: in Map[String, Int],
+  sites: in Map[String, String],
+  pkg: in String,
+  file: in SourceFile,
+): List[TModuleVal] {
+  val res: List[TModuleVal] = newList()
+  val tbl = ctx.tbl
+  for it in file.items {
+    var name = ""
+    var ann: Option[TypeExpr] = None
+    var init: Option[Expr] = None
+    var isConst = false
+    var counted = false
+    match it.kind {
+      case IConst(decl) -> {
+        name = decl.name
+        ann = Some(value = decl.ty)
+        init = Some(value = decl.init)
+        isConst = true
+      }
+      case IVal(decl) -> match decl.pattern.kind {
+        case PBinding(n, None) -> {
+          name = n
+          ann = decl.ty
+          init = Some(value = decl.init)
+        }
+        case _ -> {
+          counted = true
+        }
+      }
+      case _ -> ()
+    }
+    val env = newBuildEnvSharing(ctx, counter)
+    if counted {
+      noteUncovered(env, "a module value that is not one name")
+      absorbEnv(env, syms, sums, sites)
+    }
+    match init {
+      case Some(ix) -> {
+        pushScope(env)
+        env.generics.add(GenericContext(params = newList(), owners = newList(), stackDepths = newList()))
+        val sym = symTableInternDefPath(tbl, topDefPath(pkg, name))
+        match buildInitAt(env, it.span, ann, ix) {
+          case Some(t0) -> {
+            val t = foldModuleInit(t0)
+            if env.errors.count == 0 {
+              res.add(
+                TModuleVal(
+                  sym = sym,
+                  name = name,
+                  ty = t.ty,
+                  isConst = isConst,
+                  isPub = isSome(it.visibility),
+                  init = t,
+                  span = it.span
+                )
+              )
+              noteModuleValSym(env, sym, t.ty, isConst)
+            } else {
+              noteUncovered(env, "a module value whose initialiser does not build: " + env.errors[0])
+            }
+          }
+          case None -> {
+            noteUncovered(
+              env,
+              "a module value whose initialiser does not build" + (if env.errors.count > 0 { ": " + env.errors[0] } else { "" })
+            )
+          }
+        }
+        absorbEnv(env, syms, sums, sites)
+      }
+      case None -> ()
+    }
+  }
+  res
 }
 
 func noteRecordEqFn(
