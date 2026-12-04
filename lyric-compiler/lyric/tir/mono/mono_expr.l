@@ -493,6 +493,7 @@ func isShowable(t: in Ty): Bool {
     case TTuple(_) -> true
     case TSlice(_) -> true
     case TNamed(sym, _) -> not isBuiltinSymbol(sym)
+    case TExtern(h) -> isSome(collectionNameOfHost(h.name))
     case _ -> false
   }
 }
@@ -520,7 +521,7 @@ func showAtInstance(
   if not hasParam(a.ty) {
     return None
   }
-  val st = sTy(s, a.ty)
+  val st = uTy(c, sTy(s, a.ty))
   if hasParam(st) or not isShowable(st) {
     return None
   }

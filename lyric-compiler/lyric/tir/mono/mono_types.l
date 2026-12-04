@@ -409,6 +409,51 @@ func iTy(c: in MCtx, t: in Ty): Ty {
   }
 }
 
+/// `t` with every instance written as the generic application it stands for: the inverse of `iTy`.  A type argument of an
+/// instance is already instantiated, so the types an instance stringifies are read back through this before a renderer
+/// is written for them (D1093).
+func uTy(c: in MCtx, t: in Ty): Ty {
+  match t {
+    case TPrim(_) -> t
+    case TTuple(xs) -> TTuple(elems = uTys(c, xs))
+    case TNullable(i) -> TNullable(inner = uTy(c, i))
+    case TFunc(ps, r, asy) -> {
+      val res: List[TParamTy] = newList()
+      for p in ps {
+        res.add(TParamTy(mode = p.mode, ty = uTy(c, p.ty)))
+      }
+      TFunc(params = res, ret = uTy(c, r), isAsync = asy)
+    }
+    case TArray(len, e) -> TArray(len = len, element = uTy(c, e))
+    case TSlice(e) -> TSlice(element = uTy(c, e))
+    case TNamed(sym, args) -> {
+      if args.count == 0 {
+        for info in c.instList {
+          if symbolIdEq(info.inst, sym) {
+            return TNamed(sym = info.origin, args = uTys(c, info.args))
+          }
+        }
+        return t
+      }
+      TNamed(sym = sym, args = uTys(c, args))
+    }
+    case TParam(_, _) -> t
+    case TRefined(u, lo, hi, inc) -> TRefined(underlying = uTy(c, u), lo = lo, hi = hi, hiInclusive = inc)
+    case TLen(_) -> t
+    case TNever -> t
+    case TException -> t
+    case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = uTys(c, h.args)))
+  }
+}
+
+func uTys(c: in MCtx, xs: in List[Ty]): List[Ty] {
+  val res: List[Ty] = newList()
+  for x in xs {
+    res.add(uTy(c, x))
+  }
+  res
+}
+
 /// `t` as the pass leaves it: parameters substituted, generic applications instantiated.
 func mTy(c: in MCtx, s: in Subst, t: in Ty): Ty {
   iTy(c, sTy(s, t))

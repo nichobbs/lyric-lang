@@ -30,6 +30,21 @@ func checkerPrimOf(k: in TirT.TPrimKind): PrimType {
   }
 }
 
+/// The `Std.Collections` name (`List`, `Map`, `Set`) of the host type a collection is on a target: its extern type in
+/// `Std.CollectionsHost`, whose TIR type is the host's.  None for any other host type.
+pub func collectionNameOfHost(host: in String): Option[String] {
+  if host == "System.Collections.Generic.List`1" or host == "java.util.ArrayList" {
+    return Some(value = "List")
+  }
+  if host == "System.Collections.Generic.Dictionary`2" or host == "java.util.HashMap" {
+    return Some(value = "Map")
+  }
+  if host == "System.Collections.Generic.HashSet`1" or host == "java.util.HashSet" {
+    return Some(value = "Set")
+  }
+  None
+}
+
 func checkerTypesOf(tbl: in SymbolTable, ts: in List[TirT.Ty]): Option[List[Type]] {
   val res: List[Type] = newList()
   for t in ts {
@@ -39,6 +54,33 @@ func checkerTypesOf(tbl: in SymbolTable, ts: in List[TirT.Ty]): Option[List[Type
     }
   }
   Some(value = res)
+}
+
+record DeclaredType {
+  id: SymbolId
+  name: String
+}
+
+/// The type `sym` names in `tbl`: by its id, and failing that by the DefPath key of its declaration (`Pkg::Name`),
+/// since the TIR's id for a type read through an inferred type argument need not be the id the table registered it under.
+func declaredTypeOf(tbl: in SymbolTable, sym: in SymbolId): Option[DeclaredType] {
+  match symTableTypeSymbolOf(tbl, sym) {
+    case Some(decl) -> return Some(value = DeclaredType(id = sym, name = decl.name))
+    case None -> ()
+  }
+  val key = match defPathKeyOf(tbl.interner, sym) { case Some(k) -> k; case None -> return None }
+  var i = tbl.symbols.count - 1
+  while i >= 0 {
+    val cand = tbl.symbols[i]
+    match symbolTypeIdOpt(cand) {
+      case Some(tid) -> if cand.originPackage + "::" + cand.name == key {
+        return Some(value = DeclaredType(id = tid, name = cand.name))
+      }
+      case None -> ()
+    }
+    i = i - 1
+  }
+  None
 }
 
 /// The checker's type of the closed TIR type `t` over `tbl`: the types a structural renderer is written for (scalars,
@@ -59,15 +101,25 @@ pub func checkerTypeOf(tbl: in SymbolTable, t: in TirT.Ty): Option[Type] {
       if TirT.isBuiltinSymbol(sym) {
         return None
       }
-      match symTableTypeSymbolOf(tbl, sym) {
+      match declaredTypeOf(tbl, sym) {
         case Some(decl) -> match checkerTypesOf(tbl, args) {
-          case Some(ts) -> Some(value = TyUser(id = sym, name = decl.name, args = ts))
+          case Some(ts) -> Some(value = TyUser(id = decl.id, name = decl.name, args = ts))
           case None -> None
         }
         case None -> None
       }
     }
     case TirT.TLen(n) -> Some(value = TyLen(n = n))
+    case TirT.TExtern(h) -> match collectionNameOfHost(h.name) {
+      case Some(nm) -> match symTableStdCollectionsHostTypeId(tbl, nm) {
+        case Some(tid) -> match checkerTypesOf(tbl, h.args) {
+          case Some(ts) -> Some(value = TyUser(id = tid, name = nm, args = ts))
+          case None -> None
+        }
+        case None -> None
+      }
+      case None -> None
+    }
     case _ -> None
   }
 }

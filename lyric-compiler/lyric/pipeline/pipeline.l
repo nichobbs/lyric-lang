@@ -2443,6 +2443,9 @@ pub func pipeShowHelpersTir(interner: in DefPathInterner, builds: in List[TirBui
     pi = pi + 1
   }
   if tirVerifyIrEnabled() {
+    for r in open {
+      Console.error("TIR show helpers: no package renders " + r.key)
+    }
     Console.error(
       "TIR show helpers: " + toString(fns.count) + " of " + toString(requests.count) + " requested renderer(s) written"
     )
@@ -2474,9 +2477,37 @@ func showHelpersIn(
     match TirBuild.checkerTypeOf(tbl, r.ty) {
       case Some(t) -> match showHelperFor(tbl, t) {
         case Some(name) -> byKey.add(r.key, name)
-        case None -> ()
+        case None -> {
+          if tirVerifyIrEnabled() {
+            Console.error("TIR show helpers: " + pb.pkg.name + " has no renderer function for " + r.key)
+          }
+        }
       }
-      case None -> ()
+      case None -> {
+        if tirVerifyIrEnabled() {
+          Console.error("TIR show helpers: " + pb.pkg.name + " cannot name " + r.key)
+          match r.ty {
+            case Tir.TNamed(sym, _) -> {
+              Console.error(
+                "  request symbol " + toString(sym.id) + " key " +
+                  (match defPathKeyOf(tbl.interner, sym) { case Some(k) -> k; case None -> "(none)" })
+              )
+              for sy in tbl.symbols {
+                if sy.name == "Option" {
+                  match symbolTypeIdOpt(sy) {
+                    case Some(tid) -> Console.error(
+                      "  table Option " + toString(tid.id) + " imported=" + toString(sy.isImported) + " origin " +
+                        sy.originPackage
+                    )
+                    case None -> Console.error("  table Option has no type id")
+                  }
+                }
+              }
+            }
+            case _ -> ()
+          }
+        }
+      }
     }
   }
   if tirVerifyIrEnabled() {
@@ -2520,7 +2551,11 @@ func showHelpersIn(
     match mapGet(byKey, k) {
       case Some(name) -> match findFnByName(rebuilt, name) {
         case Some(sym) -> fns.add(k, sym)
-        case None -> ()
+        case None -> {
+          if tirVerifyIrEnabled() {
+            Console.error("TIR show helpers: " + pb.pkg.name + " wrote " + name + " but the build has no such function")
+          }
+        }
       }
       case None -> ()
     }
@@ -2532,7 +2567,7 @@ func showHelpersIn(
 func findFnByName(pb: in TirBuild.PackageBuild, name: in String): Option[SymbolId] {
   for f in pb.pkg.funcs {
     match mapGet(pb.names, f.sym.id) {
-      case Some(k) -> if Str.endsWith(k, "::" + name + "()") {
+      case Some(k) -> if Str.contains(k, "::" + name + "(") {
         return Some(value = f.sym)
       }
       case None -> ()
