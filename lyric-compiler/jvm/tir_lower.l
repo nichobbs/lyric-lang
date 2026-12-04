@@ -5305,7 +5305,7 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     lowerExpr(c, inner)
     match jvmTyOf(c.env, inner.ty) {
       case Some(JVoid) -> emit(c, LAconstNull)
-      case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
+      case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
       case None -> fail(c, "a spawn of a value of type " + showTy(c.env, inner.ty))
     }
     return
