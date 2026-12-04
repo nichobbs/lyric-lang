@@ -422,6 +422,62 @@ pub func tirMethodKey(key: in String): Option[TirMethodName] {
   }
 }
 
+/// A field the state machine of an `async func` needs beyond `__state`, `__builder` and the parameters.
+pub record TirSmField {
+  name: String
+  ty: MsilType
+}
+
+/// What the code generator gives the lowering of an `async func` (docs/70 phase 4c, D1087): the state machine's class and
+/// labels, and the instruction sequences of the awaiter protocol, which depend on the runtime tokens it owns.
+pub record TirAsyncEnv {
+  smFqn: String
+  /// The first label number the body may use; the code generator's own labels are below it.
+  labelBase: Int
+  /// The label of the normal-completion epilogue and the label every suspension `leave`s to.
+  normalDone: Int
+  suspendLeave: Int
+  /// The state machine's result type (`MVoid` for a function that returns nothing) and its parameters' types.
+  retTy: MsilType
+  paramTys: List[MsilType]
+  isTask: (MsilType) -> Bool
+  awaiterTy: (MsilType) -> Option[MsilType]
+  taskResultTy: (MsilType) -> MsilType
+  emitGetAwaiter: (List[MInsn], MsilType) -> Unit
+  emitIsCompleted: (List[MInsn], MsilType) -> Unit
+  emitGetResult: (List[MInsn], MsilType) -> Unit
+  awaiterInitobjToken: (MsilType) -> Int
+  awaitUnsafe: (MsilType) -> MInsn
+}
+
+/// The MoveNext body of an `async func` lowered from TIR: its instructions (a `ret` stands for "complete with the value on
+/// the stack", the code generator patches it), its locals (the parameters first, then the result, then the rest), the label
+/// each suspension resumes at, in await order, and the fields it needs.
+pub record TirAsyncBody {
+  insns: List[MInsn]
+  locals: List[MsilType]
+  nextLabel: Int
+  resumeLabels: List[Int]
+  fields: List[TirSmField]
+  /// The local index of the result (-1 when the function returns nothing).
+  resultLocal: Int
+}
+
+/// The state of an `async func` being lowered: awaiter fields, resume labels, and the locals that are kept in state-machine
+/// fields across suspensions (every local is: each store to one is also a store to its field, each resume reloads them).
+record AwState {
+  env: TirAsyncEnv
+  resumeLabels: List[Int]
+  fields: List[TirSmField]
+  /// The locals reloaded on resume, with the field each lives in.
+  reloadSlots: List[Int]
+  reloadFields: List[String]
+  /// 0: save every local; 1: save none (the pass that finds which locals live across a suspension); 2: save the locals in
+  /// `onlySlots`.
+  mode: Int
+  onlySlots: List[Int]
+}
+
 record LoopLabels {
   label: Option[String]
   breakLabel: Int
@@ -458,6 +514,8 @@ record LCtx {
   /// How many operands of enclosing expressions are on the evaluation stack while an operand is lowered: a `return` then
   /// would leave the stack non-empty at `ret`, which CIL does not allow (D972).
   pending: List[Int]
+  /// The state machine being lowered into (empty for a plain function).
+  aw: List[AwState]
 }
 
 /// Lowers `e` while `n` operands of the enclosing expression are already on the evaluation stack.
@@ -487,9 +545,49 @@ func target(c: in LCtx, label: in Int): Unit {
   c.targets.add(label, true)
 }
 
+func intIn(xs: in List[Int], x: in Int): Bool {
+  var i = 0
+  while i < xs.count {
+    if xs[i] == x {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// In a state machine, a store to a local is also a store to its field, registered on the first store.
+func syncPromoted(c: in LCtx, slot: in Int): Unit {
+  if c.aw.count == 0 {
+    return
+  }
+  val a = c.aw[0]
+  if a.mode == 1 or (a.mode == 2 and not intIn(a.onlySlots, slot)) {
+    return
+  }
+  val name = "__l" + toString(slot)
+  var known = false
+  var k = 0
+  while k < a.reloadSlots.count {
+    if a.reloadSlots[k] == slot {
+      known = true
+    }
+    k = k + 1
+  }
+  if not known {
+    a.reloadSlots.add(slot)
+    a.reloadFields.add(name)
+    a.fields.add(TirSmField(name = name, ty = c.locals[slot]))
+  }
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdloc(slot = slot))
+  c.insns.add(MStfldByName(ownerFqn = a.env.smFqn, fieldName = name))
+}
+
 func emit(c: in LCtx, i: in MInsn): Unit {
   c.insns.add(i)
   match i {
+    case MStloc(sl) -> syncPromoted(c, sl)
     case MRet -> {
       c.dead[0] = true
     }
@@ -1700,6 +1798,11 @@ func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: i
 /// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
 /// unchecked), each of the callee's parameter type, then the call.
 func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
+  lowerKnownCallWith(c, e, cl, args, true)
+}
+
+/// `checkResult` false: the callee returns a `Task` the caller awaits, so its MSIL result is not the TIR type of the call.
+func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg], checkResult: in Bool): Unit {
   val skip = if cl.isInstance { 1 } else { 0 }
   if cl.params.count + skip != args.count {
     fail(c, "a call with defaulted or omitted arguments")
@@ -1726,11 +1829,13 @@ func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TAr
     }
     ai = ai + 1
   }
-  match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if rt != cl.ret {
-      fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+  if checkResult {
+    match msilTyOf(c.env, e.ty) {
+      case Some(rt) -> if rt != cl.ret {
+        fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+      }
+      case None -> fail(c, "a call result of type " + showTy(c, e.ty))
     }
-    case None -> fail(c, "a call result of type " + showTy(c, e.ty))
   }
   if cl.isInstance {
     emit(c, MCallvirt(methodToken = cl.token))
@@ -2709,6 +2814,10 @@ func lowerFinallyHandler(c: in LCtx, tryStart: in Int, fb: in TExpr): Unit {
 }
 
 func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], fin: in Option[TExpr]): Unit {
+  if c.aw.count > 0 {
+    fail(c, "a try in an async function")
+    return
+  }
   if c.pending[0] > 0 {
     fail(c, "a try while operands are on the evaluation stack")
     return
@@ -2788,6 +2897,10 @@ func lowerBlockFrom(c: in LCtx, stmts: in List[TStmt], start: in Int, tail: in O
 }
 
 func lowerDefer(c: in LCtx, stmts: in List[TStmt], at: in Int, db: in TExpr, tail: in Option[TExpr]): Unit {
+  if c.aw.count > 0 {
+    fail(c, "a defer in an async function")
+    return
+  }
   if c.pending[0] > 0 {
     fail(c, "a defer while operands are on the evaluation stack")
     return
@@ -3561,6 +3674,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
     case XBlock(stmts, tail) -> lowerBlockFrom(c, stmts, 0, tail)
+    case XAwait(inner) -> lowerAwait(c, e, inner)
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
@@ -3658,7 +3772,8 @@ pub func lowerTirFunctionAs(
     tryDepth = [0],
     retSlot = [-1],
     epilogue = [-1],
-    pending = [0]
+    pending = [0],
+    aw = newList()
   )
   var pi = 0
   for p in fn.params {
@@ -3710,6 +3825,420 @@ pub func lowerTirFunctionAs(
     emit(c, MRet)
   }
   Ok(value = TirBody(insns = c.insns, locals = c.locals))
+}
+
+/// The callee of an awaited call and the lowering of its arguments: the call leaves a `Task` (or, for a callee the code
+/// generator resolves synchronously, the value itself) on the stack.  Returns the MSIL type left there.
+func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilType] {
+  match inner.kind {
+    case XCall(callee, args) -> match callee {
+      case Direct(sym, typeArgs) -> {
+        if typeArgs.count > 0 {
+          fail(c, "an await of a generic function")
+          return None
+        }
+        val known = match mapGet(c.env.callees, sym.id) {
+          case Some(cl) -> Some(value = cl)
+          case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+        }
+        match known {
+          case None -> {
+            fail(c, "an await of a function the code generator does not know: " + keyOfSym(c, sym))
+            None
+          }
+          case Some(cl) -> {
+            lowerKnownCallWith(c, inner, cl, args, false)
+            Some(value = cl.ret)
+          }
+        }
+      }
+      case _ -> {
+        fail(c, "an await of a call of this kind")
+        None
+      }
+    }
+    case _ -> {
+      fail(c, "an await of an operand that is not a call")
+      None
+    }
+  }
+}
+
+/// `await e` in a state machine: the suspend and resume sequence of the AST lowering's `emitPhaseBAwait`, with the awaiter in
+/// a field of its own, the state set to the await's index, and every local reloaded from its field on resume.
+func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  if c.aw.count == 0 {
+    fail(c, "an await outside an async state machine")
+    return
+  }
+  if c.pending[0] > 0 {
+    fail(c, "an await while operands are on the evaluation stack")
+    return
+  }
+  val a = c.aw[0]
+  val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+  if not a.env.isTask(taskTy) {
+    // The callee resolved the value already (a blocking host call): nothing to await.
+    match msilTyOf(c.env, e.ty) {
+      case Some(rt) -> if rt != taskTy { fail(c, "an await whose result type is not the callee's") }
+      case None -> fail(c, "an await result of type " + showTy(c, e.ty))
+    }
+    return
+  }
+  val resTy = a.env.taskResultTy(taskTy)
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if rt != resTy { fail(c, "an await whose result type is not the task's"); return }
+    case None -> {
+      fail(c, "an await result of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  val awTy = match a.env.awaiterTy(taskTy) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "an awaiter of this task type")
+      return
+    }
+  }
+  val n = a.resumeLabels.count
+  val resumeL = freshLabel(c)
+  a.resumeLabels.add(resumeL)
+  val awFld = "__aw" + toString(n)
+  a.fields.add(TirSmField(name = awFld, ty = awTy))
+  val sm = a.env.smFqn
+  val awLocal = newLocalRaw(c, awTy)
+  val smLocal = newLocalRaw(c, MClass(sm))
+  val afterL = freshLabel(c)
+  a.env.emitGetAwaiter(c.insns, taskTy)
+  c.insns.add(MStloc(slot = awLocal))
+  c.insns.add(MLdloca(slot = awLocal))
+  a.env.emitIsCompleted(c.insns, awTy)
+  emit(c, MBrTrue(label = afterL))
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdcI4(v = n))
+  c.insns.add(MStfldByName(ownerFqn = sm, fieldName = "__state"))
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdloc(slot = awLocal))
+  c.insns.add(MStfldByName(ownerFqn = sm, fieldName = awFld))
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MStloc(slot = smLocal))
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdfldaByName(ownerFqn = sm, fieldName = "__builder"))
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdfldaByName(ownerFqn = sm, fieldName = awFld))
+  c.insns.add(MLdloca(slot = smLocal))
+  c.insns.add(a.env.awaitUnsafe(awTy))
+  emit(c, MLeave(label = a.env.suspendLeave))
+  // The resume label is reached through the state switch.
+  target(c, resumeL)
+  emit(c, MLabel(id = resumeL))
+  c.dead[0] = false
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdfldByName(ownerFqn = sm, fieldName = awFld))
+  c.insns.add(MStloc(slot = awLocal))
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdfldaByName(ownerFqn = sm, fieldName = awFld))
+  c.insns.add(MInitobj(typeToken = a.env.awaiterInitobjToken(taskTy)))
+  c.insns.add(MLdarg(slot = 0))
+  c.insns.add(MLdcI4(v = -1))
+  c.insns.add(MStfldByName(ownerFqn = sm, fieldName = "__state"))
+  var k = 0
+  while k < a.reloadSlots.count {
+    c.insns.add(MLdarg(slot = 0))
+    c.insns.add(MLdfldByName(ownerFqn = sm, fieldName = a.reloadFields[k]))
+    c.insns.add(MStloc(slot = a.reloadSlots[k]))
+    k = k + 1
+  }
+  target(c, afterL)
+  emit(c, MLabel(id = afterL))
+  c.dead[0] = false
+  c.insns.add(MLdloca(slot = awLocal))
+  a.env.emitGetResult(c.insns, awTy)
+}
+
+/// A local that is not part of the program's own variables (an awaiter, the state machine reference): never saved.
+func newLocalRaw(c: in LCtx, t: in MsilType): Int {
+  c.locals.add(t)
+  c.locals.count - 1
+}
+
+/// Lowers the body of an `async func` into a state machine's MoveNext (docs/70 phase 4c, D1087).  Parameters are copied from
+/// their fields into the first locals; every local is saved to a field when stored and reloaded after each suspension.
+pub func lowerTirAsync(env: in TirLowerEnv, fn: in TFnDecl, aenv: in TirAsyncEnv): Result[TirAsyncBody, TirFallback] {
+  val noSlots: List[Int] = newList()
+  // The first pass saves nothing and only finds out which locals are read after a suspension that they were set before.
+  val probe = match lowerAsyncPass(env, fn, aenv, 1, noSlots) {
+    case Err(fb) -> return Err(error = fb)
+    case Ok(b) -> b
+  }
+  val needed = slotsAcrossAwaits(probe)
+  lowerAsyncPass(env, fn, aenv, 2, needed)
+}
+
+/// A branch instruction's target label.
+func branchTarget(i: in MInsn): Option[Int] {
+  match i {
+    case MBr(l) -> Some(value = l)
+    case MBrTrue(l) -> Some(value = l)
+    case MBrFalse(l) -> Some(value = l)
+    case MBrEq(l) -> Some(value = l)
+    case MBrNe(l) -> Some(value = l)
+    case MBrLt(l) -> Some(value = l)
+    case MBrGt(l) -> Some(value = l)
+    case MBrLe(l) -> Some(value = l)
+    case MBrGe(l) -> Some(value = l)
+    case _ -> None
+  }
+}
+
+/// The locals that hold a value across some suspension: set before it and read after it in the instruction order, or read
+/// anywhere in a loop that contains it (a back branch makes the later iteration read what the earlier one set).
+func slotsAcrossAwaits(b: in TirAsyncBody): List[Int] {
+  val res: List[Int] = newList()
+  if b.resumeLabels.count == 0 {
+    return res
+  }
+  val labelPos: Map[Int, Int] = newMap()
+  var i = 0
+  while i < b.insns.count {
+    match b.insns[i] {
+      case MLabel(id) -> {
+        labelPos.add(id, i)
+      }
+      case _ -> ()
+    }
+    i = i + 1
+  }
+  val loopStart: List[Int] = newList()
+  val loopEnd: List[Int] = newList()
+  i = 0
+  while i < b.insns.count {
+    match branchTarget(b.insns[i]) {
+      case Some(t) -> match mapGet(labelPos, t) {
+        case Some(lp) -> if lp <= i { loopStart.add(lp); loopEnd.add(i) }
+        case None -> ()
+      }
+      case None -> ()
+    }
+    i = i + 1
+  }
+  val awaitPos: List[Int] = newList()
+  for r in b.resumeLabels {
+    match mapGet(labelPos, r) {
+      case Some(p) -> awaitPos.add(p)
+      case None -> ()
+    }
+  }
+  val firstStore: Map[Int, Int] = newMap()
+  val loads: Map[Int, List[Int]] = newMap()
+  i = 0
+  while i < b.insns.count {
+    match b.insns[i] {
+      case MStloc(sl) -> if not firstStore.containsKey(sl) { firstStore.add(sl, i) }
+      case MLdloc(sl) -> addLoad(loads, sl, i)
+      case MLdloca(sl) -> addLoad(loads, sl, i)
+      case _ -> ()
+    }
+    i = i + 1
+  }
+  for sl in mapKeys(firstStore) {
+    val fs = match mapGet(firstStore, sl) { case Some(v) -> v; case None -> 0 }
+    val ls = match mapGet(loads, sl) { case Some(v) -> v; case None -> newList() }
+    var live = false
+    for a in awaitPos {
+      if fs < a and not live {
+        for l in ls {
+          if l > a {
+            live = true
+          } else {
+            var r = 0
+            while r < loopStart.count {
+              if loopStart[r] <= a and a <= loopEnd[r] and loopStart[r] <= l and l <= loopEnd[r] {
+                live = true
+              }
+              r = r + 1
+            }
+          }
+        }
+      }
+    }
+    if live {
+      res.add(sl)
+    }
+  }
+  res
+}
+
+func addLoad(loads: in Map[Int, List[Int]], sl: in Int, pos: in Int): Unit {
+  match mapGet(loads, sl) {
+    case Some(xs) -> xs.add(pos)
+    case None -> {
+      val xs: List[Int] = newList()
+      xs.add(pos)
+      loads.add(sl, xs)
+    }
+  }
+}
+
+func lowerAsyncPass(
+  env: in TirLowerEnv, fn: in TFnDecl, aenv: in TirAsyncEnv, mode: in Int, only: in List[Int]
+): Result[TirAsyncBody, TirFallback] {
+  val body = match fn.body {
+    case Some(b) -> b
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
+  }
+  if fn.typeParams.count > 0 {
+    return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+  }
+  if fn.isGenerator {
+    return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
+  }
+  val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
+  val hasBarrier = match fn.barrier { case Some(_) -> true; case None -> false }
+  if hasBarrier or hasClauses {
+    return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
+  }
+  val retTy = match msilTyOf(env, fn.ret) {
+    case Some(t) -> t
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+  }
+  if retTy != aenv.retTy {
+    return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
+  }
+  if fn.params.count != aenv.paramTys.count {
+    return Err(error = TirFallback(sym = fn.sym, reason = "its parameter count differs from the AST lowering's"))
+  }
+  val st = AwState(
+    env = aenv,
+    resumeLabels = newList(),
+    fields = newList(),
+    reloadSlots = newList(),
+    reloadFields = newList(),
+    mode = mode,
+    onlySlots = only
+  )
+  val c = LCtx(
+    env = env,
+    fnSym = fn.sym,
+    retTy = retTy,
+    retTirTy = fn.ret,
+    insns = newList(),
+    locals = newList(),
+    params = newMap(),
+    localIx = newMap(),
+    slotTys = newMap(),
+    nextLabel = [aenv.labelBase],
+    failures = newList(),
+    loops = newList(),
+    dead = [false],
+    targets = newMap(),
+    tryDepth = [0],
+    retSlot = [-1],
+    epilogue = [-1],
+    pending = [0],
+    aw = [st]
+  )
+  var pi = 0
+  for p in fn.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter"))
+    }
+    val mt = match msilTyOf(env, p.local.ty) {
+      case Some(t) -> t
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+    }
+    match mt {
+      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
+      case _ -> ()
+    }
+    if mt != aenv.paramTys[pi] {
+      return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
+    }
+    val ix = newLocalRaw(c, mt)
+    c.localIx.add(p.local.id.id, ix)
+    c.slotTys.add(p.local.id.id, mt)
+    if st.mode == 0 or (st.mode == 2 and intIn(st.onlySlots, ix)) {
+      st.reloadSlots.add(ix)
+      st.reloadFields.add("__p" + toString(pi))
+    }
+    c.insns.add(MLdarg(slot = 0))
+    c.insns.add(MLdfldByName(ownerFqn = aenv.smFqn, fieldName = "__p" + toString(pi)))
+    c.insns.add(MStloc(slot = ix))
+    pi = pi + 1
+  }
+  var resultLocal = -1
+  if retTy != MVoid {
+    resultLocal = newLocalRaw(c, retTy)
+  }
+  lowerExpr(c, body)
+  if hasValue(body.ty) {
+    requireSameTy(c, body.ty, fn.ret, "a result")
+  }
+  if c.failures.count > 0 {
+    return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
+  }
+  if not isDead(c) {
+    emit(c, MRet)
+  }
+  Ok(
+    value = TirAsyncBody(
+      insns = c.insns,
+      locals = c.locals,
+      nextLabel = c.nextLabel[0],
+      resumeLabels = st.resumeLabels,
+      fields = st.fields,
+      resultLocal = resultLocal
+    )
+  )
+}
+
+/// The seam of the code generator for an `async func`: `declName` with `arity` parameters lowered from the unit's TIR into a
+/// MoveNext body, or `None` (counted with its reason).
+pub func tirTryAsync(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  declName: in String,
+  arity: in Int,
+  aenv: in TirAsyncEnv,
+): Option[TirAsyncBody] {
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 0 {
+    return fallbackAsync(unit, declName, "no TIR body")
+  }
+  if found.count > 1 {
+    return fallbackAsync(unit, declName, "an overloaded function")
+  }
+  match lowerTirAsync(env, found[0], aenv) {
+    case Err(fb) -> fallbackAsync(unit, declName, fb.reason)
+    case Ok(body) -> Some(value = body)
+  }
+}
+
+/// Counts an async function the code generator turned away after the lowering covered it, with its reason.
+pub func tirNoteAsyncFallback(unit: in TirUnitInput, declName: in String, reason: in String): Unit {
+  unit.census.fallbacks.add(declName + ": " + reason)
+}
+
+/// The unit counts an async function as lowered once the code generator accepts its body.
+pub func tirCountAsyncLowered(unit: in TirUnitInput, declName: in String): Unit {
+  unit.census.lowered.add(declName)
+}
+
+func fallbackAsync(unit: in TirUnitInput, name: in String, reason: in String): Option[TirAsyncBody] {
+  unit.census.fallbacks.add(name + ": " + reason)
+  None
 }
 
 func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Option[TirBody] {

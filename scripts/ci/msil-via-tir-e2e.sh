@@ -141,3 +141,6 @@ check_fixture contracts "3 of 3" '5\n10\n0\n4\nexit 134\n'
 # `out` and `inout` parameters (a managed pointer read with `ldind`, written with `stind`) and arguments that are locals, parameters
 # and record fields (`ldloca`, `ldarga`, `ldflda`) (D978).
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
+# `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function and
+# stays on the AST path.
+check_fallbacks asyncs '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n' 'an await outside an async state machine'
