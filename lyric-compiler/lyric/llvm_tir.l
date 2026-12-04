@@ -1217,6 +1217,14 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
         }
       }
     }
+    // The AST specialiser spells `array[4, Int]` `ArrV4_Int` (`Lyric.Mono.typeExprKey`).
+    case TArray(len, el) -> match len {
+      case ALKnown(n) -> match tirAstTypeKey(names, byInst, el) {
+        case Some(k) -> Some(value = "ArrV" + toString(n) + "_" + k)
+        case None -> None
+      }
+      case _ -> None
+    }
     case TExtern(h) -> {
       // `List[Int]` and `Map[K, V]` are the extern `List<T>` and `Dictionary<K, V>`; the AST name spells the
       // argument as the source did, the surface name and its arguments.
@@ -5961,7 +5969,16 @@ func arrayOobPanic(c: in LCtx, iv: in NValue, ity: in NType, n: in Int, line: in
 
 /// The `i32` index of an access to an `array[n, _]`, panicking when it is outside `0 ..< n`.
 func arrayIndexValue(c: in LCtx, idx: in TExpr, n: in Int, line: in Int): Option[NValue] {
-  val v = borrow(c, lowerExpr(c, idx))
+  val v0 = borrow(c, lowerExpr(c, idx))
+  // A `Byte` index is unsigned: widened to `Int`, it is checked like any other.
+  val v = match v0.ty {
+    case NI8 -> {
+      val w = tmp(c)
+      c.insns.add(NZExt(dest = w, fromTy = NI8, value = v0.value, toTy = NI32))
+      Val(ty = NI32, value = NLocal(name = w))
+    }
+    case _ -> v0
+  }
   match v.ty {
     case NI32 -> ()
     case NI64 -> ()
@@ -6651,14 +6668,17 @@ func isVoidN(t: in NType): Bool {
 
 /// Whether `t` has a zero value built without a default expression: a scalar, an inline array or by-value
 /// record of such, or a heap record without field defaults whose fields all have one.
-func zeroElemOk(env: in TirLowerEnv, t: in NType): Bool {
+func zeroElemOk(env: in TirLowerEnv, t: in NType, depth: in Int): Bool {
+  if depth > 8 {
+    return false
+  }
   if isScalarN(t) or arrayZeroOk(env, t) or structZeroOk(env, t) {
     return true
   }
   match heapRecZero(env, t) {
     case Some(l) -> {
       for ft in l.fieldTys {
-        if not (isVoidN(ft) or zeroElemOk(env, ft)) {
+        if not (isVoidN(ft) or zeroElemOk(env, ft, depth + 1)) {
           return false
         }
       }
@@ -6721,7 +6741,7 @@ func lowerHeapArrayZero(c: in LCtx, ty: in Ty): Val {
     case Some(x) -> x
     case None -> return unsupported(c, "the zero value of " + renderTy(ty))
   }
-  if not zeroElemOk(c.env, el) {
+  if not zeroElemOk(c.env, el, 0) {
     return unsupported(c, "the zero value of " + renderTy(ty))
   }
   val l = newListOf(c, ty)
