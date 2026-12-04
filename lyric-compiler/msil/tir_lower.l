@@ -1344,7 +1344,7 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   false
 }
 
-func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) {
     return
   }
@@ -1360,7 +1360,10 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
     )
     return
   }
-  if (name == "String.startsWith" or name == "String.endsWith" or name == "String.indexOf") and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+  // `indexOf` is the raw search (`-1` when absent) only where the node is an `Int`; the `Option[Int]` spelling of `Std.String` is
+  // another function.
+  val rawIndexOf = name != "String.indexOf" or tyEq(resTy, TPrim(TPInt))
+  if (name == "String.startsWith" or name == "String.endsWith" or name == "String.indexOf") and rawIndexOf and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
     lowerExpr(c, vals[0])
     lowerExprAhead(c, vals[1], 1)
     emit(c, MLdcI4(v = 4))
@@ -1533,7 +1536,7 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     case IoLte -> lowerBinary(c, vals, op, true)
     case IoGt -> lowerBinary(c, vals, op, true)
     case IoGte -> lowerBinary(c, vals, op, true)
-    case IoBuiltin(name) -> lowerBuiltin(c, name, vals)
+    case IoBuiltin(name) -> lowerBuiltin(c, e.ty, name, vals)
     case _ -> fail(c, "an intrinsic operator")
   }
 }
