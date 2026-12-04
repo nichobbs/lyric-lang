@@ -118,3 +118,8 @@ check_fallbacks propagate_operand '14\nbad x\nexit 0\n' 'a return while operands
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
 check_fixture maps "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n1\nhe\nlo\ntrue\nfalse\nexit 0\n'
+# More `String` members, `==` on an enum of the standard library and element assignment on lists and maps (D974).
+check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\nexit 0\n'
+# `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).
+# The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks.
+check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n' 'no TIR body'

@@ -37273,7 +37273,16 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringGetLength = cctx.tokStringGetLength,
           stringSubstring = cctx.tokStringSubstring,
           stringSubstring1 = cctx.tokStringSubstring1,
-          stringContains = cctx.tokStringContains
+          stringContains = cctx.tokStringContains,
+          stringStartsWith = cctx.tokStringStartsWith,
+          stringEndsWith = cctx.tokStringEndsWith,
+          stringIndexOf = cctx.tokStringIndexOf,
+          stringReplace = cctx.tokStringReplace,
+          stringTrim = cctx.tokStringTrim,
+          stringTrimStart = cctx.tokStringTrimStart,
+          stringTrimEnd = cctx.tokStringTrimEnd,
+          stringToLower = cctx.tokStringToLower,
+          stringToUpper = cctx.tokStringToUpper
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
@@ -37286,6 +37295,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
+        optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         externOf = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
@@ -37356,27 +37367,31 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         TirLower.ExNone
                       }
                     }
-                    case None -> match genericUnionLayoutMsil(cctx, className) {
-                      case Some(g) -> TirLower.ExGenericUnion(layout = g)
-                      case None -> if isExternUnionMsil(cctx, className) {
-                        TirLower.ExUnion(className = className)
-                      } else {
-                        // A module-level `val`: an inlined literal, or a static field of the package's class.
-                        val constKey = tn.pkg + "/" + tn.name
-                        val staticKey = tn.pkg + "." + tn.name
-                        match mapGet(cctx.constValues, constKey) {
-                          case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
-                          case None -> match mapGet(cctx.staticValTokens, staticKey) {
-                            case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
-                              case Some(mt) -> TirLower.ExGlobal(
-                                inlined = 0,
-                                isInlined = false,
-                                token = tok,
-                                ty = mt
-                              )
+                    case None -> if isExternEnumMsil(cctx, tn.pkg, tn.name) {
+                      TirLower.ExEnum
+                    } else {
+                      match genericUnionLayoutMsil(cctx, className) {
+                        case Some(g) -> TirLower.ExGenericUnion(layout = g)
+                        case None -> if isExternUnionMsil(cctx, className) {
+                          TirLower.ExUnion(className = className)
+                        } else {
+                          // A module-level `val`: an inlined literal, or a static field of the package's class.
+                          val constKey = tn.pkg + "/" + tn.name
+                          val staticKey = tn.pkg + "." + tn.name
+                          match mapGet(cctx.constValues, constKey) {
+                            case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
+                            case None -> match mapGet(cctx.staticValTokens, staticKey) {
+                              case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
+                                case Some(mt) -> TirLower.ExGlobal(
+                                  inlined = 0,
+                                  isInlined = false,
+                                  token = tok,
+                                  ty = mt
+                                )
+                                case None -> TirLower.ExNone
+                              }
                               case None -> TirLower.ExNone
                             }
-                            case None -> TirLower.ExNone
                           }
                         }
                       }
@@ -37428,6 +37443,14 @@ func tirTryRecordMethodMsil(
         )
       }
     }
+  }
+}
+
+/// Whether `pkg::name` is an enum registered by the code generator (an `Int` ordinal at run time).
+func isExternEnumMsil(cctx: in CodegenCtx, pkg: in String, name: in String): Bool {
+  match mapGet(cctx.enumTypeDeclarers, name) {
+    case Some(pkgs) -> pkgs.contains(pkg)
+    case None -> false
   }
 }
 
@@ -37561,6 +37584,10 @@ func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   }
   val unionFqn = pkg + "." + rest.substring(0, m)
   val caseName = rest.substring(m + 2, rest.length - m - 2)
+  match mapGet(cctx.enumCaseOrdinalsByPkgType, pkg + "::" + rest.substring(0, m) + "." + caseName) {
+    case Some(o) -> return TirLower.ExEnumCase(ordinal = o)
+    case None -> ()
+  }
   val caseFqn = unionFqn + "_" + caseName
   if String.indexOfRaw(caseName, "::") >= 0 or String.indexOfRaw(caseName, "(") >= 0 {
     return TirLower.ExNone

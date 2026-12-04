@@ -59,6 +59,15 @@ pub record TirTokens {
   stringSubstring: Int
   stringSubstring1: Int
   stringContains: Int
+  stringStartsWith: Int
+  stringEndsWith: Int
+  stringIndexOf: Int
+  stringReplace: Int
+  stringTrim: Int
+  stringTrimStart: Int
+  stringTrimEnd: Int
+  stringToLower: Int
+  stringToUpper: Int
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -86,6 +95,10 @@ pub record TirLowerEnv {
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
   externOf: (Int) -> TirExtern = { id: Int -> ExNone }
+  /// The layouts of the standard library's `Option` cases, which the inlined `mapGet`, `isSome`, `isNone` and `unwrapOr`
+  /// build and test (not closures: a record literal of the stage-0 seed cannot take a third closure field, #9682).
+  optionSome: Option[TirGenericCase] = None
+  optionNone: Option[TirGenericCase] = None
 }
 
 /// What the code generator knows of a symbol of another package.
@@ -99,6 +112,9 @@ pub union TirExtern {
   case ExCase(layout: TirCase)
   /// A generic union (the unit's own, another package's or the standard library's `Option` and `Result`) and one of its
   /// cases (D972).
+  /// An enum of another package, represented as `Int` ordinals, and the ordinal of one of its cases (D974).
+  case ExEnum
+  case ExEnumCase(ordinal: Int)
   case ExGenericUnion(layout: TirGenericUnion)
   case ExGenericCase(layout: TirGenericCase)
   case ExNone
@@ -531,7 +547,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case Some(u) -> Some(value = MClass(className = u))
           case None -> match mapGet(env.ifaces, sym.id) {
             case Some(k) -> Some(value = MClass(className = k))
-            case None -> if env.enums.containsKey(sym.id) { Some(value = MInt) } else { None }
+            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { None }
           }
         }
       }
@@ -544,6 +560,25 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case _ -> msilOfTy(t)
+  }
+}
+
+/// Whether the symbol is an enum: one of the unit's or one of another package.
+func isEnumSym(env: in TirLowerEnv, id: in Int): Bool {
+  if env.enums.containsKey(id) {
+    return true
+  }
+  match env.externOf(id) {
+    case ExEnum -> true
+    case _ -> false
+  }
+}
+
+/// The ordinal of the enum case of the symbol `id`: one of the unit's or one of another package.
+func enumOrdinal(env: in TirLowerEnv, id: in Int): Option[Int] {
+  match mapGet(env.enumCases, id) {
+    case Some(o) -> Some(value = o)
+    case None -> match env.externOf(id) { case ExEnumCase(o) -> Some(value = o); case _ -> None }
   }
 }
 
@@ -1034,7 +1069,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     fail(c, "a malformed binary operator")
     return
   }
-  val isEnum = match vals[0].ty { case TNamed(sym, _) -> c.env.enums.containsKey(sym.id); case _ -> false }
+  val isEnum = match vals[0].ty { case TNamed(sym, _) -> isEnumSym(c.env, sym.id); case _ -> false }
   if isEnum and tyEq(vals[0].ty, vals[1].ty) {
     match op {
       case IoEq -> {
@@ -1325,6 +1360,51 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
     )
     return
   }
+  if (name == "String.startsWith" or name == "String.endsWith" or name == "String.indexOf") and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MLdcI4(v = 4))
+    emit(
+      c,
+      MCallvirt(
+        methodToken = if name == "String.startsWith" {
+          c.env.tokens.stringStartsWith
+        } else if name == "String.endsWith" {
+          c.env.tokens.stringEndsWith
+        } else {
+          c.env.tokens.stringIndexOf
+        }
+      )
+    )
+    return
+  }
+  if name == "String.replace" and vals.count == 3 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) and isStringTy(vals[2].ty) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    lowerExprAhead(c, vals[2], 2)
+    emit(c, MCallvirt(methodToken = c.env.tokens.stringReplace))
+    return
+  }
+  if (name == "String.trim" or name == "String.trimStart" or name == "String.trimEnd" or name == "String.toLower" or name == "String.toUpper") and vals.count == 1 and isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    emit(
+      c,
+      MCallvirt(
+        methodToken = if name == "String.trim" {
+          c.env.tokens.stringTrim
+        } else if name == "String.trimStart" {
+          c.env.tokens.stringTrimStart
+        } else if name == "String.trimEnd" {
+          c.env.tokens.stringTrimEnd
+        } else if name == "String.toLower" {
+          c.env.tokens.stringToLower
+        } else {
+          c.env.tokens.stringToUpper
+        }
+      )
+    )
+    return
+  }
   if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
     lowerExpr(c, vals[0])
     lowerExprAhead(c, vals[1], 1)
@@ -1506,6 +1586,169 @@ func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TAr
   }
 }
 
+/// Builds the closed case `gc` at `targs`: its fields are on the stack already.
+func emitGenericCaseNew(c: in LCtx, gc: in TirGenericCase, targs: in List[MsilType]): Unit {
+  if gc.byName {
+    emit(
+      c,
+      MNewobjGenericByName(
+        headFqn = gc.className + "`" + toString(gc.owner.arity),
+        typeArgs = targs,
+        ctorParams = gc.ctorParams
+      )
+    )
+  } else {
+    emit(c, MNewobjGenericCase(typeRefRow = gc.caseRow, typeArgs = targs, ctorParams = gc.ctorParams))
+  }
+}
+
+/// The standard library's `Option[T]` at the type of `t`: the instance's arguments and the layouts of `Some` and `None`.
+func optionOf(c: in LCtx, t: in Ty): Option[OptionLayout] {
+  val ot = match msilTyOf(c.env, t) { case Some(x) -> x; case None -> return None }
+  val some = match c.env.optionSome { case Some(g) -> g; case None -> return None }
+  val none = match c.env.optionNone { case Some(g) -> g; case None -> return None }
+  match instanceArgs(ot, some.owner) {
+    case Some(targs) -> Some(value = OptionLayout(ty = ot, targs = targs, some = some, none = none))
+    case None -> None
+  }
+}
+
+record OptionLayout {
+  ty: MsilType
+  targs: List[MsilType]
+  some: TirGenericCase
+  none: TirGenericCase
+}
+
+/// Calls of the standard library's generic helpers on `Option` and `Map` that every program uses, lowered in place
+/// instead of through an instance of the generic function: `mapGet`, `isSome`, `isNone`, `unwrapOr` (D974). True when
+/// `key` names one, whether or not it lowered.
+func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[TArg]): Bool {
+  // The key carries the parameter types of the overload: `Std.Core::isSome(Option[T])`.
+  val key = match Str.indexOf(fullKey, "(") { case Some(i) -> Str.substring(fullKey, 0, i); case None -> fullKey }
+  val vals: List[TExpr] = newList()
+  for a in args {
+    match a {
+      case TArgIn(v) -> vals.add(v)
+      case _ -> return false
+    }
+  }
+  val known = key == "Std.Collections::mapGet" or key == "Std.Core::isSome" or key == "Std.Core::isNone" or
+    key == "Std.Core::unwrapOr"
+  if not known {
+    return false
+  }
+  if key == "Std.Collections::mapGet" and vals.count == 2 {
+    val kv = match mapTys(c.env, vals[0].ty) {
+      case Some(kv) -> kv
+      case None -> {
+        fail(c, "the inlined " + key + " at types the code generator does not lay out")
+        return true
+      }
+    }
+    val ol = match optionOf(c, e.ty) {
+      case Some(o) -> o
+      case None -> {
+        fail(c, "the inlined " + key + " at types the code generator does not lay out")
+        return true
+      }
+    }
+    if ol.targs.count != 1 or unitStorageSlotType(ol.targs[0]) != kv[1] {
+      fail(c, "the inlined mapGet at a value type that is not the option's")
+      return true
+    }
+    val tmp = newLocal(c, kv[1])
+    val res = newLocal(c, ol.ty)
+    val noneL = freshLabel(c)
+    val endL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    lowerElem(c, kv[0], vals[1], 1)
+    emit(c, MLdloca(slot = tmp))
+    emit(c, MDictOp(op = DoTryGetValue, keyTy = kv[0], valTy = kv[1]))
+    emit(c, MBrFalse(label = noneL))
+    emit(c, MLdloc(slot = tmp))
+    emitGenericCaseNew(c, ol.some, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MBr(label = endL))
+    emit(c, MLabel(id = noneL))
+    c.dead[0] = false
+    emitGenericCaseNew(c, ol.none, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MLabel(id = endL))
+    c.dead[0] = false
+    emit(c, MLdloc(slot = res))
+    return true
+  }
+  if (key == "Std.Core::isSome" or key == "Std.Core::isNone") and vals.count == 1 {
+    val ol = match optionOf(c, vals[0].ty) {
+      case Some(o) -> o
+      case None -> {
+        fail(c, "the inlined " + key + " at types the code generator does not lay out")
+        return true
+      }
+    }
+    val g = if key == "Std.Core::isSome" { ol.some } else { ol.none }
+    lowerExpr(c, vals[0])
+    emit(c, MIsinstGeneric(className = genericClassName(g, ol.ty), typeArgs = ol.targs))
+    emit(c, MLdNull)
+    emit(c, MCeq)
+    emit(c, MLdcI4(v = 1))
+    emit(c, MXor)
+    return true
+  }
+  if key == "Std.Core::unwrapOr" and vals.count == 2 {
+    val ol = match optionOf(c, vals[0].ty) {
+      case Some(o) -> o
+      case None -> {
+        fail(c, "the inlined " + key + " at types the code generator does not lay out")
+        return true
+      }
+    }
+    val vt = match msilTyOf(c.env, e.ty) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "the inlined " + key + " at types the code generator does not lay out")
+        return true
+      }
+    }
+    if ol.targs.count != 1 or unitStorageSlotType(ol.targs[0]) != vt or vt == MVoid {
+      fail(c, "the inlined unwrapOr at a value type that is not the option's")
+      return true
+    }
+    val oSlot = newLocal(c, ol.ty)
+    val dSlot = newLocal(c, vt)
+    val noneL = freshLabel(c)
+    val endL = freshLabel(c)
+    val cls = genericClassName(ol.some, ol.ty)
+    lowerExpr(c, vals[0])
+    emit(c, MStloc(slot = oSlot))
+    lowerExpr(c, vals[1])
+    emit(c, MStloc(slot = dSlot))
+    emit(c, MLdloc(slot = oSlot))
+    emit(c, MIsinstGeneric(className = cls, typeArgs = ol.targs))
+    emit(c, MBrFalse(label = noneL))
+    emit(c, MLdloc(slot = oSlot))
+    emit(c, MCastclassGeneric(className = cls, typeArgs = ol.targs))
+    emit(
+      c,
+      MLdfldGeneric(
+        baseClassName = cls,
+        typeArgs = ol.targs,
+        fieldName = ol.some.fieldNames[0],
+        fieldMsilType = ol.some.ctorParams[0]
+      )
+    )
+    emit(c, MBr(label = endL))
+    emit(c, MLabel(id = noneL))
+    c.dead[0] = false
+    emit(c, MLdloc(slot = dSlot))
+    emit(c, MLabel(id = endL))
+    c.dead[0] = false
+    return true
+  }
+  false
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -1527,6 +1770,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           }
           case None -> ()
         }
+      }
+      if typeArgs.count > 0 and lowerStdGeneric(c, e, keyOfSym(c, sym), args) {
+        return
       }
       if typeArgs.count > 0 {
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
@@ -1766,6 +2012,55 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
   }
 }
 
+/// `list[i] = v` and `map[k] = v`: `set_Item`, as the AST lowering's index assignment does.
+func lowerIndexAssign(
+  c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
+): Unit {
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      fail(c, "a compound assignment to an element")
+      return
+    }
+  }
+  match how {
+    case IkList -> {
+      val el = match listElemTy(c.env, recv.ty) {
+        case Some(el) -> el
+        case None -> {
+          fail(c, "an element assignment through " + showTy(c, recv.ty))
+          return
+        }
+      }
+      match idx.ty {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a list index that is not an Int")
+          return
+        }
+      }
+      lowerExpr(c, recv)
+      lowerExprAhead(c, idx, 1)
+      lowerElem(c, el, value, 2)
+      emit(c, MListOp(op = LoSetItem, elemTy = el))
+    }
+    case IkMap -> {
+      val kv = match mapTys(c.env, recv.ty) {
+        case Some(kv) -> kv
+        case None -> {
+          fail(c, "an element assignment through " + showTy(c, recv.ty))
+          return
+        }
+      }
+      lowerExpr(c, recv)
+      lowerElem(c, kv[0], idx, 1)
+      lowerElem(c, kv[1], value, 2)
+      emit(c, MDictOp(op = DoSetItem, keyTy = kv[0], valTy = kv[1]))
+    }
+    case _ -> fail(c, "an element assignment of this kind")
+  }
+}
+
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   match place.kind {
     case PlLocal(id) -> {
@@ -1807,7 +2102,8 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       }
     }
     case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
-    case _ -> fail(c, "an assignment to a place that is not a local or a field")
+    case PlIndex(recv, idx, how) -> lowerIndexAssign(c, recv, idx, how, op, value)
+    case _ -> fail(c, "an assignment to a place that is not a local, a field or a list or map element")
   }
 }
 
@@ -1924,7 +2220,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
     }
     case TpCtor(sym, args) -> {
-      match mapGet(c.env.enumCases, sym.id) {
+      match enumOrdinal(c.env, sym.id) {
         case Some(ord) -> {
           if args.count != 0 {
             fail(c, "an enum case pattern with a payload")
@@ -2524,7 +2820,7 @@ func lowerGenericCaseConstruct(c: in LCtx, e: in TExpr, gc: in TirGenericCase, f
 }
 
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
-  match mapGet(c.env.enumCases, sym.id) {
+  match enumOrdinal(c.env, sym.id) {
     case Some(ord) -> {
       if fields.count != 0 {
         fail(c, "an enum case with a payload")
