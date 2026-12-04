@@ -2573,7 +2573,7 @@ func lowerForList(
   val head = freshLabel(c)
   val cont = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont))
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont, tryDepth = c.tryDepth[0]))
   emitBackLabel(c, head)
   emit(c, MLdloc(slot = idx))
   emit(c, MLdloc(slot = listSlot))
