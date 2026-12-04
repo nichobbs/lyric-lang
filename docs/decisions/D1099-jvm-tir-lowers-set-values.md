@@ -1,4 +1,4 @@
-# D1087: the JVM TIR lowering lowers `Set` values
+# D1099: the JVM TIR lowering lowers `Set` values
 
 Status: accepted (docs/70 phase 4b, part 7; #8613). Extends D949 (`List`) and D981 (`Map`).
 
