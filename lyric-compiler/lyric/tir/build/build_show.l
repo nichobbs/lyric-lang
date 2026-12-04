@@ -113,7 +113,13 @@ pub func checkerTypeOf(tbl: in SymbolTable, t: in TirT.Ty): Option[Type] {
     case TirT.TExtern(h) -> match collectionNameOfHost(h.name) {
       case Some(nm) -> match symTableStdCollectionsHostTypeId(tbl, nm) {
         case Some(tid) -> match checkerTypesOf(tbl, h.args) {
-          case Some(ts) -> Some(value = TyUser(id = tid, name = nm, args = ts))
+          case Some(ts) -> Some(
+            value = TyUser(
+              id = tid,
+              name = nm,
+              args = ts
+            )
+          )
           case None -> None
         }
         case None -> None

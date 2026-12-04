@@ -519,9 +519,7 @@ pub func holdsGenericToString(bundle: in List[PackageBuild]): Bool {
           case Intrinsic(op) -> match op {
             case IoBuiltin(name) -> if (name == "toString" or name.endsWith(".toString")) and args.count == 1 {
               match args[0] {
-                case TArgIn(v) -> if hasParam(v.ty) {
-                  found.add(true)
-                }
+                case TArgIn(v) -> if hasParam(v.ty) { found.add(true) }
                 case _ -> ()
               }
             }
@@ -567,13 +565,18 @@ pub func monoBundleFunctionsOnly(interner: in DefPathInterner, bundle: in List[P
 
 /// `monoBundleFunctionsOnly` given the renderers, as `monoBundleShown`.
 pub func monoBundleFunctionsOnlyShown(
-  interner: in DefPathInterner, bundle: in List[PackageBuild], showFns: in Map[String, SymbolId]
+  interner: in DefPathInterner,
+  bundle: in List[PackageBuild],
+  showFns: in Map[String, SymbolId],
 ): MonoResult {
   monoBundleWith(interner, bundle, true, showFns)
 }
 
 func monoBundleWith(
-  interner: in DefPathInterner, bundle: in List[PackageBuild], functionsOnly: in Bool, showFns: in Map[String, SymbolId]
+  interner: in DefPathInterner,
+  bundle: in List[PackageBuild],
+  functionsOnly: in Bool,
+  showFns: in Map[String, SymbolId],
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
   for sk in mapKeys(showFns) {

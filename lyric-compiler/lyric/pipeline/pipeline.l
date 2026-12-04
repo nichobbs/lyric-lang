@@ -2374,14 +2374,18 @@ pub func pipeMonoTir(interner: in DefPathInterner, bundle: in List[TirBuild.Pack
 
 /// `pipeMonoTir` given the structural renderers `pipeShowHelpersTir` wrote (D1093).
 pub func pipeMonoTirShown(
-  interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild], showFns: in Map[String, SymbolId]
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
 ): TirMono.MonoResult {
   TirMono.monoBundleShown(interner, bundle, showFns)
 }
 
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
 pub func pipeMonoTirFunctionsOnlyShown(
-  interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild], showFns: in Map[String, SymbolId]
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
 ): TirMono.MonoResult {
   TirMono.monoBundleFunctionsOnlyShown(interner, bundle, showFns)
 }
@@ -2486,26 +2490,6 @@ func showHelpersIn(
       case None -> {
         if tirVerifyIrEnabled() {
           Console.error("TIR show helpers: " + pb.pkg.name + " cannot name " + r.key)
-          match r.ty {
-            case Tir.TNamed(sym, _) -> {
-              Console.error(
-                "  request symbol " + toString(sym.id) + " key " +
-                  (match defPathKeyOf(tbl.interner, sym) { case Some(k) -> k; case None -> "(none)" })
-              )
-              for sy in tbl.symbols {
-                if sy.name == "Option" {
-                  match symbolTypeIdOpt(sy) {
-                    case Some(tid) -> Console.error(
-                      "  table Option " + toString(tid.id) + " imported=" + toString(sy.isImported) + " origin " +
-                        sy.originPackage
-                    )
-                    case None -> Console.error("  table Option has no type id")
-                  }
-                }
-              }
-            }
-            case _ -> ()
-          }
         }
       }
     }
@@ -2528,9 +2512,7 @@ func showHelpersIn(
       items.add(funcItem(h))
     }
   }
-  val extended = Resolve.renumberNodeIds(
-    distinctSynthSpans(withShowImports(host.file.copy(items = items)))
-  ).file
+  val extended = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(host.file.copy(items = items)))).file
   val c2 = host.recheck(extended)
   if errorCount(c2.diagnostics) > 0 {
     if tirVerifyIrEnabled() {
@@ -2544,7 +2526,14 @@ func showHelpersIn(
   }
   val rebuilt0 = host.rebuild(c2, extended)
   val rebuilt = rebuilt0.copy(
-    host = Some(value = TirBuild.ShowHost(file = extended, symbols = c2.symbols, recheck = host.recheck, rebuild = host.rebuild))
+    host = Some(
+      value = TirBuild.ShowHost(
+        file = extended,
+        symbols = c2.symbols,
+        recheck = host.recheck,
+        rebuild = host.rebuild
+      )
+    )
   )
   val fns: Map[String, SymbolId] = newMap()
   for k in mapKeys(byKey) {
@@ -2567,9 +2556,7 @@ func showHelpersIn(
 func findFnByName(pb: in TirBuild.PackageBuild, name: in String): Option[SymbolId] {
   for f in pb.pkg.funcs {
     match mapGet(pb.names, f.sym.id) {
-      case Some(k) -> if Str.contains(k, "::" + name + "(") {
-        return Some(value = f.sym)
-      }
+      case Some(k) -> if Str.contains(k, "::" + name + "(") { return Some(value = f.sym) }
       case None -> ()
     }
   }
@@ -3017,12 +3004,7 @@ pub func pipeCheckFront(
           symbols = tirSrc.check.symbols,
           recheck = recheck,
           rebuild = { c2: CheckResult, f2: SourceFile ->
-            TirBuild.buildPackage(
-              TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults),
-              c2.symbols,
-              f2,
-              opts.pkgLabel
-            )
+            TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, opts.pkgLabel)
           }
         )
       )

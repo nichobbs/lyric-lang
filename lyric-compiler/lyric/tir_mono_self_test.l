@@ -968,9 +968,7 @@ func renderSymOf(pbs: in List[PackageBuild], name: in String): Option[SymbolId] 
   for pb in pbs {
     for f in pb.pkg.funcs {
       match mapGet(pb.names, f.sym.id) {
-        case Some(k) -> if k.endsWith("::" + name + "()") {
-          return Some(value = f.sym)
-        }
+        case Some(k) -> if k.endsWith("::" + name + "()") { return Some(value = f.sym) }
         case None -> ()
       }
     }

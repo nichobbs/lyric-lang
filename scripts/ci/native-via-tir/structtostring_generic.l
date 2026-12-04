@@ -8,7 +8,10 @@ import Std.Core
 import Std.Collections
 import Std.Console as Console
 
-record P { x: Int, y: Int }
+record P {
+  x: Int
+  y: Int
+}
 
 func showIt[T](v: in T): String {
   toString(v)
