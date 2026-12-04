@@ -2372,6 +2372,197 @@ pub func pipeMonoTir(interner: in DefPathInterner, bundle: in List[TirBuild.Pack
   TirMono.monoBundle(interner, bundle)
 }
 
+/// `pipeMonoTir` given the structural renderers `pipeShowHelpersTir` wrote (D1093).
+pub func pipeMonoTirShown(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+): TirMono.MonoResult {
+  TirMono.monoBundleShown(interner, bundle, showFns)
+}
+
+/// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
+pub func pipeMonoTirFunctionsOnlyShown(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnlyShown(interner, bundle, showFns)
+}
+
+/// The bundle with the structural renderers its instances ask for, and where they are (D1093).  `fns` is by the type's
+/// `tyKey`, the input of `pipeMonoTirShown`.
+pub record ShowHelpers {
+  builds: List[TirBuild.PackageBuild]
+  fns: Map[String, SymbolId]
+}
+
+/// A generic function's `toString` of a parameter-typed value reaches TIR as the built-in; in an instance it stringifies a
+/// record, a union, a collection or a tuple, which the checker wrote a renderer for only where it saw the type (D282,
+/// D1034).  Run before the passes of docs/70 §7.2 (the renderers' bodies hold loops and unsigned conversions they lower):
+/// one monomorphisation finds the types asked for, the checker's own rules (`showHelperFor`) write a renderer for each in
+/// the first package that can name the type (the project's packages before the bundled ones), that package is checked
+/// again with the renderers added and built again, and the renderers' symbols are returned by type key.  A type no package
+/// can spell, or whose package does not check with the renderers, keeps the built-in (and so the AST path for that
+/// function).
+pub func pipeShowHelpersTir(interner: in DefPathInterner, builds: in List[TirBuild.PackageBuild]): ShowHelpers {
+  val fns: Map[String, SymbolId] = newMap()
+  if not TirMono.holdsGenericToString(builds) {
+    return ShowHelpers(builds = builds, fns = fns)
+  }
+  val requests = TirMono.monoBundle(interner, builds).showRequests
+  if requests.count == 0 {
+    return ShowHelpers(builds = builds, fns = fns)
+  }
+  val current: List[TirBuild.PackageBuild] = newList()
+  for pb in builds {
+    current.add(pb)
+  }
+  var open: List[TirMono.ShowRequest] = newList()
+  for r in requests {
+    open.add(r)
+  }
+  var pi = 0
+  while pi < current.count and open.count > 0 {
+    match current[pi].host {
+      case Some(host) -> {
+        val done = showHelpersIn(current[pi], host, open)
+        match done.build {
+          case Some(rebuilt) -> {
+            current[pi] = rebuilt
+            val rest: List[TirMono.ShowRequest] = newList()
+            for r in open {
+              match mapGet(done.fns, r.key) {
+                case Some(sym) -> fns.add(r.key, sym)
+                case None -> rest.add(r)
+              }
+            }
+            open = rest
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+    pi = pi + 1
+  }
+  if tirVerifyIrEnabled() {
+    for r in open {
+      Console.error("TIR show helpers: no package renders " + r.key)
+    }
+    Console.error(
+      "TIR show helpers: " + toString(fns.count) + " of " + toString(requests.count) + " requested renderer(s) written"
+    )
+  }
+  ShowHelpers(builds = current, fns = fns)
+}
+
+record ShowHostOutcome {
+  build: Option[TirBuild.PackageBuild]
+  fns: Map[String, SymbolId]
+}
+
+/// The renderers of `requests` that `pb`, built from `host`, can name, written into its file: the package built again, and
+/// the renderer's symbol by type key.  None when the check of the extended file reports an error.
+func showHelpersIn(
+  pb: in TirBuild.PackageBuild, host: in TirBuild.ShowHost, requests: in List[TirMono.ShowRequest]
+): ShowHostOutcome {
+  val none = ShowHostOutcome(build = None, fns = newMap())
+  val tbl = host.symbols
+  val have: Map[String, Bool] = newMap()
+  for it in host.file.items {
+    match it.kind {
+      case IFunc(fd) -> have.add(fd.name, true)
+      case _ -> ()
+    }
+  }
+  val byKey: Map[String, String] = newMap()
+  for r in requests {
+    match TirBuild.checkerTypeOf(tbl, r.ty) {
+      case Some(t) -> match showHelperFor(tbl, t) {
+        case Some(name) -> byKey.add(r.key, name)
+        case None -> {
+          if tirVerifyIrEnabled() {
+            Console.error("TIR show helpers: " + pb.pkg.name + " has no renderer function for " + r.key)
+          }
+        }
+      }
+      case None -> {
+        if tirVerifyIrEnabled() {
+          Console.error("TIR show helpers: " + pb.pkg.name + " cannot name " + r.key)
+        }
+      }
+    }
+  }
+  if tirVerifyIrEnabled() {
+    Console.error(
+      "TIR show helpers: " + pb.pkg.name + " can write " + toString(byKey.count) + " of " + toString(requests.count)
+    )
+  }
+  if byKey.count == 0 {
+    return none
+  }
+  val items: List[Item] = newList()
+  for it in host.file.items {
+    items.add(it)
+  }
+  for h in tbl.showHelpers {
+    if not have.containsKey(h.name) {
+      have.add(h.name, true)
+      items.add(funcItem(h))
+    }
+  }
+  val extended = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(host.file.copy(items = items)))).file
+  val c2 = host.recheck(extended)
+  if errorCount(c2.diagnostics) > 0 {
+    if tirVerifyIrEnabled() {
+      for d in c2.diagnostics {
+        if d.severity == DiagError {
+          Console.error("TIR show helpers: " + pb.pkg.name + " " + d.code + " " + d.message)
+        }
+      }
+    }
+    return none
+  }
+  val rebuilt0 = host.rebuild(c2, extended)
+  val rebuilt = rebuilt0.copy(
+    host = Some(
+      value = TirBuild.ShowHost(
+        file = extended,
+        symbols = c2.symbols,
+        recheck = host.recheck,
+        rebuild = host.rebuild
+      )
+    )
+  )
+  val fns: Map[String, SymbolId] = newMap()
+  for k in mapKeys(byKey) {
+    match mapGet(byKey, k) {
+      case Some(name) -> match findFnByName(rebuilt, name) {
+        case Some(sym) -> fns.add(k, sym)
+        case None -> {
+          if tirVerifyIrEnabled() {
+            Console.error("TIR show helpers: " + pb.pkg.name + " wrote " + name + " but the build has no such function")
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  ShowHostOutcome(build = Some(value = rebuilt), fns = fns)
+}
+
+/// The symbol of the top-level function `name` of a built package.
+func findFnByName(pb: in TirBuild.PackageBuild, name: in String): Option[SymbolId] {
+  for f in pb.pkg.funcs {
+    match mapGet(pb.names, f.sym.id) {
+      case Some(k) -> if Str.contains(k, "::" + name + "(") { return Some(value = f.sym) }
+      case None -> ()
+    }
+  }
+  None
+}
+
 /// The JVM's monomorphised TIR (docs/70 §7.3, D947): generic functions instantiated, generic types kept as declared.
 pub func pipeMonoTirFunctionsOnly(
   interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]
@@ -2798,27 +2989,35 @@ pub func pipeCheckFront(
   }
   if errorCount(tcRes.diagnostics) == 0 {
     // The TIR gate (docs/70 §12.2, D347): every function body builds as TIR and the verifier accepts it.
-    val tirSrc = pipeTirSource(
-      file0,
-      tcRes,
-      opts.bindListLiteralTypes,
-      { f1: SourceFile ->
-        checkWithImportedPackagesForTargetIterShared(
-          f1,
-          importedPkgs,
-          opts.nativeIntrinsics,
-          opts.stringSurface,
-          noIterElems,
-          opts.externIterResolver,
-          tcRes.symbols.interner
-        )
-      }
-    )
-    val pb = TirBuild.buildPackage(
+    val recheck = { f1: SourceFile ->
+      checkWithImportedPackagesForTargetIterShared(
+        f1,
+        importedPkgs,
+        opts.nativeIntrinsics,
+        opts.stringSurface,
+        noIterElems,
+        opts.externIterResolver,
+        tcRes.symbols.interner
+      )
+    }
+    val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+    val pb0 = TirBuild.buildPackage(
       TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
       tirSrc.check.symbols,
       tirSrc.file,
       opts.pkgLabel
+    )
+    val pb = pb0.copy(
+      host = Some(
+        value = TirBuild.ShowHost(
+          file = tirSrc.file,
+          symbols = tirSrc.check.symbols,
+          recheck = recheck,
+          rebuild = { c2: CheckResult, f2: SourceFile ->
+            TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, opts.pkgLabel)
+          }
+        )
+      )
     )
     if opts.wantTir {
       opts.tirOut.add(pb)
