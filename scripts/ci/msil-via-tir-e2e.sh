@@ -126,6 +126,11 @@ check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n'
 # Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
 # The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
 check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TIR body'
+# `slice[T]` as a CLI array for scalar and `String` elements: literals, index reads, `length`, `for` and slices across function and
+# record boundaries (D976). `append` and `slice` stay on the AST path.
+check_fallbacks slices '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n' 'the builtin slice.append' 'the builtin slice.slice'
+# `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
+check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
 check_fixture trycatch "9 of 9" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\n10\ninner caught\n-3\nexit 0\n'
 # defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
