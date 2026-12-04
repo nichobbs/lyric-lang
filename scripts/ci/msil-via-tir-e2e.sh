@@ -162,3 +162,5 @@ for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test;
     echo "$fast: the same test counts with the switch on and off"
   fi
 done
+# A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
+check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
