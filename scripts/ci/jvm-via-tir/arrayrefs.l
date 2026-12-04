@@ -56,10 +56,16 @@ func viaPassOn(): Int {
   a[0] + a[1] + a[2]
 }
 
+func atVar(a: in array[3, Int], k: in Int): Int {
+  1 + a[k] + 2 * a[k - 1]
+}
+
 func main(): Int {
   Console.println(toString(elems()))
   Console.println(listElems())
   Console.println(toString(viaParams()))
   Console.println(toString(viaPassOn()))
+  val v: array[3, Int] = [10, 20, 30]
+  Console.println(toString(atVar(v, 2)))
   0
 }
