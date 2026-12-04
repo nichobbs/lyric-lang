@@ -13,9 +13,16 @@ for i, l in enumerate(src):
     m = re.match(r'^(pub )?func ([A-Za-z0-9_]+)', l)
     if m: starts.append((i, m.group(2), bool(m.group(1))))
 defs = collections.defaultdict(list)
+def is_top(l):
+    return bool(l) and not l[0].isspace() and not l.startswith(('}', ')', ']', '//'))
 for k, (i, n, p) in enumerate(starts):
-    end = starts[k + 1][0] if k + 1 < len(starts) else len(src)
-    defs[n].append((i, end, p))
+    # the function ends at the next top-level declaration of any kind; the comment lines directly above that
+    # declaration belong to it, not to this function
+    e = i + 1
+    while e < len(src) and not is_top(src[e]): e += 1
+    while e > i + 1 and (src[e - 1].lstrip().startswith('//') or not src[e - 1].strip()): e -= 1
+    if e < len(src) and False: pass
+    defs[n].append((i, e, p))
 names = set(defs); tok = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 calls = {n: set().union(*[{x for x in tok.findall(strip(l)) if x in names and x != n} for a, b, _ in v for l in src[a:b]]) for n, v in defs.items()}
 roots = [n for n, v in defs.items() if any(p for _, _, p in v)]
