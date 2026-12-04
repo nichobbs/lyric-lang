@@ -1487,7 +1487,7 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 }
 
 func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
-  if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) {
+  if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) or lowerSliceBuiltin(c, name, vals) {
     return
   }
   // The bitwise methods of `Int` and `Long`: the shift count is an `Int`, `shr` is the arithmetic shift of the signed types.
@@ -3512,6 +3512,180 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
   }
 }
 
+/// `stelem` of the element type `el` of a slice array: the value is on the stack above the array and the index.
+func emitSliceStelem(c: in LCtx, el: in MsilType): Unit {
+  match el {
+    case MChar -> emit(c, MStelemI2)
+    case MBool -> emit(c, MStelemI1)
+    case _ -> emit(c, MStelem(typeToken = arrayElemTok(c.env, el)))
+  }
+}
+
+/// `dst[dstStart + i] = src[srcStart + i]` for `i` in `0 ..< count`, the slots holding the arrays and the `Int`s: the copy loop
+/// of the AST lowering's `append`, `concat` and `slice`.
+func emitSliceCopy(
+  c: in LCtx,
+  el: in MsilType,
+  src: in Int,
+  srcStart: in Int,
+  count: in Int,
+  dst: in Int,
+  dstStart: in Int,
+): Unit {
+  val i = newLocal(c, MInt)
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = i))
+  val head = freshLabel(c)
+  val done = freshLabel(c)
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdloc(slot = count))
+  emit(c, MBrGe(label = done))
+  emit(c, MLdloc(slot = dst))
+  emit(c, MLdloc(slot = dstStart))
+  emit(c, MLdloc(slot = i))
+  emit(c, MAdd)
+  emit(c, MLdloc(slot = src))
+  emit(c, MLdloc(slot = srcStart))
+  emit(c, MLdloc(slot = i))
+  emit(c, MAdd)
+  emitSliceLdelem(c, el)
+  emitSliceStelem(c, el)
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = i))
+  emit(c, MBr(label = head))
+  target(c, head)
+  emit(c, MLabel(id = done))
+}
+
+/// The slice builtins `append`, `concat` and `slice`: each makes a fresh array, so a slice value is never aliased, and
+/// `slice(start, end)` panics unless `0 <= start <= end <= length`, with the AST lowering's message.  True when `name` is one.
+func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "slice.") or vals.count == 0 {
+    return false
+  }
+  val el = match sliceElemTy(c.env, vals[0].ty) { case Some(el) -> el; case None -> return false }
+  val m = Str.substring(name, 6)
+  if (m == "append" or m == "concat" or m == "slice") and c.pending[0] > 0 {
+    // The copy loop branches backwards, which needs an empty evaluation stack.
+    fail(c, "a slice " + m + " while operands are on the evaluation stack")
+    return true
+  }
+  val arrTy = MArray(elemTy = el)
+  val tok = arrayElemTok(c.env, el)
+  val zero = newLocal(c, MInt)
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = zero))
+  val recv = newLocal(c, arrTy)
+  val len = newLocal(c, MInt)
+  if m == "append" and vals.count == 2 {
+    val elem = newLocal(c, el)
+    lowerExpr(c, vals[0])
+    emit(c, MStloc(slot = recv))
+    lowerElem(c, el, vals[1], 0)
+    emit(c, MStloc(slot = elem))
+    emit(c, MLdloc(slot = recv))
+    emit(c, MLdlen)
+    emit(c, MConvI4)
+    emit(c, MStloc(slot = len))
+    val fresh = newLocal(c, arrTy)
+    emit(c, MLdloc(slot = len))
+    emit(c, MLdcI4(v = 1))
+    emit(c, MAdd)
+    emit(c, MNewarr(typeToken = tok))
+    emit(c, MStloc(slot = fresh))
+    emitSliceCopy(c, el, recv, zero, len, fresh, zero)
+    emit(c, MLdloc(slot = fresh))
+    emit(c, MLdloc(slot = len))
+    emit(c, MLdloc(slot = elem))
+    emitSliceStelem(c, el)
+    emit(c, MLdloc(slot = fresh))
+    return true
+  }
+  if m == "concat" and vals.count == 2 {
+    match sliceElemTy(c.env, vals[1].ty) {
+      case Some(el2) -> if el2 != el { fail(c, "a concat of slices of different element types"); return true }
+      case None -> {
+        fail(c, "a concat with " + showTy(c, vals[1].ty))
+        return true
+      }
+    }
+    val other = newLocal(c, arrTy)
+    val olen = newLocal(c, MInt)
+    lowerExpr(c, vals[0])
+    emit(c, MStloc(slot = recv))
+    lowerExprAhead(c, vals[1], 0)
+    emit(c, MStloc(slot = other))
+    emit(c, MLdloc(slot = recv))
+    emit(c, MLdlen)
+    emit(c, MConvI4)
+    emit(c, MStloc(slot = len))
+    emit(c, MLdloc(slot = other))
+    emit(c, MLdlen)
+    emit(c, MConvI4)
+    emit(c, MStloc(slot = olen))
+    val fresh = newLocal(c, arrTy)
+    emit(c, MLdloc(slot = len))
+    emit(c, MLdloc(slot = olen))
+    emit(c, MAdd)
+    emit(c, MNewarr(typeToken = tok))
+    emit(c, MStloc(slot = fresh))
+    emitSliceCopy(c, el, recv, zero, len, fresh, zero)
+    emitSliceCopy(c, el, other, zero, olen, fresh, len)
+    emit(c, MLdloc(slot = fresh))
+    return true
+  }
+  if m == "slice" and vals.count == 3 {
+    val start = newLocal(c, MInt)
+    val stop = newLocal(c, MInt)
+    val count = newLocal(c, MInt)
+    lowerExpr(c, vals[0])
+    emit(c, MStloc(slot = recv))
+    lowerExprAhead(c, vals[1], 0)
+    emit(c, MStloc(slot = start))
+    lowerExprAhead(c, vals[2], 0)
+    emit(c, MStloc(slot = stop))
+    emit(c, MLdloc(slot = recv))
+    emit(c, MLdlen)
+    emit(c, MConvI4)
+    emit(c, MStloc(slot = len))
+    emit(c, MLdloc(slot = stop))
+    emit(c, MLdloc(slot = start))
+    emit(c, MSub)
+    emit(c, MStloc(slot = count))
+    val bad = freshLabel(c)
+    val ok = freshLabel(c)
+    emit(c, MLdloc(slot = start))
+    emit(c, MLdcI4(v = 0))
+    emit(c, MClt)
+    emit(c, MBrTrue(label = bad))
+    emit(c, MLdloc(slot = stop))
+    emit(c, MLdloc(slot = start))
+    emit(c, MClt)
+    emit(c, MBrTrue(label = bad))
+    emit(c, MLdloc(slot = stop))
+    emit(c, MLdloc(slot = len))
+    emit(c, MCgt)
+    emit(c, MBrTrue(label = bad))
+    emit(c, MBr(label = ok))
+    target(c, bad)
+    emit(c, MLabel(id = bad))
+    emitPanicMessage(c, "slice(start, end) requires 0 <= start <= end <= length")
+    target(c, ok)
+    emit(c, MLabel(id = ok))
+    val fresh = newLocal(c, arrTy)
+    emit(c, MLdloc(slot = count))
+    emit(c, MNewarr(typeToken = tok))
+    emit(c, MStloc(slot = fresh))
+    emitSliceCopy(c, el, recv, start, count, fresh, zero)
+    emit(c, MLdloc(slot = fresh))
+    return true
+  }
+  false
+}
+
 func lowerSliceLit(c: in LCtx, el: in MsilType, elems: in List[TExpr]): Unit {
   val tok = arrayElemTok(c.env, el)
   emit(c, MLdcI4(v = elems.count))
@@ -3523,11 +3697,7 @@ func lowerSliceLit(c: in LCtx, el: in MsilType, elems: in List[TExpr]): Unit {
     lowerElem(c, el, v, 3)
     // `stelem.i2` and `stelem.i1` pair with the `ldelem.u2` and `ldelem.u1` of `emitSliceLdelem`; a slice is never written
     // through (docs/01 section 2), so a literal is the only store.
-    match el {
-      case MChar -> emit(c, MStelemI2)
-      case MBool -> emit(c, MStelemI1)
-      case _ -> emit(c, MStelem(typeToken = tok))
-    }
+    emitSliceStelem(c, el)
     i = i + 1
   }
 }
