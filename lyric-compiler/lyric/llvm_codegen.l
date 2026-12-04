@@ -21740,12 +21740,11 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
   }
   match decl {
     case None -> {
-      // The checker's structural-`toString` renderers (`__lyric_str_N`) and covariant conversions
-      // (`__lyric_cov_N`) are appended to the AST after the TIR is built, so the TIR has no body for
-      // them by design: TIR carries the `toString` of the structured type and `CvCovariant` as nodes.
-      // They are dead once the TIR lowering handles those two nodes, and this exemption goes with
-      // the AST path.
-      if not (Str.startsWith(fn.name, "__lyric_str_") or Str.startsWith(fn.name, "__lyric_cov_")) {
+      // The checker's structural-`toString` renderers (`__lyric_str_N`) are appended to the AST after the TIR is built,
+      // so the TIR has no body for them by design: it carries the `toString` of the structured type as a node.  They
+      // are dead once the TIR lowering handles that node (3c part 9, D1093), and this exemption goes with the AST path.
+      // The covariant conversion helpers (`__lyric_cov_N`) are typed functions of the TIR (D1037) and have bodies.
+      if not Str.startsWith(fn.name, "__lyric_str_") {
         census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
       }
       None
