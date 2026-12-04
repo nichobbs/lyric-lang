@@ -37821,6 +37821,7 @@ pub func tirInstancesMsil(
     }
   }
   val homes = sortedNamesMsil(mapKeys(byHome))
+  Console.error("DBG homes=" + toString(homes.count) + " envs=" + toString(mapKeys(envs).count))
   val cands: List[TirInstCand] = newList()
   for home in homes {
     val census = match mapGet(cctx.tirUnits, home) {

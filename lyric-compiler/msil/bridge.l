@@ -132,6 +132,7 @@ func msilBundleTir(
   val mono = pipeMonoTirFunctionsOnly(interner, propagated)
   val pkgs = mono.pkgs
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
+  TirConsole.error("DBG pkgs=" + toString(pkgs.count) + " last=" + pkgs[pkgs.count - 1].pkg.name)
   val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
   var i = 0
   while i < own {
@@ -154,6 +155,7 @@ func msilBundleTir(
   }
   if hasInstances {
     val last = pkgs[pkgs.count - 1]
+    TirConsole.error("DBG instances=" + toString(mono.instances.count) + " instFns=" + toString(last.pkg.funcs.count))
     val isInstance: Map[Int, Bool] = newMap()
     for info in mono.instances {
       isInstance.add(info.inst.id, true)
@@ -176,6 +178,10 @@ func msilBundleTir(
           case None -> ()
         }
       }
+    }
+    TirConsole.error("DBG placedHomes=" + toString(mapKeys(placed).count) + " byHome=" + toString(res.byHome.count) + " names=" + toString(mapKeys(placed).count))
+    for hk in mapKeys(placed) {
+      TirConsole.error("DBG home='" + hk + "'")
     }
     return MsilTirBundle(
       units = res.units,
