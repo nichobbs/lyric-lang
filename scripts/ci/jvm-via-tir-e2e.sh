@@ -147,6 +147,10 @@ check_fixture arrays "10 of 10" '24\n27\n7\n203\n199\nac2\nxz\n'
 check_fixture arrayrefs "11 of 11" '116\nxy!\n33\n1018\n71\n'
 # Compound assignment to a field, an element of a typed array and a `String` (D1086).
 check_fixture compound "4 of 4" '10\n10000000004\nx!4\n29\nab3\n'
+# `Set` values: `newSet`, `setAdd`, `setContains`, `setRemove`, `setSize` (D1099).
+check_fixture sets "10 of 10" '4\ntrue\nfalse\ntrue\nfalse\n3\n2\ntrue\n'
+# Widening a `Byte` to `Int` and `UInt`, and a `UInt` to `ULong` (D1100).
+check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
