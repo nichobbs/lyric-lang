@@ -9991,15 +9991,7 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
   }
   match decl {
     case None -> {
-      // The checker's structural-`toString` renderers (`__lyric_str_N`) are appended to the AST after the TIR is built,
-      // so the TIR has no body for them by design: it carries the `toString` of the structured type as a node.  They
-      // are dead once the TIR lowering handles that node (3c part 9, D1093), and this exemption goes with the AST path.
-      // The covariant conversion helpers (`__lyric_cov_N`) are typed functions of the TIR (D1037) and have bodies.
-      // The range checkers the contract elaborator appends (`__lyric_range_N`, #8031) are the same: the TIR carries
-      // the check as a `CvRangeCheck` conversion at the value, so the helper has no TIR body and no caller.
-      if not Str.startsWith(fn.name, "__lyric_str_") and not Str.startsWith(fn.name, "__lyric_range_") {
-        census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
-      }
+      census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
       None
     }
     case Some(d) -> {
@@ -10358,6 +10350,14 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
       // Generic functions lower on demand, per call-site instantiation
       // (N3.1).
       if isGenericFn(fn) {
+        fi = fi + 1
+        continue
+      }
+      // The helpers the checker (`__lyric_str_N`, structural `toString`, D282) and the contract elaborator
+      // (`__lyric_range_N`, #8031) append to the AST after the TIR is built have no TIR body and no caller: the TIR
+      // carries the rendering and the range check as nodes at the use (D1093, `CvRangeCheck`).  They are not emitted,
+      // so a stray reference to one is a link error, never a silent success.
+      if Str.startsWith(fn.name, "__lyric_str_") or Str.startsWith(fn.name, "__lyric_range_") {
         fi = fi + 1
         continue
       }
