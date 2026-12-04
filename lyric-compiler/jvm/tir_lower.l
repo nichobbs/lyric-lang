@@ -2047,6 +2047,39 @@ func listCall(c: in LCtx, name: in String, params: in List[JvmType], ret: in Jvm
 
 /// The `List` members the builder records by name (`List.add`, `List.count`, ...) as the `ArrayList` calls the AST lowering
 /// makes; an element crosses an `Object` slot boxed and comes back through the node's own type.  True when `name` is one.
+/// Whether `t` is a `Set[T]`: the host `java.util.HashSet`.
+func isSetTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> hostClassOf(h.name) == "java/util/HashSet" and h.args.count == 1
+    case _ -> false
+  }
+}
+
+/// The `Set` members the builder records by name (`Set.add`, `Set.contains`, `Set.remove`, `Set.count`) as the `HashSet` calls the
+/// AST lowering makes; an element crosses an `Object` slot boxed.  `add` and `remove` answer a `Bool` that a statement discards.  True
+/// when `name` is one.
+func lowerSetBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in Ty): Bool {
+  if not Str.startsWith(name, "Set.") or vals.count == 0 or not isSetTy(vals[0].ty) {
+    return false
+  }
+  val m = Str.substring(name, 4)
+  if m == "count" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, LInvokevirtual(owner = "java/util/HashSet", name = "size", params = newList(), ret = JInt))
+    return true
+  }
+  if (m == "add" or m == "remove" or m == "contains") and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    emit(c, LInvokevirtual(owner = "java/util/HashSet", name = m, params = objectParams(1), ret = JBoolean))
+    if m != "contains" and not hasValue(resTy) {
+      emit(c, LPop)
+    }
+    return true
+  }
+  false
+}
+
 func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   if not Str.startsWith(name, "List.") or vals.count == 0 {
     return false
@@ -2878,6 +2911,9 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     return
   }
   if lowerSliceBuiltin(c, name, vals) {
+    return
+  }
+  if lowerSetBuiltin(c, name, vals, resTy) {
     return
   }
   if lowerMapBuiltin(c, name, vals) {
@@ -3942,6 +3978,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/ArrayList"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newSet") {
+        emit(c, LNew(className = "java/util/HashSet"))
+        emit(c, LDup)
+        emit(c, LInvokespecial(owner = "java/util/HashSet", name = "<init>", params = newList(), ret = JVoid))
         return
       }
       if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
