@@ -1110,6 +1110,13 @@ lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers the func
                                        # (LYRIC_JVM_VIA_TIR=1 is the same switch); prints how many
                                        # functions were lowered that way, with each fallback and its
                                        # reason. --no-via-tir (LYRIC_JVM_VIA_TIR=0) is the AST baseline
+lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the functions the typed IR covers
+                                       # (docs/70 phase 4c): scalars, strings, records, unions (including the
+                                       # generic Option and Result and `?`), lists, impl members and more, each
+                                       # other function staying on the AST path. Off by default
+                                       # (LYRIC_MSIL_VIA_TIR=1 is the same switch); prints how many
+                                       # functions were lowered that way, with each fallback and its
+                                       # reason. --no-via-tir (LYRIC_MSIL_VIA_TIR=0) is the AST baseline
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
                                        # module-level val (docs/60). Repeatable. Substituted before
                                        # type-check as a String literal (no source re-parse). An

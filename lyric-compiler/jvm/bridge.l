@@ -1898,7 +1898,7 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
     }
   }
   first.copy(
-    pkg = TPackage(name = first.pkg.name, symbols = syms, funcs = fns, impls = impls),
+    pkg = TPackage(name = first.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = first.pkg.vals),
     names = names,
     cases = cases
   )
