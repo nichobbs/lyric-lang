@@ -19,3 +19,9 @@ Assignment to the fields of a record, compound assignment on a field and `String
 The members of `impl` blocks (non-generic record target and interface) and calls through an interface lower from TIR (D970).
 
 Unions declared in other packages (the standard library's error unions, the parser's kinds) lower from TIR (D971).
+
+Generic unions (the standard library's `Option` and `Result` and in-bundle generic unions) and `?` lower from TIR (D972): closed instances, `MNewobjGenericCase`/`MNewobjGenericByName`, `isinst`/`castclass`/`ldfld` through the instantiation, and the Propagate pass; a `return` mid-operand is a counted fallback. The functions of the compiler and standard library closure lowered from TIR go from 12126 to 17914 of 29050.
+
+Host `Map` values and `String.substring`/`contains` lower from TIR (D973); an or-pattern whose alternatives bind stays on the AST path.
+
+More `String` members, enums of other packages, element assignment on lists and maps, and `mapGet`/`isSome`/`isNone`/`unwrapOr` lowered in place from TIR (D974).

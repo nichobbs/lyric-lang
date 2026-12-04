@@ -110,3 +110,16 @@ check_fixture fields "4 of 4" '21\nab!!\n6\n6\n0\n1\nexit 0\n'
 check_fixture impls "9 of 9" 'square 4 has area 16, scaled 48\nrect 2x5 has area 10, scaled 30\n26\n16\nrect 2x5\nexit 0\n'
 # Unions declared in the bundled standard library: construction, parameters and `match` (D971).
 check_fixture xunions "5 of 5" 'abc is not digits\n300 outside 0..255\n1\n2\n0\nexit 0\n'
+# The standard library's generic `Option` and `Result` and an in-bundle generic union: construction, patterns, `?` (D972).
+check_fixture options "11 of 11" '5\n0\n3\n0\nn3\nnone\nok 3\nerr bad x\nerr bad y\nunit ok\nno\n2\n9\nexit 0\n'
+# A `?` after another operand returns with that operand on the stack: that function stays on the AST path (D972).
+check_fallbacks propagate_operand '14\nbad x\nexit 0\n' 'a return while operands are on the evaluation stack'
+# An or-pattern whose alternatives bind a name stays on the AST path (D972).
+check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
+# Host `Map` values and the `String` members `substring` and `contains` (D973).
+check_fixture maps "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n1\nhe\nlo\ntrue\nfalse\nexit 0\n'
+# More `String` members, `==` on an enum of the standard library and element assignment on lists and maps (D974).
+check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\nexit 0\n'
+# `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).
+# The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks.
+check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n' 'no TIR body'
