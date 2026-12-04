@@ -4512,9 +4512,14 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   match exprJvmTy(c, e) {
     case Some(nodeTy) -> if typeDescriptor(nodeTy) != typeDescriptor(layoutTy) {
       match nodeTy {
-        case JArray(_) -> {
-          fail(c, "an array field of a generic record read at another layout")
-          return
+        // A slice is an `Object[]` read from the erased slot (`emitUneraseSlice` normalises an `ArrayList`); only a typed
+        // primitive array differs from what the slot holds.
+        case JArray(el) -> match el {
+          case JRef(_) -> ()
+          case _ -> {
+            fail(c, "an array field of a generic record read at another layout")
+            return
+          }
         }
         case _ -> ()
       }
