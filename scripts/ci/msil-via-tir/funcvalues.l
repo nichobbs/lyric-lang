@@ -38,6 +38,14 @@ func each(f: (Int) -> Unit, n: in Int): Unit {
   }
 }
 
+func pick(f: (Int) -> Int, g: (Int) -> Int, first: in Bool): (Int) -> Int {
+  if first {
+    f
+  } else {
+    g
+  }
+}
+
 func main(): Unit {
   println(applyTwice({ k: Int -> k * 3 }, 2))
   run({ -> println("ran") })
@@ -46,4 +54,6 @@ func main(): Unit {
   println(greet({ s: String -> s + "!" }, "bob"))
   println(both({ a: Int -> a + 1 }, { b: Int -> b * 10 }, 4))
   each({ i: Int -> println(i) }, 2)
+  val chosen = pick({ a: Int -> a + 100 }, { b: Int -> b + 200 }, false)
+  println(chosen(1))
 }

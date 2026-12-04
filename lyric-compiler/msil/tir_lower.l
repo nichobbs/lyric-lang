@@ -1698,6 +1698,7 @@ func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: i
           return
         }
       }
+      // `cl.params` holds the pointee types: the AST lowering registers a by-reference parameter without its `MByRef`.
       if ai >= skip and inner != cl.params[ai - skip] {
         fail(c, "an argument whose type is not the parameter's")
         return
@@ -2074,10 +2075,7 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
     }
     ai = ai + 1
   }
-  val unitResult = match msilTyOf(c.env, e.ty) {
-    case Some(MVoid) -> true
-    case _ -> false
-  }
+  val unitResult = match msilTyOf(c.env, e.ty) { case Some(MVoid) -> true; case _ -> false }
   val tok = if unitResult { c.env.tokens.actionInvoke[ps.count] } else { c.env.tokens.funcInvoke[ps.count] }
   emit(c, MCallvirt(methodToken = tok))
   if not unitResult {
@@ -3119,12 +3117,34 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       )
       case _ -> match iter.ty {
         case TSlice(_) -> match sliceElemTy(c.env, iter.ty) {
-          case Some(el) -> lowerForSlice(c, label, pat, iter, el, body)
-          case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+          case Some(el) -> lowerForSlice(
+            c,
+            label,
+            pat,
+            iter,
+            el,
+            body
+          )
+          case None -> fail(
+            c,
+            "a for loop over " +
+              showTy(c, iter.ty)
+          )
         }
         case _ -> match listElemTy(c.env, iter.ty) {
-          case Some(el) -> lowerForList(c, label, pat, iter, el, body)
-          case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+          case Some(el) -> lowerForList(
+            c,
+            label,
+            pat,
+            iter,
+            el,
+            body
+          )
+          case None -> fail(
+            c,
+            "a for loop over " +
+              showTy(c, iter.ty)
+          )
         }
       }
     }
@@ -3789,10 +3809,7 @@ pub func lowerTirFunctionAs(
   )
   var pi = 0
   for p in fn.params {
-    val byref = match p.mode {
-      case TMIn -> false
-      case _ -> true
-    }
+    val byref = match p.mode { case TMIn -> false; case _ -> true }
     if byref and isMethod and pi == 0 {
       return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout receiver"))
     }
@@ -3809,9 +3826,7 @@ pub func lowerTirFunctionAs(
         case MClass(_) -> ()
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
       }
-    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (
-      byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]
-    ) {
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
     }
     c.params.add(p.local.id.id, pi)

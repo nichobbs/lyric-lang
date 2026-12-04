@@ -101,7 +101,7 @@ check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 # What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a generic
 # function and its caller, and a function-typed parameter (D961).
-check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of type func' 'a parameter of a type the MSIL lowering does not cover'
+check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of a type the MSIL lowering does not cover' 'no TIR body'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -141,3 +141,6 @@ check_fixture contracts "3 of 3" '5\n10\n0\n4\nexit 134\n'
 # `out` and `inout` parameters (a managed pointer read with `ldind`, written with `stind`) and arguments that are locals, parameters
 # and record fields (`ldloca`, `ldarga`, `ldflda`) (D978).
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
+# Function values passed, returned and called from TIR (the erased `Func`/`Action` delegates of the AST lowering, D979); the
+# lambdas that make them and the functions that write them stay on the AST path.
+check_fallbacks funcvalues '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexit 0\n' 'no TIR body' 'expression XLambda'
