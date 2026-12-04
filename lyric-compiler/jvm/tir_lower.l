@@ -4222,6 +4222,18 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
       case None -> {
         emitLoad(c, baseSlot, baseTy)
         emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        // A fixed array has value semantics: the copy holds its own array, not the original's.
+        match fld.ty {
+          case JArray(el) -> match el {
+            case JRef(_) -> ()
+            case _ -> {
+              emit(c, LDup)
+              emit(c, LArraylength)
+              emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [fld.ty, JInt], ret = fld.ty))
+            }
+          }
+          case _ -> ()
+        }
         val sl = allocTemp(c, fld.ty)
         emitStore(c, sl, fld.ty)
         slots.add(sl)
