@@ -130,3 +130,6 @@ check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TI
 check_fixture trycatch "9 of 9" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\n10\ninner caught\n-3\nexit 0\n'
 # defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
 check_fixture defer "6 of 6" 'body\nsecond deferred\nfirst deferred\ncleanup\n1\nnot early\ncleanup\n2\n33\nran on panic\ncaught\nouter defer\ndone\nexit 0\n'
+# `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function and
+# stays on the AST path.
+check_fallbacks asyncs '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n' 'an await outside an async state machine'
