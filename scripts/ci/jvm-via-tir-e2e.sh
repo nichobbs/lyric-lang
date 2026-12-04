@@ -109,7 +109,7 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Byte in a boxed or erased slot" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
 # The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
 # too; the guard keeps the renderers from ever being counted as a missing body again (D1006).
 check_fixture astonly "3 of 3" 'P(x = 1, y = 2)\n[7]\n'
@@ -128,7 +128,7 @@ check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # An opaque type of another package (D992): `StringBuilder` as a local, parameter and result.
 check_fixture opaque "3 of 3" 'ababab\n'
 # Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
-check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n'
+check_fixture slices "16 of 16" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n54\n0\n4/2\n63\n25\n11\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
 check_fixture closures "10 of 10" '42\n42\n15\n4\noh hey!\n112\n7\n6\n'
 # `toString` of `Double` (D985): .NET's text, through the package helper.
@@ -141,6 +141,12 @@ check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
 check_fixture spawns "11 of 11" '14\n11\nhi!\n7\n-1\n'
 # `try`/`finally` and `defer` (D994): the finalizer on the fall-off, before `return`/`break`/`continue`, and on a panic.
 check_fixture finals "11 of 11" '1 body,fin,\n10 fin,\n20 late,fin,\n2 f1,f2,f3,f4,\n-1 fin,caught,\n1 inner,outer,\n7 work,deferred,\n3 d1,\n4 rest,d1,\n69 d,d,\n'
+# A `Byte` in a boxed or erased slot and `slice[Byte]` (D1024): the canonical 0..255 form through a slice, `Option`, `List`, a record field and a call result.
+check_fixture byteslots "9 of 9" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
+# A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
+check_fixture geniface "6 of 6" '3\nhi!\n6\n'
+# Members of a generic type and calls of them (D1022): `T` erased to `Object`, the receiver cast, the result unerased.
+check_fixture generics2 "5 of 5" '5\n8\n5\nhi!\n9\n'
 # `array[N, T]` of a primitive element: the typed Java array (D1081).
 check_fixture arrays "10 of 10" '24\n27\n7\n203\n199\nac2\nxz\n'
 # By-reference array elements and arrays (D1084): `a[i]` as an `out`/`inout` argument, an `out`/`inout` parameter of an array type.
