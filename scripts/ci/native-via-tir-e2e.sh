@@ -843,6 +843,82 @@ test -s "$work/cv_tir.msg" || { echo "::error::no precondition message"; cat "$w
 diff -u "$work/cv_ast.msg" "$work/cv_tir.msg"
 echo "contracts: ok"
 
+# The clauses an `impl` member inherits from its interface (docs/70 phase 3c, D1032): lowered from TIR, the same
+# output, and the same panic message as the AST path (which names the member by its target type) when an inherited
+# clause is violated.
+isrc=scripts/ci/native-via-tir/ifacecontracts.l
+"$lyric_bin" build --target native --no-via-tir "$isrc" -o "$work/i_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$isrc" -o "$work/i_tir" 2> "$work/i_census.txt" >/dev/null
+cat "$work/i_census.txt"
+"$work/i_ast" > "$work/i_ast.out"
+"$work/i_tir" > "$work/i_tir.out"
+diff -u "$work/i_ast.out" "$work/i_tir.out"
+printf '5\n3\n' | diff -u - "$work/i_tir.out"
+grep -q '^native via-TIR: 3 of 3 functions lowered from TIR' "$work/i_census.txt" || {
+  echo "::error::expected every function of ifacecontracts.l to be lowered from TIR"
+  exit 1
+}
+sed -e 's|^  println(toString(through(p, 10, 2)))|  println(toString(through(p, 10, 0)))|' "$isrc" > "$work/ifacecontracts_violated.l"
+"$lyric_bin" build --target native --no-via-tir "$work/ifacecontracts_violated.l" -o "$work/iv_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$work/ifacecontracts_violated.l" -o "$work/iv_tir" 2> "$work/iv_census.txt" >/dev/null
+if grep -q '^  fallback:' "$work/iv_census.txt"; then
+  cat "$work/iv_census.txt"
+  echo "::error::the violated inherited-clause program has a TIR fallback"
+  exit 1
+fi
+for which in ast tir; do
+  if "$work/iv_$which" > /dev/null 2> "$work/iv_$which.err"; then
+    echo "::error::the $which build did not panic on a violated inherited precondition"
+    exit 1
+  fi
+done
+grep -o 'PreconditionViolated: .*' "$work/iv_ast.err" | head -1 > "$work/iv_ast.msg"
+grep -o 'PreconditionViolated: .*' "$work/iv_tir.err" | head -1 > "$work/iv_tir.msg"
+test -s "$work/iv_tir.msg" || { echo "::error::no inherited precondition message"; cat "$work/iv_tir.err"; exit 1; }
+diff -u "$work/iv_ast.msg" "$work/iv_tir.msg"
+echo "interface contracts: ok"
+
+# Structural `toString` (docs/70 phase 3c, D1034): the rendering functions the type checker synthesises are ordinary typed
+# functions in the TIR, so every function lowers from TIR and the output is the AST path's.
+ssrc=scripts/ci/native-via-tir/structtostring.l
+"$lyric_bin" build --target native --no-via-tir "$ssrc" -o "$work/ss_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$ssrc" -o "$work/ss_tir" 2> "$work/ss_census.txt" >/dev/null
+cat "$work/ss_census.txt"
+"$work/ss_ast" > "$work/ss_ast.out"
+"$work/ss_tir" > "$work/ss_tir.out"
+diff -u "$work/ss_ast.out" "$work/ss_tir.out"
+printf 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n' | diff -u - "$work/ss_tir.out"
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/ss_census.txt" || {
+  echo "::error::expected every function of structtostring.l to be lowered from TIR"
+  exit 1
+}
+if grep -q '^  fallback:' "$work/ss_census.txt"; then
+  echo "::error::structtostring.l has a TIR fallback"
+  exit 1
+fi
+echo "structural toString: ok"
+
+# Covariant conversions (docs/70 phase 3c, D1037): a `List[English]` where a `List[Greeter]` is declared and a recursive
+# `Tree[English]` where a `Tree[Greeter]` is go through the conversion functions the checker synthesises, which the TIR
+# carries as ordinary typed functions: every function from TIR, the AST path's output.
+cvsrc=scripts/ci/native-via-tir/covariant.l
+"$lyric_bin" build --target native --no-via-tir "$cvsrc" -o "$work/cv2_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$cvsrc" -o "$work/cv2_tir" 2> "$work/cv2_census.txt" >/dev/null
+cat "$work/cv2_census.txt"
+"$work/cv2_ast" > "$work/cv2_ast.out"
+"$work/cv2_tir" > "$work/cv2_tir.out"
+diff -u "$work/cv2_ast.out" "$work/cv2_tir.out"
+printf 'hello 1\nhello 2\nhello 3,hello 4\n' | diff -u - "$work/cv2_tir.out"
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/cv2_census.txt" || {
+  echo "::error::expected every function of covariant.l to be lowered from TIR"
+  exit 1
+}
+if grep -q '^  fallback:' "$work/cv2_census.txt"; then
+  echo "::error::covariant.l has a TIR fallback"
+  exit 1
+fi
+echo "covariant conversions: ok"
+
 # `List.set`, wrapping integer methods and `default()` (docs/70 phase 4a part 8, D855): every function from TIR, the
 # same output.
 wsrc=scripts/ci/native-via-tir/wrapping.l
@@ -1241,6 +1317,38 @@ grep -q '^native via-TIR: 5 of 5 functions lowered from TIR' "$work/mv_census.tx
 }
 echo "module-level values: ok"
 
+# `==` on a by-value record with a Float field through a type parameter (D1047): the monomorphiser leaves an `IoEq` on the
+# instance, and the native lowering compares field by field under D172 (equal when `==` holds or both are NaN; 0.0 and -0.0
+# are equal; a String field by content).  Every function from TIR, the same output from both paths.
+vesrc=scripts/ci/native-via-tir/valueeq.l
+"$lyric_bin" build --target native --no-via-tir "$vesrc" -o "$work/ve_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$vesrc" -o "$work/ve_tir" 2> "$work/ve_census.txt" >/dev/null
+cat "$work/ve_census.txt"
+"$work/ve_ast" > "$work/ve_ast.out"
+"$work/ve_tir" > "$work/ve_tir.out"
+diff -u "$work/ve_ast.out" "$work/ve_tir.out"
+printf 'yn\nyy\nyn\nyn\n' | diff -u - "$work/ve_tir.out"
+grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/ve_census.txt" || {
+  echo "::error::expected every function of valueeq.l to be lowered from TIR"
+  exit 1
+}
+echo "by-value record equality: ok"
+
+# Map keys that are unions, records and arrays, and `==` on maps (D1044): an equal key built elsewhere finds the entry.
+sksrc=scripts/ci/native-via-tir/structkeys.l
+"$lyric_bin" build --target native --no-via-tir "$sksrc" -o "$work/sk_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$sksrc" -o "$work/sk_tir" 2> "$work/sk_census.txt" >/dev/null
+cat "$work/sk_census.txt"
+"$work/sk_ast" > "$work/sk_ast.out"
+"$work/sk_tir" > "$work/sk_tir.out"
+diff -u "$work/sk_ast.out" "$work/sk_tir.out"
+printf '3 11 yn\n2 6 7\n1 9\ny2n\nyn\n' | diff -u - "$work/sk_tir.out"
+grep -q '^native via-TIR: 2 of 2 functions lowered from TIR' "$work/sk_census.txt" || {
+  echo "::error::expected every function of structkeys.l to be lowered from TIR"
+  exit 1
+}
+echo "structured map keys: ok"
+
 # A by-value record (all-scalar fields) used as an interface it implements (#9477): copied into a `__box<R>` the
 # interface value owns, whose vtable slots are thunks.  Plain and generic interfaces, called through the interface and
 # on the record, an inherited default; every function lowered from TIR, the same output from both paths, then
@@ -1305,6 +1413,22 @@ diff -u "$work/sc_ast.out" "$work/sc_tir.out"
 printf '11\n10\n' | diff -u - "$work/sc_tir.out"
 if grep -q '^  fallback:' "$work/sc_census.txt"; then
   echo "::error::the shared-case project has a TIR fallback"
+  exit 1
+fi
+
+# Two packages written alike (docs/70 phase 3c, D1036): a package built after another sees its items, and a function of
+# the same name at the same position in its file must not take the other package's symbol, which swapped the two
+# `run` functions between their units and left both on the AST path.
+snf=scripts/ci/native-via-tir/samenames/lyric.toml
+"$lyric_bin" build --manifest "$snf" --target native --no-via-tir -o "$work/sn_ast" >/dev/null
+"$lyric_bin" build --manifest "$snf" --target native --via-tir -o "$work/sn_tir" 2> "$work/sn_census.txt" >/dev/null
+cat "$work/sn_census.txt"
+"$work/sn_ast" > "$work/sn_ast.out"
+"$work/sn_tir" > "$work/sn_tir.out"
+diff -u "$work/sn_ast.out" "$work/sn_tir.out"
+printf '11\n12\n' | diff -u - "$work/sn_tir.out"
+if grep -q '^  fallback:' "$work/sn_census.txt"; then
+  echo "::error::the same-names project has a TIR fallback"
   exit 1
 fi
 

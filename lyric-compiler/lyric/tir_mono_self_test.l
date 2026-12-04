@@ -895,3 +895,86 @@ test "a module value's initialiser is monomorphised with the package (D1035)" {
   }
   assertEqualInt(instances, 1, "the generic the initialiser calls has its instance: " + joinStrings(fnKeys(m), "; "))
 }
+
+test "an async generic function and a generic at an array type each get an instance with a body (D1035)" {
+  val m = monoOf(
+    "package App\nasync func later(v: Int): Int { v }\nfunc firstOf[T](a: T, b: T, v: Int): T { a }\nasync func firstGenericAwait[T](x: T, y: T): T {\n  firstOf(x, y, await later(1))\n}\nfunc ident[T](x: T): T = x\nasync func run(): Int {\n  val a: array[4, Int] = [1, 2, 3, 4]\n  val b = ident(a)\n  val r = await firstGenericAwait(3, 4)\n  r + b[0]\n}\nfunc main(): Int { 0 }\n"
+  )
+  assertClean(m, "async generic and array instances")
+  var asyncInst = 0
+  var arrInst = 0
+  for k in fnKeys(m) {
+    if k.contains("firstGenericAwait[Int]") and k.endsWith("/0") {
+      asyncInst = asyncInst + 1
+    }
+    if k.contains("ident[array") and k.endsWith("/0") {
+      arrInst = arrInst + 1
+    }
+  }
+  assertEqualInt(asyncInst, 1, "one instance of the async generic: " + joinStrings(fnKeys(m), "; "))
+  assertEqualInt(arrInst, 1, "one instance of ident at the array type: " + joinStrings(fnKeys(m), "; "))
+}
+
+func sharedCheck(
+  src: in String, pkgs: in List[ImportedPackage], interner: in DefPathInterner
+): (SourceFile, CheckResult) {
+  val noIter: Map[String, ExternIterInfo] = newMap()
+  val noResolvers: List[ExternIterResolver] = newList()
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = checkWithImportedPackagesForTargetIterShared(file, pkgs, true, SMSUnchecked, noIter, noResolvers, interner);
+  (file, cr)
+}
+
+test "two packages that declare a record and a function of the same names keep both functions (D1036)" {
+  val interner = newDefPathInterner()
+  val none: List[ImportedPackage] = newList()
+  val srcA = "package Pa\ninterface AIfc {\n  func value(): Int\n}\npub record Widget { n: Int }\nimpl AIfc for Widget {\n  func value(): Int { self.n + 1 }\n}\npub func run(): Int { Widget(n = 10).value() }\n"
+  val srcB = "package Pb\ninterface BIfc {\n  func value(): Int\n}\npub record Widget { n: Int }\nimpl BIfc for Widget {\n  func value(): Int { self.n + 2 }\n}\npub func run(): Int { Widget(n = 10).value() }\n"
+  val (fa, ca) = sharedCheck(srcA, none, interner)
+  val aPkg = ImportedPackage(name = "Pa", items = fa.items, imports = newList(), wholeImports = newList())
+  val seenByB: List[ImportedPackage] = newList()
+  seenByB.add(aPkg)
+  val (fb, cb) = sharedCheck(srcB, seenByB, interner)
+  val pkgs: List[ImportedPackage] = newList()
+  pkgs.add(aPkg)
+  pkgs.add(ImportedPackage(name = "Pb", items = fb.items, imports = newList(), wholeImports = newList()))
+  val (fm, cm) = sharedCheck(
+    "package App\nimport Pa\nimport Pb\nfunc main(): Int { Pa.run() + Pb.run() }\n",
+    pkgs,
+    interner
+  )
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(buildPackage(newTyConvCtx(ca.symbols), ca.symbols, fa, "Pa"))
+  bundle.add(buildPackage(newTyConvCtx(cb.symbols), cb.symbols, fb, "Pb"))
+  bundle.add(buildPackage(newTyConvCtx(cm.symbols), cm.symbols, fm, "App"))
+  val r = monoBundle(interner, bundle)
+  var keys = ""
+  var runs = 0
+  for pb in r.pkgs {
+    for f in pb.pkg.funcs {
+      match mapGet(pb.names, f.sym.id) {
+        case Some(k) -> {
+          keys = keys + k + "; "
+          if k.endsWith("::run()") {
+            runs = runs + 1
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  assertEqualInt(runs, 2, "both run functions are in the output: " + keys)
+  for pb in r.pkgs {
+    if pb.pkg.name == "Pa" or pb.pkg.name == "Pb" {
+      for f in pb.pkg.funcs {
+        match mapGet(pb.names, f.sym.id) {
+          case Some(k) -> assertTrue(
+            k.startsWith(pb.pkg.name + "::"),
+            "a function of " + pb.pkg.name + " carries a symbol of that package: " + k
+          )
+          case None -> ()
+        }
+      }
+    }
+  }
+}

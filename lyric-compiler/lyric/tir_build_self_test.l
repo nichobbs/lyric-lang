@@ -1853,6 +1853,39 @@ test "an annotated binding widens its initializer to the annotation" {
   assertTrue(convShape(firstLetInit(r.body)) == "widen", convShape(firstLetInit(r.body)))
 }
 
+func binaryOperandShapes(e: in Option[TExpr]): String {
+  match e {
+    case Some(x) -> match x.kind {
+      case XCall(_, args) -> {
+        var shapes = ""
+        for a in args {
+          match a {
+            case TArgIn(v) -> {
+              shapes = shapes + convShape(Some(value = v)) + " "
+            }
+            case _ -> {
+              shapes = shapes + "place "
+            }
+          }
+        }
+        shapes
+      }
+      case _ -> "not a call"
+    }
+    case None -> "absent"
+  }
+}
+
+test "a mixed-width binary operator widens the narrower operand on whichever side it is (#9078, D1031)" {
+  val l = buildFirstFn("package App\nfunc f(n: Int, m: Long): Long {\n  val s = n + m\n  s\n}\n")
+  assertTrue(l.env.errors.count == 0, if l.env.errors.count > 0 { l.env.errors[0] } else { "no I0002" })
+  assertEqual(binaryOperandShapes(firstLetInit(l.body)), "widen none ", "the Int on the left widens")
+  val r = buildFirstFn("package App\nfunc f(n: Int, m: Long): Long {\n  val s = m + n\n  s\n}\n")
+  assertEqual(binaryOperandShapes(firstLetInit(r.body)), "none widen ", "the Int on the right widens")
+  val same = buildFirstFn("package App\nfunc f(n: Int, m: Int): Int {\n  val s = n + m\n  s\n}\n")
+  assertEqual(binaryOperandShapes(firstLetInit(same.body)), "none none ", "operands of one type are left as they are")
+}
+
 test "an annotated binding that needs no conversion has none" {
   val r = buildFirstFn("package App\nfunc f(n: Int): Int {\n  val a: Int = n\n  a\n}\n")
   assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
@@ -2147,17 +2180,27 @@ func isLitAt(e: in TExpr, ty: in Ty, want: in Long): Bool {
 
 test "a literal module value is one literal of the declared type (D1035)" {
   val c = censusOf(
-    "package App\nval N: Long = 5\nval M: Int = -3\nval B: Byte = 200u8\nval D: Double = 1\nval X = -7i64\nval P: Int = (4)\nfunc f(): Int { 0 }\n"
+    "package App\nval N: Long = 5\nval M: Int = -3\nval B: Byte = 200u8\nval D: Double = 1\nval X = -7i64\nval P: Int = (4)\nval W: Long = -9\nfunc f(): Int { 0 }\n"
   )
-  assertEqualInt(c.pkg.vals.count, 6, "all six: " + Str.joinList("; ", mapKeys(c.uncovered)))
+  assertEqualInt(c.pkg.vals.count, 7, "all seven: " + Str.joinList("; ", mapKeys(c.uncovered)))
   assertTrue(isLitAt(c.pkg.vals[0].init, TPrim(kind = TPLong), 5), "5 as a Long literal")
   assertTrue(isLitAt(c.pkg.vals[1].init, tyInt(), -3), "-3 folded")
   assertTrue(isLitAt(c.pkg.vals[2].init, TPrim(kind = TPByte), 200), "200u8 a Byte literal")
   assertTrue(tyEq(c.pkg.vals[3].init.ty, TPrim(kind = TPDouble)), "1 at Double")
   assertTrue(isLitAt(c.pkg.vals[4].init, TPrim(kind = TPLong), -7), "-7i64 folded")
   assertTrue(isLitAt(c.pkg.vals[5].init, tyInt(), 4), "a parenthesised literal")
+  assertTrue(isLitAt(c.pkg.vals[6].init, TPrim(kind = TPLong), -9), "a negated literal widened to Long")
   val ds = verifyPackage(c.pkg, newList())
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
+}
+
+test "a negated zero float literal keeps its sign (D1035)" {
+  val c = censusOf("package App\nval Z: Double = -0.0\nfunc f(): Int { 0 }\n")
+  assertEqualInt(c.pkg.vals.count, 1, "listed")
+  match c.pkg.vals[0].init.kind {
+    case XLit(TLFloat(x)) -> assertTrue(1.0 / x < 0.0, "the literal is negative zero")
+    case _ -> assertTrue(false, "a float literal")
+  }
 }
 
 test "a destructuring module val is counted, not listed (D1035)" {
@@ -2165,6 +2208,29 @@ test "a destructuring module val is counted, not listed (D1035)" {
   assertEqualInt(c.pkg.vals.count, 1, "only the single-name val")
   assertEqual(c.pkg.vals[0].name, "c", "the one listed")
   assertTrue(c.uncovered.containsKey("a module value that is not one name"), "the pattern is counted")
+}
+
+test "an impl member of a same-file interface builds with the interface's clauses over its own parameter names (D1032)" {
+  val c = censusOf(
+    "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n    ensures: result >= a\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, x: in Int, y: in Int): Int\n    requires: x >= 0\n  { x / y + x }\n}\n"
+  )
+  assertEqualInt(c.built, c.total, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  var seen = false
+  for f in c.pkg.funcs {
+    if f.params.count == 3 {
+      seen = true
+      assertEqualInt(f.preconds.count, 2, "the inherited requires and the member's own")
+      assertEqualInt(f.postconds.count, 1, "the inherited ensures")
+    }
+  }
+  assertTrue(seen, "the impl member is a declaration")
+}
+
+test "an impl member whose parameter takes another parameter's interface name stays uncovered (D1032)" {
+  val c = censusOf(
+    "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, b: in Int, a: in Int): Int { b / a }\n}\n"
+  )
+  assertTrue(c.built < c.total, "the member is not built, the AST path renames its clauses")
 }
 
 test "a return in a lambda takes the lambda's result type where the checker left it open (D768)" {

@@ -9005,11 +9005,27 @@ func recDtorName(ri: in NRecInfo): String {
 func recHasNoDefaults(ri: in NRecInfo): Bool {
   for d in ri.fieldDefaults {
     match d {
-      case Some(_) -> return false
+      case Some(e) -> if not isSynthArrayZero(e) { return false }
       case None -> ()
     }
   }
   true
+}
+
+/// The default `lowerArrays` gives an array field the source left without one: a call of the array-fill intrinsic, so the
+/// field is zero-filled like the zero value of its type.
+func isSynthArrayZero(e: in Expr): Bool {
+  match e.kind {
+    case ECall(fn, _) -> match fn.kind {
+      case ETypeApp(f, _) -> match f.kind {
+        case EPath(p) -> p.segments.count == 1 and
+          p.segments[0] == arrayFillIntrinsic()
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 func recHasRefFields(ri: in NRecInfo): Bool {
@@ -19492,6 +19508,19 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
       case Some(n) -> Some(value = listNType(ctx, n))
       case None -> None
     }
+    // `array[N, T]` at a known length is the inline array `[N x T]` when its element is held by value and the list
+    // the AST path uses otherwise (`LlvmTir.arrayType`).
+    case Tir.TArray(len, el) -> match len {
+      case Tir.ALKnown(k) -> match tirInstArg(ctx, known, el) {
+        case Some(n) -> if LlvmTir.tirInlineElemOk(n) {
+          Some(value = NArray(elem = n, size = k))
+        } else {
+          Some(value = listNType(ctx, n))
+        }
+        case None -> None
+      }
+      case _ -> None
+    }
     case Tir.TNamed(bs, bargs) -> {
       // The built-in `buffer[T]` (D185): a counted block registered per element type.
       if bs.id == -2 and bargs.count == 1 {
@@ -19710,7 +19739,8 @@ func registerTirInstances(
                 fieldTys = ri.fieldTys,
                 byValue = ri.byValue,
                 dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
-                zeroBits = ri.byValue and recHasNoDefaults(ri)
+                zeroBits = ri.byValue and recHasNoDefaults(ri),
+                noDefaults = recHasNoDefaults(ri)
               )
               recs.add(ii.inst.id, lay)
               known.add(ii.inst.id, lay.ty)
@@ -19986,7 +20016,7 @@ func registerTirInstanceFns(
               if tirCollectionIntrinsic(ipkg, bare) {
                 intrinsics.add(f.sym.id, bare)
               }
-              if not Str.contains(bare, "::") {
+              if not Str.contains(bare, "::") and not f.isAsync {
                 var astName = bare + tirOverloadMark(names, ii.origin.id)
                 var ok = true
                 for a in ii.args {
@@ -20303,6 +20333,7 @@ func tirUnitMaps(
                       byValue = ri.byValue,
                       dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
                       zeroBits = ri.byValue and recHasNoDefaults(ri),
+                      noDefaults = recHasNoDefaults(ri),
                       identityEq = not ri.byValue and not ctx.heapValueRecords.containsKey(ri.irName),
                       valueBoxTy = if ri.byValue and recImplementsInterface(ctx, ri.irName) {
                         byValueBoxType(ctx, recPtrType(ri))
@@ -20564,10 +20595,9 @@ func tirUnitMaps(
                 if not ifaceVts.containsKey(k) {
                   if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
                     ifaceVts.add(k, ifaceVtableGlobalName(rir, info))
-                  } else if not Str.contains(info.key, "<") {
-                    // An instance of a generic interface is paired with its implementer where the impl is registered
-                    // (`Holder<i32>` over `Box__i32`), not here: `genericImplVtable` reads the impl by the interface's
-                    // bare name, so it would build `Box[Int]`'s slots for `Holder<String>`.
+                  } else {
+                    // `genericImplVtable` reads the impl by the interface's bare name and pairs an instance of a generic
+                    // interface with the record only when the impl's specialised signatures are the interface instance's.
                     match genericImplVtable(ctx, rir, info) {
                       case Some(g) -> ifaceVts.add(k, g)
                       case None -> ()
@@ -25561,6 +25591,52 @@ func genericImplVtable(ctx: in Ctx, rir: in String, info: in NIfaceInfo): Option
   }
   val recDot = lastDotIndex(im.gkey)
   val recBare = if recDot > 0 { Str.substring(im.gkey, recDot + 1, im.gkey.length - recDot - 1) } else { im.gkey }
+  // An instance of a generic interface (`Holder<i32>`) is paired with the record instance only when the impl's methods,
+  // specialised at the record's type arguments, have the interface instance's signatures: `impl[T] Holder[T] for
+  // Box[T]` reads `Box[Int]` as `Holder<i32>`, never as `Holder<String>`.
+  if Str.contains(info.key, "<") {
+    var m = 0
+    while m < info.methodNames.count {
+      val marity = (info.methodParamTys[m].count + 1).toString()
+      val mtail = "." + ifaceBare + "." + info.methodNames[m] + "/" + marity
+      val mgk = if ctx.genericFnDefs.containsKey(im.gkey + mtail) { im.gkey + mtail } else { recBare + mtail }
+      val mfd = match mapGet(ctx.genericFnDefs, mgk) { case Some(f) -> f; case None -> return None }
+      val mnames = genericParamNamesOf(mfd.generics)
+      val bnames: List[String] = newList()
+      val btys: List[NType] = newList()
+      unifyTyArg(ctx, mfd.params[0].ty, selfTy, mnames, bnames, btys)
+      val menv: List[NType] = newList()
+      for pn in mnames {
+        val bi = envIndexOf(bnames, pn)
+        if bi < 0 {
+          return None
+        }
+        menv.add(btys[bi])
+      }
+      val wantRet = nTypeToIrString(info.methodRetTys[m])
+      val gotRet = match mfd.ret {
+        case Some(rte) -> match typeToNEnvOpt(ctx, rte, mnames, menv) {
+          case Some(t) -> nTypeToIrString(t)
+          case None -> return None
+        }
+        case None -> nTypeToIrString(NVoid)
+      }
+      if wantRet != gotRet {
+        return None
+      }
+      var pi = 1
+      while pi < mfd.params.count {
+        match typeToNEnvOpt(ctx, mfd.params[pi].ty, mnames, menv) {
+          case Some(t) -> if pi - 1 >= info.methodParamTys[m].count or nTypeToIrString(t) != nTypeToIrString(info.methodParamTys[m][pi - 1]) {
+            return None
+          }
+          case None -> return None
+        }
+        pi = pi + 1
+      }
+      m = m + 1
+    }
+  }
   val implIrs: List[String] = newList()
   var i = 0
   while i < info.methodNames.count {

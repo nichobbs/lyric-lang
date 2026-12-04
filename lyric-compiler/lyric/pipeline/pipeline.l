@@ -2640,6 +2640,117 @@ func pipeWithoutDiagCode(diags: in List[Diagnostic], code: in String): List[Diag
   kept
 }
 
+/// `file` with every node of the no-source span (the synthesised rendering functions are written with it) given a span of
+/// its own that reads as written (a line of 1, which the type check needs to record what it resolves there; the TIR builder maps it back to no position): the type check keys what it records for a call, a path and a pattern by
+/// span, so a body whose nodes share one span has all its calls answered by the last one checked.
+func distinctSynthSpans(file: in SourceFile): SourceFile {
+  val next: List[Int] = newList()
+  next.add(0)
+  val fresh = { sp: Span ->
+    if sp.startPos.line <= 0 and sp.startPos.offset == 0 and sp.endPos.offset == 0 {
+      next[0] = next[0] + 1
+      val p = Position(offset = TirBuild.synthSpanOffsetBase() + next[0], line = 1, column = 1, fileId = sp.startPos.fileId)
+      Span(startPos = p, endPos = p)
+    } else {
+      sp
+    }
+  }
+  mapFileNodes(
+    file,
+    { e: Expr ->
+      val kind = match e.kind {
+        case EPath(path) -> EPath(path = ModulePath(segments = path.segments, span = fresh(path.span)))
+        case other -> other
+      }
+      Expr(kind = kind, span = fresh(e.span), nodeId = e.nodeId)
+    },
+    { st: Statement -> Statement(kind = st.kind, span = fresh(st.span), nodeId = st.nodeId) },
+    { pt: Pattern -> Pattern(kind = pt.kind, span = fresh(pt.span), nodeId = pt.nodeId) }
+  )
+}
+
+/// `file` importing the packages the synthesised rendering functions name (`List`, `newList` and
+/// `Std.String.showSeq`), so they check as ordinary code; the backends resolve those names without an import.
+func withShowImports(file: in SourceFile): SourceFile {
+  val own = modulePathText(file.packageDecl.path)
+  val imports: List[ImportDecl] = newList()
+  for d in file.imports {
+    imports.add(d)
+  }
+  for dep in ["Std.Collections", "Std.String"] {
+    var have = own == dep
+    for d in file.imports {
+      if modulePathText(d.path) == dep and isNone(d.asAlias) and isNone(d.selector) {
+        have = true
+      }
+    }
+    if not have {
+      imports.add(wholeImportDecl(dep, file.span))
+    }
+  }
+  file.copy(imports = imports)
+}
+
+func modulePathText(p: in ModulePath): String {
+  var res = ""
+  var i = 0
+  while i < p.segments.count {
+    if i > 0 {
+      res = res + "."
+    }
+    res = res + p.segments[i]
+    i = i + 1
+  }
+  res
+}
+
+/// The file the TIR is built from and the check that goes with it (docs/70 phase 3c, D1034).
+pub record TirSource {
+  file: SourceFile
+  check: CheckResult
+}
+
+/// The source the TIR of `file0` is built from.  The type check records each stringified operand of a structured type
+/// (`showSites`, D282) and synthesises the function that renders it as untyped syntax, so a body built from the checked
+/// file alone has no function to call and no types for the helpers.  When the check recorded any, the operands are passed
+/// through their helpers and the helpers are added (`lowerShowSites`, as the AST path does) and the result is checked
+/// again over the same interner, so the helpers are ordinary typed functions every backend reads alike.  A file whose
+/// second check reports an error is built as it was, its structural `toString` staying on the AST path.  `covariant` is
+/// whether the target builds the declared instantiation of a value that flows into a generic type over a supertype
+/// (`bindListLiteralTypes`: not the JVM, which erases): the sites the check recorded for it (`covariantSites`, D211) are
+/// passed through the conversion functions the same way (D1037).
+pub func pipeTirSource(
+  file0: in SourceFile,
+  tcRes: in CheckResult,
+  covariant: in Bool,
+  recheck: in (SourceFile) -> CheckResult,
+): TirSource {
+  val withCovariant = covariant and tcRes.symbols.covariantSites.count > 0
+  if tcRes.symbols.showSites.count == 0 and not withCovariant {
+    return TirSource(file = file0, check = tcRes)
+  }
+  val covered = if withCovariant { applyCovariantSites(file0, tcRes.symbols) } else { file0 }
+  val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(lowerShowSites(covered, tcRes.symbols)))).file
+  val c2 = recheck(f1)
+  if tirVerifyIrEnabled() {
+    Console.error(
+      "TIR show recheck: " + toString(tcRes.symbols.showSites.count) + " site(s), " + toString(errorCount(c2.diagnostics)) +
+        " error(s)"
+    )
+  }
+  if errorCount(c2.diagnostics) > 0 {
+    if tirVerifyIrEnabled() {
+      for d in c2.diagnostics {
+        if d.severity == DiagError {
+          Console.error("TIR show recheck: " + d.code + " " + d.message)
+        }
+      }
+    }
+    return TirSource(file = file0, check = tcRes)
+  }
+  TirSource(file = f1, check = c2)
+}
+
 /// The front of `pipeCheckAndMono`: everything up to and including the mode
 /// check, with its diagnostics sent to `sink`.  None after an error.
 /// `lyric prove` runs exactly this, so it rejects what a build rejects up to
@@ -2687,22 +2798,38 @@ pub func pipeCheckFront(
   }
   if errorCount(tcRes.diagnostics) == 0 {
     // The TIR gate (docs/70 §12.2, D347): every function body builds as TIR and the verifier accepts it.
-    val pb = TirBuild.buildPackage(
-      TirBuild.newTyConvCtxWith(tcRes.symbols, opts.depDefaults),
-      tcRes.symbols,
+    val tirSrc = pipeTirSource(
       file0,
+      tcRes,
+      opts.bindListLiteralTypes,
+      { f1: SourceFile ->
+        checkWithImportedPackagesForTargetIterShared(
+          f1,
+          importedPkgs,
+          opts.nativeIntrinsics,
+          opts.stringSurface,
+          noIterElems,
+          opts.externIterResolver,
+          tcRes.symbols.interner
+        )
+      }
+    )
+    val pb = TirBuild.buildPackage(
+      TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
+      tirSrc.check.symbols,
+      tirSrc.file,
       opts.pkgLabel
     )
     if opts.wantTir {
       opts.tirOut.add(pb)
     }
     if verifyIr {
-      pipeReportMonoCensus(opts.pkgLabel, tcRes.symbols, pb)
-      pipeReportPropagateCensus(opts.pkgLabel, tcRes.symbols, pb)
+      pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
+      pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
-      pipeReportContractsCensus(opts.pkgLabel, tcRes.symbols, pb)
+      pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
     }
-    if gateTo(sink, opts.pkgLabel, opts.filePaths, pipeTirDiagnostics(tcRes.symbols, pb)) {
+    if gateTo(sink, opts.pkgLabel, opts.filePaths, pipeTirDiagnostics(tirSrc.check.symbols, pb)) {
       return None
     }
   }

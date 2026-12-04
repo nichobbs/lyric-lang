@@ -108,11 +108,26 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
 check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a Byte in a boxed or erased slot" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+# The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
+# too; the guard keeps the renderers from ever being counted as a missing body again (D1006).
+check_fixture astonly "3 of 3" 'P(x = 1, y = 2)\n[7]\n'
+if grep -q "no TIR body" "$work/astonly.census.txt"; then
+  echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
+  exit 1
+fi
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has one, `bump`.
+LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/collfallbacks.l -o "$work/collfallbacks.trace.jar" 2> "$work/collfallbacks.trace.txt" >/dev/null
+grep -q '^    fallback fn bump: an assignment to an index' "$work/collfallbacks.trace.txt" || {
+  echo "::error::collfallbacks: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
+  exit 1
+}
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
-# Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
+# An opaque type of another package (D992): `StringBuilder` as a local, parameter and result.
+check_fixture opaque "3 of 3" 'ababab\n'
 # Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n'
+# Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
 check_fixture closures "10 of 10" '42\n42\n15\n4\noh hey!\n112\n7\n6\n'
 # `toString` of `Double` (D985): .NET's text, through the package helper.
 check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+20\n'
@@ -120,6 +135,8 @@ check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+2
 check_fixture strsearch "6 of 6" '1\n3\n-1\n-1\n131\n1\nfalse\ntrue\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
+# Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
+check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

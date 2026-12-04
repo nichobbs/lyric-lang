@@ -41,6 +41,11 @@
 #               transport, #8560) (#7511)
 #   search      the request-deadline branch against a silent in-process
 #               backend (`@cfg(target = "jvm")` test, #8571)
+#   search-conformance  Testing.Conformance.Search against the Elasticsearch
+#               and Meilisearch backends over HTTP, against stateful fakes
+#               (lyric-search/conformance/); run serially after the parallel
+#               suites by scripts/ci/search-conformance.sh, because the two
+#               backends are built into the one lyric-search directory
 #   jobs        InProcessJobScheduler (a `List[JobSpec]` queue field read back
 #               through the erased ArrayList) and the Retryable aspect
 #   session     InProcessSessionStore (`Map[String, Record]` values) and the
@@ -50,6 +55,9 @@
 #   ws          frames, handshake, the WsSecurity aspects and the loopback
 #               suites `Ws.WsE2eTests` and `Ws.WsHardeningTests`, which dial the pure-Lyric server over
 #               Std.TcpHost (docs/73 S7a)
+#   validation  the validator combinators and the ValidateInput/ValidateEmail
+#               aspect templates, pure Lyric with no extern boundary (the
+#               audit of docs/71 section 4 found it had no JVM run)
 #   logging     Std.Logging's `LogLevel` enum beside the stdlib's
 #               same-named `Std.Log.LogLevel` (type-scoped enum registry
 #               keys are re-pointed per file)
@@ -91,7 +99,7 @@ if ! [[ "$max_jobs" =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::LYRIC_JVM_SUITE_JOBS must be a positive integer, got '$max_jobs'" >&2
   exit 1
 fi
-libs=(storage resilience mcp health generator-sdk web i18n cache feature-flags mail mq proto docker grpc grpc-interop search jobs session auth ws logging db otel)
+libs=(storage resilience mcp health generator-sdk web i18n cache feature-flags mail mq proto docker grpc grpc-interop search jobs session auth ws logging db otel validation)
 log_dir="$(mktemp -d)"
 trap 'rm -rf "$log_dir"' EXIT
 
@@ -170,6 +178,12 @@ for lib in "${libs[@]}"; do
 done
 wait
 
+# Serial: it builds lyric-search once per backend, which the parallel `search`
+# suite above reads.
+echo "=== lyric-search conformance (--target jvm) ==="
+search_conformance_rc=0
+bash scripts/ci/search-conformance.sh --target jvm || search_conformance_rc=$?
+
 failed=""
 for lib in "${libs[@]}"; do
   echo "=== lyric-$lib (--target jvm) ==="
@@ -180,6 +194,10 @@ for lib in "${libs[@]}"; do
     failed="$failed lyric-$lib"
   fi
 done
+if [ "$search_conformance_rc" != "0" ]; then
+  echo "::error::lyric-search conformance suite failed on --target jvm"
+  failed="$failed lyric-search-conformance"
+fi
 if [ -n "$failed" ]; then
   echo "JVM ecosystem suites failed:$failed" >&2
   exit 1
