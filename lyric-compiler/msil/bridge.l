@@ -183,8 +183,6 @@ func msilBundleTir(
         }
       }
     }
-    for hk in mapKeys(placed) {
-    }
     return MsilTirBundle(
       units = res.units,
       censuses = res.censuses,
@@ -526,13 +524,11 @@ pub func compileToMsilWithVersion(
         case None -> ()
       }
     }
-    for cn in mapKeys(tb.censuses) {
-      match mapGet(tb.censuses, cn) {
-        case Some(cs) -> {
-          singleFileCensus = cs
-        }
-        case None -> ()
+    match mapGet(tb.censuses, pkgName) {
+      case Some(cs) -> {
+        singleFileCensus = cs
       }
+      case None -> ()
     }
     singleFileInstUnit = tb.instUnit
     singleFileInstByHome = tb.byHome

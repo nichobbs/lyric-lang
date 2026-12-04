@@ -70,6 +70,15 @@ pub record TirTokens {
   stringTrimEnd: Int
   stringToLower: Int
   stringToUpper: Int
+  /// The TypeRef tokens of the element types of a slice array (`newarr`, `stelem`).
+  elemInt: Int
+  elemLong: Int
+  elemDouble: Int
+  elemFloat: Int
+  elemBool: Int
+  elemChar: Int
+  elemByte: Int
+  elemString: Int
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -664,6 +673,10 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         }
       }
     }
+    case TSlice(_) -> match sliceElemTy(env, t) {
+      case Some(el) -> Some(value = MArray(elemTy = el))
+      case None -> None
+    }
     case TExtern(host) -> match listElemTy(env, t) {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
       case None -> match mapTys(env, t) {
@@ -761,6 +774,53 @@ func substAll(ts: in List[MsilType], targs: in List[MsilType]): List[MsilType] {
 }
 
 /// The element type of a host `List[T]` (`System.Collections.Generic.List`1`), when `T` has an MSIL type that is not `Unit`.
+/// The element type of a `slice[T]`, which is a genuine CLI array `T[]` for a scalar or `String` element (docs/09, #2539, D976).
+/// A slice of any other element type keeps the AST lowering's erased `List`-backed form and is not lowered.
+func sliceElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TSlice(e) -> match msilTyOf(env, e) {
+      case Some(MInt) -> Some(value = MInt)
+      case Some(MLong) -> Some(value = MLong)
+      case Some(MDouble) -> Some(value = MDouble)
+      case Some(MFloat) -> Some(value = MFloat)
+      case Some(MBool) -> Some(value = MBool)
+      case Some(MChar) -> Some(value = MChar)
+      case Some(MByte) -> Some(value = MByte)
+      case Some(MString) -> Some(value = MString)
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// The TypeRef token of the element type `el` of a slice array, for `newarr` and `stelem`.
+func arrayElemTok(env: in TirLowerEnv, el: in MsilType): Int {
+  match el {
+    case MInt -> env.tokens.elemInt
+    case MLong -> env.tokens.elemLong
+    case MDouble -> env.tokens.elemDouble
+    case MFloat -> env.tokens.elemFloat
+    case MBool -> env.tokens.elemBool
+    case MChar -> env.tokens.elemChar
+    case MByte -> env.tokens.elemByte
+    case _ -> env.tokens.elemString
+  }
+}
+
+/// `ldelem` of the element type `el` of a slice array.
+func emitSliceLdelem(c: in LCtx, el: in MsilType): Unit {
+  match el {
+    case MInt -> emit(c, MLdelemI4)
+    case MLong -> emit(c, MLdelemI8)
+    case MDouble -> emit(c, MLdelemR8)
+    case MFloat -> emit(c, MLdelemR4)
+    case MBool -> emit(c, MLdelemU1)
+    case MChar -> emit(c, MLdelemU2)
+    case MByte -> emit(c, MLdelemU1)
+    case _ -> emit(c, MLdelemRef)
+  }
+}
+
 func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TExtern(host) -> {
@@ -811,6 +871,7 @@ pub func msilOfTy(t: in Ty): Option[MsilType] {
       case TPDouble -> Some(value = MDouble)
       case TPFloat -> Some(value = MFloat)
       case TPChar -> Some(value = MChar)
+      case TPByte -> Some(value = MByte)
       case TPString -> Some(value = MString)
       case TPUnit -> Some(value = MVoid)
       case _ -> None
@@ -890,6 +951,7 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
     case TLInt(v) -> match e.ty {
       case TPrim(TPInt) -> emit(c, MLdcI4(v = v.toInt()))
       case TPrim(TPLong) -> emit(c, MLdcI8(v = v))
+      case TPrim(TPByte) -> emit(c, MLdcI4(v = v.toInt()))
       case _ -> fail(c, "an integer literal of type " + showTy(c, e.ty))
     }
     case TLFloat(v) -> match e.ty {
@@ -1292,7 +1354,7 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
 
 /// The instruction of a numeric conversion method (`x.toLong()`), as the AST lowering emits it.
 func convBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" {
+  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" {
     Some(value = MConvI8)
   } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" {
     Some(value = MConvR8)
@@ -1460,6 +1522,22 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) {
     return
+  }
+  // A `Byte` is the unsigned value in an `int32` on the stack, so widening to `Int` is the value as it is.
+  if name == "Byte.toInt" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    return
+  }
+  if name == "slice.length" and vals.count == 1 {
+    match sliceElemTy(c.env, vals[0].ty) {
+      case Some(_) -> {
+        lowerExpr(c, vals[0])
+        emit(c, MLdlen)
+        emit(c, MConvI4)
+        return
+      }
+      case None -> ()
+    }
   }
   if name == "String.substring" and (vals.count == 2 or vals.count == 3) and isStringTy(vals[0].ty) {
     lowerExpr(c, vals[0])
@@ -2944,9 +3022,15 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         inclusive,
         body
       )
-      case _ -> match listElemTy(c.env, iter.ty) {
-        case Some(el) -> lowerForList(c, label, pat, iter, el, body)
-        case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+      case _ -> match iter.ty {
+        case TSlice(_) -> match sliceElemTy(c.env, iter.ty) {
+          case Some(el) -> lowerForSlice(c, label, pat, iter, el, body)
+          case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+        }
+        case _ -> match listElemTy(c.env, iter.ty) {
+          case Some(el) -> lowerForList(c, label, pat, iter, el, body)
+          case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+        }
       }
     }
     case TsThrow(x) -> {
@@ -3280,7 +3364,38 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
   }
 }
 
+func lowerSliceLit(c: in LCtx, el: in MsilType, elems: in List[TExpr]): Unit {
+  val tok = arrayElemTok(c.env, el)
+  emit(c, MLdcI4(v = elems.count))
+  emit(c, MNewarr(typeToken = tok))
+  var i = 0
+  for v in elems {
+    emit(c, MDup)
+    emit(c, MLdcI4(v = i))
+    lowerElem(c, el, v, 3)
+    match el {
+      case MChar -> emit(c, MStelemI2)
+      case MBool -> emit(c, MStelemI1)
+      case _ -> emit(c, MStelem(typeToken = tok))
+    }
+    i = i + 1
+  }
+}
+
 func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  match e.ty {
+    case TSlice(_) -> match sliceElemTy(c.env, e.ty) {
+      case Some(sel) -> {
+        lowerSliceLit(c, sel, elems)
+        return
+      }
+      case None -> {
+        fail(c, "a slice literal of type " + showTy(c, e.ty))
+        return
+      }
+    }
+    case _ -> ()
+  }
   val el = match listElemTy(c.env, e.ty) {
     case Some(el) -> el
     case None -> {
@@ -3298,6 +3413,32 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
 
 func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
   match how {
+    case IkSlice -> {
+      val el = match sliceElemTy(c.env, recv.ty) {
+        case Some(el) -> el
+        case None -> {
+          fail(c, "an index of " + showTy(c, recv.ty))
+          return
+        }
+      }
+      match idx.ty {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a slice index that is not an Int")
+          return
+        }
+      }
+      match msilTyOf(c.env, e.ty) {
+        case Some(t) -> if t != el { fail(c, "a slice element read whose type is not the slice's"); return }
+        case None -> {
+          fail(c, "a slice element read of type " + showTy(c, e.ty))
+          return
+        }
+      }
+      lowerExpr(c, recv)
+      lowerExprAhead(c, idx, 1)
+      emitSliceLdelem(c, el)
+    }
     case IkList -> {
       val el = match listElemTy(c.env, recv.ty) {
         case Some(el) -> el
@@ -3362,6 +3503,61 @@ func lowerForList(
       emit(c, MLdloc(slot = listSlot))
       emit(c, MLdloc(slot = idx))
       emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emit(c, MStloc(slot = ix))
+    }
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  c.targets.add(cont, true)
+  emit(c, MLabel(id = cont))
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = idx))
+  emit(c, MBr(label = head))
+  target(c, head)
+  emit(c, MLabel(id = done))
+  c.loops.removeAt(c.loops.count - 1)
+}
+
+/// `for x in slice { body }` over a `T[]` array: by index up to the array's length, each element read once.
+func lowerForSlice(
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, el: in MsilType, body: in TExpr
+): Unit {
+  val arrSlot = newLocal(c, MArray(elemTy = el))
+  val idx = newLocal(c, MInt)
+  lowerExpr(c, iter)
+  emit(c, MStloc(slot = arrSlot))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = idx))
+  val head = freshLabel(c)
+  val cont = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont, tryDepth = c.tryDepth[0]))
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdloc(slot = arrSlot))
+  emit(c, MLdlen)
+  emit(c, MConvI4)
+  emit(c, MBrGe(label = done))
+  match pat.kind {
+    case TpWild -> ()
+    case TpBind(decl, None) -> {
+      match msilTyOf(c.env, decl.ty) {
+        case Some(t) -> if t != el { fail(c, "a for loop variable whose type is not the slice's"); return }
+        case None -> {
+          fail(c, "a for loop variable of type " + showTy(c, decl.ty))
+          return
+        }
+      }
+      val ix = declareLocal(c, decl.id, el)
+      emit(c, MLdloc(slot = arrSlot))
+      emit(c, MLdloc(slot = idx))
+      emitSliceLdelem(c, el)
       emit(c, MStloc(slot = ix))
     }
     case _ -> {
