@@ -8829,7 +8829,7 @@ func tirUnitMaps(
 /// The vtables of the instances of generic records and unions that implement an interface through `impl[T] I for R[T]`
 /// (#8300): each slot names the TIR instance of the impl's member (D1108), lowered here under the name the AST copy of
 /// the member would have, so the instance and an AST call of it are one function whichever is reached first.  An
-/// impl whose members the TIR does not hold falls back to the AST specialisation (`genericImplVtable`), after a trace line.
+/// impl whose members the TIR does not hold, or whose member does not lower, fails the build (`tirVtableMiss`).
 /// Runs once `maps` exists, since lowering a member needs it.  The by-value instances an interface value boxes (#8010)
 /// are laid out with their box afterwards, as a non-generic one is.
 func tirGenericImplVtables(
@@ -8878,16 +8878,20 @@ func tirGenericImplVtables(
   }
 }
 
-/// None, after a trace line: the instance `rir` has a TIR impl of `info` but no vtable could be built from it, so the
-/// upcasts to the interface stay on the AST path.
-func tirVtableMiss(rir: in String, info: in NIfaceInfo): Option[String] {
-  if LlvmTir.tirTraceRequested() {
-    Console.error("native via-TIR: no vtable of " + rir + " for " + info.key + " from its TIR impl")
-  }
-  None
+/// The instance `rir` has a TIR impl of `info` but no vtable can be built from it.  There is no other lowering to stand in
+/// (D1073), so the slot left empty would be a miscompile: the build fails naming the impl, the member and the reason.
+func tirVtableMiss(rir: in String, info: in NIfaceInfo, member: in String, why: in String): Option[String] {
+  panic(
+    "Lyric.LlvmCodegen: the vtable of " + rir + " for " + info.key + " cannot be built from its TIR impl: member '" + member +
+      "': " + why
+  )
 }
 
-/// The method name an instance key of an `impl` member spells: `get` of `Pkg::Box[T]::$impl[Int](Holder[T])::get(Box[T])`.
+/// The method name an instance key of an `impl` member spells.  The key grammar is
+/// `<Pkg>::<Type>[<args>]::$impl[<impl args>](<Interface>[<args>])::<method>(<parameter types>)`, so `get` of
+/// `Pkg::Box[T]::$impl[Int](Holder[T])::get(Box[T])`: the method is what follows the first `)::` after `::$impl[` up to the
+/// next `(`.  An interface or type argument that itself holds `)::` is not part of the grammar (type arguments are
+/// bracketed, never parenthesised).
 func tirImplInstanceMethod(key: in String): Option[String] {
   val marker = match Str.indexOf(key, "::$impl[") { case Some(i) -> i; case None -> return None }
   val rest = Str.substring(key, marker)
@@ -8936,7 +8940,7 @@ func tirImplVtable(
   }
   val recDot = lastDotIndex(im.gkey)
   if recDot <= 0 {
-    return tirVtableMiss(rir, info)
+    return tirVtableMiss(rir, info, "", "the instance's generic key '" + im.gkey + "' has no package")
   }
   val recBare = Str.substring(im.gkey, recDot + 1, im.gkey.length - recDot - 1)
   val pkg = Str.substring(im.gkey, 0, recDot)
@@ -8954,20 +8958,24 @@ func tirImplVtable(
         case None -> ()
       }
     }
-    val msym = match member { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
+    val mname = info.methodNames[i]
+    val msym = match member {
+      case Some(x) -> x
+      case None -> return tirVtableMiss(rir, info, mname, "the impl declares no such member")
+    }
     match mapGet(maps.fnNames, msym) {
       case Some(nm) -> implIrs.add(nm)
       case None -> {
-        val mdecl = match mapGet(maps.instDecls, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
-        val mii = match mapGet(maps.instInfos, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info) }
+        val mdecl = match mapGet(maps.instDecls, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info, mname, "its instance has no declaration") }
+        val mii = match mapGet(maps.instInfos, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info, mname, "its instance has no type arguments") }
         if mdecl.isAsync or mdecl.params.count != info.methodParamTys[i].count + 1 {
-          return tirVtableMiss(rir, info)
+          return tirVtableMiss(rir, info, mname, "it is async or its parameters do not match the interface method")
         }
         val envTys: List[NType] = newList()
         for a in mii.args {
           match tirInstArg(ctx, known, a) {
             case Some(n) -> envTys.add(n)
-            case None -> return tirVtableMiss(rir, info)
+            case None -> return tirVtableMiss(rir, info, mname, "a type argument of its instance has no native layout")
           }
         }
         val irName = instIrName(
@@ -8976,7 +8984,7 @@ func tirImplVtable(
           envTys
         )
         if not instantiateTirBody(ctx, maps, msym, mdecl, irName) {
-          return tirVtableMiss(rir, info)
+          return tirVtableMiss(rir, info, mname, "its body does not lower from TIR")
         }
         implIrs.add(irName)
       }
