@@ -1,4 +1,4 @@
-//! utf8.l - `stringToUtf8Bytes` lowered from TIR on the JVM (docs/70 phase 4b, D1024): the host `byte[]` is boxed into the
+//! utf8.l - `stringToUtf8Bytes` lowered from TIR on the JVM (docs/70 phase 4b, D1027): the host `byte[]` is boxed into the
 //! `Object[]` of `java.lang.Byte` a `slice[Byte]` is, and its elements read back as unsigned values.
 package Fixtures.Utf8ViaTir
 

@@ -13,4 +13,4 @@
 
 ## Tests
 
-`scripts/ci/jvm-via-tir/utf8.l`, run both ways by `jvm-via-tir-e2e.sh` with every function lowered from TIR: the bytes of `"h\u{e9}"` (a two-byte code point above 127), their count and their unsigned sum.
+`scripts/ci/jvm-via-tir/utf8.l`, run both ways by `jvm-via-tir-e2e.sh` with every function lowered from TIR: the bytes of `"hé"` (a two-byte code point above 127), their count and their unsigned sum.

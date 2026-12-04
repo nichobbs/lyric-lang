@@ -144,3 +144,5 @@ check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function and
 # stays on the AST path.
 check_fallbacks asyncs '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n' 'an await outside an async state machine'
+# Loops wholly inside `finally` and `defer` bodies keep their `break`/`continue` as branches inside the handler (D1080).
+check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
