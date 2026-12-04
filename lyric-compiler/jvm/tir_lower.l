@@ -2134,6 +2134,39 @@ func listCall(c: in LCtx, name: in String, params: in List[JvmType], ret: in Jvm
 
 /// The `List` members the builder records by name (`List.add`, `List.count`, ...) as the `ArrayList` calls the AST lowering
 /// makes; an element crosses an `Object` slot boxed and comes back through the node's own type.  True when `name` is one.
+/// Whether `t` is a `Set[T]`: the host `java.util.HashSet`.
+func isSetTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> hostClassOf(h.name) == "java/util/HashSet" and h.args.count == 1
+    case _ -> false
+  }
+}
+
+/// The `Set` members the builder records by name (`Set.add`, `Set.contains`, `Set.remove`, `Set.count`) as the `HashSet` calls the
+/// AST lowering makes; an element crosses an `Object` slot boxed.  `add` and `remove` answer a `Bool` that a statement discards.  True
+/// when `name` is one.
+func lowerSetBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in Ty): Bool {
+  if not Str.startsWith(name, "Set.") or vals.count == 0 or not isSetTy(vals[0].ty) {
+    return false
+  }
+  val m = Str.substring(name, 4)
+  if m == "count" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, LInvokevirtual(owner = "java/util/HashSet", name = "size", params = newList(), ret = JInt))
+    return true
+  }
+  if (m == "add" or m == "remove" or m == "contains") and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    emit(c, LInvokevirtual(owner = "java/util/HashSet", name = m, params = objectParams(1), ret = JBoolean))
+    if m != "contains" and not hasValue(resTy) {
+      emit(c, LPop)
+    }
+    return true
+  }
+  false
+}
+
 func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   if not Str.startsWith(name, "List.") or vals.count == 0 {
     return false
@@ -2990,6 +3023,9 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     return
   }
   if lowerSliceBuiltin(c, name, vals) {
+    return
+  }
+  if lowerSetBuiltin(c, name, vals, resTy) {
     return
   }
   if lowerMapBuiltin(c, name, vals) {
@@ -4066,6 +4102,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = newList(), ret = JVoid))
         return
       }
+      if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newSet") {
+        emit(c, LNew(className = "java/util/HashSet"))
+        emit(c, LDup)
+        emit(c, LInvokespecial(owner = "java/util/HashSet", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
       if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newMap") {
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
@@ -4785,6 +4827,16 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case (TPLong, TPDouble) -> emit(c, LL2d)
         case (TPLong, TPFloat) -> emit(c, LL2f)
         case (TPFloat, TPDouble) -> emit(c, LF2d)
+        // A `Byte` read may still be the signed JVM `byte` (docs/59): the unsigned value is the low eight bits, a no-op when it is
+        // already masked.
+        case (TPByte, TPInt) -> maskUnsignedByte(c)
+        case (TPByte, TPUInt) -> maskUnsignedByte(c)
+        // A `UInt` is an `int` holding the unsigned value: a `ULong` takes it zero-extended.
+        case (TPUInt, TPULong) -> {
+          emit(c, LI2l)
+          emit(c, LLconst(v = 4294967295i64))
+          emit(c, LLand)
+        }
         case _ -> fail(c, "a widening from " + primKindName(from) + " to " + primKindName(to))
       }
     }
@@ -5722,15 +5774,18 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   val ctorPs: List[JvmType] = newList()
   val seen: Map[Int, Bool] = newMap()
   val ids: List[LocalId] = newList()
-  val capturedTys: Map[Int, Ty] = newMap()
+  val arrayLocals: Map[Int, Bool] = newMap()
   val w = newWalker(
     { x: TExpr ->
       match x.kind {
         case XLocal(l) -> {
+          match x.ty {
+            case TArray(_, _) -> if not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, true) }
+            case _ -> ()
+          }
           if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
             seen.add(l.id, true)
             ids.add(l)
-            capturedTys.add(l.id, x.ty)
           }
           None
         }
@@ -5741,6 +5796,11 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   )
   walkExpr(w, inner)
   for id in ids {
+    // An `array[N, T]` handed to a task is a copy (docs/01); the capture here shares the array, so it stays on the AST path.
+    if arrayLocals.containsKey(id.id) {
+      fail(c, "a spawn that captures an array")
+      return
+    }
     val slotTy = match mapGet(c.slotTys, id.id) {
       case Some(t) -> t
       case None -> {
@@ -5756,25 +5816,6 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
     ctorPs.add(slotTy)
     emitLocalValue(c, id)
-    // An array handed to a task is a copy: a write after the `spawn` is not seen by the task.  A typed primitive array is
-    // copied here; an `array[N, T]` of references is an `ArrayList` the layout cannot copy, so it stays on the AST path.
-    match mapGet(capturedTys, id.id) {
-      case Some(TArray(_, _)) -> match slotTy {
-        case JArray(el) -> match el {
-          case JRef(_) -> ()
-          case _ -> {
-            emit(c, LDup)
-            emit(c, LArraylength)
-            emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [slotTy, JInt], ret = slotTy))
-          }
-        }
-        case _ -> {
-          fail(c, "a spawn that captures an array of references")
-          return
-        }
-      }
-      case _ -> ()
-    }
     emit(bodyCtx, LAload(slot = 0))
     emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
     declareLocal(bodyCtx, id, slotTy)

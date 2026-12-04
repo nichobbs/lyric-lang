@@ -153,6 +153,10 @@ check_fixture arrays "10 of 10" '24\n27\n7\n203\n199\nac2\nxz\n'
 check_fixture arrayrefs "11 of 11" '116\nxy!\n33\n1018\n71\n'
 # Compound assignment to a field, an element of a typed array and a `String` (D1086).
 check_fixture compound "4 of 4" '10\n10000000004\nx!4\n29\nab3\n'
+# `Set` values: `newSet`, `setAdd`, `setContains`, `setRemove`, `setSize` (D1099).
+check_fixture sets "10 of 10" '4\ntrue\nfalse\ntrue\nfalse\n3\n2\ntrue\n'
+# Widening a `Byte` to `Int` and `UInt`, and a `UInt` to `ULong` (D1100).
+check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
@@ -168,6 +172,8 @@ check_fixture unsignedrange "4 of 4" 'tiny\nlow\nhigh\ntiny\nlow\nhigh\n40000000
 check_fixture tuples "8 of 8" 'zero:a\n7b\n42\n7\n-1\ntrue\nfalse\ntrue\nnone\ntrue\n'
 # Host members with `Char` and `Byte` values and host constants (D1051).
 check_fixture hostmembers "8 of 8" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n200\n'
+# An interface and an enum of another package (D993): `HttpClient` and `HttpMethod` as parameters and results.
+check_fixture kinds "3 of 3" 'get\n'
 # Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
