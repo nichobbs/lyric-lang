@@ -31,32 +31,10 @@ import Lyric.Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Walk as TirWalk
 
-/// Whether the TIR lowering is on: it is the default (docs/70 phase 4a, D859), each function it does not cover
-/// staying on the AST path; `lyric build --target native --no-via-tir` or `LYRIC_NATIVE_VIA_TIR=0` turns it off
-/// for the build (the baseline of the typed-IR tests, and a bisection aid).
-pub func viaTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_NATIVE_VIA_TIR", "") != "0"
-}
-
 /// Whether the census is printed after the build: `--via-tir` (`LYRIC_NATIVE_VIA_TIR=1`) or the trace asks for it;
-/// the default build keeps stderr as quiet as the AST path did.
+/// the default build keeps stderr quiet.
 pub func tirCensusRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_NATIVE_VIA_TIR", "") == "1" or tirTraceRequested()
-}
-
-/// `LYRIC_NATIVE_TIR_SKIP=a,b`: the functions (bare names) that stay on the AST path, for
-/// bisecting a miscompile of the TIR lowering without rebuilding the compiler.
-pub func tirSkipped(name: in String): Bool {
-  val raw = Environment.getVarOrDefault("LYRIC_NATIVE_TIR_SKIP", "")
-  if raw.length == 0 {
-    return false
-  }
-  for part in Str.split(raw, ",") {
-    if part == name {
-      return true
-    }
-  }
-  false
 }
 
 /// `LYRIC_NATIVE_TIR_TRACE=1` lists the functions lowered from TIR after the census.

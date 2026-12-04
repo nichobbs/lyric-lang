@@ -21096,18 +21096,10 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   if paramNames.count != envTys.count {
     return tirInstMiss(fsym, "6")
   }
-  // The instance's own TIR body is lowered under the name the AST copy would have (`ensureFnInst`), so an AST call site
-  // of the same instance reuses it; a body that does not lower leaves the AST copy to be made (#9370 item 3).
+  // The instance's own TIR body is lowered under the name of the generic definition and the argument layouts; a body that does
+  // not lower leaves the instance unregistered, and the call that needs it fails the build with its reason.
   val tirIr = instIrName(pkg + "." + fd.name + "." + fd.params.count.toString(), envTys)
-  if instantiateTirBody(ctx, maps, fsym, decl, tirIr) {
-    return true
-  }
-  val inst = ensureFnInst(ctx, pkg, fd, paramNames, envTys, 0)
-  if maps.fnNames.containsKey(fsym) {
-    return tirInstMiss(fsym, "7")
-  }
-  maps.fnNames.add(fsym, inst.irName)
-  true
+  instantiateTirBody(ctx, maps, fsym, decl, tirIr)
 }
 
 /// The instance of a generic member (a method with type parameters of its own, or a method of a generic type) lowered from its
@@ -21643,6 +21635,26 @@ func instanceTypeHasBarrier(maps: in TirUnitMaps, fsym: in Int): Bool {
   false
 }
 
+/// A function the TIR lowering refused: the build fails with the reasons it recorded (`tirTry` adds one per refusal to the census).
+func nativeLoweringFailure(u: in CodegenUnit, fn: in FunctionDecl, censusBefore: in Int): NFunc {
+  val reasons: List[String] = newList()
+  if u.tir.count > 0 {
+    val all = u.tir[0].census.fallbacks
+    var k = censusBefore
+    while k < all.count {
+      reasons.add(all[k])
+      k = k + 1
+    }
+  }
+  var why = if reasons.count == 0 { "the typed IR of package " + u.pkgName + " was not built" } else { reasons[0] }
+  var r = 1
+  while r < reasons.count {
+    why = why + "; " + reasons[r]
+    r = r + 1
+  }
+  panic("Lyric.LlvmCodegen: " + u.pkgName + "." + fn.name + " cannot be lowered for --target native: " + why)
+}
+
 /// The lowering of `fn` from TIR, tried before the AST lowering: `sig` is the signature the AST
 /// path would give it, and None means the function stays on the AST path (the reason is in the
 /// census).  A function the AST lowering cannot lower at all (a record pattern) is reached this way.
@@ -21707,10 +21719,6 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
         }
       }
     }
-  }
-  if LlvmTir.tirSkipped(fn.name) {
-    census.fallbacks.add(fn.name + ": skipped by LYRIC_NATIVE_TIR_SKIP")
-    return None
   }
   if not isSomeDecl(decl) {
     match mapGet(maps.instFns, u.pkgName + "." + fn.name + "/" + arity.toString()) {
@@ -22112,13 +22120,14 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
         }
       }
       val irName = match mapGet(sigs, key) { case Some(s) -> s.irName; case None -> u.pkgName + "." + fn.name }
-      // The TIR lowering is tried first: only a function it refuses is lowered from the AST.
+      // Every function is lowered from its TIR; one the lowering refuses fails the build with the reason.
+      val censusBefore = if u.tir.count > 0 { u.tir[0].census.fallbacks.count } else { 0 }
       val viaTir = if u.tir.count > 0 {
         tirTry(ctx, u, tirMaps, fn, astSignature(ctx, u.pkgName, fn, irName))
       } else {
         None
       }
-      fns.add(match viaTir { case Some(f) -> f; case None -> lowerFunction(ctx, u.pkgName, fn, irName) })
+      fns.add(match viaTir { case Some(f) -> f; case None -> nativeLoweringFailure(u, fn, censusBefore) })
       if not mapsByPkg.containsKey(u.pkgName) {
         mapsByPkg.add(u.pkgName, tirMaps)
       }
