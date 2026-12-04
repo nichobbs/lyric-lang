@@ -9885,6 +9885,31 @@ func instanceTypeHasBarrier(maps: in TirUnitMaps, fsym: in Int): Bool {
   false
 }
 
+/// `__lyric_str_N` and `__lyric_range_N`: the numbered helpers appended to the AST after the TIR is built.  A
+/// monomorphised renderer (`__lyric_str_<mangled instance>`) is a typed function of the TIR with a body, so only the
+/// all-digit suffix names the AST-only helper.
+func isAstOnlyHelperName(name: in String): Bool {
+  val prefix = if Str.startsWith(name, "__lyric_str_") {
+    "__lyric_str_"
+  } else if Str.startsWith(name, "__lyric_range_") {
+    "__lyric_range_"
+  } else {
+    return false
+  }
+  if name.length == prefix.length {
+    return false
+  }
+  var i = prefix.length
+  while i < name.length {
+    val ch = Str.substring(name, i, 1)
+    if ch < "0" or ch > "9" {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 /// A function the TIR lowering refused: the build fails with the reasons it recorded (`tirTry` adds one per refusal to the census).
 func nativeLoweringFailure(u: in CodegenUnit, fn: in FunctionDecl, censusBefore: in Int): NFunc {
   val reasons: List[String] = newList()
@@ -10357,7 +10382,7 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
       // (`__lyric_range_N`, #8031) append to the AST after the TIR is built have no TIR body and no caller: the TIR
       // carries the rendering and the range check as nodes at the use (D1093, `CvRangeCheck`).  They are not emitted,
       // so a stray reference to one is a link error, never a silent success.
-      if Str.startsWith(fn.name, "__lyric_str_") or Str.startsWith(fn.name, "__lyric_range_") {
+      if isAstOnlyHelperName(fn.name) {
         fi = fi + 1
         continue
       }
