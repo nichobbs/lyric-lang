@@ -9995,7 +9995,9 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
       // so the TIR has no body for them by design: it carries the `toString` of the structured type as a node.  They
       // are dead once the TIR lowering handles that node (3c part 9, D1093), and this exemption goes with the AST path.
       // The covariant conversion helpers (`__lyric_cov_N`) are typed functions of the TIR (D1037) and have bodies.
-      if not Str.startsWith(fn.name, "__lyric_str_") {
+      // The range checkers the contract elaborator appends (`__lyric_range_N`, #8031) are the same: the TIR carries
+      // the check as a `CvRangeCheck` conversion at the value, so the helper has no TIR body and no caller.
+      if not Str.startsWith(fn.name, "__lyric_str_") and not Str.startsWith(fn.name, "__lyric_range_") {
         census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
       }
       None
