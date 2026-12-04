@@ -127,7 +127,7 @@ check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n'
 # The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
 check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TIR body'
 # `slice[T]` as a CLI array for scalar and `String` elements: literals, index reads, `length`, `for`, `append`, `concat`, `slice`
-# and slices across function and record boundaries (D976, D981).
+# and slices across function and record boundaries (D976, D1103).
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
@@ -146,3 +146,5 @@ check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
 check_fallbacks funcvalues '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexit 0\n' 'no TIR body' 'expression XLambda'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
+# `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).
+check_fixture slicebounds "2 of 2" '2\n4\nexit 134\n'
