@@ -128,9 +128,11 @@ func msilBundleTir(
   if builds.count == 0 {
     return res
   }
-  val prop = pipePropagateTir(interner, builds).pkgs
-  val propagated = if prop.count == builds.count { prop } else { builds }
-  val mono = pipeMonoTirFunctionsOnly(interner, propagated)
+  // A generic `toString` at a structured type needs the renderer the checker wrote for it (D1093): before the passes.
+  val shown = pipeShowHelpersTir(interner, builds)
+  val prop = pipePropagateTir(interner, shown.builds).pkgs
+  val propagated = if prop.count == shown.builds.count { prop } else { shown.builds }
+  val mono = pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
   val pkgs = mono.pkgs
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
   val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }

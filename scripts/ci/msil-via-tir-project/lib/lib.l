@@ -23,7 +23,11 @@ pub func twiceId[T](v: in T): T {
 }
 
 pub func firstOr[T](flag: in Bool, a: in T, b: in T): T {
-  if flag { a } else { b }
+  if flag {
+    a
+  } else {
+    b
+  }
 }
 
 pub func shifted[T](v: in T, n: in Int): Int {

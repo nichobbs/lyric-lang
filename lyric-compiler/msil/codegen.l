@@ -37805,9 +37805,7 @@ func sortedNamesMsil(xs: in List[String]): List[String] {
 /// not know; so the candidates are lowered against provisional end-region tokens, any that fail are dropped, and the rest
 /// are renumbered and lowered again until none fails.  Rows of the packages' own functions are never touched.
 pub func tirInstancesMsil(
-  cctx: in CodegenCtx,
-  instUnit: in TirLower.TirUnitInput,
-  byHome: in Map[String, List[TFnDecl]],
+  cctx: in CodegenCtx, instUnit: in TirLower.TirUnitInput, byHome: in Map[String, List[TFnDecl]]
 ): List[MPackageItem] {
   val items: List[MPackageItem] = newList()
   if not TirLower.viaTirRequested() {
@@ -37823,10 +37821,7 @@ pub func tirInstancesMsil(
   val homes = sortedNamesMsil(mapKeys(byHome))
   val cands: List[TirInstCand] = newList()
   for home in homes {
-    val census = match mapGet(cctx.tirUnits, home) {
-      case Some(u) -> u.census
-      case None -> instUnit.census
-    }
+    val census = match mapGet(cctx.tirUnits, home) { case Some(u) -> u.census; case None -> instUnit.census }
     match mapGet(envs, home) {
       case None -> {
         match mapGet(byHome, home) {
