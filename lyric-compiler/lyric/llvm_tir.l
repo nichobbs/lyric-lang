@@ -9656,7 +9656,12 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     return fallback(fn.sym, "a generic function")
   }
   if fn.isGenerator {
-    return fallback(fn.sym, "a generator")
+    val why = if fn.isAsync {
+      "N0099: async generators ('yield' inside an 'async func') are not yet supported for --target native. Use --target dotnet or --target jvm for async generators."
+    } else {
+      "N0099: generators ('yield') are not yet supported for --target native. Use --target dotnet or --target jvm for generators."
+    }
+    return Err(error = TirFallback(sym = fn.sym, reason = why, hard = true))
   }
   if (fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0) and not env.contractsElaborated {
     return fallback(fn.sym, "contracts that the contract pass has not elaborated")
