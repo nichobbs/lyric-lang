@@ -3416,6 +3416,12 @@ func monoTirInputs(
       }
     }
   }
+  val sharedVals: List[Tir.TModuleVal] = newList()
+  for pb in r.pkgs {
+    for mv in pb.pkg.vals {
+      sharedVals.add(mv)
+    }
+  }
   val instIn = LlvmTir.TirUnitInput(
     pkg = last.pkg,
     names = allNames,
@@ -3423,7 +3429,8 @@ func monoTirInputs(
     instances = r.instances,
     instCases = last.cases,
     implMethodInsts = r.implMethodInsts,
-    sharedFuncs = shared
+    sharedFuncs = shared,
+    sharedVals = sharedVals
   )
   var i = 0
   while i < r.pkgs.count - 1 {
