@@ -1241,7 +1241,7 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
 
 /// The instruction of a numeric conversion method (`x.toLong()`), as the AST lowering emits it.
 func convBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" {
+  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" {
     Some(value = MConvI8)
   } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" {
     Some(value = MConvR8)
@@ -1408,6 +1408,11 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 
 func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) {
+    return
+  }
+  // A `Byte` is the unsigned value in an `int32` on the stack, so widening to `Int` is the value as it is.
+  if name == "Byte.toInt" and vals.count == 1 {
+    lowerExpr(c, vals[0])
     return
   }
   if name == "slice.length" and vals.count == 1 {
