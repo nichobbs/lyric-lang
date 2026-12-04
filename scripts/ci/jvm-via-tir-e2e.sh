@@ -127,6 +127,8 @@ grep -q '^    fallback fn bump: an assignment to an index' "$work/collfallbacks.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # An opaque type of another package (D992): `StringBuilder` as a local, parameter and result.
 check_fixture opaque "3 of 3" 'ababab\n'
+# An opaque type's fields read in its own package (D1026): through the `$name` accessors; the construction stays on the AST path.
+check_fallbacks ownopaque 'a:42:200\n' 'a construction of'
 # Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
 check_fixture slices "16 of 16" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n54\n0\n4/2\n63\n25\n11\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.

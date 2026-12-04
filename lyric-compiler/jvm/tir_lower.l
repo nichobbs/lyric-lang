@@ -4533,6 +4533,26 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
   }
 }
 
+/// The layout of an opaque type declared by the unit itself: inside its package its fields are read through the
+/// `$name` accessors the class carries, so a field read lowers; a construction still falls back (its invariant check).
+func ownOpaqueOf(c: in LCtx, t: in Ty): Option[RecInfo] {
+  match t {
+    case TNamed(sym, args) -> match opaqueClassOf(c.env, sym) {
+      case None -> None
+      case Some(cls) -> {
+        if not Str.startsWith(cls, dottedToPath(c.env.pkg) + "/") {
+          return None
+        }
+        match c.env.lookups.layout(cls) {
+          case None -> None
+          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = args.count > 0))
+        }
+      }
+    }
+    case _ -> None
+  }
+}
+
 record RecInfo {
   cls: String
   fields: List[TirField]
@@ -4719,6 +4739,21 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
 }
 
 func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
+  match ownOpaqueOf(c, recv.ty) {
+    case Some(info) -> {
+      if f.index < 0 or f.index >= info.fields.count {
+        fail(c, "a field read outside the layout")
+        return
+      }
+      lowerRecordRecv(c, recv, info)
+      val fty = info.fields[f.index].ty
+      val accPs: List[JvmType] = newList()
+      emit(c, LInvokevirtual(owner = info.cls, name = "$" + f.name, params = accPs, ret = fty))
+      maskIfByte(c, fty)
+      return
+    }
+    case None -> ()
+  }
   val info = match recordOf(c, recv.ty, "a field read") { case Some(i) -> i; case None -> return }
   if f.index < 0 or f.index >= info.fields.count {
     fail(c, "a field read outside the layout")
