@@ -581,7 +581,19 @@ pub func validateSuggestSize(size: in Int): Option[SearchError] {
 // `DELETE /{index}/_doc/..` into `DELETE /{index}`, and an empty id turns
 // Meilisearch's `DELETE /indexes/{index}/documents/{id}` into "delete every
 // document" (#7236).  The bare root path `/` has no segments to check.
-func unsafePathSegment(path: in String): Option[String] {
+func unsafePathSegment(target: in String): Option[String] {
+  // Only the path is split into segments: a query string (`?refresh=wait_for`)
+  // must not make `..` look like the segment `..?refresh=wait_for`.  `pathEscape`
+  // escapes a `?` inside an id, so a `?` here always starts the real query.
+  var queryAt = -1
+  var q = 0
+  while q < target.length and queryAt < 0 {
+    if Str.charAtOrReplacement(target, q) == '?' {
+      queryAt = q
+    }
+    q = q + 1
+  }
+  val path = if queryAt >= 0 { target.substring(0, queryAt) } else { target }
   if path == "/" {
     return None
   }
