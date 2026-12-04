@@ -137,6 +137,10 @@ check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+2
 check_fixture strsearch "6 of 6" '1\n3\n-1\n-1\n131\n1\nfalse\ntrue\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
+# `scope`, `spawn` and `await` of a handle (D995): the executor closed on every exit, a task failure through `await`.
+check_fixture spawns "11 of 11" '14\n11\nhi!\n7\n-1\n'
+# `try`/`finally` and `defer` (D994): the finalizer on the fall-off, before `return`/`break`/`continue`, and on a panic.
+check_fixture finals "11 of 11" '1 body,fin,\n10 fin,\n20 late,fin,\n2 f1,f2,f3,f4,\n-1 fin,caught,\n1 inner,outer,\n7 work,deferred,\n3 d1,\n4 rest,d1,\n69 d,d,\n'
 # `array[N, T]` of a primitive element: the typed Java array (D1081).
 check_fixture arrays "10 of 10" '24\n27\n7\n203\n199\nac2\nxz\n'
 # By-reference array elements and arrays (D1084): `a[i]` as an `out`/`inout` argument, an `out`/`inout` parameter of an array type.
@@ -160,6 +164,8 @@ check_fixture tuples "8 of 8" 'zero:a\n7b\n42\n7\n-1\ntrue\nfalse\ntrue\nnone\nt
 check_fixture hostmembers "8 of 8" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n200\n'
 # Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
+# Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
+check_fixture structtostring_generic "5 of 5" 'P(x = 1, y = 2)\n5\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

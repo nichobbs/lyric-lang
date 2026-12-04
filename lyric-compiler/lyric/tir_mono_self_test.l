@@ -978,3 +978,51 @@ test "two packages that declare a record and a function of the same names keep b
     }
   }
 }
+
+val genericShowSrc: String = "package App\nrecord P {\n  x: Int\n}\nfunc renderP(x: in P, d: in Int): String { \"P\" }\nfunc showIt[T](v: in T): String {\n  toString(v)\n}\nfunc main(): Int {\n  val a = showIt(P(x = 1))\n  val b = showIt(5)\n  val c = showIt(\"s\")\n  0\n}\n"
+
+func renderSymOf(pbs: in List[PackageBuild], name: in String): Option[SymbolId] {
+  for pb in pbs {
+    for f in pb.pkg.funcs {
+      match mapGet(pb.names, f.sym.id) {
+        case Some(k) -> if k.contains("::" + name + "(") { return Some(value = f.sym) }
+        case None -> ()
+      }
+    }
+  }
+  None
+}
+
+test "toString of a parameter-typed value at a record is a request, and the scalar and String instances are not (D1093)" {
+  val m = monoOf(genericShowSrc)
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(m.r.showRequests.count, 1, "one structured type is asked for")
+  assertEqualInt(countBuiltinNamed(m, "toString"), 3, "no renderer is known, so each instance keeps the built-in")
+  assertTrue(m.r.showRequests[0].key.contains("P"), "the request names the record: " + m.r.showRequests[0].key)
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "toString of a parameter-typed value at a record calls the renderer the pipeline wrote (D1093)" {
+  val first = monoOf(genericShowSrc)
+  val file = renumberNodeIds(parse(genericShowSrc).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  val renderer = match renderSymOf(bundle, "renderP") { case Some(s) -> s; case None -> panic("renderP is built") }
+  val fns: Map[String, SymbolId] = newMap()
+  fns.add(first.r.showRequests[0].key, renderer)
+  val m = Mono(
+    r = monoBundleShown(cr.symbols.interner, bundle, fns),
+    built = pb.built,
+    total = pb.total,
+    diagnostics = cr.diagnostics.count,
+    interner = cr.symbols.interner
+  )
+  assertEqualInt(countBuiltinNamed(m, "toString"), 2, "only the scalar and String instances keep the built-in")
+  assertEqualInt(directCallsEnding(m, keyOf(m, renderer)).count, 1, "the record instance calls its renderer")
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+  assertTrue(holdsGenericToString(bundle), "the bundle has a generic toString of a parameter-typed value")
+}
