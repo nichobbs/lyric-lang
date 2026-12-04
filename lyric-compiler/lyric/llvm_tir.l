@@ -4225,6 +4225,15 @@ func placeWritesLocal(p: in TPlace, id: in Int): Bool {
   }
 }
 
+/// Whether `p` is the local `id` itself.  A captured local passed by reference is the lambda body's own refusal
+/// (`byRefArg`: N0024 at the argument), not a reason to refuse the lambda before its body is lowered.
+func placeIsLocal(p: in TPlace, id: in Int): Bool {
+  match p.kind {
+    case PlLocal(l) -> l.id == id
+    case _ -> false
+  }
+}
+
 /// The symbols a body calls directly (`Callee.Direct`), nested lambdas included.
 pub func tirDirectCalleeIds(body: in TExpr): List[Int] {
   val ids: List[Int] = newList()
@@ -4259,12 +4268,12 @@ func lambdaWritesLocal(body: in TExpr, id: in Int): Bool {
           for a in args {
             match a {
               case TArgOut(pl) -> {
-                if placeWritesLocal(pl, id) {
+                if placeWritesLocal(pl, id) and not placeIsLocal(pl, id) {
                   hit.add(true)
                 }
               }
               case TArgInout(pl) -> {
-                if placeWritesLocal(pl, id) {
+                if placeWritesLocal(pl, id) and not placeIsLocal(pl, id) {
                   hit.add(true)
                 }
               }
