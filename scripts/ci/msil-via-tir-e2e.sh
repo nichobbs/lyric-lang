@@ -148,3 +148,17 @@ check_fallbacks funcvalues '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexit 0\n' 
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
 # `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).
 check_fixture slicebounds "2 of 2" '2\n4\nexit 134\n'
+# A slice is a genuine array or a `List`-backed one (#2539): index reads, `length` and `for` over a slice an extern binding returned as a
+# `List<object>` fall back to `IList` with the switch on as they do with it off (D1103).
+for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test; do
+  if [ -f "lyric-compiler/lyric/$fast.l" ]; then
+    LYRIC_MSIL_VIA_TIR=1 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$fast.l" > "$work/$fast.on.txt" 2>&1 || {
+      cat "$work/$fast.on.txt"
+      echo "::error::$fast fails with the TIR switch on"
+      exit 1
+    }
+    LYRIC_MSIL_VIA_TIR=0 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$fast.l" > "$work/$fast.off.txt" 2>&1
+    diff <(grep -E '^# (tests|pass|fail)' "$work/$fast.off.txt") <(grep -E '^# (tests|pass|fail)' "$work/$fast.on.txt")
+    echo "$fast: the same test counts with the switch on and off"
+  fi
+done
