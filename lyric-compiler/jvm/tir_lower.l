@@ -803,6 +803,10 @@ func primArrayElemOf(t: in Ty): Option[JvmType] {
 }
 
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
+  // D995: a `Task[T]` handle is an `Object`: a `Future` from a `spawn` in a `scope`, the value itself from one outside.
+  if isTaskTy(t) {
+    return Some(value = objectJvm())
+  }
   match t {
     // D1022: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
     case TParam(_, index) -> if index >= 0 { Some(value = objectJvm()) } else { None }
@@ -889,6 +893,14 @@ func hasLenArg(t: in Ty): Bool {
   }
 }
 
+/// Whether `t` is the checker's built-in `Task[T]`, the built-in type with id -1 (`builtinTaskTypeId`).
+func isTaskTy(t: in Ty): Bool {
+  match t {
+    case TNamed(sym, args) -> sym.id == -1 and args.count == 1
+    case _ -> false
+  }
+}
+
 func objectJvm(): JvmType {
   JRef(className = "java/lang/Object")
 }
@@ -962,15 +974,35 @@ record LCtx {
   /// In a lambda body: the lambda's result type.  The body returns an `Object` (the closure ABI), so a value returned is
   /// boxed and a `Unit` is `null`.
   lambdaRet: Option[Ty] = None
+  /// The `finally` and `defer` bodies of the regions being lowered, innermost last (D994): each runs when its region ends,
+  /// is replayed before a `return` or a `break` / `continue` that leaves the region, and runs in a catch-all handler that
+  /// rethrows.
+  fins: List[Fin] = newList()
+  /// The slots of the `ExecutorService`s of the `scope` blocks being lowered, innermost last: a `spawn` submits to the last.
+  execs: List[Int] = newList()
   /// The `Unit` locals, by local id.  A `Unit` is a value on the AST path (D271); here it has no slot and nothing to read:
   /// the initializer and each assignment are lowered for their effects, a read leaves nothing, as every `Unit` expression.
   unitLocals: Map[Int, Bool] = newMap()
+}
+
+/// A region protected by a finalizer: `cur` is the label opening the current exception-table segment (a replay of the
+/// finalizer splits the range, so the replay itself is not protected by its own handler), `segStarts` and `segEnds`
+/// the closed segments.
+record Fin {
+  /// The finalizer's code, or `None` for a `scope`'s: closing the executor in `execSlot`.
+  body: Option[TExpr]
+  execSlot: Int
+  cur: List[String]
+  segStarts: List[String]
+  segEnds: List[String]
 }
 
 record LoopLabels {
   label: Option[String]
   breakLabel: String
   continueLabel: String
+  /// How many finalizers were open when the loop began: a `break` or `continue` replays the ones opened since.
+  finDepth: Int = 0
 }
 
 /// A value the lowering is about to store, pass or return must already have the type its destination has: the builder
@@ -1806,7 +1838,20 @@ func concatStrings(c: in LCtx): Unit {
 /// `await e`: an `async func` is a synchronous method on the JVM (docs/44: no suspend point), so its call already
 /// leaves the result and awaiting it is that value; a `Task[T]` handle is joined by the package's `__lyric_await`
 /// helper, which the spawn slice brings.
-func lowerAwait(c: in LCtx, inner: in TExpr): Unit {
+func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  if isTaskTy(inner.ty) {
+    lowerExpr(c, inner)
+    emit(
+      c,
+      LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyric_await", params = [objectJvm()], ret = objectJvm())
+    )
+    match jvmTyOf(c.env, e.ty) {
+      case Some(JVoid) -> emit(c, LPop)
+      case Some(jt) -> emitUnerase(c, jt)
+      case None -> fail(c, "an await of a task of " + showTy(c.env, e.ty))
+    }
+    return
+  }
   match inner.ty {
     case TNamed(sym, _) -> if isBuiltinSymbol(sym) { fail(c, "an await of a task handle"); return }
     case _ -> ()
@@ -2352,7 +2397,7 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   val head = freshLabel(c)
   val step = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step))
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step, finDepth = c.fins.count))
   emit(c, LLabel(name = head))
   emitLoad(c, idx, JInt)
   emitLoad(c, listSlot, listJvm())
@@ -2545,7 +2590,7 @@ func lowerForSlice(
   val head = freshLabel(c)
   val step = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step))
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step, finDepth = c.fins.count))
   emit(c, LLabel(name = head))
   emitLoad(c, idx, JInt)
   emitLoad(c, arrSlot, arr)
@@ -5176,7 +5221,7 @@ func lowerForRange(
   val head = freshLabel(c)
   val step = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step))
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step, finDepth = c.fins.count))
   emit(c, LLabel(name = head))
   emitLoad(c, declSlot, jt)
   emitLoad(c, limit, jt)
@@ -5253,21 +5298,354 @@ func catchClassOfName(c: in LCtx, name: in String): Option[String] {
   }
 }
 
-/// `try { body } catch E { handler }`, as a statement: the body's range is protected by one exception-table entry per
-/// clause, each handler is entered with the exception on the stack and ends by jumping past the others.  A `finally`
-/// stays on the AST path, which replays it at every exit.
-func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], finallyBody: in Option[TExpr]): Unit {
-  match finallyBody {
-    case Some(_) -> {
-      fail(c, "a try with finally")
-      return
+/// `spawn e`: inside a `scope`, a `Callable` that evaluates `e` is submitted to the scope's executor and the `Future` is
+/// the handle; outside one `e` runs at once and its value (boxed) is the handle, as on the AST path (D995).
+func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
+  if c.execs.count == 0 {
+    lowerExpr(c, inner)
+    match jvmTyOf(c.env, inner.ty) {
+      case Some(JVoid) -> emit(c, LAconstNull)
+      case Some(jt) -> if not rejectByteBox(c, jt) { match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () } }
+      case None -> fail(c, "a spawn of a value of type " + showTy(c.env, inner.ty))
     }
-    case None -> ()
-  }
-  if catches.count == 0 {
-    fail(c, "a try with no catch")
     return
   }
+  val resTy = inner.ty
+  val cls = dottedToPath(c.env.pkg) + "$TirTask$" + toString(c.env.emitted.shapes.count)
+  c.env.emitted.shapes.add("task#" + cls, cls)
+  val bodyCtx = LCtx(
+    env = c.env,
+    fnSym = c.fnSym,
+    retTy = objectJvm(),
+    retTirTy = resTy,
+    insns = newList(),
+    slots = newMap(),
+    slotTys = newMap(),
+    nextSlot = [1],
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    targets = newMap(),
+    lambdaRet = Some(value = resTy)
+  )
+  val fields: List[LClosureCapture] = newList()
+  emitLoad(c, c.execs[c.execs.count - 1], executorJvm())
+  emit(c, LNew(className = cls))
+  emit(c, LDup)
+  val ctorPs: List[JvmType] = newList()
+  val seen: Map[Int, Bool] = newMap()
+  val ids: List[LocalId] = newList()
+  val w = newWalker(
+    { x: TExpr ->
+      match x.kind {
+        case XLocal(l) -> {
+          if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
+            seen.add(l.id, true)
+            ids.add(l)
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { x: TExpr -> x }
+  )
+  walkExpr(w, inner)
+  for id in ids {
+    val slotTy = match mapGet(c.slotTys, id.id) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a spawned local with no slot")
+        return
+      }
+    }
+    if c.refParams.containsKey(id.id) or c.cells.containsKey(id.id) {
+      fail(c, "a spawn that captures an out, inout or by-reference local")
+      return
+    }
+    val fname = "c" + toString(id.id)
+    fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
+    ctorPs.add(slotTy)
+    emitLocalValue(c, id)
+    emit(bodyCtx, LAload(slot = 0))
+    emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
+    declareLocal(bodyCtx, id, slotTy)
+  }
+  emit(c, LInvokespecial(owner = cls, name = "<init>", params = ctorPs, ret = JVoid))
+  emit(
+    c,
+    LInvokeinterface(
+      owner = "java/util/concurrent/ExecutorService",
+      name = "submit",
+      params = [JRef(className = "java/util/concurrent/Callable")],
+      ret = JRef(className = "java/util/concurrent/Future"),
+      argCount = 2
+    )
+  )
+  lowerExpr(bodyCtx, inner)
+  if bodyCtx.failures.count == 0 {
+    trimDeadTail(bodyCtx)
+    if not endsInJump(bodyCtx) {
+      emitResult(bodyCtx, hasValue(inner.ty), inner.ty)
+    }
+  }
+  if bodyCtx.failures.count > 0 {
+    fail(c, bodyCtx.failures[0])
+    return
+  }
+  c.env.emitted.closures.add(
+    LClosure(
+      closureClass = cls,
+      ifaceClass = "java/util/concurrent/Callable",
+      ifaceMethod = "call",
+      captures = fields,
+      methodParams = newList(),
+      methodRet = objectJvm(),
+      bodyInsns = bodyCtx.insns,
+      bodyMaxLocals = bodyCtx.nextSlot[0],
+      extraMethods = newList()
+    )
+  )
+}
+
+/// `scope { body }`: a virtual-thread executor lives in a temporary for the body and is closed on every way out of it
+/// (`close` waits for the spawned tasks); D995.
+func lowerScope(c: in LCtx, body: in TExpr): Unit {
+  val slot = allocTemp(c, executorJvm())
+  emit(
+    c,
+    LInvokestatic(
+      owner = "java/util/concurrent/Executors",
+      name = "newVirtualThreadPerTaskExecutor",
+      params = newList(),
+      ret = executorJvm()
+    )
+  )
+  emitStore(c, slot, executorJvm())
+  c.execs.add(slot)
+  beginExecFin(c, slot)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  endFin(c, None)
+  c.execs.removeAt(c.execs.count - 1)
+}
+
+/// Opens a region protected by the finalizer `body` (a `finally` or a `defer`): D994.
+func beginFin(c: in LCtx, body: in TExpr): Unit {
+  openFin(c, Some(value = body), -1)
+}
+
+/// A region that closes the executor in `execSlot` when it ends (a `scope` block, D995): `close` waits for the tasks.
+func beginExecFin(c: in LCtx, execSlot: in Int): Unit {
+  openFin(c, None, execSlot)
+}
+
+func openFin(c: in LCtx, body: in Option[TExpr], execSlot: in Int): Unit {
+  val s = freshLabel(c)
+  markLive(c, s)
+  emit(c, LLabel(name = s))
+  emit(c, LNop)
+  c.fins.add(Fin(body = body, execSlot = execSlot, cur = [s], segStarts = newList(), segEnds = newList()))
+}
+
+func executorJvm(): JvmType {
+  JRef(className = "java/util/concurrent/ExecutorService")
+}
+
+/// The finalizer's code: its body, or the close of a scope's executor.
+func emitFinBody(c: in LCtx, f: in Fin): Unit {
+  match f.body {
+    case Some(b) -> {
+      lowerExpr(c, b)
+      popValue(c, b.ty)
+    }
+    case None -> {
+      emitLoad(c, f.execSlot, executorJvm())
+      emit(
+        c,
+        LInvokeinterface(
+          owner = "java/util/concurrent/ExecutorService",
+          name = "close",
+          params = newList(),
+          ret = JVoid,
+          argCount = 1
+        )
+      )
+    }
+  }
+}
+
+/// Runs the finalizer `i` inline.  The exception range is closed first, so an exception the finalizer throws is not caught
+/// by its own handler, and reopened after when `reopen` (the code that follows is still in the region).  The finalizers
+/// opened after `i` are out of scope while it runs: a `return` inside it replays only the outer ones.
+func runFin(c: in LCtx, i: in Int, reopen: in Bool): Unit {
+  val f = c.fins[i]
+  val endL = freshLabel(c)
+  markLive(c, endL)
+  emit(c, LLabel(name = endL))
+  f.segStarts.add(f.cur[0])
+  f.segEnds.add(endL)
+  val stash: List[Fin] = newList()
+  while c.fins.count > i {
+    stash.add(c.fins[i])
+    c.fins.removeAt(i)
+  }
+  emitFinBody(c, f)
+  for x in stash {
+    c.fins.add(x)
+  }
+  if reopen {
+    val s = freshLabel(c)
+    markLive(c, s)
+    emit(c, LLabel(name = s))
+    emit(c, LNop)
+    f.cur[0] = s
+  }
+}
+
+/// Runs the finalizers from the innermost down to the one at index `downTo`, as a `return`, `break` or `continue` leaving
+/// their regions does.
+func replayFins(c: in LCtx, downTo: in Int): Unit {
+  var i = c.fins.count - 1
+  while i >= downTo {
+    runFin(c, i, true)
+    i = i - 1
+  }
+}
+
+/// `return x` with `x` on the stack: the value waits in a temporary while the open finalizers run.
+func returnThroughFins(c: in LCtx, ty: in Ty): Unit {
+  if c.fins.count == 0 {
+    return
+  }
+  if hasValue(ty) {
+    match jvmTyOf(c.env, ty) {
+      case Some(jt) -> {
+        val tmp = allocTemp(c, jt)
+        emitStore(c, tmp, jt)
+        replayFins(c, 0)
+        emitLoad(c, tmp, jt)
+      }
+      case None -> fail(c, "a return value of type " + showTy(c.env, ty))
+    }
+  } else {
+    replayFins(c, 0)
+  }
+}
+
+/// Ends the innermost region: the finalizer runs on the fall-off (`value`, when the region yields one, is on the stack and
+/// waits in a temporary), and a catch-all handler runs it again and rethrows.
+func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
+  val i = c.fins.count - 1
+  val f = c.fins[i]
+  val afterL = freshLabel(c)
+  if endsInJump(c) {
+    // The region's code ends in a return, a throw or a jump: there is no fall-off to run the finalizer on, and nothing
+    // (no value, no store) to carry, so only the exception range is closed.
+    val endL = freshLabel(c)
+    markLive(c, endL)
+    emit(c, LLabel(name = endL))
+    f.segStarts.add(f.cur[0])
+    f.segEnds.add(endL)
+    c.fins.removeAt(i)
+  } else {
+    var tmp = -1
+    match value {
+      case Some(jt) -> {
+        tmp = allocTemp(c, jt)
+        emitStore(c, tmp, jt)
+      }
+      case None -> ()
+    }
+    runFin(c, i, false)
+    c.fins.removeAt(i)
+    match value {
+      case Some(jt) -> emitLoad(c, tmp, jt)
+      case None -> ()
+    }
+    jumpTo(c, afterL)
+  }
+  if f.segStarts.count > 0 {
+    val handlerL = freshLabel(c)
+    val throwable = JRef(className = "java/lang/Throwable")
+    // The entries are meta-instructions: listed before the handler's code so that code, which ends in a throw, is the last
+    // instruction (a later return the caller emits is then recognised as unreachable).
+    var k = 0
+    while k < f.segStarts.count {
+      emit(
+        c,
+        LTryCatch(
+          startLabel = f.segStarts[k],
+          endLabel = f.segEnds[k],
+          handlerLabel = handlerL,
+          catchClass = "java/lang/Throwable"
+        )
+      )
+      k = k + 1
+    }
+    markLive(c, handlerL)
+    emit(c, LLabel(name = handlerL))
+    val ex = allocTemp(c, throwable)
+    emitStore(c, ex, throwable)
+    emitFinBody(c, f)
+    emitLoad(c, ex, throwable)
+    emit(c, LAthrow)
+  }
+  emit(c, LLabel(name = afterL))
+}
+
+/// The statements of a block from `from` on, then its tail: a `defer` opens a region over what follows it in the block.
+func lowerBlockFrom(c: in LCtx, ty: in Ty, stmts: in List[TStmt], from: in Int, tail: in Option[TExpr]): Unit {
+  var i = from
+  while i < stmts.count {
+    match stmts[i].kind {
+      case TsDefer(db) -> {
+        if endsInJump(c) {
+          return
+        }
+        beginFin(c, db)
+        lowerBlockFrom(c, ty, stmts, i + 1, tail)
+        val value = if hasValue(ty) { jvmTyOf(c.env, ty) } else { None }
+        endFin(c, value)
+        return
+      }
+      case _ -> lowerStmt(c, stmts[i])
+    }
+    i = i + 1
+  }
+  match tail {
+    case Some(t) -> lowerExpr(c, t)
+    case None -> ()
+  }
+}
+
+/// `try { body } catch E { handler }`, as a statement: the body's range is protected by one exception-table entry per
+/// clause, each handler is entered with the exception on the stack and ends by jumping past the others.  A `finally` is a
+/// region protected by a finalizer (`beginFin`, `endFin`): it runs on the fall-off, before a `return`, `break` or `continue`
+/// that leaves the region, and in a catch-all handler that rethrows (D994).
+func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], finallyBody: in Option[TExpr]): Unit {
+  match finallyBody {
+    case Some(fb) -> {
+      beginFin(c, fb)
+      if catches.count > 0 {
+        lowerTryCatches(c, body, catches)
+      } else {
+        lowerExpr(c, body)
+        popValue(c, body.ty)
+      }
+      endFin(c, None)
+    }
+    case None -> {
+      if catches.count == 0 {
+        fail(c, "a try with no catch")
+        return
+      }
+      lowerTryCatches(c, body, catches)
+    }
+  }
+}
+
+func lowerTryCatches(c: in LCtx, body: in TExpr, catches: in List[TCatch]): Unit {
   val startL = freshLabel(c)
   val endL = freshLabel(c)
   val afterL = freshLabel(c)
@@ -5351,23 +5729,33 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         case Some(x) -> {
           requireSameTy(c, x.ty, c.retTirTy, "a return value")
           lowerExpr(c, x)
+          returnThroughFins(c, x.ty)
           emitResult(c, hasValue(x.ty), x.ty)
         }
-        case None -> emitResult(c, false, c.retTirTy)
+        case None -> {
+          replayFins(c, 0)
+          emitResult(c, false, c.retTirTy)
+        }
       }
     }
     case TsBreak(label) -> match findLoop(c, label) {
-      case Some(l) -> emit(c, LGoto(label = l.breakLabel))
+      case Some(l) -> {
+        replayFins(c, l.finDepth)
+        emit(c, LGoto(label = l.breakLabel))
+      }
       case None -> fail(c, "a break outside a loop")
     }
     case TsContinue(label) -> match findLoop(c, label) {
-      case Some(l) -> emit(c, LGoto(label = l.continueLabel))
+      case Some(l) -> {
+        replayFins(c, l.finDepth)
+        emit(c, LGoto(label = l.continueLabel))
+      }
       case None -> fail(c, "a continue outside a loop")
     }
     case TsWhile(label, cond, body) -> {
       val head = freshLabel(c)
       val done = freshLabel(c)
-      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
+      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, finDepth = c.fins.count))
       emit(c, LLabel(name = head))
       // `while true` has no exit but its `break`s: a `done` label no jump reaches ends the loop without a fall-through.
       val alwaysTrue = match cond.kind { case XLit(TLBool(b)) -> b; case _ -> false }
@@ -5384,7 +5772,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     case TsLoop(label, body) -> {
       val head = freshLabel(c)
       val done = freshLabel(c)
-      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head))
+      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, finDepth = c.fins.count))
       emit(c, LLabel(name = head))
       lowerExpr(c, body)
       popValue(c, body.ty)
@@ -5445,7 +5833,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     }
     case TsTry(body, catches, finallyBody) -> lowerTry(c, body, catches, finallyBody)
     case TsDefer(_) -> fail(c, "a defer")
-    case TsScope(_, _) -> fail(c, "a scope")
+    case TsScope(_, body) -> lowerScope(c, body)
     case TsInvariant(_, _) -> fail(c, "a loop invariant")
   }
 }
@@ -5511,19 +5899,12 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XTuple(elems) -> lowerTuple(c, elems)
     case XShort(op, lhs, rhs) -> lowerShort(c, e, op, lhs, rhs)
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
-    case XBlock(stmts, tail) -> {
-      for s in stmts {
-        lowerStmt(c, s)
-      }
-      match tail {
-        case Some(t) -> lowerExpr(c, t)
-        case None -> ()
-      }
-    }
+    case XBlock(stmts, tail) -> lowerBlockFrom(c, e.ty, stmts, 0, tail)
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
-    case XAwait(inner) -> lowerAwait(c, inner)
+    case XAwait(inner) -> lowerAwait(c, e, inner)
+    case XSpawn(inner) -> lowerSpawn(c, inner)
     case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, sym, typeArgs)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XField(recv, f) -> lowerField(c, e, recv, f)

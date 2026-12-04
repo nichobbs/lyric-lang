@@ -137,6 +137,10 @@ check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+2
 check_fixture strsearch "6 of 6" '1\n3\n-1\n-1\n131\n1\nfalse\ntrue\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
+# `scope`, `spawn` and `await` of a handle (D995): the executor closed on every exit, a task failure through `await`.
+check_fixture spawns "11 of 11" '14\n11\nhi!\n7\n-1\n'
+# `try`/`finally` and `defer` (D994): the finalizer on the fall-off, before `return`/`break`/`continue`, and on a panic.
+check_fixture finals "11 of 11" '1 body,fin,\n10 fin,\n20 late,fin,\n2 f1,f2,f3,f4,\n-1 fin,caught,\n1 inner,outer,\n7 work,deferred,\n3 d1,\n4 rest,d1,\n69 d,d,\n'
 # A `Byte` in a boxed or erased slot and `slice[Byte]` (D1024): the canonical 0..255 form through a slice, `Option`, `List`, a record field and a call result.
 check_fixture bytes "9 of 9" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
 # A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
