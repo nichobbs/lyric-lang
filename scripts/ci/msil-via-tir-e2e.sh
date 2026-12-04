@@ -135,6 +135,12 @@ check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 check_fixture trycatch "9 of 9" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\n10\ninner caught\n-3\nexit 0\n'
 # defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
 check_fixture defer "6 of 6" 'body\nsecond deferred\nfirst deferred\ncleanup\n1\nnot early\ncleanup\n2\n33\nran on panic\ncaught\nouter defer\ndone\nexit 0\n'
+# `requires:` and `ensures:` clauses as asserts in the body, the postconditions at every way out; the last call violates a
+# precondition and both builds panic with the same message (D977).
+check_fixture contracts "3 of 3" '5\n10\n0\n4\nexit 134\n'
+# `out` and `inout` parameters (a managed pointer read with `ldind`, written with `stind`) and arguments that are locals, parameters
+# and record fields (`ldloca`, `ldarga`, `ldflda`) (D978).
+check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function and
 # stays on the AST path.
 check_fallbacks asyncs '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n' 'an await outside an async state machine'

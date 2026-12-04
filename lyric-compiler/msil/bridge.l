@@ -123,6 +123,7 @@ func msilBundleTir(
   builds: in List[TirBuild.PackageBuild],
   wrapping: in Map[String, Bool],
   declared: in Map[String, String],
+  contracts: in Bool,
 ): MsilTirBundle {
   val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
   if builds.count == 0 {
@@ -131,7 +132,11 @@ func msilBundleTir(
   // A generic `toString` at a structured type needs the renderer the checker wrote for it (D1093): before the passes.
   val shown = pipeShowHelpersTir(interner, builds)
   val prop = pipePropagateTir(interner, shown.builds).pkgs
-  val propagated = if prop.count == shown.builds.count { prop } else { shown.builds }
+  val propagated0 = if prop.count == shown.builds.count { prop } else { shown.builds }
+  // `requires:` and `ensures:` become asserts in the body (docs/70 section 7.2, D977), as the AST lowering's elaborator makes
+  // them; `contracts` is the build's policy (a release profile turns the clauses off).
+  val elaborated = pipeContractsTir(interner, propagated0, contracts)
+  val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
   val mono = pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
   val pkgs = pipeHoistAwaitsTir(mono.pkgs)
@@ -150,7 +155,7 @@ func msilBundleTir(
         names = built.names,
         census = census,
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-        contractsElaborated = false,
+        contractsElaborated = true,
         checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
         cases = built.cases
       )
@@ -192,7 +197,7 @@ func msilBundleTir(
           names = last.names,
           census = TirLower.newTirCensus(),
           keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-          contractsElaborated = false,
+          contractsElaborated = true,
           checkedArith = true,
           cases = last.cases
         )
@@ -517,7 +522,7 @@ pub func compileToMsilWithVersion(
     wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
-    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, declaredNames)
+    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, declaredNames, contractsEnabled)
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
         case Some(u) -> cctx.tirUnits.add(un, u)
@@ -1535,9 +1540,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     tbi = tbi + 1
   }
   val projTirBundle = if projTirInterner.count > 0 {
-    msilBundleTir(projTirInterner[0], projTirBuilds, projTirWrapping, projTirDeclared)
+    msilBundleTir(projTirInterner[0], projTirBuilds, projTirWrapping, projTirDeclared, contractsEnabled)
   } else {
-    msilBundleTir(newDefPathInterner(), projTirBuilds, projTirWrapping, projTirDeclared)
+    msilBundleTir(newDefPathInterner(), projTirBuilds, projTirWrapping, projTirDeclared, contractsEnabled)
   }
   for un in mapKeys(projTirBundle.units) {
     match mapGet(projTirBundle.units, un) {

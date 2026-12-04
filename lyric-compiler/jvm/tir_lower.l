@@ -1641,6 +1641,31 @@ func lowerCheckedNeg(c: in LCtx, k: in TPrimKind): Unit {
   emit(c, if long { LLneg } else { LIneg })
 }
 
+/// `a op b` of two `Byte`s on the stack (the unsigned values, 0..255, as `int`s): `+`, `-` and `*` are computed in an `int`; the
+/// result outside 0..255 panics in a checked build (`arithmetic overflow: Byte addition`, as the AST path's rewrite has it) and is
+/// reduced modulo 256 otherwise; `/` and `%` of unsigned values stay in range.
+func lowerByteArith(c: in LCtx, op: in IntrinsicOp): Unit {
+  lowerArith(c, TPInt, op)
+  if not isCheckedOp(op) {
+    return
+  }
+  if c.env.checkedArith {
+    val tr = allocTemp(c, JInt)
+    emitStore(c, tr, JInt)
+    val okL = freshLabel(c)
+    emitLoad(c, tr, JInt)
+    emit(c, LIconst(v = 8))
+    emit(c, LIushr)
+    emit(c, LIfeq(label = okL))
+    val word = match op { case IoAdd -> "addition"; case IoSub -> "subtraction"; case _ -> "multiplication" }
+    emitPanicMessage(c, "arithmetic overflow: Byte " + word)
+    emit(c, LLabel(name = okL))
+    emitLoad(c, tr, JInt)
+  } else {
+    maskUnsignedByte(c)
+  }
+}
+
 /// An arithmetic operator: the overflow-checked form of D163 when the unit asks for it, the wrapping instruction
 /// otherwise.
 func lowerArithOp(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
@@ -2090,8 +2115,6 @@ func listCall(c: in LCtx, name: in String, params: in List[JvmType], ret: in Jvm
   emit(c, LInvokevirtual(owner = "java/util/ArrayList", name = name, params = params, ret = ret))
 }
 
-/// The `List` members the builder records by name (`List.add`, `List.count`, ...) as the `ArrayList` calls the AST lowering
-/// makes; an element crosses an `Object` slot boxed and comes back through the node's own type.  True when `name` is one.
 /// Whether `t` is a `Set[T]`: the host `java.util.HashSet`.
 func isSetTy(t: in Ty): Bool {
   match t {
@@ -2125,6 +2148,8 @@ func lowerSetBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: i
   false
 }
 
+/// The `List` members the builder records by name (`List.add`, `List.count`, ...) as the `ArrayList` calls the AST lowering
+/// makes; an element crosses an `Object` slot boxed and comes back through the node's own type.  True when `name` is one.
 func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   if not Str.startsWith(name, "List.") or vals.count == 0 {
     return false
@@ -2450,6 +2475,83 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   emit(c, LIconst(v = 1))
   emit(c, LIadd)
   emitStore(c, idx, JInt)
+  jumpTo(c, head)
+  emit(c, LLabel(name = done))
+  c.loops.removeAt(c.loops.count - 1)
+}
+
+/// The element type of a host collection a `for` loop iterates with its `Iterator`: a `Set[T]` (`HashSet`), the key view of a
+/// `Map[K, V]` (`java.util.Set`, K) and its value view (`java.util.Collection`, V).
+func iterableElemOf(t: in Ty): Option[Ty] {
+  match t {
+    case TExtern(h) -> {
+      val cls = hostClassOf(h.name)
+      if cls == "java/util/HashSet" and h.args.count == 1 {
+        Some(value = h.args[0])
+      } else if cls == "java/util/Set" and h.args.count == 2 {
+        Some(value = h.args[0])
+      } else if cls == "java/util/Collection" and h.args.count == 2 {
+        Some(value = h.args[1])
+      } else {
+        None
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// `for x in set { body }` over a host collection: its `Iterator`, each element unerased to the loop variable's type.
+func lowerForIterable(
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr
+): Unit {
+  val jt = match jvmTyOf(c.env, elem) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a for loop over elements of type " + showTy(c.env, elem))
+      return
+    }
+  }
+  val declSlot = match pat.kind {
+    case TpBind(decl, inner) -> match inner {
+      case None -> allocSlot(c, decl.id, jt)
+      case Some(_) -> {
+        fail(c, "a for loop pattern")
+        return
+      }
+    }
+    case TpWild -> allocTemp(c, jt)
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  val itTy = JRef(className = "java/util/Iterator")
+  val itSlot = allocTemp(c, itTy)
+  lowerExpr(c, iter)
+  emit(
+    c,
+    LInvokeinterface(owner = "java/lang/Iterable", name = "iterator", params = newList(), ret = itTy, argCount = 1)
+  )
+  emitStore(c, itSlot, itTy)
+  val head = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, finDepth = c.fins.count))
+  emit(c, LLabel(name = head))
+  emitLoad(c, itSlot, itTy)
+  emit(
+    c,
+    LInvokeinterface(owner = "java/util/Iterator", name = "hasNext", params = newList(), ret = JBoolean, argCount = 1)
+  )
+  emit(c, LIfeq(label = done))
+  emitLoad(c, itSlot, itTy)
+  emit(
+    c,
+    LInvokeinterface(owner = "java/util/Iterator", name = "next", params = newList(), ret = objectJvm(), argCount = 1)
+  )
+  emitUnerase(c, jt)
+  emitStore(c, declSlot, jt)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
   jumpTo(c, head)
   emit(c, LLabel(name = done))
   c.loops.removeAt(c.loops.count - 1)
@@ -2921,6 +3023,13 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
         emit(c, LInvokestatic(owner = "java/lang/Long", name = "toUnsignedString", params = ps, ret = stringJvm()))
         return
       }
+      // A `Byte` prints as its unsigned value: the low eight bits of the `int` a read may leave signed.
+      case TPrim(TPByte) -> {
+        lowerExpr(c, vals[0])
+        maskUnsignedByte(c)
+        emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
+        return
+      }
       case _ -> ()
     }
     match vals[0].ty {
@@ -3102,6 +3211,22 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case (TExtern(_), TExtern(_), IoNeq) -> {
       lowerHostEquality(c, vals, true)
+      return
+    }
+    case _ -> ()
+  }
+  match vals[0].ty {
+    case TPrim(TPByte) -> {
+      // The operands are the unsigned values (a `Byte` read is masked), so an `int` comparison orders them.
+      lowerExpr(c, vals[0])
+      maskUnsignedByte(c)
+      lowerExpr(c, vals[1])
+      maskUnsignedByte(c)
+      if compare {
+        lowerCompare(c, TPInt, op)
+      } else {
+        lowerByteArith(c, op)
+      }
       return
     }
     case _ -> ()
@@ -4528,6 +4653,24 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
       case _ -> fail(c, "a compound assignment on String")
     }
     return
+  }
+  match placeTy {
+    case TPrim(TPByte) -> {
+      requireSameTy(c, value.ty, placeTy, "a compound assignment")
+      maskUnsignedByte(c)
+      lowerExpr(c, value)
+      maskUnsignedByte(c)
+      val bop = match op {
+        case AkAdd -> IoAdd
+        case AkSub -> IoSub
+        case AkMul -> IoMul
+        case AkDiv -> IoDiv
+        case _ -> IoMod
+      }
+      lowerByteArith(c, bop)
+      return
+    }
+    case _ -> ()
   }
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, value.ty, placeTy, "a compound assignment")
@@ -6124,11 +6267,24 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             elem,
             body
           )
-          case None -> fail(
-            c,
-            "a for loop over " +
-              showTy(c.env, iter.ty)
-          )
+          case None -> match iterableElemOf(iter.ty) {
+            case Some(elem) -> lowerForIterable(
+              c,
+              label,
+              pat,
+              iter,
+              elem,
+              body
+            )
+            case None -> fail(
+              c,
+              "a for loop over " +
+                showTy(
+                  c.env,
+                  iter.ty
+                )
+            )
+          }
         }
       }
     }
