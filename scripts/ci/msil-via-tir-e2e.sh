@@ -54,6 +54,27 @@ check_fixture() {
   echo "$name: outputs identical and as specified"
 }
 
+# check_fallbacks <name> <expected output (printf format, including the exit line)> <fallback reason fragment>...
+# Like check_fixture for a program with functions that must stay on the AST path: both builds print the same output and the
+# census names each fragment as the reason of a fallback.
+check_fallbacks() {
+  local name="$1" expected="$2"
+  shift 2
+  build_and_run "$name" ast
+  build_and_run "$name" tir
+  cat "$work/$name.tir.census.txt"
+  diff -u "$work/$name.ast.out" "$work/$name.tir.out"
+  local frag
+  for frag in "$@"; do
+    grep -q "^  fallback: .*$frag" "$work/$name.tir.census.txt" || {
+      echo "::error::$name: expected a fallback for '$frag'"
+      exit 1
+    }
+  done
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: outputs identical, as specified, and the fallbacks are the expected ones"
+}
+
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
@@ -68,6 +89,27 @@ check_fixture unions "5 of 5" '27\n20\n15\n0\nbig circle\ncircle\nsquare\nrect\n
 check_fixture enums "4 of 4" 'red\ngreen\nred\ntrue\nfalse\ntrue\nexit 0\n'
 # Calls of functions of the bundled standard library (D961).
 check_fixture xpkg "3 of 3" 'a/b\n9\n4\nexit 0\n'
+# A record declared in the bundled standard library, built and read (D963).
+check_fixture xrecords "4 of 4" 'k=v\nstring\nexit 0\n'
+# `toString` of each scalar, interpolation of numbers, `println` of floating point (D964).
+check_fixture tostring "7 of 7" '7,-7\n5000000000\ntruefalse\nq\n1.5/2.25\nn=3 s=x half=1.5\n3.14\n0.30000000000000004\n10000000000\nexit 0\n'
+# Module-level `val`s: an inlined `Int` literal, a `String`, a `Double` and a `Long` static field (D965).
+check_fixture globals "4 of 4" '100\n7\nhi there\n5\n5000000001\nexit 0\n'
+# Instance methods a record declares in its body, and calls of them (D966).
+check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
+# Records and unions nested in records and unions, with nested constructor patterns (D962).
+check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
+# What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a generic
+# function and its caller, and a function-typed parameter (D961).
+check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a generic function' 'a parameter of type func'
+# `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
+check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
+# Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
+check_fixture fields "4 of 4" '21\nab!!\n6\n6\n0\n1\nexit 0\n'
+# `impl` members, calls through an interface and on the concrete type (D970).
+check_fixture impls "9 of 9" 'square 4 has area 16, scaled 48\nrect 2x5 has area 10, scaled 30\n26\n16\nrect 2x5\nexit 0\n'
+# Unions declared in the bundled standard library: construction, parameters and `match` (D971).
+check_fixture xunions "5 of 5" 'abc is not digits\n300 outside 0..255\n1\n2\n0\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
 check_fixture trycatch "9 of 9" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\n10\ninner caught\n-3\nexit 0\n'
 # defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
