@@ -968,7 +968,7 @@ func renderSymOf(pbs: in List[PackageBuild], name: in String): Option[SymbolId] 
   for pb in pbs {
     for f in pb.pkg.funcs {
       match mapGet(pb.names, f.sym.id) {
-        case Some(k) -> if k.endsWith("::" + name + "()") { return Some(value = f.sym) }
+        case Some(k) -> if k.contains("::" + name + "(") { return Some(value = f.sym) }
         case None -> ()
       }
     }
@@ -1004,7 +1004,7 @@ test "toString of a parameter-typed value at a record calls the renderer the pip
     interner = cr.symbols.interner
   )
   assertEqualInt(countBuiltinNamed(m, "toString"), 2, "only the scalar and String instances keep the built-in")
-  assertEqualInt(directCallsEnding(m, "App::renderP()").count, 1, "the record instance calls its renderer")
+  assertEqualInt(directCallsEnding(m, keyOf(m, renderer)).count, 1, "the record instance calls its renderer")
   val v = verifyMonoBundle(m.r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
   assertTrue(holdsGenericToString(bundle), "the bundle has a generic toString of a parameter-typed value")
