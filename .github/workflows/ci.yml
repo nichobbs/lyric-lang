@@ -6748,7 +6748,7 @@ jobs:
           - id: db
             deps: "logging"
           - id: search
-            deps: "resilience"
+            deps: "resilience conformance"
           - id: web
             deps: "auth resilience ws"
           - id: ws
@@ -6758,7 +6758,7 @@ jobs:
           - id: ui
             deps: "generator-sdk forms auth resilience web ws"
           - id: testing
-            deps: "conformance cache mail storage feature-flags mq session jobs search"
+            deps: "conformance cache mail storage feature-flags mq session jobs search db i18n ws auth resilience"
           - id: game
             deps: ""
           - id: unicode
@@ -6962,6 +6962,10 @@ jobs:
           overall=0
           "$LYRIC_CLI_PATH" test --manifest lyric-search/lyric.toml || overall=$?
           "$LYRIC_CLI_PATH" test --manifest lyric-search/lyric.toml --no-default-features --features meilisearch || overall=$?
+          # Testing.Conformance.Search against both backends over HTTP
+          # (lyric-search/conformance/); builds lyric-search per backend, so it
+          # runs after the two runs above.
+          bash scripts/ci/search-conformance.sh || overall=$?
           exit "$overall"
 
       - name: Run tests (web)

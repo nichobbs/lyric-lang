@@ -1,9 +1,9 @@
 # Ecosystem library remediation plan
 
-Status: accepted in D552 (2026-11-09). **State as of 2026-12-02:** phases 0, 1
-and 2 are done and phase 4 (extraction) has shipped its first wave; phase 3 is
-in progress (the remaining items are in section 4). History lives in
-`docs/progress/` and the decision log, not here.
+Status: accepted in D552 (2026-11-09). **State as of 2026-12-02:** phases 0 to 3
+are done and phase 4 (extraction) has shipped its first wave; what remains
+(section 4) needs a real search cluster and the package registry. History lives
+in `docs/progress/` and the decision log, not here.
 Extends docs/57 and `docs/12-todo-plan.md` item 3.
 
 ## 1. Where the libraries stand
@@ -41,9 +41,12 @@ What changed since the audit, by library:
 - **otel.** The JVM OTLP/HTTP transport is real (#8953). Logs export and
   OTLP/gRPC were removed.
 - **search.** Elasticsearch and Meilisearch are implemented over `Std.Http`
-  and tested on both targets against fake engines. The `bodyText` defect in
-  the audit does not reproduce on `main` (#8940, closed). Neither backend has
-  been run against a real cluster in CI.
+  and tested on both targets against fake engines, and the `SearchClient`
+  conformance suite runs against both over HTTP (stateful fakes that model
+  Elasticsearch's refresh and Meilisearch's tasks; it found that Elasticsearch
+  writes did not wait for a refresh, now fixed). The `bodyText` defect in the
+  audit does not reproduce on `main` (#8940, closed). Neither backend has been
+  run against a real cluster in CI.
 - **session, cache, auth, aws-xray.** The JVM erased-generics and B-prime
   weaver root causes are fixed; `InProcessCacheStore` is a protected type and
   thread-safe (#7457, closed); `Auth.Aspects.ValidateKey` works on the JVM.
@@ -83,9 +86,31 @@ What changed since the audit, by library:
      can run them on every target its interface package builds for.
   4. Real in-tree reference backends where missing: lyric-db JVM (#8932),
      lyric-mq `inmemory` on JVM, lyric-otel OTLP/HTTP on JVM.
-- **Phase 3, CI and tests. In progress.** Section 4 lists what is left.
-  Done: mocks for Db, Jobs, Search, the queue consumer and i18n in
-  `Lyric.Testing`; `jvm-ecosystem-suites.sh` runs every library listed in it.
+- **Phase 3, CI and tests. Done.**
+  - Mocks for Db, Jobs, Search, the queue consumer, i18n and Ws in
+    `Lyric.Testing` (the Ws mock is the `Testing.Ws` package, #8968).
+  - Conformance suites for `DbConnection`/`DbTransaction`
+    (`Testing.Conformance.Db`, in `lyric-testing` because `lyric-db` has no
+    native build) and `TranslationStore` (`Testing.Conformance.I18n`, in
+    `lyric-conformance`), run against the in-tree backends (SQLite on dotnet and
+    the JVM, the in-process store) and the mocks. Running them brought
+    `MockDbConnection` and `MockTranslationStore` in line with their interfaces.
+  - The search suite runs against the Elasticsearch and Meilisearch backends
+    over HTTP (`lyric-search/conformance/`, `scripts/ci/search-conformance.sh`),
+    on dotnet and the JVM, with no case skipped.
+  - **JVM coverage audit (2026-12-02).** Every non-graphics, non-native library
+    has a JVM run in CI: in `scripts/ci/jvm-ecosystem-suites.sh` auth, cache,
+    docker, feature-flags, generator-sdk, grpc (and its interop project),
+    health, i18n, jobs, logging, mail, mcp, mq, otel, proto, resilience, search
+    (and its conformance suite), session, storage, validation, web, ws and db;
+    in `scripts/ci/testing-tests.sh` conformance and testing; in
+    `scripts/ci/ui-jvm-suites.sh` forms and ui. The audit found one gap,
+    `lyric-validation` (stable, pure Lyric, no JVM run); its suites pass on the
+    JVM and it joined the runner. No library carries a JVM exemption. The
+    out-of-scope libraries (access, draw, game, gpu, gpu-window, text, unicode,
+    unicode-dict, window) are native or graphics and are not audited here;
+    `lyric-db`, `lyric-mail` and `lyric-testing` have no native build and say so
+    in `[package] targets`.
 - **Phase 4, extraction. Under way.** `nichobbs/lyric-ecosystem` (D561) holds
   one package per SDK-bound backend, each running the published conformance
   suites. It builds against a pinned `lyric-lang` commit through
@@ -100,20 +125,18 @@ What changed since the audit, by library:
 
 ## 4. What remains
 
-1. **Ws mock** in `lyric-testing` (#8968).
-2. **Conformance suites** for `DbConnection`/`DbTransaction` and for
-   `TranslationStore`, run against the in-tree backends and the mocks.
-3. **Search suite** against the in-tree Elasticsearch and Meilisearch backends
-   (today only `MockSearchClient` runs it).
-4. **JVM coverage audit:** every non-graphics, non-native library either runs
-   its suite on the JVM in CI or carries a documented exemption.
-5. **Search against a real cluster** (and a CI run of the `meilisearch`
-   feature on the JVM) so `lyric-search` can leave `experimental`.
-6. **Registry flow for the conformance suites** (docs/39), so
+1. **Search against a real cluster** (and a CI run of the `meilisearch` feature
+   on the JVM against one) so `lyric-search` can leave `experimental`. The fakes
+   hold the backends to the suite's contract, not to the engines' analyzers,
+   relevance, typo tolerance or mapping rules (`lyric-conformance/README.md`).
+2. **Registry flow for the conformance suites** (docs/39), so
    `lyric-ecosystem` stops resolving `lyric-lang` through a pinned commit.
+3. **Q-ECO-002** (section 5): the compatibility policy between an interface
+   package and an external backend.
 
-Items 1 to 4 are the second remediation PR; 5 and 6 are outside this plan's
-control (a live cluster, the registry).
+None of these is a code task in this repository: the first needs infrastructure
+(an Elasticsearch and a Meilisearch server in CI) and the other two need the
+registry and a decision.
 
 ## 5. Open questions
 
@@ -127,8 +150,9 @@ control (a live cluster, the registry).
 - **Q-ECO-003.** Resolved 2026-11-10: search's JVM state is "passes CI". The
   README's "no kernel" text predated docs/59 wave 4 (H5 fixed); `Std.Http`'s
   JVM kernel is real and `search_live_tests.l` passes on `--target jvm` for
-  both backends. CI runs the JVM suite with the default `elasticsearch`
-  feature only (item 5 above).
+  both backends. The JVM conformance run covers both features
+  (`scripts/ci/search-conformance.sh --target jvm`); the original `search` JVM
+  suite still runs the default `elasticsearch` feature only.
 
 ## 6. Tracking
 
