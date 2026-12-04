@@ -646,6 +646,13 @@ test "delete: a dot-segment or empty id is refused, never sent" {
   expectCode(delete(client, "products", "a.b"), "DELETE_FAILED", "an id containing dots is an ordinary id")
 }
 
+test "unsafePathSegment: a query string does not hide a dot-segment" {
+  assertTrue(isSome(unsafePathSegment("/products/_doc/..?refresh=wait_for")), "'..' before a query is still '..'")
+  assertTrue(isSome(unsafePathSegment("/products/_doc/?refresh=wait_for")), "an empty id before a query is still empty")
+  assertTrue(isNone(unsafePathSegment("/products/_doc/p-1?refresh=wait_for")), "an ordinary id with a query is fine")
+  assertTrue(isNone(unsafePathSegment("/_bulk?refresh=wait_for")), "a query on a one-segment path is fine")
+}
+
 test "exists: a dot-segment id is refused, never sent" {
   val client = closedPortClient()
   match await client.exists("products", "..") {
