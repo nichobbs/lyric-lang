@@ -10,11 +10,10 @@ func fail(msg: in String): Never {
 }
 
 func pick(n: in Int): Int {
-  if n > 0 {
-    n * 2
-  } else {
+  if n <= 0 {
     fail("not positive")
   }
+  n * 2
 }
 
 func guarded(n: in Int): String {
