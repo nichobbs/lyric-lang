@@ -2414,6 +2414,7 @@ func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
   emit(c, LAthrow)
   emit(c, LLabel(name = ok))
   emitLoad(c, t, JInt)
+}
 
 /// A `byte[]` on the stack as the slice the TIR lowering represents `slice[Byte]` as (D991, D1024): an `Object[]` of the signed
 /// `java.lang.Byte`s, which is what `LBoxByte` makes.
