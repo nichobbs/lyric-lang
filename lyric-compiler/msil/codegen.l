@@ -37888,6 +37888,8 @@ pub func tirInstancesMsil(
   var again = true
   while again {
     again = false
+    // The first row after every row the packages' own `addPackageTokens` reserved: the instances class is appended after
+    // the last package's items and before the closure classes, so nothing is emitted between and no row drifts.
     val base = cctx.nextMethodDefRow.count + 1
     for e in mapKeys(envs) {
       match mapGet(envs, e) {
