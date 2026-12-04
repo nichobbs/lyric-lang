@@ -1,6 +1,6 @@
 # 57 — Standard Library & Ecosystem Library Review (2026-07)
 
-**Current status (2026-12-02):** the ecosystem findings below are resolved or moved; the plan that did it is `docs/71-ecosystem-remediation-plan.md`, which states the present state. In short: the S3, Azure, mq-broker, Hangfire/Quartz and lyric-search "stub backend" findings (§3) were closed by removing the stubs from the public APIs (D552) and, for the SDK-bound backends, by packages in `nichobbs/lyric-ecosystem` (D561); lyric-search's bare-`extern package` kernels are gone and the package runs over `Std.Http`; `MockJobScheduler`, `MockSearchClient`, `MockQueueConsumer`, `MockTranslationStore` and `MockDbConnection` exist (§5.3); the conformance suites are the `lyric-conformance` package (D604). Still open: a Ws mock (#8968), conformance suites for Db and i18n, and the remaining `..ctor` wrappers. The 2026-10-21 summary follows, kept for history.
+**Current status (2026-12-02):** the ecosystem findings below are resolved or moved; the plan that did it is `docs/71-ecosystem-remediation-plan.md`, which states the present state. In short: the S3, Azure, mq-broker, Hangfire/Quartz and lyric-search "stub backend" findings (§3) were closed by removing the stubs from the public APIs (D552) and, for the SDK-bound backends, by packages in `nichobbs/lyric-ecosystem` (D561); lyric-search's bare-`extern package` kernels are gone and the package runs over `Std.Http`; `MockJobScheduler`, `MockSearchClient`, `MockQueueConsumer`, `MockTranslationStore` and `MockDbConnection` exist (§5.3); the conformance suites are the `lyric-conformance` package (D604). The Ws mock (`Testing.Ws`, #8968), the Db and i18n conformance suites and the JVM coverage audit have since shipped (docs/71 phase 3). Still open: the remaining `..ctor` wrappers. The 2026-10-21 summary follows, kept for history.
 
 **Status as of 2026-10-21:** §1's "adoption is zero" is obsolete: 33 `.l` files use `import extern` and about 159 call sites use `.new(`; lyric-web and lyric-mail migrations, the lyric-resilience JVM kernel, the `file`/`directory`/`http`/`path` test files and `MockDb*`/`MockCacheStore` have shipped, and the #5167 seed blocker on stdlib `.new()` migration was refuted by docs/59 wave 3. Still open: remaining `..ctor` wrappers (`collections_host.l`, `http_host.l`, `process_capture_host.l`, lyric-mq/jobs/ws/resilience kernels), storage S3/Azure, mq brokers, mail SES/SendGrid (#7462), search wiring (#5067), and mocks for Jobs, Search, Queue consumer, i18n and Ws. Tracker: `docs/12-todo-plan.md` Tier 5.
 
@@ -454,8 +454,8 @@ several of these are core, not edge-case, functionality:
 
 ### 5.3 `lyric-testing` mock coverage vs. the interfaces it should cover
 
-**Update (2026-12-02):** every mock named below exists except the Ws pair
-(#8968); `MockDbConnection`, `MockJobScheduler`, `MockSearchClient`,
+**Update (2026-12-02):** every mock named below exists, the Ws pair
+(`Testing.Ws`) included; `MockDbConnection`, `MockJobScheduler`, `MockSearchClient`,
 `MockQueueConsumer` and `MockTranslationStore` shipped, and the suites that
 hold them to the interface contracts are in `lyric-conformance`. The text
 below is the audit as written.

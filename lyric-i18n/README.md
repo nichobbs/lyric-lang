@@ -237,3 +237,13 @@ keyed by locale, e.g.:
 ## Decision log
 
 See `docs/03-decision-log.md` D-progress-261.
+
+## Conformance
+
+`Testing.Conformance.I18n` (in `lyric-conformance`, every target) is the
+`TranslationStore` contract: exact locale match, the language fallback of a
+regional locale, a missing key returned as the key, placeholder substitution and
+its output bound, and `availableLocales`. `lyric-conformance`'s tests run it
+against the in-process store (built with `fromJson`), and `lyric-testing`'s
+against `MockTranslationStore`. A store of your own runs the same suite with a
+factory that seeds it from `I18n.entry(locale, key, text)` values.

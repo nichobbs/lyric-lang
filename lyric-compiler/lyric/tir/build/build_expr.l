@@ -15,6 +15,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Lyric.Lexer
+import Lyric.ContractElaborator.{renamedClauseText}
 import Lyric.Symbols
 import Lyric.Parser
 import Lyric.Parser as Px
@@ -78,6 +79,9 @@ pub record BuildEnv {
   defaultFloor: List[Int] = newList()
   /// The `invariant:` clauses of the protected type the member being built belongs to (D509).
   memberInvs: List[InvariantClause] = newList()
+  /// The clauses an `impl` member inherits from its interface's method and that method's parameter names (D1032).
+  inheritedClauses: List[ContractClause] = newList()
+  inheritedNames: List[String] = newList()
   /// Holds `true` while a member whose owner makes it part of the public boundary is built (D512): a method of a
   /// `pub` record, or an `impl` member.
   memberPublic: List[Bool] = newList()
@@ -162,6 +166,31 @@ pub func declareLocal(env: in BuildEnv, name: in String, ty: in Ty, mutable: in 
   }
   top.add(name, d)
   d
+}
+
+/// The text of a clause in a violation message: an inherited clause names the member's own parameters (D1032).
+func clauseText(env: in BuildEnv, fn: in FunctionDecl, x: in Expr, inherited: in Bool): String {
+  if not inherited {
+    return Fmt.exprInline(0, x)
+  }
+  val to: List[String] = newList()
+  for p in fn.params {
+    to.add(p.name)
+  }
+  renamedClauseText(x, env.inheritedNames, to)
+}
+
+/// A contract clause built in the member's scope; an inherited one is renumbered (D1032).
+func buildClauseExpr(env: in BuildEnv, x: in Expr, inherited: in Bool): Option[TExpr] {
+  match buildExpr(env, x) {
+    case Some(t) -> if inherited {
+      val w = newWalker({ y: TExpr -> None }, { y: TExpr -> renumberNode(env, y) })
+      Some(value = walkExpr(w, t))
+    } else {
+      Some(value = t)
+    }
+    case None -> None
+  }
 }
 
 /// A protected type's invariant clause is about the type's fields: it is built with only the receiver in scope, so a
@@ -493,7 +522,17 @@ func uncoveredArgs(env: in BuildEnv, e: in Expr, what: in String): Option[List[T
 }
 
 func mkExpr(e: in Expr, ty: in Ty, kind: in TExprKind): TExpr {
-  TExpr(id = NodeId(id = e.nodeId), ty = ty, span = e.span, kind = kind)
+  TExpr(id = NodeId(id = e.nodeId), ty = ty, span = sourceSpanOf(e.span), kind = kind)
+}
+
+/// `sp`, or the no-source span for the distinct span `Lyric.Pipeline.distinctSynthSpans` gave a synthesised node so that
+/// the checker records what it resolves there (D1034): a node nobody wrote has no position to report.
+func sourceSpanOf(sp: in Span): Span {
+  if sp.startPos.offset >= synthSpanOffsetBase() {
+    noSourceSpan()
+  } else {
+    sp
+  }
 }
 
 func litOf(l: in Literal): TLit {
@@ -4835,7 +4874,13 @@ func buildFnCore(
   val sigOnly = mode != 0
   val gc = GenericContext(params = newList(), owners = newList(), stackDepths = newList())
   val names = extractGenericNames(fn.generics)
-  val sym = if env.symOverride.count > 0 { Some(value = env.symOverride[0]) } else { symTableFuncSymOf(tbl, fn) }
+  val sym = if env.symOverride.count > 0 {
+    Some(value = env.symOverride[0])
+  } else if env.ctx.curPkg.count > 0 {
+    symTableFuncSymOfIn(tbl, env.ctx.curPkg[0], fn)
+  } else {
+    symTableFuncSymOf(tbl, fn)
+  }
   // A member of a generic type or `impl` has the owner's parameters first and its own after, all
   // indexed under the member's symbol.  The checker keys the owner's by the owner and the member's
   // own by `Owner.fn`; both are bound to the member here.
@@ -4971,21 +5016,51 @@ func buildFnCore(
   val invTexts: List[String] = newList()
   var barrier: Option[TExpr] = None
   if ok and not sigOnly {
+    // The interface's clauses name the interface method's parameters: they are bound to the member's, by
+    // position, for the clauses only (the member's own names are the ones its body reads).
+    val aliased: List[String] = newList()
+    var ai = 0
+    while ai < env.inheritedNames.count and ai < fn.params.count {
+      val nm = env.inheritedNames[ai]
+      if nm != fn.params[ai].name {
+        match lookupLocal(env, fn.params[ai].name) {
+          case Some(d) -> {
+            env.scopes[env.scopes.count - 1].add(nm, d)
+            aliased.add(nm)
+          }
+          case None -> ()
+        }
+      }
+      ai = ai + 1
+    }
+    // The inherited clauses come first: `inheritedHere` below counts them off the front.
+    val ownThenInherited: List[ContractClause] = newList()
+    for c in env.inheritedClauses {
+      ownThenInherited.add(c)
+    }
     for c in fn.contracts {
+      ownThenInherited.add(c)
+    }
+    var clauseIx = 0
+    for c in ownThenInherited {
+      // An inherited clause is one AST node tree built in every `impl` of the interface: each copy takes node ids
+      // of its own.
+      val inheritedHere = clauseIx < env.inheritedClauses.count
+      clauseIx = clauseIx + 1
       match c {
-        case CCRequires(x, _) -> match buildExpr(env, x) {
+        case CCRequires(x, _) -> match buildClauseExpr(env, x, inheritedHere) {
           case Some(t) -> {
             pre.add(t)
-            preTexts.add(Fmt.exprInline(0, x))
+            preTexts.add(clauseText(env, fn, x, inheritedHere))
           }
           case None -> {
             ok = false
           }
         }
-        case CCEnsures(x, _) -> match buildExpr(env, x) {
+        case CCEnsures(x, _) -> match buildClauseExpr(env, x, inheritedHere) {
           case Some(t) -> {
             post.add(t)
-            postTexts.add(Fmt.exprInline(0, x))
+            postTexts.add(clauseText(env, fn, x, inheritedHere))
           }
           case None -> {
             ok = false
@@ -5001,6 +5076,10 @@ func buildFnCore(
         }
         case _ -> ()
       }
+    }
+    val top = env.scopes[env.scopes.count - 1]
+    for nm in aliased {
+      top.remove(nm)
     }
     // The protected type's invariants, in the member's scope (D509).
     for inv in env.memberInvs {
@@ -5627,7 +5706,7 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
     case Some(r) -> return r
     case None -> ()
   }
-  uncoveredExpr(env, e, "a call the checker did not resolve")
+  uncoveredExpr(env, e, "a call the checker did not resolve (" + Fmt.exprInline(0, fn) + ")")
 }
 
 /// `T.default()` in a generic body, `T` a type parameter bounded by `Default`: the zero value of the
@@ -9069,7 +9148,7 @@ func buildStdFormatCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[T
   val sliceTy = TirT.TSlice(element = tyString())
   match symTableTryFindInPackage(tbl, "Std.String", "formatArgs") {
     case Some(s) -> match s.kind {
-      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+      case DKFunc(decl) -> match symTableFuncSymOfIn(tbl, "Std.String", decl) {
         case Some(id) -> {
           if not env.syms.containsKey(id.id) {
             val ps: List[TParamTy] = newList()
@@ -9120,7 +9199,7 @@ func buildStdSplitCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[TE
   }
   match symTableTryFindInPackage(tbl, "Std.String", "split") {
     case Some(s) -> match s.kind {
-      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+      case DKFunc(decl) -> match symTableFuncSymOfIn(tbl, "Std.String", decl) {
         case Some(id) -> {
           if not env.syms.containsKey(id.id) {
             val ps: List[TParamTy] = newList()

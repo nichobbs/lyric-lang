@@ -117,7 +117,8 @@ func tirUnitOfMsil(
     census = census,
     keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
     contractsElaborated = false,
-    checkedArith = not hasWrappingArith(file)
+    checkedArith = not hasWrappingArith(file),
+    cases = pb.cases
   )
 }
 

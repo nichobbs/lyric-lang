@@ -355,8 +355,17 @@ func esParseSuggestResponse(root: in JsonElement, field: in String): SuggestResu
 }
 
 // ─── Operations ───────────────────────────────────────────────────────────────
+// A write is visible to `_search` only after the index refreshes, which it does
+// on a timer (one second by default).  `SearchClient.index` and `delete` must
+// leave the change visible to the next `search` (`Testing.Conformance.Search`),
+// so each write asks to wait for the next refresh: `refresh=wait_for` returns
+// once the change is searchable, without forcing a refresh per request the way
+// `refresh=true` does.  `exists` reads by id, which is real time, and needs
+// no wait.
+val refreshWait: String = "?refresh=wait_for"
+
 async func backendIndex(cfg: in HttpConfig, doc: in SearchDocument): Result[IndexResult, SearchError] {
-  val path = "/" + pathEscape(doc.index) + "/_doc/" + pathEscape(doc.id)
+  val path = "/" + pathEscape(doc.index) + "/_doc/" + pathEscape(doc.id) + refreshWait
   val checked = sendRequest(cfg, PUT, path, Some(value = esFieldsToJsonObject(doc.fields)), "INDEX_FAILED")
   match checked {
     case Err(e) -> return Err(error = e)
@@ -386,7 +395,7 @@ async func backendIndexBatch(
     body = body + "{\"index\":{\"_index\":" + encodeString(d.index) + ",\"_id\":" + encodeString(d.id) + "}}\n"
     body = body + esFieldsToJsonObject(d.fields) + "\n"
   }
-  val path = "/_bulk"
+  val path = "/_bulk" + refreshWait
   val checked = sendRequest(cfg, POST, path, Some(value = body), "BATCH_INDEX_FAILED")
   match checked {
     case Err(e) -> return Err(error = e)
@@ -459,7 +468,7 @@ async func backendSuggest(
 }
 
 async func backendDelete(cfg: in HttpConfig, index: in String, id: in String): Result[Unit, SearchError] {
-  val path = "/" + pathEscape(index) + "/_doc/" + pathEscape(id)
+  val path = "/" + pathEscape(index) + "/_doc/" + pathEscape(id) + refreshWait
   val checked = sendRequest(cfg, DELETE, path, None, "DELETE_FAILED")
   match checked {
     case Err(e) -> return Err(error = e)
