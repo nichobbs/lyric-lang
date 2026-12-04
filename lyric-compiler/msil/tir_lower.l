@@ -723,53 +723,6 @@ func emitSliceLdelem(c: in LCtx, el: in MsilType): Unit {
 }
 
 /// The element type of a host `List[T]` (`System.Collections.Generic.List`1`), when `T` has an MSIL type that is not `Unit`.
-/// The element type of a `slice[T]`, which is a genuine CLI array `T[]` for a scalar or `String` element (docs/09, #2539, D976).
-/// A slice of any other element type keeps the AST lowering's erased `List`-backed form and is not lowered.
-func sliceElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
-  match t {
-    case TSlice(e) -> match msilTyOf(env, e) {
-      case Some(MInt) -> Some(value = MInt)
-      case Some(MLong) -> Some(value = MLong)
-      case Some(MDouble) -> Some(value = MDouble)
-      case Some(MFloat) -> Some(value = MFloat)
-      case Some(MBool) -> Some(value = MBool)
-      case Some(MChar) -> Some(value = MChar)
-      case Some(MByte) -> Some(value = MByte)
-      case Some(MString) -> Some(value = MString)
-      case _ -> None
-    }
-    case _ -> None
-  }
-}
-
-/// The TypeRef token of the element type `el` of a slice array, for `newarr` and `stelem`.
-func arrayElemTok(env: in TirLowerEnv, el: in MsilType): Int {
-  match el {
-    case MInt -> env.tokens.elemInt
-    case MLong -> env.tokens.elemLong
-    case MDouble -> env.tokens.elemDouble
-    case MFloat -> env.tokens.elemFloat
-    case MBool -> env.tokens.elemBool
-    case MChar -> env.tokens.elemChar
-    case MByte -> env.tokens.elemByte
-    case _ -> env.tokens.elemString
-  }
-}
-
-/// `ldelem` of the element type `el` of a slice array.
-func emitSliceLdelem(c: in LCtx, el: in MsilType): Unit {
-  match el {
-    case MInt -> emit(c, MLdelemI4)
-    case MLong -> emit(c, MLdelemI8)
-    case MDouble -> emit(c, MLdelemR8)
-    case MFloat -> emit(c, MLdelemR4)
-    case MBool -> emit(c, MLdelemU1)
-    case MChar -> emit(c, MLdelemU2)
-    case MByte -> emit(c, MLdelemU1)
-    case _ -> emit(c, MLdelemRef)
-  }
-}
-
 func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TExtern(host) -> {
