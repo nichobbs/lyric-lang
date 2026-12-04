@@ -24,3 +24,11 @@ pub func origin(): Pt {
 pub func sum(p: in Pt): Int {
   p.x + p.y
 }
+
+pub func choose[T](a: in T, b: in T, first: in Bool): T {
+  if first {
+    a
+  } else {
+    b
+  }
+}
