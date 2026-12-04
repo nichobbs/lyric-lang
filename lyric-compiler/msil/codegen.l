@@ -37263,6 +37263,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           objectStaticEquals = cctx.tokObjectStaticEquals,
           stringCompareOrdinal = cctx.tokStringCompareOrdinal,
           exceptionCtor = cctx.tokExceptionCtor,
+          exceptionType = 0x01000000 + cctx.trException,
           objToString = cctx.tokObjToString,
           boxInt = boxTypeRef(cctx, MInt),
           boxLong = boxTypeRef(cctx, MLong),
