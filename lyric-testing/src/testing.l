@@ -601,12 +601,36 @@ pub ref record MockDbTransaction {
   var executeCount: Int
 }
 
+func mockTxFinished(): Db.DbError {
+  return Db.DbError(message = "the transaction has already been committed or rolled back", code = "TX_FINISHED")
+}
+
+// The `DbTransaction` contract (`Testing.Conformance.Db.runTransactions`): a
+// finished transaction answers `query`, `execute` and `commit` with
+// `TX_FINISHED`, `rollback` of a finished one is `Ok`, and a statement whose
+// placeholders do not match its parameters is `PARAM_COUNT_MISMATCH`.  The
+// mock keeps no data, so what it runs still returns no rows and no affected
+// rows.
 impl Db.DbTransaction for MockDbTransaction {
   func query(sql: in Db.SqlText, params: in slice[String]): Result[slice[Db.DbRow], Db.DbError] {
+    if self.committed or self.rolledBack {
+      return Err(mockTxFinished())
+    }
+    match Db.sqlParamsError(sql, params) {
+      case Some(e) -> return Err(e)
+      case None -> ()
+    }
     self.queryCount = self.queryCount + 1
     return Ok([])
   }
   func execute(sql: in Db.SqlText, params: in slice[String]): Result[Int, Db.DbError] {
+    if self.committed or self.rolledBack {
+      return Err(mockTxFinished())
+    }
+    match Db.sqlParamsError(sql, params) {
+      case Some(e) -> return Err(e)
+      case None -> ()
+    }
     self.executeCount = self.executeCount + 1
     return Ok(0)
   }
@@ -614,10 +638,16 @@ impl Db.DbTransaction for MockDbTransaction {
     return not self.committed and not self.rolledBack
   }
   func commit(): Result[Unit, Db.DbError] {
+    if self.committed or self.rolledBack {
+      return Err(mockTxFinished())
+    }
     self.committed = true
     return Ok(())
   }
   func rollback(): Result[Unit, Db.DbError] {
+    if self.committed or self.rolledBack {
+      return Ok(())
+    }
     self.rolledBack = true
     return Ok(())
   }
@@ -636,10 +666,18 @@ pub ref record MockDbConnection {
 
 impl Db.DbConnection for MockDbConnection {
   func query(sql: in Db.SqlText, params: in slice[String]): Result[slice[Db.DbRow], Db.DbError] {
+    match Db.sqlParamsError(sql, params) {
+      case Some(e) -> return Err(e)
+      case None -> ()
+    }
     self.queryCount = self.queryCount + 1
     return Ok([])
   }
   func execute(sql: in Db.SqlText, params: in slice[String]): Result[Int, Db.DbError] {
+    match Db.sqlParamsError(sql, params) {
+      case Some(e) -> return Err(e)
+      case None -> ()
+    }
     self.executeCount = self.executeCount + 1
     return Ok(0)
   }
@@ -1244,21 +1282,40 @@ func mockSortOrdered(a: in Search.SearchDocument, b: in Search.SearchDocument, s
 // ─── MockTranslationStore ─────────────────────────────────────────────────────
 /// Translation store for tests of code that localises text.
 ///
-/// Translations are registered with `addTranslation`.  A key with no
-/// registered translation comes back as `[<locale>:<key>]` rather than the bare
-/// key, so a test can tell a missing translation from a real one, and every
-/// requested key is recorded for `requestedKeys`.
+/// Translations are registered with `addTranslation`.  Lookup, language
+/// fallback (`en-US` falls back to `en`), placeholder substitution and its
+/// output bound are the in-process store's (`I18n.InProcessTranslationStore`),
+/// so the mock answers as the interface says (`Testing.Conformance.I18n`).
+///
+/// One deliberate difference, on by default: a key with no registered
+/// translation comes back as `[<locale>:<key>]` rather than the bare key, so a
+/// test can tell a missing translation from a real one.  `markMissingKeys(store,
+/// false)` turns that off and the mock then returns the key itself, as the
+/// interface documents.  Every requested key is recorded for `requestedKeys`.
 @stable(since = "0.1")
 pub ref record MockTranslationStore {
   var translations: Map[String, String]
   var localeKeys: List[String]
   var requested: List[String]
+  var marksMissing: Bool
 }
 
 /// Create an empty `MockTranslationStore`.
 @stable(since = "0.1")
 pub func newMockTranslationStore(): MockTranslationStore {
-  return MockTranslationStore(translations = newMap(), localeKeys = newList(), requested = newList())
+  return MockTranslationStore(
+    translations = newMap(),
+    localeKeys = newList(),
+    requested = newList(),
+    marksMissing = true
+  )
+}
+
+/// Choose whether a missing key comes back as `[<locale>:<key>]` (`true`, the
+/// default) or as the key itself (`false`, what `TranslationStore` documents).
+@stable(since = "0.2")
+pub func markMissingKeys(store: in MockTranslationStore, marks: in Bool): Unit {
+  store.marksMissing = marks
 }
 
 /// Register `text` as the translation of `key` in `locale`.
@@ -1279,30 +1336,39 @@ pub func requestedKeys(store: in MockTranslationStore): slice[String] {
   return store.requested.toArray()
 }
 
-func mockTranslate(store: in MockTranslationStore, key: in String, locale: in I18n.Locale): String {
-  store.requested.add(key)
-  val lk = I18n.localeKey(locale)
-  val full = lk + "|" + key
-  if store.translations.containsKey(full) {
-    return store.translations[full]
+// The in-process store over the mock's own maps: the one implementation of
+// lookup, fallback and substitution.
+func mockI18nView(store: in MockTranslationStore): I18n.InProcessTranslationStore {
+  return I18n.InProcessTranslationStore(translations = store.translations, localeKeys = store.localeKeys)
+}
+
+func mockMissingText(store: in MockTranslationStore, key: in String, locale: in I18n.Locale): String {
+  if store.marksMissing {
+    return "[" + I18n.localeKey(locale) + ":" + key + "]"
   }
-  return "[" + lk + ":" + key + "]"
+  return key
 }
 
 impl I18n.TranslationStore for MockTranslationStore {
   func translate(key: in String, locale: in I18n.Locale): String
     requires: key.length > 0
   {
-    return mockTranslate(self, key, locale)
+    self.requested.add(key)
+    val view = mockI18nView(self)
+    if view.hasKey(key, locale) {
+      return view.translate(key, locale)
+    }
+    return mockMissingText(self, key, locale)
   }
   func translateWith(key: in String, locale: in I18n.Locale, vars: in Map[String, String]): String
     requires: key.length > 0
   {
-    var text = mockTranslate(self, key, locale)
-    for name in mapKeys(vars).toArray() {
-      text = Str.replace(text, "{" + name + "}", vars[name])
+    self.requested.add(key)
+    val view = mockI18nView(self)
+    if view.hasKey(key, locale) {
+      return view.translateWith(key, locale, vars)
     }
-    return text
+    return mockMissingText(self, key, locale)
   }
   func availableLocales(): slice[I18n.Locale] {
     val acc: List[I18n.Locale] = newList()
