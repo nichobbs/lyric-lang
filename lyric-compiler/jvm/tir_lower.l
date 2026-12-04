@@ -4644,6 +4644,15 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case (TPLong, TPDouble) -> emit(c, LL2d)
         case (TPLong, TPFloat) -> emit(c, LL2f)
         case (TPFloat, TPDouble) -> emit(c, LF2d)
+        // A `Byte` is held as its unsigned value in an `int`, so it already is the `Int` or `UInt`.
+        case (TPByte, TPInt) -> ()
+        case (TPByte, TPUInt) -> ()
+        // A `UInt` is an `int` holding the unsigned value: a `ULong` takes it zero-extended.
+        case (TPUInt, TPULong) -> {
+          emit(c, LI2l)
+          emit(c, LLconst(v = 4294967295i64))
+          emit(c, LLand)
+        }
         case _ -> fail(c, "a widening from " + primKindName(from) + " to " + primKindName(to))
       }
     }
