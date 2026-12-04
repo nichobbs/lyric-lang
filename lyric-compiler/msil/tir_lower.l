@@ -2444,6 +2444,9 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       match op {
         case AkSet -> {
           lowerExpr(c, value)
+          if isDead(c) {
+            return
+          }
           storeLocal(c, id)
         }
         case _ -> {
@@ -3051,6 +3054,10 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       match pat.kind {
         case TpWild -> {
           lowerExpr(c, init)
+          // An initializer every path of which leaves (`return`, `throw`) has no value to pop.
+          if isDead(c) {
+            return
+          }
           popValue(c, init.ty)
         }
         case TpBind(decl, None) -> {
@@ -3070,6 +3077,11 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           }
           requireSameTy(c, init.ty, decl.ty, "a let initializer")
           lowerExpr(c, init)
+          // Every path of the initializer leaves (a trailing `if` or `match` whose arms all `return`, bound by the contracts
+          // pass): there is no value to store, and a store on an empty stack is an invalid program.
+          if isDead(c) {
+            return
+          }
           val ix = declareLocal(c, decl.id, mt)
           emit(c, MStloc(slot = ix))
         }
@@ -3095,6 +3107,9 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         case Some(i) -> {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
           lowerExpr(c, i)
+          if isDead(c) {
+            return
+          }
           val ix = declareLocal(c, decl.id, mt)
           emit(c, MStloc(slot = ix))
         }
@@ -3107,6 +3122,9 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     }
     case TsExpr(x) -> {
       lowerExpr(c, x)
+      if isDead(c) {
+        return
+      }
       popValue(c, x.ty)
     }
     case TsReturn(v) -> {
