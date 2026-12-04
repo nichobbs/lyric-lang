@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# msil-via-tir-project-e2e.sh - a two-package project built with `--via-tir`
+# on dotnet (docs/70 phase 4c, D975): the TIR of every package is monomorphised
+# once, so a generic of one package called from another, at a type of either, is
+# lowered from TIR into the declaring package's `__TirInstances` class.  Requires
+# the output of the AST lowering, the output the program is specified to print,
+# and no fallback in either project package other than the AST middle end's own
+# copies of the generics (which have no TIR body).
+#
+# Usage: LYRIC_BIN=<lyric> bash scripts/ci/msil-via-tir-project-e2e.sh
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
+lyric_bin="${LYRIC_BIN:-./bin/lyric}"
+lyric_bin="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/msil-via-tir-project.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+cp -r scripts/ci/msil-via-tir-project "$work/p"
+cd "$work/p"
+
+mkdir -p "$work/ast" "$work/tir"
+"$lyric_bin" build --manifest lyric.toml --target dotnet --no-via-tir -o "$work/ast/MsilViaTirProject.dll" >/dev/null
+"$lyric_bin" build --manifest lyric.toml --target dotnet --via-tir -o "$work/tir/MsilViaTirProject.dll" 2> "$work/census.txt" >/dev/null
+cat "$work/census.txt"
+(cd "$work/ast" && dotnet exec MsilViaTirProject.dll > "$work/ast.out")
+(cd "$work/tir" && dotnet exec MsilViaTirProject.dll > "$work/tir.out")
+diff -u "$work/ast.out" "$work/tir.out"
+printf '42\nst\n7\nloc\n2\n15\n2\n' | diff -u - "$work/tir.out"
+if grep '^  fallback:' "$work/census.txt" | grep -v 'no TIR body'; then
+  echo "::error::a project package has a TIR fallback other than the AST middle end's copies"
+  exit 1
+fi
+echo "msil via-TIR project e2e: ok"

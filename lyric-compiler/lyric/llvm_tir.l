@@ -94,6 +94,9 @@ pub record TirUnitInput {
   /// carries another package's generic (D273) lowers a private helper of from: the AST path copies the helper into the
   /// asking package as `__priv_<Pkg>_<name>__copy`, and its TIR is the original function's.
   sharedFuncs: List[TFnDecl] = newList()
+  /// On the instances unit: the module-level values of every package of the bundle (docs/70 section 6.2, D1035), which a
+  /// unit that reads another package's literal value inlines from its typed initialiser.
+  sharedVals: List[TModuleVal] = newList()
 }
 
 /// A distinct type as the lowering reads it: its representation, the primitive it wraps (so the operators
@@ -114,6 +117,54 @@ pub record TirDistinct {
   boundsText: String
   /// The type's own name, for the same message.
   name: String
+}
+
+/// A module-level value's initialiser as the constant a read inlines (D1076): its type and value, or, for a `String`, its
+/// text (the global is made at each read).
+pub record TirConstVal {
+  ty: NType
+  value: NValue
+  hasText: Bool = false
+  text: String = ""
+}
+
+/// The constant a literal module-level value's typed initialiser `init` lowers to, or None when it is not one: a lowering
+/// that needs an instruction, a global, a local or reports a problem is not a constant.  A `String` literal is its text.
+pub func lowerConstInit(panicFile: in String, init: in TExpr): Option[TirConstVal] {
+  match init.kind {
+    case XLit(TLString(text)) -> return Some(value = TirConstVal(ty = lyricStringNType(), value = NUndef(ty = NVoid), hasText = true, text = text))
+    case _ -> ()
+  }
+  val env = TirLowerEnv(fnNames = newMap(), panicFile = panicFile)
+  val tyN = match tyToN(env, init.ty) { case Some(t) -> t; case None -> return None }
+  val c = LCtx(
+    env = env,
+    insns = newList(),
+    allocas = newList(),
+    globals = newList(),
+    ticker = newList(),
+    cur = newList(),
+    slots = newMap(),
+    loops = newList(),
+    problems = newList(),
+    retTy = NVoid,
+    globalPrefix = ".tcconst.",
+    refScopes = newList(),
+    defers = newList(),
+    temps = newList(),
+    fnName = "__const_init",
+    extraFns = newList(),
+    closures = newList()
+  )
+  c.cur.add("entry")
+  val v = lowerExpr(c, init)
+  if c.insns.count > 0 or c.allocas.count > 0 or c.globals.count > 0 or c.problems.count > 0 or c.hard.count > 0 {
+    return None
+  }
+  if nTypeToIrString(v.ty) == "void" or nTypeToIrString(v.ty) != nTypeToIrString(tyN) {
+    return None
+  }
+  Some(value = TirConstVal(ty = v.ty, value = v.value))
 }
 
 /// The package, name and parameter count of a top-level function.
@@ -1827,6 +1878,11 @@ func tyLowers(env: in TirLowerEnv, t: in Ty): Bool {
 /// Whether a list or map holds `nt` as an element or value, as `listType` and `mapType` decide it.
 pub func tirListElemOk(nt: in NType): Bool {
   listElemOk(nt)
+}
+
+/// Whether `nt` is a heap reference a `NativeWeak[T]` can point at.
+pub func tirWeakTargetOk(nt: in NType): Bool {
+  isRefN(nt) and not isWeakN(nt)
 }
 
 /// Whether `nt` is a map key the lowering supports.
@@ -4900,7 +4956,33 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
   if name == "buffer.toSlice" and isBufferTy(arg.ty) {
     return lowerBufferToSlice(c, arg, rty)
   }
+  if name == "String.normalize" or name == "String.isNormalized" {
+    return lowerStringNormalize(c, name, line)
+  }
   unsupported(c, "builtin " + name)
+}
+
+/// `s.normalize()` and `s.isNormalized()`: Unicode normalisation is not ported to `lyric-rt` (#7304), so native refuses
+/// them as the AST path does.  Inside `Std.String` (the two wrappers' own bodies, which reachability marks for any
+/// `x.normalize()` by its bare name) the refusal is a runtime panic, so a program that never calls the String method still
+/// builds; anywhere else it is a compile-time failure naming the method.
+func lowerStringNormalize(c: in LCtx, name: in String, line: in Int): Val {
+  val method = Str.substring(name, 7)
+  if Str.startsWith(c.fnName, "Std.String.") {
+    emitPanic(
+      c,
+      "String ." + method +
+        "() is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)",
+      line
+    )
+    val trapTy = if method == "normalize" { lyricStringNType() } else { NI1 }
+    return Val(ty = trapTy, value = NUndef(ty = trapTy))
+  }
+  val msg = "Lyric.LlvmCodegen: String member '." + method +
+    "' is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)"
+  c.hard.add(msg)
+  c.problems.add(msg)
+  Val(ty = NI32, value = NUndef(ty = NI32))
 }
 
 /// `a.toSlice()` on an array: a fresh slice holding a copy of the elements.  A heap array is a list, so

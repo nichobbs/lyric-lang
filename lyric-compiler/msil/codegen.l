@@ -42,7 +42,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry}
+import Lyric.Tir.{TSymEntry, TFnDecl}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -938,6 +938,10 @@ pub record CodegenCtx {
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
+  /// A union (by class) to one of its registered cases, for the TIR lowering (D972); rebuilt when `caseParentUnion` has
+  /// grown (`tirUnionIndexSize` holds the size it was built at).
+  tirUnionIndex: Map[String, String] = newMap()
+  tirUnionIndexSize: List[Int] = newList()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -36924,10 +36928,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                 }
                 if complete {
                   match mapGet(cctx.recordCtorTokens, className) {
-                    case Some(ctor) -> records.add(
-                      en.sym.id,
-                      TirLower.TirRecord(className = className, ctor = ctor, fields = fields)
-                    )
+                    case Some(ctor) -> records.add(en.sym.id, TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
                     case None -> ()
                   }
                 }
@@ -36990,7 +36991,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                             match mapGet(cctx.recordCtorTokens, caseFqn) {
                               case Some(ctor) -> {
                                 val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
-                                built.add(cs.id, TirLower.TirCase(className = caseFqn, unionClass = unionFqn, ctor = ctor, instanceTok = single, fields = cfields))
+                                built.add(
+                                  cs.id,
+                                  TirLower.TirCase(className = caseFqn, unionClass = unionFqn, ctor = ctor, instanceTok = single, fields = cfields)
+                                )
                               }
                               case None -> {
                                 unionOk = false
@@ -37074,6 +37078,178 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case None -> ()
         }
       }
+      // The instance methods a record of the unit declares in its body, by symbol id.
+      val methodCounts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirMethodKey(key) {
+            case Some(mn) -> {
+              val mk = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+              match mapGet(methodCounts, mk) {
+                case Some(c) -> methodCounts.add(mk, c + 1)
+                case None -> methodCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      val recordClasses: Map[String, Bool] = newMap()
+      for rk in mapKeys(records) {
+        match mapGet(records, rk) {
+          case Some(r) -> recordClasses.add(r.className, true)
+          case None -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 {
+              val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+              val single = match mapGet(methodCounts, reg) { case Some(c) -> c == 1; case None -> false }
+              if single and recordClasses.containsKey(pkgName + "." + mn.owner) {
+                match mapGet(cctx.methodTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                    case Some(rt) -> {
+                      val mps: List[MsilType] = newList()
+                      var mi = 0
+                      var mok = true
+                      while mi < mn.arity - 1 {
+                        match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                          case Some(pt) -> mps.add(pt)
+                          case None -> {
+                            mok = false
+                          }
+                        }
+                        mi = mi + 1
+                      }
+                      if mok {
+                        callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                      }
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      // The interfaces of the unit that declare methods the TIR names (D970): the class by symbol id, and each
+      // method's slot as an instance callee.
+      val ifaces: Map[Int, String] = newMap()
+      val typeEntryByKey: Map[String, TSymEntry] = newMap()
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkType -> match mapGet(unit.names, en.sym.id) { case Some(k) -> typeEntryByKey.add(k, en); case None -> () }
+          case _ -> ()
+        }
+      }
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkInterfaceMethod -> match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirMethodKey(key) {
+              case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 and en.typeParamCount == 0 {
+                match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
+                  case Some(ie) -> if ie.typeParamCount == 0 and not ie.isRecord {
+                    val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+                    val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
+                    if others == 0 and cctx.methodTokens.containsKey(reg) {
+                      match mapGet(cctx.methodRetTypes, reg) {
+                        case Some(rt) -> {
+                          val mps: List[MsilType] = newList()
+                          var mi = 0
+                          var mok = true
+                          while mi < mn.arity - 1 {
+                            match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                              case Some(pt) -> mps.add(pt)
+                              case None -> {
+                                mok = false
+                              }
+                            }
+                            mi = mi + 1
+                          }
+                          match mapGet(cctx.methodTokens, reg) {
+                            case Some(tok) -> if mok {
+                              ifaces.add(ie.sym.id, pkgName + "." + mn.owner)
+                              callees.add(en.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                            }
+                            case None -> ()
+                          }
+                        }
+                        case None -> ()
+                      }
+                    }
+                  }
+                  case None -> ()
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case _ -> ()
+        }
+      }
+      // The members of the unit's `impl` blocks, called on their concrete target.
+      val implCounts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirImplMethodKey(key) {
+            case Some(mn) -> {
+              val mk = pkgName + "." + mn.owner + "/" + mn.name
+              match mapGet(implCounts, mk) {
+                case Some(c) -> implCounts.add(mk, c + 1)
+                case None -> implCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirImplMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 and recordClasses.containsKey(pkgName + "." + mn.owner) {
+              val reg = pkgName + "." + mn.owner + "/" + mn.name
+              val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
+              val clash = match mapGet(methodCounts, reg + "/" + toString(mn.arity - 1)) { case Some(c) -> c; case None -> 0 }
+              if own == 1 and clash == 0 {
+                match mapGet(cctx.methodTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                    case Some(rt) -> {
+                      val mps: List[MsilType] = newList()
+                      var mi = 0
+                      var mok = true
+                      while mi < mn.arity - 1 {
+                        match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                          case Some(pt) -> mps.add(pt)
+                          case None -> {
+                            mok = false
+                          }
+                        }
+                        mi = mi + 1
+                      }
+                      if mok {
+                        callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                      }
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
       val env = TirLower.TirLowerEnv(
         pkg = pkgName,
         callees = callees,
@@ -37086,7 +37262,27 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           concat2 = cctx.tokConcat2,
           objectStaticEquals = cctx.tokObjectStaticEquals,
           stringCompareOrdinal = cctx.tokStringCompareOrdinal,
-          exceptionCtor = cctx.tokExceptionCtor
+          exceptionCtor = cctx.tokExceptionCtor,
+          objToString = cctx.tokObjToString,
+          boxInt = boxTypeRef(cctx, MInt),
+          boxLong = boxTypeRef(cctx, MLong),
+          boxChar = boxTypeRef(cctx, MChar),
+          invariantCulture = cctx.tokInvariantCulture,
+          doubleToStringInv = cctx.tokDoubleToStringInv,
+          singleToStringInv = cctx.tokSingleToStringInv,
+          stringGetLength = cctx.tokStringGetLength,
+          stringSubstring = cctx.tokStringSubstring,
+          stringSubstring1 = cctx.tokStringSubstring1,
+          stringContains = cctx.tokStringContains,
+          stringStartsWith = cctx.tokStringStartsWith,
+          stringEndsWith = cctx.tokStringEndsWith,
+          stringIndexOf = cctx.tokStringIndexOf,
+          stringReplace = cctx.tokStringReplace,
+          stringTrim = cctx.tokStringTrim,
+          stringTrimStart = cctx.tokStringTrimStart,
+          stringTrimEnd = cctx.tokStringTrimEnd,
+          stringToLower = cctx.tokStringToLower,
+          stringToUpper = cctx.tokStringToUpper
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
@@ -37098,30 +37294,419 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         cases = tirCases,
         enums = enums,
         enumCases = enumCaseOrds,
-        externCallee = { id: Int ->
+        ifaces = ifaces,
+        optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
+        optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
+        externOf = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
               case Some(n) -> {
-                val reg = n.pkg + "." + n.name + "/" + toString(n.arity)
+                val bare = n.pkg + "." + n.name
+                // A function of the build or the standard library is registered under `<fqn>/<arity>`; a restored
+                // one only under `<fqn>`, with its scalar parameters recorded as `object` for the AST path's own
+                // coercions: its real parameter types are in `restoredFuncParamTypes`.
+                val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) {
+                  bare + "/" + toString(n.arity)
+                } else {
+                  bare
+                }
                 match mapGet(cctx.funcTokens, reg) {
-                  case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
-                    case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
-                      case Some(rt) -> Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
-                      case None -> None
+                  case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
+                    case Some(rt) -> {
+                      val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
+                        case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
+                        case None -> mapGet(cctx.funcParamTypes, reg)
+                      }
+                      match ps {
+                        case Some(pts) -> if pts.count == n.arity {
+                          TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = pts, ret = rt))
+                        } else {
+                          TirLower.ExNone
+                        }
+                        case None -> TirLower.ExNone
+                      }
                     }
-                    case None -> None
+                    case None -> TirLower.ExNone
                   }
-                  case None -> None
+                  case None -> TirLower.ExNone
                 }
               }
-              case None -> None
+              case None -> match TirLower.tirTypeKey(key) {
+                case Some(tn) -> {
+                  val className = tn.pkg + "." + tn.name
+                  match mapGet(cctx.recordCtorTokens, className) {
+                    case Some(ctor) -> {
+                      val fields: List[TirLower.TirField] = newList()
+                      var pos = 0
+                      var complete = true
+                      while complete and cctx.fieldDeclaredNames.containsKey(className + "/field" + toString(pos)) {
+                        match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(pos)) {
+                          case Some(fname) -> {
+                            val fk = className + "/" + fname
+                            match mapGet(cctx.fieldTokens, fk) {
+                              case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                                case Some(mt) -> fields.add(TirLower.TirField(name = fname, token = tok, ty = mt))
+                                case None -> {
+                                  complete = false
+                                }
+                              }
+                              case None -> {
+                                complete = false
+                              }
+                            }
+                          }
+                          case None -> {
+                            complete = false
+                          }
+                        }
+                        pos = pos + 1
+                      }
+                      if complete and fields.count > 0 {
+                        TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                      } else {
+                        TirLower.ExNone
+                      }
+                    }
+                    case None -> if isExternEnumMsil(cctx, tn.pkg, tn.name) {
+                      TirLower.ExEnum
+                    } else {
+                      match genericUnionLayoutMsil(cctx, className) {
+                        case Some(g) -> TirLower.ExGenericUnion(layout = g)
+                        case None -> if isExternUnionMsil(cctx, className) {
+                          TirLower.ExUnion(className = className)
+                        } else {
+                          // A module-level `val`: an inlined literal, or a static field of the package's class.
+                          val constKey = tn.pkg + "/" + tn.name
+                          val staticKey = tn.pkg + "." + tn.name
+                          match mapGet(cctx.constValues, constKey) {
+                            case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
+                            case None -> match mapGet(cctx.staticValTokens, staticKey) {
+                              case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
+                                case Some(mt) -> TirLower.ExGlobal(
+                                  inlined = 0,
+                                  isInlined = false,
+                                  token = tok,
+                                  ty = mt
+                                )
+                                case None -> TirLower.ExNone
+                              }
+                              case None -> TirLower.ExNone
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                case None -> externCaseMsil(cctx, key)
+              }
             }
-            case None -> None
+            case None -> TirLower.ExNone
           }
         }
       )
       cctx.tirEnvs.add(pkgName, env)
       env
+    }
+  }
+}
+
+/// The seam for the instance methods of a record (D966): the body of `astFn`, the AST lowering of the method `decl` of
+/// the non-generic record `className`, lowered from TIR when it covers it.
+func tirTryRecordMethodMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  className: in String,
+  generics: in List[String],
+  astFn: in MFunc,
+): MFunc {
+  if not TirLower.viaTirRequested() or generics.count > 0 {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryMethod(unit, env, owner, decl.name, TirLower.TirSig(params = astFn.params, ret = astFn.ret)) {
+        case None -> astFn
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
+    }
+  }
+}
+
+/// Whether `pkg::name` is an enum registered by the code generator (an `Int` ordinal at run time).
+func isExternEnumMsil(cctx: in CodegenCtx, pkg: in String, name: in String): Bool {
+  match mapGet(cctx.enumTypeDeclarers, name) {
+    case Some(pkgs) -> pkgs.contains(pkg)
+    case None -> false
+  }
+}
+
+/// The union (by class) to one of its registered cases, for every case `caseParentUnion` holds.
+func unionCaseIndexMsil(cctx: in CodegenCtx): Map[String, String] {
+  val n = mapSize(cctx.caseParentUnion)
+  if cctx.tirUnionIndexSize.count == 0 {
+    cctx.tirUnionIndexSize.add(-1)
+  }
+  if cctx.tirUnionIndexSize[0] != n {
+    for ck in mapKeys(cctx.caseParentUnion) {
+      match mapGet(cctx.caseParentUnion, ck) {
+        case Some(u) -> if not cctx.tirUnionIndex.containsKey(u) { cctx.tirUnionIndex.add(u, ck) }
+        case None -> ()
+      }
+    }
+    cctx.tirUnionIndexSize[0] = n
+  }
+  cctx.tirUnionIndex
+}
+
+/// Whether `className` is a non-generic union the code generator emitted (some registered case names it as its parent).
+func isExternUnionMsil(cctx: in CodegenCtx, className: in String): Bool {
+  if cctx.genericTypeArity.containsKey(className) {
+    return false
+  }
+  unionCaseIndexMsil(cctx).containsKey(className) and genericUnionLayoutMsil(cctx, className).isNone()
+}
+
+/// The package of the class `fqn`: everything before its last dot.
+func classPackageMsil(fqn: in String): String {
+  val d = String.lastIndexOfRaw(fqn, ".")
+  if d < 0 {
+    ""
+  } else {
+    fqn.substring(0, d)
+  }
+}
+
+/// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
+/// by name, registered in `genericTypeArity`), or of the standard library (a generic type of another assembly reached
+/// through its TypeRef, registered with `caseTypeParamCount` on its cases).
+func genericUnionLayoutMsil(cctx: in CodegenCtx, unionFqn: in String): Option[TirLower.TirGenericUnion] {
+  match mapGet(unionCaseIndexMsil(cctx), unionFqn) {
+    case None -> None
+    case Some(caseFqn) -> match mapGet(cctx.genericTypeArity, unionFqn) {
+      case Some(n) -> Some(
+        value = TirLower.TirGenericUnion(
+          className = unionFqn,
+          arity = n,
+          byName = true,
+          unionRef = 0
+        )
+      )
+      case None -> match mapGet(cctx.caseTypeParamCount, caseFqn) {
+        case Some(n) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(unionFqn) + "/" + unionFqn) {
+          case Some(row) -> Some(
+            value = TirLower.TirGenericUnion(
+              className = unionFqn,
+              arity = n,
+              byName = false,
+              unionRef = tdrTypeRef(row)
+            )
+          )
+          case None -> None
+        }
+        case None -> None
+      }
+    }
+  }
+}
+
+/// The layout of the case `caseFqn` of the generic union `unionFqn`, with the constructor parameters as the producer
+/// declared them and the declared field names.
+func genericCaseLayoutMsil(
+  cctx: in CodegenCtx, unionFqn: in String, caseFqn: in String
+): Option[TirLower.TirGenericCase] {
+  val g = match genericUnionLayoutMsil(cctx, unionFqn) { case Some(g) -> g; case None -> return None }
+  val ps = match mapGet(cctx.genericCtorParams, caseFqn) { case Some(ps) -> ps; case None -> return None }
+  val names: List[String] = newList()
+  var i = 0
+  while i < ps.count {
+    match mapGet(cctx.fieldDeclaredNames, caseFqn + "/field" + toString(i)) {
+      case Some(nm) -> names.add(nm)
+      case None -> return None
+    }
+    i = i + 1
+  }
+  match mapGet(cctx.caseTypeParamCount, caseFqn) {
+    case Some(_) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(caseFqn) + "/" + caseFqn) {
+      case Some(row) -> Some(
+        value = TirLower.TirGenericCase(
+          className = caseFqn,
+          owner = g,
+          byName = false,
+          caseRow = row,
+          ctorParams = ps,
+          fieldNames = names
+        )
+      )
+      case None -> None
+    }
+    case None -> if cctx.genericTypeArity.containsKey(caseFqn) {
+      Some(
+        value = TirLower.TirGenericCase(
+          className = caseFqn,
+          owner = g,
+          byName = true,
+          caseRow = 0,
+          ctorParams = ps,
+          fieldNames = names
+        )
+      )
+    } else {
+      None
+    }
+  }
+}
+
+/// The case `key` (`Pkg::Union::Case`) of a non-generic union of another package, as the code generator laid it out.
+func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+  val sep = String.indexOfRaw(key, "::")
+  if sep < 0 {
+    return TirLower.ExNone
+  }
+  val pkg = key.substring(0, sep)
+  val rest = key.substring(sep + 2, key.length - sep - 2)
+  val m = String.indexOfRaw(rest, "::")
+  if m < 0 {
+    return TirLower.ExNone
+  }
+  val unionFqn = pkg + "." + rest.substring(0, m)
+  val caseName = rest.substring(m + 2, rest.length - m - 2)
+  match mapGet(cctx.enumCaseOrdinalsByPkgType, pkg + "::" + rest.substring(0, m) + "." + caseName) {
+    case Some(o) -> return TirLower.ExEnumCase(ordinal = o)
+    case None -> ()
+  }
+  val caseFqn = unionFqn + "_" + caseName
+  if String.indexOfRaw(caseName, "::") >= 0 or String.indexOfRaw(caseName, "(") >= 0 {
+    return TirLower.ExNone
+  }
+  if genericUnionLayoutMsil(cctx, unionFqn).isSome() {
+    return match mapGet(cctx.caseParentUnion, caseFqn) {
+      case Some(parent) -> if parent == unionFqn {
+        match genericCaseLayoutMsil(cctx, unionFqn, caseFqn) {
+          case Some(gc) -> TirLower.ExGenericCase(layout = gc)
+          case None -> TirLower.ExNone
+        }
+      } else {
+        TirLower.ExNone
+      }
+      case None -> TirLower.ExNone
+    }
+  }
+  if cctx.genericTypeArity.containsKey(unionFqn) {
+    return TirLower.ExNone
+  }
+  match mapGet(cctx.caseParentUnion, caseFqn) {
+    case Some(parent) -> if parent != unionFqn { return TirLower.ExNone }
+    case None -> return TirLower.ExNone
+  }
+  match mapGet(cctx.recordCtorTokens, caseFqn) {
+    case None -> TirLower.ExNone
+    case Some(ctor) -> {
+      val fields: List[TirLower.TirField] = newList()
+      var pos = 0
+      var complete = true
+      while complete and cctx.fieldTokens.containsKey(caseFqn + "/field" + toString(pos)) {
+        val fk = caseFqn + "/field" + toString(pos)
+        match mapGet(cctx.fieldTokens, fk) {
+          case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+            case Some(mt) -> fields.add(
+              TirLower.TirField(name = "field" + toString(pos), token = tok, ty = mt)
+            )
+            case None -> {
+              complete = false
+            }
+          }
+          case None -> {
+            complete = false
+          }
+        }
+        pos = pos + 1
+      }
+      if not complete {
+        return TirLower.ExNone
+      }
+      val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
+      TirLower.ExCase(
+        layout = TirLower.TirCase(
+          className = caseFqn,
+          unionClass = unionFqn,
+          ctor = ctor,
+          instanceTok = single,
+          fields = fields
+        )
+      )
+    }
+  }
+}
+
+/// Whether the interface `ifaceName` may give its member `name` contracts an implementing method inherits (the AST
+/// lowering enforces them in the member's body; the TIR does not carry them): true when the member declares any, and
+/// when the interface is not declared in `file`.
+func ifaceMemberMayHaveContractsMsil(
+  file: in SourceFile, pkgName: in String, ifaceName: in String, name: in String
+): Bool {
+  for item in file.items {
+    match item.kind {
+      case IInterface(decl) -> if pkgName + "." + decl.name == ifaceName {
+        for m in decl.members {
+          match m {
+            case IMSig(sig) -> if sig.name == name and sig.contracts.count > 0 { return true }
+            case IMFunc(fn) -> if fn.name == name and fn.contracts.count > 0 { return true }
+            case IMAssoc(_) -> ()
+          }
+        }
+        return false
+      }
+      case _ -> ()
+    }
+  }
+  true
+}
+
+/// The seam for the members of an `impl` block of a non-generic record (D970): the body of `astFn`, the AST lowering of
+/// the member `decl`, lowered from TIR when it covers it.
+func tirTryImplMethodMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  className: in String,
+  generics: in List[String],
+  astFn: in MFunc,
+): MFunc {
+  if not TirLower.viaTirRequested() or generics.count > 0 {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryImplMethod(unit, env, owner, decl.name, TirLower.TirSig(params = astFn.params, ret = astFn.ret)) {
+        case None -> astFn
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
     }
   }
 }
@@ -37165,6 +37750,221 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
       }
     }
   }
+}
+
+/// A `Tir.Mono` instance of a generic function that may be emitted from TIR alone (docs/70 phase 4c, D975): its home
+/// package, its method name and the signature the TIR types give it.
+record TirInstCand {
+  fn: TFnDecl
+  home: String
+  key: String
+  name: String
+  sig: TirLower.TirSig
+}
+
+/// `s` with every character that is not a letter, digit or `_` replaced by `_`.
+func instMangleChars(s: in String): String {
+  var res = ""
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_' {
+      res = res + toString(ch)
+    } else {
+      res = res + "_"
+    }
+    i = i + 1
+  }
+  res
+}
+
+/// `xs` in ascending order (insertion sort: the lists are a package's worth of names).
+func sortedNamesMsil(xs: in List[String]): List[String] {
+  val res: List[String] = newList()
+  for x in xs {
+    res.add(x)
+    var i = res.count - 1
+    while i > 0 and res[i] < res[i - 1] {
+      val t = res[i]
+      res[i] = res[i - 1]
+      res[i - 1] = t
+      i = i - 1
+    }
+  }
+  res
+}
+
+/// The `__TirInstances` host classes of the instances `Tir.Mono` made of generic functions (docs/70 phase 4c, D975).  An
+/// instance has no AST function to take its header from, so TIR is its contract: its signature is the TIR types'
+/// (`msilTyOf`), its name is mangled from its DefPath key and its position in the sorted key list (deterministic across
+/// builds), and it lives in a sibling class `<home>.__TirInstances` of the package that declares its generic, after every
+/// package's own rows and before the closure classes.  Its callers link to it by the MethodDef token this reserves.
+///
+/// `byHome` has the instance functions by the declaring package.  A body that does not lower is not emitted (there is no AST
+/// body to fall back to) and a caller that reaches it falls back, as the call is then to a function the code generator does
+/// not know; so the candidates are lowered against provisional end-region tokens, any that fail are dropped, and the rest
+/// are renumbered and lowered again until none fails.  Rows of the packages' own functions are never touched.
+pub func tirInstancesMsil(
+  cctx: in CodegenCtx, instUnit: in TirLower.TirUnitInput, byHome: in Map[String, List[TFnDecl]]
+): List[MPackageItem] {
+  val items: List[MPackageItem] = newList()
+  if not TirLower.viaTirRequested() {
+    return items
+  }
+  val envs: Map[String, TirLower.TirLowerEnv] = newMap()
+  for pkgName in sortedNamesMsil(mapKeys(cctx.tirUnits)) {
+    match mapGet(cctx.tirUnits, pkgName) {
+      case Some(unit) -> envs.add(pkgName, tirEnvMsil(cctx, unit, pkgName))
+      case None -> ()
+    }
+  }
+  val homes = sortedNamesMsil(mapKeys(byHome))
+  val cands: List[TirInstCand] = newList()
+  for home in homes {
+    val census = match mapGet(cctx.tirUnits, home) { case Some(u) -> u.census; case None -> instUnit.census }
+    match mapGet(envs, home) {
+      case None -> {
+        match mapGet(byHome, home) {
+          case Some(fns) -> {
+            for f in fns {
+              census.fallbacks.add("an instance whose generic is declared in " + home + ", which the build does not emit")
+            }
+          }
+          case None -> ()
+        }
+      }
+      case Some(env) -> {
+        val fns = match mapGet(byHome, home) { case Some(l) -> l; case None -> newList() }
+        val keyed: Map[String, TFnDecl] = newMap()
+        for f in fns {
+          val k = match instUnit.keyOf(f.sym.id) { case Some(k) -> k; case None -> "#" + toString(f.sym.id) }
+          keyed.add(k, f)
+        }
+        var ord = 0
+        for k in sortedNamesMsil(mapKeys(keyed)) {
+          match mapGet(keyed, k) {
+            case None -> ()
+            case Some(f) -> {
+              val why = TirLower.tirInstanceHeaderProblem(env, f)
+              if why != "" {
+                census.fallbacks.add("instance " + k + ": " + why)
+              } else {
+                val ps: List[MsilType] = newList()
+                for p in f.params {
+                  match TirLower.msilTyOf(env, p.local.ty) {
+                    case Some(t) -> ps.add(t)
+                    case None -> ()
+                  }
+                }
+                val ret = match TirLower.msilTyOf(env, f.ret) { case Some(t) -> t; case None -> MVoid }
+                cands.add(
+                  TirInstCand(
+                    fn = f,
+                    home = home,
+                    key = k,
+                    name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
+                    sig = TirLower.TirSig(params = ps, ret = ret)
+                  )
+                )
+              }
+              ord = ord + 1
+            }
+          }
+        }
+      }
+    }
+  }
+  var alive: List[TirInstCand] = cands
+  var lowered: List[TirLower.TirBody] = newList()
+  val reasons: Map[String, String] = newMap()
+  var again = true
+  while again {
+    again = false
+    val base = cctx.nextMethodDefRow.count + 1
+    for e in mapKeys(envs) {
+      match mapGet(envs, e) {
+        case Some(env) -> {
+          for c in cands {
+            env.callees.remove(c.fn.sym.id)
+          }
+          var k = 0
+          for c in alive {
+            env.callees.add(
+              c.fn.sym.id,
+              TirLower.TirCallee(token = 0x06000000 + base + k, params = c.sig.params, ret = c.sig.ret)
+            )
+            k = k + 1
+          }
+        }
+        case None -> ()
+      }
+    }
+    val next: List[TirInstCand] = newList()
+    val bodies: List[TirLower.TirBody] = newList()
+    for c in alive {
+      match mapGet(envs, c.home) {
+        case None -> ()
+        case Some(env) -> match TirLower.lowerTirFunctionAs(env, c.fn, c.sig, false) {
+          case Ok(b) -> {
+            next.add(c)
+            bodies.add(b)
+          }
+          case Err(fb) -> {
+            if not reasons.containsKey(c.key) {
+              reasons.add(c.key, fb.reason)
+            }
+            again = true
+          }
+        }
+      }
+    }
+    alive = next
+    lowered = bodies
+  }
+  for c in cands {
+    match mapGet(reasons, c.key) {
+      case Some(r) -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.fallbacks.add("instance " + c.key + ": " + r)
+        case None -> ()
+      }
+      case None -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.lowered.add("instance " + c.key)
+        case None -> ()
+      }
+    }
+  }
+  var start = 0
+  while start < alive.count {
+    val home = alive[start].home
+    val fns: List[MFunc] = newList()
+    var stop = start
+    while stop < alive.count and alive[stop].home == home {
+      val c = alive[stop]
+      val b = lowered[stop]
+      val names: List[String] = newList()
+      for p in c.fn.params {
+        names.add("p" + toString(names.count))
+      }
+      fns.add(
+        MFunc(
+          flags = 0x0016,
+          name = c.name,
+          params = c.sig.params,
+          ret = c.sig.ret,
+          insns = b.insns,
+          maxStack = computeMaxStackMsil(b.insns),
+          locals = b.locals,
+          paramNames = names
+        )
+      )
+      stop = stop + 1
+    }
+    val noFields: List[MStaticField] = newList()
+    val noLocals: List[MsilType] = newList()
+    items.add(MPFuncs(hostClass = home + ".__TirInstances", funcs = fns, staticFields = noFields, cctorLocals = noLocals))
+    start = stop
+  }
+  items
 }
 
 pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
@@ -39484,7 +40284,16 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
       case RMFunc(fn) -> {
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
-        methods.add(lowerRecordMethodMsil(cctx, fn, pkgName, className, generics))
+        methods.add(
+          tirTryRecordMethodMsil(
+            cctx,
+            fn,
+            pkgName,
+            className,
+            generics,
+            lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)
+          )
+        )
       }
       case _ -> {
       }
@@ -47498,7 +48307,14 @@ pub func collectImplEntriesMsil(
           match decl.members[mi] {
             case IMplFunc(fn0) -> {
               val fn = if isExternal { fn0 } else { implSelfSpellingMsil(cctx, file, pkgName, ifaceName, fn0) }
-              methods.add(lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics))
+              val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
+              methods.add(
+                if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
+                  astImpl
+                } else {
+                  tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
+                }
+              )
               implNames.add(fn.name)
             }
             case IMplAssoc(_) -> {

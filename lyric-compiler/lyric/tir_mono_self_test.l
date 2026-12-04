@@ -879,6 +879,23 @@ test "an instance of a generic of the same package is placed in it, and nothing 
   assertEqualInt(total, instancesOf(m).pkg.funcs.count, "every instance function is placed once")
 }
 
+test "a module value's initialiser is monomorphised with the package (D1035)" {
+  val m = monoOf("package App\nfunc ident[T](x: T): T = x\nval ANSWER: Int = ident(42)\nfunc main(): Int { ANSWER }\n")
+  assertClean(m, "a module value that calls a generic")
+  var vals = 0
+  for pb in m.r.pkgs {
+    vals = vals + pb.pkg.vals.count
+  }
+  assertEqualInt(vals, 1, "the value is kept")
+  var instances = 0
+  for k in fnKeys(m) {
+    if k.contains("ident[Int]") {
+      instances = instances + 1
+    }
+  }
+  assertEqualInt(instances, 1, "the generic the initialiser calls has its instance: " + joinStrings(fnKeys(m), "; "))
+}
+
 test "an async generic function and a generic at an array type each get an instance with a body (D1035)" {
   val m = monoOf(
     "package App\nasync func later(v: Int): Int { v }\nfunc firstOf[T](a: T, b: T, v: Int): T { a }\nasync func firstGenericAwait[T](x: T, y: T): T {\n  firstOf(x, y, await later(1))\n}\nfunc ident[T](x: T): T = x\nasync func run(): Int {\n  val a: array[4, Int] = [1, 2, 3, 4]\n  val b = ident(a)\n  val r = await firstGenericAwait(3, 4)\n  r + b[0]\n}\nfunc main(): Int { 0 }\n"
@@ -960,4 +977,52 @@ test "two packages that declare a record and a function of the same names keep b
       }
     }
   }
+}
+
+val genericShowSrc: String = "package App\nrecord P {\n  x: Int\n}\nfunc renderP(x: in P, d: in Int): String { \"P\" }\nfunc showIt[T](v: in T): String {\n  toString(v)\n}\nfunc main(): Int {\n  val a = showIt(P(x = 1))\n  val b = showIt(5)\n  val c = showIt(\"s\")\n  0\n}\n"
+
+func renderSymOf(pbs: in List[PackageBuild], name: in String): Option[SymbolId] {
+  for pb in pbs {
+    for f in pb.pkg.funcs {
+      match mapGet(pb.names, f.sym.id) {
+        case Some(k) -> if k.contains("::" + name + "(") { return Some(value = f.sym) }
+        case None -> ()
+      }
+    }
+  }
+  None
+}
+
+test "toString of a parameter-typed value at a record is a request, and the scalar and String instances are not (D1093)" {
+  val m = monoOf(genericShowSrc)
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(m.r.showRequests.count, 1, "one structured type is asked for")
+  assertEqualInt(countBuiltinNamed(m, "toString"), 3, "no renderer is known, so each instance keeps the built-in")
+  assertTrue(m.r.showRequests[0].key.contains("P"), "the request names the record: " + m.r.showRequests[0].key)
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "toString of a parameter-typed value at a record calls the renderer the pipeline wrote (D1093)" {
+  val first = monoOf(genericShowSrc)
+  val file = renumberNodeIds(parse(genericShowSrc).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  val renderer = match renderSymOf(bundle, "renderP") { case Some(s) -> s; case None -> panic("renderP is built") }
+  val fns: Map[String, SymbolId] = newMap()
+  fns.add(first.r.showRequests[0].key, renderer)
+  val m = Mono(
+    r = monoBundleShown(cr.symbols.interner, bundle, fns),
+    built = pb.built,
+    total = pb.total,
+    diagnostics = cr.diagnostics.count,
+    interner = cr.symbols.interner
+  )
+  assertEqualInt(countBuiltinNamed(m, "toString"), 2, "only the scalar and String instances keep the built-in")
+  assertEqualInt(directCallsEnding(m, keyOf(m, renderer)).count, 1, "the record instance calls its renderer")
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+  assertTrue(holdsGenericToString(bundle), "the bundle has a generic toString of a parameter-typed value")
 }
