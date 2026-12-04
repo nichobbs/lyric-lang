@@ -37764,34 +37764,34 @@ record TirInstCand {
 
 /// `s` with every character that is not a letter, digit or `_` replaced by `_`.
 func instMangleChars(s: in String): String {
-  var out = ""
+  var res = ""
   var i = 0
   while i < s.length {
     val ch = s[i]
     if (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_' {
-      out = out + toString(ch)
+      res = res + toString(ch)
     } else {
-      out = out + "_"
+      res = res + "_"
     }
     i = i + 1
   }
-  out
+  res
 }
 
 /// `xs` in ascending order (insertion sort: the lists are a package's worth of names).
 func sortedNamesMsil(xs: in List[String]): List[String] {
-  val out: List[String] = newList()
+  val res: List[String] = newList()
   for x in xs {
-    out.add(x)
-    var i = out.count - 1
-    while i > 0 and out[i] < out[i - 1] {
-      val t = out[i]
-      out[i] = out[i - 1]
-      out[i - 1] = t
+    res.add(x)
+    var i = res.count - 1
+    while i > 0 and res[i] < res[i - 1] {
+      val t = res[i]
+      res[i] = res[i - 1]
+      res[i - 1] = t
       i = i - 1
     }
   }
-  out
+  res
 }
 
 /// The `__TirInstances` host classes of the instances `Tir.Mono` made of generic functions (docs/70 phase 4c, D975).  An
@@ -37830,8 +37830,10 @@ pub func tirInstancesMsil(
     match mapGet(envs, home) {
       case None -> {
         match mapGet(byHome, home) {
-          case Some(fns) -> for f in fns {
-            census.fallbacks.add("an instance whose generic is declared in " + home + ", which the build does not emit")
+          case Some(fns) -> {
+            for f in fns {
+              census.fallbacks.add("an instance whose generic is declared in " + home + ", which the build does not emit")
+            }
           }
           case None -> ()
         }
@@ -37940,10 +37942,10 @@ pub func tirInstancesMsil(
   while start < alive.count {
     val home = alive[start].home
     val fns: List[MFunc] = newList()
-    var end = start
-    while end < alive.count and alive[end].home == home {
-      val c = alive[end]
-      val b = lowered[end]
+    var stop = start
+    while stop < alive.count and alive[stop].home == home {
+      val c = alive[stop]
+      val b = lowered[stop]
       val names: List[String] = newList()
       for p in c.fn.params {
         names.add("p" + toString(names.count))
@@ -37960,12 +37962,12 @@ pub func tirInstancesMsil(
           paramNames = names
         )
       )
-      end = end + 1
+      stop = stop + 1
     }
     val noFields: List[MStaticField] = newList()
     val noLocals: List[MsilType] = newList()
     items.add(MPFuncs(hostClass = home + ".__TirInstances", funcs = fns, staticFields = noFields, cctorLocals = noLocals))
-    start = end
+    start = stop
   }
   items
 }
