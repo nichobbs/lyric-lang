@@ -15,4 +15,4 @@ docs/59 section 4.3 and D-progress-639 settled the canonical JVM form of a `Byte
 
 ## Tests
 
-`scripts/ci/jvm-via-tir/bytes.l`, run both ways by `jvm-via-tir-e2e.sh` with every function lowered from TIR: values of 128 and above through a slice (a loop, an index read, `append`, `concat`), an `Option` payload, a `List`, a record field and a call result, with equality and ordering above 127. The first build printed `-1` for a record field of 255, which led to item 3.
+`scripts/ci/jvm-via-tir/byteslots.l`, run both ways by `jvm-via-tir-e2e.sh` with every function lowered from TIR: values of 128 and above through a slice (a loop, an index read, `append`, `concat`), an `Option` payload, a `List`, a record field and a call result, with equality and ordering above 127. The first build printed `-1` for a record field of 255, which led to item 3.
