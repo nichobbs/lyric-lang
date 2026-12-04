@@ -138,3 +138,6 @@ check_fixture defer "6 of 6" 'body\nsecond deferred\nfirst deferred\ncleanup\n1\
 # `requires:` and `ensures:` clauses as asserts in the body, the postconditions at every way out; the last call violates a
 # precondition and both builds panic with the same message (D977).
 check_fixture contracts "3 of 3" '5\n10\n0\n4\nexit 134\n'
+# `out` and `inout` parameters (a managed pointer read with `ldind`, written with `stind`) and arguments that are locals, parameters
+# and record fields (`ldloca`, `ldarga`, `ldflda`) (D978).
+check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
