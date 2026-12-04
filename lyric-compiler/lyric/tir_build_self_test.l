@@ -2158,6 +2158,58 @@ test "a function builds as a TFnDecl with modes, contracts and its own entry" {
   assertTrue(own, "an entry for the declared function")
 }
 
+test "module values are typed declarations in declaration order (D1035)" {
+  val c = censusOf(
+    "package App\nval LIMIT: Int = 7\npub val BASE: Long = 5i64\nval NEXT = LIMIT + 1\nfunc f(): Int { NEXT }\n"
+  )
+  assertEqualInt(c.pkg.vals.count, 3, "three module values: " + Str.joinList("; ", mapKeys(c.uncovered)))
+  assertEqual(c.pkg.vals[0].name, "LIMIT", "declaration order")
+  assertFalse(c.pkg.vals[0].isConst, "a val")
+  assertTrue(c.pkg.vals[1].isPub, "pub")
+  assertFalse(c.pkg.vals[2].isPub, "not pub")
+  assertTrue(tyEq(c.pkg.vals[1].ty, TPrim(kind = TPLong)), "the declared type")
+  assertTrue(tyEq(c.pkg.vals[2].ty, tyInt()), "the type of the initialiser")
+  assertTrue(tyEq(c.pkg.vals[2].init.ty, tyInt()), "the initialiser has the value's type")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
+}
+
+func isLitAt(e: in TExpr, ty: in Ty, want: in Long): Bool {
+  tyEq(e.ty, ty) and (match e.kind { case XLit(TLInt(n)) -> n == want; case _ -> false })
+}
+
+test "a literal module value is one literal of the declared type (D1035)" {
+  val c = censusOf(
+    "package App\nval N: Long = 5\nval M: Int = -3\nval B: Byte = 200u8\nval D: Double = 1\nval X = -7i64\nval P: Int = (4)\nval W: Long = -9\nfunc f(): Int { 0 }\n"
+  )
+  assertEqualInt(c.pkg.vals.count, 7, "all seven: " + Str.joinList("; ", mapKeys(c.uncovered)))
+  assertTrue(isLitAt(c.pkg.vals[0].init, TPrim(kind = TPLong), 5), "5 as a Long literal")
+  assertTrue(isLitAt(c.pkg.vals[1].init, tyInt(), -3), "-3 folded")
+  assertTrue(isLitAt(c.pkg.vals[2].init, TPrim(kind = TPByte), 200), "200u8 a Byte literal")
+  assertTrue(tyEq(c.pkg.vals[3].init.ty, TPrim(kind = TPDouble)), "1 at Double")
+  assertTrue(isLitAt(c.pkg.vals[4].init, TPrim(kind = TPLong), -7), "-7i64 folded")
+  assertTrue(isLitAt(c.pkg.vals[5].init, tyInt(), 4), "a parenthesised literal")
+  assertTrue(isLitAt(c.pkg.vals[6].init, TPrim(kind = TPLong), -9), "a negated literal widened to Long")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
+}
+
+test "a negated zero float literal keeps its sign (D1035)" {
+  val c = censusOf("package App\nval Z: Double = -0.0\nfunc f(): Int { 0 }\n")
+  assertEqualInt(c.pkg.vals.count, 1, "listed")
+  match c.pkg.vals[0].init.kind {
+    case XLit(TLFloat(x)) -> assertTrue(1.0 / x < 0.0, "the literal is negative zero")
+    case _ -> assertTrue(false, "a float literal")
+  }
+}
+
+test "a destructuring module val is counted, not listed (D1035)" {
+  val c = censusOf("package App\nval (a, b) = (1, 2)\nval c = 3\nfunc f(): Int { c }\n")
+  assertEqualInt(c.pkg.vals.count, 1, "only the single-name val")
+  assertEqual(c.pkg.vals[0].name, "c", "the one listed")
+  assertTrue(c.uncovered.containsKey("a module value that is not one name"), "the pattern is counted")
+}
+
 test "an impl member of a same-file interface builds with the interface's clauses over its own parameter names (D1032)" {
   val c = censusOf(
     "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n    ensures: result >= a\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, x: in Int, y: in Int): Int\n    requires: x >= 0\n  { x / y + x }\n}\n"
