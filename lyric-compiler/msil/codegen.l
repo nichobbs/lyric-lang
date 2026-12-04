@@ -37282,7 +37282,15 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringTrimStart = cctx.tokStringTrimStart,
           stringTrimEnd = cctx.tokStringTrimEnd,
           stringToLower = cctx.tokStringToLower,
-          stringToUpper = cctx.tokStringToUpper
+          stringToUpper = cctx.tokStringToUpper,
+          elemInt = 0x01000000 + cctx.trInt32,
+          elemLong = 0x01000000 + cctx.trInt64,
+          elemDouble = 0x01000000 + cctx.trDouble,
+          elemFloat = 0x01000000 + cctx.trSingle,
+          elemBool = 0x01000000 + cctx.trBoolean,
+          elemChar = 0x01000000 + cctx.trChar,
+          elemByte = 0x01000000 + cctx.trByte,
+          elemString = 0x01000000 + cctx.trString
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
