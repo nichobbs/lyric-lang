@@ -79,6 +79,9 @@ pub record TirTokens {
   elemChar: Int
   elemByte: Int
   elemString: Int
+  /// `Func`N+1::Invoke` and `Action`N::Invoke` of the erased delegate types, by the number of parameters N (0 to 6).
+  funcInvoke: List[Int]
+  actionInvoke: List[Int]
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -575,6 +578,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         }
       }
     }
+    case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
     case TSlice(_) -> match sliceElemTy(env, t) {
       case Some(el) -> Some(value = MArray(elemTy = el))
       case None -> None
@@ -673,6 +677,46 @@ func substAll(ts: in List[MsilType], targs: in List[MsilType]): List[MsilType] {
     res.add(substTypeVars(t, targs))
   }
   res
+}
+
+/// The type of a function value: the delegate the AST lowering builds, every parameter and the result erased to `object`
+/// (docs/52): `System.Action` for `() -> Unit`, `Action`N<object,...>` for a `Unit` result, `Func`N+1<object,...>` otherwise.
+/// `None` for an async function, one with an `out` or `inout` parameter, and one that never returns.
+func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync: in Bool): Option[MsilType] {
+  if isAsync or ps.count > 6 {
+    return None
+  }
+  for p in ps {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return None
+    }
+    match msilTyOf(env, p.ty) {
+      case Some(MVoid) -> return None
+      case Some(_) -> ()
+      case None -> return None
+    }
+  }
+  match ret {
+    case TNever -> return None
+    case _ -> ()
+  }
+  val objs: List[MsilType] = newList()
+  for _p in ps {
+    objs.add(MObject)
+  }
+  match msilTyOf(env, ret) {
+    case Some(MVoid) -> if ps.count == 0 {
+      Some(value = MClass(className = "System.Action"))
+    } else {
+      Some(value = MGenericInstByName(headFqn = "System.Action`" + toString(ps.count), typeArgs = objs))
+    }
+    case Some(_) -> {
+      objs.add(MObject)
+      Some(value = MGenericInstByName(headFqn = "System.Func`" + toString(ps.count + 1), typeArgs = objs))
+    }
+    case None -> None
+  }
 }
 
 /// The element type of a `slice[T]`, which is a genuine CLI array `T[]` for a scalar or `String` element (docs/09, #2539, D976).
@@ -1957,7 +2001,90 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case None -> fail(c, "a call of an interface method the code generator does not know: " + keyOfSym(c, method))
       }
     }
+    case Indirect(fnValue) -> lowerIndirectCall(c, e, fnValue, args)
     case _ -> fail(c, "a call of this kind")
+  }
+}
+
+/// The box instruction of a value of MSIL type `t` stored as `object` (a reference needs none), or a failure.
+func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
+  match t {
+    case MInt -> emit(c, MBox(typeToken = c.env.tokens.elemInt))
+    case MLong -> emit(c, MBox(typeToken = c.env.tokens.elemLong))
+    case MDouble -> emit(c, MBox(typeToken = c.env.tokens.elemDouble))
+    case MFloat -> emit(c, MBox(typeToken = c.env.tokens.elemFloat))
+    case MBool -> emit(c, MBox(typeToken = c.env.tokens.elemBool))
+    case MChar -> emit(c, MBox(typeToken = c.env.tokens.elemChar))
+    case MByte -> emit(c, MBox(typeToken = c.env.tokens.elemByte))
+    case MString -> ()
+    case MClass(_) -> ()
+    case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
+  }
+}
+
+/// The `object` on the stack as a value of MSIL type `t`.
+func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
+  match t {
+    case MInt -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemInt))
+    case MLong -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemLong))
+    case MDouble -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemDouble))
+    case MFloat -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemFloat))
+    case MBool -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemBool))
+    case MChar -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemChar))
+    case MByte -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemByte))
+    case MString -> emit(c, MCastclass(typeToken = c.env.tokens.elemString))
+    case MClass(cn) -> emit(c, MCastclassByName(className = cn))
+    case _ -> fail(c, "a function result of type " + msilTypeKey(t))
+  }
+}
+
+/// A call through a function value (D979): the delegate, then each argument boxed as `object`, then `Invoke`; a result is
+/// `object` and is unboxed (or cast) to the type the TIR gives the call.  A `Unit` function is an `Action` and leaves nothing.
+func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List[TArg]): Unit {
+  val ps = match fnValue.ty {
+    case TFunc(ps, _, _) -> ps
+    case _ -> {
+      fail(c, "a call through a value of type " + showTy(c, fnValue.ty))
+      return
+    }
+  }
+  match msilTyOf(c.env, fnValue.ty) {
+    case Some(_) -> ()
+    case None -> {
+      fail(c, "a call through a function value of type " + showTy(c, fnValue.ty))
+      return
+    }
+  }
+  if ps.count != args.count {
+    fail(c, "a call through a function value with defaulted or omitted arguments")
+    return
+  }
+  lowerExpr(c, fnValue)
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExprAhead(c, v, ai + 1)
+        match msilTyOf(c.env, v.ty) {
+          case Some(mt) -> emitBoxForErased(c, mt)
+          case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+        }
+      }
+      case _ -> fail(c, "an out or inout argument of a function value")
+    }
+    ai = ai + 1
+  }
+  val unitResult = match msilTyOf(c.env, e.ty) {
+    case Some(MVoid) -> true
+    case _ -> false
+  }
+  val tok = if unitResult { c.env.tokens.actionInvoke[ps.count] } else { c.env.tokens.funcInvoke[ps.count] }
+  emit(c, MCallvirt(methodToken = tok))
+  if not unitResult {
+    match msilTyOf(c.env, e.ty) {
+      case Some(rt) -> emitUnboxFromErased(c, rt)
+      case None -> fail(c, "a call result of type " + showTy(c, e.ty))
+    }
   }
 }
 
