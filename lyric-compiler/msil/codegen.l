@@ -938,6 +938,10 @@ pub record CodegenCtx {
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
+  /// A union (by class) to one of its registered cases, for the TIR lowering (D972); rebuilt when `caseParentUnion` has
+  /// grown (`tirUnionIndexSize` holds the size it was built at).
+  tirUnionIndex: Map[String, String] = newMap()
+  tirUnionIndexSize: List[Int] = newList()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -37266,7 +37270,19 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           invariantCulture = cctx.tokInvariantCulture,
           doubleToStringInv = cctx.tokDoubleToStringInv,
           singleToStringInv = cctx.tokSingleToStringInv,
-          stringGetLength = cctx.tokStringGetLength
+          stringGetLength = cctx.tokStringGetLength,
+          stringSubstring = cctx.tokStringSubstring,
+          stringSubstring1 = cctx.tokStringSubstring1,
+          stringContains = cctx.tokStringContains,
+          stringStartsWith = cctx.tokStringStartsWith,
+          stringEndsWith = cctx.tokStringEndsWith,
+          stringIndexOf = cctx.tokStringIndexOf,
+          stringReplace = cctx.tokStringReplace,
+          stringTrim = cctx.tokStringTrim,
+          stringTrimStart = cctx.tokStringTrimStart,
+          stringTrimEnd = cctx.tokStringTrimEnd,
+          stringToLower = cctx.tokStringToLower,
+          stringToUpper = cctx.tokStringToUpper
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
@@ -37279,6 +37295,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
+        optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         externOf = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
@@ -37349,25 +37367,32 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         TirLower.ExNone
                       }
                     }
-                    case None -> if isExternUnionMsil(cctx, className) {
-                      TirLower.ExUnion(className = className)
+                    case None -> if isExternEnumMsil(cctx, tn.pkg, tn.name) {
+                      TirLower.ExEnum
                     } else {
-                      // A module-level `val`: an inlined literal, or a static field of the package's class.
-                      val constKey = tn.pkg + "/" + tn.name
-                      val staticKey = tn.pkg + "." + tn.name
-                      match mapGet(cctx.constValues, constKey) {
-                        case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
-                        case None -> match mapGet(cctx.staticValTokens, staticKey) {
-                          case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
-                            case Some(mt) -> TirLower.ExGlobal(
-                              inlined = 0,
-                              isInlined = false,
-                              token = tok,
-                              ty = mt
-                            )
-                            case None -> TirLower.ExNone
+                      match genericUnionLayoutMsil(cctx, className) {
+                        case Some(g) -> TirLower.ExGenericUnion(layout = g)
+                        case None -> if isExternUnionMsil(cctx, className) {
+                          TirLower.ExUnion(className = className)
+                        } else {
+                          // A module-level `val`: an inlined literal, or a static field of the package's class.
+                          val constKey = tn.pkg + "/" + tn.name
+                          val staticKey = tn.pkg + "." + tn.name
+                          match mapGet(cctx.constValues, constKey) {
+                            case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
+                            case None -> match mapGet(cctx.staticValTokens, staticKey) {
+                              case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
+                                case Some(mt) -> TirLower.ExGlobal(
+                                  inlined = 0,
+                                  isInlined = false,
+                                  token = tok,
+                                  ty = mt
+                                )
+                                case None -> TirLower.ExNone
+                              }
+                              case None -> TirLower.ExNone
+                            }
                           }
-                          case None -> TirLower.ExNone
                         }
                       }
                     }
@@ -37421,18 +37446,128 @@ func tirTryRecordMethodMsil(
   }
 }
 
+/// Whether `pkg::name` is an enum registered by the code generator (an `Int` ordinal at run time).
+func isExternEnumMsil(cctx: in CodegenCtx, pkg: in String, name: in String): Bool {
+  match mapGet(cctx.enumTypeDeclarers, name) {
+    case Some(pkgs) -> pkgs.contains(pkg)
+    case None -> false
+  }
+}
+
+/// The union (by class) to one of its registered cases, for every case `caseParentUnion` holds.
+func unionCaseIndexMsil(cctx: in CodegenCtx): Map[String, String] {
+  val n = mapSize(cctx.caseParentUnion)
+  if cctx.tirUnionIndexSize.count == 0 {
+    cctx.tirUnionIndexSize.add(-1)
+  }
+  if cctx.tirUnionIndexSize[0] != n {
+    for ck in mapKeys(cctx.caseParentUnion) {
+      match mapGet(cctx.caseParentUnion, ck) {
+        case Some(u) -> if not cctx.tirUnionIndex.containsKey(u) { cctx.tirUnionIndex.add(u, ck) }
+        case None -> ()
+      }
+    }
+    cctx.tirUnionIndexSize[0] = n
+  }
+  cctx.tirUnionIndex
+}
+
 /// Whether `className` is a non-generic union the code generator emitted (some registered case names it as its parent).
 func isExternUnionMsil(cctx: in CodegenCtx, className: in String): Bool {
   if cctx.genericTypeArity.containsKey(className) {
     return false
   }
-  for ck in mapKeys(cctx.caseParentUnion) {
-    match mapGet(cctx.caseParentUnion, ck) {
-      case Some(u) -> if u == className { return true }
-      case None -> ()
+  unionCaseIndexMsil(cctx).containsKey(className) and genericUnionLayoutMsil(cctx, className).isNone()
+}
+
+/// The package of the class `fqn`: everything before its last dot.
+func classPackageMsil(fqn: in String): String {
+  val d = String.lastIndexOfRaw(fqn, ".")
+  if d < 0 {
+    ""
+  } else {
+    fqn.substring(0, d)
+  }
+}
+
+/// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
+/// by name, registered in `genericTypeArity`), or of the standard library (a generic type of another assembly reached
+/// through its TypeRef, registered with `caseTypeParamCount` on its cases).
+func genericUnionLayoutMsil(cctx: in CodegenCtx, unionFqn: in String): Option[TirLower.TirGenericUnion] {
+  match mapGet(unionCaseIndexMsil(cctx), unionFqn) {
+    case None -> None
+    case Some(caseFqn) -> match mapGet(cctx.genericTypeArity, unionFqn) {
+      case Some(n) -> Some(
+        value = TirLower.TirGenericUnion(
+          className = unionFqn,
+          arity = n,
+          byName = true,
+          unionRef = 0
+        )
+      )
+      case None -> match mapGet(cctx.caseTypeParamCount, caseFqn) {
+        case Some(n) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(unionFqn) + "/" + unionFqn) {
+          case Some(row) -> Some(
+            value = TirLower.TirGenericUnion(
+              className = unionFqn,
+              arity = n,
+              byName = false,
+              unionRef = tdrTypeRef(row)
+            )
+          )
+          case None -> None
+        }
+        case None -> None
+      }
     }
   }
-  false
+}
+
+/// The layout of the case `caseFqn` of the generic union `unionFqn`, with the constructor parameters as the producer
+/// declared them and the declared field names.
+func genericCaseLayoutMsil(
+  cctx: in CodegenCtx, unionFqn: in String, caseFqn: in String
+): Option[TirLower.TirGenericCase] {
+  val g = match genericUnionLayoutMsil(cctx, unionFqn) { case Some(g) -> g; case None -> return None }
+  val ps = match mapGet(cctx.genericCtorParams, caseFqn) { case Some(ps) -> ps; case None -> return None }
+  val names: List[String] = newList()
+  var i = 0
+  while i < ps.count {
+    match mapGet(cctx.fieldDeclaredNames, caseFqn + "/field" + toString(i)) {
+      case Some(nm) -> names.add(nm)
+      case None -> return None
+    }
+    i = i + 1
+  }
+  match mapGet(cctx.caseTypeParamCount, caseFqn) {
+    case Some(_) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(caseFqn) + "/" + caseFqn) {
+      case Some(row) -> Some(
+        value = TirLower.TirGenericCase(
+          className = caseFqn,
+          owner = g,
+          byName = false,
+          caseRow = row,
+          ctorParams = ps,
+          fieldNames = names
+        )
+      )
+      case None -> None
+    }
+    case None -> if cctx.genericTypeArity.containsKey(caseFqn) {
+      Some(
+        value = TirLower.TirGenericCase(
+          className = caseFqn,
+          owner = g,
+          byName = true,
+          caseRow = 0,
+          ctorParams = ps,
+          fieldNames = names
+        )
+      )
+    } else {
+      None
+    }
+  }
 }
 
 /// The case `key` (`Pkg::Union::Case`) of a non-generic union of another package, as the code generator laid it out.
@@ -37449,8 +37584,28 @@ func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   }
   val unionFqn = pkg + "." + rest.substring(0, m)
   val caseName = rest.substring(m + 2, rest.length - m - 2)
+  match mapGet(cctx.enumCaseOrdinalsByPkgType, pkg + "::" + rest.substring(0, m) + "." + caseName) {
+    case Some(o) -> return TirLower.ExEnumCase(ordinal = o)
+    case None -> ()
+  }
   val caseFqn = unionFqn + "_" + caseName
-  if String.indexOfRaw(caseName, "::") >= 0 or String.indexOfRaw(caseName, "(") >= 0 or cctx.genericTypeArity.containsKey(unionFqn) {
+  if String.indexOfRaw(caseName, "::") >= 0 or String.indexOfRaw(caseName, "(") >= 0 {
+    return TirLower.ExNone
+  }
+  if genericUnionLayoutMsil(cctx, unionFqn).isSome() {
+    return match mapGet(cctx.caseParentUnion, caseFqn) {
+      case Some(parent) -> if parent == unionFqn {
+        match genericCaseLayoutMsil(cctx, unionFqn, caseFqn) {
+          case Some(gc) -> TirLower.ExGenericCase(layout = gc)
+          case None -> TirLower.ExNone
+        }
+      } else {
+        TirLower.ExNone
+      }
+      case None -> TirLower.ExNone
+    }
+  }
+  if cctx.genericTypeArity.containsKey(unionFqn) {
     return TirLower.ExNone
   }
   match mapGet(cctx.caseParentUnion, caseFqn) {
