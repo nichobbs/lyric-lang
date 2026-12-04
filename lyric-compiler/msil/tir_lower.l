@@ -675,7 +675,6 @@ func substAll(ts: in List[MsilType], targs: in List[MsilType]): List[MsilType] {
   res
 }
 
-/// The element type of a host `List[T]` (`System.Collections.Generic.List`1`), when `T` has an MSIL type that is not `Unit`.
 /// The element type of a `slice[T]`, which is a genuine CLI array `T[]` for a scalar or `String` element (docs/09, #2539, D976).
 /// A slice of any other element type keeps the AST lowering's erased `List`-backed form and is not lowered.
 func sliceElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
@@ -723,6 +722,7 @@ func emitSliceLdelem(c: in LCtx, el: in MsilType): Unit {
   }
 }
 
+/// The element type of a host `List[T]` (`System.Collections.Generic.List`1`), when `T` has an MSIL type that is not `Unit`.
 func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TExtern(host) -> {
@@ -853,6 +853,7 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
     case TLInt(v) -> match e.ty {
       case TPrim(TPInt) -> emit(c, MLdcI4(v = v.toInt()))
       case TPrim(TPLong) -> emit(c, MLdcI8(v = v))
+      // The checker has rejected a `Byte` literal outside 0..255 (D976).
       case TPrim(TPByte) -> emit(c, MLdcI4(v = v.toInt()))
       case _ -> fail(c, "an integer literal of type " + showTy(c, e.ty))
     }
@@ -3260,6 +3261,8 @@ func lowerSliceLit(c: in LCtx, el: in MsilType, elems: in List[TExpr]): Unit {
     emit(c, MDup)
     emit(c, MLdcI4(v = i))
     lowerElem(c, el, v, 3)
+    // `stelem.i2` and `stelem.i1` pair with the `ldelem.u2` and `ldelem.u1` of `emitSliceLdelem`; a slice is never written
+    // through (docs/01 section 2), so a literal is the only store.
     match el {
       case MChar -> emit(c, MStelemI2)
       case MBool -> emit(c, MStelemI1)
