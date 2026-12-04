@@ -261,9 +261,10 @@ pub func eraseBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
     for f in pb.pkg.funcs {
       fns.add(eraseFn(entries, nn, f))
     }
+    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> eraseFn(entries, nn, f) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls),
+        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

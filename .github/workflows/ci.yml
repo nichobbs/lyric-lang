@@ -34,9 +34,14 @@ permissions:
 # whichever run actually needs to report a status. Group by PR number
 # when this is a pull_request event, falling back to the ref for push
 # events (mirrors the pattern already used by book.yml/claude-rebase.yml).
+# A push to main is never cancelled: it is the full-suite run (see the
+# full_suite output of the build job), so cancelling it for the next merge
+# would mean the full suite never completes while merges keep landing. GitHub
+# keeps at most one pending run per group, so a burst of merges collapses to
+# the run in flight plus the newest.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Runner pools (self-hosted opt-in).  The eleven long-running jobs
 # (compiler-self-tests-core, compiler-self-tests-dotnet-a/-b,
@@ -109,6 +114,7 @@ jobs:
       has_msil_changes: ${{ steps.changes.outputs.has_msil_changes }}
       has_jvm_changes: ${{ steps.changes.outputs.has_jvm_changes }}
       has_native_changes: ${{ steps.changes.outputs.has_native_changes }}
+      full_suite: ${{ steps.changes.outputs.full_suite }}
       ecosystem_run_map: ${{ steps.changes.outputs.run_map }}
     permissions:
       contents: read
@@ -139,6 +145,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          FULL_SUITE: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: bash scripts/ci/detect-code-changes.sh
       # Guardrail for #733: PR #687 gutted `_kernel/net/*.l` files in
       # eight ecosystem libraries; the lint blocks new stubs from
@@ -850,7 +857,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-    if: needs.build.outputs.has_code_changes == 'true'
+    if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.full_suite == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ./.github/actions/lyric-test-setup
@@ -3909,7 +3916,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true'
+    if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true' && needs.build.outputs.full_suite == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -6748,7 +6755,7 @@ jobs:
           - id: db
             deps: "logging"
           - id: search
-            deps: "resilience"
+            deps: "resilience conformance"
           - id: web
             deps: "auth resilience ws"
           - id: ws
@@ -6758,7 +6765,7 @@ jobs:
           - id: ui
             deps: "generator-sdk forms auth resilience web ws"
           - id: testing
-            deps: "conformance cache mail storage feature-flags mq session jobs search"
+            deps: "conformance cache mail storage feature-flags mq session jobs search db i18n ws auth resilience"
           - id: game
             deps: ""
           - id: unicode
@@ -6962,6 +6969,10 @@ jobs:
           overall=0
           "$LYRIC_CLI_PATH" test --manifest lyric-search/lyric.toml || overall=$?
           "$LYRIC_CLI_PATH" test --manifest lyric-search/lyric.toml --no-default-features --features meilisearch || overall=$?
+          # Testing.Conformance.Search against both backends over HTTP
+          # (lyric-search/conformance/); builds lyric-search per backend, so it
+          # runs after the two runs above.
+          bash scripts/ci/search-conformance.sh || overall=$?
           exit "$overall"
 
       - name: Run tests (web)
@@ -7037,7 +7048,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    if: needs.build.outputs.has_code_changes == 'true'
+    if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.full_suite == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -8415,6 +8426,37 @@ jobs:
             exit 1
           fi
           echo "All CI jobs passed or were skipped"
+
+  report-red-main:
+    runs-on: ubuntu-latest
+    needs: [build-and-test]
+    if: always() && github.event_name == 'push' && needs.build-and-test.result == 'failure'
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # The push to main runs the full suite, the part a PR skips, so a failure
+      # here is the first signal for a change that merged green. One open issue
+      # at a time: a later red run comments on it instead of opening another.
+      - name: Open or update the red-main issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh label create ci-main-red --repo "$REPO" --color B60205 \
+            --description "CI is red on main" 2>/dev/null || true
+          body="Full-suite CI failed on main at ${SHA}: ${RUN_URL}"
+          existing=$(gh issue list --repo "$REPO" --label ci-main-red --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$REPO" --body "$body"
+          else
+            gh issue create --repo "$REPO" --label ci-main-red \
+              --title "CI is red on main (${SHA:0:7})" --body "$body"
+          fi
 
   promote-pr-if-ready:
     runs-on: ubuntu-latest

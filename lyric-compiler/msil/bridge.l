@@ -111,14 +111,19 @@ func tirUnitOfMsil(
   census: in TirLower.TirCensus,
   file: in SourceFile,
 ): TirLower.TirUnitInput {
+  // `?` becomes a match and an early return (docs/70 section 7.2, D972), as on the other backends.
+  val one: List[TirBuild.PackageBuild] = newList()
+  one.add(pb)
+  val prop = pipePropagateTir(interner, one).pkgs
+  val built = if prop.count == 1 { prop[0] } else { pb }
   TirLower.TirUnitInput(
-    pkg = pb.pkg,
-    names = pb.names,
+    pkg = built.pkg,
+    names = built.names,
     census = census,
     keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
     contractsElaborated = false,
     checkedArith = not hasWrappingArith(file),
-    cases = pb.cases
+    cases = built.cases
   )
 }
 
