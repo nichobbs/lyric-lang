@@ -13748,7 +13748,7 @@ func checkGenericIfaceImpl(ctx: in Ctx, pkg: in String, decl: in ImplDecl): Unit
   match decl.generics {
     case Some(gp) -> {
       // `impl[T, ...] I[...] for R[T, ...]` over a generic record, whose arguments are the impl's own parameters in
-      // order, is laid out per instance of `R` (`genericImplVtable`); any other generic impl names a family of
+      // order, is laid out per instance of `R` (`tirGenericImplVtables`); any other generic impl names a family of
       // instantiations the code generator does not lay out.
       val supported = match genericImplTargetRecord(decl.target) {
         case Some(n) -> implTargetArgsAreParams(decl.target, gp.params) and
