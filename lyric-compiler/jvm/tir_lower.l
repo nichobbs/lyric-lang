@@ -784,8 +784,6 @@ func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
-/// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
-/// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 /// The JVM element type of an `array[N, T]` whose element is a primitive (`Int`, `Long`, `Float`, `Double`, `Byte`, `Bool`, `Char`,
 /// `UInt`, `ULong`, `Nat`), which is the typed Java array of D167; `None` for any other array.
 func primArrayElemOf(t: in Ty): Option[JvmType] {
@@ -802,6 +800,8 @@ func primArrayElemOf(t: in Ty): Option[JvmType] {
   }
 }
 
+/// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
+/// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   // D995: a `Task[T]` handle is an `Object`: a `Future` from a `spawn` in a `scope`, the value itself from one outside.
   if isTaskTy(t) {
@@ -845,11 +845,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
-    // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`,
-    // which this lowering does not cover yet.
+    // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`.
     case TArray(_, _) -> match primArrayElemOf(t) {
       case Some(el) -> Some(value = JArray(elem = el))
-      case None -> None
+      case None -> Some(value = JRef(className = "java/util/ArrayList"))
     }
     // A tuple is an `Object` in a descriptor, an `ArrayList` of boxed elements at runtime (`lowerTuple`).
     case TTuple(_) -> Some(value = objectJvm())
@@ -1225,6 +1224,7 @@ func emitNewCell(c: in LCtx, t: in JvmType): Unit {
     case JInt -> emit(c, LNewarray(typeCode = 10))
     case JLong -> emit(c, LNewarray(typeCode = 11))
     case JRef(cls) -> emit(c, LAnewarray(className = cls))
+    case JArray(_) -> emit(c, LAnewarray(className = typeDescriptor(t)))
     case _ -> fail(c, "a cell of a type with no array form")
   }
 }
@@ -2040,6 +2040,8 @@ func listElemOf(t: in Ty): Option[Ty] {
     } else {
       None
     }
+    // D167: an `array[N, T]` of a non-primitive element is an `ArrayList`, as `List[T]` is.
+    case TArray(_, el) -> match primArrayElemOf(t) { case Some(_) -> None; case None -> Some(value = el) }
     case _ -> None
   }
 }
@@ -2307,6 +2309,55 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
   false
 }
 
+/// The `Int` index of an access to an `array[n, T]`, checked against `0 ..< n`: a panic with the message the AST lowering's
+/// elaborated check has (`index 3 out of range for array[3]`).  A literal inside the range needs no check; the array operand is
+/// already on the stack, which the branches leave as it is.
+func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+  val n = match arrTy {
+    case TArray(len, _) -> match len {
+      case ALKnown(k) -> k
+      case _ -> {
+        fail(c, "an index of an array whose length is not known")
+        return
+      }
+    }
+    case _ -> {
+      fail(c, "an index of " + showTy(c.env, arrTy))
+      return
+    }
+  }
+  match idx.kind {
+    case XLit(TLInt(v)) -> if v >= 0i64 and v < n.toLong() { lowerExpr(c, idx); return }
+    case _ -> ()
+  }
+  lowerExpr(c, idx)
+  val t = allocTemp(c, JInt)
+  emitStore(c, t, JInt)
+  val bad = freshLabel(c)
+  val ok = freshLabel(c)
+  emitLoad(c, t, JInt)
+  emit(c, LIflt(label = bad))
+  emitLoad(c, t, JInt)
+  emit(c, LIconst(v = n))
+  emit(c, LIfIcmplt(label = ok))
+  emit(c, LLabel(name = bad))
+  emit(c, LPushString(s = "index "))
+  emitLoad(c, t, JInt)
+  emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
+  concatStrings(c)
+  emit(c, LPushString(s = " out of range for array[" + toString(n) + "]"))
+  concatStrings(c)
+  val msg = allocTemp(c, stringJvm())
+  emitStore(c, msg, stringJvm())
+  emit(c, LNew(className = "java/lang/RuntimeException"))
+  emit(c, LDup)
+  emitLoad(c, msg, stringJvm())
+  emit(c, LInvokespecial(owner = "java/lang/RuntimeException", name = "<init>", params = [stringJvm()], ret = JVoid))
+  emit(c, LAthrow)
+  emit(c, LLabel(name = ok))
+  emitLoad(c, t, JInt)
+}
+
 /// `recv[idx]`: a `String`'s character, or a `List`'s element as an `Object` (the erasure pass wraps the read).
 func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
   match how {
@@ -2335,14 +2386,30 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
         lowerExpr(c, recv)
-        lowerExpr(c, idx)
+        lowerArrayIndex(c, recv.ty, idx)
         emit(c, arrayLoadInsn(el))
         match el {
           case JByte -> maskUnsignedByte(c)
           case _ -> ()
         }
       }
-      case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
+      case None -> match listElemOf(recv.ty) {
+        case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
+        case Some(_) -> {
+          if not isIntTy(idx.ty) {
+            fail(c, "an array index of type " + showTy(c.env, idx.ty))
+            return
+          }
+          lowerExpr(c, recv)
+          lowerArrayIndex(c, recv.ty, idx)
+          listCall(c, "get", [JInt], objectJvm())
+          // Unlike a `List` read, the builder does not wrap an array read in `CvUnerase`: the element is cast here.
+          match jvmTyOf(c.env, e.ty) {
+            case Some(jt) -> emitUnerase(c, jt)
+            case None -> fail(c, "an element of type " + showTy(c.env, e.ty))
+          }
+        }
+      }
     }
     case IkSlice -> match recv.ty {
       case TSlice(_) -> {
@@ -2464,7 +2531,26 @@ func lowerArrayLit(c: in LCtx, el: in JvmType, elems: in List[TExpr]): Unit {
 /// value copy, as the AST lowering has it).
 func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
   match primArrayElemOf(inner.ty) {
-    case None -> fail(c, "a copy of " + showTy(c.env, inner.ty))
+    case None -> match inner.ty {
+      // An array held as a list is copied shallowly, as native does (`lyric_list_copy`); a nested array would need its
+      // elements copied in turn, which stays on the AST path.
+      case TArray(_, TArray(_, _)) -> fail(c, "a copy of an array of arrays")
+      case TArray(_, _) -> {
+        emit(c, LNew(className = "java/util/ArrayList"))
+        emit(c, LDup)
+        lowerExpr(c, inner)
+        emit(
+          c,
+          LInvokespecial(
+            owner = "java/util/ArrayList",
+            name = "<init>",
+            params = [JRef(className = "java/util/Collection")],
+            ret = JVoid
+          )
+        )
+      }
+      case _ -> fail(c, "a copy of " + showTy(c.env, inner.ty))
+    }
     case Some(el) -> {
       val arr = JArray(elem = el)
       lowerExpr(c, inner)
@@ -2625,6 +2711,7 @@ func refKindOf(t: in JvmType): Option[String] {
     case JFloat -> Some(value = "F")
     case JDouble -> Some(value = "D")
     case JRef(_) -> Some(value = "L")
+    case JArray(_) -> Some(value = "L")
     case _ -> None
   }
 }
@@ -2637,6 +2724,7 @@ func refIfaceOf(t: in JvmType): String {
 func refValueTy(t: in JvmType): JvmType {
   match t {
     case JRef(_) -> objectJvm()
+    case JArray(_) -> objectJvm()
     case _ -> t
   }
 }
@@ -2650,6 +2738,7 @@ func emitRefParamGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
   )
   match elem {
     case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+    case JArray(_) -> emit(c, LCheckcast(className = typeDescriptor(elem)))
     case _ -> ()
   }
 }
@@ -2831,7 +2920,13 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
         lowerExpr(c, vals[0])
         emit(c, LArraylength)
       }
-      case None -> fail(c, "the length of " + showTy(c.env, vals[0].ty))
+      case None -> match listElemOf(vals[0].ty) {
+        case Some(_) -> {
+          lowerExpr(c, vals[0])
+          listCall(c, "size", newList(), JInt)
+        }
+        case None -> fail(c, "the length of " + showTy(c.env, vals[0].ty))
+      }
     }
     return
   }
@@ -2970,6 +3065,27 @@ func lowerRefEquality(c: in LCtx, equal: in Bool): Unit {
   emit(c, LLabel(name = done))
 }
 
+/// The package's `__lyricKeyEq(a, b)` (D172's relation, null-safe: a `List` of `0.0` equals one of `-0.0`, a `NaN` equals itself, as
+/// the AST lowering has it; `Objects.equals` would compare the `Double`s with `Double.equals`), negated for `!=`.
+func lowerHostEquality(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
+  lowerExpr(c, vals[0])
+  lowerExpr(c, vals[1])
+  markHelper(c, keyEqHelperName())
+  emit(
+    c,
+    LInvokestatic(
+      owner = dottedToPath(c.env.pkg),
+      name = keyEqHelperName(),
+      params = [objectJvm(), objectJvm()],
+      ret = JBoolean
+    )
+  )
+  if negate {
+    emit(c, LIconst(v = 1))
+    emit(c, LIxor)
+  }
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
@@ -3008,6 +3124,18 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case _ -> fail(c, "an ordering of enum values")
     }
     return
+  }
+  // `==` and `!=` of two host values is the null-safe `__lyricKeyEq`, as the AST lowering has it (Lyric `==` is value equality).
+  match (vals[0].ty, vals[1].ty, op) {
+    case (TExtern(_), TExtern(_), IoEq) -> {
+      lowerHostEquality(c, vals, false)
+      return
+    }
+    case (TExtern(_), TExtern(_), IoNeq) -> {
+      lowerHostEquality(c, vals, true)
+      return
+    }
+    case _ -> ()
   }
   // A `Byte` is the unsigned 0..255 in an int wherever the lowering produces one (D1024), so a comparison is an `int` comparison.
   match vals[0].ty {
@@ -3167,6 +3295,7 @@ func placeRefClass(
   st.add(loadInsnFor(1, valTy))
   match placeTy {
     case JRef(pc) -> if pc != "java/lang/Object" { st.add(LCheckcast(className = pc)) }
+    case JArray(_) -> st.add(LCheckcast(className = typeDescriptor(placeTy)))
     case _ -> ()
   }
   if accessKind == 0 {
@@ -3198,10 +3327,36 @@ func placeRefClass(
   cls
 }
 
+/// An array element passed by reference is copied into a temporary cell the call writes and stored back into the element when
+/// the call returns (docs/01 section 2.7): the array, the index and the cell are kept in locals until the store-back.
+pub record ElemStoreBack {
+  arrSlot: Int
+  arrTy: JvmType
+  idxSlot: Int
+  cellSlot: Int
+  placeTy: JvmType
+  listForm: Bool
+}
+
+/// Stores the temporary cell of each element passed by reference back into its element.
+func emitElemStoreBacks(c: in LCtx, backs: in List[ElemStoreBack]): Unit {
+  for b in backs {
+    emitLoad(c, b.arrSlot, b.arrTy)
+    emitLoad(c, b.idxSlot, JInt)
+    emitCellGet(c, b.cellSlot, b.placeTy)
+    if b.listForm {
+      listCall(c, "set", [JInt, objectJvm()], objectJvm())
+      emit(c, LPop)
+    } else {
+      emit(c, arrayStoreInsn(b.placeTy))
+    }
+  }
+}
+
 /// Pushes the reference to the place of an `out` or `inout` argument, an object implementing `paramTy`: the callee reads
 /// and writes the place itself.  A local passed by reference lives in a cell (`byRefLocalsOf`), a field is reached through
 /// its record, and a parameter that is itself by reference is passed on as it is.
-func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType): Unit {
+func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in List[ElemStoreBack]): Unit {
   val placeTy = match jvmTyOf(c.env, pl.ty) {
     case Some(t) -> t
     case None -> {
@@ -3259,7 +3414,75 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType): Unit {
       emit(c, LInvokespecial(owner = cls, name = "<init>", params = [recvTy], ret = JVoid))
     }
     case PlGlobal(_) -> fail(c, "a global passed by reference")
-    case PlIndex(_, _, _) -> fail(c, "an element passed by reference")
+    case PlIndex(recv, idx, how) -> {
+      if not isIntTy(idx.ty) {
+        fail(c, "an array index of type " + showTy(c.env, idx.ty))
+        return
+      }
+      val form: Option[(JvmType, Bool)] = match (how, primArrayElemOf(recv.ty)) {
+        case (IkArray, Some(el)) -> if typeDescriptor(el) == typeDescriptor(placeTy) {
+          Some(value = (JArray(elem = el), false))
+        } else {
+          None
+        }
+        case (IkArray, None) -> match (listElemOf(recv.ty), placeTy) {
+          case (Some(_), JRef(_)) -> Some(
+            value = (
+              JRef(
+                className = "java/util/ArrayList"
+              ),
+              true
+            )
+          )
+          case _ -> None
+        }
+        case _ -> None
+      }
+      match form {
+        case None -> fail(c, "an element of " + showTy(c.env, recv.ty) + " passed by reference")
+        case Some((arrTy, listForm)) -> {
+          val arrSlot = allocTemp(c, arrTy)
+          lowerExpr(c, recv)
+          emitStore(c, arrSlot, arrTy)
+          val idxSlot = allocTemp(c, JInt)
+          lowerArrayIndex(c, recv.ty, idx)
+          emitStore(c, idxSlot, JInt)
+          val cellTy = JArray(elem = placeTy)
+          val cellSlot = allocTemp(c, cellTy)
+          emitNewCell(c, placeTy)
+          emitStore(c, cellSlot, cellTy)
+          emit(c, LAload(slot = cellSlot))
+          emit(c, LIconst(v = 0))
+          emitLoad(c, arrSlot, arrTy)
+          emitLoad(c, idxSlot, JInt)
+          if listForm {
+            listCall(c, "get", [JInt], objectJvm())
+            match placeTy {
+              case JRef(pc) -> if pc != "java/lang/Object" { emit(c, LCheckcast(className = pc)) }
+              case _ -> ()
+            }
+          } else {
+            emit(c, arrayLoadInsn(placeTy))
+          }
+          emit(c, arrayStoreInsn(placeTy))
+          backs.add(
+            ElemStoreBack(
+              arrSlot = arrSlot,
+              arrTy = arrTy,
+              idxSlot = idxSlot,
+              cellSlot = cellSlot,
+              placeTy = placeTy,
+              listForm = listForm
+            )
+          )
+          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy)
+          emit(c, LNew(className = cls))
+          emit(c, LDup)
+          emit(c, LAload(slot = cellSlot))
+          emit(c, LInvokespecial(owner = cls, name = "<init>", params = [cellTy], ret = JVoid))
+        }
+      }
+    }
   }
 }
 
@@ -3787,6 +4010,48 @@ func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
   }
 }
 
+/// `mapGet(map, key)`: `Some(value)` when the key is present, `None` otherwise, as the AST lowering has it (the generic function's
+/// own body reads the map through a host call with an `out` argument).  The map and the boxed key wait in locals so the stack is
+/// empty at the branch targets.
+func lowerMapGet(c: in LCtx, args: in List[TArg]): Unit {
+  val mapV = match args[0] { case TArgIn(v) -> v; case _ -> { fail(c, "an out or inout map"); return } }
+  val keyV = match args[1] { case TArgIn(v) -> v; case _ -> { fail(c, "an out or inout key"); return } }
+  if not isMapTy(mapV.ty) {
+    fail(c, "a mapGet of " + showTy(c.env, mapV.ty))
+    return
+  }
+  val hm = JRef(className = "java/util/HashMap")
+  val mSlot = allocTemp(c, hm)
+  lowerExpr(c, mapV)
+  emitStore(c, mSlot, hm)
+  val kSlot = allocTemp(c, objectJvm())
+  lowerBoxed(c, keyV)
+  emitStore(c, kSlot, objectJvm())
+  val opt = JRef(className = "Std/Core/Option")
+  val rSlot = allocTemp(c, opt)
+  val noneL = freshLabel(c)
+  val doneL = freshLabel(c)
+  emitLoad(c, mSlot, hm)
+  emitLoad(c, kSlot, objectJvm())
+  mapCall(c, "containsKey", objectParams(1), JBoolean)
+  emit(c, LIfeq(label = noneL))
+  emit(c, LNew(className = "Std/Core/Option$Some"))
+  emit(c, LDup)
+  emitLoad(c, mSlot, hm)
+  emitLoad(c, kSlot, objectJvm())
+  mapCall(c, "get", objectParams(1), objectJvm())
+  emit(c, LInvokespecial(owner = "Std/Core/Option$Some", name = "<init>", params = objectParams(1), ret = JVoid))
+  emitStore(c, rSlot, opt)
+  emit(c, LGoto(label = doneL))
+  emit(c, LLabel(name = noneL))
+  emit(c, LNew(className = "Std/Core/Option$None"))
+  emit(c, LDup)
+  emit(c, LInvokespecial(owner = "Std/Core/Option$None", name = "<init>", params = newList(), ret = JVoid))
+  emitStore(c, rSlot, opt)
+  emit(c, LLabel(name = doneL))
+  emitLoad(c, rSlot, opt)
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -3805,6 +4070,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if args.count == 2 and isStdFn(c, sym, "Std.Collections", "mapGet") {
+        lowerMapGet(c, args)
         return
       }
       if args.count == 1 and isStdFn(c, sym, "Std.CollectionsHost", "newListWithCapacity") {
@@ -3842,6 +4111,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             return
           }
           var ai = 0
+          val backs: List[ElemStoreBack] = newList()
           for a in args {
             match a {
               case TArgIn(v) -> {
@@ -3872,12 +4142,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                 }
               }
               case TArgOut(pl) -> if ai >= skip {
-                lowerPlaceRef(c, pl, cl.params[ai - skip])
+                lowerPlaceRef(c, pl, cl.params[ai - skip], backs)
               } else {
                 fail(c, "an out or inout receiver")
               }
               case TArgInout(pl) -> if ai >= skip {
-                lowerPlaceRef(c, pl, cl.params[ai - skip])
+                lowerPlaceRef(c, pl, cl.params[ai - skip], backs)
               } else {
                 fail(c, "an out or inout receiver")
               }
@@ -3890,6 +4160,20 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
           adaptCallResult(c, e, cl.ret)
+          if backs.count > 0 {
+            match exprJvmTy(c, e) {
+              case Some(rt) -> match rt {
+                case JVoid -> emitElemStoreBacks(c, backs)
+                case _ -> {
+                  val keep = allocTemp(c, rt)
+                  emitStore(c, keep, rt)
+                  emitElemStoreBacks(c, backs)
+                  emitLoad(c, keep, rt)
+                }
+              }
+              case None -> fail(c, "a result of type " + showTy(c.env, e.ty) + " of a call with element places")
+            }
+          }
         }
       }
     }
@@ -4224,20 +4508,21 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     fail(c, "a field read outside the layout")
     return
   }
-  // A primitive `array[N, T]` read from a field the layout declares as a reference (a generic record's `array[2, T]` is an
-  // `ArrayList` there, D167) is not the typed array its type says: that read stays on the AST path.
-  match (info.fields[f.index].ty, jvmTyOf(c.env, e.ty)) {
-    case (JRef(_), Some(JArray(el))) -> match el {
-      case JRef(_) -> ()
-      case _ -> {
-        fail(c, "a primitive array read from a field of a generic type")
-        return
+  val layoutTy = info.fields[f.index].ty
+  match exprJvmTy(c, e) {
+    case Some(nodeTy) -> if typeDescriptor(nodeTy) != typeDescriptor(layoutTy) {
+      match nodeTy {
+        case JArray(_) -> {
+          fail(c, "an array field of a generic record read at another layout")
+          return
+        }
+        case _ -> ()
       }
     }
-    case _ -> ()
+    case None -> ()
   }
   lowerRecordRecv(c, recv, info)
-  emitGetfieldMasked(c, info.cls, f.name, info.fields[f.index].ty)
+  emit(c, LGetfield(owner = info.cls, name = f.name, t = layoutTy))
 }
 
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
@@ -4265,6 +4550,12 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
     match mapGet(updated, i) {
       case Some(sl) -> slots.add(sl)
       case None -> {
+        // An `array[N, T]` of a non-primitive element is an `ArrayList`, which the layout cannot tell from a `List`: a copy of
+        // such a field stays on the AST path.  A typed primitive array is copied below.
+        match fld.ty {
+          case JRef(cls) -> if cls == "java/util/ArrayList" { fail(c, "a copy of a record with an array field") }
+          case _ -> ()
+        }
         emitLoad(c, baseSlot, baseTy)
         emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
         // A fixed array has value semantics: the copy holds its own array, not the original's.
@@ -4292,14 +4583,37 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
 }
 
 /// `recv.field = value`: the receiver is on the stack before the value, as `putfield` wants.
-func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr): Unit {
-  match op {
-    case AkSet -> ()
-    case _ -> {
-      fail(c, "a compound assignment to a field")
-      return
+/// The current value of a place is on the stack: applies `op` with `value` (`s += "x"` is the concatenation, a number's is its
+/// arithmetic with the overflow check).
+func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TExpr): Unit {
+  if isStringTy(placeTy) {
+    match op {
+      case AkAdd -> if isStringTy(value.ty) {
+        lowerExpr(c, value)
+        concatStrings(c)
+      } else {
+        fail(c, "a String compound assignment with an operand of type " + showTy(c.env, value.ty))
+      }
+      case _ -> fail(c, "a compound assignment on String")
     }
+    return
   }
+  val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
+  requireSameTy(c, value.ty, placeTy, "a compound assignment")
+  lowerExpr(c, value)
+  val aop = match op {
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case _ -> IoMod
+  }
+  lowerArithOp(c, k, aop)
+}
+
+func lowerFieldAssign(
+  c: in LCtx, recv: in TExpr, f: in FieldRef, placeTy: in Ty, op: in AssignKind, value: in TExpr
+): Unit {
   val info = match recordOf(c, recv.ty, "a field assignment") { case Some(i) -> i; case None -> return }
   if f.index < 0 or f.index >= info.fields.count {
     fail(c, "a field assignment outside the layout")
@@ -4307,6 +4621,26 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
   }
   val slotTy = info.fields[f.index].ty
   lowerRecordRecv(c, recv, info)
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      match jvmTyOf(c.env, placeTy) {
+        case Some(pt) -> if typeDescriptor(pt) != typeDescriptor(slotTy) {
+          fail(c, "a compound assignment to a field whose layout type is not its type")
+          return
+        }
+        case None -> {
+          fail(c, "a compound assignment to a field of type " + showTy(c.env, placeTy))
+          return
+        }
+      }
+      emit(c, LDup)
+      emit(c, LGetfield(owner = info.cls, name = f.name, t = slotTy))
+      lowerCompoundOp(c, placeTy, op, value)
+      emit(c, LPutfield(owner = info.cls, name = f.name, t = slotTy))
+      return
+    }
+  }
   match exprJvmTy(c, value) {
     case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
     case Some(vt) -> {
@@ -4581,6 +4915,44 @@ func popValue(c: in LCtx, t: in Ty): Unit {
   }
 }
 
+/// `a[i] op= v` of a typed primitive array: the array and the checked index are evaluated once, into locals.
+func lowerArrayCompound(
+  c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+): Unit {
+  val el = match primArrayElemOf(recv.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "a compound assignment to an element of " + showTy(c.env, recv.ty))
+      return
+    }
+  }
+  if not isIntTy(idx.ty) {
+    fail(c, "an array index of type " + showTy(c.env, idx.ty))
+    return
+  }
+  match el {
+    case JByte -> {
+      fail(c, "a compound assignment to a Byte element")
+      return
+    }
+    case _ -> ()
+  }
+  val arrTy = JArray(elem = el)
+  val arrSlot = allocTemp(c, arrTy)
+  lowerExpr(c, recv)
+  emitStore(c, arrSlot, arrTy)
+  val idxSlot = allocTemp(c, JInt)
+  lowerArrayIndex(c, recv.ty, idx)
+  emitStore(c, idxSlot, JInt)
+  emitLoad(c, arrSlot, arrTy)
+  emitLoad(c, idxSlot, JInt)
+  emitLoad(c, arrSlot, arrTy)
+  emitLoad(c, idxSlot, JInt)
+  emit(c, arrayLoadInsn(el))
+  lowerCompoundOp(c, place.ty, op, value)
+  emit(c, arrayStoreInsn(el))
+}
+
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   match place.kind {
     case PlLocal(l) -> {
@@ -4640,21 +5012,12 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           lowerExpr(c, value)
         }
         case _ -> {
-          val k = match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
           if inCell {
             emitCellGet(c, slot, t)
           } else {
             emitLoad(c, slot, t)
           }
-          lowerExpr(c, value)
-          val aop = match op {
-            case AkAdd -> IoAdd
-            case AkSub -> IoSub
-            case AkMul -> IoMul
-            case AkDiv -> IoDiv
-            case _ -> IoMod
-          }
-          lowerArithOp(c, k, aop)
+          lowerCompoundOp(c, place.ty, op, value)
         }
       }
       if inCell {
@@ -4663,7 +5026,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         emitStore(c, slot, t)
       }
     }
-    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
+    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, place.ty, op, value)
     case PlIndex(recv, idx, how) -> match (how, op) {
       case (IkList, AkSet) -> match listElemOf(recv.ty) {
         case Some(_) -> {
@@ -4682,6 +5045,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             showTy(c.env, recv.ty)
         )
       }
+      case (IkArray, AkAdd) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkSub) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkMul) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkDiv) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkMod) -> lowerArrayCompound(c, place, recv, idx, op, value)
       case (IkArray, AkSet) -> match primArrayElemOf(recv.ty) {
         case Some(el) -> {
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
@@ -4690,15 +5058,29 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             return
           }
           lowerExpr(c, recv)
-          lowerExpr(c, idx)
+          lowerArrayIndex(c, recv.ty, idx)
           lowerArrayElem(c, value)
           emit(c, arrayStoreInsn(el))
         }
-        case None -> fail(
-          c,
-          "an assignment to an index of " +
-            showTy(c.env, recv.ty)
-        )
+        case None -> match listElemOf(recv.ty) {
+          case None -> fail(
+            c,
+            "an assignment to an index of " +
+              showTy(c.env, recv.ty)
+          )
+          case Some(_) -> {
+            requireSameTy(c, value.ty, place.ty, "an array element assignment")
+            if not isIntTy(idx.ty) {
+              fail(c, "an array index of type " + showTy(c.env, idx.ty))
+              return
+            }
+            lowerExpr(c, recv)
+            lowerArrayIndex(c, recv.ty, idx)
+            lowerBoxed(c, value)
+            listCall(c, "set", [JInt, objectJvm()], objectJvm())
+            emit(c, LPop)
+          }
+        }
       }
       case (IkMap, AkSet) -> if isMapTy(recv.ty) {
         lowerExpr(c, recv)
@@ -5791,14 +6173,11 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         body
       )
       case _ -> match iter.ty {
-        case TArray(_, elem) -> lowerForPrimArray(
-          c,
-          label,
-          pat,
-          iter,
-          elem,
-          body
-        )
+        case TArray(_, elem) -> if isSome(primArrayElemOf(iter.ty)) {
+          lowerForPrimArray(c, label, pat, iter, elem, body)
+        } else {
+          lowerForList(c, label, pat, iter, elem, body)
+        }
         case TSlice(elem) -> lowerForSlice(
           c,
           label,
