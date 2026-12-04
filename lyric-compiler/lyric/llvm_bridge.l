@@ -2363,7 +2363,6 @@ pub func compileProjectToNativeWithShape(
     }
   }
   val noSites: Map[String, String] = newMap()
-  val noTir: List[LlvmTir.TirUnitInput] = newList()
   val units: List[CodegenUnit] = newList()
   if mainOwnIdx >= 0 {
     units.add(
@@ -2389,7 +2388,7 @@ pub func compileProjectToNativeWithShape(
           ownCallArities[uoi],
           prunedPkg[uoi],
           if prunedPkg[uoi] { noSites } else { ownCallees[uoi] },
-          if prunedPkg[uoi] { noTir } else { ownTir[uoi] }
+          ownTir[uoi]
         )
       )
     }
