@@ -2953,12 +2953,34 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       )
       case _ -> match iter.ty {
         case TSlice(_) -> match sliceElemTy(c.env, iter.ty) {
-          case Some(el) -> lowerForSlice(c, label, pat, iter, el, body)
-          case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+          case Some(el) -> lowerForSlice(
+            c,
+            label,
+            pat,
+            iter,
+            el,
+            body
+          )
+          case None -> fail(
+            c,
+            "a for loop over " +
+              showTy(c, iter.ty)
+          )
         }
         case _ -> match listElemTy(c.env, iter.ty) {
-          case Some(el) -> lowerForList(c, label, pat, iter, el, body)
-          case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+          case Some(el) -> lowerForList(
+            c,
+            label,
+            pat,
+            iter,
+            el,
+            body
+          )
+          case None -> fail(
+            c,
+            "a for loop over " +
+              showTy(c, iter.ty)
+          )
         }
       }
     }
@@ -3474,7 +3496,15 @@ func lowerForSlice(
   val head = freshLabel(c)
   val cont = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont, tryDepth = c.tryDepth[0]))
+  c.loops.add(
+    LoopLabels(
+      label = label,
+      breakLabel = done,
+      continueLabel = cont,
+      tryDepth = c.tryDepth[0],
+      finallyDepth = c.inFinally[0]
+    )
+  )
   emitBackLabel(c, head)
   emit(c, MLdloc(slot = idx))
   emit(c, MLdloc(slot = arrSlot))
