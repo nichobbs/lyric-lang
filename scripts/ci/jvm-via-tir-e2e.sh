@@ -155,7 +155,7 @@ check_fixture setloops "6 of 6" '27\n20\n5\n'
 check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
 # `Byte` arithmetic, comparisons, compound assignment and `toString` (D1102).
 check_fixture bytes "5 of 5" '450\n27\n20\n249\n150\n250\n'
-# An opaque type of the package: construction and a field read through `$name()` (D1103).
+# An opaque type of the package: construction and a field read through `$name()` (D1113).
 check_fixture opaques "4 of 4" '7\nb=4\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'

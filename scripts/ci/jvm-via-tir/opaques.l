@@ -1,4 +1,4 @@
-//! opaques.l - an opaque type of the package, constructed and read from TIR on the JVM (docs/70 phase 4b, D1103): the
+//! opaques.l - an opaque type of the package, constructed and read from TIR on the JVM (docs/70 phase 4b, D1113): the
 //! constructor takes the fields in order and a field read goes through the `$name()` accessor.
 package Fixtures.OpaquesViaTir
 

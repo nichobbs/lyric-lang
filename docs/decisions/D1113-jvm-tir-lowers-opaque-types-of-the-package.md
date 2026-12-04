@@ -1,4 +1,4 @@
-# D1103: the JVM TIR lowering constructs and reads opaque types of its own package
+# D1113: the JVM TIR lowering constructs and reads opaque types of its own package
 
 Status: accepted (docs/70 phase 4b).
 
