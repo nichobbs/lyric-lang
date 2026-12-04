@@ -3332,6 +3332,7 @@ func bundledTirOf(
   val tirSrc = pipeTirSource(
     file0,
     tcRes,
+    true,
     { f1: SourceFile ->
       checkWithImportedPackagesForTargetIterShared(f1, visible, true, SMSUnchecked, noIterElems, noResolvers, interner)
     }

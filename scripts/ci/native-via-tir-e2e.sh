@@ -898,6 +898,27 @@ if grep -q '^  fallback:' "$work/ss_census.txt"; then
 fi
 echo "structural toString: ok"
 
+# Covariant conversions (docs/70 phase 3c, D1037): a `List[English]` where a `List[Greeter]` is declared and a recursive
+# `Tree[English]` where a `Tree[Greeter]` is go through the conversion functions the checker synthesises, which the TIR
+# carries as ordinary typed functions: every function from TIR, the AST path's output.
+cvsrc=scripts/ci/native-via-tir/covariant.l
+"$lyric_bin" build --target native --no-via-tir "$cvsrc" -o "$work/cv2_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$cvsrc" -o "$work/cv2_tir" 2> "$work/cv2_census.txt" >/dev/null
+cat "$work/cv2_census.txt"
+"$work/cv2_ast" > "$work/cv2_ast.out"
+"$work/cv2_tir" > "$work/cv2_tir.out"
+diff -u "$work/cv2_ast.out" "$work/cv2_tir.out"
+printf 'hello 1\nhello 2\nhello 3,hello 4\n' | diff -u - "$work/cv2_tir.out"
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/cv2_census.txt" || {
+  echo "::error::expected every function of covariant.l to be lowered from TIR"
+  exit 1
+}
+if grep -q '^  fallback:' "$work/cv2_census.txt"; then
+  echo "::error::covariant.l has a TIR fallback"
+  exit 1
+fi
+echo "covariant conversions: ok"
+
 # `List.set`, wrapping integer methods and `default()` (docs/70 phase 4a part 8, D855): every function from TIR, the
 # same output.
 wsrc=scripts/ci/native-via-tir/wrapping.l

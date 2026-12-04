@@ -491,10 +491,62 @@ pub record TImplDecl {
   span: Span
 }
 
+/// A module-level `val` or `const` (D1035): its symbol (the DefPath `Pkg::name` a read `XGlobal` names), its type and
+/// its initialiser as a typed expression of that type.  A value is initialised once, in the order the package
+/// declares them (an initialiser may read an earlier value of the package), and a package's values are initialised after
+/// those of the packages it imports.  The initialiser is built where no function is, so it has no parameters and no
+/// receiver; a `@build_const` value is the literal the build substituted for its fallback.  A binding the builder cannot
+/// express (a destructuring `val`) is not listed and is counted as uncovered.
+pub record TModuleVal {
+  sym: SymbolId
+  name: String
+  ty: Ty
+  /// True for a `const`, false for a `val`.
+  isConst: Bool
+  /// True for a `pub` declaration: another package reads it.
+  isPub: Bool
+  init: TExpr
+  span: Span
+}
+
 pub record TPackage {
   name: String
   symbols: List[TSymEntry]
   funcs: List[TFnDecl]
   /// The package's `impl` blocks (D860).  A pass that rebuilds the package keeps them.
   impls: List[TImplDecl] = newList()
+  /// The package's module-level values, in declaration order (D1035).  A pass that rebuilds the package keeps them.
+  vals: List[TModuleVal] = newList()
+}
+
+/// A module value's initialiser as the body of a function with no parameters (D1035): a pass written over functions
+/// rewrites it, and `moduleValWithBody` puts the rewritten body back.
+pub func moduleValAsFn(v: in TModuleVal): TFnDecl {
+  TFnDecl(
+    sym = v.sym,
+    typeParams = newList(),
+    params = newList(),
+    ret = v.ty,
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = v.init),
+    span = v.span
+  )
+}
+
+pub func moduleValWithBody(v: in TModuleVal, f: in TFnDecl): TModuleVal {
+  match f.body {
+    case Some(b) -> v.copy(init = b)
+    case None -> v
+  }
+}
+
+/// `vals` with `f` applied to each initialiser as the body of a function.
+pub func mapModuleVals(vals: in List[TModuleVal], f: in (TFnDecl) -> TFnDecl): List[TModuleVal] {
+  val res: List[TModuleVal] = newList()
+  for v in vals {
+    res.add(moduleValWithBody(v, f(moduleValAsFn(v))))
+  }
+  res
 }
