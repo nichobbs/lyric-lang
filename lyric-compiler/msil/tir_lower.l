@@ -419,6 +419,8 @@ record LoopLabels {
   continueLabel: Int
   /// The protected-region depth the loop was entered at: a jump out of a deeper region must `leave`.
   tryDepth: Int
+  /// How many `finally` bodies enclose the loop: a jump out of a `finally` is invalid CIL (only `endfinally` leaves one).
+  finallyDepth: Int
 }
 
 record LCtx {
@@ -446,6 +448,8 @@ record LCtx {
   retSlot: List[Int]
   /// The function epilogue label a `return` inside a protected region leaves to (-1: none yet).
   epilogue: List[Int]
+  /// How many `finally` or `defer` bodies enclose the code being lowered.
+  inFinally: List[Int]
   /// How many operands of enclosing expressions are on the evaluation stack while an operand is lowered: a `return` then
   /// would leave the stack non-empty at `ret`, which CIL does not allow (D972).
   pending: List[Int]
@@ -2462,7 +2466,15 @@ func lowerForRange(
   val head = freshLabel(c)
   val cont = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont, tryDepth = c.tryDepth[0]))
+  c.loops.add(
+    LoopLabels(
+      label = label,
+      breakLabel = done,
+      continueLabel = cont,
+      tryDepth = c.tryDepth[0],
+      finallyDepth = c.inFinally[0]
+    )
+  )
   emitBackLabel(c, head)
   emit(c, MLdloc(slot = counter))
   emit(c, MLdloc(slot = bound))
@@ -2531,8 +2543,10 @@ func lowerFinallyHandler(c: in LCtx, tryStart: in Int, fb: in TExpr): Unit {
   val finStart = freshLabel(c)
   val finEnd = freshLabel(c)
   beginHandler(c, finStart)
+  c.inFinally[0] = c.inFinally[0] + 1
   lowerExpr(c, fb)
   popValue(c, fb.ty)
+  c.inFinally[0] = c.inFinally[0] - 1
   emit(c, MEndfinally)
   c.dead[0] = true
   emit(c, MLabel(id = finEnd))
@@ -2756,6 +2770,10 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         fail(c, "a return while operands are on the evaluation stack")
         return
       }
+      if c.inFinally[0] > 0 {
+        fail(c, "a return out of a finally or defer body")
+        return
+      }
       val inRegion = c.tryDepth[0] > 0
       match v {
         case Some(x) -> {
@@ -2781,17 +2799,33 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       }
     }
     case TsBreak(label) -> match findLoop(c, label) {
-      case Some(l) -> emitJump(c, l.breakLabel, l.tryDepth)
+      case Some(l) -> if c.inFinally[0] > l.finallyDepth {
+        fail(c, "a break out of a finally or defer body")
+      } else {
+        emitJump(c, l.breakLabel, l.tryDepth)
+      }
       case None -> fail(c, "a break outside a loop")
     }
     case TsContinue(label) -> match findLoop(c, label) {
-      case Some(l) -> emitJump(c, l.continueLabel, l.tryDepth)
+      case Some(l) -> if c.inFinally[0] > l.finallyDepth {
+        fail(c, "a continue out of a finally or defer body")
+      } else {
+        emitJump(c, l.continueLabel, l.tryDepth)
+      }
       case None -> fail(c, "a continue outside a loop")
     }
     case TsWhile(label, cond, body) -> {
       val head = freshLabel(c)
       val done = freshLabel(c)
-      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, tryDepth = c.tryDepth[0]))
+      c.loops.add(
+        LoopLabels(
+          label = label,
+          breakLabel = done,
+          continueLabel = head,
+          tryDepth = c.tryDepth[0],
+          finallyDepth = c.inFinally[0]
+        )
+      )
       emitBackLabel(c, head)
       c.targets.add(head, true)
       val alwaysTrue = match cond.kind { case XLit(TLBool(b)) -> b; case _ -> false }
@@ -2810,7 +2844,15 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     case TsLoop(label, body) -> {
       val head = freshLabel(c)
       val done = freshLabel(c)
-      c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, tryDepth = c.tryDepth[0]))
+      c.loops.add(
+        LoopLabels(
+          label = label,
+          breakLabel = done,
+          continueLabel = head,
+          tryDepth = c.tryDepth[0],
+          finallyDepth = c.inFinally[0]
+        )
+      )
       emitBackLabel(c, head)
       c.targets.add(head, true)
       lowerExpr(c, body)
@@ -3229,7 +3271,15 @@ func lowerForList(
   val head = freshLabel(c)
   val cont = freshLabel(c)
   val done = freshLabel(c)
-  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont, tryDepth = c.tryDepth[0]))
+  c.loops.add(
+    LoopLabels(
+      label = label,
+      breakLabel = done,
+      continueLabel = cont,
+      tryDepth = c.tryDepth[0],
+      finallyDepth = c.inFinally[0]
+    )
+  )
   emitBackLabel(c, head)
   emit(c, MLdloc(slot = idx))
   emit(c, MLdloc(slot = listSlot))
@@ -3379,6 +3429,7 @@ pub func lowerTirFunctionAs(
     tryDepth = [0],
     retSlot = [-1],
     epilogue = [-1],
+    inFinally = [0],
     pending = [0]
   )
   var pi = 0

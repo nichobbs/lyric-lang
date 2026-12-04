@@ -130,3 +130,5 @@ check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TI
 check_fixture trycatch "9 of 9" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\n10\ninner caught\n-3\nexit 0\n'
 # defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
 check_fixture defer "6 of 6" 'body\nsecond deferred\nfirst deferred\ncleanup\n1\nnot early\ncleanup\n2\n33\nran on panic\ncaught\nouter defer\ndone\nexit 0\n'
+# Loops wholly inside `finally` and `defer` bodies keep their `break`/`continue` as branches inside the handler (D1080).
+check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
