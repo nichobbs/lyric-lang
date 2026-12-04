@@ -1642,6 +1642,61 @@ func keyOfSym(c: in LCtx, sym: in SymbolId): String {
   }
 }
 
+/// An `out` or `inout` argument that is a local: its address (D183, D978).  A local of the caller is `ldloca`, a parameter of
+/// the caller `ldarga`, and an `out` or `inout` parameter of the caller is the pointer it already holds.
+func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: in TirCallee): Unit {
+  match place.kind {
+    case PlLocal(id) -> {
+      val inner = match msilTyOf(c.env, place.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "an out or inout argument of type " + showTy(c, place.ty))
+          return
+        }
+      }
+      if ai >= skip and inner != cl.params[ai - skip] {
+        fail(c, "an argument whose type is not the parameter's")
+        return
+      }
+      match mapGet(c.params, id.id) {
+        case Some(p) -> match byrefInner(c, id) {
+          case Some(_) -> emit(c, MLdarg(slot = p))
+          case None -> emit(c, MLdarga(slot = p))
+        }
+        case None -> match mapGet(c.localIx, id.id) {
+          case Some(ix) -> emit(c, MLdloca(slot = ix))
+          case None -> fail(c, "an out or inout argument that is a local with no slot")
+        }
+      }
+    }
+    case PlField(recv, f) -> {
+      val r = match recordOf(c, f.owner, "an out or inout field argument") { case Some(r) -> r; case None -> return }
+      if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
+        fail(c, "an out or inout argument for the field " + f.name + " that the code generator does not know")
+        return
+      }
+      val fld = r.fields[f.index]
+      match msilTyOf(c.env, recv.ty) {
+        case Some(MClass(cn)) -> if cn != r.className {
+          fail(c, "an out or inout field argument through a receiver of another class")
+          return
+        }
+        case _ -> {
+          fail(c, "an out or inout field argument through a receiver of type " + showTy(c, recv.ty))
+          return
+        }
+      }
+      if ai >= skip and fld.ty != cl.params[ai - skip] {
+        fail(c, "an argument whose type is not the parameter's")
+        return
+      }
+      lowerExprAhead(c, recv, ai)
+      emit(c, MLdflda(fieldToken = fld.token))
+    }
+    case _ -> fail(c, "an out or inout argument that is not a local or a field")
+  }
+}
+
 /// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
 /// unchecked), each of the callee's parameter type, then the call.
 func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
@@ -1666,7 +1721,8 @@ func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TAr
           }
         }
       }
-      case _ -> fail(c, "an out or inout argument")
+      case TArgOut(place) -> lowerByrefArg(c, place, ai, skip, cl)
+      case TArgInout(place) -> lowerByrefArg(c, place, ai, skip, cl)
     }
     ai = ai + 1
   }
@@ -2017,9 +2073,23 @@ func popValue(c: in LCtx, t: in Ty): Unit {
   }
 }
 
+/// The type the managed pointer of an `out` or `inout` parameter points to; `None` for every other local.
+func byrefInner(c: in LCtx, id: in LocalId): Option[MsilType] {
+  match mapGet(c.slotTys, id.id) {
+    case Some(MByRef(inner)) -> Some(value = inner)
+    case _ -> None
+  }
+}
+
 func loadLocal(c: in LCtx, id: in LocalId): Unit {
   match mapGet(c.params, id.id) {
-    case Some(p) -> emit(c, MLdarg(slot = p))
+    case Some(p) -> {
+      emit(c, MLdarg(slot = p))
+      match byrefInner(c, id) {
+        case Some(inner) -> emit(c, MLdind(ty = inner))
+        case None -> ()
+      }
+    }
     case None -> match mapGet(c.localIx, id.id) {
       case Some(ix) -> emit(c, MLdloc(slot = ix))
       case None -> fail(c, "a read of a local with no slot")
@@ -2029,7 +2099,17 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
 
 func storeLocal(c: in LCtx, id: in LocalId): Unit {
   match mapGet(c.params, id.id) {
-    case Some(p) -> emit(c, MStarg(slot = p))
+    case Some(p) -> match byrefInner(c, id) {
+      // The value is on the stack and the pointer must go under it: park it in a local.
+      case Some(inner) -> {
+        val tmp = newLocal(c, inner)
+        emit(c, MStloc(slot = tmp))
+        emit(c, MLdarg(slot = p))
+        emit(c, MLdloc(slot = tmp))
+        emit(c, MStind(ty = inner))
+      }
+      case None -> emit(c, MStarg(slot = p))
+    }
     case None -> match mapGet(c.localIx, id.id) {
       case Some(ix) -> emit(c, MStloc(slot = ix))
       case None -> fail(c, "an assignment to a local with no slot")
@@ -3582,9 +3662,12 @@ pub func lowerTirFunctionAs(
   )
   var pi = 0
   for p in fn.params {
-    match p.mode {
-      case TMIn -> ()
-      case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter"))
+    val byref = match p.mode {
+      case TMIn -> false
+      case _ -> true
+    }
+    if byref and isMethod and pi == 0 {
+      return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout receiver"))
     }
     val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
@@ -3599,11 +3682,14 @@ pub func lowerTirFunctionAs(
         case MClass(_) -> ()
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
       }
-    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] {
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (
+      byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]
+    ) {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
     }
     c.params.add(p.local.id.id, pi)
-    c.slotTys.add(p.local.id.id, mt)
+    // An `out` or `inout` parameter is a managed pointer to the caller's place (D183): its slot type is the pointer.
+    c.slotTys.add(p.local.id.id, if byref { MByRef(inner = mt) } else { mt })
     pi = pi + 1
   }
   lowerExpr(c, body)
