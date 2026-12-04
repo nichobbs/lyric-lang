@@ -464,11 +464,11 @@ func runtimeCheckable(c: in CCtx, e: in TExpr): TExpr {
 }
 
 func runtimeCheckableClauses(c: in CCtx, clauses: in List[TExpr]): List[TExpr] {
-  val out: List[TExpr] = newList()
+  val kept: List[TExpr] = newList()
   for cl in clauses {
-    out.add(runtimeCheckable(c, cl))
+    kept.add(runtimeCheckable(c, cl))
   }
-  out
+  kept
 }
 
 func assertStmt(c: in CCtx, cond: in TExpr, message: in String, sp: in Span): TStmt {
