@@ -3097,7 +3097,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
 }
 
 /// Why the instance `f` cannot be given a header from its TIR types: `""` when it can.
-pub func tirInstanceHeaderProblem(env: in TirLower.TirLowerEnv, f: in TFnDecl): String {
+pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
   if f.typeParams.count > 0 {
     return "a generic function"
   }
