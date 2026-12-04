@@ -4480,6 +4480,27 @@ record RecInfo {
   applied: Bool
 }
 
+/// The layout of an opaque type of this package: its fields are private behind `$name()` accessors and its constructor takes
+/// them in order, so a construction and a field read lower like a record's, through the accessor.  An opaque type of another
+/// package keeps the fallback (its constructor is package-private).
+func opaqueOf(c: in LCtx, t: in Ty): Option[RecInfo] {
+  match t {
+    case TNamed(sym, args) -> match opaqueClassOf(c.env, sym) {
+      case None -> None
+      case Some(cls) -> {
+        if not Str.startsWith(cls, dottedToPath(c.env.pkg) + "/") {
+          return None
+        }
+        match c.env.lookups.layout(cls) {
+          case None -> None
+          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = args.count > 0))
+        }
+      }
+    }
+    case _ -> None
+  }
+}
+
 func fieldDescriptors(fields: in List[TirField]): List[JvmType] {
   val res: List[JvmType] = newList()
   for f in fields {
@@ -4634,7 +4655,14 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case None -> ()
   }
-  val infoOpt = if isCaseSym(c, sym) { caseOf(c, sym, "a construction") } else { recordOf(c, e.ty, "a construction") }
+  val infoOpt = if isCaseSym(c, sym) {
+    caseOf(c, sym, "a construction")
+  } else {
+    match opaqueOf(c, e.ty) {
+      case Some(i) -> Some(value = i)
+      case None -> recordOf(c, e.ty, "a construction")
+    }
+  }
   val info = match infoOpt { case Some(i) -> i; case None -> return }
   if info.fields.count != fields.count {
     fail(c, "a construction with " + toString(fields.count) + " of " + toString(info.fields.count) + " fields")
@@ -4660,7 +4688,12 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
 }
 
 func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
-  val info = match recordOf(c, recv.ty, "a field read") { case Some(i) -> i; case None -> return }
+  val opq = opaqueOf(c, recv.ty)
+  val isOpq = match opq { case Some(_) -> true; case None -> false }
+  val info = match opq {
+    case Some(i) -> i
+    case None -> match recordOf(c, recv.ty, "a field read") { case Some(i) -> i; case None -> return }
+  }
   if f.index < 0 or f.index >= info.fields.count {
     fail(c, "a field read outside the layout")
     return
@@ -4684,7 +4717,13 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     case None -> ()
   }
   lowerRecordRecv(c, recv, info)
-  emitGetfieldMasked(c, info.cls, f.name, layoutTy)
+  if isOpq {
+    val noParams: List[JvmType] = newList()
+    emit(c, LInvokevirtual(owner = info.cls, name = "$" + f.name, params = noParams, ret = layoutTy))
+    maskIfByte(c, layoutTy)
+  } else {
+    emitGetfieldMasked(c, info.cls, f.name, layoutTy)
+  }
 }
 
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
