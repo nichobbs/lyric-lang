@@ -16,4 +16,6 @@ func main(): Unit {
   Console.println(toString(unwrapOr(Some(value = 5), 9)))
   Console.println(toString(sum(pick(Some(value = Pt(x = 7, y = 8))))))
   Console.println(toString(sum(pick(None))))
+  Console.println(toString(choose(3, 4, false)))
+  Console.println(toString(sum(choose(Pt(x = 1, y = 2), Pt(x = 5, y = 6), false))))
 }

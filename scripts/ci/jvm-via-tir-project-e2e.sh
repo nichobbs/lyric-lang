@@ -26,7 +26,7 @@ cat "$work/census.txt"
 java -jar "$work/ast.jar" > "$work/ast.out"
 java -jar "$work/tir.jar" > "$work/tir.out"
 diff -u "$work/ast.out" "$work/tir.out"
-printf '22\n7\n5\n15\n0\n' | diff -u - "$work/tir.out"
+printf '22\n7\n5\n15\n0\n4\n11\n' | diff -u - "$work/tir.out"
 grep -q "^jvm via-TIR bundled XLib: " "$work/census.txt" || {
   echo "::error::XLib was not lowered from its own TIR"
   exit 1
