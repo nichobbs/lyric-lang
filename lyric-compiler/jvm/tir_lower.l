@@ -4179,6 +4179,18 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     fail(c, "a field read outside the layout")
     return
   }
+  // A primitive `array[N, T]` read from a field the layout declares as a reference (a generic record's `array[2, T]` is an
+  // `ArrayList` there, D167) is not the typed array its type says: that read stays on the AST path.
+  match (info.fields[f.index].ty, jvmTyOf(c.env, e.ty)) {
+    case (JRef(_), Some(JArray(el))) -> match el {
+      case JRef(_) -> ()
+      case _ -> {
+        fail(c, "a primitive array read from a field of a generic type")
+        return
+      }
+    }
+    case _ -> ()
+  }
   lowerRecordRecv(c, recv, info)
   emitGetfieldMasked(c, info.cls, f.name, info.fields[f.index].ty)
 }
