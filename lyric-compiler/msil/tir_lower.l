@@ -56,6 +56,9 @@ pub record TirTokens {
   doubleToStringInv: Int
   singleToStringInv: Int
   stringGetLength: Int
+  stringSubstring: Int
+  stringSubstring1: Int
+  stringContains: Int
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -535,7 +538,10 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     }
     case TExtern(host) -> match listElemTy(env, t) {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
-      case None -> None
+      case None -> match mapTys(env, t) {
+        case Some(kv) -> Some(value = MConcreteMap(keyTy = kv[0], valTy = kv[1]))
+        case None -> None
+      }
     }
     case _ -> msilOfTy(t)
   }
@@ -589,7 +595,11 @@ func substTypeVars(t: in MsilType, targs: in List[MsilType]): MsilType {
     case MTypeVar(i) -> if i < targs.count { unitStorageSlotType(targs[i]) } else { t }
     case MArray(e) -> MArray(elemTy = substTypeVars(e, targs))
     case MConcreteList(e) -> MConcreteList(elemTy = substTypeVars(e, targs))
-    case MGenericInst(trc, head, args) -> MGenericInst(typeRefCode = trc, headFqn = head, typeArgs = substAll(args, targs))
+    case MGenericInst(trc, head, args) -> MGenericInst(
+      typeRefCode = trc,
+      headFqn = head,
+      typeArgs = substAll(args, targs)
+    )
     case MGenericInstByName(head, args) -> MGenericInstByName(headFqn = head, typeArgs = substAll(args, targs))
     case _ -> t
   }
@@ -611,6 +621,29 @@ func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         match msilTyOf(env, host.args[0]) {
           case Some(MVoid) -> None
           case Some(el) -> Some(value = el)
+          case None -> None
+        }
+      } else {
+        None
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// The key and value types of a host `Map[K, V]` (`System.Collections.Generic.Dictionary`2`), when both have an MSIL type
+/// that is not `Unit`.
+func mapTys(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
+  match t {
+    case TExtern(host) -> {
+      if host.name == "System.Collections.Generic.Dictionary`2" and host.args.count == 2 {
+        match msilTyOf(env, host.args[0]) {
+          case Some(MVoid) -> None
+          case Some(k) -> match msilTyOf(env, host.args[1]) {
+            case Some(MVoid) -> None
+            case Some(v) -> Some(value = [k, v])
+            case None -> None
+          }
           case None -> None
         }
       } else {
@@ -1239,8 +1272,63 @@ func lowerElem(c: in LCtx, el: in MsilType, v: in TExpr, ahead: in Int): Unit {
   lowerExprAhead(c, v, ahead)
 }
 
+/// The `Map` members the builder records by name, as the `Dictionary` operations of the AST lowering: `add` and `set` are
+/// `set_Item` (insert or replace on every target, docs/01), `remove` says whether the key was present. True when `name` is one.
+func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "Map.") or vals.count == 0 {
+    return false
+  }
+  val kv = match mapTys(c.env, vals[0].ty) { case Some(kv) -> kv; case None -> return false }
+  val k = kv[0]
+  val v = kv[1]
+  val m = Str.substring(name, 4)
+  if m == "count" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, MDictOp(op = DoGetCount, keyTy = k, valTy = v))
+    return true
+  }
+  if (m == "add" or m == "set") and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, k, vals[1], 1)
+    lowerElem(c, v, vals[2], 2)
+    emit(c, MDictOp(op = DoSetItem, keyTy = k, valTy = v))
+    return true
+  }
+  if (m == "containsKey" or m == "remove") and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, k, vals[1], 1)
+    emit(c, MDictOp(op = if m == "containsKey" { DoContainsKey } else { DoRemove }, keyTy = k, valTy = v))
+    return true
+  }
+  if m == "containsValue" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, v, vals[1], 1)
+    emit(c, MDictOp(op = DoContainsValue, keyTy = k, valTy = v))
+    return true
+  }
+  false
+}
+
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
-  if lowerListBuiltin(c, name, vals) {
+  if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) {
+    return
+  }
+  if name == "String.substring" and (vals.count == 2 or vals.count == 3) and isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    if vals.count == 3 {
+      lowerExprAhead(c, vals[2], 2)
+    }
+    emit(
+      c,
+      MCallvirt(methodToken = if vals.count == 3 { c.env.tokens.stringSubstring } else { c.env.tokens.stringSubstring1 })
+    )
+    return
+  }
+  if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MCallvirt(methodToken = c.env.tokens.stringContains))
     return
   }
   if name == "String.length" and vals.count == 1 and isStringTy(vals[0].ty) {
@@ -1406,7 +1494,9 @@ func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TAr
     ai = ai + 1
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret)) }
+    case Some(rt) -> if rt != cl.ret {
+      fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+    }
     case None -> fail(c, "a call result of type " + showTy(c, e.ty))
   }
   if cl.isInstance {
@@ -1424,6 +1514,15 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         match listElemTy(c.env, e.ty) {
           case Some(el) -> {
             emit(c, MListOp(op = LoCtor, elemTy = el))
+            return
+          }
+          case None -> ()
+        }
+      }
+      if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newMap") {
+        match mapTys(c.env, e.ty) {
+          case Some(kv) -> {
+            emit(c, MDictOp(op = DoCtor, keyTy = kv[0], valTy = kv[1]))
             return
           }
           case None -> ()
@@ -1750,12 +1849,7 @@ func lowerGenericCasePattern(
         emit(c, MCastclassGeneric(className = cls, typeArgs = targs))
         emit(
           c,
-          MLdfldGeneric(
-            baseClassName = cls,
-            typeArgs = targs,
-            fieldName = gc.fieldNames[i],
-            fieldMsilType = gc.ctorParams[i]
-          )
+          MLdfldGeneric(baseClassName = cls, typeArgs = targs, fieldName = gc.fieldNames[i], fieldMsilType = gc.ctorParams[i])
         )
         emit(c, MStloc(slot = fslot))
         lowerPatTest(c, a, fslot, fty, onFail)
@@ -1947,9 +2041,12 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
 func hasBinding(p: in TPat): Bool {
   match p.kind {
     case TpBind(_, _) -> true
-    case TpOr(alts) -> {
-      for a in alts {
-        if hasBinding(a) {
+    case TpOr(alts) -> anyBinding(alts)
+    case TpCtor(_, args) -> anyBinding(args)
+    case TpTuple(elems) -> anyBinding(elems)
+    case TpRecord(_, fields) -> {
+      for f in fields {
+        if hasBinding(f.pat) {
           return true
         }
       }
@@ -1957,6 +2054,15 @@ func hasBinding(p: in TPat): Bool {
     }
     case _ -> false
   }
+}
+
+func anyBinding(ps: in List[TPat]): Bool {
+  for p in ps {
+    if hasBinding(p) {
+      return true
+    }
+  }
+  false
 }
 
 func pushRangeEnd(c: in LCtx, lit: in TLit, t: in MsilType): Unit {
@@ -2724,7 +2830,13 @@ pub func lowerTirFunctionAs(
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
   }
   if retTy != sig.ret {
-    return Err(error = TirFallback(sym = fn.sym, reason = "its result type " + msilTypeKey(retTy) + " differs from the AST lowering's " + msilTypeKey(sig.ret)))
+    return Err(
+      error = TirFallback(
+        sym = fn.sym,
+        reason = "its result type " + msilTypeKey(retTy) + " differs from the AST lowering's " +
+          msilTypeKey(sig.ret)
+      )
+    )
   }
   if fn.params.count != sig.params.count + (if isMethod { 1 } else { 0 }) {
     return Err(error = TirFallback(sym = fn.sym, reason = "its parameter count differs from the AST lowering's"))

@@ -37270,7 +37270,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           invariantCulture = cctx.tokInvariantCulture,
           doubleToStringInv = cctx.tokDoubleToStringInv,
           singleToStringInv = cctx.tokSingleToStringInv,
-          stringGetLength = cctx.tokStringGetLength
+          stringGetLength = cctx.tokStringGetLength,
+          stringSubstring = cctx.tokStringSubstring,
+          stringSubstring1 = cctx.tokStringSubstring1,
+          stringContains = cctx.tokStringContains
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
@@ -37356,27 +37359,27 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                     case None -> match genericUnionLayoutMsil(cctx, className) {
                       case Some(g) -> TirLower.ExGenericUnion(layout = g)
                       case None -> if isExternUnionMsil(cctx, className) {
-                      TirLower.ExUnion(className = className)
-                    } else {
-                      // A module-level `val`: an inlined literal, or a static field of the package's class.
-                      val constKey = tn.pkg + "/" + tn.name
-                      val staticKey = tn.pkg + "." + tn.name
-                      match mapGet(cctx.constValues, constKey) {
-                        case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
-                        case None -> match mapGet(cctx.staticValTokens, staticKey) {
-                          case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
-                            case Some(mt) -> TirLower.ExGlobal(
-                              inlined = 0,
-                              isInlined = false,
-                              token = tok,
-                              ty = mt
-                            )
+                        TirLower.ExUnion(className = className)
+                      } else {
+                        // A module-level `val`: an inlined literal, or a static field of the package's class.
+                        val constKey = tn.pkg + "/" + tn.name
+                        val staticKey = tn.pkg + "." + tn.name
+                        match mapGet(cctx.constValues, constKey) {
+                          case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
+                          case None -> match mapGet(cctx.staticValTokens, staticKey) {
+                            case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
+                              case Some(mt) -> TirLower.ExGlobal(
+                                inlined = 0,
+                                isInlined = false,
+                                token = tok,
+                                ty = mt
+                              )
+                              case None -> TirLower.ExNone
+                            }
                             case None -> TirLower.ExNone
                           }
-                          case None -> TirLower.ExNone
                         }
                       }
-                    }
                     }
                   }
                 }
@@ -37437,9 +37440,7 @@ func unionCaseIndexMsil(cctx: in CodegenCtx): Map[String, String] {
   if cctx.tirUnionIndexSize[0] != n {
     for ck in mapKeys(cctx.caseParentUnion) {
       match mapGet(cctx.caseParentUnion, ck) {
-        case Some(u) -> if not cctx.tirUnionIndex.containsKey(u) {
-          cctx.tirUnionIndex.add(u, ck)
-        }
+        case Some(u) -> if not cctx.tirUnionIndex.containsKey(u) { cctx.tirUnionIndex.add(u, ck) }
         case None -> ()
       }
     }
@@ -37459,7 +37460,11 @@ func isExternUnionMsil(cctx: in CodegenCtx, className: in String): Bool {
 /// The package of the class `fqn`: everything before its last dot.
 func classPackageMsil(fqn: in String): String {
   val d = String.lastIndexOfRaw(fqn, ".")
-  if d < 0 { "" } else { fqn.substring(0, d) }
+  if d < 0 {
+    ""
+  } else {
+    fqn.substring(0, d)
+  }
 }
 
 /// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
@@ -37469,11 +37474,23 @@ func genericUnionLayoutMsil(cctx: in CodegenCtx, unionFqn: in String): Option[Ti
   match mapGet(unionCaseIndexMsil(cctx), unionFqn) {
     case None -> None
     case Some(caseFqn) -> match mapGet(cctx.genericTypeArity, unionFqn) {
-      case Some(n) -> Some(value = TirLower.TirGenericUnion(className = unionFqn, arity = n, byName = true, unionRef = 0))
+      case Some(n) -> Some(
+        value = TirLower.TirGenericUnion(
+          className = unionFqn,
+          arity = n,
+          byName = true,
+          unionRef = 0
+        )
+      )
       case None -> match mapGet(cctx.caseTypeParamCount, caseFqn) {
         case Some(n) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(unionFqn) + "/" + unionFqn) {
           case Some(row) -> Some(
-            value = TirLower.TirGenericUnion(className = unionFqn, arity = n, byName = false, unionRef = tdrTypeRef(row))
+            value = TirLower.TirGenericUnion(
+              className = unionFqn,
+              arity = n,
+              byName = false,
+              unionRef = tdrTypeRef(row)
+            )
           )
           case None -> None
         }
@@ -37485,7 +37502,9 @@ func genericUnionLayoutMsil(cctx: in CodegenCtx, unionFqn: in String): Option[Ti
 
 /// The layout of the case `caseFqn` of the generic union `unionFqn`, with the constructor parameters as the producer
 /// declared them and the declared field names.
-func genericCaseLayoutMsil(cctx: in CodegenCtx, unionFqn: in String, caseFqn: in String): Option[TirLower.TirGenericCase] {
+func genericCaseLayoutMsil(
+  cctx: in CodegenCtx, unionFqn: in String, caseFqn: in String
+): Option[TirLower.TirGenericCase] {
   val g = match genericUnionLayoutMsil(cctx, unionFqn) { case Some(g) -> g; case None -> return None }
   val ps = match mapGet(cctx.genericCtorParams, caseFqn) { case Some(ps) -> ps; case None -> return None }
   val names: List[String] = newList()
@@ -37501,7 +37520,12 @@ func genericCaseLayoutMsil(cctx: in CodegenCtx, unionFqn: in String, caseFqn: in
     case Some(_) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(caseFqn) + "/" + caseFqn) {
       case Some(row) -> Some(
         value = TirLower.TirGenericCase(
-          className = caseFqn, owner = g, byName = false, caseRow = row, ctorParams = ps, fieldNames = names
+          className = caseFqn,
+          owner = g,
+          byName = false,
+          caseRow = row,
+          ctorParams = ps,
+          fieldNames = names
         )
       )
       case None -> None
@@ -37509,7 +37533,12 @@ func genericCaseLayoutMsil(cctx: in CodegenCtx, unionFqn: in String, caseFqn: in
     case None -> if cctx.genericTypeArity.containsKey(caseFqn) {
       Some(
         value = TirLower.TirGenericCase(
-          className = caseFqn, owner = g, byName = true, caseRow = 0, ctorParams = ps, fieldNames = names
+          className = caseFqn,
+          owner = g,
+          byName = true,
+          caseRow = 0,
+          ctorParams = ps,
+          fieldNames = names
         )
       )
     } else {
