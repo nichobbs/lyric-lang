@@ -33,6 +33,8 @@ pub record TirCallee {
   token: Int
   params: List[MsilType]
   ret: MsilType
+  /// An instance method (`callvirt`): the receiver is the first argument of the TIR call and is not in `params`.
+  isInstance: Bool = false
 }
 
 /// The runtime tokens the lowering emits by itself, taken from the code generator's context.
@@ -46,6 +48,14 @@ pub record TirTokens {
   objectStaticEquals: Int
   stringCompareOrdinal: Int
   exceptionCtor: Int
+  objToString: Int
+  boxInt: Int
+  boxLong: Int
+  boxChar: Int
+  invariantCulture: Int
+  doubleToStringInv: Int
+  singleToStringInv: Int
+  stringGetLength: Int
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -67,9 +77,24 @@ pub record TirLowerEnv {
   /// The unit's enums (symbol id), represented as `Int` ordinals, and the ordinal of each enum case by case symbol id.
   enums: Map[Int, Bool] = newMap()
   enumCases: Map[Int, Int] = newMap()
-  /// A function of another package of the build or of the bundled standard library, by symbol id: the token and
-  /// signature the code generator registered for it under `<package>.<name>/<arity>`.
-  externCallee: (Int) -> Option[TirCallee] = { id: Int -> None }
+  /// The unit's non-generic interfaces (symbol id to class).
+  ifaces: Map[Int, String] = newMap()
+  /// A function or a non-generic record of another package of the build or of the bundled standard library, by symbol
+  /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
+  /// record's class, constructor and fields.
+  externOf: (Int) -> TirExtern = { id: Int -> ExNone }
+}
+
+/// What the code generator knows of a symbol of another package.
+pub union TirExtern {
+  case ExCallee(target: TirCallee)
+  case ExRecord(layout: TirRecord)
+  /// A module-level `val`: an inlined literal (`isInlined`, `inlined`) or a static field (`token`) of MSIL type `ty`.
+  case ExGlobal(inlined: Int, isInlined: Bool, token: Int, ty: MsilType)
+  /// A non-generic union of another package (its class), and one of its cases.
+  case ExUnion(className: String)
+  case ExCase(layout: TirCase)
+  case ExNone
 }
 
 /// A field of a record as the code generator laid it out: its name, FieldDef token and MSIL type.
@@ -150,7 +175,7 @@ pub func viaTirRequested(): Bool {
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
-/// most frequent first.
+/// most frequent first; with `LYRIC_MSIL_VIA_TIR_VERBOSE=1`, then each function that fell back with its reason.
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
@@ -184,6 +209,11 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     emitted.add(best, true)
     lines.add("  fallback: " + best + " x " + toString(bestN))
     remaining = remaining - 1
+  }
+  if Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" {
+    for f in c.fallbacks {
+      lines.add("  fallback-fn: " + f)
+    }
   }
   lines
 }
@@ -255,6 +285,83 @@ pub func tirCaseName(key: in String): Option[String] {
       None
     }
     case None -> None
+  }
+}
+
+/// A method declared in a type's body, `Pkg::Type::name(P1,P2)` (the receiver is the first parameter).
+pub record TirMethodName {
+  pkg: String
+  owner: String
+  name: String
+  arity: Int
+}
+
+/// An `impl` member's DefPath key, `Pkg::Target::$impl(Iface)::name(P1,P2)`, read; `None` for any other key, and for an
+/// impl of a generic target or interface.
+pub func tirImplMethodKey(key: in String): Option[TirMethodName] {
+  match Str.indexOf(key, "::") {
+    case None -> None
+    case Some(sep) -> {
+      val pkg = Str.substring(key, 0, sep)
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "::$impl(") {
+        case None -> None
+        case Some(m) -> {
+          val target = Str.substring(rest, 0, m)
+          val after = Str.substring(rest, m + 8)
+          match Str.indexOf(after, ")::") {
+            case None -> None
+            case Some(close) -> {
+              val iface = Str.substring(after, 0, close)
+              val tail = Str.substring(after, close + 3)
+              match Str.indexOf(tail, "(") {
+                case None -> None
+                case Some(open) -> {
+                  val name = Str.substring(tail, 0, open)
+                  if not Str.endsWith(tail, ")") or Str.contains(target, "[") or Str.contains(target, "::") or Str.contains(iface, "[") or Str.contains(name, "::") or Str.contains(name, "[") {
+                    return None
+                  }
+                  val params = Str.substring(tail, open + 1, tail.length - open - 2)
+                  Some(value = TirMethodName(pkg = pkg, owner = target, name = name, arity = paramCount(params)))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Reads the DefPath key of a method declared in a type's body; `None` for anything else, an `impl` member included.
+pub func tirMethodKey(key: in String): Option[TirMethodName] {
+  match Str.indexOf(key, "::") {
+    case None -> None
+    case Some(sep) -> {
+      val pkg = Str.substring(key, 0, sep)
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "(") {
+        case None -> None
+        case Some(open) -> {
+          val head = Str.substring(rest, 0, open)
+          if not Str.endsWith(rest, ")") or Str.contains(head, "$") or Str.contains(head, "[") {
+            return None
+          }
+          match Str.indexOf(head, "::") {
+            case None -> None
+            case Some(hs) -> {
+              val owner = Str.substring(head, 0, hs)
+              val name = Str.substring(head, hs + 2)
+              if Str.contains(name, "::") or Str.contains(owner, "::") {
+                return None
+              }
+              val params = Str.substring(rest, open + 1, rest.length - open - 2)
+              Some(value = TirMethodName(pkg = pkg, owner = owner, name = name, arity = paramCount(params)))
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -347,25 +454,75 @@ func showTy(c: in LCtx, t: in Ty): String {
   }
 }
 
-/// The MSIL type of a scalar `Ty`; `Unit` and `Never` are `MVoid`.
+/// The record of the symbol `id`: one of the unit's, or one of another package.
+func recordById(env: in TirLowerEnv, id: in Int): Option[TirRecord] {
+  match mapGet(env.records, id) {
+    case Some(r) -> Some(value = r)
+    case None -> match env.externOf(id) { case ExRecord(r) -> Some(value = r); case _ -> None }
+  }
+}
+
+/// The class of the union of the symbol `id`: one of the unit's, or one of another package.
+func unionClassOf(env: in TirLowerEnv, id: in Int): Option[String] {
+  match mapGet(env.unions, id) {
+    case Some(u) -> Some(value = u)
+    case None -> match env.externOf(id) { case ExUnion(k) -> Some(value = k); case _ -> None }
+  }
+}
+
+/// The union case of the symbol `id`: one of the unit's, or one of another package.
+func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
+  match mapGet(env.cases, id) {
+    case Some(cs) -> Some(value = cs)
+    case None -> match env.externOf(id) { case ExCase(cs) -> Some(value = cs); case _ -> None }
+  }
+}
+
+/// The MSIL type of `t`: a scalar (`Unit` and `Never` are `MVoid`), or a non-generic record, union or enum.
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> {
       if args.count > 0 {
         return None
       }
-      match mapGet(env.records, sym.id) {
+      match recordById(env, sym.id) {
         case Some(r) -> Some(value = MClass(className = r.className))
-        case None -> match mapGet(env.unions, sym.id) {
+        case None -> match unionClassOf(env, sym.id) {
           case Some(u) -> Some(value = MClass(className = u))
-          case None -> if env.enums.containsKey(sym.id) { Some(value = MInt) } else { None }
+          case None -> match mapGet(env.ifaces, sym.id) {
+            case Some(k) -> Some(value = MClass(className = k))
+            case None -> if env.enums.containsKey(sym.id) { Some(value = MInt) } else { None }
+          }
         }
       }
+    }
+    case TExtern(host) -> match listElemTy(env, t) {
+      case Some(el) -> Some(value = MConcreteList(elemTy = el))
+      case None -> None
     }
     case _ -> msilOfTy(t)
   }
 }
 
+/// The element type of a host `List[T]` (`System.Collections.Generic.List`1`), when `T` has an MSIL type that is not `Unit`.
+func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TExtern(host) -> {
+      if host.name == "System.Collections.Generic.List`1" and host.args.count == 1 {
+        match msilTyOf(env, host.args[0]) {
+          case Some(MVoid) -> None
+          case Some(el) -> Some(value = el)
+          case None -> None
+        }
+      } else {
+        None
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// The MSIL type of a scalar `Ty`; `Unit` and `Never` are `MVoid`.
 pub func msilOfTy(t: in Ty): Option[MsilType] {
   match t {
     case TPrim(k) -> match k {
@@ -745,10 +902,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     fail(c, "a malformed binary operator")
     return
   }
-  val isEnum = match vals[0].ty {
-    case TNamed(sym, _) -> c.env.enums.containsKey(sym.id)
-    case _ -> false
-  }
+  val isEnum = match vals[0].ty { case TNamed(sym, _) -> c.env.enums.containsKey(sym.id); case _ -> false }
   if isEnum and tyEq(vals[0].ty, vals[1].ty) {
     match op {
       case IoEq -> {
@@ -819,7 +973,10 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   }
   val v = vals[0]
   val k = match primOf(c, v.ty, name) { case Some(k) -> k; case None -> return }
-  if name == "println" {
+  if name == "println" and (k == TPDouble or k == TPFloat) {
+    lowerToString(c, v)
+    emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
+  } else if name == "println" {
     lowerExpr(c, v)
     match k {
       case TPString -> emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
@@ -868,7 +1025,134 @@ func convBuiltin(name: in String): Option[MInsn] {
   }
 }
 
+/// The `String` of the scalar value `v`, as the AST lowering renders it: `true` and `false` in lowercase, floating point
+/// in the invariant culture, the other scalars through `Object.ToString()` of the boxed value.
+func lowerToString(c: in LCtx, v: in TExpr): Unit {
+  match v.ty {
+    case TPrim(TPUnit) -> {
+      emit(c, MLdStr(token = c.env.internString("()")))
+      return
+    }
+    case _ -> ()
+  }
+  val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
+  lowerExpr(c, v)
+  match k {
+    case TPString -> ()
+    case TPInt -> {
+      emit(c, MBox(typeToken = c.env.tokens.boxInt))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPLong -> {
+      emit(c, MBox(typeToken = c.env.tokens.boxLong))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPChar -> {
+      emit(c, MBox(typeToken = c.env.tokens.boxChar))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPBool -> {
+      val falseL = freshLabel(c)
+      val afterL = freshLabel(c)
+      emit(c, MBrFalse(label = falseL))
+      emit(c, MLdStr(token = c.env.internString("true")))
+      emit(c, MBr(label = afterL))
+      emit(c, MLabel(id = falseL))
+      emit(c, MLdStr(token = c.env.internString("false")))
+      emit(c, MLabel(id = afterL))
+      c.dead[0] = false
+    }
+    case TPDouble -> {
+      val slot = newLocal(c, MDouble)
+      emit(c, MStloc(slot = slot))
+      emit(c, MLdloca(slot = slot))
+      emit(c, MCall(methodToken = c.env.tokens.invariantCulture))
+      emit(c, MCall(methodToken = c.env.tokens.doubleToStringInv))
+    }
+    case TPFloat -> {
+      val slot = newLocal(c, MFloat)
+      emit(c, MStloc(slot = slot))
+      emit(c, MLdloca(slot = slot))
+      emit(c, MCall(methodToken = c.env.tokens.invariantCulture))
+      emit(c, MCall(methodToken = c.env.tokens.singleToStringInv))
+    }
+    case _ -> fail(c, "toString of " + renderTy(v.ty))
+  }
+}
+
+/// The `List` members the builder records by name (`List.count`, `List.add`, ...): the `List<T>` calls of the AST lowering.
+/// True when `name` is one and was lowered.
+func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "List.") or vals.count == 0 {
+    return false
+  }
+  val el = match listElemTy(c.env, vals[0].ty) { case Some(el) -> el; case None -> return false }
+  val m = Str.substring(name, 5)
+  if m == "count" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, MListOp(op = LoGetCount, elemTy = el))
+    return true
+  }
+  if m == "add" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, el, vals[1])
+    emit(c, MListOp(op = LoAdd, elemTy = el))
+    return true
+  }
+  if m == "add" and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    lowerElem(c, el, vals[2])
+    emit(c, MListOp(op = LoInsert, elemTy = el))
+    return true
+  }
+  if m == "set" and vals.count == 3 {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    lowerElem(c, el, vals[2])
+    emit(c, MListOp(op = LoSetItem, elemTy = el))
+    return true
+  }
+  if m == "contains" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, el, vals[1])
+    emit(c, MListOp(op = LoContains, elemTy = el))
+    return true
+  }
+  if m == "removeAt" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    emit(c, MListOp(op = LoRemoveAt, elemTy = el))
+    return true
+  }
+  false
+}
+
+/// Lowers `v` as an element of a `List` whose element type is `el`: its type must be the element type.
+func lowerElem(c: in LCtx, el: in MsilType, v: in TExpr): Unit {
+  match msilTyOf(c.env, v.ty) {
+    case Some(t) -> if t != el { fail(c, "a list element whose type is not the list's"); return }
+    case None -> {
+      fail(c, "a list element of type " + showTy(c, v.ty))
+      return
+    }
+  }
+  lowerExpr(c, v)
+}
+
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
+  if lowerListBuiltin(c, name, vals) {
+    return
+  }
+  if name == "String.length" and vals.count == 1 and isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    emit(c, MCallvirt(methodToken = c.env.tokens.stringGetLength))
+    return
+  }
+  if (name == "toString" or Str.endsWith(name, ".toString")) and vals.count == 1 {
+    lowerToString(c, vals[0])
+    return
+  }
   if name == "println" or name == "print" {
     lowerPrint(c, name, vals)
   } else if name == "panic" {
@@ -994,10 +1278,58 @@ func keyOfSym(c: in LCtx, sym: in SymbolId): String {
   }
 }
 
+/// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
+/// unchecked), each of the callee's parameter type, then the call.
+func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
+  val skip = if cl.isInstance { 1 } else { 0 }
+  if cl.params.count + skip != args.count {
+    fail(c, "a call with defaulted or omitted arguments")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        match v.ty {
+          case TPrim(TPUnit) -> fail(c, "a Unit argument")
+          case _ -> ()
+        }
+        lowerExpr(c, v)
+        if ai >= skip {
+          match msilTyOf(c.env, v.ty) {
+            case Some(mt) -> if mt != cl.params[ai - skip] { fail(c, "an argument whose type is not the parameter's") }
+            case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+          }
+        }
+      }
+      case _ -> fail(c, "an out or inout argument")
+    }
+    ai = ai + 1
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type is not the callee's") }
+    case None -> fail(c, "a call result of type " + showTy(c, e.ty))
+  }
+  if cl.isInstance {
+    emit(c, MCallvirt(methodToken = cl.token))
+  } else {
+    emit(c, MCall(methodToken = cl.token))
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
+      if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newList") {
+        match listElemTy(c.env, e.ty) {
+          case Some(el) -> {
+            emit(c, MListOp(op = LoCtor, elemTy = el))
+            return
+          }
+          case None -> ()
+        }
+      }
       if typeArgs.count > 0 {
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
@@ -1011,39 +1343,21 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       val known = match mapGet(c.env.callees, sym.id) {
         case Some(cl) -> Some(value = cl)
-        case None -> c.env.externCallee(sym.id)
+        case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
       }
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
-        case Some(cl) -> {
-          if cl.params.count != args.count {
-            fail(c, "a call with defaulted or omitted arguments")
-            return
-          }
-          var ai = 0
-          for a in args {
-            match a {
-              case TArgIn(v) -> {
-                match v.ty {
-                  case TPrim(TPUnit) -> fail(c, "a Unit argument")
-                  case _ -> ()
-                }
-                lowerExpr(c, v)
-                match msilTyOf(c.env, v.ty) {
-                  case Some(mt) -> if mt != cl.params[ai] { fail(c, "an argument whose type is not the parameter's") }
-                  case None -> fail(c, "an argument of type " + showTy(c, v.ty))
-                }
-              }
-              case _ -> fail(c, "an out or inout argument")
-            }
-            ai = ai + 1
-          }
-          match msilTyOf(c.env, e.ty) {
-            case Some(rt) -> if rt != cl.ret { fail(c, "a call whose result type is not the callee's") }
-            case None -> fail(c, "a call result of type " + showTy(c, e.ty))
-          }
-          emit(c, MCall(methodToken = cl.token))
-        }
+        case Some(cl) -> lowerKnownCall(c, e, cl, args)
+      }
+    }
+    case Interface(iface, ifaceArgs, method, typeArgs) -> {
+      if ifaceArgs.count > 0 or typeArgs.count > 0 {
+        fail(c, "a call through a generic interface")
+        return
+      }
+      match mapGet(c.env.callees, method.id) {
+        case Some(cl) -> lowerKnownCall(c, e, cl, args)
+        case None -> fail(c, "a call of an interface method the code generator does not know: " + keyOfSym(c, method))
       }
     }
     case _ -> fail(c, "a call of this kind")
@@ -1074,6 +1388,12 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         }
         case TPInt -> match from { case TPChar -> (); case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int") }
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
+      }
+    }
+    case CvUpcast(_) -> {
+      match msilTyOf(c.env, inner.ty) {
+        case Some(MClass(_)) -> lowerExpr(c, inner)
+        case _ -> fail(c, "an upcast of " + showTy(c, inner.ty))
       }
     }
     case _ -> fail(c, "a conversion")
@@ -1176,6 +1496,78 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
   }
 }
 
+/// `recv.f = value` and `recv.f op= value` on a field of a non-generic record: the receiver is evaluated once.
+func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr): Unit {
+  val r = match recordOf(c, f.owner, "a field assignment") { case Some(r) -> r; case None -> return }
+  if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
+    fail(c, "a field assignment to " + f.name + " that the code generator does not know")
+    return
+  }
+  val fld = r.fields[f.index]
+  match msilTyOf(c.env, recv.ty) {
+    case Some(MClass(cn)) -> if cn != r.className {
+      fail(c, "a field assignment through a receiver of another class")
+      return
+    }
+    case _ -> {
+      fail(c, "a field assignment through a receiver of type " + showTy(c, recv.ty))
+      return
+    }
+  }
+  match op {
+    case AkSet -> {
+      lowerExpr(c, recv)
+      lowerFieldValue(c, fld, value)
+      emit(c, MStfld(fieldToken = fld.token))
+    }
+    case _ -> {
+      val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+      match msilTyOf(c.env, value.ty) {
+        case Some(t) -> if t != fld.ty { fail(c, "a compound assignment whose type is not the field's"); return }
+        case None -> return
+      }
+      val iop = match op {
+        case AkAdd -> IoAdd
+        case AkSub -> IoSub
+        case AkMul -> IoMul
+        case AkDiv -> IoDiv
+        case _ -> IoMod
+      }
+      val tmp = newLocal(c, MClass(className = r.className))
+      lowerExpr(c, recv)
+      emit(c, MStloc(slot = tmp))
+      emit(c, MLdloc(slot = tmp))
+      emit(c, MLdloc(slot = tmp))
+      emit(c, MLdfld(fieldToken = fld.token))
+      match k {
+        case TPString -> match op {
+          case AkAdd -> {
+            lowerExpr(c, value)
+            emit(c, MCall(methodToken = c.env.tokens.concat2))
+          }
+          case _ -> {
+            fail(c, "a compound assignment on String")
+            return
+          }
+        }
+        case TPBool -> {
+          fail(c, "a compound assignment on Bool")
+          return
+        }
+        case TPChar -> {
+          fail(c, "a compound assignment on Char")
+          return
+        }
+        case _ -> {
+          lowerExpr(c, value)
+          lowerArith(c, k, iop)
+        }
+      }
+      emit(c, MStfld(fieldToken = fld.token))
+    }
+  }
+}
+
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   match place.kind {
     case PlLocal(id) -> {
@@ -1216,7 +1608,8 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         }
       }
     }
-    case _ -> fail(c, "an assignment to a place that is not a local")
+    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
+    case _ -> fail(c, "an assignment to a place that is not a local or a field")
   }
 }
 
@@ -1300,12 +1693,16 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         }
         case None -> ()
       }
-      val cs = match mapGet(c.env.cases, sym.id) {
+      val cs = match caseById(c.env, sym.id) {
         case Some(cs) -> cs
         case None -> {
           fail(c, "a pattern on the case " + keyOfSym(c, sym))
           return
         }
+      }
+      if msilTyOf(c.env, pat.ty) != Some(value = MClass(className = cs.unionClass)) {
+        fail(c, "a pattern on the case " + keyOfSym(c, sym) + " of a generic union")
+        return
       }
       if args.count != cs.fields.count {
         fail(c, "a case pattern with " + toString(args.count) + " fields of a case of " + toString(cs.fields.count))
@@ -1673,7 +2070,10 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         inclusive,
         body
       )
-      case _ -> fail(c, "a for loop over " + showTy(c, iter.ty))
+      case _ -> match listElemTy(c.env, iter.ty) {
+        case Some(el) -> lowerForList(c, label, pat, iter, el, body)
+        case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+      }
     }
     case TsThrow(_) -> fail(c, "a throw")
     case TsTry(_, _, _) -> fail(c, "a try")
@@ -1739,7 +2139,7 @@ func exprKindName(e: in TExpr): String {
 }
 
 func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] {
-  match mapGet(c.env.records, sym.id) {
+  match recordById(c.env, sym.id) {
     case Some(r) -> Some(value = r)
     case None -> {
       fail(c, what + " of " + keyOfSym(c, sym))
@@ -1751,10 +2151,7 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr): Unit {
   match msilTyOf(c.env, value.ty) {
-    case Some(t) -> if t != f.ty {
-      fail(c, "a value for field " + f.name + " whose type is not the field's")
-      return
-    }
+    case Some(t) -> if t != f.ty { fail(c, "a value for field " + f.name + " whose type is not the field's"); return }
     case None -> {
       fail(c, "a field value of type " + showTy(c, value.ty))
       return
@@ -1794,8 +2191,12 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case None -> ()
   }
-  match mapGet(c.env.cases, sym.id) {
+  match caseById(c.env, sym.id) {
     case Some(cs) -> {
+      if msilTyOf(c.env, e.ty) != Some(value = MClass(className = cs.unionClass)) {
+        fail(c, "a construction of the case " + keyOfSym(c, sym) + " of a generic union")
+        return
+      }
       lowerCaseConstruct(c, cs, fields)
       return
     }
@@ -1831,10 +2232,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     }
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(t) -> if t != r.fields[f.index].ty {
-      fail(c, "a field read whose type is not the field's")
-      return
-    }
+    case Some(t) -> if t != r.fields[f.index].ty { fail(c, "a field read whose type is not the field's"); return }
     case None -> {
       fail(c, "a field read of type " + showTy(c, e.ty))
       return
@@ -1847,13 +2245,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
 /// `base.copy(f = v, ...)`: `base` is evaluated once, then the updates in source order, then the record is built from the
 /// updated values and the other fields of `base`.
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
-  val sym = match base.ty {
-    case TNamed(s, _) -> s
-    case _ -> {
-      fail(c, "a copy of " + showTy(c, base.ty))
-      return
-    }
-  }
+  val sym = match base.ty { case TNamed(s, _) -> s; case _ -> { fail(c, "a copy of " + showTy(c, base.ty)); return } }
   val r = match recordOf(c, sym, "a copy") { case Some(r) -> r; case None -> return }
   val baseTy = match msilTyOf(c.env, base.ty) { case Some(t) -> t; case None -> return }
   val baseSlot = newLocal(c, baseTy)
@@ -1884,6 +2276,143 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
   emit(c, MNewobj(ctorToken = r.ctor))
 }
 
+func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty]): Unit {
+  if typeArgs.count > 0 {
+    fail(c, "a read of a generic module value")
+    return
+  }
+  val want = match msilTyOf(c.env, e.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a module value of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  match c.env.externOf(sym.id) {
+    case ExGlobal(v, inl, tok, ty) -> {
+      if ty != want {
+        fail(c, "a module value whose type is not the registered one")
+        return
+      }
+      if inl {
+        match want {
+          case MInt -> emit(c, MLdcI4(v = v))
+          case MChar -> emit(c, MLdcI4(v = v))
+          case MBool -> emit(c, MLdcI4(v = v))
+          case MLong -> emit(c, MLdcI8(v = v.toLong()))
+          case _ -> fail(c, "an inlined module value of type " + showTy(c, e.ty))
+        }
+      } else {
+        emit(c, MLdsfld(fieldToken = tok))
+      }
+    }
+    case _ -> fail(c, "a module value the code generator does not know: " + keyOfSym(c, sym))
+  }
+}
+
+func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  val el = match listElemTy(c.env, e.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "a list literal of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  emit(c, MListOp(op = LoCtor, elemTy = el))
+  for v in elems {
+    emit(c, MDup)
+    lowerElem(c, el, v)
+    emit(c, MListOp(op = LoAdd, elemTy = el))
+  }
+}
+
+func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
+  match how {
+    case IkList -> {
+      val el = match listElemTy(c.env, recv.ty) {
+        case Some(el) -> el
+        case None -> {
+          fail(c, "an index of " + showTy(c, recv.ty))
+          return
+        }
+      }
+      match idx.ty {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a list index that is not an Int")
+          return
+        }
+      }
+      match msilTyOf(c.env, e.ty) {
+        case Some(t) -> if t != el { fail(c, "a list element read whose type is not the list's"); return }
+        case None -> {
+          fail(c, "a list element read of type " + showTy(c, e.ty))
+          return
+        }
+      }
+      lowerExpr(c, recv)
+      lowerExpr(c, idx)
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+    }
+    case _ -> fail(c, "an index of this kind")
+  }
+}
+
+/// `for x in list { body }`: the list is read once, then each element by index, as the AST lowering's loop does.
+func lowerForList(
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, el: in MsilType, body: in TExpr
+): Unit {
+  val listTy = match msilTyOf(c.env, iter.ty) { case Some(t) -> t; case None -> return }
+  val listSlot = newLocal(c, listTy)
+  val idx = newLocal(c, MInt)
+  lowerExpr(c, iter)
+  emit(c, MStloc(slot = listSlot))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = idx))
+  val head = freshLabel(c)
+  val cont = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = cont))
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdloc(slot = listSlot))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MBrGe(label = done))
+  match pat.kind {
+    case TpWild -> ()
+    case TpBind(decl, None) -> {
+      match msilTyOf(c.env, decl.ty) {
+        case Some(t) -> if t != el { fail(c, "a for loop variable whose type is not the list's"); return }
+        case None -> {
+          fail(c, "a for loop variable of type " + showTy(c, decl.ty))
+          return
+        }
+      }
+      val ix = declareLocal(c, decl.id, el)
+      emit(c, MLdloc(slot = listSlot))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emit(c, MStloc(slot = ix))
+    }
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  c.targets.add(cont, true)
+  emit(c, MLabel(id = cont))
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = idx))
+  emit(c, MBr(label = head))
+  target(c, head)
+  emit(c, MLabel(id = done))
+  c.loops.removeAt(c.loops.count - 1)
+}
+
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
     return
@@ -1907,7 +2436,10 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
+    case XListLit(elems) -> lowerListLit(c, e, elems)
+    case XIndex(recv, idx, how) -> lowerIndex(c, e, recv, idx, how)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
+    case XGlobal(sym, typeArgs) -> lowerGlobal(c, e, sym, typeArgs)
     case XField(recv, f) -> lowerField(c, e, recv, f)
     case XCopy(base, updates) -> lowerCopy(c, e, base, updates)
     case _ -> fail(c, "expression " + exprKindName(e))
@@ -1917,6 +2449,13 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
 /// Lowers one function body.  `sig` is the signature the AST lowering gave the function: each parameter and the result of
 /// the TIR must have the MSIL type it has there.
 pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): Result[TirBody, TirFallback] {
+  lowerTirFunctionAs(env, fn, sig, false)
+}
+
+/// Lowers a function, or with `isMethod` an instance method: the first parameter is the receiver (argument 0, not in `sig`).
+pub func lowerTirFunctionAs(
+  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool
+): Result[TirBody, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
@@ -1942,7 +2481,7 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
   if retTy != sig.ret {
     return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
   }
-  if fn.params.count != sig.params.count {
+  if fn.params.count != sig.params.count + (if isMethod { 1 } else { 0 }) {
     return Err(error = TirFallback(sym = fn.sym, reason = "its parameter count differs from the AST lowering's"))
   }
   val c = LCtx(
@@ -1975,7 +2514,12 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
       case _ -> ()
     }
-    if mt != sig.params[pi] {
+    if isMethod and pi == 0 {
+      match mt {
+        case MClass(_) -> ()
+        case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
+      }
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
     }
     c.params.add(p.local.id.id, pi)
@@ -2028,6 +2572,63 @@ pub func tirTryFunction(
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(body) -> {
       unit.census.lowered.add(declName)
+      Some(value = body)
+    }
+  }
+}
+
+/// The seam for the instance methods a record declares in its body: `declName` of the record `owner` (its simple name),
+/// lowered from the unit's TIR with the signature the AST lowering gave it (without the receiver), or `None` (counted
+/// with its reason).
+pub func tirTryMethod(
+  unit: in TirUnitInput, env: in TirLowerEnv, owner: in String, declName: in String, sig: in TirSig
+): Option[TirBody] {
+  tryMethodWith(unit, env, owner, declName, sig, false)
+}
+
+/// The seam for the members of an `impl` block of the non-generic type `owner` (D970): as `tirTryMethod`, for the member
+/// `declName` of an impl.
+pub func tirTryImplMethod(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  sig: in TirSig,
+): Option[TirBody] {
+  tryMethodWith(unit, env, owner, declName, sig, true)
+}
+
+func tryMethodWith(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  sig: in TirSig,
+  isImpl: in Bool,
+): Option[TirBody] {
+  val label = owner + "." + declName
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match (if isImpl { tirImplMethodKey(key) } else { tirMethodKey(key) }) {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 0 {
+    return fallbackOf(unit, label, "no TIR body")
+  }
+  if found.count > 1 {
+    return fallbackOf(unit, label, "an overloaded method")
+  }
+  match lowerTirFunctionAs(env, found[0], sig, true) {
+    case Err(fb) -> fallbackOf(unit, label, fb.reason)
+    case Ok(body) -> {
+      unit.census.lowered.add(label)
       Some(value = body)
     }
   }
