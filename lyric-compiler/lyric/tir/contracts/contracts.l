@@ -14,6 +14,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Build
+import Lyric.Tir.Walk
 
 /// The traversal's state.  `fresh` renumbers every node it produces (a postcondition cloned per exit needs unique
 /// node ids); `collectOld` makes the traversal gather each `old(e)` operand instead of rewriting; `oldLocals` and
@@ -401,6 +402,75 @@ func bindStmt(c: in CCtx, l: in LocalDecl, init: in TExpr, sp: in Span): TStmt {
 }
 
 /// `assert(cond, message)` as a statement.
+/// Whether `e` contains a `forall` or `exists`: a quantifier has no runtime meaning (docs/08), so a clause is checked
+/// without its quantified conjuncts, as `Lyric.ContractElaborator` does (#7228).
+func hasQuantifier(e: in TExpr): Bool {
+  val found: List[Int] = newList()
+  val w = newWalker(
+    { x: TExpr ->
+      match x.kind {
+        case XForall(_, _, _) -> {
+          found.add(1)
+          Some(value = x)
+        }
+        case XExists(_, _, _) -> {
+          found.add(1)
+          Some(value = x)
+        }
+        case _ -> None
+      }
+    },
+    { x: TExpr -> x }
+  )
+  walkExpr(w, e)
+  found.count > 0
+}
+
+func collectAndConjuncts(e: in TExpr, acc: in List[TExpr]): Unit {
+  match e.kind {
+    case XShort(op, l, r) -> match op {
+      case ShAnd -> {
+        collectAndConjuncts(l, acc)
+        collectAndConjuncts(r, acc)
+      }
+      case _ -> acc.add(e)
+    }
+    case _ -> acc.add(e)
+  }
+}
+
+/// `e` with each top-level `and` conjunct that holds a quantifier dropped; `true` when none is left.
+func runtimeCheckable(c: in CCtx, e: in TExpr): TExpr {
+  if not hasQuantifier(e) {
+    return e
+  }
+  val parts: List[TExpr] = newList()
+  collectAndConjuncts(e, parts)
+  var kept: Option[TExpr] = None
+  for part in parts {
+    if not hasQuantifier(part) {
+      kept = match kept {
+        case None -> Some(value = part)
+        case Some(acc) -> Some(
+          value = TExpr(id = newNode(c), ty = tyBool(), span = part.span, kind = XShort(op = ShAnd, lhs = acc, rhs = part))
+        )
+      }
+    }
+  }
+  match kept {
+    case Some(k) -> k
+    case None -> TExpr(id = newNode(c), ty = tyBool(), span = e.span, kind = XLit(lit = TLBool(value = true)))
+  }
+}
+
+func runtimeCheckableClauses(c: in CCtx, clauses: in List[TExpr]): List[TExpr] {
+  val out: List[TExpr] = newList()
+  for cl in clauses {
+    out.add(runtimeCheckable(c, cl))
+  }
+  out
+}
+
 func assertStmt(c: in CCtx, cond: in TExpr, message: in String, sp: in Span): TStmt {
   val msg = TExpr(id = newNode(c), ty = tyString(), span = sp, kind = XLit(lit = TLString(text = message)))
   val args: List[TArg] = newList()
@@ -545,8 +615,8 @@ pub func elaborateFnWith(
   }
   val c = newCCtx(nextNode)
   val sp = body.span
-  val userPre: List[TExpr] = if enabled { d.preconds } else { newList() }
-  val userPost: List[TExpr] = if enabled { d.postconds } else { newList() }
+  val userPre: List[TExpr] = if enabled { runtimeCheckableClauses(c, d.preconds) } else { newList() }
+  val userPost: List[TExpr] = if enabled { runtimeCheckableClauses(c, d.postconds) } else { newList() }
   val userPreTexts: List[String] = if enabled { d.precondTexts } else { newList() }
   val userPostTexts: List[String] = if enabled { d.postcondTexts } else { newList() }
   val entryChecks: List[TStmt] = newList()

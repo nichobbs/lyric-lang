@@ -6599,15 +6599,70 @@ func lowerBufferSetInList(
   unitVal()
 }
 
-/// The buffer built-ins: `buffer.length`, `withPointer` and `withMutPointer`.  The receiver is `ins[0]`.
-/// `Std.Buffer`'s bridges to the list that represents a buffer elsewhere (`list.__lyric_buffer_from_list()`,
-/// `b.__lyric_buffer_as_list()`) never reach here: the contract pass rewrites them before TIR is built.
+/// `list.__lyric_buffer_from_list()` (`Std.Buffer`, the one place a buffer is made from a list): a fresh buffer holding
+/// a copy of the list's elements.
+func lowerBufferFromList(c: in LCtx, list: in TExpr, rty: in Ty): Val {
+  val en = match bufferElemN(c, rty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a buffer of " + renderTy(rty))
+  }
+  val bty = match tyToN(c.env, rty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a buffer of " + renderTy(rty))
+  }
+  val l = borrow(c, lowerExpr(c, list))
+  val n = callRt(c, "lyric_list_len", NI64, arg1(i8ptr(), listAsI8(c, l)))
+  val size = tmp(c)
+  c.insns.add(NSizeOf(dest = size, ty = en))
+  val nArgs: List[NArg] = newList()
+  nArgs.add(NArg(ty = NI64, value = n))
+  nArgs.add(NArg(ty = NI64, value = NLocal(name = size)))
+  val raw = callRt(c, "lyric_buffer_new", i8ptr(), nArgs)
+  val bufName = tmp(c)
+  c.insns.add(NBitcast(dest = bufName, fromTy = i8ptr(), value = raw, toTy = bty))
+  val buf = NLocal(name = bufName)
+  val slotName = "bfl" + toString(c.ticker.count + 1) + ".i"
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = slotName, ty = NI64))
+  c.insns.add(NStore(ty = NI64, value = NLitInt(v = 0i64, ty = NI64), ptr = NLocal(name = slotName)))
+  val condL = newLabel(c, "bfl.cond")
+  val bodyL = newLabel(c, "bfl.body")
+  val endL = newLabel(c, "bfl.end")
+  c.insns.add(NBr(label = condL))
+  startBlock(c, condL)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = NI64, ptr = NLocal(name = slotName)))
+  val ok = icmpV(c, ISlt, NI64, NLocal(name = cur), n)
+  c.insns.add(NCondBr(cond = ok, thenLabel = bodyL, elseLabel = endL))
+  startBlock(c, bodyL)
+  pushTemps(c)
+  val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = cur)))
+  val ev = fromSlot(c, slot, en)
+  val addr = bufferElemAddr(c, bty, buf, NLocal(name = cur))
+  c.insns.add(NStore(ty = en, value = ev.value, ptr = addr))
+  popTemps(c)
+  val next = tmp(c)
+  c.insns.add(NAdd(dest = next, ty = NI64, a = NLocal(name = cur), b = NLitInt(v = 1i64, ty = NI64)))
+  c.insns.add(NStore(ty = NI64, value = NLocal(name = next), ptr = NLocal(name = slotName)))
+  c.insns.add(NBr(label = condL))
+  startBlock(c, endL)
+  Val(ty = bty, value = buf, owned = true)
+}
+
+/// The buffer built-ins: `buffer.length`, `withPointer`, `withMutPointer` and `Std.Buffer`'s bridges to the list that
+/// represents a buffer elsewhere (`list.__lyric_buffer_from_list()`, `b.__lyric_buffer_as_list()`).  The receiver is `ins[0]`.
 func lowerBufferBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
   if (name == "withPointer" or name == "withMutPointer") and ins.count == 2 and isBufferTy(ins[0].ty) {
     return Some(value = lowerBufferPointerCall(c, name == "withMutPointer", ins[0], ins[1], rty))
   }
   if ins.count != 1 {
     return None
+  }
+  if Str.endsWith(name, "__lyric_buffer_from_list") {
+    return Some(value = lowerBufferFromList(c, ins[0], rty))
+  }
+  if Str.endsWith(name, "__lyric_buffer_as_list") {
+    return Some(value = lowerBufferToSlice(c, ins[0], rty))
   }
   if name == "buffer.length" {
     val bty = match tyToN(c.env, ins[0].ty) {
