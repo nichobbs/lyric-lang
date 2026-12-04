@@ -4427,14 +4427,37 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
 }
 
 /// `recv.field = value`: the receiver is on the stack before the value, as `putfield` wants.
-func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr): Unit {
-  match op {
-    case AkSet -> ()
-    case _ -> {
-      fail(c, "a compound assignment to a field")
-      return
+/// The current value of a place is on the stack: applies `op` with `value` (`s += "x"` is the concatenation, a number's is its
+/// arithmetic with the overflow check).
+func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TExpr): Unit {
+  if isStringTy(placeTy) {
+    match op {
+      case AkAdd -> if isStringTy(value.ty) {
+        lowerExpr(c, value)
+        concatStrings(c)
+      } else {
+        fail(c, "a String compound assignment with an operand of type " + showTy(c.env, value.ty))
+      }
+      case _ -> fail(c, "a compound assignment on String")
     }
+    return
   }
+  val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
+  requireSameTy(c, value.ty, placeTy, "a compound assignment")
+  lowerExpr(c, value)
+  val aop = match op {
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case _ -> IoMod
+  }
+  lowerArithOp(c, k, aop)
+}
+
+func lowerFieldAssign(
+  c: in LCtx, recv: in TExpr, f: in FieldRef, placeTy: in Ty, op: in AssignKind, value: in TExpr
+): Unit {
   val info = match recordOf(c, recv.ty, "a field assignment") { case Some(i) -> i; case None -> return }
   if f.index < 0 or f.index >= info.fields.count {
     fail(c, "a field assignment outside the layout")
@@ -4442,6 +4465,26 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
   }
   val slotTy = info.fields[f.index].ty
   lowerRecordRecv(c, recv, info)
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      match jvmTyOf(c.env, placeTy) {
+        case Some(pt) -> if typeDescriptor(pt) != typeDescriptor(slotTy) {
+          fail(c, "a compound assignment to a field whose layout type is not its type")
+          return
+        }
+        case None -> {
+          fail(c, "a compound assignment to a field of type " + showTy(c.env, placeTy))
+          return
+        }
+      }
+      emit(c, LDup)
+      emit(c, LGetfield(owner = info.cls, name = f.name, t = slotTy))
+      lowerCompoundOp(c, placeTy, op, value)
+      emit(c, LPutfield(owner = info.cls, name = f.name, t = slotTy))
+      return
+    }
+  }
   match exprJvmTy(c, value) {
     case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
     case Some(vt) -> {
@@ -4694,6 +4737,44 @@ func popValue(c: in LCtx, t: in Ty): Unit {
   }
 }
 
+/// `a[i] op= v` of a typed primitive array: the array and the checked index are evaluated once, into locals.
+func lowerArrayCompound(
+  c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+): Unit {
+  val el = match primArrayElemOf(recv.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "a compound assignment to an element of " + showTy(c.env, recv.ty))
+      return
+    }
+  }
+  if not isIntTy(idx.ty) {
+    fail(c, "an array index of type " + showTy(c.env, idx.ty))
+    return
+  }
+  match el {
+    case JByte -> {
+      fail(c, "a compound assignment to a Byte element")
+      return
+    }
+    case _ -> ()
+  }
+  val arrTy = JArray(elem = el)
+  val arrSlot = allocTemp(c, arrTy)
+  lowerExpr(c, recv)
+  emitStore(c, arrSlot, arrTy)
+  val idxSlot = allocTemp(c, JInt)
+  lowerArrayIndex(c, recv.ty, idx)
+  emitStore(c, idxSlot, JInt)
+  emitLoad(c, arrSlot, arrTy)
+  emitLoad(c, idxSlot, JInt)
+  emitLoad(c, arrSlot, arrTy)
+  emitLoad(c, idxSlot, JInt)
+  emit(c, arrayLoadInsn(el))
+  lowerCompoundOp(c, place.ty, op, value)
+  emit(c, arrayStoreInsn(el))
+}
+
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   match place.kind {
     case PlLocal(l) -> {
@@ -4753,21 +4834,12 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           lowerExpr(c, value)
         }
         case _ -> {
-          val k = match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
           if inCell {
             emitCellGet(c, slot, t)
           } else {
             emitLoad(c, slot, t)
           }
-          lowerExpr(c, value)
-          val aop = match op {
-            case AkAdd -> IoAdd
-            case AkSub -> IoSub
-            case AkMul -> IoMul
-            case AkDiv -> IoDiv
-            case _ -> IoMod
-          }
-          lowerArithOp(c, k, aop)
+          lowerCompoundOp(c, place.ty, op, value)
         }
       }
       if inCell {
@@ -4776,7 +4848,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         emitStore(c, slot, t)
       }
     }
-    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
+    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, place.ty, op, value)
     case PlIndex(recv, idx, how) -> match (how, op) {
       case (IkList, AkSet) -> match listElemOf(recv.ty) {
         case Some(_) -> {
@@ -4795,6 +4867,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             showTy(c.env, recv.ty)
         )
       }
+      case (IkArray, AkAdd) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkSub) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkMul) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkDiv) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkArray, AkMod) -> lowerArrayCompound(c, place, recv, idx, op, value)
       case (IkArray, AkSet) -> match primArrayElemOf(recv.ty) {
         case Some(el) -> {
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
