@@ -144,3 +144,5 @@ check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
 # Function values passed, returned and called from TIR (the erased `Func`/`Action` delegates of the AST lowering, D979); the
 # lambdas that make them and the functions that write them stay on the AST path.
 check_fallbacks funcvalues '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexit 0\n' 'no TIR body' 'expression XLambda'
+# The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
+check_fixture bitwise "7 of 7" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'

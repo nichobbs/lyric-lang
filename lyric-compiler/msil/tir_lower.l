@@ -1300,6 +1300,23 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
 }
 
 /// The instruction of a numeric conversion method (`x.toLong()`), as the AST lowering emits it.
+/// The instruction of an `Int` or `Long` bitwise method (`and`, `or`, `xor`, `shl`, `shr`).
+func bitwiseBuiltin(name: in String): Option[MInsn] {
+  if name == "Int.and" or name == "Long.and" {
+    Some(value = MAnd)
+  } else if name == "Int.or" or name == "Long.or" {
+    Some(value = MOr)
+  } else if name == "Int.xor" or name == "Long.xor" {
+    Some(value = MXor)
+  } else if name == "Int.shl" or name == "Long.shl" {
+    Some(value = MShl)
+  } else if name == "Int.shr" or name == "Long.shr" {
+    Some(value = MShr)
+  } else {
+    None
+  }
+}
+
 func convBuiltin(name: in String): Option[MInsn] {
   if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" {
     Some(value = MConvI8)
@@ -1309,6 +1326,9 @@ func convBuiltin(name: in String): Option[MInsn] {
     Some(value = MConvR4)
   } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" {
     Some(value = MConvI4)
+  } else if name == "Int.toByte" or name == "Long.toByte" {
+    // Wraps modulo 256, as the AST lowering's `conv.u1` does.
+    Some(value = MConvU1)
   } else {
     None
   }
@@ -1469,6 +1489,19 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) {
     return
+  }
+  // The bitwise methods of `Int` and `Long`: the shift count is an `Int`, `shr` is the arithmetic shift of the signed types.
+  if vals.count == 2 {
+    val bitInsn = bitwiseBuiltin(name)
+    match bitInsn {
+      case Some(insn) -> {
+        lowerExpr(c, vals[0])
+        lowerExprAhead(c, vals[1], 1)
+        emit(c, insn)
+        return
+      }
+      case None -> ()
+    }
   }
   // A `Byte` is the unsigned value in an `int32` on the stack, so widening to `Int` is the value as it is.
   if name == "Byte.toInt" and vals.count == 1 {
