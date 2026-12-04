@@ -1952,7 +1952,8 @@ func jvmBundleTirUnits(
   if builds.count == 0 {
     return res
   }
-  val propagated = pipePropagateTir(interner, builds).pkgs
+  val shown = pipeShowHelpersTir(interner, builds)
+  val propagated = pipePropagateTir(interner, shown.builds).pkgs
   val looped = pipeLoopsTir(pipeUnsignedTir(propagated))
   val ownPkgs: List[TirBuild.PackageBuild] = newList()
   val stdPkgs: List[TirBuild.PackageBuild] = newList()
@@ -1981,7 +1982,7 @@ func jvmBundleTirUnits(
       si = si + 1
     }
   }
-  val erased = pipeEraseTir(pipeMonoTirFunctionsOnly(interner, elaborated).pkgs)
+  val erased = pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs)
   if erased.count == 0 {
     return res
   }
