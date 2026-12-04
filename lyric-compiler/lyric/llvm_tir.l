@@ -1217,6 +1217,14 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
         }
       }
     }
+    // The AST specialiser spells `array[4, Int]` `ArrV4_Int` (`Lyric.Mono.typeExprKey`).
+    case TArray(len, el) -> match len {
+      case ALKnown(n) -> match tirAstTypeKey(names, byInst, el) {
+        case Some(k) -> Some(value = "ArrV" + toString(n) + "_" + k)
+        case None -> None
+      }
+      case _ -> None
+    }
     case TExtern(h) -> {
       // `List[Int]` and `Map[K, V]` are the extern `List<T>` and `Dictionary<K, V>`; the AST name spells the
       // argument as the source did, the surface name and its arguments.
@@ -1383,7 +1391,7 @@ func mapType(env: in TirLowerEnv, h: in HostTypeRef): Option[NType] {
   }
   val kn = match tyToN(env, h.args[0]) { case Some(x) -> x; case None -> return None }
   val vn = match tyToN(env, h.args[1]) { case Some(x) -> x; case None -> return None }
-  if not (isStringN(kn) or isScalarN(kn)) or not listElemOk(vn) {
+  if not (isStringN(kn) or isScalarN(kn) or isStructuredKey(h.args[0], kn)) or not listElemOk(vn) {
     return None
   }
   val key = renderTy(h.args[0]) + "|" + renderTy(h.args[1])
@@ -1401,6 +1409,16 @@ func mapType(env: in TirLowerEnv, h: in HostTypeRef): Option[NType] {
       }
       None
     }
+  }
+}
+
+/// A map key the code generator hashes and compares by D172's relation (#8167): a record, union or array.  A tuple, list,
+/// map, closure or task has no such relation and stays unsupported.
+func isStructuredKey(t: in Ty, kn: in NType): Bool {
+  match t {
+    case TNamed(sym, _) -> sym.id >= 0 and not isStringN(kn) and (isAggN(kn) or isRefN(kn))
+    case TArray(_, _) -> isAggN(kn)
+    case _ -> false
   }
 }
 
@@ -1438,6 +1456,10 @@ func mapKeyVal(c: in LCtx, t: in Ty): Option[List[NType]] {
 func newMapOf(c: in LCtx, t: in Ty): Val {
   val mt = match tyToN(c.env, t) { case Some(x) -> x; case None -> return unsupported(c, "a map of " + renderTy(t)) }
   val kv = match mapKeyVal(c, t) { case Some(x) -> x; case None -> return unsupported(c, "a map of " + renderTy(t)) }
+  val keyTy = match t { case TExtern(h) -> h.args[0]; case _ -> return unsupported(c, "a map of " + renderTy(t)) }
+  if isStructuredKey(keyTy, kv[0]) {
+    return newStructuredKeyMapOf(c, mt, keyTy, kv)
+  }
   val keyFlag = if isStringN(kv[0]) { 1i64 } else { 0i64 }
   val valFlag = elemFlag(kv[1]).toLong()
   val raw = callRt(
@@ -1446,6 +1468,119 @@ func newMapOf(c: in LCtx, t: in Ty): Val {
     i8ptr(),
     arg2(NI32, NLitInt(v = keyFlag, ty = NI32), NI32, NLitInt(v = valFlag, ty = NI32))
   )
+  val d = tmp(c)
+  c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = mt))
+  Val(ty = mt, value = NLocal(name = d), owned = true)
+}
+
+/// `a == b` and `a != b` on two borrowed maps (D172): equal sizes, and every key of `a` present in `b` with an equal value,
+/// through `lyric_map_equal` over the code generator's value-slot equality (kind `mapKeyEq` over the value type).
+func lowerMapEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val): Val {
+  val valTy = match ty {
+    case TExtern(h) -> if h.args.count == 2 {
+      h.args[1]
+    } else {
+      return unsupported(c, "an equality on " + renderTy(ty))
+    }
+    case _ -> return unsupported(c, "an equality on " + renderTy(ty))
+  }
+  val vn = match tyToN(c.env, valTy) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "an equality on " + renderTy(ty))
+  }
+  val eqFn = match scanFnOf(c, "mapKeyEq", valTy, vn) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "an equality on " + renderTy(ty) + " not yet synthesised")
+  }
+  val eqParams: List[NType] = newList()
+  eqParams.add(NI64)
+  eqParams.add(NI64)
+  val ep = tmp(c)
+  c.insns.add(
+    NBitcast(dest = ep, fromTy = NFnPtr(params = eqParams, ret = NI32), value = NGlobal(name = eqFn), toTy = i8ptr())
+  )
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, a)))
+  args.add(NArg(ty = i8ptr(), value = listAsI8(c, b)))
+  args.add(NArg(ty = i8ptr(), value = NLocal(name = ep)))
+  val raw = callRt(c, "lyric_map_equal", NI32, args)
+  val eq = tmp(c)
+  c.insns.add(
+    NICmp(dest = eq, pred = if isEqOp(op) { INe } else { IEq }, ty = NI32, a = raw, b = NLitInt(v = 0i64, ty = NI32))
+  )
+  Val(ty = NI1, value = NLocal(name = eq))
+}
+
+/// Whether `t` is a by-value record the lowering has a layout for (a generic instance included).
+func isByValueRecordTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match mapGet(c.env.recs, sym.id) { case Some(r) -> r.byValue; case None -> false }
+    case _ -> false
+  }
+}
+
+/// `a == b` and `a != b` on two by-value records the monomorphiser left as an `IoEq` (an instance whose field is a
+/// `Float`, which is not a plain compare, D172): both are spilled to stack slots and compared by the code generator's
+/// synthesised field-by-field equality (kind `valueEq`).
+func lowerValueEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, nt: in NType, a: in Val, b: in Val): Val {
+  val fn = match scanFnOf(c, "valueEq", ty, nt) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "an equality on " + renderTy(ty) + " not yet synthesised")
+  }
+  val sa = tmp(c)
+  c.allocas.add(NAlloca(dest = sa, ty = nt))
+  c.insns.add(NStore(ty = nt, value = a.value, ptr = NLocal(name = sa)))
+  val sb = tmp(c)
+  c.allocas.add(NAlloca(dest = sb, ty = nt))
+  c.insns.add(NStore(ty = nt, value = b.value, ptr = NLocal(name = sb)))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8ptr(), value = asI8(c, NPtr(pointee = nt), NLocal(name = sa))))
+  args.add(NArg(ty = i8ptr(), value = asI8(c, NPtr(pointee = nt), NLocal(name = sb))))
+  val eq = callRt(c, fn, NI1, args)
+  match op {
+    case IoNeq -> {
+      val ne = tmp(c)
+      c.insns.add(NXor(dest = ne, ty = NI1, a = eq, b = NLitInt(v = 1i64, ty = NI1)))
+      Val(ty = NI1, value = NLocal(name = ne))
+    }
+    case _ -> Val(ty = NI1, value = eq)
+  }
+}
+
+/// An empty map whose keys are records, unions or arrays: `lyric_map_new_custom` over the hash and equality functions the
+/// code generator synthesises for the key type (`mapKeyHash`, `mapKeyEq`).
+func newStructuredKeyMapOf(c: in LCtx, mt: in NType, keyTy: in Ty, kv: in List[NType]): Val {
+  val hashFn = match scanFnOf(c, "mapKeyHash", keyTy, kv[0]) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "a map keyed by " + renderTy(keyTy))
+  }
+  val eqFn = match scanFnOf(c, "mapKeyEq", keyTy, kv[0]) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "a map keyed by " + renderTy(keyTy))
+  }
+  val hashParams: List[NType] = newList()
+  hashParams.add(NI64)
+  val eqParams: List[NType] = newList()
+  eqParams.add(NI64)
+  eqParams.add(NI64)
+  val hp = tmp(c)
+  c.insns.add(
+    NBitcast(
+      dest = hp,
+      fromTy = NFnPtr(params = hashParams, ret = NI64),
+      value = NGlobal(name = hashFn),
+      toTy = i8ptr()
+    )
+  )
+  val ep = tmp(c)
+  c.insns.add(
+    NBitcast(dest = ep, fromTy = NFnPtr(params = eqParams, ret = NI32), value = NGlobal(name = eqFn), toTy = i8ptr())
+  )
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = NI32, value = NLitInt(v = elemFlag(kv[1]).toLong(), ty = NI32)))
+  args.add(NArg(ty = i8ptr(), value = NLocal(name = hp)))
+  args.add(NArg(ty = i8ptr(), value = NLocal(name = ep)))
+  val raw = callRt(c, "lyric_map_new_custom", i8ptr(), args)
   val d = tmp(c)
   c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = raw, toTy = mt))
   Val(ty = mt, value = NLocal(name = d), owned = true)
@@ -1661,6 +1796,10 @@ func listElemTy(t: in Ty): Option[Ty] {
     case TSlice(e) -> Some(value = e)
     case TExtern(h) -> if h.args.count == 1 and h.name == "System.Collections.Generic.List`1" {
       Some(value = h.args[0])
+    } else if h.args.count == 2 and h.name == "System.Collections.Generic.Dictionary`2+KeyCollection" {
+      Some(value = h.args[0])
+    } else if h.args.count == 2 and h.name == "System.Collections.Generic.Dictionary`2+ValueCollection" {
+      Some(value = h.args[1])
     } else {
       None
     }
@@ -3714,6 +3853,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             Val(ty = NI1, value = NLocal(name = d))
           } else if isEqualityOp(op) and listEqOperand(c, ins[0].ty) {
             lowerListEq(c, op, ins[0].ty, a, b)
+          } else if isEqualityOp(op) and isMapTy(ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
+            lowerMapEq(c, op, ins[0].ty, a, b)
+          } else if isEqualityOp(op) and isByValueRecordTy(c, ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
+            lowerValueEq(c, op, ins[0].ty, nt, a, b)
           } else if isStructN(nt) or isRefN(nt) {
             unsupported(c, "an operator on " + renderTy(ins[0].ty))
           } else if nTypeToIrString(a.ty) != nTypeToIrString(b.ty) {
@@ -4757,7 +4900,33 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
   if name == "buffer.toSlice" and isBufferTy(arg.ty) {
     return lowerBufferToSlice(c, arg, rty)
   }
+  if name == "String.normalize" or name == "String.isNormalized" {
+    return lowerStringNormalize(c, name, line)
+  }
   unsupported(c, "builtin " + name)
+}
+
+/// `s.normalize()` and `s.isNormalized()`: Unicode normalisation is not ported to `lyric-rt` (#7304), so native refuses
+/// them as the AST path does.  Inside `Std.String` (the two wrappers' own bodies, which reachability marks for any
+/// `x.normalize()` by its bare name) the refusal is a runtime panic, so a program that never calls the String method still
+/// builds; anywhere else it is a compile-time failure naming the method.
+func lowerStringNormalize(c: in LCtx, name: in String, line: in Int): Val {
+  val method = Str.substring(name, 7)
+  if Str.startsWith(c.fnName, "Std.String.") {
+    emitPanic(
+      c,
+      "String ." + method +
+        "() is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)",
+      line
+    )
+    val trapTy = if method == "normalize" { lyricStringNType() } else { NI1 }
+    return Val(ty = trapTy, value = NUndef(ty = trapTy))
+  }
+  val msg = "Lyric.LlvmCodegen: String member '." + method +
+    "' is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)"
+  c.hard.add(msg)
+  c.problems.add(msg)
+  Val(ty = NI32, value = NUndef(ty = NI32))
 }
 
 /// `a.toSlice()` on an array: a fresh slice holding a copy of the elements.  A heap array is a list, so
@@ -5509,7 +5678,7 @@ func lowerMapSnapshot(c: in LCtx, e: in TExpr, name: in String, arg: in TArg): V
   val m = borrow(c, lowerExpr(c, mExpr))
   val raw = callRt(
     c,
-    if name == "mapKeys" { "lyric_map_keys" } else { "lyric_map_values" },
+    if name == "mapKeys" or name == "dictGetKeys" { "lyric_map_keys" } else { "lyric_map_values" },
     i8ptr(),
     arg1(i8ptr(), listAsI8(c, m))
   )
@@ -5600,7 +5769,7 @@ func lowerCollectionIntrinsic(c: in LCtx, e: in TExpr, name: in String, args: in
   if name == "newMap" and isMapTy(e.ty) {
     return newMapOf(c, e.ty)
   }
-  if (name == "mapKeys" or name == "mapValues") and isListTy(e.ty) and args.count == 1 {
+  if (name == "mapKeys" or name == "mapValues" or name == "dictGetKeys" or name == "dictGetValues") and isListTy(e.ty) and args.count == 1 {
     return lowerMapSnapshot(c, e, name, args[0])
   }
   if (name == "mapSize" and args.count == 1) or (name == "mapGet" and args.count == 2) {
@@ -5826,7 +5995,16 @@ func arrayOobPanic(c: in LCtx, iv: in NValue, ity: in NType, n: in Int, line: in
 
 /// The `i32` index of an access to an `array[n, _]`, panicking when it is outside `0 ..< n`.
 func arrayIndexValue(c: in LCtx, idx: in TExpr, n: in Int, line: in Int): Option[NValue] {
-  val v = borrow(c, lowerExpr(c, idx))
+  val v0 = borrow(c, lowerExpr(c, idx))
+  // A `Byte` index is unsigned: widened to `Int`, it is checked like any other.
+  val v = match v0.ty {
+    case NI8 -> {
+      val w = tmp(c)
+      c.insns.add(NZExt(dest = w, fromTy = NI8, value = v0.value, toTy = NI32))
+      Val(ty = NI32, value = NLocal(name = w))
+    }
+    case _ -> v0
+  }
   match v.ty {
     case NI32 -> ()
     case NI64 -> ()
@@ -6516,14 +6694,17 @@ func isVoidN(t: in NType): Bool {
 
 /// Whether `t` has a zero value built without a default expression: a scalar, an inline array or by-value
 /// record of such, or a heap record without field defaults whose fields all have one.
-func zeroElemOk(env: in TirLowerEnv, t: in NType): Bool {
+func zeroElemOk(env: in TirLowerEnv, t: in NType, depth: in Int): Bool {
+  if depth > 8 {
+    return false
+  }
   if isScalarN(t) or arrayZeroOk(env, t) or structZeroOk(env, t) {
     return true
   }
   match heapRecZero(env, t) {
     case Some(l) -> {
       for ft in l.fieldTys {
-        if not (isVoidN(ft) or zeroElemOk(env, ft)) {
+        if not (isVoidN(ft) or zeroElemOk(env, ft, depth + 1)) {
           return false
         }
       }
@@ -6586,7 +6767,7 @@ func lowerHeapArrayZero(c: in LCtx, ty: in Ty): Val {
     case Some(x) -> x
     case None -> return unsupported(c, "the zero value of " + renderTy(ty))
   }
-  if not zeroElemOk(c.env, el) {
+  if not zeroElemOk(c.env, el, 0) {
     return unsupported(c, "the zero value of " + renderTy(ty))
   }
   val l = newListOf(c, ty)

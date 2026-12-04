@@ -541,7 +541,7 @@ This matrix summarises which backends are real on which target; each library's R
 | lyric-mq | experimental | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | in-process broker (pure Lyric); ActiveMQ, RabbitMQ and SQS in `lyric-ecosystem` | D056, D552; the broker also passes its suite on native |
 | lyric-mail | stable | `smtp`, `ses`, `sendgrid` real | `smtp`, `ses`, `sendgrid` real | D062; `targets = ["dotnet", "jvm"]` |
 | lyric-storage | experimental | local filesystem (the only in-tree backend); S3, Azure Blob and GCS in `lyric-ecosystem` | local filesystem (the only in-tree backend); S3, Azure Blob and GCS in `lyric-ecosystem` | D056, D552 |
-| lyric-search | experimental | implemented over HTTP (#5408) and tested against a fake engine, not yet a real cluster | same code, same tests (default `elasticsearch` backend in CI) | D056 |
+| lyric-search | experimental | implemented over HTTP (#5408); the conformance suite runs against both backends over HTTP against stateful fakes, not yet a real cluster | same code, same tests (both backends, in `lyric-search/conformance/`) | D056 |
 | lyric-i18n | stable | stable | stable (suite in CI) | D-progress-628 |
 | lyric-feature-flags | stable | stable | stable | D-progress-627 |
 | lyric-jobs | experimental | `InProcessJobScheduler` real; Quartz.NET in `Lyric.Jobs.QuartzNet`, Hangfire in `Lyric.Jobs.Hangfire` | `InProcessJobScheduler` real, suite in CI; Quartz in `Lyric.Jobs.Quartz` | D-progress-633, D552; the scheduler also works on native (D604) |
@@ -549,9 +549,9 @@ This matrix summarises which backends are real on which target; each library's R
 | lyric-session | stable | stable | stable (`InProcessSessionStore` real, suite in CI); the Redis backend is `Lyric.Session.Redis` in `lyric-ecosystem`; `targets = ["dotnet", "jvm", "native"]` | D-progress-631, D614 |
 | lyric-auth | stable | stable | stable (JWT/API-key verification and `Auth.Aspects.ValidateKey` real, suite in CI) | D-progress-630 |
 | lyric-resilience | experimental | stable | stable (`Resilience.Kernel.Jvm`) | D-progress-225 |
-| lyric-validation | stable | stable | stable | — |
-| lyric-testing | stable | stable | stable (suites pass) | mocks and assertion helpers; `targets = ["dotnet", "jvm"]` (D609), the conformance suites are `lyric-conformance` (D604) |
-| lyric-conformance | stable | stable | stable (suite passes) | the `Testing.Conformance.*` suites; every target (D604) |
+| lyric-validation | stable | stable | stable (suite in the JVM ecosystem CI job) | — |
+| lyric-testing | stable | stable | stable (suites pass, SQLite run included) | mocks (Db, Jobs, Search, queue consumer, i18n, Ws in `Testing.Ws`) and assertion helpers, and `Testing.Conformance.Db`; `targets = ["dotnet", "jvm"]` (D609), the other conformance suites are `lyric-conformance` (D604) |
+| lyric-conformance | stable | stable | stable (suite passes) | the `Testing.Conformance.*` suites, `I18n` included; every target (D604) |
 | lyric-cache | stable | stable; `InProcessCacheStore` is thread-safe (protected type) | stable; `InProcessCacheStore` is thread-safe (protected type) | D056 |
 | lyric-db | experimental | Npgsql and SQLite real (#5407) | PostgreSQL JDBC and SQLite JDBC real, suite in CI (#8932) | D056; `targets = ["dotnet", "jvm"]` |
 | lyric-health | stable | stable | stable | D057 |

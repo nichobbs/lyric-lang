@@ -20,12 +20,15 @@ import Testing.Conformance.Session as SessionConformance
 import Testing.Conformance.Mq as MqConformance
 import Testing.Conformance.Storage as StorageConformance
 import Testing.Conformance.Jobs as JobsConformance
+import Testing.Conformance.I18n as I18nConformance
 import Cache
 import Flags
 import Session
 import Mq
 import Storage
 import Jobs
+import I18n
+import Std.Json
 import Std.Testing
 
 // ─── Cache ───────────────────────────────────────────────────────────────────
@@ -103,6 +106,54 @@ func makeInProcessJobs(): Jobs.JobScheduler {
 
 test "InProcessJobScheduler conforms to JobScheduler" {
   requireConformance(JobsConformance.run({ -> makeInProcessJobs() }))
+}
+
+// ─── I18n ────────────────────────────────────────────────────────────────────
+// The in-process store is built from JSON, the way an application loads it:
+// one object per locale, one string per key.
+func entriesToJson(entries: in slice[I18nConformance.Entry]): String {
+  val tags: List[String] = newList()
+  for e in entries {
+    var seen = false
+    for t in tags.toArray() {
+      if t == e.locale {
+        seen = true
+      }
+    }
+    if not seen {
+      tags.add(e.locale)
+    }
+  }
+  var json = "{"
+  var firstTag = true
+  for t in tags.toArray() {
+    if not firstTag {
+      json = json + ","
+    }
+    firstTag = false
+    json = json + encodeString(t) + ":{"
+    var firstKey = true
+    for e in entries {
+      if e.locale == t {
+        if not firstKey {
+          json = json + ","
+        }
+        firstKey = false
+        json = json + encodeString(e.key) + ":" + encodeString(e.text)
+      }
+    }
+    json = json + "}"
+  }
+  return json + "}"
+}
+
+func makeInProcessI18n(entries: in slice[I18nConformance.Entry]): I18n.TranslationStore {
+  val s: I18n.TranslationStore = unwrapResult(I18n.fromJson(entriesToJson(entries)))
+  return s
+}
+
+test "the in-process translation store conforms to TranslationStore" {
+  requireConformance(I18nConformance.run({ entries -> makeInProcessI18n(entries) }))
 }
 
 // ─── The suites can fail ─────────────────────────────────────────────────────
