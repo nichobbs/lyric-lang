@@ -1859,7 +1859,15 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       )
       case _ -> fail(c, "a for loop over " + showTy(c, iter.ty))
     }
-    case TsThrow(_) -> fail(c, "a throw")
+    case TsThrow(x) -> {
+      match x.ty {
+        case TException -> {
+          lowerExpr(c, x)
+          emit(c, MThrow)
+        }
+        case _ -> fail(c, "a throw of " + showTy(c, x.ty))
+      }
+    }
     case TsTry(body, catches, fin) -> lowerTry(c, body, catches, fin)
     case TsDefer(_) -> fail(c, "a defer outside a block")
     case TsScope(binding, body) -> match binding {

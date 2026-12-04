@@ -80,6 +80,19 @@ func nested(n: Int): Int {
   }
 }
 
+func rethrown(n: Int): Int {
+  try {
+    try {
+      risky(n)
+    } catch Exception as e {
+      println("inner caught")
+      throw e
+    }
+  } catch e2 {
+    -3
+  }
+}
+
 func main(): Unit {
   println(guarded(1))
   println(guarded(5))
@@ -92,4 +105,6 @@ func main(): Unit {
   println(loops())
   println(nested(1))
   println(nested(8))
+  println(rethrown(1))
+  println(rethrown(6))
 }
