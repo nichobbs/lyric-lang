@@ -1641,6 +1641,31 @@ func lowerCheckedNeg(c: in LCtx, k: in TPrimKind): Unit {
   emit(c, if long { LLneg } else { LIneg })
 }
 
+/// `a op b` of two `Byte`s on the stack (the unsigned values, 0..255, as `int`s): `+`, `-` and `*` are computed in an `int`; the
+/// result outside 0..255 panics in a checked build (`arithmetic overflow: Byte addition`, as the AST path's rewrite has it) and is
+/// reduced modulo 256 otherwise; `/` and `%` of unsigned values stay in range.
+func lowerByteArith(c: in LCtx, op: in IntrinsicOp): Unit {
+  lowerArith(c, TPInt, op)
+  if not isCheckedOp(op) {
+    return
+  }
+  if c.env.checkedArith {
+    val tr = allocTemp(c, JInt)
+    emitStore(c, tr, JInt)
+    val okL = freshLabel(c)
+    emitLoad(c, tr, JInt)
+    emit(c, LIconst(v = 8))
+    emit(c, LIushr)
+    emit(c, LIfeq(label = okL))
+    val word = match op { case IoAdd -> "addition"; case IoSub -> "subtraction"; case _ -> "multiplication" }
+    emitPanicMessage(c, "arithmetic overflow: Byte " + word)
+    emit(c, LLabel(name = okL))
+    emitLoad(c, tr, JInt)
+  } else {
+    maskUnsignedByte(c)
+  }
+}
+
 /// An arithmetic operator: the overflow-checked form of D163 when the unit asks for it, the wrapping instruction
 /// otherwise.
 func lowerArithOp(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
@@ -2998,6 +3023,13 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
         emit(c, LInvokestatic(owner = "java/lang/Long", name = "toUnsignedString", params = ps, ret = stringJvm()))
         return
       }
+      // A `Byte` prints as its unsigned value: the low eight bits of the `int` a read may leave signed.
+      case TPrim(TPByte) -> {
+        lowerExpr(c, vals[0])
+        maskUnsignedByte(c)
+        emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
+        return
+      }
       case _ -> ()
     }
     match vals[0].ty {
@@ -3179,6 +3211,22 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case (TExtern(_), TExtern(_), IoNeq) -> {
       lowerHostEquality(c, vals, true)
+      return
+    }
+    case _ -> ()
+  }
+  match vals[0].ty {
+    case TPrim(TPByte) -> {
+      // The operands are the unsigned values (a `Byte` read is masked), so an `int` comparison orders them.
+      lowerExpr(c, vals[0])
+      maskUnsignedByte(c)
+      lowerExpr(c, vals[1])
+      maskUnsignedByte(c)
+      if compare {
+        lowerCompare(c, TPInt, op)
+      } else {
+        lowerByteArith(c, op)
+      }
       return
     }
     case _ -> ()
@@ -4605,6 +4653,24 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
       case _ -> fail(c, "a compound assignment on String")
     }
     return
+  }
+  match placeTy {
+    case TPrim(TPByte) -> {
+      requireSameTy(c, value.ty, placeTy, "a compound assignment")
+      maskUnsignedByte(c)
+      lowerExpr(c, value)
+      maskUnsignedByte(c)
+      val bop = match op {
+        case AkAdd -> IoAdd
+        case AkSub -> IoSub
+        case AkMul -> IoMul
+        case AkDiv -> IoDiv
+        case _ -> IoMod
+      }
+      lowerByteArith(c, bop)
+      return
+    }
+    case _ -> ()
   }
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, value.ty, placeTy, "a compound assignment")

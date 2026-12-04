@@ -153,6 +153,8 @@ check_fixture sets "10 of 10" '4\ntrue\nfalse\ntrue\nfalse\n3\n2\ntrue\n'
 check_fixture setloops "6 of 6" '27\n20\n5\n'
 # Widening a `Byte` to `Int` and `UInt`, and a `UInt` to `ULong` (D1088).
 check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
+# `Byte` arithmetic, comparisons, compound assignment and `toString` (D1102).
+check_fixture bytes "5 of 5" '450\n27\n20\n249\n150\n250\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
