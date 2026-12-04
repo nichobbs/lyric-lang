@@ -42,7 +42,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry}
+import Lyric.Tir.{TSymEntry, TFnDecl}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -37750,6 +37750,221 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
       }
     }
   }
+}
+
+/// A `Tir.Mono` instance of a generic function that may be emitted from TIR alone (docs/70 phase 4c, D975): its home
+/// package, its method name and the signature the TIR types give it.
+record TirInstCand {
+  fn: TFnDecl
+  home: String
+  key: String
+  name: String
+  sig: TirLower.TirSig
+}
+
+/// `s` with every character that is not a letter, digit or `_` replaced by `_`.
+func instMangleChars(s: in String): String {
+  var res = ""
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_' {
+      res = res + toString(ch)
+    } else {
+      res = res + "_"
+    }
+    i = i + 1
+  }
+  res
+}
+
+/// `xs` in ascending order (insertion sort: the lists are a package's worth of names).
+func sortedNamesMsil(xs: in List[String]): List[String] {
+  val res: List[String] = newList()
+  for x in xs {
+    res.add(x)
+    var i = res.count - 1
+    while i > 0 and res[i] < res[i - 1] {
+      val t = res[i]
+      res[i] = res[i - 1]
+      res[i - 1] = t
+      i = i - 1
+    }
+  }
+  res
+}
+
+/// The `__TirInstances` host classes of the instances `Tir.Mono` made of generic functions (docs/70 phase 4c, D975).  An
+/// instance has no AST function to take its header from, so TIR is its contract: its signature is the TIR types'
+/// (`msilTyOf`), its name is mangled from its DefPath key and its position in the sorted key list (deterministic across
+/// builds), and it lives in a sibling class `<home>.__TirInstances` of the package that declares its generic, after every
+/// package's own rows and before the closure classes.  Its callers link to it by the MethodDef token this reserves.
+///
+/// `byHome` has the instance functions by the declaring package.  A body that does not lower is not emitted (there is no AST
+/// body to fall back to) and a caller that reaches it falls back, as the call is then to a function the code generator does
+/// not know; so the candidates are lowered against provisional end-region tokens, any that fail are dropped, and the rest
+/// are renumbered and lowered again until none fails.  Rows of the packages' own functions are never touched.
+pub func tirInstancesMsil(
+  cctx: in CodegenCtx, instUnit: in TirLower.TirUnitInput, byHome: in Map[String, List[TFnDecl]]
+): List[MPackageItem] {
+  val items: List[MPackageItem] = newList()
+  if not TirLower.viaTirRequested() {
+    return items
+  }
+  val envs: Map[String, TirLower.TirLowerEnv] = newMap()
+  for pkgName in sortedNamesMsil(mapKeys(cctx.tirUnits)) {
+    match mapGet(cctx.tirUnits, pkgName) {
+      case Some(unit) -> envs.add(pkgName, tirEnvMsil(cctx, unit, pkgName))
+      case None -> ()
+    }
+  }
+  val homes = sortedNamesMsil(mapKeys(byHome))
+  val cands: List[TirInstCand] = newList()
+  for home in homes {
+    val census = match mapGet(cctx.tirUnits, home) { case Some(u) -> u.census; case None -> instUnit.census }
+    match mapGet(envs, home) {
+      case None -> {
+        match mapGet(byHome, home) {
+          case Some(fns) -> {
+            for f in fns {
+              census.fallbacks.add("an instance whose generic is declared in " + home + ", which the build does not emit")
+            }
+          }
+          case None -> ()
+        }
+      }
+      case Some(env) -> {
+        val fns = match mapGet(byHome, home) { case Some(l) -> l; case None -> newList() }
+        val keyed: Map[String, TFnDecl] = newMap()
+        for f in fns {
+          val k = match instUnit.keyOf(f.sym.id) { case Some(k) -> k; case None -> "#" + toString(f.sym.id) }
+          keyed.add(k, f)
+        }
+        var ord = 0
+        for k in sortedNamesMsil(mapKeys(keyed)) {
+          match mapGet(keyed, k) {
+            case None -> ()
+            case Some(f) -> {
+              val why = TirLower.tirInstanceHeaderProblem(env, f)
+              if why != "" {
+                census.fallbacks.add("instance " + k + ": " + why)
+              } else {
+                val ps: List[MsilType] = newList()
+                for p in f.params {
+                  match TirLower.msilTyOf(env, p.local.ty) {
+                    case Some(t) -> ps.add(t)
+                    case None -> ()
+                  }
+                }
+                val ret = match TirLower.msilTyOf(env, f.ret) { case Some(t) -> t; case None -> MVoid }
+                cands.add(
+                  TirInstCand(
+                    fn = f,
+                    home = home,
+                    key = k,
+                    name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
+                    sig = TirLower.TirSig(params = ps, ret = ret)
+                  )
+                )
+              }
+              ord = ord + 1
+            }
+          }
+        }
+      }
+    }
+  }
+  var alive: List[TirInstCand] = cands
+  var lowered: List[TirLower.TirBody] = newList()
+  val reasons: Map[String, String] = newMap()
+  var again = true
+  while again {
+    again = false
+    val base = cctx.nextMethodDefRow.count + 1
+    for e in mapKeys(envs) {
+      match mapGet(envs, e) {
+        case Some(env) -> {
+          for c in cands {
+            env.callees.remove(c.fn.sym.id)
+          }
+          var k = 0
+          for c in alive {
+            env.callees.add(
+              c.fn.sym.id,
+              TirLower.TirCallee(token = 0x06000000 + base + k, params = c.sig.params, ret = c.sig.ret)
+            )
+            k = k + 1
+          }
+        }
+        case None -> ()
+      }
+    }
+    val next: List[TirInstCand] = newList()
+    val bodies: List[TirLower.TirBody] = newList()
+    for c in alive {
+      match mapGet(envs, c.home) {
+        case None -> ()
+        case Some(env) -> match TirLower.lowerTirFunctionAs(env, c.fn, c.sig, false) {
+          case Ok(b) -> {
+            next.add(c)
+            bodies.add(b)
+          }
+          case Err(fb) -> {
+            if not reasons.containsKey(c.key) {
+              reasons.add(c.key, fb.reason)
+            }
+            again = true
+          }
+        }
+      }
+    }
+    alive = next
+    lowered = bodies
+  }
+  for c in cands {
+    match mapGet(reasons, c.key) {
+      case Some(r) -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.fallbacks.add("instance " + c.key + ": " + r)
+        case None -> ()
+      }
+      case None -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.lowered.add("instance " + c.key)
+        case None -> ()
+      }
+    }
+  }
+  var start = 0
+  while start < alive.count {
+    val home = alive[start].home
+    val fns: List[MFunc] = newList()
+    var stop = start
+    while stop < alive.count and alive[stop].home == home {
+      val c = alive[stop]
+      val b = lowered[stop]
+      val names: List[String] = newList()
+      for p in c.fn.params {
+        names.add("p" + toString(names.count))
+      }
+      fns.add(
+        MFunc(
+          flags = 0x0016,
+          name = c.name,
+          params = c.sig.params,
+          ret = c.sig.ret,
+          insns = b.insns,
+          maxStack = computeMaxStackMsil(b.insns),
+          locals = b.locals,
+          paramNames = names
+        )
+      )
+      stop = stop + 1
+    }
+    val noFields: List[MStaticField] = newList()
+    val noLocals: List[MsilType] = newList()
+    items.add(MPFuncs(hostClass = home + ".__TirInstances", funcs = fns, staticFields = noFields, cctorLocals = noLocals))
+    start = stop
+  }
+  items
 }
 
 pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
