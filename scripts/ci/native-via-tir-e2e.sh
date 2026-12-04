@@ -1315,6 +1315,12 @@ grep -q '^native via-TIR: 5 of 5 functions lowered from TIR' "$work/mv_census.tx
   echo "::error::expected every function of modulevals.l to be lowered from TIR"
   exit 1
 }
+LYRIC_NATIVE_TIR_TRACE=1 "$lyric_bin" build --target native --via-tir "$mvsrc" -o "$work/mv_trace" > "$work/mv_trace.txt" 2>&1
+if grep -q 'takes the AST literal' "$work/mv_trace.txt"; then
+  echo "::error::a module-level literal of modulevals.l still takes the AST literal"
+  grep 'takes the AST literal' "$work/mv_trace.txt"
+  exit 1
+fi
 echo "module-level values: ok"
 
 # `==` on a by-value record with a Float field through a type parameter (D1047): the monomorphiser leaves an `IoEq` on the
