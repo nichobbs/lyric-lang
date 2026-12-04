@@ -21058,12 +21058,11 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
     }
     return instantiateTirMemberInst(ctx, maps, fsym, ii, decl, ownerPkg, bare)
   }
-  // The functions the AST lowering of a call replaces by name (`lowerCall`: the reserved map and
-  // list accessors, whose Lyric bodies the native backend does not lower) and the host package that
-  // defines them have no instantiation to ask for; the other `Std.Collections` generics (`mapPutAll`) are
-  // ordinary functions the AST path instantiates on demand.
+  // The reserved map and list accessors (check 4) and the host package's extern functions have no body to
+  // instantiate; the host package's ordinary generics (`dictForEachEntry`) and the other `Std.Collections`
+  // generics (`mapPutAll`) are instantiated from their TIR like any other.
   val ipkg = Str.substring(key, 0, sep)
-  if ipkg == "Std.CollectionsHost" {
+  if ipkg == "Std.CollectionsHost" and not isSomeExpr(decl.body) {
     return tirInstMiss(fsym, "3")
   }
   if bare == "mapGet" or bare == "dictGetKeys" or bare == "dictGetValues" or bare == "newList" or bare == "newListWithCapacity" or bare == "newMap" or bare == "panic" or bare == "print" or bare == "println" {
