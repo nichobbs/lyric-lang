@@ -5722,6 +5722,7 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   val ctorPs: List[JvmType] = newList()
   val seen: Map[Int, Bool] = newMap()
   val ids: List[LocalId] = newList()
+  val capturedTys: Map[Int, Ty] = newMap()
   val w = newWalker(
     { x: TExpr ->
       match x.kind {
@@ -5729,6 +5730,7 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
           if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
             seen.add(l.id, true)
             ids.add(l)
+            capturedTys.add(l.id, x.ty)
           }
           None
         }
@@ -5754,6 +5756,25 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
     ctorPs.add(slotTy)
     emitLocalValue(c, id)
+    // An array handed to a task is a copy: a write after the `spawn` is not seen by the task.  A typed primitive array is
+    // copied here; an `array[N, T]` of references is an `ArrayList` the layout cannot copy, so it stays on the AST path.
+    match mapGet(capturedTys, id.id) {
+      case Some(TArray(_, _)) -> match slotTy {
+        case JArray(el) -> match el {
+          case JRef(_) -> ()
+          case _ -> {
+            emit(c, LDup)
+            emit(c, LArraylength)
+            emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [slotTy, JInt], ret = slotTy))
+          }
+        }
+        case _ -> {
+          fail(c, "a spawn that captures an array of references")
+          return
+        }
+      }
+      case _ -> ()
+    }
     emit(bodyCtx, LAload(slot = 0))
     emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
     declareLocal(bodyCtx, id, slotTy)
