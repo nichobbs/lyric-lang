@@ -3295,6 +3295,28 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   }
 }
 
+/// Why the instance `f` cannot be given a header from its TIR types: `""` when it can.
+pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
+  if f.typeParams.count > 0 {
+    return "a generic function"
+  }
+  for p in f.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return "an out or inout parameter"
+    }
+    match msilTyOf(env, p.local.ty) {
+      case Some(MVoid) -> return "a Unit parameter"
+      case Some(_) -> ()
+      case None -> return "a parameter of a type the MSIL lowering does not cover"
+    }
+  }
+  match msilTyOf(env, f.ret) {
+    case Some(_) -> ""
+    case None -> "a result of a type the MSIL lowering does not cover"
+  }
+}
+
 /// Lowers one function body.  `sig` is the signature the AST lowering gave the function: each parameter and the result of
 /// the TIR must have the MSIL type it has there.
 pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): Result[TirBody, TirFallback] {

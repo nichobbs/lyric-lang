@@ -101,7 +101,7 @@ check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 # What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a generic
 # function and its caller, and a function-typed parameter (D961).
-check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a generic function' 'a parameter of type func'
+check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of type func' 'a parameter of a type the MSIL lowering does not cover'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -123,6 +123,9 @@ check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\ne
 # `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).
 # The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks.
 check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n' 'no TIR body'
+# Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
+# The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
+check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TIR body'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
 check_fixture trycatch "9 of 9" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\n10\ninner caught\n-3\nexit 0\n'
 # defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
