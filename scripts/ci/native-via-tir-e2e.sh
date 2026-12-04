@@ -898,6 +898,27 @@ if grep -q '^  fallback:' "$work/ss_census.txt"; then
 fi
 echo "structural toString: ok"
 
+# Covariant conversions (docs/70 phase 3c, D1037): a `List[English]` where a `List[Greeter]` is declared and a recursive
+# `Tree[English]` where a `Tree[Greeter]` is go through the conversion functions the checker synthesises, which the TIR
+# carries as ordinary typed functions: every function from TIR, the AST path's output.
+cvsrc=scripts/ci/native-via-tir/covariant.l
+"$lyric_bin" build --target native --no-via-tir "$cvsrc" -o "$work/cv2_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$cvsrc" -o "$work/cv2_tir" 2> "$work/cv2_census.txt" >/dev/null
+cat "$work/cv2_census.txt"
+"$work/cv2_ast" > "$work/cv2_ast.out"
+"$work/cv2_tir" > "$work/cv2_tir.out"
+diff -u "$work/cv2_ast.out" "$work/cv2_tir.out"
+printf 'hello 1\nhello 2\nhello 3,hello 4\n' | diff -u - "$work/cv2_tir.out"
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/cv2_census.txt" || {
+  echo "::error::expected every function of covariant.l to be lowered from TIR"
+  exit 1
+}
+if grep -q '^  fallback:' "$work/cv2_census.txt"; then
+  echo "::error::covariant.l has a TIR fallback"
+  exit 1
+fi
+echo "covariant conversions: ok"
+
 # `List.set`, wrapping integer methods and `default()` (docs/70 phase 4a part 8, D855): every function from TIR, the
 # same output.
 wsrc=scripts/ci/native-via-tir/wrapping.l
@@ -1277,6 +1298,38 @@ grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/ai_census.tx
   exit 1
 }
 echo "alias type arguments: ok"
+
+# `==` on a by-value record with a Float field through a type parameter (D1047): the monomorphiser leaves an `IoEq` on the
+# instance, and the native lowering compares field by field under D172 (equal when `==` holds or both are NaN; 0.0 and -0.0
+# are equal; a String field by content).  Every function from TIR, the same output from both paths.
+vesrc=scripts/ci/native-via-tir/valueeq.l
+"$lyric_bin" build --target native --no-via-tir "$vesrc" -o "$work/ve_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$vesrc" -o "$work/ve_tir" 2> "$work/ve_census.txt" >/dev/null
+cat "$work/ve_census.txt"
+"$work/ve_ast" > "$work/ve_ast.out"
+"$work/ve_tir" > "$work/ve_tir.out"
+diff -u "$work/ve_ast.out" "$work/ve_tir.out"
+printf 'yn\nyy\nyn\nyn\n' | diff -u - "$work/ve_tir.out"
+grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/ve_census.txt" || {
+  echo "::error::expected every function of valueeq.l to be lowered from TIR"
+  exit 1
+}
+echo "by-value record equality: ok"
+
+# Map keys that are unions, records and arrays, and `==` on maps (D1044): an equal key built elsewhere finds the entry.
+sksrc=scripts/ci/native-via-tir/structkeys.l
+"$lyric_bin" build --target native --no-via-tir "$sksrc" -o "$work/sk_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$sksrc" -o "$work/sk_tir" 2> "$work/sk_census.txt" >/dev/null
+cat "$work/sk_census.txt"
+"$work/sk_ast" > "$work/sk_ast.out"
+"$work/sk_tir" > "$work/sk_tir.out"
+diff -u "$work/sk_ast.out" "$work/sk_tir.out"
+printf '3 11 yn\n2 6 7\n1 9\ny2n\nyn\n' | diff -u - "$work/sk_tir.out"
+grep -q '^native via-TIR: 2 of 2 functions lowered from TIR' "$work/sk_census.txt" || {
+  echo "::error::expected every function of structkeys.l to be lowered from TIR"
+  exit 1
+}
+echo "structured map keys: ok"
 
 # A by-value record (all-scalar fields) used as an interface it implements (#9477): copied into a `__box<R>` the
 # interface value owns, whose vtable slots are thunks.  Plain and generic interfaces, called through the interface and
