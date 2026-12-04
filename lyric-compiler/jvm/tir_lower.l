@@ -1170,6 +1170,7 @@ func emitNewCell(c: in LCtx, t: in JvmType): Unit {
     case JInt -> emit(c, LNewarray(typeCode = 10))
     case JLong -> emit(c, LNewarray(typeCode = 11))
     case JRef(cls) -> emit(c, LAnewarray(className = cls))
+    case JArray(_) -> emit(c, LAnewarray(className = typeDescriptor(t)))
     case _ -> fail(c, "a cell of a type with no array form")
   }
 }
@@ -2549,6 +2550,7 @@ func refKindOf(t: in JvmType): Option[String] {
     case JFloat -> Some(value = "F")
     case JDouble -> Some(value = "D")
     case JRef(_) -> Some(value = "L")
+    case JArray(_) -> Some(value = "L")
     case _ -> None
   }
 }
@@ -2561,6 +2563,7 @@ func refIfaceOf(t: in JvmType): String {
 func refValueTy(t: in JvmType): JvmType {
   match t {
     case JRef(_) -> objectJvm()
+    case JArray(_) -> objectJvm()
     case _ -> t
   }
 }
@@ -2574,6 +2577,7 @@ func emitRefParamGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
   )
   match elem {
     case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
+    case JArray(_) -> emit(c, LCheckcast(className = typeDescriptor(elem)))
     case _ -> ()
   }
 }
@@ -3099,6 +3103,14 @@ func placeRefClass(
   g.add(LGetfield(owner = cls, name = "$o", t = oType))
   if accessKind == 0 {
     g.add(LGetfield(owner = owner, name = fieldName, t = placeTy))
+  } else if accessKind == 2 {
+    g.add(LAload(slot = 0))
+    g.add(LGetfield(owner = cls, name = "$i", t = JInt))
+    g.add(arrayLoadInsn(placeTy))
+  } else if accessKind == 3 {
+    g.add(LAload(slot = 0))
+    g.add(LGetfield(owner = cls, name = "$i", t = JInt))
+    g.add(LInvokevirtual(owner = "java/util/ArrayList", name = "get", params = [JInt], ret = objectJvm()))
   } else {
     g.add(LIconst(v = 0))
     g.add(arrayLoadInsn(placeTy))
@@ -3110,13 +3122,21 @@ func placeRefClass(
   if accessKind == 1 {
     st.add(LIconst(v = 0))
   }
+  if accessKind == 2 or accessKind == 3 {
+    st.add(LAload(slot = 0))
+    st.add(LGetfield(owner = cls, name = "$i", t = JInt))
+  }
   st.add(loadInsnFor(1, valTy))
   match placeTy {
-    case JRef(pc) -> if pc != "java/lang/Object" { st.add(LCheckcast(className = pc)) }
+    case JRef(pc) -> if pc != "java/lang/Object" and accessKind != 3 { st.add(LCheckcast(className = pc)) }
+    case JArray(_) -> st.add(LCheckcast(className = typeDescriptor(placeTy)))
     case _ -> ()
   }
   if accessKind == 0 {
     st.add(LPutfield(owner = owner, name = fieldName, t = placeTy))
+  } else if accessKind == 3 {
+    st.add(LInvokevirtual(owner = "java/util/ArrayList", name = "set", params = [JInt, objectJvm()], ret = objectJvm()))
+    st.add(LPop)
   } else {
     st.add(arrayStoreInsn(placeTy))
   }
@@ -3127,6 +3147,9 @@ func placeRefClass(
   extra.add(LFunc(flags = 0x0001, name = "set", params = setPs, ret = JVoid, insns = st, maxStack = 16, maxLocals = 4))
   val caps: List[LClosureCapture] = newList()
   caps.add(LClosureCapture(captureName = "$o", captureType = oType))
+  if accessKind == 2 or accessKind == 3 {
+    caps.add(LClosureCapture(captureName = "$i", captureType = JInt))
+  }
   val noPs: List[JvmType] = newList()
   c.env.emitted.closures.add(
     LClosure(
@@ -3205,7 +3228,45 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType): Unit {
       emit(c, LInvokespecial(owner = cls, name = "<init>", params = [recvTy], ret = JVoid))
     }
     case PlGlobal(_) -> fail(c, "a global passed by reference")
-    case PlIndex(_, _, _) -> fail(c, "an element passed by reference")
+    case PlIndex(recv, idx, how) -> match (how, primArrayElemOf(recv.ty)) {
+      case (IkArray, Some(el)) -> {
+        if typeDescriptor(el) != typeDescriptor(placeTy) or not isIntTy(idx.ty) {
+          fail(c, "an array element passed by reference at another type")
+          return
+        }
+        val arrTy = JArray(elem = el)
+        val cls = placeRefClass(c, 2, arrTy, "", "", placeTy)
+        emit(c, LNew(className = cls))
+        emit(c, LDup)
+        lowerExpr(c, recv)
+        lowerExpr(c, idx)
+        emit(c, LInvokespecial(owner = cls, name = "<init>", params = [arrTy, JInt], ret = JVoid))
+      }
+      case (IkArray, None) -> match (listElemOf(recv.ty), placeTy) {
+        case (Some(_), JRef(_)) -> {
+          if not isIntTy(idx.ty) {
+            fail(c, "an array index of type " + showTy(c.env, idx.ty))
+            return
+          }
+          val listTy = JRef(className = "java/util/ArrayList")
+          val cls = placeRefClass(c, 3, listTy, "", "", placeTy)
+          emit(c, LNew(className = cls))
+          emit(c, LDup)
+          lowerExpr(c, recv)
+          lowerExpr(c, idx)
+          emit(c, LInvokespecial(owner = cls, name = "<init>", params = [listTy, JInt], ret = JVoid))
+        }
+        case _ -> fail(
+          c,
+          "an element of " + showTy(c.env, recv.ty) +
+            " passed by reference"
+        )
+      }
+      case _ -> fail(
+        c,
+        "an element of " + showTy(c.env, recv.ty) + " passed by reference"
+      )
+    }
   }
 }
 
