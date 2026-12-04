@@ -4245,7 +4245,7 @@ func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
     }
     case None -> match jt {
       case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
-      case JArray(_) -> emit(c, LCheckcast(className = "[Ljava/lang/Object;"))
+      case JArray(el) -> emit(c, LCheckcast(className = "[" + typeDescriptor(el)))
       case _ -> ()
     }
   }
