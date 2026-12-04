@@ -1,4 +1,4 @@
-//! widen.l - widening conversions lowered from TIR on the JVM (docs/70 phase 4b, D1088): a `Byte` to `Int` and `UInt`, and a
+//! widen.l - widening conversions lowered from TIR on the JVM (docs/70 phase 4b, D1100): a `Byte` to `Int` and `UInt`, and a
 //! `UInt` (an `int` holding the unsigned value) zero-extended to `ULong`.
 package Fixtures.WidenViaTir
 

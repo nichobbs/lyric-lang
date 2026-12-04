@@ -1,4 +1,4 @@
-# D1088: the JVM TIR lowering lowers the `Byte` and `UInt` widenings
+# D1100: the JVM TIR lowering lowers the `Byte` and `UInt` widenings
 
 Status: accepted (docs/70 phase 4b, part 7; #8613). Extends D1024.
 

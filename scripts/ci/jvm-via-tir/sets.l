@@ -1,4 +1,4 @@
-//! sets.l - `Set` values lowered from TIR on the JVM (docs/70 phase 4b, D1087): `newSet`, `setAdd`, `setContains`, `setRemove` and
+//! sets.l - `Set` values lowered from TIR on the JVM (docs/70 phase 4b, D1099): `newSet`, `setAdd`, `setContains`, `setRemove` and
 //! `setSize` of `Std.Set` at `Int` and `String` elements, as the `HashSet` the JVM backend represents a `Set[T]` as.
 package Fixtures.SetsViaTir
 
