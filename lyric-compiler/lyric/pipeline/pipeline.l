@@ -2715,12 +2715,22 @@ pub record TirSource {
 /// file alone has no function to call and no types for the helpers.  When the check recorded any, the operands are passed
 /// through their helpers and the helpers are added (`lowerShowSites`, as the AST path does) and the result is checked
 /// again over the same interner, so the helpers are ordinary typed functions every backend reads alike.  A file whose
-/// second check reports an error is built as it was, its structural `toString` staying on the AST path.
-pub func pipeTirSource(file0: in SourceFile, tcRes: in CheckResult, recheck: in (SourceFile) -> CheckResult): TirSource {
-  if tcRes.symbols.showSites.count == 0 {
+/// second check reports an error is built as it was, its structural `toString` staying on the AST path.  `covariant` is
+/// whether the target builds the declared instantiation of a value that flows into a generic type over a supertype
+/// (`bindListLiteralTypes`: not the JVM, which erases): the sites the check recorded for it (`covariantSites`, D211) are
+/// passed through the conversion functions the same way (D1037).
+pub func pipeTirSource(
+  file0: in SourceFile,
+  tcRes: in CheckResult,
+  covariant: in Bool,
+  recheck: in (SourceFile) -> CheckResult,
+): TirSource {
+  val withCovariant = covariant and tcRes.symbols.covariantSites.count > 0
+  if tcRes.symbols.showSites.count == 0 and not withCovariant {
     return TirSource(file = file0, check = tcRes)
   }
-  val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(lowerShowSites(file0, tcRes.symbols)))).file
+  val covered = if withCovariant { applyCovariantSites(file0, tcRes.symbols) } else { file0 }
+  val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(lowerShowSites(covered, tcRes.symbols)))).file
   val c2 = recheck(f1)
   if tirVerifyIrEnabled() {
     Console.error(
@@ -2791,6 +2801,7 @@ pub func pipeCheckFront(
     val tirSrc = pipeTirSource(
       file0,
       tcRes,
+      opts.bindListLiteralTypes,
       { f1: SourceFile ->
         checkWithImportedPackagesForTargetIterShared(
           f1,

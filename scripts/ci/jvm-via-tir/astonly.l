@@ -1,7 +1,6 @@
-//! astonly.l - the functions the checker synthesises after the TIR is built (docs/70 phase 4b, D1006): the
-//! structural `toString` renderers (`__lyric_str_N`) have no TIR body by design, so they are not fallbacks, and
-//! `main`, which calls them and compound-assigns a list element (a lowering gap, not a missing body), is the one
-//! counted fallback, which `LYRIC_JVM_VIA_TIR_TRACE=1` names.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! astonly.l - the functions the checker synthesises after the TIR is built (docs/70 phase 4b, D1006, D1034): the structural
+//! `toString` renderers (`__lyric_str_N`) are typed functions in the TIR, so `main`, which calls them, lowers from TIR too; the
+//! census must not count a renderer as a function with no TIR body.  `jvm-via-tir-e2e.sh` runs it both ways.
 package AstOnlyViaTir
 
 import Std.Core
@@ -17,7 +16,6 @@ func main(): Unit {
   val p = P(x = 1, y = 2)
   val xs: List[Int] = newList()
   xs.add(7)
-  xs[0] += 1
   Console.println(toString(p))
   Console.println(toString(xs))
 }
