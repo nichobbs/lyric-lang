@@ -102,12 +102,14 @@ check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23\n44\n200\n'
 # `List` values (D949): `newList`, `add`, `set`, `removeAt`, `contains`, `count`, indexing, assignment to an index, `for`.
 check_fixture lists "9 of 9" '5\n20\n0\n99\n20\na,bc,\nx\n12\n'
+# A `List` with a reserved capacity and `clear` (D1052).
+check_fixture listcap "3 of 3" '4\n4\n0\n0\n'
 # `Map` values (D981): `newMap`, `add`, `containsKey`, `remove`, `count`, indexing and assignment to an index.
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Unit local" "a match over a value of type" "a Byte in a boxed or erased slot" "a range pattern on a UInt" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Byte in a boxed or erased slot" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
 # The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
 # too; the guard keeps the renderers from ever being counted as a missing body again (D1006).
 check_fixture astonly "3 of 3" 'P(x = 1, y = 2)\n[7]\n'
@@ -135,8 +137,22 @@ check_fixture floats "3 of 3" '1500\n0.5\n0.30000000000000004\n-2.5\n300\nv=1E+2
 check_fixture strsearch "6 of 6" '1\n3\n-1\n-1\n131\n1\nfalse\ntrue\n'
 # Calls of methods and constructors of host classes (D988): the overload the class's metadata gives.
 check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
+# `array[N, T]` of a primitive element: the typed Java array (D1081).
+check_fixture arrays "7 of 7" '24\n27\n7\n203\n199\n'
+# `String + Char` and the checked narrowings to `Char` (D1056).
+check_fixture charops "4 of 4" 'x=k\nA\nB\n'
+# `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
+check_fixture unitlocals "3 of 3" '0\n3\n'
+# Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).
+check_fixture unsignedrange "4 of 4" 'tiny\nlow\nhigh\ntiny\nlow\nhigh\n4000000000\n'
+# Tuples, `implies` and `??` (D1053).
+check_fixture tuples "8 of 8" 'zero:a\n7b\n42\n7\n-1\ntrue\nfalse\ntrue\nnone\ntrue\n'
+# Host members with `Char` and `Byte` values and host constants (D1051).
+check_fixture hostmembers "8 of 8" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n200\n'
 # Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
+# Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
+check_fixture structtostring_generic "5 of 5" 'P(x = 1, y = 2)\n5\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

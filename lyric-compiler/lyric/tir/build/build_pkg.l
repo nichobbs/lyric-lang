@@ -57,6 +57,20 @@ pub record PackageBuild {
   /// value of the record (`T.default()`), where a field's default is any expression, not a literal.  Present only
   /// for a record every one of whose defaults built.
   fieldDefaults: Map[Int, Map[String, TExpr]] = newMap()
+  /// What the pipeline needs to build the package again with the structural renderers an instance asks for (D1093).
+  /// None for a package built without a checked file to extend.
+  host: Option[ShowHost] = None
+}
+
+/// The checked source a package was built from, and how to check and build an extension of it: the pipeline adds the
+/// renderer functions of the structured types a monomorphised instance stringifies (docs/70 §7.2, D1093).
+pub record ShowHost {
+  file: SourceFile
+  symbols: SymbolTable
+  /// The package's check over a file, with the package's imports and the shared interner.
+  recheck: (SourceFile) -> CheckResult
+  /// The package built from a file and its check.
+  rebuild: (CheckResult, SourceFile) -> PackageBuild
 }
 
 /// The union and enum cases of the table by the `id` of their parent, in the order the

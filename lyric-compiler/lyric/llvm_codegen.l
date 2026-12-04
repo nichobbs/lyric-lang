@@ -19325,6 +19325,8 @@ func enumCaseNames(ctx: in Ctx, enumKey: in String): List[String] {
 /// What the TIR lowering needs from the code generator for one unit, built once per unit: the
 /// IR name of each function symbol, and the layout of each record it registered.
 record TirUnitMaps {
+  /// The module-level values of the bundle, by symbol (D1035): a literal one is inlined from its typed initialiser.
+  modVals: Map[Int, Tir.TModuleVal] = newMap()
   fnNames: Map[Int, String]
   recs: Map[Int, LlvmTir.TirRecLayout]
   unions: Map[Int, LlvmTir.TirUnionLayout]
@@ -19555,7 +19557,12 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         case None -> None
       }
     }
-    case Tir.TExtern(h) -> if h.name == "System.Collections.Generic.List`1" and h.args.count == 1 {
+    case Tir.TExtern(h) -> if h.name == "lyric.native.NativeWeak`1" and h.args.count == 1 {
+      match tirInstArg(ctx, known, h.args[0]) {
+        case Some(n) -> if LlvmTir.tirWeakTargetOk(n) { Some(value = weakNType(ctx, n)) } else { None }
+        case None -> None
+      }
+    } else if h.name == "System.Collections.Generic.List`1" and h.args.count == 1 {
       match tirInstArg(ctx, known, h.args[0]) {
         case Some(n) -> if LlvmTir.tirListElemOk(n) { Some(value = listNType(ctx, n)) } else { None }
         case None -> None
@@ -19872,6 +19879,7 @@ func registerTirInstanceFns(
   fnNames: in Map[Int, String],
   intrinsics: in Map[Int, String],
   instFns: in Map[String, Tir.TFnDecl],
+  asyncFns: in Map[Int, String],
   unitPkg: in String,
 ): Unit {
   val inst = inputs[1]
@@ -20008,7 +20016,7 @@ func registerTirInstanceFns(
               if tirCollectionIntrinsic(ipkg, bare) {
                 intrinsics.add(f.sym.id, bare)
               }
-              if not Str.contains(bare, "::") and not f.isAsync {
+              if not Str.contains(bare, "::") {
                 var astName = bare + tirOverloadMark(names, ii.origin.id)
                 var ok = true
                 for a in ii.args {
@@ -20052,7 +20060,18 @@ func registerTirInstanceFns(
                   }
                   for sk in order {
                     match mapGet(sigs, sk) {
-                      case Some(sg) -> if not sg.isAsync {
+                      case Some(sg) -> if f.isAsync {
+                        // An async instance is called through its AST copy's name, and its own TIR body replaces the copy's
+                        // (D1077): the coroutine lowering is the one a non-generic `async func` takes.
+                        if sg.isAsync {
+                          if not asyncFns.containsKey(f.sym.id) {
+                            asyncFns.add(f.sym.id, sg.irName)
+                          }
+                          if not instFns.containsKey(sk) {
+                            instFns.add(sk, f)
+                          }
+                        }
+                      } else if not sg.isAsync {
                         if not fnNames.containsKey(f.sym.id) {
                           fnNames.add(f.sym.id, sg.irName)
                         }
@@ -20191,6 +20210,10 @@ func tirUnitMaps(
           match LlvmTir.tirImplMember(key) {
             case Some(im) -> {
               sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              // A protected type's members, an `impl` method's included, are registered under the bare name (D1013).
+              if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
+                sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
+              }
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
@@ -20230,6 +20253,9 @@ func tirUnitMaps(
             case Some(im) -> {
               val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
               sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
+                sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
+              }
             }
             case None -> match LlvmTir.tirTypeMember(key) {
               case Some(tm) -> {
@@ -20523,7 +20549,7 @@ func tirUnitMaps(
   val instKeys: Map[Int, String] = newMap()
   if inputs.count > 1 {
     registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces, instIr)
-    registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, unitPkg)
+    registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, asyncFns, unitPkg)
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
     }
@@ -20606,7 +20632,19 @@ func tirUnitMaps(
       }
     }
   }
+  val modVals: Map[Int, Tir.TModuleVal] = newMap()
+  for mv in input.pkg.vals {
+    modVals.add(mv.sym.id, mv)
+  }
+  if inputs.count > 1 {
+    for mv in inputs[1].sharedVals {
+      if not modVals.containsKey(mv.sym.id) {
+        modVals.add(mv.sym.id, mv)
+      }
+    }
+  }
   TirUnitMaps(
+    modVals = modVals,
     fnNames = fnNames,
     recs = recs,
     unions = unions,
@@ -20826,6 +20864,29 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
     case None -> return tirGlobalMiss(sym, "5")
   }
   if isLiteralInit(mv.init) {
+    // The typed initialiser the builder gives the value, when it has one (D1076); the AST literal below is the fallback.
+    match mapGet(maps.modVals, sym) {
+      case Some(tmv) -> match LlvmTir.lowerConstInit(ctx.mainPkg, tmv.init) {
+        case Some(cv) -> {
+          if cv.hasText {
+            maps.globals.add(
+              sym,
+              LlvmTir.TirGlobalRef(ty = cv.ty, initIr = "", lit = NUndef(ty = NVoid), hasText = true, text = cv.text)
+            )
+          } else {
+            maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = cv.ty, initIr = "", lit = cv.value))
+          }
+          return true
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+    // The AST literal: no typed initialiser (the builder did not list the value, or it is no constant).  The census counts
+    // these; the fallback goes with the AST path.
+    if LlvmTir.tirTraceRequested() {
+      Console.error("native via-TIR: module value " + key + " takes the AST literal")
+    }
     match plainStringLiteral(mv.init) {
       case Some(text) -> {
         maps.globals.add(

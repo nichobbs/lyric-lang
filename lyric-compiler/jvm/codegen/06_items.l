@@ -1229,6 +1229,23 @@ func noHostMember(): Option[TirLower.TirHostMember] {
   None
 }
 
+/// A public field of the host class `fqn` as the JDK metadata gives it, looked up on the class and its superclasses.
+func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Option[TirLower.TirHostField] {
+  match loadClass(autoFfi, fqn) {
+    case None -> None
+    case Some(ci) -> match findHostField(autoFfi, ci, name) {
+      case None -> None
+      case Some(f) -> Some(
+        value = TirLower.TirHostField(
+          owner = ci.binaryName,
+          ty = descStrToJvmType(f.descriptor),
+          isStatic = f.isStatic
+        )
+      )
+    }
+  }
+}
+
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
 /// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
 func tirEnvOfPackage(
@@ -1331,7 +1348,8 @@ func tirEnvOfPackage(
           }
         }
       }
-    }
+    },
+    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }

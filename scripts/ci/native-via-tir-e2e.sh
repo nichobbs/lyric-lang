@@ -898,6 +898,26 @@ if grep -q '^  fallback:' "$work/ss_census.txt"; then
 fi
 echo "structural toString: ok"
 
+# Structural `toString` of a generic function's instance (docs/70 phase 3c, D1093): `showIt[T]` at a record, `List[Int]`,
+# `Option[Int]`, a tuple and an `Int` takes the checker's renderers, so every function lowers from TIR.
+gsrc=scripts/ci/native-via-tir/structtostring_generic.l
+"$lyric_bin" build --target native --no-via-tir "$gsrc" -o "$work/sg_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$gsrc" -o "$work/sg_tir" 2> "$work/sg_census.txt" >/dev/null
+cat "$work/sg_census.txt"
+"$work/sg_ast" > "$work/sg_ast.out"
+"$work/sg_tir" > "$work/sg_tir.out"
+diff -u "$work/sg_ast.out" "$work/sg_tir.out"
+printf 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n' | diff -u - "$work/sg_tir.out"
+grep -q '^native via-TIR: 11 of 11 functions lowered from TIR' "$work/sg_census.txt" || {
+  echo "::error::expected every function of structtostring_generic.l to be lowered from TIR"
+  exit 1
+}
+if grep -q '^  fallback:' "$work/sg_census.txt"; then
+  echo "::error::structtostring_generic.l has a TIR fallback"
+  exit 1
+fi
+echo "structural toString of an instance: ok"
+
 # Covariant conversions (docs/70 phase 3c, D1037): a `List[English]` where a `List[Greeter]` is declared and a recursive
 # `Tree[English]` where a `Tree[Greeter]` is go through the conversion functions the checker synthesises, which the TIR
 # carries as ordinary typed functions: every function from TIR, the AST path's output.
@@ -1298,6 +1318,30 @@ grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/ai_census.tx
   exit 1
 }
 echo "alias type arguments: ok"
+
+# Module-level values (docs/70 phase 4a, step 2 of the AST-path deletion): literal initialisers inlined at each use at the
+# declared width (Int, Long, Byte, Double, Char, Bool, String, negated), and the initialisers that run on first read in
+# dependency order (a value reading another, one calling a function, one building a String).  Every function from TIR,
+# the same output from both paths.
+mvsrc=scripts/ci/native-via-tir/modulevals.l
+"$lyric_bin" build --target native --no-via-tir "$mvsrc" -o "$work/mv_ast" >/dev/null
+"$lyric_bin" build --target native --via-tir "$mvsrc" -o "$work/mv_tir" 2> "$work/mv_census.txt" >/dev/null
+cat "$work/mv_census.txt"
+"$work/mv_ast" > "$work/mv_ast.out"
+"$work/mv_tir" > "$work/mv_tir.out"
+diff -u "$work/mv_ast.out" "$work/mv_tir.out"
+printf '5 7 -3 -9\n200 2.5 -0.5 q\ntrue lit\n11 21 xy\n12\n' | diff -u - "$work/mv_tir.out"
+grep -q '^native via-TIR: 5 of 5 functions lowered from TIR' "$work/mv_census.txt" || {
+  echo "::error::expected every function of modulevals.l to be lowered from TIR"
+  exit 1
+}
+LYRIC_NATIVE_TIR_TRACE=1 "$lyric_bin" build --target native --via-tir "$mvsrc" -o "$work/mv_trace" > "$work/mv_trace.txt" 2>&1
+if grep -q 'takes the AST literal' "$work/mv_trace.txt"; then
+  echo "::error::a module-level literal of modulevals.l still takes the AST literal"
+  grep 'takes the AST literal' "$work/mv_trace.txt"
+  exit 1
+fi
+echo "module-level values: ok"
 
 # `==` on a by-value record with a Float field through a type parameter (D1047): the monomorphiser leaves an `IoEq` on the
 # instance, and the native lowering compares field by field under D172 (equal when `==` holds or both are NaN; 0.0 and -0.0
