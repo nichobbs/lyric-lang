@@ -122,6 +122,7 @@ func msilBundleTir(
   interner: in DefPathInterner,
   builds: in List[TirBuild.PackageBuild],
   wrapping: in Map[String, Bool],
+  declared: in Map[String, String],
 ): MsilTirBundle {
   val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
   if builds.count == 0 {
@@ -132,15 +133,15 @@ func msilBundleTir(
   val mono = pipeMonoTirFunctionsOnly(interner, propagated)
   val pkgs = mono.pkgs
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
-  TirConsole.error("DBG pkgs=" + toString(pkgs.count) + " last=" + pkgs[pkgs.count - 1].pkg.name)
   val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
   var i = 0
   while i < own {
     val built = pkgs[i]
     val census = TirLower.newTirCensus()
-    res.censuses.add(built.pkg.name, census)
+    val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
+    res.censuses.add(declaredName, census)
     res.units.add(
-      built.pkg.name,
+      declaredName,
       TirLower.TirUnitInput(
         pkg = built.pkg,
         names = built.names,
@@ -155,7 +156,6 @@ func msilBundleTir(
   }
   if hasInstances {
     val last = pkgs[pkgs.count - 1]
-    TirConsole.error("DBG instances=" + toString(mono.instances.count) + " instFns=" + toString(last.pkg.funcs.count))
     val isInstance: Map[Int, Bool] = newMap()
     for info in mono.instances {
       isInstance.add(info.inst.id, true)
@@ -163,6 +163,7 @@ func msilBundleTir(
     val placed = TirMono.instancesByPackage(mono)
     for home in mapKeys(placed) {
       if home != TirMono.instancesPackageName() {
+        val homeName = match mapGet(declared, home) { case Some(d) -> d; case None -> home }
         match mapGet(placed, home) {
           case Some(pl) -> {
             val fns: List[TFnDecl] = newList()
@@ -172,16 +173,14 @@ func msilBundleTir(
               }
             }
             if fns.count > 0 {
-              res.byHome.add(home, fns)
+              res.byHome.add(homeName, fns)
             }
           }
           case None -> ()
         }
       }
     }
-    TirConsole.error("DBG placedHomes=" + toString(mapKeys(placed).count) + " byHome=" + toString(res.byHome.count) + " names=" + toString(mapKeys(placed).count))
     for hk in mapKeys(placed) {
-      TirConsole.error("DBG home='" + hk + "'")
     }
     return MsilTirBundle(
       units = res.units,
@@ -515,10 +514,12 @@ pub func compileToMsilWithVersion(
     one.add(singleFileTirOut[0])
     val wrap: Map[String, Bool] = newMap()
     wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
-    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap)
+    val declaredNames: Map[String, String] = newMap()
+    declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
+    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, declaredNames)
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
-        case Some(u) -> cctx.tirUnits.add(pkgName, u)
+        case Some(u) -> cctx.tirUnits.add(un, u)
         case None -> ()
       }
     }
@@ -1524,18 +1525,20 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // generic functions, lowered once every package's rows are reserved and before any caller is lowered.
   val projTirBuilds: List[TirBuild.PackageBuild] = newList()
   val projTirWrapping: Map[String, Bool] = newMap()
+  val projTirDeclared: Map[String, String] = newMap()
   var tbi = 0
   while tbi < liftedFiles.count {
     if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
       projTirBuilds.add(perPkgTir[tbi][0])
+      projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(liftedFiles[tbi].packageDecl.path.segments))
       projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
     }
     tbi = tbi + 1
   }
   val projTirBundle = if projTirInterner.count > 0 {
-    msilBundleTir(projTirInterner[0], projTirBuilds, projTirWrapping)
+    msilBundleTir(projTirInterner[0], projTirBuilds, projTirWrapping, projTirDeclared)
   } else {
-    msilBundleTir(newDefPathInterner(), projTirBuilds, projTirWrapping)
+    msilBundleTir(newDefPathInterner(), projTirBuilds, projTirWrapping, projTirDeclared)
   }
   for un in mapKeys(projTirBundle.units) {
     match mapGet(projTirBundle.units, un) {
