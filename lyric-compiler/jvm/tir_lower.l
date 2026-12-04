@@ -2236,6 +2236,11 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           lowerExpr(c, recv)
           lowerExpr(c, idx)
           listCall(c, "get", [JInt], objectJvm())
+          // Unlike a `List` read, the builder does not wrap an array read in `CvUnerase`: the element is cast here.
+          match jvmTyOf(c.env, e.ty) {
+            case Some(jt) -> emitUnerase(c, jt)
+            case None -> fail(c, "an element of type " + showTy(c.env, e.ty))
+          }
         }
       }
     }
