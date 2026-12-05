@@ -6672,6 +6672,16 @@ func findLoop(c: in LCtx, label: in Option[String]): Option[LoopLabels] {
 }
 
 /// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
+/// An `if`, `match` or block of type `Never` has no value for a join after it: control cannot reach the next instruction (every
+/// path returned, threw or called a function that never returns, possibly through a `try`'s dead jumps), so say so, or the
+/// join is a frame with an empty stack where the code that follows expects a value.
+func endIfNever(c: in LCtx, e: in TExpr): Unit {
+  match e.ty {
+    case TNever -> if c.failures.count == 0 and not endsInJump(c) { emitUnreachable(c) }
+    case _ -> ()
+  }
+}
+
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
     return
@@ -6711,10 +6721,19 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XZeroValue(zt) -> lowerArrayZero(c, zt)
     case XTuple(elems) -> lowerTuple(c, elems)
     case XShort(op, lhs, rhs) -> lowerShort(c, e, op, lhs, rhs)
-    case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
-    case XBlock(stmts, tail) -> lowerBlockFrom(c, e.ty, stmts, 0, tail)
+    case XIf(cond, t, f) -> {
+      lowerIf(c, e, cond, t, f)
+      endIfNever(c, e)
+    }
+    case XBlock(stmts, tail) -> {
+      lowerBlockFrom(c, e.ty, stmts, 0, tail)
+      endIfNever(c, e)
+    }
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
-    case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
+    case XMatch(scrut, arms, _) -> {
+      lowerMatch(c, e, scrut, arms)
+      endIfNever(c, e)
+    }
     case XInterp(parts) -> lowerInterp(c, parts)
     case XAwait(inner) -> lowerAwait(c, e, inner)
     case XSpawn(inner) -> lowerSpawn(c, inner)
