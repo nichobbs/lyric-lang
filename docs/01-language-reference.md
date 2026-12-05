@@ -1375,6 +1375,8 @@ Multiple `defer`s in the same scope run in **reverse** declaration order (the
 last `defer` runs first), mirroring nested cleanup. A `defer` block reads the
 variables it references at scope-exit time, not at the point of declaration.
 
+A `defer` block and a `finally` block cannot contain a `return` (**T0234**), at any depth (inside an `if`, a `match` arm or a loop of the block): the block runs while the function is already being left, by a `return`, a `break`, a `continue` or an exception, and a `return` in it would replace that exit, swallowing a panic in flight or discarding the value another `return` was about to produce. Compute the value before the `defer` or `try` and return it after. A `return` inside a lambda declared in the block returns from that lambda and is allowed; `break` and `continue` in such a block may only target a loop that lies wholly inside it (**T0130**).
+
 **`--target native` (D-N-020):** `defer` is supported for normal-exit
 paths — fall-off, `return`, `break`, `continue` — via a per-scope stack
 of pending deferred blocks (mirroring the ARC scope-exit mechanism

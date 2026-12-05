@@ -1,0 +1,7 @@
+[package]
+name = "reject-return-in-finally"
+version = "0.1.0"
+[project]
+name = "RejectReturnInFinally"
+[project.packages]
+"App" = "app"

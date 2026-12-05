@@ -532,6 +532,8 @@ Labels are written as `name:` immediately before the loop keyword. They are only
 
 A label must name a loop that encloses the `break` or `continue`, and a nested loop cannot reuse an outer loop's label; the compiler reports **T0130** and **T0131** for these. A `defer` inside any loop the jump leaves still runs. A lambda or `defer` body cannot jump to a loop outside it.
 
+A `defer` or `finally` block cannot `return` either: it runs while the function is already being left, and a `return` there would replace that exit, swallowing a panic or the value another `return` was about to produce. The compiler reports **T0234**; compute the value before the `defer` or `try` and return it after. A `return` in a lambda declared inside the block returns from the lambda and is fine.
+
 ## Error propagation with `?`
 
 Chapter 7 covers error handling fully. Here is the short version so you can read code that uses it.
