@@ -1,0 +1,3 @@
+# JVM via-TIR: instances of generic functions at applied type arguments (docs/70 phase 3c, D1039)
+
+`Jvm.TirLower.astInstanceName` mangles an applied, tupled, nullable or slice type argument the way `Lyric.Mono`'s `typeExprKey` does, so the TIR instance of a generic function at a generic record type (`viewOf[Msg[Int]]`) is found under the AST lowering's `viewOf__Msg_Int` and lowers from TIR together with its calls. Part of the "no TIR body" and "a call of a function the code generator does not know" groups of the JVM census; instances whose argument is still not mangled (function types, array lengths) stay on the AST path.
