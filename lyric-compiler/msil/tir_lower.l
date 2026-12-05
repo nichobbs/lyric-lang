@@ -52,6 +52,10 @@ pub record TirTokens {
   exceptionCtor: Int
   /// The TypeRef token of `System.Exception`, the type every `catch` clause names.
   exceptionType: Int
+  /// `Exception.get_Message`, `Object.GetType` and `Type.get_Name`: `message` and `typeName` of a caught exception.
+  excGetMessage: Int
+  objGetType: Int
+  typeGetName: Int
   objToString: Int
   boxInt: Int
   boxLong: Int
@@ -66,6 +70,7 @@ pub record TirTokens {
   stringStartsWith: Int
   stringEndsWith: Int
   stringIndexOf: Int
+  stringLastIndexOf: Int
   stringReplace: Int
   stringTrim: Int
   stringTrimStart: Int
@@ -1654,7 +1659,7 @@ func convBuiltin(name: in String): Option[MInsn] {
     Some(value = MConvR8)
   } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" {
     Some(value = MConvR4)
-  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" {
+  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" or name == "Char.toInt" {
     Some(value = MConvI4)
   } else if name == "Int.toByte" or name == "Long.toByte" {
     // Wraps modulo 256, as the AST lowering's `conv.u1` does.
@@ -1878,8 +1883,35 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // `indexOf` is the raw search (`-1` when absent) only where the node is an `Int`; the `Option[Int]` spelling of `Std.String` is
   // another function.
-  val rawIndexOf = name != "String.indexOf" or tyEq(resTy, TPrim(TPInt))
-  if (name == "String.startsWith" or name == "String.endsWith" or name == "String.indexOf") and rawIndexOf and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+  // `List[T].toArray()` of a scalar or `String` element is a fresh `T[]` (`List.ToArray`), the slice the AST lowering makes.
+  if name == "List.toArray" and vals.count == 1 {
+    match listElemTy(c.env, vals[0].ty) {
+      case Some(el) -> match sliceElemTy(c.env, resTy) {
+        case Some(sel) -> if sel == el {
+          lowerExpr(c, vals[0])
+          emit(c, MListOp(op = LoToArray, elemTy = el))
+          return
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  // The members of a caught exception (held as an `object`): the CLR exception's message, and its type's simple name.
+  if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    if name == "Exception.message" {
+      emit(c, MCastclass(typeToken = c.env.tokens.exceptionType))
+      emit(c, MCallvirt(methodToken = c.env.tokens.excGetMessage))
+    } else {
+      emit(c, MCallvirt(methodToken = c.env.tokens.objGetType))
+      emit(c, MCallvirt(methodToken = c.env.tokens.typeGetName))
+    }
+    return
+  }
+  val isSearch = name == "String.indexOf" or name == "String.lastIndexOf"
+  val rawIndexOf = not isSearch or tyEq(resTy, TPrim(TPInt))
+  if (name == "String.startsWith" or name == "String.endsWith" or isSearch) and rawIndexOf and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
     lowerExpr(c, vals[0])
     lowerExprAhead(c, vals[1], 1)
     emit(c, MLdcI4(v = 4))
@@ -1890,11 +1922,54 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           c.env.tokens.stringStartsWith
         } else if name == "String.endsWith" {
           c.env.tokens.stringEndsWith
+        } else if name == "String.lastIndexOf" {
+          c.env.tokens.stringLastIndexOf
         } else {
           c.env.tokens.stringIndexOf
         }
       )
     )
+    return
+  }
+  // The `Option[Int]` spelling (`import Std.String`): `None` when the search finds nothing (`-1`), else `Some(index)`.
+  if isSearch and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+    val ol = match optionOf(c, resTy) {
+      case Some(o) -> o
+      case None -> {
+        fail(c, "the builtin " + name + " at a result type the code generator does not lay out")
+        return
+      }
+    }
+    if ol.targs.count != 1 or ol.targs[0] != MInt {
+      fail(c, "the builtin " + name + " at a result that is not an Option[Int]")
+      return
+    }
+    val found = newLocal(c, MInt)
+    val res = newLocal(c, ol.ty)
+    val noneL = freshLabel(c)
+    val endL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MLdcI4(v = 4))
+    emit(
+      c,
+      MCallvirt(methodToken = if name == "String.lastIndexOf" { c.env.tokens.stringLastIndexOf } else { c.env.tokens.stringIndexOf })
+    )
+    emit(c, MStloc(slot = found))
+    emit(c, MLdloc(slot = found))
+    emit(c, MLdcI4(v = -1))
+    emit(c, MBrEq(label = noneL))
+    emit(c, MLdloc(slot = found))
+    emitGenericCaseNew(c, ol.some, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MBr(label = endL))
+    emit(c, MLabel(id = noneL))
+    c.dead[0] = false
+    emitGenericCaseNew(c, ol.none, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MLabel(id = endL))
+    c.dead[0] = false
+    emit(c, MLdloc(slot = res))
     return
   }
   if name == "String.replace" and vals.count == 3 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) and isStringTy(vals[2].ty) {

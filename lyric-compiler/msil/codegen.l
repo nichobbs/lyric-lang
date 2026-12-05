@@ -37221,6 +37221,15 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   Some(value = ty)
 }
 
+/// The parameters of an interface method counting its receiver: the TIR signature has the receiver first whether the
+/// declaration writes `self` or leaves it implicit, while the DefPath key lists only the parameters written (D1106).
+func ifaceMethodArity(en: in TSymEntry, keyArity: in Int): Int {
+  match en.sig {
+    case Some(sg) -> sg.params.count
+    case None -> keyArity
+  }
+}
+
 /// `hostTypeMsil` as a function value (a function of its own: the stage-0 seed cannot take a third lambda literal in the
 /// `TirLowerEnv` literal, #9682).
 func hostTypeResolverMsil(cctx: in CodegenCtx): (String) -> Option[MsilType] {
@@ -37561,10 +37570,11 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         match en.kind {
           case TSkInterfaceMethod -> match mapGet(unit.names, en.sym.id) {
             case Some(key) -> match TirLower.tirMethodKey(key) {
-              case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 and en.typeParamCount == 0 {
+              case Some(mn) -> if mn.pkg == pkgName and ifaceMethodArity(en, mn.arity) >= 1 and en.typeParamCount == 0 {
                 match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
                   case Some(ie) -> if ie.typeParamCount == 0 and not ie.isRecord {
-                    val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+                    val nParams = ifaceMethodArity(en, mn.arity)
+                    val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(nParams - 1)
                     val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
                     if others == 0 and cctx.methodTokens.containsKey(reg) {
                       match mapGet(cctx.methodRetTypes, reg) {
@@ -37572,7 +37582,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                           val mps: List[MsilType] = newList()
                           var mi = 0
                           var mok = true
-                          while mi < mn.arity - 1 {
+                          while mi < nParams - 1 {
                             match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
                               case Some(pt) -> mps.add(pt)
                               case None -> {
@@ -37672,6 +37682,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringCompareOrdinal = cctx.tokStringCompareOrdinal,
           exceptionCtor = cctx.tokExceptionCtor,
           exceptionType = 0x01000000 + cctx.trException,
+          excGetMessage = cctx.tokExcGetMessage,
+          objGetType = cctx.tokObjGetType,
+          typeGetName = cctx.tokTypeGetName,
           objToString = cctx.tokObjToString,
           boxInt = boxTypeRef(cctx, MInt),
           boxLong = boxTypeRef(cctx, MLong),
@@ -37686,6 +37699,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringStartsWith = cctx.tokStringStartsWith,
           stringEndsWith = cctx.tokStringEndsWith,
           stringIndexOf = cctx.tokStringIndexOf,
+          stringLastIndexOf = cctx.tokStringLastIndexOf,
           stringReplace = cctx.tokStringReplace,
           stringTrim = cctx.tokStringTrim,
           stringTrimStart = cctx.tokStringTrimStart,

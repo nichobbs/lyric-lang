@@ -181,6 +181,11 @@ check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
 # Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions; the host members are called by the AST-lowered `main` (D1105).
 check_fallbacks externtypes 'kept \n2027\n5\nexit 0\n' 'a call of this kind'
+# Interface methods with an implicit receiver (`func handle(req: in Request): Response`): the interface as a parameter, result and
+# local type and calls through it (D1106).
+check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello /w\nexit 0\n'
+# The `Option[Int]` `indexOf`/`lastIndexOf`, `Char.toInt`, `List.toArray` and the `message` of a caught exception (D1107).
+check_fixture builtins2 "8 of 8" '4\n-1\n3\n-1\n65\n7\np,q,\nfine\ntoo big: 5\nexit 0\n'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
 # `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).
