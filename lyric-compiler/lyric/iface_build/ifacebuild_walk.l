@@ -22,7 +22,7 @@ import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
 import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf}
-import Lyric.TypeChecker.{CheckResult, GenericContext, newGenericContext, gctxPushOwned, resolveType}
+import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
   match v {
@@ -199,6 +199,7 @@ func callableDetail(
   isAsync: in Bool,
   isAxiom: in Bool,
   isPure: in Bool,
+  isGenerator: in Bool,
 ): IfDetail {
   val what = defPathKey(path)
   val frames = withFrame(outer, frameOf(bc, path, gps))
@@ -209,7 +210,8 @@ func callableDetail(
     ret = result,
     isAsync = isAsync,
     isAxiom = isAxiom,
-    isPure = isPure
+    isPure = isPure,
+    isGenerator = isGenerator
   )
 }
 
@@ -233,7 +235,8 @@ func funcDetail(
     fn.ret,
     fn.isAsync,
     vlIsAxiom(level),
-    isFuncPure(fn)
+    isFuncPure(fn),
+    functionIsGenerator(fn)
   )
 }
 
@@ -251,7 +254,8 @@ func sigDetail(
     sig.ret,
     sig.isAsync,
     false,
-    annotationNamed(sig.annotations, "pure")
+    annotationNamed(sig.annotations, "pure"),
+    false
   )
 }
 
@@ -563,7 +567,7 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
               epath,
               IfKMethod,
               vis,
-              callableDetail(bc, frames, None, epath, None, None, e.params, e.ret, false, false, false)
+              callableDetail(bc, frames, None, epath, None, None, e.params, e.ret, false, false, false, false)
             )
           }
           case _ -> ()
@@ -645,7 +649,7 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
         path,
         IfKFunc,
         vis,
-        callableDetail(bc, newList(), None, path, None, None, decl.params, decl.ret, false, false, false)
+        callableDetail(bc, newList(), None, path, None, None, decl.params, decl.ret, false, false, false, false)
       )
     }
     case IConst(decl) -> {

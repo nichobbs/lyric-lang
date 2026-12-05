@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 7)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 8)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -485,7 +485,8 @@ test "a function's signature, generic parameters and flags round trip" {
     ret = TNullable(inner = TPrim(kind = TPInt)),
     isAsync = true,
     isAxiom = true,
-    isPure = true
+    isPure = true,
+    isGenerator = false
   )
   assertEqual(roundTrip(oneDecl(d), it), "", "function")
   val line = dumpIface(oneDecl(d), it)
@@ -495,6 +496,22 @@ test "a function's signature, generic parameters and flags round trip" {
     ),
     "dump line: " + line
   )
+}
+
+test "an async generator keeps its generator flag through the codec and the dump" {
+  val it = newDefPathInterner()
+  val d = IfDFunc(
+    typeParams = newList(),
+    params = newList(),
+    ret = TPrim(kind = TPInt),
+    isAsync = true,
+    isAxiom = false,
+    isPure = false,
+    isGenerator = true
+  )
+  assertEqual(roundTrip(oneDecl(d), it), "", "generator")
+  val line = dumpIface(oneDecl(d), it)
+  assertTrue(line.contains("(): Int async generator"), "dump line: " + line)
 }
 
 test "records, cases, aliases, values and extern types round trip" {
@@ -595,7 +612,8 @@ test "the golden dump shows types and detail" {
         ret = TPrim(kind = TPDouble),
         isAsync = false,
         isAxiom = false,
-        isPure = true
+        isPure = true,
+        isGenerator = false
       )
     )
   )
@@ -636,7 +654,8 @@ func defaultsFn(it: in DefPathInterner, dflts: in List[Option[TExpr]]): IfDetail
     ret = TPrim(kind = TPUnit),
     isAsync = false,
     isAxiom = false,
-    isPure = false
+    isPure = false,
+    isGenerator = false
   )
 }
 
@@ -772,7 +791,8 @@ test "the declarations a default names, and a record field's default, survive a 
     ret = TPrim(kind = TPUnit),
     isAsync = false,
     isAxiom = false,
-    isPure = false
+    isPure = false,
+    isGenerator = false
   )
   val fields: List[IfField] = newList()
   fields.add(

@@ -241,9 +241,97 @@ func paramCount(params: in String): Int {
   n
 }
 
+/// The top-level comma-separated parts of `s` (commas inside brackets or parentheses do not split).
+func splitTopLevel(s: in String): List[String] {
+  val parts: List[String] = newList()
+  var depth = 0
+  var cur = ""
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if ch == '[' or ch == '(' {
+      depth = depth + 1
+    } else if ch == ']' or ch == ')' {
+      depth = depth - 1
+    }
+    if ch == ',' and depth == 0 {
+      parts.add(cur)
+      cur = ""
+    } else {
+      cur = cur + Str.substring(s, i, 1)
+    }
+    i = i + 1
+  }
+  parts.add(cur)
+  parts
+}
+
+func lastSegment(path: in String): String {
+  match Str.lastIndexOf(path, "::") {
+    case Some(ix) -> Str.substring(path, ix + 2)
+    case None -> path
+  }
+}
+
+/// `Lyric.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
+/// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
+/// for a shape this does not mangle (a function type, a type with a space or an array length).
+func astTypeKey(ty: in String): Option[String] {
+  if ty.length == 0 or Str.contains(ty, " ") {
+    return None
+  }
+  if Str.endsWith(ty, "?") {
+    return match astTypeKey(Str.substring(ty, 0, ty.length - 1)) {
+      case Some(k) -> Some(value = "Nullable_" + k)
+      case None -> None
+    }
+  }
+  if ty[0] == '(' {
+    if not Str.endsWith(ty, ")") {
+      return None
+    }
+    return match astTypeKeys(Str.substring(ty, 1, ty.length - 2)) {
+      case Some(k) -> Some(value = "Tup_" + k)
+      case None -> None
+    }
+  }
+  match Str.indexOf(ty, "[") {
+    case None -> Some(value = lastSegment(ty))
+    case Some(open) -> {
+      if not Str.endsWith(ty, "]") {
+        return None
+      }
+      val head = lastSegment(Str.substring(ty, 0, open))
+      val inner = Str.substring(ty, open + 1, ty.length - open - 2)
+      match astTypeKeys(inner) {
+        case None -> None
+        case Some(k) -> Some(value = if head == "slice" { "Slice_" + k } else { head + "_" + k })
+      }
+    }
+  }
+}
+
+func astTypeKeys(list: in String): Option[String] {
+  val parts = splitTopLevel(list)
+  var acc = ""
+  var i = 0
+  while i < parts.count {
+    match astTypeKey(parts[i]) {
+      case None -> {
+        return None
+      }
+      case Some(k) -> {
+        acc = if i == 0 { k } else { acc + "_" + k }
+      }
+    }
+    i = i + 1
+  }
+  Some(value = acc)
+}
+
 /// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Mono`'s
-/// `specFuncName`), when every argument is a primitive or a type of a package (a key with a bracket, a parenthesis or a
-/// space inside an argument is a type this does not mangle: the name is returned unchanged and finds no function).
+/// `specFuncName`: one `__` segment per type argument, each mangled by `astTypeKey`).  A key with an argument this does not
+/// mangle is returned unchanged and finds no function.
 pub func astInstanceName(name: in String): String {
   match Str.indexOf(name, "[") {
     case None -> name
@@ -253,19 +341,17 @@ pub func astInstanceName(name: in String): String {
       }
       val base = Str.substring(name, 0, open)
       val inner = Str.substring(name, open + 1, name.length - open - 2)
-      if Str.contains(inner, "[") or Str.contains(inner, "(") or Str.contains(inner, " ") or Str.contains(inner, "?") {
-        return name
-      }
+      val parts = splitTopLevel(inner)
       var res = base
-      var cur = ""
       var i = 0
-      while i <= inner.length {
-        if i == inner.length or inner[i] == ',' {
-          val seg = match Str.lastIndexOf(cur, "::") { case Some(ix) -> Str.substring(cur, ix + 2); case None -> cur }
-          res = res + "__" + seg
-          cur = ""
-        } else {
-          cur = cur + Str.substring(inner, i, 1)
+      while i < parts.count {
+        match astTypeKey(parts[i]) {
+          case None -> {
+            return name
+          }
+          case Some(k) -> {
+            res = res + "__" + k
+          }
         }
         i = i + 1
       }
@@ -905,8 +991,12 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
       }
     }
     case TExtern(h) -> if h.name == hostArrayName() {
-      // Only the host's `byte[]` crosses (converted to and from a `slice[Byte]`); another host array keeps the fallback.
-      if isHostByteArrayTy(t) { Some(value = JArray(elem = JByte)) } else { None }
+      // A host array of scalars, strings or host classes crosses (converted to and from a `slice[T]`); an array of arrays keeps
+      // the fallback.
+      match hostArrayElemJvm(t) {
+        case Some(el) -> Some(value = JArray(elem = el))
+        case None -> None
+      }
     } else {
       Some(value = JRef(className = hostClassOf(h.name)))
     }
@@ -973,6 +1063,13 @@ func isTaskTy(t: in Ty): Bool {
 
 func objectJvm(): JvmType {
   JRef(className = "java/lang/Object")
+}
+
+func isObjectJvm(t: in JvmType): Bool {
+  match t {
+    case JRef(cls) -> cls == "java/lang/Object"
+    case _ -> false
+  }
 }
 
 /// A value of JVM type `from` where `to` is wanted: a reference passed where a class is wanted is cast to it (the
@@ -2586,15 +2683,29 @@ func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
 /// A `byte[]` on the stack as the slice the TIR lowering represents `slice[Byte]` as (D991, D1024): an `Object[]` of the signed
 /// `java.lang.Byte`s, which is what `LBoxByte` makes.
 func emitBoxBytes(c: in LCtx): Unit {
-  val byteArr = JArray(elem = JByte)
+  emitBoxHostArray(c, JByte)
+}
+
+/// A `slice[Byte]` on the stack (an `Object[]` of `java.lang.Byte`s) as the `byte[]` a host method takes: a copy, so a host
+/// that writes into the array does not change the slice (the AST lowering's marshalling copies too).
+func emitUnboxBytes(c: in LCtx): Unit {
+  emitUnboxHostArray(c, JByte)
+}
+
+/// A host array `el[]` on the stack as the slice the TIR lowering represents `slice[T]` as (D991): an `Object[]`.  A primitive
+/// array is copied into an `Object[]` of boxed elements; a reference array already is an `Object[]` (JVM arrays are covariant),
+/// so it stays as it is, as the AST lowering has it.
+func emitBoxHostArray(c: in LCtx, el: in JvmType): Unit {
+  val bx = match boxOf(el) { case Some(b) -> b; case None -> return }
+  val srcTy = JArray(elem = el)
   val arr = objectArrayJvm()
-  val src = allocTemp(c, byteArr)
+  val src = allocTemp(c, srcTy)
   val dst = allocTemp(c, arr)
   val idx = allocTemp(c, JInt)
   val head = freshLabel(c)
   val done = freshLabel(c)
-  emitStore(c, src, byteArr)
-  emitLoad(c, src, byteArr)
+  emitStore(c, src, srcTy)
+  emitLoad(c, src, srcTy)
   emit(c, LArraylength)
   emit(c, LAnewarray(className = "java/lang/Object"))
   emitStore(c, dst, arr)
@@ -2602,15 +2713,15 @@ func emitBoxBytes(c: in LCtx): Unit {
   emitStore(c, idx, JInt)
   emit(c, LLabel(name = head))
   emitLoad(c, idx, JInt)
-  emitLoad(c, src, byteArr)
+  emitLoad(c, src, srcTy)
   emit(c, LArraylength)
   emit(c, LIfIcmpge(label = done))
   emitLoad(c, dst, arr)
   emitLoad(c, idx, JInt)
-  emitLoad(c, src, byteArr)
+  emitLoad(c, src, srcTy)
   emitLoad(c, idx, JInt)
-  emit(c, LBaload)
-  emit(c, LBoxByte)
+  emit(c, arrayLoadInsn(el))
+  emit(c, bx)
   emit(c, LAastore)
   emitLoad(c, idx, JInt)
   emit(c, LIconst(v = 1))
@@ -2621,21 +2732,36 @@ func emitBoxBytes(c: in LCtx): Unit {
   emitLoad(c, dst, arr)
 }
 
-/// A `slice[Byte]` on the stack (an `Object[]` of `java.lang.Byte`s) as the `byte[]` a host method takes: a copy, so a host
-/// that writes into the array does not change the slice (the AST lowering's marshalling copies too).
-func emitUnboxBytes(c: in LCtx): Unit {
-  val byteArr = JArray(elem = JByte)
+/// A slice (an `Object[]`) on the stack as the host array `el[]` a host method takes: a copy, so a host that writes into the
+/// array does not change the slice (the AST lowering's marshalling copies too).  An `Object[]` parameter takes the slice as it is.
+func emitUnboxHostArray(c: in LCtx, el: in JvmType): Unit {
+  val ub = unboxOf(el)
+  var refCls = ""
+  match el {
+    case JRef(cls) -> {
+      if cls == "java/lang/Object" {
+        return
+      }
+      refCls = cls
+    }
+    case _ -> if not isSome(ub) { fail(c, "a host array of " + typeDescriptor(el)); return }
+  }
+  val dstTy = JArray(elem = el)
   val arr = objectArrayJvm()
   val src = allocTemp(c, arr)
-  val dst = allocTemp(c, byteArr)
+  val dst = allocTemp(c, dstTy)
   val idx = allocTemp(c, JInt)
   val head = freshLabel(c)
   val done = freshLabel(c)
   emitStore(c, src, arr)
   emitLoad(c, src, arr)
   emit(c, LArraylength)
-  emit(c, LNewarray(typeCode = 8))
-  emitStore(c, dst, byteArr)
+  if refCls == "" {
+    emitNewPrimArray(c, el)
+  } else {
+    emit(c, LAnewarray(className = refCls))
+  }
+  emitStore(c, dst, dstTy)
   emit(c, LIconst(v = 0))
   emitStore(c, idx, JInt)
   emit(c, LLabel(name = head))
@@ -2643,40 +2769,59 @@ func emitUnboxBytes(c: in LCtx): Unit {
   emitLoad(c, src, arr)
   emit(c, LArraylength)
   emit(c, LIfIcmpge(label = done))
-  emitLoad(c, dst, byteArr)
+  emitLoad(c, dst, dstTy)
   emitLoad(c, idx, JInt)
   emitLoad(c, src, arr)
   emitLoad(c, idx, JInt)
   emit(c, LAaload)
-  emit(c, LCheckcast(className = "java/lang/Byte"))
-  emit(c, LUnboxByte)
-  emit(c, LBastore)
+  match ub {
+    case Some((cls, ubi)) -> {
+      emit(c, LCheckcast(className = cls))
+      emit(c, ubi)
+    }
+    case None -> emit(c, LCheckcast(className = refCls))
+  }
+  emit(c, arrayStoreInsn(el))
   emitLoad(c, idx, JInt)
   emit(c, LIconst(v = 1))
   emit(c, LIadd)
   emitStore(c, idx, JInt)
   emit(c, LGoto(label = head))
   emit(c, LLabel(name = done))
-  emitLoad(c, dst, byteArr)
+  emitLoad(c, dst, dstTy)
 }
 
-/// Whether the Lyric type is a `slice[Byte]`, which crosses a host boundary as a `byte[]`.
-func isByteSliceTy(t: in Ty): Bool {
+/// The JVM element type of the host's array `T[]` (the array name applied to `T`, D472): a scalar as the primitive array, a
+/// `String` or a host class as the reference array.  `None` for an array of arrays or of a type with no host form.
+func hostArrayElemJvm(t: in Ty): Option[JvmType] {
   match t {
-    case TSlice(el) -> match el {
-      case TPrim(TPByte) -> true
-      case _ -> false
+    case TExtern(h) -> if h.name == hostArrayName() and h.args.count == 1 {
+      match h.args[0] {
+        case TPrim(k) -> match k {
+          case TPUnit -> None
+          case TPUInt -> None
+          case TPULong -> None
+          case TPNat -> None
+          case _ -> jvmTypeOfTy(h.args[0])
+        }
+        case TExtern(el) -> if el.name == hostArrayName() {
+          None
+        } else if isHostStringClass(el.name) {
+          Some(value = stringJvm())
+        } else {
+          Some(value = JRef(className = hostClassOf(el.name)))
+        }
+        case _ -> None
+      }
+    } else {
+      None
     }
-    case _ -> false
+    case _ -> None
   }
 }
 
-/// Whether `t` is the host's `byte[]` (the array name applied to `Byte`, D472), which is a `byte[]` on the JVM.
-func isHostByteArrayTy(t: in Ty): Bool {
-  match t {
-    case TExtern(h) -> h.name == hostArrayName() and h.args.count == 1 and (match h.args[0] { case TPrim(TPByte) -> true; case _ -> false })
-    case _ -> false
-  }
+func isHostStringClass(name: in String): Bool {
+  name == "java.lang.String" or name == "System.String"
 }
 
 /// `recv[idx]`: a `String`'s character, or a `List`'s element as an `Object` (the erasure pass wraps the read).
@@ -4139,20 +4284,18 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
   }
 }
 
-/// Whether a JVM type is one a host call passes and returns as it is: a `Byte` is masked and a `Char` checked at the
-/// boundary, and an array or a slice is converted, none of which this lowering does yet.
+/// Whether a JVM type is one a value passed to a host call can have: any but `Unit`, which the AST lowering keeps as a value
+/// (D271).  A `Byte` result is masked and a `Char` checked at the boundary, and an array is converted to and from a slice by the
+/// `CvFromHost` and `CvBoxToHost` nodes the builder wrote.
 func isPlainHostTy(t: in JvmType): Bool {
   match t {
-    case JArray(JByte) -> true
-    case JArray(_) -> false
     case JVoid -> false
     case _ -> true
   }
 }
 
 /// A call of a method or constructor of a host class: the overload is the one the class's metadata gives for the JVM types of
-/// the arguments (the code generator's auto-FFI), and the arguments take the parameters' types.  Arguments and results that are
-/// bytes, chars, arrays or slices fall back.
+/// the arguments (the code generator's auto-FFI), and the arguments take the parameters' types.
 /// Whether the node is a function value, or a conversion of one (the builder converts an argument to the host's parameter type).
 func isFunctionValue(v: in TExpr): Bool {
   match v.ty {
@@ -4240,27 +4383,14 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
     fail(c, "a host member whose arity is not the call's")
     return
   }
-  if kind != 2 and not isPlainHostTy(hm.ret) {
-    match hm.ret {
-      case JVoid -> ()
-      case _ -> {
-        fail(c, "a host call result of a byte, char or array type")
-        return
-      }
-    }
-  }
-  for p in hm.params {
-    if not isPlainHostTy(p) {
-      fail(c, "a host member with a byte, char or array parameter")
-      return
-    }
-  }
   // A `slice[Byte]` argument is copied into a `byte[]` by a loop, whose branch targets cannot have the receiver, an earlier
   // operand or an uninitialised `new` on the stack: such a call waits with every operand in a local until they are all made.
   var needSpill = false
   for p in hm.params {
     match p {
-      case JArray(_) -> { needSpill = true }
+      case JArray(_) -> {
+        needSpill = true
+      }
       case _ -> ()
     }
   }
@@ -4427,6 +4557,8 @@ func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
   }
   match (from, to) {
     case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host argument")
+    // A reference array is passed where an array of a supertype is wanted (JVM arrays are covariant).
+    case (JArray(JRef(_)), JArray(JRef(_))) -> ()
     case (JInt, JLong) -> emit(c, LI2l)
     case (JInt, JDouble) -> emit(c, LI2d)
     case (JLong, JDouble) -> emit(c, LL2d)
@@ -5620,18 +5752,30 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     case CvFromHost -> {
       lowerExpr(c, inner)
-      if isHostByteArrayTy(inner.ty) {
-        if isByteSliceTy(e.ty) {
-          emitBoxBytes(c)
-        } else {
-          fail(c, "a host byte array converted to " + showTy(c.env, e.ty))
+      match hostArrayElemJvm(inner.ty) {
+        case Some(el) -> {
+          match e.ty {
+            case TSlice(_) -> emitBoxHostArray(c, el)
+            // A typed Java array of the same element type is the same array (D1081).
+            case _ -> match jvmTyOf(c.env, e.ty) {
+              case Some(want) -> if typeDescriptor(want) != typeDescriptor(JArray(elem = el)) {
+                fail(c, "a host array converted to " + showTy(c.env, e.ty))
+              }
+              case None -> fail(c, "a host array converted to " + showTy(c.env, e.ty))
+            }
+          }
+          return
         }
-        return
+        case None -> ()
       }
       match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
         case (Some(from), Some(to)) -> match (from, to) {
           case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
-          case _ -> if typeDescriptor(from) != typeDescriptor(to) {
+          // A generic host member's erased `Object` result that the checker instantiated at a scalar (`Map<String, Long>.get`): the
+          // host boxed it, so it is checked and unboxed as the AST lowering's `coerceArgTo` does.
+          case _ -> if isObjectJvm(from) and isSome(unboxOf(to)) {
+            emitUnerase(c, to)
+          } else if typeDescriptor(from) != typeDescriptor(to) {
             fail(c, "a host result converted from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
           }
         }
@@ -5657,10 +5801,18 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         return
       }
       if host.name == hostArrayName() {
-        if isHostByteArrayTy(e.ty) and isByteSliceTy(inner.ty) {
-          emitUnboxBytes(c)
-        } else {
-          fail(c, "a " + showTy(c.env, inner.ty) + " passed as a host array")
+        match hostArrayElemJvm(e.ty) {
+          case Some(el) -> match inner.ty {
+            case TSlice(_) -> emitUnboxHostArray(c, el)
+            // A typed Java array of the same element type is passed as it is (D1081).
+            case _ -> match jvmTyOf(c.env, inner.ty) {
+              case Some(have) -> if typeDescriptor(have) != typeDescriptor(JArray(elem = el)) {
+                fail(c, "a " + showTy(c.env, inner.ty) + " passed as a host array")
+              }
+              case None -> fail(c, "a " + showTy(c.env, inner.ty) + " passed as a host array")
+            }
+          }
+          case None -> fail(c, "a " + showTy(c.env, inner.ty) + " passed as a host array")
         }
         return
       }
