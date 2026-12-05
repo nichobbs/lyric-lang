@@ -3253,8 +3253,8 @@ func appendBundledUnits(
 /// The TIR of a bundled stdlib package for the `--via-tir` census: the package is checked
 /// against its import closure with numbered nodes and built, and its functions that TIR covers
 /// are lowered from it instead of from the AST.  Empty when the package does not check or build
-/// (it then stays on the AST path whole, silently: the census does not report it, so a package
-/// missing from the bundled line is the place to look).
+/// (a reachable function of such a package then fails the build with N0007, `nativeLoweringFailure`; the
+/// census does not report the package, so a package missing from the bundled line is the place to look).
 func bundledTirOf(
   pkg: in String, f: in SourceFile, stdlib: in NativeStdlib, interner: in DefPathInterner
 ): Option[TirBuild.PackageBuild] {
@@ -3308,7 +3308,7 @@ func bundledTirOf(
   for d in tcRes.diagnostics {
     if d.severity == DiagError {
       if LlvmTir.tirTraceRequested() {
-        Console.error("native via-TIR: bundled package " + pkg + " does not check, so it stays on the AST path")
+        Console.error("native via-TIR: bundled package " + pkg + " does not check, so none of its functions can be lowered")
       }
       return None
     }
