@@ -98,6 +98,11 @@ pub record TirTokens {
   icollGetCount: Int
   ilistGetItem: Int
   ilistClear: Int = 0
+  /// `String.get_Chars(int32)`, the constructor of `IndexOutOfRangeException(string)` and the message of a read that lands on a
+  /// surrogate half (the AST lowering's guard, docs/01 section 2.1, D1138).
+  stringGetChars: Int = 0
+  indexOorCtor: Int = 0
+  surrogateIndexMsg: String = ""
   /// The TypeSpec tokens of `T[]` for the element types of a slice array, in the order of `arraySpecIndex`.
   arraySpecs: List[Int]
 }
@@ -1652,7 +1657,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   if not tyEq(vals[0].ty, vals[1].ty) {
-    fail(c, "an operator on operands of different types")
+    fail(c, "an operator on operands of different types: " + showTy(c, vals[0].ty) + " and " + showTy(c, vals[1].ty))
     return
   }
   if not compare {
@@ -2669,16 +2674,13 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
       fail(c, "a write of a host field")
       return
     }
-    case HMPropertySet -> {
-      fail(c, "a write of a host property")
-      return
-    }
+    case HMPropertySet -> if member.isStatic { 6 } else { 5 }
     case _ -> {
       fail(c, "a host indexer")
       return
     }
   }
-  val skip = if kind == 1 or kind == 3 { 1 } else { 0 }
+  val skip = if kind == 1 or kind == 3 or kind == 5 { 1 } else { 0 }
   val tys: List[MsilType] = newList()
   for a in args {
     match a {
@@ -4345,6 +4347,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             return
           }
           emit(c, MStloc(slot = tmp))
+          // `irrefutable` guarantees no sub-pattern branches to this label, so it is never placed.
           lowerPatTest(c, pat, tmp, mt, freshLabel(c))
         }
       }
@@ -5317,7 +5320,42 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       lowerElem(c, kv[0], idx, 1)
       emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
     }
-    case IkString -> fail(c, "an index of a String")
+    case IkString -> {
+      if c.env.tokens.stringGetChars == 0 or c.env.tokens.indexOorCtor == 0 {
+        fail(c, "an index of a String")
+        return
+      }
+      match idx.ty {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a string index that is not an Int")
+          return
+        }
+      }
+      match e.ty {
+        case TPrim(TPChar) -> ()
+        case _ -> {
+          fail(c, "a string index whose result is not a Char")
+          return
+        }
+      }
+      // A surrogate half is not a `Char` (docs/01 section 2.1): the unit read fails like an index out of range does.
+      val okL = freshLabel(c)
+      lowerExpr(c, recv)
+      lowerExprAhead(c, idx, 1)
+      emit(c, MCallvirt(methodToken = c.env.tokens.stringGetChars))
+      emit(c, MDup)
+      emit(c, MLdcI4(v = 55296))
+      emit(c, MSub)
+      emit(c, MLdcI4(v = 2048))
+      emit(c, MClt_Un)
+      emit(c, MBrFalse(label = okL))
+      emit(c, MLdStr(token = c.env.internString(c.env.tokens.surrogateIndexMsg)))
+      emit(c, MNewobj(ctorToken = c.env.tokens.indexOorCtor))
+      emit(c, MThrow)
+      emit(c, MLabel(id = okL))
+      c.dead[0] = false
+    }
     case IkArray -> fail(c, "an index of an array")
     case _ -> fail(c, "an index of this kind")
   }
@@ -5519,12 +5557,12 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
     match msilTyOf(env, p.local.ty) {
       case Some(MVoid) -> return "a Unit parameter"
       case Some(_) -> ()
-      case None -> return "a parameter of a type the MSIL lowering does not cover"
+      case None -> return "a parameter of type " + showTyEnv(env, p.local.ty)
     }
   }
   match msilTyOf(env, f.ret) {
     case Some(_) -> ""
-    case None -> "a result of a type the MSIL lowering does not cover"
+    case None -> "a result of type " + showTyEnv(env, f.ret)
   }
 }
 

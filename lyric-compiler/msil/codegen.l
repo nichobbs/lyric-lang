@@ -35562,10 +35562,7 @@ func tirTryGeneratorMsil(
         taskResultTy = { t: MsilType -> taskResultType(t) },
         emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
         emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
-        emitGetResult = { insns: List[MInsn], t: MsilType ->
-          val rt = emitGetResultCallPB(cctx, insns, t)
-          ()
-        },
+        emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
         awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
         // A generator suspends only at a `yield`; its awaits block.
         awaitUnsafe = { t: MsilType -> MPop },
@@ -37197,9 +37194,7 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   var declared = false
   for k in mapKeys(cctx.externTypeNames) {
     match mapGet(cctx.externTypeNames, k) {
-      case Some(v) -> if v == clrFqn {
-        declared = true
-      }
+      case Some(v) -> if v == clrFqn { declared = true }
       case None -> ()
     }
   }
@@ -37259,6 +37254,9 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
   if q.kind == 0 and q.name == "new" {
     return None
   }
+  if q.kind == 5 or q.kind == 6 {
+    return hostSetterPlanMsil(cctx, q)
+  }
   match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs) {
     case None -> None
     case Some(re) -> {
@@ -37285,6 +37283,42 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
           case None -> return None
         }
         planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, false)
+      }
+    }
+  }
+}
+
+/// The plan of an assignment to a host property (`q.kind` 5, an instance property, 6, a static one): the setter is resolved
+/// against the property's own type read off its getter, as the AST lowering resolves it (`resolveExternSetterMsil`).
+func hostSetterPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  if q.argTys.count != 1 {
+    return None
+  }
+  val noArgs: List[Mdr.SigType] = newList()
+  var getterOpt: Option[Mdr.ResolvedExtern] = None
+  match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, "get_" + q.name, noArgs) {
+    case Some(gp) -> {
+      if gp.sig.isStatic == (q.kind == 6) {
+        getterOpt = Some(value = gp)
+      }
+    }
+    case None -> ()
+  }
+  match resolveExternSetterMsil(cctx, q.clrFqn, q.name, getterOpt, q.argTys[0]) {
+    case None -> None
+    case Some(sp) -> {
+      if sp.sig.isStatic != (q.kind == 6) {
+        return None
+      }
+      if q.kind == 5 {
+        match q.recvTy {
+          case Some(rt) -> if isValueTypeReceiverMsil(rt) { return None }
+          case None -> return None
+        }
+      }
+      match externSetterPlanMsil(cctx, sp, q.clrFqn, q.name, q.argTys[0]) {
+        case Ok(plan) -> Some(value = plan)
+        case Err(_) -> None
       }
     }
   }
@@ -37772,6 +37806,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           icollGetCount = cctx.tokICollGetCount,
           ilistGetItem = cctx.tokIListGetItem,
           ilistClear = cctx.tokIListClear,
+          stringGetChars = cctx.tokStringGetChars,
+          indexOorCtor = systemExcCtorTokenMsil(cctx, "IndexOutOfRangeException"),
+          surrogateIndexMsg = stringIndexSurrogateMessage(),
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
           actionInvoke = actionInvokeTokensMsil(cctx),
@@ -47941,9 +47978,28 @@ func emitExternSetterCallMsil(
   valueInsns: in List[MInsn],
   valueTy: in MsilType,
 ): Unit {
+  match externSetterPlanMsil(cctx, setter, clrFqn, memberName, valueTy) {
+    case Err(msg) -> panic(msg)
+    case Ok(plan) -> {
+      appendInsnsMsil(insns, valueInsns)
+      appendInsnsMsil(insns, plan.coercions[0])
+      appendInsnsMsil(insns, plan.tail)
+    }
+  }
+}
+
+// The plan of a property assignment through the resolved `set_<Member>`: the coercion of the assigned value to the setter's
+// parameter, and the call.  Err carries the diagnostic the AST lowering panics with; the TIR lowering falls back on it.
+func externSetterPlanMsil(
+  cctx: in CodegenCtx,
+  setter: in Mdr.ResolvedExtern,
+  clrFqn: in String,
+  memberName: in String,
+  valueTy: in MsilType,
+): Result[HostCallPlan, String] {
   if setter.sig.paramTypes.count != 1 {
-    panic(
-      "Msil.Codegen: 'set_" + memberName + "' on '" + clrFqn +
+    return Err(
+      error = "Msil.Codegen: 'set_" + memberName + "' on '" + clrFqn +
         "' does not take exactly one parameter; cannot emit a property assignment."
     )
   }
@@ -47953,8 +48009,8 @@ func emitExternSetterCallMsil(
     case Some(pm) -> {
       paramMsilV = pm
     }
-    case None -> panic(
-      "Msil.Codegen: the parameter type of 'set_" + memberName + "' on '" + clrFqn +
+    case None -> return Err(
+      error = "Msil.Codegen: the parameter type of 'set_" + memberName + "' on '" + clrFqn +
         "' cannot be expressed by the auto-FFI emitter; declare an @externTarget wrapper instead."
     )
   }
@@ -47963,13 +48019,11 @@ func emitExternSetterCallMsil(
     case Some(c) -> {
       coercionV = c
     }
-    case None -> panic(
-      "Msil.Codegen: cannot adapt a value of the assigned type to '" + clrFqn + ".set_" + memberName +
+    case None -> return Err(
+      error = "Msil.Codegen: cannot adapt a value of the assigned type to '" + clrFqn + ".set_" + memberName +
         "''s parameter type; declare an @externTarget wrapper instead."
     )
   }
-  appendInsnsMsil(insns, valueInsns)
-  appendInsnsMsil(insns, coercionV)
   // Parent the MemberRef on the DECLARING type (== clrFqn unless the setter
   // was inherited and the Extends walk found it on a base type, #5562).
   val tRefRow = internExternTypeRefMsil(cctx, setter.assemblyName, setter.declaringFqn)
@@ -47980,11 +48034,15 @@ func emitExternSetterCallMsil(
     "_" +
     msilTypeKeyStr(paramMsilV)
   val mrRow = ctxAddMemberRef(cctx.lctx, tRefRow, "set_" + memberName, sigKey, sig)
+  val tail: List[MInsn] = newList()
   if setter.sig.isStatic {
-    insns.add(MCall(methodToken = 0x0A000000 + mrRow))
+    tail.add(MCall(methodToken = 0x0A000000 + mrRow))
   } else {
-    insns.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
+    tail.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
   }
+  val coercions: List[List[MInsn]] = newList()
+  coercions.add(coercionV)
+  Ok(value = HostCallPlan(coercions = coercions, tail = tail, ret = MVoid))
 }
 
 // Emit `Alias.Prop op= value` — a STATIC extern property assignment.  For a
@@ -52677,6 +52735,8 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
 pub record StdlibPkg {
   name: String
   items: List[Item]
+  /// The package's whole parsed file, private functions and all: what its TIR is built from (docs/70 phase 3c, D1094).
+  file: SourceFile
   /// Dotted names of the packages this stdlib package itself imports.  Threaded
   /// into `ImportedPackage.imports` so the package's own signatures resolve a
   /// same-named sibling type through its declared imports (tier 2) instead of

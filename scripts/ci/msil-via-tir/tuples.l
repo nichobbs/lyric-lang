@@ -11,6 +11,7 @@ union Color {
   case Red
   case Green
   case Custom(v: Int)
+  case Named(name: String)
 }
 
 record Pt {
@@ -43,6 +44,11 @@ func firstOf(p: in (Pt, Long)): Int {
   pt.x + n.toInt()
 }
 
+func atPoint(p: in Pt): Int {
+  val Pt { x, y } = p
+  x * 10 + y
+}
+
 func sameColor(a: in Color, b: in Color): Bool {
   a == b
 }
@@ -65,6 +71,9 @@ func main(): Int {
   Console.println(toString(sameColor(Custom(v = 3), Custom(v = 4))))
   Console.println(toString(sameColor(Red, Red)))
   Console.println(toString(otherColor(Red, Green)))
+  Console.println(toString(atPoint(Pt(x = 4, y = 2))))
+  Console.println(toString(sameColor(Named(name = "a"), Named(name = "a"))))
+  Console.println(toString(sameColor(Named(name = "a"), Named(name = "b"))))
   val m: Map[String, Int] = newMap()
   m.add("a", 41)
   Console.println(toString(lookup(m, "a") + 1))

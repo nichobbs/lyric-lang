@@ -3293,51 +3293,22 @@ func bundledTirOf(
       }
     }
   }
-  val file0 = Resolve.renumberNodeIds(f).file
-  val noIterElems: Map[String, ExternIterInfo] = newMap()
   val noResolvers: List[ExternIterResolver] = newList()
-  val tcRes = checkWithImportedPackagesForTargetIterShared(
-    file0,
+  pipeBundledPackageTir(
+    pkg,
+    f,
     visible,
-    true,
-    SMSUnchecked,
-    noIterElems,
-    noResolvers,
-    interner
-  )
-  for d in tcRes.diagnostics {
-    if d.severity == DiagError {
-      if LlvmTir.tirTraceRequested() {
-        Console.error("native via-TIR: bundled package " + pkg + " does not check, so none of its functions can be lowered")
-      }
-      return None
-    }
-  }
-  val recheck = { f1: SourceFile ->
-    checkWithImportedPackagesForTargetIterShared(f1, visible, true, SMSUnchecked, noIterElems, noResolvers, interner)
-  }
-  val tirSrc = pipeTirSource(file0, tcRes, true, recheck)
-  val pb0 = TirBuild.buildPackage(TirBuild.newTyConvCtx(tirSrc.check.symbols), tirSrc.check.symbols, tirSrc.file, pkg)
-  val pb = pb0.copy(
-    host = Some(
-      value = TirBuild.ShowHost(
-        file = tirSrc.file,
-        symbols = tirSrc.check.symbols,
-        recheck = recheck,
-        rebuild = { c2: CheckResult, f2: SourceFile ->
-          TirBuild.buildPackage(TirBuild.newTyConvCtx(c2.symbols), c2.symbols, f2, pkg)
-        }
-      )
+    interner,
+    BundledTirOptions(
+      nativeIntrinsics = true,
+      stringSurface = SMSUnchecked,
+      bindListLiteralTypes = true,
+      externIterResolver = noResolvers,
+      depDefaults = TirBuild.newDepDefaults(),
+      trace = LlvmTir.tirTraceRequested(),
+      traceLabel = "native via-TIR"
     )
   )
-  if LlvmTir.tirTraceRequested() {
-    for failed in pb.failed {
-      if failed.messages.count > 0 {
-        Console.error("native via-TIR: bundled " + pkg + " cannot build " + failed.name + ": " + failed.messages[0])
-      }
-    }
-  }
-  Some(value = pb)
 }
 
 /// The TIR of a bundle monomorphised (docs/70 section 7.2, D500) as the code generator receives it,

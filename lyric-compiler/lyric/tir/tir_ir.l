@@ -409,6 +409,9 @@ pub record TFnDecl {
   /// An `async func` whose body yields: `ret` is the type of each yielded value and the body is the
   /// generator's code, a `Unit` block, not a value of `ret`.
   isGenerator: Bool = false
+  /// The `"Type.Member"` of an `@externTarget` function, which has no body: what a backend that emits the function as a stub
+  /// over the host member reads it from (D1095).  Empty for every other function.
+  externTarget: String = ""
   /// The source text of each `requires:` and `ensures:` clause as the formatter renders it, parallel to `preconds` and
   /// `postconds`: what a contract violation message prints (`PreconditionViolated: Owner.f requires x > 0`).  TIR has no
   /// source text of its own; the builder records it from the clause.  Empty for a declaration read from an interface.
