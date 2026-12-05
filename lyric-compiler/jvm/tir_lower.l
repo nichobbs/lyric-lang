@@ -21,6 +21,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Erase
 import Lyric.Tir.Walk
+import Lyric.Tir.Build.{hostArrayName}
 import Jvm.Lowering
 
 /// Why a function stayed on the AST path.
@@ -842,7 +843,12 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         }
       }
     }
-    case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
+    case TExtern(h) -> if h.name == hostArrayName() {
+      // Only the host's `byte[]` crosses (converted to and from a `slice[Byte]`); another host array keeps the fallback.
+      if isHostByteArrayTy(t) { Some(value = JArray(elem = JByte)) } else { None }
+    } else {
+      Some(value = JRef(className = hostClassOf(h.name)))
+    }
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
     // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`.
@@ -2462,6 +2468,64 @@ func emitBoxBytes(c: in LCtx): Unit {
   emitLoad(c, dst, arr)
 }
 
+/// A `slice[Byte]` on the stack (an `Object[]` of `java.lang.Byte`s) as the `byte[]` a host method takes: a copy, so a host
+/// that writes into the array does not change the slice (the AST lowering's marshalling copies too).
+func emitUnboxBytes(c: in LCtx): Unit {
+  val byteArr = JArray(elem = JByte)
+  val arr = objectArrayJvm()
+  val src = allocTemp(c, arr)
+  val dst = allocTemp(c, byteArr)
+  val idx = allocTemp(c, JInt)
+  val head = freshLabel(c)
+  val done = freshLabel(c)
+  emitStore(c, src, arr)
+  emitLoad(c, src, arr)
+  emit(c, LArraylength)
+  emit(c, LNewarray(typeCode = 8))
+  emitStore(c, dst, byteArr)
+  emit(c, LIconst(v = 0))
+  emitStore(c, idx, JInt)
+  emit(c, LLabel(name = head))
+  emitLoad(c, idx, JInt)
+  emitLoad(c, src, arr)
+  emit(c, LArraylength)
+  emit(c, LIfIcmpge(label = done))
+  emitLoad(c, dst, byteArr)
+  emitLoad(c, idx, JInt)
+  emitLoad(c, src, arr)
+  emitLoad(c, idx, JInt)
+  emit(c, LAaload)
+  emit(c, LCheckcast(className = "java/lang/Byte"))
+  emit(c, LUnboxByte)
+  emit(c, LBastore)
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIadd)
+  emitStore(c, idx, JInt)
+  emit(c, LGoto(label = head))
+  emit(c, LLabel(name = done))
+  emitLoad(c, dst, byteArr)
+}
+
+/// Whether the Lyric type is a `slice[Byte]`, which crosses a host boundary as a `byte[]`.
+func isByteSliceTy(t: in Ty): Bool {
+  match t {
+    case TSlice(el) -> match el {
+      case TPrim(TPByte) -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// Whether `t` is the host's `byte[]` (the array name applied to `Byte`, D472), which is a `byte[]` on the JVM.
+func isHostByteArrayTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> h.name == hostArrayName() and h.args.count == 1 and (match h.args[0] { case TPrim(TPByte) -> true; case _ -> false })
+    case _ -> false
+  }
+}
+
 /// `recv[idx]`: a `String`'s character, or a `List`'s element as an `Object` (the erasure pass wraps the read).
 func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
   match how {
@@ -3964,6 +4028,7 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
 /// boundary, and an array or a slice is converted, none of which this lowering does yet.
 func isPlainHostTy(t: in JvmType): Bool {
   match t {
+    case JArray(JByte) -> true
     case JArray(_) -> false
     case JVoid -> false
     case _ -> true
@@ -4054,7 +4119,11 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   val hm = match c.env.lookups.hostMember(bare, m.name, kind, argTys) {
     case Some(x) -> x
     case None -> {
-      fail(c, "a host member the metadata does not resolve: " + bare + "." + m.name)
+      var shown = ""
+      for t in argTys {
+        shown = shown + (if shown.length > 0 { "," } else { "" }) + typeDescriptor(t)
+      }
+      fail(c, "a host member the metadata does not resolve: " + bare + "." + m.name + "(" + shown + ")")
       return
     }
   }
@@ -4077,7 +4146,23 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       return
     }
   }
-  if kind == 2 {
+  // A `slice[Byte]` argument is copied into a `byte[]` by a loop, whose branch targets cannot have the receiver, an earlier
+  // operand or an uninitialised `new` on the stack: such a call waits with every operand in a local until they are all made.
+  var needSpill = false
+  for p in hm.params {
+    match p {
+      case JArray(_) -> { needSpill = true }
+      case _ -> ()
+    }
+  }
+  // A constructor's operands are made before the `new` too: an operand may itself contain such a loop (`DataInputStream.new(
+  // ByteArrayInputStream.new(bytes))`), and a loop's branch target cannot follow an uninitialised `new`.
+  if kind == 2 and args.count > 0 {
+    needSpill = true
+  }
+  val spills: List[Int] = newList()
+  val spillTys: List[JvmType] = newList()
+  if kind == 2 and not needSpill {
     emit(c, LNew(className = hm.owner))
     emit(c, LDup)
   }
@@ -4086,8 +4171,9 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
     match a {
       case TArgIn(v) -> {
         lowerExpr(c, v)
-        if i >= skip {
+        val passTy = if i >= skip {
           adaptHostArg(c, argTys[i - skip], hm.params[i - skip])
+          hm.params[i - skip]
         } else {
           adaptTo(
             c,
@@ -4095,11 +4181,29 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
             JRef(className = hm.owner),
             "a host receiver"
           )
+          JRef(className = hm.owner)
+        }
+        if needSpill {
+          val sl = allocTemp(c, passTy)
+          emitStore(c, sl, passTy)
+          spills.add(sl)
+          spillTys.add(passTy)
         }
       }
       case _ -> ()
     }
     i = i + 1
+  }
+  if needSpill {
+    if kind == 2 {
+      emit(c, LNew(className = hm.owner))
+      emit(c, LDup)
+    }
+    var si = 0
+    while si < spills.count {
+      emitLoad(c, spills[si], spillTys[si])
+      si = si + 1
+    }
   }
   if kind == 2 {
     emit(c, LInvokespecial(owner = hm.owner, name = "<init>", params = hm.params, ret = JVoid))
@@ -5089,6 +5193,14 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     case CvFromHost -> {
       lowerExpr(c, inner)
+      if isHostByteArrayTy(inner.ty) {
+        if isByteSliceTy(e.ty) {
+          emitBoxBytes(c)
+        } else {
+          fail(c, "a host byte array converted to " + showTy(c.env, e.ty))
+        }
+        return
+      }
       match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
         case (Some(from), Some(to)) -> match (from, to) {
           case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
@@ -5099,8 +5211,16 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "a host result converted to " + showTy(c.env, e.ty))
       }
     }
-    case CvBoxToHost(_) -> {
+    case CvBoxToHost(host) -> {
       lowerExpr(c, inner)
+      if host.name == hostArrayName() {
+        if isHostByteArrayTy(e.ty) and isByteSliceTy(inner.ty) {
+          emitUnboxBytes(c)
+        } else {
+          fail(c, "a " + showTy(c.env, inner.ty) + " passed as a host array")
+        }
+        return
+      }
       match exprJvmTy(c, inner) {
         case Some(t) -> match boxOf(t) { case Some(b) -> emit(c, b); case None -> () }
         case None -> fail(c, "a value of type " + showTy(c.env, inner.ty) + " passed as a host object")
@@ -6617,6 +6737,16 @@ func findLoop(c: in LCtx, label: in Option[String]): Option[LoopLabels] {
 }
 
 /// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
+/// An `if`, `match` or block of type `Never` has no value for a join after it: control cannot reach the next instruction (every
+/// path returned, threw or called a function that never returns, possibly through a `try`'s dead jumps), so say so, or the
+/// join is a frame with an empty stack where the code that follows expects a value.
+func endIfNever(c: in LCtx, e: in TExpr): Unit {
+  match e.ty {
+    case TNever -> if c.failures.count == 0 and not endsInJump(c) { emitUnreachable(c) }
+    case _ -> ()
+  }
+}
+
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
     return
@@ -6656,10 +6786,19 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XZeroValue(zt) -> lowerArrayZero(c, zt)
     case XTuple(elems) -> lowerTuple(c, elems)
     case XShort(op, lhs, rhs) -> lowerShort(c, e, op, lhs, rhs)
-    case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
-    case XBlock(stmts, tail) -> lowerBlockFrom(c, e.ty, stmts, 0, tail)
+    case XIf(cond, t, f) -> {
+      lowerIf(c, e, cond, t, f)
+      endIfNever(c, e)
+    }
+    case XBlock(stmts, tail) -> {
+      lowerBlockFrom(c, e.ty, stmts, 0, tail)
+      endIfNever(c, e)
+    }
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
-    case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
+    case XMatch(scrut, arms, _) -> {
+      lowerMatch(c, e, scrut, arms)
+      endIfNever(c, e)
+    }
     case XInterp(parts) -> lowerInterp(c, parts)
     case XAwait(inner) -> lowerAwait(c, e, inner)
     case XSpawn(inner) -> lowerSpawn(c, inner)
