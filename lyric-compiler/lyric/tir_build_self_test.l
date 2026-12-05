@@ -1714,6 +1714,17 @@ test "an @externTarget function carries its target string and no other function 
   assertEqualInt(plain, 1, "f names none")
 }
 
+test "an @externStatic or @externInstance function carries the hint, an unhinted one none (D1097)" {
+  val pb = packageOf(
+    "package App\n@externTarget(\"System.Math.Abs\")\n@externStatic\nfunc a(x: in Int): Int = ()\n@externTarget(\"System.String.Length\")\n@externInstance\nfunc b(x: in String): Int = ()\n@externTarget(\"System.Math.Max\")\nfunc c(x: in Int, y: in Int): Int = ()\n"
+  )
+  var hints = ""
+  for fd in pb.pkg.funcs {
+    hints = hints + "[" + fd.externHint + "]"
+  }
+  assertEqual(hints, "[static][instance][]", "hints in declaration order")
+}
+
 test "a field of an opaque type is readable in its own package (D592)" {
   val pb = packageOf(
     "package App\nopaque type Id {\n  n: Int\n  label: String\n}\nfunc f(i: in Id): String {\n  i.label\n}\n"

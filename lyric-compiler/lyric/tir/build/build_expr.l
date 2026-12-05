@@ -5296,6 +5296,7 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           ownerParamCount = ownerCount,
           isGenerator = functionIsGenerator(fn),
           externTarget = externTargetStringOf(fn.annotations),
+          externHint = externHintOf(fn.annotations),
           precondTexts = c.preTexts,
           postcondTexts = c.postTexts,
           isPublic = env.memberPublic.count > 0 or
@@ -5321,6 +5322,30 @@ func externTargetStringOf(anns: in List[Annotation]): String {
         }
       }
     }
+  }
+  ""
+}
+
+/// `"static"` for `@externStatic` (also when `@externInstance` is written too, which the MSIL resolver reads as static),
+/// `"instance"` for `@externInstance` alone, "" for neither.
+func externHintOf(anns: in List[Annotation]): String {
+  var isStatic = false
+  var isInstance = false
+  for a in anns {
+    if a.name.segments.count == 1 {
+      if a.name.segments[0] == "externStatic" {
+        isStatic = true
+      }
+      if a.name.segments[0] == "externInstance" {
+        isInstance = true
+      }
+    }
+  }
+  if isStatic {
+    return "static"
+  }
+  if isInstance {
+    return "instance"
   }
   ""
 }
