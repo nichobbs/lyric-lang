@@ -147,6 +147,8 @@ check_fallbacks propagate_operand '14\nbad x\nexit 0\n' 'a return while operands
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
 check_fixture maps "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n1\nhe\nlo\ntrue\nfalse\nexit 0\n'
+# The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
+check_fixture thunks "5 of 5" 'x!\n6\nexit 0\n'
 # More `String` members, `==` on an enum of the standard library and element assignment on lists and maps (D974).
 check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\nexit 0\n'
 # `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).
@@ -173,6 +175,7 @@ check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'
+check_fixture implies "2 of 2" '4\n-3\nexit 134\n'
 check_fixture stringindex "2 of 2" 'e\ny\nexit 134\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'

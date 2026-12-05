@@ -3235,7 +3235,22 @@ func lowerShort(c: in LCtx, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit 
       emit(c, MLabel(id = afterL))
       c.dead[0] = false
     }
-    case _ -> fail(c, "a short-circuit operator")
+    // `a implies b` is `not a or b`: true as soon as `a` is false, else `b`.
+    case ShImplies -> {
+      val trueL = freshLabel(c)
+      val afterL = freshLabel(c)
+      lowerExpr(c, lhs)
+      emit(c, MBrFalse(label = trueL))
+      lowerExpr(c, rhs)
+      emit(c, MBrTrue(label = trueL))
+      emit(c, MLdcI4(v = 0))
+      emit(c, MBr(label = afterL))
+      emit(c, MLabel(id = trueL))
+      emit(c, MLdcI4(v = 1))
+      emit(c, MLabel(id = afterL))
+      c.dead[0] = false
+    }
+    case ShCoalesce -> fail(c, "a coalescing operator")
   }
 }
 
