@@ -1428,8 +1428,6 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
-    // An inline range type computes as its underlying scalar.
-    case TRefined(u, _, _, _) -> primOf(c, u, what)
     case _ -> {
       fail(c, what + " on " + showTy(c.env, t))
       None
@@ -7472,6 +7470,14 @@ pub func lowerTirFunctionAs(
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
+    // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
+    // callee's check; the TIR checks the argument at the call (`CvRangeCheck`), which that caller does not run.
+    match p.local.ty {
+      case TRefined(_, _, _, _) -> return Err(
+        error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
+      )
+      case _ -> ()
+    }
     val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
