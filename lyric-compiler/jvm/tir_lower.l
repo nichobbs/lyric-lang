@@ -2496,10 +2496,107 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
   false
 }
 
+/// Whether `t` is a type an `array[N, T]` may be indexed by: `Int`, or `Long`, `Byte`, `UInt`, `ULong` (docs/01 section 2.8).
+func isArrayIndexTy(t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> match k {
+      case TPInt -> true
+      case TPLong -> true
+      case TPByte -> true
+      case TPUInt -> true
+      case TPULong -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// The index of an access to an `array[n, T]` that is not an `Int`: it is range checked as a `Long` against `0 ..< n` and then narrowed
+/// to the `int` the JVM indexes by (a `Long` that wrapped when narrowed first would read another element).  The panic has the message
+/// of the `Int` check, with the index as the host prints it (a `ULong` unsigned).
+func lowerWideArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+  val n = match arrTy {
+    case TArray(len, _) -> match len {
+      case ALKnown(k) -> k
+      case _ -> {
+        fail(c, "an index of an array whose length is not known")
+        return
+      }
+    }
+    case _ -> {
+      fail(c, "an index of " + showTy(c.env, arrTy))
+      return
+    }
+  }
+  val kind = match idx.ty {
+    case TPrim(k) -> k
+    case _ -> {
+      fail(c, "an array index of type " + showTy(c.env, idx.ty))
+      return
+    }
+  }
+  lowerExpr(c, idx)
+  match kind {
+    case TPLong -> ()
+    case TPULong -> ()
+    case TPUInt -> emit(
+      c,
+      LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedLong", params = [JInt], ret = JLong)
+    )
+    case TPByte -> {
+      maskUnsignedByte(c)
+      emit(c, LI2l)
+    }
+    case _ -> {
+      fail(c, "an array index of type " + showTy(c.env, idx.ty))
+      return
+    }
+  }
+  val t = allocTemp(c, JLong)
+  emitStore(c, t, JLong)
+  val bad = freshLabel(c)
+  val ok = freshLabel(c)
+  emitLoad(c, t, JLong)
+  emit(c, LLconst(v = 0i64))
+  emit(c, LLcmp)
+  emit(c, LIflt(label = bad))
+  emitLoad(c, t, JLong)
+  emit(c, LLconst(v = n.toLong()))
+  emit(c, LLcmp)
+  emit(c, LIflt(label = ok))
+  emit(c, LLabel(name = bad))
+  emit(c, LPushString(s = "index "))
+  emitLoad(c, t, JLong)
+  match kind {
+    case TPULong -> emit(
+      c,
+      LInvokestatic(owner = "java/lang/Long", name = "toUnsignedString", params = [JLong], ret = stringJvm())
+    )
+    case _ -> emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JLong], ret = stringJvm()))
+  }
+  concatStrings(c)
+  emit(c, LPushString(s = " out of range for array[" + toString(n) + "]"))
+  concatStrings(c)
+  val msg = allocTemp(c, stringJvm())
+  emitStore(c, msg, stringJvm())
+  emit(c, LNew(className = "java/lang/RuntimeException"))
+  emit(c, LDup)
+  emitLoad(c, msg, stringJvm())
+  emit(c, LInvokespecial(owner = "java/lang/RuntimeException", name = "<init>", params = [stringJvm()], ret = JVoid))
+  emit(c, LAthrow)
+  emit(c, LLabel(name = ok))
+  emitLoad(c, t, JLong)
+  emit(c, LL2i)
+}
+
 /// The `Int` index of an access to an `array[n, T]`, checked against `0 ..< n`: a panic with the message the AST lowering's
 /// elaborated check has (`index 3 out of range for array[3]`).  A literal inside the range needs no check; the array operand is
 /// already on the stack, which the branches leave as it is.
 func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+  if not isIntTy(idx.ty) {
+    lowerWideArrayIndex(c, arrTy, idx)
+    return
+  }
   val n = match arrTy {
     case TArray(len, _) -> match len {
       case ALKnown(k) -> k
@@ -2712,7 +2809,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
     }
     case IkArray -> match primArrayElemOf(recv.ty) {
       case Some(el) -> {
-        if not isIntTy(idx.ty) {
+        if not isArrayIndexTy(idx.ty) {
           fail(c, "an array index of type " + showTy(c.env, idx.ty))
           return
         }
@@ -2727,7 +2824,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       case None -> match listElemOf(recv.ty) {
         case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
         case Some(_) -> {
-          if not isIntTy(idx.ty) {
+          if not isArrayIndexTy(idx.ty) {
             fail(c, "an array index of type " + showTy(c.env, idx.ty))
             return
           }
@@ -5597,7 +5694,7 @@ func lowerArrayCompound(
       return
     }
   }
-  if not isIntTy(idx.ty) {
+  if not isArrayIndexTy(idx.ty) {
     fail(c, "an array index of type " + showTy(c.env, idx.ty))
     return
   }
@@ -5780,7 +5877,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       case (IkArray, AkSet) -> match primArrayElemOf(recv.ty) {
         case Some(el) -> {
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
-          if not isIntTy(idx.ty) {
+          if not isArrayIndexTy(idx.ty) {
             fail(c, "an array index of type " + showTy(c.env, idx.ty))
             return
           }
@@ -5797,7 +5894,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           )
           case Some(_) -> {
             requireSameTy(c, value.ty, place.ty, "an array element assignment")
-            if not isIntTy(idx.ty) {
+            if not isArrayIndexTy(idx.ty) {
               fail(c, "an array index of type " + showTy(c.env, idx.ty))
               return
             }

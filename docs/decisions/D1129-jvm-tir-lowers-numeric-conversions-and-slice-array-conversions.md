@@ -8,6 +8,8 @@ The builtin calls that were still fallbacks after D1127 are lowered as the AST l
 - `s.indexOf(t)` and `s.lastIndexOf(t)` where `Std.String` is imported and the method spelling is the `Option[Int]` search: the host's `-1` is `None`, any other index `Some`.
 - A slice's `.toArray()` is the identity (docs/01 section 2.7); an `array[N, T]`'s `.toSlice()` copies a primitive array into an `Object[]` of boxed elements (the loop of D1127) and any other array (an `ArrayList`) with `toArray`.
 
+An `array[N, T]` indexed by a `Long`, `Byte`, `UInt` or `ULong` (docs/01 section 2.8) is range checked as a `Long` against `0 ..< N` and then narrowed to the `int` the JVM indexes by, panicking with the message of the `Int` check; the AST lowering narrowed with `l2i` first, so `a[4294967296]` read `a[0]`. `for c in s` over a `String` is a checker error (T0126), so it never reaches a backend and needs no lowering.
+
 A builtin that is still a fallback names its argument and result types in the census (`builtin Byte.wrappingAdd(Byte, Byte): Byte`), which the bare name did not.
 
 Covered by `scripts/ci/jvm-via-tir/builtinconv.l`.
