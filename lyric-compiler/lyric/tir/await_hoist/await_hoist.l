@@ -25,6 +25,9 @@ import Lyric.Tir.Walk
 record HCtx {
   nextNode: List[Int]
   nextLocal: List[Int]
+  /// The JVM mode: an operand that contains a `try`, a `defer` or a `scope` is the one that must evaluate on an empty stack (an
+  /// exception handler is entered with only the exception on it), and an `await` is a synchronous call that needs nothing.
+  tries: Bool
 }
 
 func firstHoistNodeId(): Int {
@@ -57,6 +60,43 @@ func hasAwait(e: in TExpr): Bool {
   found[0]
 }
 
+/// Whether `e` contains a statement that protects a range or defers a finalizer (`try`, `defer`, `scope`) that runs as part of
+/// evaluating it: not inside a lambda or a `spawn`.
+func hasProtectedRange(e: in TExpr): Bool {
+  val found: List[Bool] = newList()
+  found.add(false)
+  val w = Walker(
+    pre = { x: TExpr -> awaitPre(x) },
+    post = { x: TExpr -> x },
+    preStmt = { s: TStmt ->
+      match s.kind {
+        case TsTry(_, _, _) -> {
+          found[0] = true
+        }
+        case TsDefer(_) -> {
+          found[0] = true
+        }
+        case TsScope(_, _) -> {
+          found[0] = true
+        }
+        case _ -> ()
+      }
+      None
+    }
+  )
+  walkExpr(w, e)
+  found[0]
+}
+
+/// Whether `e` must evaluate on an empty stack in the mode of `c`.
+func needsEmptyStack(c: in HCtx, e: in TExpr): Bool {
+  if c.tries {
+    hasProtectedRange(e)
+  } else {
+    hasAwait(e)
+  }
+}
+
 func awaitPre(x: in TExpr): Option[TExpr] {
   match x.kind {
     case XLambda(_, _, _) -> Some(value = x)
@@ -87,7 +127,7 @@ func bindTemp(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
 
 /// A conditional part of an expression as a block of its own: its prelude stays inside it.
 func inBlock(c: in HCtx, e: in TExpr): TExpr {
-  if not hasAwait(e) {
+  if not needsEmptyStack(c, e) {
     return e
   }
   val inner: List[TStmt] = newList()
@@ -220,7 +260,7 @@ func rebuildCopy(updates: in List[TFieldUpdate], xs: in List[TExpr]): TExprKind 
 
 /// `e` with every `await` in it evaluating on an empty stack, the statements that must run first appended to `acc`.
 func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
-  if not hasAwait(e) {
+  if not needsEmptyStack(c, e) {
     return e
   }
   match e.kind {
@@ -284,7 +324,7 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
       var last = -1
       var i = 0
       while i < sp.ops.count {
-        if hasAwait(sp.ops[i]) {
+        if needsEmptyStack(c, sp.ops[i]) {
           last = i
         }
         i = i + 1
@@ -380,7 +420,7 @@ func normStmt(c: in HCtx, acc: in List[TStmt], st: in TStmt): Unit {
       acc.add(TStmt(id = st.id, span = st.span, kind = TsFor(label = label, pat = pat, iter = it, body = inBlock(c, body))))
     }
     case TsWhile(label, cond, body) -> {
-      if hasAwait(cond) {
+      if needsEmptyStack(c, cond) {
         // `while cond body` re-evaluates cond each turn: loop { prelude; if cond' { body } else { break } }.
         val turn: List[TStmt] = newList()
         val nc = norm(c, turn, cond)
@@ -413,27 +453,42 @@ func normStmt(c: in HCtx, acc: in List[TStmt], st: in TStmt): Unit {
 
 /// `d` with its body's awaits on an empty stack.  A function with no `await` is returned as it is.
 pub func hoistAwaitsFn(d: in TFnDecl, nextNode: in List[Int]): TFnDecl {
+  hoistFn(d, nextNode, false)
+}
+
+func hoistFn(d: in TFnDecl, nextNode: in List[Int], tries: in Bool): TFnDecl {
   val body = match d.body { case Some(b) -> b; case None -> return d }
-  if not hasAwait(body) {
-    return d
-  }
   val nl: List[Int] = newList()
   nl.add(firstHoistLocalId())
-  val c = HCtx(nextNode = nextNode, nextLocal = nl)
+  val c = HCtx(nextNode = nextNode, nextLocal = nl, tries = tries)
+  if not needsEmptyStack(c, body) {
+    return d
+  }
   d.copy(body = Some(value = inBlock(c, body)))
 }
 
 /// `bundle` with `hoistAwaitsFn` applied to every function of every package.
 pub func hoistAwaitsBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
+  hoistBundle(bundle, false)
+}
+
+/// `bundle` with every `try`, `defer` and `scope` evaluating on an empty stack, the JVM's counterpart of `hoistAwaitsBundle`: an
+/// exception handler is entered with only the exception on the stack, so an operand ahead of one (`xs.add(try { f() } catch ...)`)
+/// would be lost, and the operands are bound to locals first.
+pub func hoistProtectedBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
+  hoistBundle(bundle, true)
+}
+
+func hoistBundle(bundle: in List[PackageBuild], tries: in Bool): List[PackageBuild] {
   val res: List[PackageBuild] = newList()
   for pb in bundle {
     val nn: List[Int] = newList()
     nn.add(firstHoistNodeId())
     val fns: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
-      fns.add(hoistAwaitsFn(f, nn))
+      fns.add(hoistFn(f, nn, tries))
     }
-    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> hoistAwaitsFn(f, nn) })
+    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> hoistFn(f, nn, tries) })
     res.add(
       PackageBuild(
         pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals),

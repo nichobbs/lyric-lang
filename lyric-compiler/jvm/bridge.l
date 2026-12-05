@@ -1982,7 +1982,9 @@ func jvmBundleTirUnits(
       si = si + 1
     }
   }
-  val erased = pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs)
+  // An operand ahead of a `try` is lost when the handler is entered, so such operands are bound to locals first (before the erasure
+  // marks, which a hoisted operand must not carry).
+  val erased = pipeEraseTir(pipeHoistProtectedTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs))
   if erased.count == 0 {
     return res
   }
