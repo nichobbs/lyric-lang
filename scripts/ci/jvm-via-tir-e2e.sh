@@ -108,8 +108,10 @@ check_fixture listcap "3 of 3" '4\n4\n0\n0\n'
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
-# What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+# What stays on the AST path (D949, D981).
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' "its descriptor differs" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+# Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
+check_fixture listops "6 of 6" '36\n2\n-1\n2\nab!c\n2.5\n'
 # The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
 # too; the guard keeps the renderers from ever being counted as a missing body again (D1006).
 check_fixture astonly "3 of 3" 'P(x = 1, y = 2)\n[7]\n'
