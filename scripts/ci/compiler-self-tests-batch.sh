@@ -364,6 +364,14 @@ if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-via-tir-e2e.sh
   ran="$ran msil-via-tir-e2e"
 fi
+# docs/70 phase 4c, D1118: every ecosystem library built with the TIR lowering on; the report ends with the distinct fallback
+# reasons and their counts (report-only: a build that fails only with the switch on is an error).
+idx=$((idx + 1))
+if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
+  echo "=== scripts/ci/msil-via-tir-census.sh (fallback report) ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-fallback-report.sh scripts/ci/msil-via-tir-census.sh
+  ran="$ran msil-via-tir-census"
+fi
 # docs/70 phase 4c, D975: a two-package project, instances of one package's generics called from the other.
 idx=$((idx + 1))
 if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
