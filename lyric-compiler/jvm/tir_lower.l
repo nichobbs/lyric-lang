@@ -853,6 +853,17 @@ func primArrayElemOf(t: in Ty): Option[JvmType] {
 
 /// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
 /// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
+/// The underlying type of a distinct type (`type Cents = Long`): its representation on the JVM.
+func distinctUnderlying(env: in TirLowerEnv, sym: in SymbolId): Option[Ty] {
+  match mapGet(env.entries, sym.id) {
+    case Some(en) -> match en.kind {
+      case TSkType -> if en.isRecord { None } else { en.ty }
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   // D995: a `Task[T]` handle is an `Object`: a `Future` from a `spawn` in a `scope`, the value itself from one outside.
   if isTaskTy(t) {
@@ -884,7 +895,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
             case None -> if args.count == 0 {
               match opaqueClassOf(env, sym) {
                 case Some(cls) -> Some(value = JRef(className = cls))
-                case None -> None
+                case None -> match distinctUnderlying(env, sym) {
+                  case Some(u) -> jvmTyOf(env, u)
+                  case None -> None
+                }
               }
             } else {
               None
@@ -899,6 +913,8 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     } else {
       Some(value = JRef(className = hostClassOf(h.name)))
     }
+    // A range subtype is its underlying numeric type; the check sits in the `CvRangeCheck` nodes.
+    case TRefined(u, _, _, _) -> jvmTyOf(env, u)
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
     // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`.
@@ -1996,14 +2012,86 @@ func scalarToStringParam(t: in Ty): Option[JvmType] {
   }
 }
 
+/// The scalar a distinct or range type is represented as, looking through both; any other type as it is.
+func scalarRepresentation(env: in TirLowerEnv, t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _) -> scalarRepresentation(env, u)
+    case TNamed(sym, args) -> if args.count == 0 {
+      match distinctUnderlying(env, sym) {
+        case Some(u) -> scalarRepresentation(env, u)
+        case None -> t
+      }
+    } else {
+      t
+    }
+    case _ -> t
+  }
+}
+
+/// `toString(v)` of a scalar or a `String`: the unsigned, `Byte` and floating forms the language prints, else
+/// `String.valueOf`.
+func lowerToStringValue(c: in LCtx, v: in TExpr): Unit {
+  val ut = scalarRepresentation(c.env, v.ty)
+  if isStringTy(ut) {
+    lowerExpr(c, v)
+    return
+  }
+  match ut {
+    case TPrim(TPUInt) -> {
+      lowerExpr(c, v)
+      val ps: List[JvmType] = newList()
+      ps.add(JInt)
+      emit(c, LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedString", params = ps, ret = stringJvm()))
+      return
+    }
+    case TPrim(TPULong) -> {
+      lowerExpr(c, v)
+      val ps: List[JvmType] = newList()
+      ps.add(JLong)
+      emit(c, LInvokestatic(owner = "java/lang/Long", name = "toUnsignedString", params = ps, ret = stringJvm()))
+      return
+    }
+    // A `Byte` prints as its unsigned value: the low eight bits of the `int` a read may leave signed.
+    case TPrim(TPByte) -> {
+      lowerExpr(c, v)
+      maskUnsignedByte(c)
+      emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
+      return
+    }
+    case _ -> ()
+  }
+  match ut {
+    case TPrim(TPDouble) -> {
+      lowerExpr(c, v)
+      markHelper(c, "__lyricDStr")
+      emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricDStr", params = [JDouble], ret = stringJvm()))
+      return
+    }
+    case TPrim(TPFloat) -> {
+      lowerExpr(c, v)
+      markHelper(c, "__lyricFStr")
+      emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricFStr", params = [JFloat], ret = stringJvm()))
+      return
+    }
+    case _ -> ()
+  }
+  match scalarToStringParam(ut) {
+    case Some(pt) -> {
+      lowerExpr(c, v)
+      val ps: List[JvmType] = newList()
+      ps.add(pt)
+      emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = ps, ret = stringJvm()))
+    }
+    case None -> fail(c, "toString of " + showTy(c.env, v.ty))
+  }
+  return
+}
+
 func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   val ps: List[JvmType] = newList()
   if vals.count == 1 {
-    if not isStringTy(vals[0].ty) {
-      fail(c, name + " of " + showTy(c.env, vals[0].ty))
-      return
-    }
-    lowerExpr(c, vals[0])
+    // The value is rendered as `toString` renders it, so a scalar prints as the language prints it.
+    lowerToStringValue(c, vals[0])
     val tmp = allocTemp(c, stringJvm())
     emitStore(c, tmp, stringJvm())
     emit(c, LGetstatic(owner = "java/lang/System", name = "out", t = JRef(className = "java/io/PrintStream")))
@@ -3260,58 +3348,7 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     return
   }
   if (name == "toString" or Str.endsWith(name, ".toString")) and vals.count == 1 {
-    if isStringTy(vals[0].ty) {
-      lowerExpr(c, vals[0])
-      return
-    }
-    match vals[0].ty {
-      case TPrim(TPUInt) -> {
-        lowerExpr(c, vals[0])
-        val ps: List[JvmType] = newList()
-        ps.add(JInt)
-        emit(c, LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedString", params = ps, ret = stringJvm()))
-        return
-      }
-      case TPrim(TPULong) -> {
-        lowerExpr(c, vals[0])
-        val ps: List[JvmType] = newList()
-        ps.add(JLong)
-        emit(c, LInvokestatic(owner = "java/lang/Long", name = "toUnsignedString", params = ps, ret = stringJvm()))
-        return
-      }
-      // A `Byte` prints as its unsigned value: the low eight bits of the `int` a read may leave signed.
-      case TPrim(TPByte) -> {
-        lowerExpr(c, vals[0])
-        maskUnsignedByte(c)
-        emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
-        return
-      }
-      case _ -> ()
-    }
-    match vals[0].ty {
-      case TPrim(TPDouble) -> {
-        lowerExpr(c, vals[0])
-        markHelper(c, "__lyricDStr")
-        emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricDStr", params = [JDouble], ret = stringJvm()))
-        return
-      }
-      case TPrim(TPFloat) -> {
-        lowerExpr(c, vals[0])
-        markHelper(c, "__lyricFStr")
-        emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricFStr", params = [JFloat], ret = stringJvm()))
-        return
-      }
-      case _ -> ()
-    }
-    match scalarToStringParam(vals[0].ty) {
-      case Some(pt) -> {
-        lowerExpr(c, vals[0])
-        val ps: List[JvmType] = newList()
-        ps.add(pt)
-        emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = ps, ret = stringJvm()))
-      }
-      case None -> fail(c, "toString of " + showTy(c.env, vals[0].ty))
-    }
+    lowerToStringValue(c, vals[0])
     return
   }
   if name == "stringToUtf8Bytes" and vals.count == 1 and isStringTy(vals[0].ty) {
@@ -5489,6 +5526,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvFromNever -> lowerExpr(c, inner)
+    // A distinct or refined type is its underlying type's value: the wrap, the unwrap and the unrefine move no bits.
+    case CvWrapDistinct(_) -> lowerExpr(c, inner)
+    case CvUnwrapDistinct(_) -> lowerExpr(c, inner)
+    case CvUnrefine -> lowerExpr(c, inner)
     case CvReinterpret -> lowerExpr(c, inner)
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
@@ -5723,16 +5764,17 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       }
       match mapGet(c.refParams, l.id) {
         case Some(elem) -> {
+          requireSameTy(c, value.ty, place.ty, "an assignment")
+          // The operand is evaluated before the place is read (the operand may write the place): it goes to a temp first.
+          val operand = match op { case AkSet -> value; case _ -> spillValue(c, value) }
+          emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
           match op {
-            case AkSet -> ()
+            case AkSet -> lowerExpr(c, value)
             case _ -> {
-              fail(c, "a compound assignment to an out or inout parameter")
-              return
+              emitRefParamGet(c, slot, elem)
+              lowerCompoundOp(c, place.ty, op, operand)
             }
           }
-          requireSameTy(c, value.ty, place.ty, "an assignment")
-          emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
-          lowerExpr(c, value)
           val width = if isWide(elem) { 2 } else { 1 }
           emit(
             c,
@@ -6165,6 +6207,24 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
   }
 }
 
+/// A pattern that binds a `Unit` value: `Ok(u)` over a `Result[Unit, E]`.  A `Unit` has no slot (`LCtx.unitLocals`), so the
+/// binding is recorded and the field is not read.
+func isUnitBinding(c: in LCtx, p: in TPat): Bool {
+  match p.kind {
+    case TpBind(decl, inner) -> match inner {
+      case None -> match decl.ty {
+        case TPrim(TPUnit) -> {
+          c.unitLocals.add(decl.id.id, true)
+          true
+        }
+        case _ -> false
+      }
+      case Some(_) -> false
+    }
+    case _ -> false
+  }
+}
+
 /// A union case pattern: `instanceof` the case class, then each sub-pattern against the field it names.  A field whose
 /// declared type is a bare type parameter holds an `Object` and is unerased to the sub-pattern's own type, from the
 /// declaration, never from the scrutinee's type arguments.
@@ -6203,7 +6263,7 @@ func lowerCtorPattern(
   for a in args {
     match a.kind {
       case TpWild -> ()
-      case _ -> {
+      case _ -> if not isUnitBinding(c, a) {
         needsCase = true
       }
     }
@@ -6219,7 +6279,7 @@ func lowerCtorPattern(
   for a in args {
     match a.kind {
       case TpWild -> ()
-      case _ -> {
+      case _ -> if not isUnitBinding(c, a) {
         val fld = info.fields[i]
         emitLoad(c, caseSlot, caseTy)
         emitGetfieldMasked(c, info.cls, fld.name, fld.ty)
@@ -6284,7 +6344,7 @@ func lowerRecordPattern(
   for fp in fields {
     match fp.pat.kind {
       case TpWild -> ()
-      case _ -> {
+      case _ -> if not isUnitBinding(c, fp.pat) {
         val i = fp.field.index
         if i < 0 or i >= info.fields.count {
           fail(c, "a record pattern field outside the layout")
