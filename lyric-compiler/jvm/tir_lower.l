@@ -4145,7 +4145,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   var needSpill = false
   for p in hm.params {
     match p {
-      case JArray(_) -> needSpill = true
+      case JArray(_) -> { needSpill = true }
       case _ -> ()
     }
   }
