@@ -38,10 +38,7 @@ func tirCall(f: (Int) -> Int, n: in Int): Int {
 
 func tirCounter(): () -> Int {
   var n = 0
-  val f = { ->
-    n = n + 1
-    n
-  }
+  val f = { -> n = n + 1; n }
   f
 }
 

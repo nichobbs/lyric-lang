@@ -15241,6 +15241,7 @@ func lowerStmtsExprFromMsil(
     lowerBlockMsil(cctx, fctx, insns, deferBody)
     return MVoid
   }
+  rejectAwaitInDeferMsil(fctx, deferBody)
   val tryStartL = freshLabelMsil(fctx)
   val afterL = freshLabelMsil(fctx)
   insns.add(MLabel(id = tryStartL))
@@ -27305,6 +27306,17 @@ pub func lowerBlockMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
 // exception, on `return` via the function epilogue's `leave` (D-progress-373),
 // and on `break`/`continue` via their `leave` lowering (D-progress-371).
 // Multiple defers nest, giving reverse-declaration execution order.  #1477.
+// A deferred block that awaits, in an async function's state machine, cannot be a `finally` handler: the CLR cannot suspend
+// inside one.  Only the TIR lowering (docs/70 phase 4c, D1089) runs it outside the protected region; without it the
+// program would load as invalid IL, so refuse with the reason (#9502).
+func rejectAwaitInDeferMsil(fctx: in FuncCtx, deferBody: in Block): Unit {
+  if fctx.phaseBCtx.count > 0 and blockContainsAwaitMsil(deferBody) {
+    panic(
+      "an `await` in a `defer` block of an async function is lowered only from TIR; build with `--via-tir` (docs/70 phase 4c, #9502)"
+    )
+  }
+}
+
 func lowerStmtsFromMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -27324,6 +27336,7 @@ func lowerStmtsFromMsil(
         }
         val restBlock = Block(statements = rest, span = stmts[i].span)
         val noCatches: List[CatchClause] = newList()
+        rejectAwaitInDeferMsil(fctx, deferBody)
         lowerTryCatchMsil(cctx, fctx, insns, restBlock, noCatches, Some(value = deferBody))
         return
       }
@@ -33322,6 +33335,9 @@ func collectAwaitTypesStmtPB(
       }
     }
     case SExpr(e) -> collectAwaitTypesExprPB(cctx, pkgName, e, acc, spawnNms, spawnTys, localNms, localTys)
+    // A deferred block's awaits suspend the state machine too (D1089: lowered from TIR only); counting them keeps the
+    // pre-scan's field and label counts equal to what that lowering emits.
+    case SDefer(b) -> collectAwaitTypesBlockPB(cctx, pkgName, b, acc, spawnNms, spawnTys, localNms, localTys)
     case SReturn(valOpt) -> match valOpt {
       case Some(e) -> collectAwaitTypesExprPB(
         cctx,
@@ -34099,7 +34115,9 @@ func countSpillsStmt(stmt: in Statement): Int {
     case SFor(_, _, i, b) -> countSpillsExpr(i) + countSpillsBlock(b)
     case SLoop(_, b) -> countSpillsBlock(b)
     case SScope(_, b) -> countSpillsBlock(b)
-    case SDefer(b) -> countSpillsBlock(b)
+    // A deferred block that awaits runs after its region (D1089): the TIR lowering keeps the way the region was left, the
+    // pending exception and a stashed return value in three more fields.
+    case SDefer(b) -> countSpillsBlock(b) + (if blockContainsAwaitMsil(b) { 3 } else { 0 })
     case STry(b, catches, finally_) -> {
       var n = countSpillsBlock(b)
       var ci = 0
@@ -35098,7 +35116,7 @@ func synthesizeAsyncSmPhaseBMsil(
   }
   match tirAsync {
     case Some(tb) -> {
-      for rl in tb.resumeLabels {
+      for rl in tb.dispatchLabels {
         outerAwaitTargets.add(rl)
       }
     }
@@ -37563,6 +37581,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        tasks = Some(
+          value = TirLower.TirTaskEnv(
+            isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+            awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+            taskResultTy = { t: MsilType -> taskResultType(t) },
+            taskOf = { t: MsilType -> taskOfResultMsil(cctx, t) },
+            emitGetAwaiter = { insns: List[MInsn], t: MsilType ->
+              emitGetAwaiterCallPB(cctx, insns, t)
+            },
+            emitGetResult = { insns: List[MInsn], t: MsilType ->
+              val rt = emitGetResultCallPB(cctx, insns, t);
+              ()
+            },
+            wrapResolved = { insns: List[MInsn], t: MsilType ->
+              wrapResolvedAsTaskMsil(cctx, insns, t)
+            }
+          )
+        ),
         optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         closures = cctx.tirClosures,
