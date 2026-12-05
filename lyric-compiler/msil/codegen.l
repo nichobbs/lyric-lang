@@ -35515,6 +35515,88 @@ func genStmtKindNameMsil(st: in Statement): String {
   }
 }
 
+// The MoveNext body of an async generator from the package's TIR (docs/70 phase 4c, D1091), or `None` (counted with its reason)
+// when the switch is off, the TIR does not cover it, or the fields its hoisted locals need exceed Pass 1's prediction.
+func tirTryGeneratorMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  genFqn: in String,
+  normalDone: in Int,
+  suspendLeave: in Int,
+  elemTy: in MsilType,
+  tokTcsSetResult: in Int,
+  tsTcsBoolToken: in Int,
+  tick: in Int,
+): Option[TirLower.TirAsyncBody] {
+  if not TirLower.viaTirRequested() {
+    return None
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> None
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val paramTys: List[MsilType] = newList()
+      for p in decl.params {
+        paramTys.add(typeExprToMsilCtx(cctx, p.ty, pkgName))
+      }
+      val genEnv = TirLower.TirGenEnv(
+        box = { insns: List[MInsn], t: MsilType -> boxIfNeededMsil(cctx, insns, t) },
+        completeYield = { insns: List[MInsn] ->
+          insns.add(MLdarg(slot = 0))
+          insns.add(MLdfldByName(ownerFqn = genFqn, fieldName = "_tcs"))
+          insns.add(MCastclass(typeToken = tsTcsBoolToken))
+          insns.add(MLdcI4(v = 1))
+          insns.add(MCallvirt(methodToken = tokTcsSetResult))
+        }
+      )
+      val aenv = TirLower.TirAsyncEnv(
+        smFqn = genFqn,
+        labelBase = 1000,
+        normalDone = normalDone,
+        suspendLeave = suspendLeave,
+        retTy = elemTy,
+        paramTys = paramTys,
+        isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+        awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+        taskResultTy = { t: MsilType -> taskResultType(t) },
+        emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
+        emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
+        emitGetResult = { insns: List[MInsn], t: MsilType ->
+          val rt = emitGetResultCallPB(cctx, insns, t)
+          ()
+        },
+        awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
+        // A generator suspends only at a `yield`; its awaits block.
+        awaitUnsafe = { t: MsilType -> MPop },
+        gen = Some(value = genEnv)
+      )
+      match TirLower.tirTryGenerator(unit, env, decl.name, decl.params.count, aenv) {
+        case None -> None
+        case Some(body) -> {
+          // The class gets a field for the four fixed members, each parameter and each hoisted local (and the exception
+          // the completion handler stores).
+          val hoisted: Map[Int, Bool] = newMap()
+          for ins in body.insns {
+            val sl = match ins { case MLdloc(s) -> s; case MStloc(s) -> s; case _ -> -1 }
+            if sl >= decl.params.count {
+              hoisted.add(sl, true)
+            }
+          }
+          val needed = 4 + decl.params.count + mapKeys(hoisted).count + 1
+          if tick < cctx.genFieldCountPredictions.count and needed > cctx.genFieldCountPredictions[tick] {
+            TirLower.tirNoteAsyncFallback(unit, decl.name, "more generator fields than Pass 1 predicted")
+            None
+          } else {
+            TirLower.tirCountAsyncLowered(unit, decl.name)
+            Some(value = body)
+          }
+        }
+      }
+    }
+  }
+}
+
 func synthesizeGeneratorMsil(
   cctx: in CodegenCtx,
   decl: in FunctionDecl,
@@ -35769,12 +35851,42 @@ func synthesizeGeneratorMsil(
   )
   mnFctx.lazyGenCtx.add(lgCtx)
 
-  // Preamble: load user params from fields into local slots (before the try).
+  // The body from the package's TIR, when it covers the generator and its hoisted locals fit what Pass 1 predicted (D1091).
+  val tirGen = tirTryGeneratorMsil(
+    cctx,
+    decl,
+    pkgName,
+    genFqn,
+    normalDoneL,
+    afterTryL,
+    lgCtx.elemTy,
+    tokTcsSetResult,
+    tsTcsBoolToken,
+    tick
+  )
+  val tirGenTaken = match tirGen { case Some(_) -> true; case None -> false }
+
+  // Preamble: load user params from fields into local slots (before the try).  The locals of a TIR body are allocated as they
+  // are numbered there, the parameters first.
+  match tirGen {
+    case Some(tb) -> {
+      var tli = 0
+      while tli < tb.locals.count {
+        val tSlot = allocSlotMsil(mnFctx, "__tirg_" + toString(tli), tb.locals[tli])
+        tli = tli + 1
+      }
+      resumeLabels.clear()
+      for rl in tb.resumeLabels {
+        resumeLabels.add(rl)
+      }
+    }
+    case None -> ()
+  }
   var mpre = 0
   while mpre < decl.params.count {
     val p = decl.params[mpre]
     val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
-    val pSlot = allocSlotMsil(mnFctx, p.name, pTy)
+    val pSlot = if tirGenTaken { mpre + 1 } else { allocSlotMsil(mnFctx, p.name, pTy) }
     mnInsns.add(MLdarg(slot = 0))
     mnInsns.add(MLdfldByName(ownerFqn = genFqn, fieldName = "__p" + toString(mpre)))
     mnInsns.add(MStloc(slot = pSlot - 1))
@@ -35804,23 +35916,44 @@ func synthesizeGeneratorMsil(
   mnInsns.add(MLabel(id = bodyStartL))
 
   // Lower user body.
-  match decl.body {
-    case Some(body) -> {
-      match body {
-        case FBBlock(block) -> {
-          lowerBlockMsil(cctx, mnFctx, mnInsns, block)
-        }
-        case FBExpr(e) -> {
-          lowerExprMsil(cctx, mnFctx, mnInsns, e)
-          mnInsns.add(MPop)
+  match tirGen {
+    case Some(tb) -> {
+      // A `ret` of the TIR body ends the sequence.
+      for ins in tb.insns {
+        match ins {
+          case MRet -> mnInsns.add(MBr(label = normalDoneL))
+          case _ -> mnInsns.add(ins)
         }
       }
     }
     case None -> {
+      match decl.body {
+        case Some(body) -> {
+          match body {
+            case FBBlock(block) -> {
+              lowerBlockMsil(cctx, mnFctx, mnInsns, block)
+            }
+            case FBExpr(e) -> {
+              lowerExprMsil(cctx, mnFctx, mnInsns, e)
+              mnInsns.add(MPop)
+            }
+          }
+        }
+        case None -> {
+        }
+      }
     }
   }
 
-  if lgCtx.dispatchTargets.count != yieldCount {
+  match tirGen {
+    case Some(tb) -> {
+      for dl in tb.dispatchLabels {
+        lgCtx.dispatchTargets.add(dl)
+      }
+    }
+    case None -> ()
+  }
+  if not tirGenTaken and lgCtx.dispatchTargets.count != yieldCount {
     panic(
       "synthesizeGeneratorMsil: '" + genFqn + "' lowered " + toString(lgCtx.dispatchTargets.count) +
         " yields but countYieldsInFuncBody counted " +

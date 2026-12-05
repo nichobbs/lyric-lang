@@ -487,6 +487,30 @@ pub record TirAsyncEnv {
   emitGetResult: (List[MInsn], MsilType) -> Unit
   awaiterInitobjToken: (MsilType) -> Int
   awaitUnsafe: (MsilType) -> MInsn
+  /// Set for an async generator (D1091): the body is lowered into the generator class's MoveNext, `smFqn` is that class and
+  /// `normalDone` its completion epilogue.
+  gen: Option[TirGenEnv] = None
+}
+
+/// What the lowering of an async generator needs of the code generator: the instruction sequences that box a yielded value
+/// and complete the `MoveNextAsync` task of the consumer with `true`, which depend on the runtime tokens it owns.
+pub record TirGenEnv {
+  box: (List[MInsn], MsilType) -> Unit
+  completeYield: (List[MInsn]) -> Unit
+}
+
+/// Whether the state machine being lowered is an async generator.
+func isGenSm(c: in LCtx): Bool {
+  c.aw.count > 0 and isSome(c.aw[0].env.gen)
+}
+
+/// The field the suspension state lives in: `_state` of a generator class, `__state` of an async state machine.
+func stateFieldOf(c: in LCtx): String {
+  if isGenSm(c) {
+    "_state"
+  } else {
+    "__state"
+  }
 }
 
 /// The MoveNext body of an `async func` lowered from TIR: its instructions (a `ret` stands for "complete with the value on
@@ -3466,7 +3490,7 @@ func lowerFinallyHandler(c: in LCtx, tryStart: in Int, fb: in TExpr, mark: in In
   if regionHasAwait(c, mark) {
     skip = freshLabel(c)
     emit(c, MLdarg(slot = 0))
-    emit(c, MLdfldByName(ownerFqn = c.aw[0].env.smFqn, fieldName = "__state"))
+    emit(c, MLdfldByName(ownerFqn = c.aw[0].env.smFqn, fieldName = stateFieldOf(c)))
     emit(c, MLdcI4(v = 0))
     emit(c, MClt)
     emit(c, MBrFalse(label = skip))
@@ -3531,7 +3555,7 @@ func closeRegion(c: in LCtx, mark: in Int, bodyAt: in Int, tryStart: in Int): Un
   target(c, tryStart)
   val sw: List[MInsn] = newList()
   sw.add(MLdarg(slot = 0))
-  sw.add(MLdfldByName(ownerFqn = a.env.smFqn, fieldName = "__state"))
+  sw.add(MLdfldByName(ownerFqn = a.env.smFqn, fieldName = stateFieldOf(c)))
   sw.add(MLdcI4(v = mark))
   sw.add(MSub)
   sw.add(MSwitch(labels = targets))
@@ -3768,7 +3792,7 @@ func lowerDefer(c: in LCtx, stmts: in List[TStmt], at: in Int, db: in TExpr, tai
     }
     case None -> ()
   }
-  if c.aw.count > 0 and exprHasAwait(db) {
+  if c.aw.count > 0 and not isGenSm(c) and exprHasAwait(db) {
     lowerPendingDefer(c, stmts, at, db, tail, resultSlot)
     return
   }
@@ -4866,6 +4890,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
     case XBlock(stmts, tail) -> lowerBlockFrom(c, stmts, 0, tail)
     case XAwait(inner) -> lowerAwait(c, e, inner)
+    case XYield(inner) -> lowerYield(c, inner)
     case XSpawn(inner) -> lowerSpawn(c, e, inner)
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
@@ -5090,6 +5115,62 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
   }
 }
 
+/// `yield e` in an async generator: stash the boxed value in `__current`, record the resume state, complete the consumer's
+/// `MoveNextAsync` task with `true` and leave MoveNext; the resume label is a target of the state switch (D1091).  A
+/// resumed generator sets the state back to -1, and `DisposeAsync` resumes a suspended one in dispose mode, which leaves
+/// to the completion epilogue so every enclosing `finally` runs.
+func lowerYield(c: in LCtx, inner: in TExpr): Unit {
+  if not isGenSm(c) {
+    fail(c, "a yield outside an async generator")
+    return
+  }
+  if c.pending[0] > 0 {
+    fail(c, "a yield while operands are on the evaluation stack")
+    return
+  }
+  val a = c.aw[0]
+  val ge = match a.env.gen { case Some(g) -> g; case None -> return }
+  if a.handlers[0] > 0 {
+    fail(c, "a yield in a catch or finally body")
+    return
+  }
+  val elemTy = match msilTyOf(c.env, inner.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a yield of type " + showTy(c, inner.ty))
+      return
+    }
+  }
+  val idx = a.resumeLabels.count
+  val resumeL = freshLabel(c)
+  a.resumeLabels.add(resumeL)
+  a.dispatch.add(resumeL)
+  val sm = a.env.smFqn
+  emit(c, MLdarg(slot = 0))
+  lowerExprAhead(c, inner, 1)
+  ge.box(c.insns, elemTy)
+  emit(c, MStfldByName(ownerFqn = sm, fieldName = "__current"))
+  emit(c, MLdarg(slot = 0))
+  emit(c, MLdcI4(v = idx))
+  emit(c, MStfldByName(ownerFqn = sm, fieldName = "_state"))
+  ge.completeYield(c.insns)
+  emit(c, MLeave(label = a.env.suspendLeave))
+  target(c, resumeL)
+  emit(c, MLabel(id = resumeL))
+  c.dead[0] = false
+  emit(c, MLdarg(slot = 0))
+  emit(c, MLdcI4(v = -1))
+  emit(c, MStfldByName(ownerFqn = sm, fieldName = "_state"))
+  val runOn = freshLabel(c)
+  emit(c, MLdarg(slot = 0))
+  emit(c, MLdfldByName(ownerFqn = sm, fieldName = "_disposeMode"))
+  emit(c, MBrFalse(label = runOn))
+  emit(c, MLeave(label = a.env.normalDone))
+  target(c, runOn)
+  emit(c, MLabel(id = runOn))
+  c.dead[0] = false
+}
+
 /// `await e` outside a state machine (a plain function, a test body): the awaiter's `GetResult` blocks the thread until the task
 /// finishes, as `emitBlockingAwait` does (D1090).
 func lowerBlockingAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
@@ -5145,7 +5226,8 @@ func lowerSpawn(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// `await e` in a state machine: the suspend and resume sequence of the AST lowering's `emitPhaseBAwait`, with the awaiter in
 /// a field of its own, the state set to the await's index, and every local reloaded from its field on resume.
 func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
-  if c.aw.count == 0 {
+  // An async generator awaits by blocking, as its AST lowering does: it suspends only at a `yield`.
+  if c.aw.count == 0 or isGenSm(c) {
     lowerBlockingAwait(c, e, inner)
     return
   }
@@ -5249,6 +5331,10 @@ func newLocalRaw(c: in LCtx, t: in MsilType): Int {
 /// their fields into the first locals; every local is saved to a field when stored and reloaded after each suspension.
 pub func lowerTirAsync(env: in TirLowerEnv, fn: in TFnDecl, aenv: in TirAsyncEnv): Result[TirAsyncBody, TirFallback] {
   val noSlots: List[Int] = newList()
+  if isSome(aenv.gen) {
+    // A generator saves nothing here: the code generator hoists every local of its MoveNext into a field around each yield.
+    return lowerAsyncPass(env, fn, aenv, 1, noSlots)
+  }
   // The first pass saves nothing and only finds out which locals are read after a suspension that they were set before.
   val probe = match lowerAsyncPass(env, fn, aenv, 1, noSlots) {
     case Err(fb) -> return Err(error = fb)
@@ -5373,7 +5459,8 @@ func lowerAsyncPass(
   if fn.typeParams.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
   }
-  if fn.isGenerator {
+  val isGen = isSome(aenv.gen)
+  if fn.isGenerator != isGen {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
@@ -5406,8 +5493,8 @@ func lowerAsyncPass(
   val c = LCtx(
     env = env,
     fnSym = fn.sym,
-    retTy = retTy,
-    retTirTy = fn.ret,
+    retTy = if isGen { MVoid } else { retTy },
+    retTirTy = if isGen { tyUnit() } else { fn.ret },
     insns = newList(),
     locals = newList(),
     params = newMap(),
@@ -5450,18 +5537,24 @@ func lowerAsyncPass(
       st.reloadSlots.add(ix)
       st.reloadFields.add("__p" + toString(pi))
     }
-    c.insns.add(MLdarg(slot = 0))
-    c.insns.add(MLdfldByName(ownerFqn = aenv.smFqn, fieldName = "__p" + toString(pi)))
-    c.insns.add(MStloc(slot = ix))
+    if not isGen {
+      c.insns.add(MLdarg(slot = 0))
+      c.insns.add(MLdfldByName(ownerFqn = aenv.smFqn, fieldName = "__p" + toString(pi)))
+      c.insns.add(MStloc(slot = ix))
+    }
     pi = pi + 1
   }
   var resultLocal = -1
-  if retTy != MVoid {
+  if retTy != MVoid and not isGen {
     resultLocal = newLocalRaw(c, retTy)
   }
   lowerExpr(c, body)
   if hasValue(body.ty) {
-    requireSameTy(c, body.ty, fn.ret, "a result")
+    if isGen {
+      fail(c, "a generator body that yields a value")
+    } else {
+      requireSameTy(c, body.ty, fn.ret, "a result")
+    }
   }
   if c.failures.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
@@ -5520,6 +5613,17 @@ pub func tirTryAsync(
     case Err(fb) -> fallbackAsync(unit, declName, fb.reason)
     case Ok(body) -> Some(value = body)
   }
+}
+
+/// The seam for an async generator (D1091): as `tirTryAsync`, with `aenv.gen` set.
+pub func tirTryGenerator(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  declName: in String,
+  arity: in Int,
+  aenv: in TirAsyncEnv,
+): Option[TirAsyncBody] {
+  tirTryAsync(unit, env, declName, arity, aenv)
 }
 
 /// Counts an async function the code generator turned away after the lowering covered it, with its reason.
