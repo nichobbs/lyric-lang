@@ -43,6 +43,17 @@ func sized(n: in Int): Int {
   xs[0] + xs[1]
 }
 
+func zeros(): Double {
+  val n: Int = default()
+  val d: Double = default()
+  val b: Bool = default()
+  if b {
+    1.0
+  } else {
+    d + n.toDouble() + 0.5
+  }
+}
+
 func words(xs: in List[String]): String {
   val arr = xs.toArray()
   var res = ""
@@ -78,6 +89,7 @@ func main(): Unit {
   ws.add("q")
   println(words(ws))
   println(sized(5))
+  println(zeros())
   println(risky(1))
   println(risky(5))
 }

@@ -38440,6 +38440,18 @@ pub func tirInstancesMsil(
     alive = next
     lowered = bodies
   }
+  // A candidate that lowered in an earlier round and failed in a later one left closure classes whose bodies name the
+  // earlier round's provisional tokens: drop them with the function (D1104).
+  for c in cands {
+    if mapGet(reasons, c.key).isSome() {
+      val prefix = c.home + ".__TirLambda_" + toString(c.fn.sym.id) + "_"
+      for name in mapKeys(cctx.tirClosures) {
+        if String.startsWith(name, prefix) {
+          cctx.tirClosures.remove(name)
+        }
+      }
+    }
+  }
   for c in cands {
     match mapGet(reasons, c.key) {
       case Some(r) -> match mapGet(cctx.tirUnits, c.home) {
