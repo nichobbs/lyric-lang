@@ -143,6 +143,8 @@ check_fixture spawns "11 of 11" '14\n11\nhi!\n7\n-1\n'
 check_fixture finals "11 of 11" '1 body,fin,\n10 fin,\n20 late,fin,\n2 f1,f2,f3,f4,\n-1 fin,caught,\n1 inner,outer,\n7 work,deferred,\n3 d1,\n4 rest,d1,\n69 d,d,\n'
 # A `Byte` in a boxed or erased slot and `slice[Byte]` (D1024): the canonical 0..255 form through a slice, `Option`, `List`, a record field and a call result.
 check_fixture byteslots "9 of 9" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
+# `stringToUtf8Bytes` as a boxed byte slice (D1027): the bytes of a non-ASCII string, read as unsigned values.
+check_fixture utf8 "2 of 2" '3468\n'
 # A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
 check_fixture geniface "6 of 6" '3\nhi!\n6\n'
 # Members of a generic type and calls of them (D1022): `T` erased to `Object`, the receiver cast, the result unerased.
