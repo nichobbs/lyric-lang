@@ -686,7 +686,6 @@ func freshTmp(ctx: in Ctx): String {
   "t" + n.toString()
 }
 
-
 // ─────────────────────────────────────────────────────────────────────────────
 // §2. Type mapping (03-type-mapping.md).
 // ─────────────────────────────────────────────────────────────────────────────
@@ -730,18 +729,6 @@ func isCharTypeExpr(te: in TypeExpr): Bool {
     case _ -> false
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
 
 func lastSeg(path: in ModulePath): String {
   if path.segments.count == 0 {
@@ -1198,9 +1185,6 @@ func lookupHeapType(ctx: in Ctx, joined: in String, bare: in String): Option[NTy
 /// XID_Continue), which can't start with `#`.
 val nonEnumScrutHint = "#nonenum"
 
-
-
-
 func distinctUnderlying(di: in NDistinctInfo): NType {
   di.underlying
 }
@@ -1507,14 +1491,11 @@ func asI8Ptr(ctx: in Ctx, insns: in List[NInsn], v: in NVal): NValue {
   NLocal(name = dest)
 }
 
-
 func emitRelease(ctx: in Ctx, insns: in List[NInsn], v: in NVal): Unit {
   val p = asI8Ptr(ctx, insns, v)
   val fn = if isWeakNType(v.ty) { "lyric_weak_release" } else { "lyric_release" }
   insns.add(NCallVoid(fn = NGlobal(name = fn), args = arg1(NPtr(pointee = NI8), p)))
 }
-
-
 
 /// Register an owned ref-typed value in the current temp scope.  No-op
 /// for scalars and when no temp scope is active (module-level paths).
@@ -1527,20 +1508,6 @@ func registerTemp(ctx: in Ctx, v: in NVal): Unit {
   }
   ctx.tempScopes[ctx.tempScopes.count - 1].add(NOwnedTemp(value = v.value, ty = v.ty))
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. Registry construction.
@@ -2005,9 +1972,6 @@ func canonReexport(ctx: in Ctx, dotted: in String): String {
   reexportCanonical(ctx.reexportAlias, dotted)
 }
 
-
-
-
 /// Recursively flattens an `EPath`, or a chain of `EMember`s over an
 /// `EPath` base, into its full dotted segment list at any depth — e.g.
 /// `Pkg.Sub.Type` (always parsed as nested `EMember`s over an `EPath`,
@@ -2043,8 +2007,6 @@ func flattenMemberPathSegs(e: in Expr): Option[List[String]] {
   }
 }
 
-
-
 /// The registry key for a call target, or "" when the callee shape is
 /// not a static function reference.  Exported so the bridge's
 /// reachability walk resolves call sites identically to the codegen.
@@ -2055,15 +2017,6 @@ pub func callKeyOf(fnExpr: in Expr, argc: in Int): String {
     case None -> ""
   }
 }
-
-
-
-
-
-
-
-
-
 
 // True iff `e` is a compile-time literal — possibly parenthesized, or a negated
 // numeric literal (`-1`, the common `val MIN: Int = -1` form) — the only
@@ -2076,7 +2029,6 @@ pub func mvInitFnName(name: in String): String {
   // would read as a method of a type.
   "__lyric_mvinit_" + Str.replace(name, ".", "__")
 }
-
 
 /// Register the static global behind a non-literal module-level `val` (its zero-initialised storage, its
 /// "initialised" flag and its initialiser) on first reference, and give its type.
@@ -2191,20 +2143,12 @@ pub func isLiteralInit(e: in Expr): Bool {
   }
 }
 
-
-
 /// Both operands of a binary op at the type the checker gives it.
 record WidenedOperands {
   a: NVal
   b: NVal
   ty: NType
 }
-
-
-
-
-
-
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §7. Runtime call helper.
@@ -2239,17 +2183,6 @@ func arg2(ty1: in NType, v1: in NValue, ty2: in NType, v2: in NValue): List[NArg
   args
 }
 
-
-
-
-
-
-
-
-
-
-
-
 /// True for the binary floating-point types, `Double` and `Float`.
 func isFloatingNType(t: in NType): Bool {
   match t {
@@ -2258,21 +2191,6 @@ func isFloatingNType(t: in NType): Bool {
     case _ -> false
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 func recFieldIndex(ri: in NRecInfo, fieldName: in String): Int {
   var i = 0
@@ -2311,49 +2229,12 @@ func lowerRecordFieldLoad(ctx: in Ctx, insns: in List[NInsn], ri: in NRecInfo, v
   NVal(ty = ri.fieldTys[idx], value = NLocal(name = dest))
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 func isByRefMode(m: in ParamMode): Bool {
   match m {
     case PMIn -> false
     case _ -> true
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// Marker key in `Ctx.enumDefs` for a bare case name (`Other.__bareambiguous`):
 /// present when two or more different enums declare that bare case name.
@@ -2428,21 +2309,6 @@ pub func ambiguousBareEnumCaseMessage(name: in String, curPkg: in String, declar
     "`) or import the package that declares " +
     "the enum you mean."
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// The index of the last `.` in `s`, or -1 if none. Exported so the
 /// bridge's reachability walk (`llvm_bridge.l`'s `registerFileFns`) can
@@ -2613,7 +2479,6 @@ record NByValState {
   instMetaNames: List[String]
   instMetaInfos: List[NInstInfo]
 }
-
 
 /// Fill `heapOnly` (`Ctx.heapOnlyRecs`) with the package-qualified names of
 /// the records that keep the heap form whatever their fields: opaque types.
@@ -3483,24 +3348,6 @@ func isBoxedValueNType(t: in NType): Bool {
     case _ -> false
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// True when `t` is a by-value record's struct value (never a pointer): a bare
 /// named struct appears as a value type for by-value records only.
@@ -4601,7 +4448,6 @@ func closureHeaderFields(): List[NType] {
   fields
 }
 
-
 // ─── Callback trampolines (N4.5) ─────────────────────────────────────────────
 // An extern func parameter of function type takes a Lyric closure.  The
 // callback's C signature must carry the closure pointer as its LAST
@@ -4639,7 +4485,6 @@ func isBytePtrNType(t: in NType): Bool {
   }
 }
 
-
 /// The index of the parameter of an extern callback signature that carries the
 /// closure pointer: the first `NativeUserdata`, else a trailing `NativePtr[Byte]`
 /// (the older spelling); -1 when there is neither.
@@ -4657,9 +4502,6 @@ func callbackUserdataIndex(parameters: in List[TypeExpr]): Int {
   }
   -1
 }
-
-
-
 
 /// `NativeWeak[T]`: shares T's representation behind a marker struct name.
 /// It does not keep the target's payload alive, but it IS weak-counted —
@@ -4747,16 +4589,6 @@ func bufferNType(ctx: in Ctx, elem: in NType): NType {
   NPtr(pointee = NStruct(name = nm, fields = fields))
 }
 
-
-
-
-
-
-
-
-
-
-
 func mapKeyOfType(ctx: in Ctx, t: in NType): Option[NType] {
   match t {
     case NPtr(pointee) -> {
@@ -4794,12 +4626,6 @@ func taskNType(ctx: in Ctx, elem: in NType): NType {
   }
   NPtr(pointee = NStruct(name = nm, fields = fields))
 }
-
-
-
-
-
-
 
 /// The asynchronous twin of a synchronous socket kernel function (the async
 /// I/O reactor, #8494): inside a coroutine, an awaited call of the first is
@@ -4841,9 +4667,6 @@ pub func nativeAsyncTwinKey(key: in String): String {
   }
 }
 
-
-
-
 /// An inline union value viewed as a pointer to a hoisted stack copy, so the
 /// pointer-based discriminant and payload GEPs apply to it.
 func inlineUnionAddr(ctx: in Ctx, insns: in List[NInsn], v: in NVal): NVal {
@@ -4861,13 +4684,6 @@ func inlineUnionAddr(ctx: in Ctx, insns: in List[NInsn], v: in NVal): NVal {
   insns.add(NStore(ty = v.ty, value = v.value, ptr = NLocal(name = slot)))
   NVal(ty = NPtr(pointee = v.ty), value = NLocal(name = slot))
 }
-
-
-
-
-
-
-
 
 /// The refcounted box (`__box<R>`) a by-value record occupies in a
 /// List/Map/Task slot: the ARC header followed by the struct.  The box holds
@@ -4899,7 +4715,6 @@ func boxByValue(ctx: in Ctx, insns: in List[NInsn], v: in NVal): NVal {
   insns.add(NStore(ty = v.ty, value = v.value, ptr = NLocal(name = payloadPtr)))
   NVal(ty = boxTy, value = NLocal(name = obj))
 }
-
 
 // Narrow a 64-bit slot back to the element type.  Ref-typed results are
 // BORROWS (the kernel get does not retain); binding retains, matching
@@ -4961,14 +4776,6 @@ func valOfSlot(ctx: in Ctx, insns: in List[NInsn], slot: in NValue, elemTy: in N
     )
   }
 }
-
-
-
-
-
-
-
-
 
 /// `i64 hash(i64 slot)` / `i32 eq(i64 a, i64 b)` over a map's key slots, one
 /// pair per key type, named by the key type and synthesised once.
@@ -5291,23 +5098,6 @@ func synthRecordHash(mctx: in Ctx, ri: in NRecInfo): NFunc {
   finishSynthFn(ctx, ri.irName + ".hash", params, NI64, body)
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 func weakNType(ctx: in Ctx, target: in NType): NType {
   val nm = "__weak<" + mangleNTypeArg(target) + ">"
   if not ctx.weakTargets.containsKey(nm) {
@@ -5318,7 +5108,6 @@ func weakNType(ctx: in Ctx, target: in NType): NType {
   val noFields2: List[NType] = newList()
   NPtr(pointee = NStruct(name = nm, fields = noFields2))
 }
-
 
 /// Tuples are synthesised records `__tuple<elems>` with fields
 /// `_0.._n` (N3.3): construction, field access, destructors, and ARC
@@ -5762,48 +5551,12 @@ func instantiateGenericRecordOpt(ctx: in Ctx, gkey: in String, argTys: in List[N
   Some(value = ri)
 }
 
-
-
-
 func isGenericFn(fn: in FunctionDecl): Bool {
   match fn.generics {
     case Some(_) -> true
     case None -> false
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 func synthClosureDtor(
   ctx: in Ctx,
@@ -5848,12 +5601,6 @@ func synthClosureDtor(
     attributes = attrs
   )
 }
-
-
-
-
-
-
 
 /// Add the `declare` `decl` unless `fns` already declares that symbol.
 func declareExternOnce(fns: in List[NFunc], decl: in NFunc): Unit {
@@ -6260,7 +6007,6 @@ func synthListEq(mctx: in Ctx, elemTy: in NType, fnName: in String): NFunc {
   )
 }
 
-
 /// `a == b` (or `!=`) on two maps whose values are `valTy`: equal sizes, and
 /// every key of `a` present in `b` with an equal value (D172), through
 /// `lyric_map_equal` over the synthesised value-slot equality.
@@ -6356,7 +6102,6 @@ func ensureUnionEqOfType(ctx: in Ctx, t: in NType): String {
 func unionEqName(ui: in NUnionInfo): String {
   ui.irName + ".eq"
 }
-
 
 /// The name of union `ui`'s equality function, synthesising it into the
 /// module on first use.  The name is registered before the body is built,
@@ -6838,19 +6583,6 @@ record NDeclScope {
   origin: List[String]
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
 // A floating-point range bound as the managed targets name it in the
 // violation message: the bound as written, an integer bound without a
 // fractional part.
@@ -6861,14 +6593,6 @@ func floatBoundText(b: in LiteralBound): String {
     b.l.toString()
   }
 }
-
-
-
-
-
-
-
-
 
 func recInfoOfType(ctx: in Ctx, t: in NType): Option[NRecInfo] {
   match t {
@@ -6888,25 +6612,6 @@ func recInfoOfType(ctx: in Ctx, t: in NType): Option[NRecInfo] {
   }
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 func appendInsns(dest: in List[NInsn], src: in List[NInsn]): Unit {
   var i = 0
   while i < src.count {
@@ -6914,26 +6619,6 @@ func appendInsns(dest: in List[NInsn], src: in List[NInsn]): Unit {
     i = i + 1
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §13. Function lowering and the package entry point.
@@ -7048,12 +6733,6 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
   )
 }
 
-
-
-
-
-
-
 /// Lower one function body; a non-empty type env lowers a generic
 /// declaration as one concrete instantiation (N3.1).
 /// The signature `lowerFunctionEnv` gives `fn` (name, parameter and result types, linkage and
@@ -7098,7 +6777,6 @@ func astSignature(modCtx: in Ctx, pkg: in String, fn: in FunctionDecl, irName: i
     attributes = attrs
   )
 }
-
 
 /// The fixed lyric-rt declarations every module carries.
 func runtimeDecls(): List[NFunc] {
@@ -8902,8 +8580,10 @@ func tirGenericImplVtables(
 /// (D1073), so the slot left empty would be a miscompile: the build fails naming the impl, the member and the reason.
 func tirVtableMiss(rir: in String, info: in NIfaceInfo, member: in String, why: in String): Option[String] {
   panic(
-    "Lyric.LlvmCodegen: the vtable of " + rir + " for " + info.key + " cannot be built from its TIR impl: member '" + member +
-      "': " + why
+    "Lyric.LlvmCodegen: the vtable of " + rir + " for " + info.key + " cannot be built from its TIR impl: member '" +
+      member +
+      "': " +
+      why
   )
 }
 
@@ -8998,8 +8678,14 @@ func tirImplVtable(
     match mapGet(maps.fnNames, msym) {
       case Some(nm) -> implIrs.add(nm)
       case None -> {
-        val mdecl = match mapGet(maps.instDecls, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info, mname, "its instance has no declaration") }
-        val mii = match mapGet(maps.instInfos, msym) { case Some(x) -> x; case None -> return tirVtableMiss(rir, info, mname, "its instance has no type arguments") }
+        val mdecl = match mapGet(maps.instDecls, msym) {
+          case Some(x) -> x
+          case None -> return tirVtableMiss(rir, info, mname, "its instance has no declaration")
+        }
+        val mii = match mapGet(maps.instInfos, msym) {
+          case Some(x) -> x
+          case None -> return tirVtableMiss(rir, info, mname, "its instance has no type arguments")
+        }
         if mdecl.isAsync or mdecl.params.count != info.methodParamTys[i].count + 1 {
           return tirVtableMiss(rir, info, mname, "it is async or its parameters do not match the interface method")
         }
@@ -10367,7 +10053,10 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
             for m in d.members {
               match mapGet(pu.tir[0].names, m.id) {
                 case Some(mk) -> match tirImplMemberName(mk) {
-                  case Some(n) -> ctx.implDirectMembers.add(tsym.id.toString() + "|" + d.iface.id.toString() + "|" + n, m.id)
+                  case Some(n) -> ctx.implDirectMembers.add(
+                    tsym.id.toString() + "|" + d.iface.id.toString() + "|" + n,
+                    m.id
+                  )
                   case None -> ()
                 }
                 case None -> ()
@@ -11335,7 +11024,6 @@ func cAbiTypeCovered(t: in NType): Bool {
     case _ -> true
   }
 }
-
 
 // One scalar of a by-value record, at its byte offset.
 record CScalar {
@@ -12601,10 +12289,6 @@ func synthProtectedDtor(ctx: in Ctx, ri: in NRecInfo): NFunc {
   )
 }
 
-
-
-
-
 func isDeadProtected(u: in CodegenUnit, name: in String): Bool {
   for dead in u.deadProtecteds {
     if dead == name {
@@ -13026,8 +12710,6 @@ func ifaceBoxStructType(ii: in NIfaceInfo): NType {
 func ifaceBoxPtrType(ii: in NIfaceInfo): NType {
   NPtr(pointee = ifaceBoxStructType(ii))
 }
-
-
 
 /// Whether some `impl` makes the record with IR name `recordIr` an interface (a vtable was registered for it).
 func recImplementsInterface(ctx: in Ctx, recordIr: in String): Bool {
@@ -13735,7 +13417,6 @@ func nonGenericImplIrs(pkg: in String, recordName: in String, ifaceName: in Stri
   names
 }
 
-
 /// The vtable global of the instance `rir` for `info` over the IR names of the impl's members, once; its name.
 func emitGenericImplVtable(
   ctx: in Ctx,
@@ -14201,10 +13882,6 @@ func genericImplTargetRecord(target: in TypeExpr): Option[String] {
   }
 }
 
-
-
-
-
 /// One `out`/`inout` `Self` argument of a call through an interface value
 /// (#8252): `place` is the address of the caller's interface-typed place and
 /// `cell` the stack slot the callee receives instead.
@@ -14212,9 +13889,6 @@ record NIfaceSelfCell {
   place: NVal
   cell: String
 }
-
-
-
 
 pub func dottedPkgName(file: in SourceFile): String {
   modulePathJoin(file.packageDecl.path.segments)

@@ -1412,11 +1412,7 @@ func nativePtrType(env: in TirLowerEnv, h: in HostTypeRef): Option[NType] {
 pub func tirNativePtrOf(inner: in NType): Option[NType] {
   match inner {
     case NVoid -> None
-    case NPtr(_) -> if isRefN(inner) and not isStringN(inner) {
-      None
-    } else {
-      Some(value = NPtr(pointee = inner))
-    }
+    case NPtr(_) -> if isRefN(inner) and not isStringN(inner) { None } else { Some(value = NPtr(pointee = inner)) }
     case NStruct(_, _) -> Some(value = NPtr(pointee = inner))
     case _ -> if isScalarN(inner) { Some(value = NPtr(pointee = inner)) } else { None }
   }
@@ -7894,7 +7890,10 @@ func devirtualised(c: in LCtx, method: in SymbolId, args: in List[TArg]): Option
   }
   val inner = match args[0] {
     case TArgIn(v) -> match v.kind {
-      case XConvert(kind, i) -> match kind { case CvUpcast(_) -> i; case _ -> return None }
+      case XConvert(kind, i) -> match kind {
+        case CvUpcast(_) -> i
+        case _ -> return None
+      }
       case _ -> return None
     }
     case _ -> return None

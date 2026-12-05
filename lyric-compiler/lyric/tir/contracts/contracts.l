@@ -452,7 +452,12 @@ func runtimeCheckable(c: in CCtx, e: in TExpr): TExpr {
       kept = match kept {
         case None -> Some(value = part)
         case Some(acc) -> Some(
-          value = TExpr(id = newNode(c), ty = tyBool(), span = part.span, kind = XShort(op = ShAnd, lhs = acc, rhs = part))
+          value = TExpr(
+            id = newNode(c),
+            ty = tyBool(),
+            span = part.span,
+            kind = XShort(op = ShAnd, lhs = acc, rhs = part)
+          )
         )
       }
     }
