@@ -1,7 +1,8 @@
-//! slices_listbacked.l - `slice[T]` of records and unions lowered from TIR on dotnet (docs/70 phase 4c, D1133): the AST lowering's `List<object>` behind a `T[]`-typed signature, so a slice built by one lowering is read by the other: a literal, `length`, an index read, a field read of an element, `for`, a parameter, a record field, and a slice returned across a function boundary.
+//! slices_listbacked.l - `slice[T]` of records and unions (and `List[T].toArray()` of records) lowered from TIR on dotnet (docs/70 phase 4c, D1133): the AST lowering's `List<object>` behind a `T[]`-typed signature, so a slice built by one lowering is read by the other: a literal, `length`, an index read, a field read of an element, `for`, a parameter, a record field, and a slice returned across a function boundary.
 package SlicesListBackedViaTirMsil
 
 import Std.Core
+import Std.Collections
 import Std.Console as Console
 
 record Point {
@@ -67,9 +68,18 @@ func pointsDemo(): Int {
   sumX(ps) * 1000 + countOf(ps) * 100 + firstY(ps)
 }
 
+func fromList(): Int {
+  val l: List[Point] = newList()
+  l.add(Point(x = 4, y = 40))
+  l.add(Point(x = 5, y = 50))
+  val ps = l.toArray()
+  sumX(ps) * 10 + ps.length
+}
+
 func main(): Int {
   Console.println(toString(pointsDemo()))
   Console.println(toString(shapesDemo()))
   Console.println(toString(cloudSum(Cloud(points = makePoints()))))
+  Console.println(toString(fromList()))
   return 0
 }

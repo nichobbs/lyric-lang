@@ -159,7 +159,9 @@ check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TI
 # and slices across function and record boundaries (D976, D1103).
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
 # slices of records and unions: the AST lowering's List<object> behind a T[]-typed signature (D1133).
-check_fixture slices_listbacked "10 of 10" '6310\n2503\n36\nexit 0\n'
+check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
+# host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
+check_fixture hostcalls "6 of 6" '9\n5\nabcd\n5\nc.txt\nexit 0\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
@@ -182,7 +184,7 @@ check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # path (D1104).
 check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
 # Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions; the host members are called by the AST-lowered `main` (D1105).
-check_fallbacks externtypes 'kept \n2027\n5\nexit 0\n' 'a call of this kind'
+check_fallbacks externtypes 'kept \n2027\n5\nexit 0\n' 'a host call the code generator does not resolve'
 # Interface methods with an implicit receiver (`func handle(req: in Request): Response`): the interface as a parameter, result and
 # local type and calls through it (D1106).
 check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello /w\nexit 0\n'

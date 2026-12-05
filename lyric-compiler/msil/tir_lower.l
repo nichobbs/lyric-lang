@@ -139,6 +139,10 @@ pub record TirLowerEnv {
   /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
   /// otherwise; `None` for a name no `extern type` of the build declares.
   hostTy: (String) -> Option[MsilType] = { n: String -> None }
+  /// The plan of a host call (static, instance, constructor or property read) the code generator resolves from the host's
+  /// metadata with the AST lowering's own resolution (D1134); `None` when it resolves nothing or needs more than the plan can
+  /// express (a generic method, a value-type receiver, a `Char` result, a default that needs a scratch local).
+  hostCall: (HostCallQuery) -> Option[HostCallPlan] = { q: HostCallQuery -> None }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
 }
@@ -1965,7 +1969,15 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           emit(c, MListOp(op = LoToArray, elemTy = el))
           return
         }
-        case None -> ()
+        // A class element: `List<e>.ToArray()` is a genuine `e[]`, which the List-backed slice's `IList` reads accept (D1133).
+        case None -> match sliceListElemTy(c.env, resTy) {
+          case Some(sel) -> if sel == el {
+            lowerExpr(c, vals[0])
+            emit(c, MListOp(op = LoToArray, elemTy = el))
+            return
+          }
+          case None -> ()
+        }
       }
       case None -> ()
     }
@@ -2568,7 +2580,116 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
     }
     case Indirect(fnValue) -> lowerIndirectCall(c, e, fnValue, args)
+    case Extern(member) -> lowerHostCall(c, e, member, args)
     case _ -> fail(c, "a call of this kind")
+  }
+}
+
+/// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
+/// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
+func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
+  if member.owner.args.count > 0 or member.typeArgs.count > 0 {
+    fail(c, "a call of a member of a generic host type or a generic host method")
+    return
+  }
+  val kind = match member.kind {
+    case HMMethod -> if member.isStatic { 0 } else { 1 }
+    case HMConstructor -> 2
+    case HMPropertyGet -> if member.isStatic { 4 } else { 3 }
+    case _ -> {
+      fail(c, "a host member of this kind")
+      return
+    }
+  }
+  val skip = if kind == 1 or kind == 3 { 1 } else { 0 }
+  val tys: List[MsilType] = newList()
+  for a in args {
+    match a {
+      case TArgIn(v) -> match msilTyOf(c.env, v.ty) {
+        case Some(MVoid) -> {
+          fail(c, "a Unit argument of a host call")
+          return
+        }
+        case Some(t) -> tys.add(t)
+        case None -> {
+          fail(c, "a host call argument of type " + showTy(c, v.ty))
+          return
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument of a host call")
+        return
+      }
+    }
+  }
+  if tys.count < skip {
+    fail(c, "a host call without its receiver")
+    return
+  }
+  val recvTy = if skip == 1 { Some(value = tys[0]) } else { None }
+  val argTys: List[MsilType] = newList()
+  var k = skip
+  while k < tys.count {
+    argTys.add(tys[k])
+    k = k + 1
+  }
+  val q = HostCallQuery(clrFqn = member.owner.name, name = member.name, kind = kind, recvTy = recvTy, argTys = argTys)
+  val plan = match c.env.hostCall(q) {
+    case Some(p) -> p
+    case None -> {
+      fail(
+        c,
+        "a host call the code generator does not resolve (no matching overload, a generic method, a value-type receiver or a Char result): " +
+          member.owner.name +
+          "." +
+          member.name
+      )
+      return
+    }
+  }
+  if plan.coercions.count != argTys.count {
+    fail(c, "a host call whose plan covers a different number of arguments")
+    return
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if rt != plan.ret {
+      fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(rt))
+      return
+    }
+    case None -> {
+      fail(c, "a host call result of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  if c.aw.count > 0 and isTaskResult(c, plan.ret) {
+    fail(c, "a host call that returns a Task in an async function")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExprAhead(c, v, ai)
+        if ai >= skip {
+          for ins in plan.coercions[ai - skip] {
+            emit(c, ins)
+          }
+        }
+      }
+      case _ -> ()
+    }
+    ai = ai + 1
+  }
+  for ins in plan.tail {
+    emit(c, ins)
+  }
+}
+
+/// Whether the MSIL type `t` is a `Task` the AST lowering's auto-FFI call would block on in an async function.
+func isTaskResult(c: in LCtx, t: in MsilType): Bool {
+  match c.env.tasks {
+    case Some(te) -> te.isTask(t)
+    case None -> false
   }
 }
 
