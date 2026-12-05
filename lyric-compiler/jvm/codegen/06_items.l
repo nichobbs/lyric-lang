@@ -1268,7 +1268,11 @@ func tirEnvOfPackage(
         case Some(sig) -> Some(
           value = TirLower.TirCallee(
             owner = sig.owner,
-            name = jvmDotMethodNameFromDeclName(lastSegOfRegistryKey(key)),
+            name = if sig.jvmMethodName != "" {
+              sig.jvmMethodName
+            } else {
+              jvmDotMethodNameFromDeclName(lastSegOfRegistryKey(key))
+            },
             params = sig.params,
             ret = sig.ret
           )

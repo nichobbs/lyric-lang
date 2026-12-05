@@ -3580,9 +3580,19 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
         case Some(n) -> if n.pkg == c.env.pkg {
           None
         } else {
-          match c.env.lookups.callee(dottedToPath(n.pkg) + "/" + n.name) {
+          // An overloaded function is registered once per arity (`Std/String/substring@3`) besides the plain key the
+          // first overload won.
+          val plain = dottedToPath(n.pkg) + "/" + n.name
+          val byArity = match c.env.lookups.callee(plain + "@" + toString(argCount)) {
             case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
             case None -> None
+          }
+          match byArity {
+            case Some(cl) -> Some(value = cl)
+            case None -> match c.env.lookups.callee(plain) {
+              case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+              case None -> None
+            }
           }
         }
       }
