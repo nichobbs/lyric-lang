@@ -1,4 +1,4 @@
-//! hostlambda.l - a lambda passed to a host functional interface, lowered from TIR on the JVM (docs/70 phase 4b, D1118): the host
+//! hostlambda.l - a lambda passed to a host functional interface, lowered from TIR on the JVM (docs/70 phase 4b, D1126): the host
 //! gets an adapter class that implements the interface (`Runnable`, `Function`) and calls the lambda.
 package Fixtures.HostLambdaViaTir
 

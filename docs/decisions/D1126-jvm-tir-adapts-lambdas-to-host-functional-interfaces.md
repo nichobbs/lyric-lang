@@ -1,4 +1,4 @@
-# D1118: the JVM TIR lowering adapts a lambda passed to a host functional interface
+# D1126: the JVM TIR lowering adapts a lambda passed to a host functional interface
 
 Status: accepted (docs/70 phase 4b).
 

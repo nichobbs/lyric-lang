@@ -114,7 +114,7 @@ check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1
 check_fixture listops "6 of 6" '36\n2\n-1\n2\nab!c\n2.5\n'
 # Host calls taking and returning a `byte[]` (D1116).
 check_fixture hostbytes "6 of 6" '4501\n4\n3468\n4\n2\n'
-# A lambda passed to a host functional interface (D1118).
+# A lambda passed to a host functional interface (D1126).
 check_fixture hostlambda "3 of 3" '7\n35\nran\nran\n'
 # A `match` whose arms all return, one through a `try` (D1117).
 check_fixture nevertry "4 of 4" 'tf\n'
