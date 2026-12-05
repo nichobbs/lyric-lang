@@ -1218,6 +1218,7 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
       case TPFloat -> Some(value = k)
       case TPChar -> Some(value = k)
       case TPString -> Some(value = k)
+      case TPByte -> Some(value = k)
       case _ -> {
         fail(c, what + " on " + renderTy(t))
         None
@@ -1498,6 +1499,13 @@ func lowerCheckedNeg(c: in LCtx, k: in TPrimKind): Unit {
 
 /// The arithmetic instruction of `op` on the operands on the stack.
 func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  match k {
+    case TPByte -> {
+      lowerByteArith(c, op)
+      return
+    }
+    case _ -> ()
+  }
   val floating = match k { case TPDouble -> true; case TPFloat -> true; case _ -> false }
   val integer = match k { case TPInt -> true; case TPLong -> true; case _ -> false }
   if integer and c.env.checkedArith and isCheckedOp(op) {
@@ -1538,6 +1546,39 @@ func isOrdering(op: in IntrinsicOp): Bool {
     case IoGte -> true
     case _ -> false
   }
+}
+
+/// An operator on two `Byte`s (unsigned values 0..255 on the stack as `int`s), as the AST lowering does it: `+`, `-` and `*` are
+/// computed in an `int` and a result outside 0..255 panics in a checked unit (`arithmetic overflow: Byte addition`, the rewrite
+/// of `contract_elaborator/overflow.l`) or wraps modulo 256 (`conv.u1`, `wrapByteArithMsil`) in an unchecked one; `/` and `%`
+/// are unsigned and stay in range (D1143).
+func lowerByteArith(c: in LCtx, op: in IntrinsicOp): Unit {
+  match op {
+    case IoDiv -> emit(c, MDivUn)
+    case IoMod -> emit(c, MRemUn)
+    case IoAdd -> lowerByteWrapOrCheck(c, op, MAdd)
+    case IoSub -> lowerByteWrapOrCheck(c, op, MSub)
+    case IoMul -> lowerByteWrapOrCheck(c, op, MMul)
+    case _ -> fail(c, "an operator on Byte")
+  }
+}
+
+func lowerByteWrapOrCheck(c: in LCtx, op: in IntrinsicOp, insn: in MInsn): Unit {
+  emit(c, insn)
+  if not c.env.checkedArith {
+    emit(c, MConvU1)
+    return
+  }
+  val r = newLocal(c, MInt)
+  val ok = freshLabel(c)
+  emit(c, MStloc(slot = r))
+  emit(c, MLdloc(slot = r))
+  emit(c, MLdcI4(v = 8))
+  emit(c, MShrUn)
+  emit(c, MBrFalse(label = ok))
+  emitPanicMessage(c, "arithmetic overflow: Byte " + opWord(op))
+  emit(c, MLabel(id = ok))
+  emit(c, MLdloc(slot = r))
 }
 
 /// The comparison of the two operands on the stack, leaving a `Bool`.
@@ -2444,12 +2485,39 @@ record OptionLayout {
   none: TirGenericCase
 }
 
+/// `tryGetValue(map, key, out value)` of the standard library's host seam, the body of the instances of `mapGet` and the other `Map`
+/// readers: `Dictionary.TryGetValue` with the value written through the `out` argument's address, leaving the `Bool` (D1144).
+func lowerTryGetValue(c: in LCtx, args: in List[TArg]): Bool {
+  val m = match args[0] { case TArgIn(v) -> v; case _ -> return false }
+  val k = match args[1] { case TArgIn(v) -> v; case _ -> return false }
+  val place = match args[2] { case TArgOut(p) -> p; case _ -> return false }
+  val kv = match mapTys(c.env, m.ty) {
+    case Some(kv) -> kv
+    case None -> {
+      fail(c, "tryGetValue at types the code generator does not lay out")
+      return true
+    }
+  }
+  val params: List[MsilType] = newList()
+  params.add(MObject)
+  params.add(kv[0])
+  params.add(kv[1])
+  lowerExpr(c, m)
+  lowerElem(c, kv[0], k, 1)
+  lowerByrefArg(c, place, 2, 0, TirCallee(token = 0, params = params, ret = MBool))
+  emit(c, MDictOp(op = DoTryGetValue, keyTy = kv[0], valTy = kv[1]))
+  true
+}
+
 /// Calls of the standard library's generic helpers on `Option` and `Map` that every program uses, lowered in place
 /// instead of through an instance of the generic function: `mapGet`, `isSome`, `isNone`, `unwrapOr` (D974). True when
 /// `key` names one, whether or not it lowered.
 func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[TArg]): Bool {
   // The key carries the parameter types of the overload: `Std.Core::isSome(Option[T])`.
   val key = match Str.indexOf(fullKey, "(") { case Some(i) -> Str.substring(fullKey, 0, i); case None -> fullKey }
+  if key == "Std.CollectionsHost::tryGetValue" and args.count == 3 {
+    return lowerTryGetValue(c, args)
+  }
   val vals: List[TExpr] = newList()
   for a in args {
     match a {
@@ -2666,10 +2734,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     case HMMethod -> if member.isStatic { 0 } else { 1 }
     case HMConstructor -> 2
     case HMPropertyGet -> if member.isStatic { 4 } else { 3 }
-    case HMFieldGet -> {
-      fail(c, "a read of a host field")
-      return
-    }
+    case HMFieldGet -> if member.isStatic { 7 } else { 8 }
     case HMFieldSet -> {
       fail(c, "a write of a host field")
       return
@@ -2680,7 +2745,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
       return
     }
   }
-  val skip = if kind == 1 or kind == 3 or kind == 5 { 1 } else { 0 }
+  val skip = if kind == 1 or kind == 3 or kind == 5 or kind == 8 { 1 } else { 0 }
   val tys: List[MsilType] = newList()
   for a in args {
     match a {
@@ -3100,7 +3165,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "an upcast of " + showTy(c, inner.ty))
       }
     }
-    case _ -> fail(c, "a conversion: " + convKindName(kind))
+    case _ -> fail(c, "a conversion: " + convKindName(kind) + " of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
   }
 }
 
@@ -5727,6 +5792,34 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
             Some(value = cl.ret)
           }
         }
+      }
+      case Interface(iface, ifaceArgs, method, typeArgs) -> {
+        if ifaceArgs.count > 0 or typeArgs.count > 0 {
+          fail(c, "an await of a call through a generic interface")
+          return None
+        }
+        val known = match mapGet(c.env.callees, method.id) {
+          case Some(cl) -> Some(value = cl)
+          case None -> match c.env.externOf(method.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+        }
+        match known {
+          case None -> {
+            fail(c, "an await of an interface method the code generator does not know: " + keyOfSym(c, method))
+            None
+          }
+          case Some(cl) -> {
+            lowerKnownCallWith(c, inner, cl, args, false)
+            Some(value = cl.ret)
+          }
+        }
+      }
+      case Indirect(_) -> {
+        fail(c, "an await of a call of a function value")
+        None
+      }
+      case Extern(_) -> {
+        fail(c, "an await of a host call")
+        None
       }
       case _ -> {
         fail(c, "an await of a call of this kind")
