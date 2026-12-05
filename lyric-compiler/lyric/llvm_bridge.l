@@ -1339,13 +1339,6 @@ func mvInitCallExpr(vn: in String, sp: in Span): Expr {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. Public entry point.
-/// Whether this build lowers functions from TIR where it can (docs/70 phase
-/// 4a, D520); every function the TIR lowering does not cover stays on the AST
-/// path and is counted.
-pub func nativeViaTirRequested(): Bool {
-  LlvmTir.viaTirRequested()
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 /// Compile `source` to a native executable at `outputPath`.
 ///
@@ -1610,9 +1603,7 @@ pub func compileToNativeWithFeatures(
   val optsRangeSubjects: Map[String, String] = newMap()
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
   val tirInterner: List[DefPathInterner] = newList()
-  if LlvmTir.viaTirRequested() {
-    tirInterner.add(newDefPathInterner())
-  }
+  tirInterner.add(newDefPathInterner())
   val opts = nativeMiddleEndOptions(
     path,
     noSingleFileFiles,
@@ -1626,7 +1617,7 @@ pub func compileToNativeWithFeatures(
     false,
     newList(),
     optsCallees,
-    LlvmTir.viaTirRequested(),
+    true,
     optsTirOut,
     sharedInterner = tirInterner,
     rangeSubjectsOut = optsRangeSubjects
@@ -1692,11 +1683,9 @@ pub func compileToNativeWithFeatures(
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          if LlvmTir.viaTirRequested() {
-            match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
-              case Some(pb) -> stdBuilds.add(pb)
-              case None -> ()
-            }
+          match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
           }
           var fi = 0
           while fi < f.imports.count {
@@ -2051,9 +2040,7 @@ pub func compileProjectToNativeWithShape(
   // packages' (`stdBuilds`): all are checked with `projInterner` so `pipeMonoTir` reads the project as
   // one program.
   val projInterner: List[DefPathInterner] = newList()
-  if LlvmTir.viaTirRequested() {
-    projInterner.add(newDefPathInterner())
-  }
+  projInterner.add(newDefPathInterner())
   val ownBuilds: List[TirBuild.PackageBuild] = newList()
   val ownBuildIdx: List[Int] = newList()
   val ownArith: Map[String, Bool] = newMap()
@@ -2104,7 +2091,7 @@ pub func compileProjectToNativeWithShape(
       ownLibrary,
       optsIface,
       optsCallees,
-      LlvmTir.viaTirRequested(),
+      true,
       optsTirOut,
       projDepDefaults,
       projInterner,
@@ -2202,11 +2189,9 @@ pub func compileProjectToNativeWithShape(
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          if LlvmTir.viaTirRequested() {
-            match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
-              case Some(pb) -> stdBuilds.add(pb)
-              case None -> ()
-            }
+          match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
           }
           var fi = 0
           while fi < f.imports.count {
@@ -2378,7 +2363,6 @@ pub func compileProjectToNativeWithShape(
     }
   }
   val noSites: Map[String, String] = newMap()
-  val noTir: List[LlvmTir.TirUnitInput] = newList()
   val units: List[CodegenUnit] = newList()
   if mainOwnIdx >= 0 {
     units.add(
@@ -2404,7 +2388,7 @@ pub func compileProjectToNativeWithShape(
           ownCallArities[uoi],
           prunedPkg[uoi],
           if prunedPkg[uoi] { noSites } else { ownCallees[uoi] },
-          if prunedPkg[uoi] { noTir } else { ownTir[uoi] }
+          ownTir[uoi]
         )
       )
     }

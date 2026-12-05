@@ -6,6 +6,14 @@ to the Lyric compiler, producing self-contained binaries via LLVM and clang.
 
 ## Status
 
+Lowering path (D1073, docs/70 phase 4a): every function is lowered from the
+typed IR (`Lyric.LlvmTir`, with `llvm_codegen.l` driving it); the AST lowering
+that earlier sections of this plan describe (`lowerFunction` and the call graph
+under it) is deleted, and a function the TIR lowering refuses fails the build
+with its reason (N0007).  Read the architecture and ARC sections below as the
+design of the code generator and runtime, not of a second lowering.
+
+
 Phase 1's first slice SHIPPED (D-progress-540): N0 (lyric-rt + IR layer),
 N1 (scalar codegen; `lyric build hello.l --target native -o hello` works
 end-to-end), N4.1 (`extern func`), N4.6 (`@cfg(target = ...)`), and the

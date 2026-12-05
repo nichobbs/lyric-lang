@@ -3,10 +3,9 @@
 # native-via-tir-overflow-e2e.sh - integer overflow (D163) through the TIR path.
 #
 # The overflow pass rewrites the AST the TIR is built from, so the TIR lowering
-# emits the checks itself.  Each case below builds one program the plain way and
-# with --via-tir, and requires the same panic message and a non-zero exit from
-# both; the in-range case requires the same output.  Every function must lower
-# from TIR (no fallback), so the check is the lowering's, not the AST path's.
+# emits the checks itself.  Each case below builds one program and requires the
+# managed targets' panic message and a non-zero exit; the in-range case requires
+# a fixed output.  Every function must lower from TIR.
 #
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/native-via-tir-overflow-e2e.sh
 # ---------------------------------------------------------------------------
@@ -48,27 +47,21 @@ for c in "${cases[@]}"; do
     printf '%s\n' "$prelude"
     printf 'func main(): Unit {\n  val r: %s = %s\n  println(toString(r))\n}\n' "$ty" "$expr"
   } > "$src"
-  "$lyric_bin" build --target native --no-via-tir "$src" -o "$work/$name.ast" >/dev/null
   "$lyric_bin" build --target native --via-tir "$src" -o "$work/$name.tir" 2> "$work/$name.census" >/dev/null
   if grep -q '^  fallback:' "$work/$name.census"; then
     cat "$work/$name.census"
     echo "::error::$name has a TIR fallback"
     exit 1
   fi
-  if "$work/$name.ast" > /dev/null 2> "$work/$name.ast.err"; then
-    echo "::error::$name: the AST build did not panic"
-    exit 1
-  fi
   if "$work/$name.tir" > /dev/null 2> "$work/$name.tir.err"; then
     echo "::error::$name: the TIR build did not panic"
     exit 1
   fi
-  grep -q "$msg" "$work/$name.ast.err" || { echo "::error::$name: AST panic lacks '$msg'"; cat "$work/$name.ast.err"; exit 1; }
   grep -q "$msg" "$work/$name.tir.err" || { echo "::error::$name: TIR panic lacks '$msg'"; cat "$work/$name.tir.err"; exit 1; }
-  echo "$name: panics with '$msg' on both paths"
+  echo "$name: panics with '$msg'"
 done
 
-# In range at the boundary: no panic, same output.
+# In range at the boundary: no panic, the values the boundary arithmetic is specified to give.
 src="$work/inrange.l"
 cat > "$src" <<'LYRICSRC'
 package OvfViaTir
@@ -89,12 +82,11 @@ func main(): Unit {
   println(toString(-idI(2147483647)))
 }
 LYRICSRC
-"$lyric_bin" build --target native --no-via-tir "$src" -o "$work/inrange.ast" >/dev/null
 "$lyric_bin" build --target native --via-tir "$src" -o "$work/inrange.tir" 2> "$work/inrange.census" >/dev/null
 cat "$work/inrange.census"
-"$work/inrange.ast" > "$work/inrange.ast.out"
 "$work/inrange.tir" > "$work/inrange.tir.out"
-diff -u "$work/inrange.ast.out" "$work/inrange.tir.out"
+printf '2147483647\n2147395600\n9223372030926249001\n-9223372036854775807\n4294967294\n18446744073709551614\n18446744069414584320\n-2147483647\n' \
+  | diff -u - "$work/inrange.tir.out"
 grep -q '^native via-TIR: 5 of 5 functions lowered from TIR' "$work/inrange.census" || {
   echo "::error::expected every function of the in-range program to be lowered from TIR"
   exit 1
