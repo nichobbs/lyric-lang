@@ -1428,6 +1428,8 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
+    // An inline range type computes as its underlying scalar.
+    case TRefined(u, _, _, _) -> primOf(c, u, what)
     case _ -> {
       fail(c, what + " on " + showTy(c.env, t))
       None
