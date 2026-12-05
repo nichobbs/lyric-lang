@@ -130,7 +130,7 @@ check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 # What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a generic
 # function and its caller, and a function-typed parameter (D961).
-check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of type func' 'a parameter of a type the MSIL lowering does not cover'
+check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of a type the MSIL lowering does not cover' 'no TIR body'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -155,9 +155,9 @@ check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n'
 # Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
 # The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
 check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TIR body'
-# `slice[T]` as a CLI array for scalar and `String` elements: literals, index reads, `length`, `for` and slices across function and
-# record boundaries (D976). `append` and `slice` stay on the AST path.
-check_fallbacks slices '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n' 'the builtin slice.append' 'the builtin slice.slice'
+# `slice[T]` as a CLI array for scalar and `String` elements: literals, index reads, `length`, `for`, `append`, `concat`, `slice`
+# and slices across function and record boundaries (D976, D1103).
+check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
@@ -170,6 +170,29 @@ check_fixture contracts "3 of 3" '5\n10\n0\n4\nexit 134\n'
 # `out` and `inout` parameters (a managed pointer read with `ldind`, written with `stind`) and arguments that are locals, parameters
 # and record fields (`ldloca`, `ldarga`, `ldflda`) (D978).
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
+# Function values passed, returned and called from TIR (the erased `Func`/`Action` delegates of the AST lowering, D979); the
+# lambdas that make them and the functions that write them stay on the AST path.
+check_fallbacks funcvalues '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexit 0\n' 'no TIR body' 'expression XLambda'
+# The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
+check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
+# `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).
+check_fixture slicebounds "2 of 2" '2\n4\nexit 134\n'
+# A slice is a genuine array or a `List`-backed one (#2539): index reads, `length` and `for` over a slice an extern binding returned as a
+# `List<object>` fall back to `IList` with the switch on as they do with it off (D1103).
+for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test; do
+  if [ -f "lyric-compiler/lyric/$fast.l" ]; then
+    LYRIC_MSIL_VIA_TIR=1 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$fast.l" > "$work/$fast.on.txt" 2>&1 || {
+      cat "$work/$fast.on.txt"
+      echo "::error::$fast fails with the TIR switch on"
+      exit 1
+    }
+    LYRIC_MSIL_VIA_TIR=0 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$fast.l" > "$work/$fast.off.txt" 2>&1
+    diff <(grep -E '^# (tests|pass|fail)' "$work/$fast.off.txt") <(grep -E '^# (tests|pass|fail)' "$work/$fast.on.txt")
+    echo "$fast: the same test counts with the switch on and off"
+  fi
+done
+# A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
+check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).
 check_fixture asyncs "11 of 11" '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n'
 # try/catch/finally and defer inside async funcs (D1088): an await after a `defer` re-enters its region through the region's own

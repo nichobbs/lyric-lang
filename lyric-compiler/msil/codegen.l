@@ -37009,6 +37009,51 @@ func emitFreeHandleMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
 /// The TIR lowering's linkage table for `pkgName` (docs/70 section 9.5, D961), built once from the registries
 /// `addPackageTokens` filled: a function of the unit that no other function of the unit shares its name and arity with
 /// is callable by the token and signature registered under `<pkg>.<name>/<arity>`.
+/// The TypeSpec of `T[]` for each element type of a slice array the TIR lowering lowers, in the order `Int`, `Long`, `Double`,
+/// `Float`, `Bool`, `Char`, `Byte`, `String`.
+func sliceArraySpecTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val elems: List[MsilType] = newList()
+  elems.add(MInt)
+  elems.add(MLong)
+  elems.add(MDouble)
+  elems.add(MFloat)
+  elems.add(MBool)
+  elems.add(MChar)
+  elems.add(MByte)
+  elems.add(MString)
+  val toks: List[Int] = newList()
+  for e in elems {
+    match sliceArraySpecTokenOpt(cctx, e) {
+      case Some(t) -> toks.add(t)
+      case None -> toks.add(0)
+    }
+  }
+  toks
+}
+
+/// `Func`N+1::Invoke` of the erased delegate for each parameter count 0 to 6, for the TIR lowering of a call through a function value.
+func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  var n = 0
+  while n <= 6 {
+    toks.add(buildFuncNInvokeTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
+/// `Action`N::Invoke` of the erased delegate for each parameter count 0 to 6.
+func actionInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  toks.add(cctx.tokActionInvoke)
+  var n = 1
+  while n <= 6 {
+    toks.add(buildActionNInvokeTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
   match mapGet(cctx.tirEnvs, pkgName) {
     case Some(env) -> env
@@ -37446,7 +37491,13 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           elemBool = 0x01000000 + cctx.trBoolean,
           elemChar = 0x01000000 + cctx.trChar,
           elemByte = 0x01000000 + cctx.trByte,
-          elemString = 0x01000000 + cctx.trString
+          elemString = 0x01000000 + cctx.trString,
+          ilistCast = cctx.tokIListCast,
+          icollGetCount = cctx.tokICollGetCount,
+          ilistGetItem = cctx.tokIListGetItem,
+          arraySpecs = sliceArraySpecTokensMsil(cctx),
+          funcInvoke = funcInvokeTokensMsil(cctx),
+          actionInvoke = actionInvokeTokensMsil(cctx)
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
