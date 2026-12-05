@@ -7400,6 +7400,21 @@ func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Opti
   None
 }
 
+/// `LYRIC_JVM_VIA_TIR_SKIP=a,b` keeps the named functions on the AST path, to bisect a difference between the two paths:
+/// an entry is a function's name (`concat`), `<package>.<name>` or `<package>.` (the whole package).
+func skippedByEnv(pkg: in String, name: in String): Bool {
+  val skip = Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_SKIP", "")
+  if skip == "" {
+    return false
+  }
+  for entry in Str.split(skip, ",") {
+    if entry == name or entry == pkg + "." + name or entry == pkg + "." {
+      return true
+    }
+  }
+  false
+}
+
 /// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR as `astName`, or
 /// `None` (counted with its reason) when the TIR has no body for it, the lowering does not cover it, or its
 /// descriptor is not the AST lowering's `astParams` and `astRet`.
@@ -7423,6 +7438,9 @@ pub func tirTryFunction(
       }
       case None -> ()
     }
+  }
+  if skippedByEnv(env.pkg, declName) {
+    return fallbackOf(unit, declName, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
   }
   if found.count == 0 {
     // The checker's structural-`toString` renderers, covariant conversions and range checkers are appended to the AST
@@ -7462,6 +7480,9 @@ pub func tirTryMethod(
   inheritsContracts: in Bool = false,
 ): Option[LFunc] {
   val label = owner + "." + declName
+  if skippedByEnv(env.pkg, label) {
+    return fallbackOf(unit, label, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
+  }
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
