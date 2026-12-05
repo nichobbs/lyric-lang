@@ -1,4 +1,4 @@
-# D1108: dotnet CI reports the functions that stay on the AST path (docs/70 phase 4c, part 6, slice 5)
+# D1118: dotnet CI reports the functions that stay on the AST path (docs/70 phase 4c, part 6, slice 5)
 
 **Status:** accepted; implemented. The MSIL analogue of D898 (native) and its JVM counterpart.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
 # msil-via-tir-census.sh - every ecosystem library built for dotnet with the TIR
-# lowering on (docs/70 phase 4c, D1108).
+# lowering on (docs/70 phase 4c, D1118).
 #
 # `LYRIC_MSIL_VIA_TIR=1` makes each build lower the functions TIR covers from TIR
 # and keep the rest on the AST path, printing `msil via-TIR: N of M functions
