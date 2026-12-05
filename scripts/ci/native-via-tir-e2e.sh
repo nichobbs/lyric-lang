@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# native-via-tir-e2e.sh - `lyric build --target native --via-tir` end to end
-# (docs/70 phase 4a, D520): the functions TIR covers are lowered from TIR, the
-# rest stay on the AST path, and the program prints what the AST path's does.
+# native-via-tir-e2e.sh - `lyric build --target native` end to end through the
+# TIR lowering (docs/70 phase 4a, D520, D1073): every function is lowered from TIR
+# (the AST path is deleted), and each program prints the output it is specified to
+# print.
 #
-# Builds scripts/ci/native-via-tir/scalars.l twice (plain and --via-tir), runs
-# both, requires identical output, and requires the via-TIR build's census to
-# report every function lowered from TIR (a fallback is a regression of the lowering,
-# printed with its reason).
+# Builds the programs in scripts/ci/native-via-tir/, runs them, compares the output
+# with the expected text, and requires the census to report every function lowered
+# from TIR (a refusal fails the build with its reason).
 #
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/native-via-tir-e2e.sh
 # ---------------------------------------------------------------------------
@@ -170,7 +170,7 @@ diff -u "$work/cb_tir.out" "$work/cb_asan.out"
 echo "by-value records at the C boundary under AddressSanitizer: clean"
 
 # `==` and `!=` on a record with identity (docs/70 phase 4a, D895): a pointer compare, written directly and at a type parameter;
-# every function from TIR, the same output as the AST path, then under AddressSanitizer.
+# every function from TIR, the expected output, then under AddressSanitizer.
 idsrc=scripts/ci/native-via-tir/identityeq.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$idsrc" -o "$work/id_tir" 2> "$work/id_census.txt" >/dev/null
 cat "$work/id_census.txt"
@@ -186,7 +186,7 @@ diff -u "$work/id_tir.out" "$work/id_asan.out"
 echo "identity record == under AddressSanitizer: clean"
 
 # `buffer[T]` (docs/70 phase 4a, D899): reads, writes and copy on write, `length`, `for` over a snapshot, `Std.Buffer`,
-# every function from TIR, the same output as the AST path, then under AddressSanitizer.
+# every function from TIR, the expected output, then under AddressSanitizer.
 bsrc=scripts/ci/native-via-tir/buffers.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$bsrc" -o "$work/b_tir" 2> "$work/b_census.txt" >/dev/null
 cat "$work/b_census.txt"
@@ -202,7 +202,7 @@ diff -u "$work/b_tir.out" "$work/b_asan.out"
 echo "buffer[T] under AddressSanitizer: clean"
 
 # A generic function instantiated at an extern generic type (docs/70 phase 4a, D897): the instance takes the AST monomorphiser's
-# name, so it and its callers lower from TIR; every function from TIR, the same output as the AST path, then under AddressSanitizer.
+# name, so it and its callers lower from TIR; every function from TIR, the expected output, then under AddressSanitizer.
 xisrc=scripts/ci/native-via-tir/externinst.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$xisrc" -o "$work/xi_tir" 2> "$work/xi_census.txt" >/dev/null
 cat "$work/xi_census.txt"
@@ -218,7 +218,7 @@ diff -u "$work/xi_tir.out" "$work/xi_asan.out"
 echo "extern generic instances under AddressSanitizer: clean"
 
 # A bare `default()` placeholder, a declared function used as a value and an `Option` of a function (docs/70 phase 4a, D904): every function from
-# TIR, the same output as the AST path, then under AddressSanitizer.
+# TIR, the expected output, then under AddressSanitizer.
 plsrc=scripts/ci/native-via-tir/placeholders.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$plsrc" -o "$work/pl_tir" 2> "$work/pl_census.txt" >/dev/null
 cat "$work/pl_census.txt"
@@ -336,7 +336,7 @@ fi
 
 # Generic records, unions and functions (docs/70 phase 4a part 6): the bundle's TIR is monomorphised
 # (`Lyric.Tir.Mono`, D500), the instances of `Box[Int]`, `Maybe[Int]` and `ident[Int]` take the layouts
-# and names the AST path gives them, and every function lowers from TIR.  Output is the AST path's,
+# and names the AST path gives them, and every function lowers from TIR.  Output is the expected text,
 # and the build runs clean under AddressSanitizer.
 fsrc=scripts/ci/native-via-tir/fallback.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$fsrc" -o "$work/f_tir" 2> "$work/f_census.txt" >/dev/null
@@ -956,7 +956,7 @@ diff -u "$work/cb_tir.out" "$work/cb_asan.out"
 echo "callbacks under AddressSanitizer: clean"
 
 # `==` and `!=` on unions (docs/70 phase 4a, D892): through the synthesised `<union>.eq` the AST path uses; every function from
-# TIR, the same output as the AST path, then under AddressSanitizer (a heap union holds a `String`).
+# TIR, the expected output, then under AddressSanitizer (a heap union holds a `String`).
 uesrc=scripts/ci/native-via-tir/unioneq.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$uesrc" -o "$work/ue_tir" 2> "$work/ue_census.txt" >/dev/null
 cat "$work/ue_census.txt"
@@ -972,7 +972,7 @@ diff -u "$work/ue_tir.out" "$work/ue_asan.out"
 echo "union equality under AddressSanitizer: clean"
 
 # A call of an `async` interface method (docs/70 phase 4a, D893): the vtable slot returns the task, awaited at the call from a
-# synchronous function and from a coroutine; every function from TIR, the same output as the AST path, then under AddressSanitizer.
+# synchronous function and from a coroutine; every function from TIR, the expected output, then under AddressSanitizer.
 aisrc=scripts/ci/native-via-tir/asynciface.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$aisrc" -o "$work/ai_tir" 2> "$work/ai_census.txt" >/dev/null
 cat "$work/ai_census.txt"
@@ -988,7 +988,7 @@ diff -u "$work/ai_tir.out" "$work/ai_asan.out"
 echo "async interface methods under AddressSanitizer: clean"
 
 # `defer` inside a coroutine (docs/70 phase 4a, D894): the blocks run in reverse order at the fall-off, an early `return` and a
-# `break`, a block that awaits does so at each exit; every function from TIR, the same output as the AST path, then under AddressSanitizer.
+# `break`, a block that awaits does so at each exit; every function from TIR, the expected output, then under AddressSanitizer.
 dasrc=scripts/ci/native-via-tir/deferasync.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$dasrc" -o "$work/da_tir" 2> "$work/da_census.txt" >/dev/null
 cat "$work/da_census.txt"
