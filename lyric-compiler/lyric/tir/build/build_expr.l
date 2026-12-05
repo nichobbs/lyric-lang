@@ -9901,7 +9901,9 @@ func buildMethodCall(
     }
     case _ -> ()
   }
-  val rest = match buildCallArgs(env, e, sym, inst.sig, openPtys, args, pre) {
+  // The defaults come from the member the call resolved to (`sym0`, an `impl` member's own defaults), not from the
+  // interface method the call is dispatched through (`sym`).
+  val rest = match buildCallArgs(env, e, sym0, inst.sig, openPtys, args, pre) {
     case Some(a) -> a
     case None -> return None
   }
