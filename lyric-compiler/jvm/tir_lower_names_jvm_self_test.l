@@ -1,6 +1,6 @@
 //! tir_lower_names_jvm_self_test.l - the name `Jvm.TirLower` gives an instance of a generic function (docs/70 phase 4b, D947):
-//! `base[A,B]` becomes `base__A__B`, as the AST lowering's `specFuncName` spells it, and an argument that is itself applied
-//! stays unmangled (finds no function, so the function stays on the AST path).
+//! `base[A,B]` becomes `base__A__B`, as the AST lowering's `specFuncName` spells it, and an applied, tupled, nullable or slice
+//! argument is mangled like `Lyric.Mono`'s `typeExprKey`.
 @test_module
 package Jvm.TirLowerNamesJvmSelfTest
 
@@ -17,10 +17,18 @@ test "a package type is named by its last segment" {
   assertEqual(astInstanceName("keep[App::Point]"), "keep__Point", "the package is dropped")
 }
 
-test "an applied, tupled or nullable argument is left unmangled" {
-  assertEqual(astInstanceName("keep[List[Int]]"), "keep[List[Int]]", "an application")
-  assertEqual(astInstanceName("keep[(Int,Int)]"), "keep[(Int,Int)]", "a tuple")
-  assertEqual(astInstanceName("keep[Int?]"), "keep[Int?]", "a nullable")
+test "an applied, tupled or nullable argument is mangled like Mono's typeExprKey" {
+  assertEqual(astInstanceName("keep[List[Int]]"), "keep__List_Int", "an application")
+  assertEqual(astInstanceName("keep[App::Msg[App::Point]]"), "keep__Msg_Point", "a package application")
+  assertEqual(astInstanceName("keep[Map[String,List[Int]]]"), "keep__Map_String_List_Int", "nested arguments")
+  assertEqual(astInstanceName("keep[(Int,Int)]"), "keep__Tup_Int_Int", "a tuple")
+  assertEqual(astInstanceName("keep[Int?]"), "keep__Nullable_Int", "a nullable")
+  assertEqual(astInstanceName("keep[slice[Byte]]"), "keep__Slice_Byte", "a slice")
+  assertEqual(astInstanceName("pairUp[Msg[Int],String]"), "pairUp__Msg_Int__String", "two arguments, one applied")
+}
+
+test "an argument that is not mangled leaves the key unchanged" {
+  assertEqual(astInstanceName("keep[func(Int): Int]"), "keep[func(Int): Int]", "a function type")
 }
 
 test "a name with no arguments is unchanged" {
