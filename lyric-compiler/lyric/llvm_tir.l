@@ -5894,6 +5894,8 @@ func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty)
   val structural = match el {
     case TNamed(sym, targs) -> targs.count == 0 and
       (c.env.unions.containsKey(sym.id) or c.env.recs.containsKey(sym.id))
+    // A tuple is a record of its elements, compared field by field.
+    case TTuple(_) -> true
     case _ -> false
   }
   if not (isScalarN(elN) or isStringN(elN) or structural) or not tyLowers(c.env, ins[0].ty) {

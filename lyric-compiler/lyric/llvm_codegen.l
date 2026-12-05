@@ -8141,6 +8141,14 @@ func tirUnitMaps(
             case Some(im) -> {
               val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
               sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              // An `impl` method written without a receiver parameter has it implicit: the key lists the declared
+              // parameters, the function the AST path names takes the receiver as well.
+              if not sigs.containsKey(sigKey) {
+                val withSelf = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + (ar + 1).toString()
+                if sigs.containsKey(withSelf) {
+                  sigKey = withSelf
+                }
+              }
               if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
                 sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
               }
