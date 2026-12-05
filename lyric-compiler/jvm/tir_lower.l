@@ -363,6 +363,47 @@ pub func astInstanceName(name: in String): String {
   }
 }
 
+/// `key` with each `extern <host>` type argument written by the alias of an `extern type` of that host: the TIR names a host
+/// type by the host's name (`keepFirst[extern java.lang.Object]`), the AST lowering names an instance by the type as the call
+/// wrote it (`keepFirst__JObj`), so a key rewritten with `alias` (host name to the alias, from the program's `extern type`
+/// declarations) reads as that name.  An argument with no alias, or a host applied to arguments, is left as it is.
+pub func aliasExternArgs(key: in String, alias: in Map[String, String]): String {
+  if not Str.contains(key, "extern ") {
+    return key
+  }
+  var res = ""
+  var i = 0
+  while i < key.length {
+    if Str.startsWith(Str.substring(key, i), "extern ") {
+      var j = i + 7
+      while j < key.length and key[j] != ',' and key[j] != ']' and key[j] != ')' and key[j] != '[' {
+        j = j + 1
+      }
+      val host = Str.substring(key, i + 7, j - i - 7)
+      val applied = j < key.length and key[j] == '['
+      match mapGet(alias, host) {
+        case Some(a) -> {
+          if applied {
+            res = res + "extern "
+            i = i + 7
+          } else {
+            res = res + a
+            i = j
+          }
+        }
+        case None -> {
+          res = res + "extern "
+          i = i + 7
+        }
+      }
+    } else {
+      res = res + Str.substring(key, i, 1)
+      i = i + 1
+    }
+  }
+  res
+}
+
 /// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
 /// type's body (an instance method of its class, lowered by a different path of the AST lowering), an `impl` member or
 /// anything else.

@@ -223,6 +223,8 @@ diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
+# An instance of a generic function at extern types is found under the alias the program declares (D1098).
+check_fixture externinst "3 of 3" '0\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
