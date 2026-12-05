@@ -669,42 +669,6 @@ func isAlnumChar(ch: in Char): Bool {
   (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
 }
 
-/// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a path, writes them to `<path>.<millis>.<tag>` instead under the
-/// build's label (the package or file being built; stderr stays as it was, so a test that compares a build's stderr is
-/// unaffected), so a CI job that sets the variable collects the census of every `--target jvm` build it runs and
-/// `scripts/ci/jvm-fallback-census.sh` can aggregate them (D1122).
-pub func reportCensus(label: in String, lines: in List[String]) {
-  val base = Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "")
-  if base == "" {
-    for line in lines {
-      Console.error(line)
-    }
-  } else if lines.count > 0 {
-    // One file per call, `<base>.<millis>-<nanos>.<header>`: builds run concurrently in a job (parallel test batches), and a
-    // shared file read and rewritten by each of them loses lines.  The header names the package the lines belong to.
-    val head = lines[0]
-    var tag = ""
-    var ti = 0
-    while ti < head.length and ti < 60 {
-      tag = tag + (if isAlnumChar(head[ti]) { Str.substring(head, ti, 1) } else { "_" })
-      ti = ti + 1
-    }
-    var text = ""
-    for line in lines {
-      text = text + label + "\t" + line + "\n"
-    }
-    val file = base + "." + toString(Time.nowEpochMillis()) + "-" + toString(Time.monotonicNanos()) + "." + tag
-    match File.writeText(file, text) {
-      case Ok(_) -> ()
-      case Err(_) -> Console.error("warning: the JVM TIR census could not be written to " + file)
-    }
-  }
-}
-
-func isAlnumChar(ch: in Char): Bool {
-  (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
-}
-
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
 /// most frequent first.
 /// The census of a bundled package (a dependency or sibling of the user's package) in the form the user package's is not

@@ -1526,12 +1526,13 @@ func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] 
   res
 }
 
-/// The classes the instructions create with `new`.
+/// The lambda classes the instructions create with `new`: the place-reference (`$Ref$`) and SAM adapter (`$Sam$`)
+/// classes are shared by every function of the package that needs their shape, so no one function owns them.
 func newClassNamesOf(insns: in List[LInsn]): Map[String, Bool] {
   val res: Map[String, Bool] = newMap()
   for i in insns.toArray() {
     match i {
-      case LNew(cn) -> res.add(cn, true)
+      case LNew(cn) -> if contains(cn, "$Lambda$") { res.add(cn, true) }
       case _ -> ()
     }
   }
