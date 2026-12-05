@@ -8986,10 +8986,9 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
 }
 
-/// The IR name of the instance of a generic function a TIR call names, which the AST path instantiates
-/// on demand (`ensureFnInst`): `fsym` is looked up among the bundle's instances, its type arguments are
-/// laid out as the AST path would lay them out, and the instantiation is registered under the
-/// symbol.  False when `fsym` is no instance of a generic function the code generator holds, or an
+/// The IR name of the instance of a generic function a TIR call names, which is instantiated
+/// on demand: `fsym` is looked up among the bundle's instances, its type arguments are laid out as `tirInstArg`
+/// lays them out, and the instantiation is registered under the symbol.  False when `fsym` is no instance of a generic function the code generator holds, or an
 /// argument is outside what `LlvmTir.tirInstArgN` covers.
 /// False, after a trace line naming the check of `instantiateTirFnInst` that refused symbol `fsym`.
 func tirInstMiss(fsym: in Int, why: in String): Bool {
@@ -9161,7 +9160,7 @@ func instantiateTirBody(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int, decl: i
 }
 
 /// The member of an instance of a generic protected type (`Pkg::Store::hit[Int](...)`), which the AST path lowers as the
-/// generic pair `Type.m` (lock, call, unlock) and `Type.m.__inner` through `ensureFnInst` (D176, D922).  The symbol takes
+/// generic pair `Type.m` (lock, call, unlock) and `Type.m.__inner` (D176, D922).  The symbol takes
 /// the wrapper's IR name; the TIR body is lowered once per instance as the `__inner` function, and the wrapper is the one
 /// `registerProtectedMethods` builds for a non-generic type, over the instance's layout.  Both are recorded in
 /// `fnInstCache`, so an AST call site of the same instance reuses them.  False when the type is not a generic protected
