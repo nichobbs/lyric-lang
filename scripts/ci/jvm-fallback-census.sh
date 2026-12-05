@@ -93,11 +93,16 @@ family() {
     | sort -rn)"
   if [ -z "$bundled" ]; then echo "none"; else echo "$bundled"; fi
 
-  fns="$(cut -f2- "$file" | grep -E '^    (bundled )?fallback fn ' | norm | sort | uniq -c | sort -rn | head -200)"
-  if [ -n "$fns" ]; then
+  allfns="$(cut -f2- "$file" | grep -E '^    (bundled )?fallback fn ' | norm | sort | uniq -c | sort -rn)"
+  if [ -n "$allfns" ]; then
     echo
-    echo "## Functions on the AST path (first 200; needs LYRIC_JVM_VIA_TIR_TRACE=1)"
-    echo "$fns"
+    total="$(printf '%s\n' "$allfns" | wc -l)"
+    if [ "$total" -gt 200 ]; then
+      echo "## Functions on the AST path (the 200 most frequent of $total)"
+    else
+      echo "## Functions on the AST path ($total)"
+    fi
+    printf '%s\n' "$allfns" | head -200
   fi
 } > "$out"
 

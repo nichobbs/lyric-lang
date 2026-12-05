@@ -552,9 +552,10 @@ pub func reportCensus(label: in String, lines: in List[String]) {
     for line in lines {
       text = text + label + "\t" + line + "\n"
     }
-    match File.writeText(base + "." + toString(Time.nowEpochMillis()) + "." + tag, text) {
+    val file = base + "." + toString(Time.nowEpochMillis()) + "." + tag
+    match File.writeText(file, text) {
       case Ok(_) -> ()
-      case Err(_) -> ()
+      case Err(_) -> Console.error("warning: the JVM TIR census could not be written to " + file)
     }
   }
 }
@@ -6701,8 +6702,10 @@ func executorJvm(): JvmType {
   JRef(className = "java/util/concurrent/ExecutorService")
 }
 
-/// The finalizer's code: its body, or the close of a scope's executor.
-func emitFinBody(c: in LCtx, f: in Fin): Unit {
+/// The finalizer's code: its body, or the close of a scope's executor.  On the exception path (`exceptional`) a scope does
+/// not wait for its unfinished tasks: `shutdownNow` interrupts them and the exception goes on at once (#5569), where
+/// `close` would join a task that never ends.
+func emitFinBody(c: in LCtx, f: in Fin, exceptional: in Bool): Unit {
   match f.body {
     case Some(b) -> {
       lowerExpr(c, b)
@@ -6710,16 +6713,30 @@ func emitFinBody(c: in LCtx, f: in Fin): Unit {
     }
     case None -> {
       emitLoad(c, f.execSlot, executorJvm())
-      emit(
-        c,
-        LInvokeinterface(
-          owner = "java/util/concurrent/ExecutorService",
-          name = "close",
-          params = newList(),
-          ret = JVoid,
-          argCount = 1
+      if exceptional {
+        emit(
+          c,
+          LInvokeinterface(
+            owner = "java/util/concurrent/ExecutorService",
+            name = "shutdownNow",
+            params = newList(),
+            ret = JRef(className = "java/util/List"),
+            argCount = 1
+          )
         )
-      )
+        emit(c, LPop)
+      } else {
+        emit(
+          c,
+          LInvokeinterface(
+            owner = "java/util/concurrent/ExecutorService",
+            name = "close",
+            params = newList(),
+            ret = JVoid,
+            argCount = 1
+          )
+        )
+      }
     }
   }
 }
@@ -6739,7 +6756,7 @@ func runFin(c: in LCtx, i: in Int, reopen: in Bool): Unit {
     stash.add(c.fins[i])
     c.fins.removeAt(i)
   }
-  emitFinBody(c, f)
+  emitFinBody(c, f, false)
   for x in stash {
     c.fins.add(x)
   }
@@ -6836,7 +6853,7 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
     emit(c, LLabel(name = handlerL))
     val ex = allocTemp(c, throwable)
     emitStore(c, ex, throwable)
-    emitFinBody(c, f)
+    emitFinBody(c, f, true)
     emitLoad(c, ex, throwable)
     emit(c, LAthrow)
   }
