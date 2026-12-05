@@ -97,6 +97,7 @@ pub record TirTokens {
   ilistCast: Int
   icollGetCount: Int
   ilistGetItem: Int
+  ilistClear: Int = 0
   /// The TypeSpec tokens of `T[]` for the element types of a slice array, in the order of `arraySpecIndex`.
   arraySpecs: List[Int]
 }
@@ -881,6 +882,16 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
+    case TTuple(els) -> {
+      val tys: List[MsilType] = newList()
+      for el in els {
+        match msilTyOf(env, el) {
+          case Some(m) -> tys.add(m)
+          case None -> return None
+        }
+      }
+      Some(value = MTuple(elems = tys))
+    }
     case TSlice(_) -> match sliceElemTy(env, t) {
       case Some(el) -> Some(value = MArray(elemTy = el))
       case None -> match sliceListElemTy(env, t) {
@@ -1614,6 +1625,31 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case _ -> ()
     }
   }
+  // `==` and `!=` on a union of the unit are structural: `Object.Equals` over the `Equals` override every case class carries, as
+  // the AST lowering compares them (D1136).
+  val isUnion = match vals[0].ty {
+    case TNamed(sym, targs) -> targs.count == 0 and isSome(unionClassOf(c.env, sym.id))
+    case _ -> false
+  }
+  if isUnion and tyEq(vals[0].ty, vals[1].ty) {
+    match op {
+      case IoEq -> {
+        lowerExpr(c, vals[0])
+        lowerExprAhead(c, vals[1], 1)
+        emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+        return
+      }
+      case IoNeq -> {
+        lowerExpr(c, vals[0])
+        lowerExprAhead(c, vals[1], 1)
+        emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+        return
+      }
+      case _ -> ()
+    }
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   if not tyEq(vals[0].ty, vals[1].ty) {
     fail(c, "an operator on operands of different types")
@@ -1829,6 +1865,12 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     lowerExpr(c, vals[0])
     lowerElem(c, el, vals[1], 1)
     emit(c, MListOp(op = LoContains, elemTy = el))
+    return true
+  }
+  if m == "clear" and vals.count == 1 and c.env.tokens.ilistClear != 0 {
+    lowerExpr(c, vals[0])
+    emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+    emit(c, MCallvirt(methodToken = c.env.tokens.ilistClear))
     return true
   }
   if m == "removeAt" and vals.count == 2 {
@@ -2570,20 +2612,22 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
       }
-      match e.ty {
-        case TNever -> {
-          fail(c, "a call that never returns")
-          return
-        }
-        case _ -> ()
-      }
+      val neverReturns = isNever(e.ty)
       val known = match mapGet(c.env.callees, sym.id) {
         case Some(cl) -> Some(value = cl)
         case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
       }
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
-        case Some(cl) -> lowerKnownCall(c, e, cl, args)
+        case Some(cl) -> {
+          lowerKnownCall(c, e, cl, args)
+          // A call that never returns ends the path: the `throw` after it is never reached, and gives the code after it the
+          // empty stack a join point needs.
+          if neverReturns {
+            emit(c, MLdNull)
+            emit(c, MThrow)
+          }
+        }
       }
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
@@ -2617,8 +2661,20 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     case HMMethod -> if member.isStatic { 0 } else { 1 }
     case HMConstructor -> 2
     case HMPropertyGet -> if member.isStatic { 4 } else { 3 }
+    case HMFieldGet -> {
+      fail(c, "a read of a host field")
+      return
+    }
+    case HMFieldSet -> {
+      fail(c, "a write of a host field")
+      return
+    }
+    case HMPropertySet -> {
+      fail(c, "a write of a host property")
+      return
+    }
     case _ -> {
-      fail(c, "a host member of this kind")
+      fail(c, "a host indexer")
       return
     }
   }
@@ -2728,6 +2784,7 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     case MClass(_) -> ()
     case MObject -> ()
     case MArray(_) -> ()
+    case MTuple(_) -> ()
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
@@ -2744,6 +2801,7 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MByte -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemByte))
     case MString -> emit(c, MCastclass(typeToken = c.env.tokens.elemString))
     case MClass(cn) -> emit(c, MCastclassByName(className = cn))
+    case MTuple(_) -> emit(c, MCastclassByName(className = tupleClassFqn()))
     case MObject -> ()
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
     // coercions read: it is not cast to `T[]` here.
@@ -2988,6 +3046,26 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   emit(c, MNewobj(ctorToken = ctor))
 }
 
+/// The name of a conversion kind, for the fallback report.
+func convKindName(kind: in ConvKind): String {
+  match kind {
+    case CvWiden(_) -> "CvWiden"
+    case CvWrapDistinct(_) -> "CvWrapDistinct"
+    case CvUnwrapDistinct(_) -> "CvUnwrapDistinct"
+    case CvRangeCheck -> "CvRangeCheck"
+    case CvUnrefine -> "CvUnrefine"
+    case CvUpcast(_) -> "CvUpcast"
+    case CvBoxToHost(_) -> "CvBoxToHost"
+    case CvFromHost -> "CvFromHost"
+    case CvToSlice -> "CvToSlice"
+    case CvToList -> "CvToList"
+    case CvLiftNullable -> "CvLiftNullable"
+    case CvFromNever -> "CvFromNever"
+    case CvCovariant -> "CvCovariant"
+    case _ -> "another kind"
+  }
+}
+
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
   match kind {
     case CvWiden(to) -> {
@@ -3020,7 +3098,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "an upcast of " + showTy(c, inner.ty))
       }
     }
-    case _ -> fail(c, "a conversion")
+    case _ -> fail(c, "a conversion: " + convKindName(kind))
   }
 }
 
@@ -3532,6 +3610,36 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         }
       }
     }
+    case TpTuple(elems) -> {
+      val tys = match t {
+        case MTuple(tys) -> tys
+        case _ -> {
+          fail(c, "a tuple pattern on " + showTy(c, pat.ty))
+          return
+        }
+      }
+      if tys.count != elems.count {
+        fail(c, "a tuple pattern whose arity is not its type's")
+        return
+      }
+      var i = 0
+      for sub in elems {
+        match sub.kind {
+          case TpWild -> ()
+          case _ -> {
+            val fslot = newLocal(c, tys[i])
+            emit(c, MLdloc(slot = slot))
+            emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+            emit(c, MLdcI4(v = i))
+            emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
+            emitUnboxFromErased(c, tys[i])
+            emit(c, MStloc(slot = fslot))
+            lowerPatTest(c, sub, fslot, tys[i], onFail)
+          }
+        }
+        i = i + 1
+      }
+    }
     case TpOr(alts) -> {
       val okL = freshLabel(c)
       var i = 0
@@ -3554,6 +3662,31 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       c.dead[0] = false
     }
     case _ -> fail(c, "a pattern of this kind")
+  }
+}
+
+/// Whether the pattern matches every value of its type, so a `let` can destructure with it and no failure branch is taken.
+func irrefutable(p: in TPat): Bool {
+  match p.kind {
+    case TpWild -> true
+    case TpBind(_, inner) -> match inner { case Some(ip) -> irrefutable(ip); case None -> true }
+    case TpTuple(elems) -> {
+      for x in elems {
+        if not irrefutable(x) {
+          return false
+        }
+      }
+      true
+    }
+    case TpRecord(_, fields) -> {
+      for f in fields {
+        if not irrefutable(f.pat) {
+          return false
+        }
+      }
+      true
+    }
+    case _ -> false
   }
 }
 
@@ -4193,7 +4326,27 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           val ix = declareLocal(c, decl.id, mt)
           emit(c, MStloc(slot = ix))
         }
-        case _ -> fail(c, "a destructuring let")
+        case _ -> {
+          // An irrefutable tuple or record pattern: the initializer into a local, then the pattern's bindings.
+          if not irrefutable(pat) {
+            fail(c, "a destructuring let")
+            return
+          }
+          val mt = match msilTyOf(c.env, init.ty) {
+            case Some(t) -> t
+            case None -> {
+              fail(c, "a destructuring let of type " + showTy(c, init.ty))
+              return
+            }
+          }
+          val tmp = newLocal(c, mt)
+          lowerExpr(c, init)
+          if isDead(c) {
+            return
+          }
+          emit(c, MStloc(slot = tmp))
+          lowerPatTest(c, pat, tmp, mt, freshLabel(c))
+        }
       }
     }
     case TsVar(decl, init) -> {
@@ -4972,6 +5125,38 @@ func lowerSliceLit(c: in LCtx, el: in MsilType, elems: in List[TExpr]): Unit {
   }
 }
 
+/// A tuple is the AST lowering's `Lyric.Internal.LyricTuple`, a `List<object>` holding each element boxed (D1136).
+func lowerTuple(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
+  match msilTyOf(c.env, e.ty) {
+    case Some(MTuple(tys)) -> {
+      if tys.count != elems.count {
+        fail(c, "a tuple whose arity is not its type's")
+        return
+      }
+      emit(c, MNewobjByName(className = tupleClassFqn()))
+      var i = 0
+      for v in elems {
+        match msilTyOf(c.env, v.ty) {
+          case Some(t) -> if t != tys[i] { fail(c, "a tuple element whose type is not the tuple's"); return }
+          case None -> {
+            fail(c, "a tuple element of type " + showTy(c, v.ty))
+            return
+          }
+        }
+        emit(c, MDup)
+        lowerExprAhead(c, v, 2)
+        emitBoxForErased(c, tys[i])
+        emit(c, MListOp(op = LoAdd, elemTy = MObject))
+        i = i + 1
+      }
+    }
+    case _ -> fail(c, "a tuple of type " + showTy(c, e.ty))
+  }
+}
+
+/// The class of a tuple value (`buildTupleClassMsil`).
+func tupleClassFqn(): String = "Lyric.Internal.LyricTuple"
+
 func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
   match e.ty {
     case TSlice(_) -> match sliceElemTy(c.env, e.ty) {
@@ -5113,6 +5298,27 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       lowerExprAhead(c, idx, 1)
       emit(c, MListOp(op = LoGetItem, elemTy = el))
     }
+    case IkMap -> {
+      val kv = match mapTys(c.env, recv.ty) {
+        case Some(kv) -> kv
+        case None -> {
+          fail(c, "an index of " + showTy(c, recv.ty))
+          return
+        }
+      }
+      match msilTyOf(c.env, e.ty) {
+        case Some(t) -> if t != kv[1] { fail(c, "a map element read whose type is not the map's"); return }
+        case None -> {
+          fail(c, "a map element read of type " + showTy(c, e.ty))
+          return
+        }
+      }
+      lowerExpr(c, recv)
+      lowerElem(c, kv[0], idx, 1)
+      emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
+    }
+    case IkString -> fail(c, "an index of a String")
+    case IkArray -> fail(c, "an index of an array")
     case _ -> fail(c, "an index of this kind")
   }
 }
@@ -5193,7 +5399,7 @@ func lowerForSlice(
 ): Unit {
   val arrSlot = newLocal(c, if listBacked { MObject } else { MArray(elemTy = el) })
   val idx = newLocal(c, MInt)
-  val cnt = newLocal(c, MInt)
+  val cnt = if listBacked { newLocal(c, MInt) } else { 0 - 1 }
   lowerExpr(c, iter)
   if listBacked {
     emit(c, MStloc(slot = arrSlot))
@@ -5289,6 +5495,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
     case XListLit(elems) -> lowerListLit(c, e, elems)
+    case XTuple(elems) -> lowerTuple(c, e, elems)
     case XIndex(recv, idx, how) -> lowerIndex(c, e, recv, idx, how)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XGlobal(sym, typeArgs) -> lowerGlobal(c, e, sym, typeArgs)
