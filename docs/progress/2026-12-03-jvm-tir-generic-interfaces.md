@@ -1,0 +1,3 @@
+# JVM: a call through a generic interface lowers from TIR (D1023)
+
+A parameter, local or result of a generic interface (`Source[Int]`) and a call of one of its methods no longer keep a function on the AST path under `--via-tir`: the value is an `Object`, the receiver is cast to the interface class, and the erased result is unerased by the erasure pass at the call. `scripts/ci/jvm-via-tir/geniface.l` (6 of 6 lowered, same output as the AST path) covers `Source[Int]` and `Source[String]`, a generic function over `Source[T]` and a repeated call. A generic method of an interface and a generic interface of another package still fall back.

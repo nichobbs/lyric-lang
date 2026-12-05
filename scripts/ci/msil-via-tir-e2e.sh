@@ -164,3 +164,8 @@ for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test;
 done
 # A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
 check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
+# `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function and
+# stays on the AST path.
+check_fallbacks asyncs '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n' 'an await outside an async state machine'
+# Loops wholly inside `finally` and `defer` bodies keep their `break`/`continue` as branches inside the handler (D1080).
+check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
