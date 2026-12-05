@@ -170,8 +170,7 @@ check_fixture contracts "3 of 3" '5\n10\n0\n4\nexit 134\n'
 # `out` and `inout` parameters (a managed pointer read with `ldind`, written with `stind`) and arguments that are locals, parameters
 # and record fields (`ldloca`, `ldarga`, `ldflda`) (D978).
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
-# `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function and
-# stays on the AST path.
+# `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).
 check_fixture asyncs "11 of 11" '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n'
 # try/catch/finally and defer inside async funcs (D1088): an await after a `defer` re-enters its region through the region's own
 # dispatch, and the deferred block runs once, at the end.
@@ -180,3 +179,5 @@ check_fixture asyncs_region "10 of 10" '5\n0\nfinally ran\n3\nafter first await\
 check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 8\n0\nfell off\n30\nsecond declared\nfirst declared\n4\n204\ninner 1\ninner 2\nouter\n2000\ncleanup after panic\ncaught the panic\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
 check_fixture spawns "12 of 12" '14\n11\nhey!\nspawned\n42\n22\n18\nblocking\n16\nmain!\nexit 0\n'
+# Loops wholly inside `finally` and `defer` bodies keep their `break`/`continue` as branches inside the handler (D1080).
+check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
