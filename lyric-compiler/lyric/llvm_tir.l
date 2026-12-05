@@ -31,32 +31,10 @@ import Lyric.Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Walk as TirWalk
 
-/// Whether the TIR lowering is on: it is the default (docs/70 phase 4a, D859), each function it does not cover
-/// staying on the AST path; `lyric build --target native --no-via-tir` or `LYRIC_NATIVE_VIA_TIR=0` turns it off
-/// for the build (the baseline of the typed-IR tests, and a bisection aid).
-pub func viaTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_NATIVE_VIA_TIR", "") != "0"
-}
-
 /// Whether the census is printed after the build: `--via-tir` (`LYRIC_NATIVE_VIA_TIR=1`) or the trace asks for it;
-/// the default build keeps stderr as quiet as the AST path did.
+/// the default build keeps stderr quiet.
 pub func tirCensusRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_NATIVE_VIA_TIR", "") == "1" or tirTraceRequested()
-}
-
-/// `LYRIC_NATIVE_TIR_SKIP=a,b`: the functions (bare names) that stay on the AST path, for
-/// bisecting a miscompile of the TIR lowering without rebuilding the compiler.
-pub func tirSkipped(name: in String): Bool {
-  val raw = Environment.getVarOrDefault("LYRIC_NATIVE_TIR_SKIP", "")
-  if raw.length == 0 {
-    return false
-  }
-  for part in Str.split(raw, ",") {
-    if part == name {
-      return true
-    }
-  }
-  false
 }
 
 /// `LYRIC_NATIVE_TIR_TRACE=1` lists the functions lowered from TIR after the census.
@@ -473,6 +451,11 @@ pub record TirLowerEnv {
   ifaces: Map[Int, TirIfaceLayout] = newMap()
   ifaceMethods: Map[Int, TirIfaceMethodRef] = newMap()
   ifaceVts: Map[String, String] = newMap()
+  /// The member of a non-generic `impl` that implements an interface method, keyed
+  /// `<implementing type symbol>|<interface symbol>|<method name>`: a call whose receiver is that concrete type
+  /// upcast for the call binds to it directly when an argument is passed by reference (the cell protocol of a call
+  /// through an interface value needs an interface-typed place).
+  implDirect: Map[String, Int] = newMap()
   /// The protected members (by function symbol) that wake the entries waiting on a `when:` barrier at every exit:
   /// each member of a type that has a barrier member.
   notifyFns: Map[Int, Bool] = newMap()
@@ -1419,17 +1402,19 @@ func nativePtrType(env: in TirLowerEnv, h: in HostTypeRef): Option[NType] {
     return None
   }
   match tyToN(env, h.args[0]) {
-    case Some(inner) -> match inner {
-      case NVoid -> None
-      case NPtr(_) -> if isRefN(inner) and not isStringN(inner) {
-        None
-      } else {
-        Some(value = NPtr(pointee = inner))
-      }
-      case NStruct(_, _) -> Some(value = NPtr(pointee = inner))
-      case _ -> if isScalarN(inner) { Some(value = NPtr(pointee = inner)) } else { None }
-    }
+    case Some(inner) -> tirNativePtrOf(inner)
     case None -> None
+  }
+}
+
+/// `NativePtr[T]` over an element of layout `inner`: the pointer to it, when `inner` is a scalar, a struct or a pointer
+/// that is not a counted reference.
+pub func tirNativePtrOf(inner: in NType): Option[NType] {
+  match inner {
+    case NVoid -> None
+    case NPtr(_) -> if isRefN(inner) and not isStringN(inner) { None } else { Some(value = NPtr(pointee = inner)) }
+    case NStruct(_, _) -> Some(value = NPtr(pointee = inner))
+    case _ -> if isScalarN(inner) { Some(value = NPtr(pointee = inner)) } else { None }
   }
 }
 
@@ -3027,6 +3012,18 @@ func fnPtrAsFieldPtr(c: in LCtx, lay: in TirRecLayout, i: in Int, v: in Val): Va
       }
       case _ -> v
     }
+    // A `NativePtr[T]` field the layout erases to `i8*` (a pointer to a record that embeds itself, which the layout
+    // cannot name) takes the typed pointer as the same address.
+    case NPtr(_) -> match lay.fieldTys[i] {
+      case NPtr(NI8) -> if nTypeToIrString(v.ty) != nTypeToIrString(lay.fieldTys[i]) {
+        val d = tmp(c)
+        c.insns.add(NBitcast(dest = d, fromTy = v.ty, value = v.value, toTy = lay.fieldTys[i]))
+        Val(ty = lay.fieldTys[i], value = NLocal(name = d))
+      } else {
+        v
+      }
+      case _ -> v
+    }
     case _ -> v
   }
 }
@@ -4247,6 +4244,15 @@ func placeWritesLocal(p: in TPlace, id: in Int): Bool {
   }
 }
 
+/// Whether `p` is the local `id` itself.  A captured local passed by reference is the lambda body's own refusal
+/// (`byRefArg`: N0024 at the argument), not a reason to refuse the lambda before its body is lowered.
+func placeIsLocal(p: in TPlace, id: in Int): Bool {
+  match p.kind {
+    case PlLocal(l) -> l.id == id
+    case _ -> false
+  }
+}
+
 /// The symbols a body calls directly (`Callee.Direct`), nested lambdas included.
 pub func tirDirectCalleeIds(body: in TExpr): List[Int] {
   val ids: List[Int] = newList()
@@ -4281,12 +4287,12 @@ func lambdaWritesLocal(body: in TExpr, id: in Int): Bool {
           for a in args {
             match a {
               case TArgOut(pl) -> {
-                if placeWritesLocal(pl, id) {
+                if placeWritesLocal(pl, id) and not placeIsLocal(pl, id) {
                   hit.add(true)
                 }
               }
               case TArgInout(pl) -> {
-                if placeWritesLocal(pl, id) {
+                if placeWritesLocal(pl, id) and not placeIsLocal(pl, id) {
                   hit.add(true)
                 }
               }
@@ -5888,6 +5894,8 @@ func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty)
   val structural = match el {
     case TNamed(sym, targs) -> targs.count == 0 and
       (c.env.unions.containsKey(sym.id) or c.env.recs.containsKey(sym.id))
+    // A tuple is a record of its elements, compared field by field.
+    case TTuple(_) -> true
     case _ -> false
   }
   if not (isScalarN(elN) or isStringN(elN) or structural) or not tyLowers(c.env, ins[0].ty) {
@@ -6621,15 +6629,70 @@ func lowerBufferSetInList(
   unitVal()
 }
 
-/// The buffer built-ins: `buffer.length`, `withPointer` and `withMutPointer`.  The receiver is `ins[0]`.
-/// `Std.Buffer`'s bridges to the list that represents a buffer elsewhere (`list.__lyric_buffer_from_list()`,
-/// `b.__lyric_buffer_as_list()`) never reach here: the contract pass rewrites them before TIR is built.
+/// `list.__lyric_buffer_from_list()` (`Std.Buffer`, the one place a buffer is made from a list): a fresh buffer holding
+/// a copy of the list's elements.
+func lowerBufferFromList(c: in LCtx, list: in TExpr, rty: in Ty): Val {
+  val en = match bufferElemN(c, rty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a buffer of " + renderTy(rty))
+  }
+  val bty = match tyToN(c.env, rty) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a buffer of " + renderTy(rty))
+  }
+  val l = borrow(c, lowerExpr(c, list))
+  val n = callRt(c, "lyric_list_len", NI64, arg1(i8ptr(), listAsI8(c, l)))
+  val size = tmp(c)
+  c.insns.add(NSizeOf(dest = size, ty = en))
+  val nArgs: List[NArg] = newList()
+  nArgs.add(NArg(ty = NI64, value = n))
+  nArgs.add(NArg(ty = NI64, value = NLocal(name = size)))
+  val raw = callRt(c, "lyric_buffer_new", i8ptr(), nArgs)
+  val bufName = tmp(c)
+  c.insns.add(NBitcast(dest = bufName, fromTy = i8ptr(), value = raw, toTy = bty))
+  val buf = NLocal(name = bufName)
+  val slotName = "bfl" + toString(c.ticker.count + 1) + ".i"
+  c.ticker.add(0)
+  c.allocas.add(NAlloca(dest = slotName, ty = NI64))
+  c.insns.add(NStore(ty = NI64, value = NLitInt(v = 0i64, ty = NI64), ptr = NLocal(name = slotName)))
+  val condL = newLabel(c, "bfl.cond")
+  val bodyL = newLabel(c, "bfl.body")
+  val endL = newLabel(c, "bfl.end")
+  c.insns.add(NBr(label = condL))
+  startBlock(c, condL)
+  val cur = tmp(c)
+  c.insns.add(NLoad(dest = cur, ty = NI64, ptr = NLocal(name = slotName)))
+  val ok = icmpV(c, ISlt, NI64, NLocal(name = cur), n)
+  c.insns.add(NCondBr(cond = ok, thenLabel = bodyL, elseLabel = endL))
+  startBlock(c, bodyL)
+  pushTemps(c)
+  val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = cur)))
+  val ev = fromSlot(c, slot, en)
+  val addr = bufferElemAddr(c, bty, buf, NLocal(name = cur))
+  c.insns.add(NStore(ty = en, value = ev.value, ptr = addr))
+  popTemps(c)
+  val next = tmp(c)
+  c.insns.add(NAdd(dest = next, ty = NI64, a = NLocal(name = cur), b = NLitInt(v = 1i64, ty = NI64)))
+  c.insns.add(NStore(ty = NI64, value = NLocal(name = next), ptr = NLocal(name = slotName)))
+  c.insns.add(NBr(label = condL))
+  startBlock(c, endL)
+  Val(ty = bty, value = buf, owned = true)
+}
+
+/// The buffer built-ins: `buffer.length`, `withPointer`, `withMutPointer` and `Std.Buffer`'s bridges to the list that
+/// represents a buffer elsewhere (`list.__lyric_buffer_from_list()`, `b.__lyric_buffer_as_list()`).  The receiver is `ins[0]`.
 func lowerBufferBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
   if (name == "withPointer" or name == "withMutPointer") and ins.count == 2 and isBufferTy(ins[0].ty) {
     return Some(value = lowerBufferPointerCall(c, name == "withMutPointer", ins[0], ins[1], rty))
   }
   if ins.count != 1 {
     return None
+  }
+  if Str.endsWith(name, "__lyric_buffer_from_list") {
+    return Some(value = lowerBufferFromList(c, ins[0], rty))
+  }
+  if Str.endsWith(name, "__lyric_buffer_as_list") {
+    return Some(value = lowerBufferToSlice(c, ins[0], rty))
   }
   if name == "buffer.length" {
     val bty = match tyToN(c.env, ins[0].ty) {
@@ -7802,10 +7865,67 @@ func refuseVia(c: in LCtx, hard: in Bool, code: in String, sp: in Lex.Span, why:
   }
 }
 
+record DirectCall {
+  callee: Callee
+  args: List[TArg]
+}
+
+/// A call through an interface method on a concrete receiver upcast for the call, with an argument passed by
+/// reference: the call to the implementing member of the `impl`, the receiver unwrapped from the upcast.
+func devirtualised(c: in LCtx, method: in SymbolId, args: in List[TArg]): Option[DirectCall] {
+  var byRef = false
+  for a in args {
+    match a {
+      case TArgIn(_) -> ()
+      case _ -> {
+        byRef = true
+      }
+    }
+  }
+  if not byRef {
+    return None
+  }
+  val mr = match mapGet(c.env.ifaceMethods, method.id) { case Some(x) -> x; case None -> return None }
+  val il = match mapGet(c.env.ifaces, mr.ifaceId) { case Some(x) -> x; case None -> return None }
+  if mr.slot < 0 or mr.slot >= il.methods.count {
+    return None
+  }
+  val inner = match args[0] {
+    case TArgIn(v) -> match v.kind {
+      case XConvert(kind, i) -> match kind {
+        case CvUpcast(_) -> i
+        case _ -> return None
+      }
+      case _ -> return None
+    }
+    case _ -> return None
+  }
+  val tsym = match inner.ty {
+    case TNamed(sym, targs) -> if targs.count == 0 { sym.id } else { return None }
+    case _ -> return None
+  }
+  val key = toString(tsym) + "|" + toString(mr.ifaceId) + "|" + il.methods[mr.slot].name
+  val member = match mapGet(c.env.implDirect, key) { case Some(m) -> m; case None -> return None }
+  val rest: List[TArg] = newList()
+  rest.add(TArgIn(value = inner))
+  var i = 1
+  while i < args.count {
+    rest.add(args[i])
+    i = i + 1
+  }
+  Some(value = DirectCall(callee = Direct(sym = SymbolId(id = member), typeArgs = newList()), args = rest))
+}
+
 /// A call of a plain interface method: the erased object and the vtable come out of the box, the
 /// vtable slot holds the method, which takes the object as `i8*` and then the arguments.
 func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List[Ty], args: in List[TArg]): Val {
   val viaIface = recvIsIfaceValue(args)
+  if not viaIface and args.count > 1 and targs.count == 0 {
+    match devirtualised(c, method, args) {
+      case Some(direct) -> return lowerCall(c, e, direct.callee, direct.args)
+      case None -> ()
+    }
+  }
   val mr = match mapGet(c.env.ifaceMethods, method.id) {
     case Some(x) -> x
     case None -> return unsupported(c, "an interface method with no slot")
@@ -9623,7 +9743,12 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     return fallback(fn.sym, "a generic function")
   }
   if fn.isGenerator {
-    return fallback(fn.sym, "a generator")
+    val why = if fn.isAsync {
+      "N0099: async generators ('yield' inside an 'async func') are not yet supported for --target native. Use --target dotnet or --target jvm for async generators."
+    } else {
+      "N0099: generators ('yield') are not yet supported for --target native. Use --target dotnet or --target jvm for generators."
+    }
+    return Err(error = TirFallback(sym = fn.sym, reason = why, hard = true))
   }
   if (fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0) and not env.contractsElaborated {
     return fallback(fn.sym, "contracts that the contract pass has not elaborated")

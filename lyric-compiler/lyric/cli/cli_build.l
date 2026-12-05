@@ -1498,19 +1498,19 @@ func cmdBuild(argv: in slice[String]): Int {
       sawStandaloneFlag = true
       i += 1
     } else if arg == "--via-tir" {
-      // docs/70 phase 4a (D520): the native backend lowers the functions TIR covers from
-      // TIR and reports every function that stays on the AST path; the backend reads the
-      // same switch from LYRIC_NATIVE_VIA_TIR.
+      // docs/70 phase 4a (D520): the native backend prints the census of the functions it lowered from
+      // TIR after the build; it reads the same switch from LYRIC_NATIVE_VIA_TIR.  The JVM and .NET backends
+      // lower from TIR where they can.
       sawViaTir = true
       Environment.setVar("LYRIC_NATIVE_VIA_TIR", "1")
       Environment.setVar("LYRIC_JVM_VIA_TIR", "1")
       Environment.setVar("LYRIC_MSIL_VIA_TIR", "1")
       i += 1
     } else if arg == "--no-via-tir" {
-      // The AST lowering for every function: the comparison baseline of the typed-IR tests and the way
-      // to bisect a miscompile of the typed-IR lowering; LYRIC_NATIVE_VIA_TIR=0 does the same.
+      // The AST lowering for every function of the JVM and .NET backends: the comparison baseline of their typed-IR
+      // tests and the way to bisect a miscompile of the typed-IR lowering.  The native backend has only the typed-IR
+      // lowering, so the flag does not change a native build.
       sawViaTir = true
-      Environment.setVar("LYRIC_NATIVE_VIA_TIR", "0")
       Environment.setVar("LYRIC_JVM_VIA_TIR", "0")
       Environment.setVar("LYRIC_MSIL_VIA_TIR", "0")
       i += 1
