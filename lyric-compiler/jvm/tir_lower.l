@@ -5230,7 +5230,12 @@ func lowerListCompound(
   emitLoad(c, idxSlot, JInt)
   listCall(c, "get", [JInt], objectJvm())
   emitUnerase(c, el)
-  lowerCompoundOp(c, place.ty, op, value)
+  // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
+  val operand = match value.kind {
+    case XConvert(CvErase, inner) -> inner
+    case _ -> value
+  }
+  lowerCompoundOp(c, place.ty, op, operand)
   match boxOf(el) {
     case Some(b) -> emit(c, b)
     case None -> ()
