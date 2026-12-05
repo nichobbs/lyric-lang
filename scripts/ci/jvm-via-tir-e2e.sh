@@ -134,6 +134,8 @@ check_fixture cbinding "2 of 2" '42\n'
 check_fixture hostiter "6 of 6" 'xyz\na/b/c/\na/b\na!b?\n10000000014\n'
 # A wire's generated factory: `bootstrap(provided...)` and the accessor of an exposed binding (D1132).
 check_fixture wires "3 of 3" 'LOG\nDEBUG\n'
+# A Byte captured by a closure, `m[k] op= v` on a Map, a type-test pattern and Std.Environment.args (D1128).
+check_fixture morelower "5 of 5" '251\n252\n16\n5000000007\n7\n0\n'
 # A lambda passed to a host functional interface (D1126).
 check_fixture hostlambda "5 of 5" '7\n35\nran\nran\n321\nabc!\n'
 # A `match` whose arms all return, one through a `try` (D1117).
