@@ -1229,6 +1229,23 @@ func noHostMember(): Option[TirLower.TirHostMember] {
   None
 }
 
+/// A public field of the host class `fqn` as the JDK metadata gives it, looked up on the class and its superclasses.
+func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Option[TirLower.TirHostField] {
+  match loadClass(autoFfi, fqn) {
+    case None -> None
+    case Some(ci) -> match findHostField(autoFfi, ci, name) {
+      case None -> None
+      case Some(f) -> Some(
+        value = TirLower.TirHostField(
+          owner = ci.binaryName,
+          ty = descStrToJvmType(f.descriptor),
+          isStatic = f.isStatic
+        )
+      )
+    }
+  }
+}
+
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
 /// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
 func tirEnvOfPackage(
@@ -1343,7 +1360,8 @@ func tirEnvOfPackage(
           }
         }
       }
-    }
+    },
+    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }
@@ -7708,6 +7726,10 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
             if not into.containsKey(decl.name) {
               into.add(decl.name, pkgDotted + "." + decl.name)
             }
+            // Keyed by the package as well, so the TIR lowering can tell that a class is an interface (D993).
+            if not into.containsKey("~ifaceK~" + pkgDotted + "." + decl.name) {
+              into.add("~ifaceK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
+            }
           }
           // A generic interface erases in every signature (a bare reference to one is `Object`),
           // so it is not seeded under its bare name; `impl Holder[Int] for X` finds its class
@@ -7743,6 +7765,10 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         // cross-package, but the TYPE name itself never resolved).
         if not into.containsKey(decl.name) {
           into.add(decl.name, pkgDotted + "." + decl.name)
+        }
+        // Synthetic keys (`~enumK~`, `~ifaceK~`, `~opaque~`) share this map with the type names: the `~` cannot start an identifier.
+        if not into.containsKey("~enumK~" + pkgDotted + "." + decl.name) {
+          into.add("~enumK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
         }
       }
       case _ -> {
@@ -8159,6 +8185,26 @@ func addSeededOpaqueClasses(externTypes: in Map[String, String], into: in Map[St
       }
     }
   }
+}
+
+// The classes of the interfaces or enums of other packages of the bundle (`~ifaceK~` / `~enumK~` keys of
+// `collectFileDeclaredTypeFqns`), as the JVM class names the TIR lowering asks about (D993).
+func seededKindClasses(
+  externTypes: in Map[String, String], marker: in String, own: in Map[String, Bool]
+): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for k in mapKeys(own) {
+    res.add(k, true)
+  }
+  for k in mapKeys(externTypes) {
+    if String.indexOfRaw(k, marker) == 0 {
+      match mapGet(externTypes, k) {
+        case Some(fqn) -> res.add(fqn.replace(".", "/"), true)
+        case None -> ()
+      }
+    }
+  }
+  res
 }
 
 // Collect every `opaque type` declaration's JVM class name into `into` (value
@@ -10219,8 +10265,8 @@ pub func codegenPackageWithSigsSeeded(
     caseFields,
     opaqueTypes,
     moduleVals,
-    ownEnumClasses(file, pkgName),
-    ownInterfaceClasses(file, pkgName),
+    seededKindClasses(externTypes, "~enumK~", ownEnumClasses(file, pkgName)),
+    seededKindClasses(externTypes, "~ifaceK~", ownInterfaceClasses(file, pkgName)),
     autoFfi
   )
 

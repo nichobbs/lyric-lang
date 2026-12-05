@@ -1,0 +1,3 @@
+# JVM: `try`/`finally` and `defer` lower from TIR (D994)
+
+A function with a `finally` or a `defer` no longer stays on the AST path under `--via-tir`. The lowering keeps a stack of open finalizers; the finalizer runs inline on the fall-off, before a `return`, `break` or `continue` that leaves its region, and in a catch-all handler that rethrows, with the exception-table range split around each inline replay so the finalizer is not protected by its own handler. `scripts/ci/jvm-via-tir/finals.l` (10 of 10 lowered, both paths print the same) covers the fall-off, early return, `break`/`continue` through a `try`, a panic through a `finally`, nested `finally` and `defer`. `scope`, `spawn` and `await` of a handle, and generic types, are still on the AST path.

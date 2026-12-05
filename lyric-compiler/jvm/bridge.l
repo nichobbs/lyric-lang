@@ -1898,7 +1898,7 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
     }
   }
   first.copy(
-    pkg = TPackage(name = first.pkg.name, symbols = syms, funcs = fns, impls = impls),
+    pkg = TPackage(name = first.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = first.pkg.vals),
     names = names,
     cases = cases
   )
@@ -1952,7 +1952,8 @@ func jvmBundleTirUnits(
   if builds.count == 0 {
     return res
   }
-  val propagated = pipePropagateTir(interner, builds).pkgs
+  val shown = pipeShowHelpersTir(interner, builds)
+  val propagated = pipePropagateTir(interner, shown.builds).pkgs
   val looped = pipeLoopsTir(pipeUnsignedTir(propagated))
   val ownPkgs: List[TirBuild.PackageBuild] = newList()
   val stdPkgs: List[TirBuild.PackageBuild] = newList()
@@ -1983,7 +1984,7 @@ func jvmBundleTirUnits(
   }
   // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
   // expression that has operands ahead of it to a local first, as it does an `await` (D1122).
-  val erased = pipeHoistAwaitsTir(pipeEraseTir(pipeMonoTirFunctionsOnly(interner, elaborated).pkgs))
+  val erased = pipeHoistAwaitsTir(pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs))
   if erased.count == 0 {
     return res
   }

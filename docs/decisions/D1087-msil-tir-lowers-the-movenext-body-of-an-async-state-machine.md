@@ -1,0 +1,16 @@
+# D1087: the MSIL TIR lowering lowers the MoveNext body of an async state machine (docs/70 phase 4c part 3)
+
+Status: accepted; shipped. The first slice of async on MSIL TIR: awaits outside protected regions.
+
+## Decision
+
+1. **The code generator keeps the class.** `synthesizeAsyncSmPhaseBMsil` still builds the state machine class, the kickoff and the MoveNext frame (the `try`/`catch`, the state `switch`, the normal-completion epilogue). Only the body between the state switch and the epilogue comes from TIR, through `Msil.TirLower.tirTryAsync`, behind the same `--via-tir` switch.
+2. **Locals live in fields across suspensions.** The body is lowered twice. The first pass saves nothing and `slotsAcrossAwaits` reads its instruction stream: a local is live across a suspension when it was stored before an await and loaded after it, or loaded anywhere in a loop (a back branch) that contains the await. The second pass makes every store to such a local also a store to its field `__l<slot>` and reloads those locals (and the parameters that are read later, from `__p<i>`) after each resume, as `emitPhaseBAwait` does for the AST path's promoted locals.
+3. **`await`** of a call is the awaiter protocol of `emitPhaseBAwait` in `Msil.TirLower.lowerAwait`: `GetAwaiter`, `IsCompleted`, on suspension the state number and the awaiter into field `__aw<n>`, `AwaitUnsafeOnCompleted`, `leave` to the suspend label; the resume label is a target of the state switch; `GetResult`. The instruction sequences that depend on runtime tokens (`GetAwaiter`, `get_IsCompleted`, `GetResult`, `initobj`, the builder call) are given to the lowering by the code generator in `TirAsyncEnv`, so the lowering stays free of `Msil.Codegen`. A callee the code generator resolves synchronously (no `Task` result) is an ordinary call.
+4. **Await hoisting runs for MSIL.** `Msil.Bridge` runs `pipeHoistAwaitsTir` (D504) after `Tir.Mono`, so every `await` evaluates on an empty stack; an `await` met with operands on the stack (`pending`) is still a fallback.
+5. **Field budget.** Pass 1 predicts the number of state-machine fields (`smFieldCountPredictions`) and every FieldDef token after the class depends on it. The TIR body is accepted only when the fields it adds fit the prediction (the class is then padded as before); otherwise the function keeps the AST lowering and is counted with the reason `more state-machine fields than Pass 1 predicted`. The awaiter fields of the AST pre-scan are not created for an accepted function.
+6. **Still on the AST path:** a `try` or `defer` in an async function, `await` inside either (#9502), `spawn`, scopes with a handle, async generators, `await` outside an async function (the blocking form), and any function whose types the TIR lowering does not cover.
+
+## Verification
+
+`scripts/ci/msil-via-tir/asyncs.l`: ten async functions (void, `Bool`/`Long`/`String` results, loops, nested `for`, branches, an early return after an await) lowered from TIR, output identical to the AST build and ilverify-clean. `make ilverify` with the switch on over the compiler/stdlib closure: 0 errors; the async self-tests (`async_sm`, `async_spawn`, `async_extern`, `async_generator`, `defer`, `task_*`) give the same pass counts on and off.

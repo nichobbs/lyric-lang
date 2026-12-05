@@ -349,10 +349,10 @@ tagging on the current contract-metadata format, accepting a format break in
    conformance suite (the `lyric-conformance` package, D604); SDK-bound
    backends live in `nichobbs/lyric-ecosystem` (D561).  Phases 0 to 2 of
    docs/71 are done and phase 4 (extraction) has shipped its first packages.
-   Left: a Ws mock in `Lyric.Testing` (#8968), conformance suites for
-   `DbConnection`/`DbTransaction` and `TranslationStore`, the search suite
-   against the in-tree Elasticsearch and Meilisearch backends, the JVM coverage
-   audit, and a real-cluster run for `lyric-search` (docs/71 section 4);
+   Phase 3 is done (the Ws mock, the Db and i18n suites, the search suite
+   against both backends over HTTP, the JVM coverage audit).  Left: a
+   real-cluster run for `lyric-search`, the registry flow for the suites, and
+   Q-ECO-002 (docs/71 section 4);
    `.new()` migration of remaining `..ctor` wrappers in lyric-mq/jobs/ws/resilience kernels
    and `_kernel/collections_host.l`.
 4. **Tooling.**  LSP: stdlib not loaded by the type check, hover/go-to on

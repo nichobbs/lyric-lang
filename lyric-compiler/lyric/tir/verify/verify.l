@@ -1344,6 +1344,12 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     requireSym(shared, NodeId(id = 0), f.sym, "function " + toString(f.sym.id))
     verifyFn(shared, f)
   }
+  // A module value's initialiser is checked as the body of a function with no parameters that returns the value's
+  // type, so it is as well formed as any body and has the declared type (D1035).
+  for v in pkg.vals {
+    requireSym(shared, NodeId(id = 0), v.sym, "module value " + v.name)
+    verifyFn(shared, moduleValAsFn(v))
+  }
   val declared: Map[Int, Bool] = newMap()
   for f in pkg.funcs {
     declared.add(f.sym.id, true)

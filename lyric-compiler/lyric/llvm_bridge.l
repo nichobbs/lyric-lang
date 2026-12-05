@@ -3329,14 +3329,23 @@ func bundledTirOf(
       return None
     }
   }
-  val tirSrc = pipeTirSource(
-    file0,
-    tcRes,
-    { f1: SourceFile ->
-      checkWithImportedPackagesForTargetIterShared(f1, visible, true, SMSUnchecked, noIterElems, noResolvers, interner)
-    }
+  val recheck = { f1: SourceFile ->
+    checkWithImportedPackagesForTargetIterShared(f1, visible, true, SMSUnchecked, noIterElems, noResolvers, interner)
+  }
+  val tirSrc = pipeTirSource(file0, tcRes, true, recheck)
+  val pb0 = TirBuild.buildPackage(TirBuild.newTyConvCtx(tirSrc.check.symbols), tirSrc.check.symbols, tirSrc.file, pkg)
+  val pb = pb0.copy(
+    host = Some(
+      value = TirBuild.ShowHost(
+        file = tirSrc.file,
+        symbols = tirSrc.check.symbols,
+        recheck = recheck,
+        rebuild = { c2: CheckResult, f2: SourceFile ->
+          TirBuild.buildPackage(TirBuild.newTyConvCtx(c2.symbols), c2.symbols, f2, pkg)
+        }
+      )
+    )
   )
-  val pb = TirBuild.buildPackage(TirBuild.newTyConvCtx(tirSrc.check.symbols), tirSrc.check.symbols, tirSrc.file, pkg)
   if LlvmTir.tirTraceRequested() {
     for failed in pb.failed {
       if failed.messages.count > 0 {
@@ -3360,7 +3369,8 @@ func monoTirInputs(
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
   // the generics are monomorphised, so an instance carries both.
-  val prop = pipePropagateTir(interner, builds)
+  val shown = pipeShowHelpersTir(interner, builds)
+  val prop = pipePropagateTir(interner, shown.builds)
   val unsignedDone = pipeUnsignedTir(prop.pkgs)
   val loopsDone = pipeLoopsTir(unsignedDone)
   val ownPkgs: List[TirBuild.PackageBuild] = newList()
@@ -3390,7 +3400,7 @@ func monoTirInputs(
       si = si + 1
     }
   }
-  val r = pipeMonoTir(interner, elaborated)
+  val r = pipeMonoTirShown(interner, elaborated, shown.fns)
   val byPkg: Map[String, List[LlvmTir.TirUnitInput]] = newMap()
   if r.pkgs.count == 0 {
     return byPkg
@@ -3415,6 +3425,12 @@ func monoTirInputs(
       }
     }
   }
+  val sharedVals: List[Tir.TModuleVal] = newList()
+  for pb in r.pkgs {
+    for mv in pb.pkg.vals {
+      sharedVals.add(mv)
+    }
+  }
   val instIn = LlvmTir.TirUnitInput(
     pkg = last.pkg,
     names = allNames,
@@ -3422,7 +3438,8 @@ func monoTirInputs(
     instances = r.instances,
     instCases = last.cases,
     implMethodInsts = r.implMethodInsts,
-    sharedFuncs = shared
+    sharedFuncs = shared,
+    sharedVals = sharedVals
   )
   var i = 0
   while i < r.pkgs.count - 1 {

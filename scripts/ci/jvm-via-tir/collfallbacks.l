@@ -1,5 +1,5 @@
-//! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981):
-//! a compound assignment to a list element, `indexOf`, and an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), a `Unit` local (a value on the AST path, D271), a `match` over a tuple, a `Byte` in a boxed slot, a range pattern on a `UInt`, an `impl` method of an interface method with `ensures:`, a `Unit` in a collection, and a lambda passed to a host member (`Thread.new`).  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
+//! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981; the list compound assignment and `indexOf` lower since D1115, `bump` and `position` stay as the parity check):
+//! an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), an `impl` method of an interface method with `ensures:`, a `Unit` in a collection, and a lambda passed to a host member (`Thread.new`).  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
 //! output and a counted fallback with its reason for each, next to a function that does lower.
 package CollFallbacksViaTirJvm
 
@@ -116,6 +116,27 @@ func runThread(): Int {
   1
 }
 
+record Held[T] {
+  v: T
+}
+
+// The AST path builds this literal as an `ArrayList` and keeps it in the erased field (a `match` over a tuple stays on it);
+// `heldTotal`, lowered from TIR, reads the field as the slice it is (D991).
+func heldFromAst(): Held[slice[Int]] {
+  match (3, 4) {
+    case (a, b) -> Held(v = [a, b, 5])
+  }
+}
+
+func heldTotal(): Int {
+  val h = heldFromAst()
+  var t = 0
+  for x in h.v {
+    t = t + x
+  }
+  t
+}
+
 func main(): Unit {
   val xs: List[Int] = newList()
   xs.add(4)
@@ -131,6 +152,7 @@ func main(): Unit {
   Console.println(toString(widened()))
   Console.println(toString(byteBack()))
   Console.println(size32(3500000000u32))
+  Console.println(toString(heldTotal()))
   Console.println(toString(floored(Twin(n = 1), 5)))
   Console.println(toString(unitList()))
   Console.println(toString(runThread()))
