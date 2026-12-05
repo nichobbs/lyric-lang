@@ -4345,6 +4345,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             return
           }
           emit(c, MStloc(slot = tmp))
+          // `irrefutable` guarantees no sub-pattern branches to this label, so it is never placed.
           lowerPatTest(c, pat, tmp, mt, freshLabel(c))
         }
       }
