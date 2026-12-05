@@ -5090,7 +5090,7 @@ pub func compileProjectToJarBundledWithRestored(
     unsafeFieldLockNames,
     tirUnitOf(tirUnits, userTirName)
   )
-  if TirLower.viaTirRequested() {
+  if TirLower.viaTirRequested() and TirLower.tirCensusRequested() {
     TirLower.reportCensus(userFileName, TirLower.tirCensusLines(userTirCensus))
   }
 
@@ -5185,7 +5185,7 @@ pub func compileProjectToJarBundledWithRestored(
         unsafeFieldLockNames,
         tirUnitOf(tirUnits, m.tirName)
       )
-      if TirLower.viaTirRequested() and m.tirName != "" {
+      if TirLower.viaTirRequested() and TirLower.tirCensusRequested() and m.tirName != "" {
         TirLower.reportCensus(userFileName, TirLower.tirBundledCensusLines(pkgName, m.census))
       }
       true

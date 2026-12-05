@@ -619,9 +619,18 @@ func keyOfSym(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
-/// Whether the JVM TIR lowering is on: `lyric build --target jvm --via-tir` sets `LYRIC_JVM_VIA_TIR=1`.
+/// Whether the JVM TIR lowering is on: every `--target jvm` build lowers each function the typed IR covers from it and keeps
+/// the rest on the AST path (D1123), unless `LYRIC_JVM_VIA_TIR=0` (`lyric build --no-via-tir`) asks for the AST path alone.
 pub func viaTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") == "1"
+  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") != "0"
+}
+
+/// Whether the build reports how many functions were lowered from TIR and why the others were not: `--via-tir`
+/// (`LYRIC_JVM_VIA_TIR=1`), the per-function trace or a census file asks for it; a default build prints what the AST path's did.
+pub func tirCensusRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != ""
 }
 
 /// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a path, writes them to `<path>.<millis>.<tag>` instead under the
