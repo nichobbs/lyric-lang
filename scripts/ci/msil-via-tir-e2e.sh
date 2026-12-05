@@ -178,6 +178,8 @@ check_fallbacks hostiter '12\n4\nalpha\nnone\nexit 0\n' 'no body'
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).
 check_fixture hostconv "4 of 4" 'aGVsbG8=\n131\nexit 0\n'
+# `requires:` and `ensures:` on async functions (D1148): the last call violates a precondition.
+check_fixture asynccontracts "3 of 3" '5\n10\n0\nexit 134\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'

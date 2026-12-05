@@ -2468,7 +2468,9 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
         lowerExprAhead(c, v, ai)
         if ai >= skip {
           match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if mt != cl.params[ai - skip] { fail(c, "an argument whose type is not the parameter's") }
+            case Some(mt) -> if mt != cl.params[ai - skip] {
+              fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
+            }
             case None -> fail(c, "an argument of type " + showTy(c, v.ty))
           }
         }
@@ -2894,6 +2896,12 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     case MObject -> ()
     case MArray(_) -> ()
     case MTuple(_) -> ()
+    // A reference to a closed generic class, a concrete list or map or a host class needs no box (D1148).
+    case MGenericInst(_, _, _) -> ()
+    case MGenericInstByName(_, _) -> ()
+    case MConcreteList(_) -> ()
+    case MConcreteMap(_, _) -> ()
+    case MClassRef(_, _) -> ()
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
@@ -2912,6 +2920,16 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MClass(cn) -> emit(c, MCastclassByName(className = cn))
     case MTuple(_) -> emit(c, MCastclassByName(className = tupleClassFqn()))
     case MObject -> ()
+    // The closed generic class, concrete list or map and host class an erased delegate carries as an `object`, narrowed back as the
+    // AST lowering's `castObjectToMsil` does: an in-bundle generic instance (`MGenericInstByName`) is left as it is, since it may be an
+    // erased `Box<object>` there (D1148).
+    case MGenericInst(_, headFqn, targs) -> emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
+    case MGenericInstByName(_, _) -> ()
+    case MConcreteList(el) -> emit(c, MListOp(op = LoCastclass, elemTy = el))
+    case MConcreteMap(k, v) -> emit(c, MDictOp(op = DoCastclass, keyTy = k, valTy = v))
+    case MClassRef(code, fqn) -> if fqn != "System.Object" and not Str.startsWith(fqn, "System.Func`") and not Str.startsWith(fqn, "System.Action") and fqn != "System.Delegate" and fqn != "System.MulticastDelegate" {
+      emit(c, MCastclass(typeToken = 0x01000000 + code / 4))
+    }
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
     // coercions read: it is not cast to `T[]` here.
     case MArray(_) -> fail(c, "a slice passed through an erased function value")
@@ -3642,7 +3660,10 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         case None -> ()
       }
       match msilTyOf(c.env, decl.ty) {
-        case Some(mt) -> if mt != t { fail(c, "a binding whose type is not the scrutinee's"); return }
+        case Some(mt) -> if mt != t {
+          fail(c, "a binding whose type " + msilTypeKey(mt) + " is not the scrutinee's " + msilTypeKey(t))
+          return
+        }
         case None -> {
           fail(c, "a binding of type " + showTy(c, decl.ty))
           return
@@ -4824,7 +4845,10 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr, ahead: in Int): Unit {
   match msilTyOf(c.env, value.ty) {
-    case Some(t) -> if t != f.ty { fail(c, "a value for field " + f.name + " whose type is not the field's"); return }
+    case Some(t) -> if t != f.ty {
+      fail(c, "a value for field " + f.name + " whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(f.ty))
+      return
+    }
     case None -> {
       fail(c, "a field value of type " + showTy(c, value.ty))
       return
@@ -4987,7 +5011,10 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     }
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(t) -> if t != r.fields[f.index].ty { fail(c, "a field read whose type is not the field's"); return }
+    case Some(t) -> if t != r.fields[f.index].ty {
+      fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(r.fields[f.index].ty))
+      return
+    }
     case None -> {
       fail(c, "a field read of type " + showTy(c, e.ty))
       return
@@ -6428,7 +6455,8 @@ func lowerAsyncPass(
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
   val hasBarrier = match fn.barrier { case Some(_) -> true; case None -> false }
-  if hasBarrier or hasClauses {
+  // The clauses of an async function are asserts in the body the elaborator wrote, as for a plain one (D1148).
+  if hasBarrier or (hasClauses and not env.contractsElaborated) {
     return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
   }
   val retTy = match msilTyOf(env, fn.ret) {
