@@ -134,7 +134,7 @@ func readFields(r: in IfaceReader, it: in DefPathInterner): List[IfField] {
 func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
   match d {
     case IfDNone -> putU(w, 0)
-    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure) -> {
+    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator) -> {
       putU(w, 1)
       putTypeParams(w, it, tps)
       putU(w, ps.count)
@@ -156,6 +156,7 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
       putBool(w, isAsync)
       putBool(w, isAxiom)
       putBool(w, isPure)
+      putBool(w, isGenerator)
     }
     case IfDRecord(tps, fs) -> {
       putU(w, 2)
@@ -230,7 +231,16 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
       val isAsync = readBool(r)
       val isAxiom = readBool(r)
       val isPure = readBool(r)
-      IfDFunc(typeParams = tps, params = ps, ret = ret, isAsync = isAsync, isAxiom = isAxiom, isPure = isPure)
+      val isGenerator = readBool(r)
+      IfDFunc(
+        typeParams = tps,
+        params = ps,
+        ret = ret,
+        isAsync = isAsync,
+        isAxiom = isAxiom,
+        isPure = isPure,
+        isGenerator = isGenerator
+      )
     }
     case 2 -> {
       val tps = readTypeParams(r, it)
