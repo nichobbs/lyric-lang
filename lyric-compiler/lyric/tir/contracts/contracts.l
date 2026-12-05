@@ -781,6 +781,7 @@ pub func elaborateFnWith(
     ownerParamCount = d.ownerParamCount,
     isGenerator = d.isGenerator,
     externTarget = d.externTarget,
+    externHint = d.externHint,
     precondTexts = d.precondTexts,
     postcondTexts = d.postcondTexts,
     isPublic = d.isPublic,
