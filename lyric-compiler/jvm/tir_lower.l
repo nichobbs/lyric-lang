@@ -99,6 +99,9 @@ pub record TirLookups {
   /// A member of a host class by the class's dotted name, the member's name, its kind (0 static method, 1 instance method,
   /// 2 constructor) and the JVM types of the arguments after the receiver: the overload the metadata gives.
   hostMember: (String, String, Int, List[JvmType]) -> Option[TirHostMember]
+  /// A member of a wire's generated factory class (`bootstrap` or an exposed binding's accessor), by `<Wire>.<member>` and the
+  /// number of arguments: a static method of the wire's class.
+  wireMember: (String, Int) -> Option[TirCallee]
   /// The JVM type of a field of a `config { }` block of the unit's package, by `<block>/<field>`: a `getstatic` of the block's class.
   configField: (String) -> Option[JvmType]
   /// A public field of a host class by the class's dotted name and the field's name, looked up on the class and its superclasses.
@@ -120,6 +123,7 @@ pub func noTirLookups(): TirLookups {
     isEnum = { k: String -> false },
     isInterface = { k: String -> false },
     hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None },
+    wireMember = { k: String, n: Int -> None },
     configField = { k: String -> None },
     hostField = { cls: String, name: String -> None },
     hostSamAdapter = { cls: String -> None }
@@ -5074,7 +5078,10 @@ func lowerMapGet(c: in LCtx, args: in List[TArg]): Unit {
 
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
-    case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
+    case Intrinsic(op) -> match op {
+      case IoWire(owner, member) -> lowerWireCall(c, e, owner, member, args)
+      case _ -> lowerIntrinsic(c, e, op, args)
+    }
     case Direct(sym, typeArgs) -> {
       if c.env.generators.containsKey(sym.id) {
         fail(c, "a call of an async generator")
@@ -5239,6 +5246,39 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     case Indirect(fv) -> lowerIndirectCall(c, e, fv, args)
     case Extern(m) -> lowerHostCall(c, e, m, args)
   }
+}
+
+/// A call of a wire's generated factory (`App.bootstrap(provided...)`, or the accessor of an exposed binding): a static method of the
+/// wire's class, from the code generator's registry by `<Wire>.<member>`.  `owner` is the wire's `Pkg::Name` key.
+func lowerWireCall(c: in LCtx, e: in TExpr, owner: in String, member: in String, args: in List[TArg]): Unit {
+  val wireName = match Str.lastIndexOf(owner, "::") { case Some(i) -> Str.substring(owner, i + 2); case None -> owner }
+  val cl = match c.env.lookups.wireMember(wireName + "." + member, args.count) {
+    case Some(x) -> x
+    case None -> {
+      fail(c, "a call of the wire " + wireName + "." + member + " the code generator does not know")
+      return
+    }
+  }
+  if cl.params.count != args.count {
+    fail(c, "a wire call with omitted arguments")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExpr(c, v)
+        match exprJvmTy(c, v) {
+          case Some(jt) -> adaptTo(c, jt, cl.params[ai], "a wire argument")
+          case None -> fail(c, "a wire argument of type " + showTy(c.env, v.ty))
+        }
+      }
+      case _ -> fail(c, "an out or inout argument of a wire call")
+    }
+    ai = ai + 1
+  }
+  emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+  adaptCallResult(c, e, cl.ret)
 }
 
 /// The result of a call as the class the node's type names: the function the AST lowering emitted may return `Object` or
