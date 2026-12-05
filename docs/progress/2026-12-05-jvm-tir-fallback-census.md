@@ -2,7 +2,7 @@
 
 `LYRIC_JVM_TIR_CENSUS_FILE`, `scripts/ci/jvm-fallback-census.sh`, the `jvm-tir-census` action and `scripts/ci/run-ci-job-steps.py` with `scripts/ci/jvm-census-diff.sh` give the inventory D930 asks for before the default flip: every `--target jvm` build of the three `compiler-self-tests-jvm` jobs runs through the TIR path and reports the functions that stayed on the AST path, by reason and family, as a job summary and a `jvm-tir-census-<job>` artifact (the file of every build and the aggregated report).
 
-## The first census
+## The census
 
 The three `compiler-self-tests-jvm` jobs and the eight smaller jobs with a JVM step (`closure-zero-overhead-jvm`, `jvm-line-numbers`, `stdlib-builds`, `crosspackage-and-codegen-tests`, `e2e-cli-tests`, `ecosystem-tests`, the JVM steps of `compiler-self-tests-dotnet-a` and `-b`), run through `run-ci-job-steps.py` with the switch on, on the tree of this change with its lowering work (the numbers of the run before it, on the same corpus, were 8899 of 10163 and 3712 of 4056):
 
