@@ -14,6 +14,10 @@
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
+# These scripts read the census a build prints on stderr, so a job that collects the census in files
+# (LYRIC_JVM_TIR_CENSUS_FILE, D1122) does not apply to them; every build below names its own path with a flag.
+unset LYRIC_JVM_TIR_CENSUS_FILE LYRIC_JVM_VIA_TIR LYRIC_JVM_VIA_TIR_TRACE
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
