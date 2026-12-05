@@ -165,6 +165,7 @@ check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 check_fixture hostcalls "6 of 6" '9\n5\nabcd\n5\nc.txt\nexit 0\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "10 of 10" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\nexit 0\n'
+check_fixture never "3 of 3" '42\nexit 134\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).

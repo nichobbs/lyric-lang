@@ -2612,20 +2612,22 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
       }
-      match e.ty {
-        case TNever -> {
-          fail(c, "a call that never returns")
-          return
-        }
-        case _ -> ()
-      }
+      val neverReturns = isNever(e.ty)
       val known = match mapGet(c.env.callees, sym.id) {
         case Some(cl) -> Some(value = cl)
         case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
       }
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
-        case Some(cl) -> lowerKnownCall(c, e, cl, args)
+        case Some(cl) -> {
+          lowerKnownCall(c, e, cl, args)
+          // A call that never returns ends the path: the `throw` after it is never reached, and gives the code after it the
+          // empty stack a join point needs.
+          if neverReturns {
+            emit(c, MLdNull)
+            emit(c, MThrow)
+          }
+        }
       }
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
