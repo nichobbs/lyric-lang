@@ -4001,6 +4001,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
+    env: {LYRIC_JVM_VIA_TIR: '1', LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
     # has_jvm_changes (not has_core_changes): this job,
     # compiler-self-tests-jvm-b and -c are the JVM-specific compiler
     # self-test suite, and -c also carries the only JVM-kernel
@@ -5556,12 +5557,14 @@ jobs:
             echo "::error::compiler-self-tests-jvm (first half): one or more self-test batches failed above (see the failing step for details)"
             exit 1
           fi
+      - {if: always(), uses: ./.github/actions/jvm-tir-census}
 
   compiler-self-tests-jvm-b:
     runs-on: ${{ !github.event.pull_request.head.repo.fork && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     needs: [build]
     permissions:
       contents: read
+    env: {LYRIC_JVM_VIA_TIR: '1', LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
     # Second half of the JVM self-test suite, split from
     # compiler-self-tests-jvm at its batch-2 barrier so the two halves run
     # on separate runners (each ~5 min instead of ~10 min in one job).
@@ -6447,6 +6450,7 @@ jobs:
             echo "::error::compiler-self-tests-jvm-b: one or more self-test batches failed above (see the failing step for details)"
             exit 1
           fi
+      - {if: always(), uses: ./.github/actions/jvm-tir-census}
 
   # Numbered backend self-test corpus (docs/59 §9.5, H8) — the ~215 plain
   # `func main` regression programs (`lyric-compiler/msil/msil_self_test_m1..m84`
@@ -6466,6 +6470,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
+    env: {LYRIC_JVM_VIA_TIR: '1', LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
     # The heavy ecosystem and library JVM suites (the web smoke, the
     # UI suites), split from
     # compiler-self-tests-jvm-b's last batch, where running them together
@@ -6601,6 +6606,7 @@ jobs:
             echo "::error::compiler-self-tests-jvm-c: one or more suites failed above (see the failing step for details)"
             exit 1
           fi
+      - {if: always(), uses: ./.github/actions/jvm-tir-census}
 
   numbered-backend-self-tests:
     # A shard whose set has no relevant changes skips every step at step level
