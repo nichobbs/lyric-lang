@@ -942,6 +942,8 @@ pub record CodegenCtx {
   /// every package's `TirLowerEnv` shares them, and `drainLambdaClosureRecordsMsil` emits them.
   tirClosures: Map[String, MRecord] = newMap()
   tirCellClasses: Map[String, String] = newMap()
+  /// The extern types the TIR lowering has asked the MSIL type of, by CLR name (D1105).
+  tirHostTypes: Map[String, MsilType] = newMap()
   /// A union (by class) to one of its registered cases, for the TIR lowering (D972); rebuilt when `caseParentUnion` has
   /// grown (`tirUnionIndexSize` holds the size it was built at).
   tirUnionIndex: Map[String, String] = newMap()
@@ -37029,6 +37031,45 @@ func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
   toks
 }
 
+/// The MSIL type of the extern type `clrFqn` as `typeExprToMsilCtx` gives a parameter or result declared with it (docs/66, D1105),
+/// for the TIR lowering: the `valuetype` of a struct or enum, `object` for a closed generic instantiation, a class reference
+/// otherwise.  `None` for a CLR name no `extern type` of the build declares and for a package of Lyric itself (which the AST
+/// lowering resolves through the package's own types).
+func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
+  match mapGet(cctx.tirHostTypes, clrFqn) {
+    case Some(t) -> return Some(value = t)
+    case None -> ()
+  }
+  if String.startsWith(clrFqn, "Lyric.") {
+    return None
+  }
+  var declared = false
+  for k in mapKeys(cctx.externTypeNames) {
+    match mapGet(cctx.externTypeNames, k) {
+      case Some(v) -> if v == clrFqn {
+        declared = true
+      }
+      case None -> ()
+    }
+  }
+  if not declared {
+    return None
+  }
+  if String.contains(clrFqn, "[") {
+    cctx.tirHostTypes.add(clrFqn, MObject)
+    return Some(value = MObject)
+  }
+  ensureMetadataIndex(cctx)
+  val refRow = internFfiTypeRefNested(cctx, clrFqn)
+  val ty = if Mdr.isValueTypeFqn(cctx.metadataVtypeSet, clrFqn) or clrIsValueType(clrFqn) {
+    MValueTypeRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn)
+  } else {
+    MClassRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn)
+  }
+  cctx.tirHostTypes.add(clrFqn, ty)
+  Some(value = ty)
+}
+
 /// `Func`N+1::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6, for a lambda built from TIR.
 func funcCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
   val toks: List[Int] = newList()
@@ -37525,6 +37566,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         closures = cctx.tirClosures,
+        hostTy = { n: String -> hostTypeMsil(cctx, n) },
         cellClasses = cctx.tirCellClasses,
         externOf = { id: Int ->
           match unit.keyOf(id) {

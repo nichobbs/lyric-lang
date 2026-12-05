@@ -130,6 +130,10 @@ pub record TirLowerEnv {
   /// module once every function is lowered (D1104).
   closures: Map[String, MRecord] = newMap()
   cellClasses: Map[String, String] = newMap()
+  /// The MSIL type of an extern (host) type of no type arguments by its CLR name, as the AST lowering gives a parameter,
+  /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
+  /// otherwise; `None` for a name no `extern type` of the build declares.
+  hostTy: (String) -> Option[MsilType] = { n: String -> None }
 }
 
 /// What the code generator knows of a symbol of another package.
@@ -757,7 +761,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
       case None -> match mapTys(env, t) {
         case Some(kv) -> Some(value = MConcreteMap(keyTy = kv[0], valTy = kv[1]))
-        case None -> None
+        case None -> if host.args.count == 0 { env.hostTy(host.name) } else { None }
       }
     }
     case _ -> msilOfTy(t)
