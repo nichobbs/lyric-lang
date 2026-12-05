@@ -2346,7 +2346,9 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MString -> emit(c, MCastclass(typeToken = c.env.tokens.elemString))
     case MClass(cn) -> emit(c, MCastclassByName(className = cn))
     case MObject -> ()
-    case MArray(el) -> emit(c, MCastclass(typeToken = arrayElemTok(c.env, el)))
+    // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
+    // coercions read: it is not cast to `T[]` here.
+    case MArray(_) -> fail(c, "a slice passed through an erased function value")
     case _ -> fail(c, "a function result of type " + msilTypeKey(t))
   }
 }
