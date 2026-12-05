@@ -180,6 +180,9 @@ check_fixture funcvalues "9 of 9" '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexi
 # Lambda expressions and closures (D1104): a closure class with typed capture fields, a heap cell per captured `var`, nested lambdas.
 check_fixture lambdas "13 of 13" '6\nran\n0\n1\n15\n121\n16\n7\n36\n8\n24\nx3y2.5\nexit 0\n'
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
+# A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
+# instance nor its closure class is emitted (D1104).
+check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'an or-pattern that binds'
 # A function value made by one path is called by the other: the functions that match an or-pattern binding a name stay on the AST
 # path (D1104).
 check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
@@ -188,8 +191,8 @@ check_fallbacks externtypes 'kept \n2027\n5\nexit 0\n' 'a host call the code gen
 # Interface methods with an implicit receiver (`func handle(req: in Request): Response`): the interface as a parameter, result and
 # local type and calls through it (D1106).
 check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello /w\nexit 0\n'
-# The `Option[Int]` `indexOf`/`lastIndexOf`, `Char.toInt`, `List.toArray`, the `message` of a caught exception (D1107) and `newListWithCapacity` (D1120).
-check_fixture builtins2 "8 of 8" '4\n-1\n3\n-1\n65\n7\np,q,\n7\nfine\ntoo big: 5\nexit 0\n'
+# The `Option[Int]` `indexOf`/`lastIndexOf`, `Char.toInt`, `List.toArray`, the `message` of a caught exception (D1107) `newListWithCapacity` (D1120) and `default()` of a scalar or a reference type (D1121).
+check_fixture builtins2 "9 of 9" '4\n-1\n3\n-1\n65\n7\np,q,\n7\n0.5\nfine\ntoo big: 5\nexit 0\n'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
 # `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).

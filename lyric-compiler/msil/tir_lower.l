@@ -1960,6 +1960,27 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // `indexOf` is the raw search (`-1` when absent) only where the node is an `Int`; the `Option[Int]` spelling of `Std.String` is
   // another function.
+  // `default()`: the zero value of the node's type, a number or `null` (the AST lowering's, D1121).
+  if name == "default" and vals.count == 0 {
+    match msilTyOf(c.env, resTy) {
+      case Some(t) -> match t {
+        case MLong -> emit(c, MLdcI8(v = 0i64))
+        case MDouble -> emit(c, MLdcR8(v = 0.0))
+        case MFloat -> emit(c, MLdcR4(v = 0.0))
+        case MInt -> emit(c, MLdcI4(v = 0))
+        case MBool -> emit(c, MLdcI4(v = 0))
+        case MChar -> emit(c, MLdcI4(v = 0))
+        case MByte -> emit(c, MLdcI4(v = 0))
+        case MString -> emit(c, MLdNull)
+        case MClass(_) -> emit(c, MLdNull)
+        case MObject -> emit(c, MLdNull)
+        case MArray(_) -> emit(c, MLdNull)
+        case _ -> fail(c, "the builtin default at type " + msilTypeKey(t))
+      }
+      case None -> fail(c, "the builtin default at type " + showTy(c, resTy))
+    }
+    return
+  }
   // `List[T].toArray()` of a scalar or `String` element is a fresh `T[]` (`List.ToArray`), the slice the AST lowering makes.
   if name == "List.toArray" and vals.count == 1 {
     match listElemTy(c.env, vals[0].ty) {

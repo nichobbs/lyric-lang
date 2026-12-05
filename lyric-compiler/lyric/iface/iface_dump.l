@@ -247,7 +247,7 @@ func fieldsText(it: in DefPathInterner, fs: in List[IfField]): String {
 func detailText(it: in DefPathInterner, d: in IfDetail): String {
   match d {
     case IfDNone -> ""
-    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure) -> {
+    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator) -> {
       val parts: List[String] = newList()
       for p in ps {
         parts.add(p.name + ": " + modeName(p.mode) + " " + tyText(it, p.ty) + defaultText(it, p.hasDefault, p.dflt))
@@ -255,6 +255,9 @@ func detailText(it: in DefPathInterner, d: in IfDetail): String {
       var flags = ""
       if isAsync {
         flags = flags + " async"
+      }
+      if isGenerator {
+        flags = flags + " generator"
       }
       if isAxiom {
         flags = flags + " @axiom"

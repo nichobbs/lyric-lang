@@ -60,6 +60,8 @@ record Ctx {
   live: Map[Int, Bool]
   scopeIds: List[Int]
   frames: List[LambdaFrame]
+  /// The nodes of the calls of generators that are the iterable of a `for` (D1038): the one place a generator's call may stand.
+  genIters: Map[Int, Bool]
 }
 
 func report(c: in Ctx, id: in NodeId, rule: in String, msg: in String): Unit {
@@ -403,9 +405,49 @@ func checkArgs(
   expectTy(c, id, callTy, substTy(ret, subs, selfTy), "call-result-type", "result")
 }
 
+/// Whether `e` is a direct call of an `async func` that yields (`TSig.isGenerator`).
+func isGeneratorCall(c: in Ctx, e: in TExpr): Bool {
+  match e.kind {
+    case XCall(callee, _) -> match callee {
+      case Direct(sym, _) -> match lookupSym(c, sym) {
+        case Some(entry) -> match entry.sig {
+          case Some(sg) -> sg.isGenerator
+          case None -> false
+        }
+        case None -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// The iterable of a `for` (D1038).  A generator's call has the type of the values it yields, so it cannot be told from a
+/// value by type: it is the iterable of a `for` and stands nowhere else (`checkCallee`), and an iterable whose type is a
+/// number, `Bool`, `Char` or `Unit` can only be one.
+func noteForIterable(c: in Ctx, id: in NodeId, iter: in TExpr): Unit {
+  if isGeneratorCall(c, iter) {
+    c.genIters.add(iter.id.id, true)
+    return
+  }
+  match iter.kind {
+    case XRange(_, _, _) -> {
+      return
+    }
+    case _ -> ()
+  }
+  val needsGenerator = match iter.ty { case TPrim(k) -> not primKindEq(k, TPString); case _ -> false }
+  if needsGenerator {
+    report(c, id, "for-iterable", "a for loop over " + renderTy(iter.ty) + " whose iterable is not a call of a generator")
+  }
+}
+
 func checkCallee(c: in Ctx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Direct(sym, targs) -> {
+      if isGeneratorCall(c, e) and not isTrue(c.genIters, e.id.id) {
+        report(c, e.id, "generator-call", "a call of a generator that is not the iterable of a for loop")
+      }
       for t in targs {
         checkTy(c, e.id, t, "type argument")
       }
@@ -697,6 +739,7 @@ func visitStmt(c: in Ctx, s: in TStmt): Unit {
       exitScope(c, mark)
     }
     case TsFor(_, pat, iter, body) -> {
+      noteForIterable(c, s.id, iter)
       visitExpr(c, iter)
       val mark = enterScope(c)
       visitPat(c, pat, true)
@@ -1273,7 +1316,8 @@ func verifyFn(shared: in Ctx, f: in TFnDecl): Unit {
     locals = newMap(),
     live = newMap(),
     scopeIds = newList(),
-    frames = newList()
+    frames = newList(),
+    genIters = shared.genIters
   )
   val none = NodeId(id = 0)
   for p in f.params {
@@ -1338,7 +1382,8 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     locals = newMap(),
     live = newMap(),
     scopeIds = newList(),
-    frames = newList()
+    frames = newList(),
+    genIters = newMap()
   )
   for f in pkg.funcs {
     requireSym(shared, NodeId(id = 0), f.sym, "function " + toString(f.sym.id))

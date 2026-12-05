@@ -537,7 +537,7 @@ test "a closure cannot capture a local whose block has ended" {
 test "a for-loop binding is not usable after the loop" {
   val x = local(1, "x", tyInt(), false)
   val i = local(5, "i", tyInt(), false)
-  val range = ex(20, tyInt(), XLocal(local = x.id))
+  val range = ex(20, tyInt(), XRange(lo = lit(26, 0i64), hi = ex(27, tyInt(), XLocal(local = x.id)), inclusive = false))
   val loop = stmt(
     21,
     TsFor(
@@ -908,4 +908,47 @@ test "a module value's initialiser is verified as a body of the value's type (D1
   unknown.add(moduleValOf(41, tyInt(), lit(1, 7i64)))
   val pkgUnknown = TPackage(name = "P", symbols = es, funcs = fns, vals = unknown)
   assertTrue(verifyPackage(pkgUnknown, newList()).count > 0, "a value with no symbol entry is rejected")
+}
+
+func generatorEntries(): List[TSymEntry] {
+  val es = entries()
+  es.add(funcEntry(13, TSig(typeParamCount = 0, params = newList(), ret = tyInt(), isAsync = true, isGenerator = true)))
+  es
+}
+
+func genCall(n: in Int): TExpr {
+  call(n, tyInt(), Direct(sym = sym(13), typeArgs = newList()), newList())
+}
+
+func forOver(iter: in TExpr, id: in Int): TFnDecl {
+  val body = ex(
+    id,
+    tyUnit(),
+    XBlock(
+      stmts = stmts1(
+        stmt(
+          id + 1,
+          TsFor(
+            label = None,
+            pat = pat(id + 2, tyInt(), TpWild),
+            iter = iter,
+            body = ex(id + 3, tyUnit(), XBlock(stmts = newList(), tail = None))
+          )
+        )
+      ),
+      tail = None
+    )
+  )
+  fnDecl(10, 0, newList(), tyUnit(), body)
+}
+
+test "a generator's call is the iterable of a for and stands nowhere else (D1038)" {
+  assertEqualInt(oneFn(generatorEntries(), forOver(genCall(20), 30)).count, 0, "a for over a generator's call")
+  val outside = fnDecl(10, 0, newList(), tyInt(), genCall(40))
+  assertEqual(rulesOf(oneFn(generatorEntries(), outside)), "generator-call", "a generator's call as a value")
+  assertEqual(
+    rulesOf(oneFn(generatorEntries(), forOver(lit(50, 3i64), 60))),
+    "for-iterable",
+    "a for over an Int that is not a generator's call"
+  )
 }
