@@ -412,6 +412,9 @@ pub record TFnDecl {
   /// The `"Type.Member"` of an `@externTarget` function, which has no body: what a backend that emits the function as a stub
   /// over the host member reads it from (D1095).  Empty for every other function.
   externTarget: String = ""
+  /// `"static"` or `"instance"` when the function carries `@externStatic` or `@externInstance` (both: `"static"`, as the MSIL
+  /// resolver reads them), the choice between overloads of one target a backend makes; empty otherwise (D1097).
+  externHint: String = ""
   /// The source text of each `requires:` and `ensures:` clause as the formatter renders it, parallel to `preconds` and
   /// `postconds`: what a contract violation message prints (`PreconditionViolated: Owner.f requires x > 0`).  TIR has no
   /// source text of its own; the builder records it from the clause.  Empty for a declaration read from an interface.

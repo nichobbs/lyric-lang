@@ -227,6 +227,8 @@ java -jar "$work/id_ast.jar" > "$work/id_ast.out" 2>/dev/null
 java -jar "$work/id_tir.jar" > "$work/id_tir.out" 2>/dev/null
 diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
+# The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
+check_fixture thunks "5 of 5" 'x!\n6\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
