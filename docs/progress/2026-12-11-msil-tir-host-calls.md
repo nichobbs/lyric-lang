@@ -5,3 +5,5 @@ docs/70 phase 4c, part 7, slices 2 and 3. Static, instance, constructor and prop
 Slice 4 (D1136): tuples (`LyricTuple`), tuple patterns, destructuring `let`, union `==`/`!=`, `Map` element reads, `List.clear`, restored-package constants; fixture `scripts/ci/msil-via-tir/tuples.l`.
 
 Slice 5 (D1137): assignments to instance and static host properties (`externSetterPlanMsil`, `hostSetterPlanMsil`).
+
+Slice 6 (D1138): `s[i]` on a `String` with the surrogate guard; fixture `scripts/ci/msil-via-tir/stringindex.l`.

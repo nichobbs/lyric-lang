@@ -98,6 +98,11 @@ pub record TirTokens {
   icollGetCount: Int
   ilistGetItem: Int
   ilistClear: Int = 0
+  /// `String.get_Chars(int32)`, the constructor of `IndexOutOfRangeException(string)` and the message of a read that lands on a
+  /// surrogate half (the AST lowering's guard, docs/01 section 2.1, D1138).
+  stringGetChars: Int = 0
+  indexOorCtor: Int = 0
+  surrogateIndexMsg: String = ""
   /// The TypeSpec tokens of `T[]` for the element types of a slice array, in the order of `arraySpecIndex`.
   arraySpecs: List[Int]
 }
@@ -5315,7 +5320,42 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       lowerElem(c, kv[0], idx, 1)
       emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
     }
-    case IkString -> fail(c, "an index of a String")
+    case IkString -> {
+      if c.env.tokens.stringGetChars == 0 or c.env.tokens.indexOorCtor == 0 {
+        fail(c, "an index of a String")
+        return
+      }
+      match idx.ty {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a string index that is not an Int")
+          return
+        }
+      }
+      match e.ty {
+        case TPrim(TPChar) -> ()
+        case _ -> {
+          fail(c, "a string index whose result is not a Char")
+          return
+        }
+      }
+      // A surrogate half is not a `Char` (docs/01 section 2.1): the unit read fails like an index out of range does.
+      val okL = freshLabel(c)
+      lowerExpr(c, recv)
+      lowerExprAhead(c, idx, 1)
+      emit(c, MCallvirt(methodToken = c.env.tokens.stringGetChars))
+      emit(c, MDup)
+      emit(c, MLdcI4(v = 55296))
+      emit(c, MSub)
+      emit(c, MLdcI4(v = 2048))
+      emit(c, MClt_Un)
+      emit(c, MBrFalse(label = okL))
+      emit(c, MLdStr(token = c.env.internString(c.env.tokens.surrogateIndexMsg)))
+      emit(c, MNewobj(ctorToken = c.env.tokens.indexOorCtor))
+      emit(c, MThrow)
+      emit(c, MLabel(id = okL))
+      c.dead[0] = false
+    }
     case IkArray -> fail(c, "an index of an array")
     case _ -> fail(c, "an index of this kind")
   }
