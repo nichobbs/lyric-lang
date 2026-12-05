@@ -779,10 +779,45 @@ func emitBackLabel(c: in LCtx, label: in Int): Unit {
 }
 
 func showTy(c: in LCtx, t: in Ty): String {
+  showTyEnv(c.env, t)
+}
+
+/// `t` for a fallback reason: the DefPath key of every named type in it (a symbol id means nothing across builds).
+func showTyEnv(env: in TirLowerEnv, t: in Ty): String {
   match t {
-    case TNamed(sym, _) -> match c.env.keyOf(sym.id) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
+    case TNamed(sym, args) -> {
+      val head = match env.keyOf(sym.id) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
+      if args.count == 0 {
+        head
+      } else {
+        head + "[" + showTysEnv(env, args) + "]"
+      }
+    }
+    case TSlice(el) -> "slice[" + showTyEnv(env, el) + "]"
+    case TTuple(els) -> "(" + showTysEnv(env, els) + ")"
+    case TNullable(inner) -> showTyEnv(env, inner) + "?"
+    case TFunc(ps, ret, _) -> {
+      val tys: List[Ty] = newList()
+      for p in ps {
+        tys.add(p.ty)
+      }
+      "func(" + showTysEnv(env, tys) + "): " + showTyEnv(env, ret)
+    }
     case _ -> renderTy(t)
   }
+}
+
+func showTysEnv(env: in TirLowerEnv, ts: in List[Ty]): String {
+  var res = ""
+  var i = 0
+  while i < ts.count {
+    if i > 0 {
+      res = res + ", "
+    }
+    res = res + showTyEnv(env, ts[i])
+    i = i + 1
+  }
+  res
 }
 
 /// The record of the symbol `id`: one of the unit's, or one of another package.
@@ -5033,7 +5068,7 @@ pub func lowerTirFunctionAs(
   }
   val retTy = match msilTyOf(env, fn.ret) {
     case Some(t) -> t
-    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
   if retTy != sig.ret {
     return Err(
@@ -5078,7 +5113,7 @@ pub func lowerTirFunctionAs(
     }
     val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
-      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
     match mt {
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
@@ -5545,7 +5580,7 @@ func lowerAsyncPass(
   }
   val retTy = match msilTyOf(env, fn.ret) {
     case Some(t) -> t
-    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
   if retTy != aenv.retTy {
     return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
@@ -5596,7 +5631,7 @@ func lowerAsyncPass(
     }
     val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
-      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
     match mt {
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
