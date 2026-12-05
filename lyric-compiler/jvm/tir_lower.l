@@ -216,9 +216,97 @@ func paramCount(params: in String): Int {
   n
 }
 
+/// The top-level comma-separated parts of `s` (commas inside brackets or parentheses do not split).
+func splitTopLevel(s: in String): List[String] {
+  val parts: List[String] = newList()
+  var depth = 0
+  var cur = ""
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if ch == '[' or ch == '(' {
+      depth = depth + 1
+    } else if ch == ']' or ch == ')' {
+      depth = depth - 1
+    }
+    if ch == ',' and depth == 0 {
+      parts.add(cur)
+      cur = ""
+    } else {
+      cur = cur + Str.substring(s, i, 1)
+    }
+    i = i + 1
+  }
+  parts.add(cur)
+  parts
+}
+
+func lastSegment(path: in String): String {
+  match Str.lastIndexOf(path, "::") {
+    case Some(ix) -> Str.substring(path, ix + 2)
+    case None -> path
+  }
+}
+
+/// `Lyric.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
+/// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
+/// for a shape this does not mangle (a function type, a type with a space or an array length).
+func astTypeKey(ty: in String): Option[String] {
+  if ty.length == 0 or Str.contains(ty, " ") {
+    return None
+  }
+  if Str.endsWith(ty, "?") {
+    return match astTypeKey(Str.substring(ty, 0, ty.length - 1)) {
+      case Some(k) -> Some(value = "Nullable_" + k)
+      case None -> None
+    }
+  }
+  if ty[0] == '(' {
+    if not Str.endsWith(ty, ")") {
+      return None
+    }
+    return match astTypeKeys(Str.substring(ty, 1, ty.length - 2)) {
+      case Some(k) -> Some(value = "Tup_" + k)
+      case None -> None
+    }
+  }
+  match Str.indexOf(ty, "[") {
+    case None -> Some(value = lastSegment(ty))
+    case Some(open) -> {
+      if not Str.endsWith(ty, "]") {
+        return None
+      }
+      val head = lastSegment(Str.substring(ty, 0, open))
+      val inner = Str.substring(ty, open + 1, ty.length - open - 2)
+      match astTypeKeys(inner) {
+        case None -> None
+        case Some(k) -> Some(value = if head == "slice" { "Slice_" + k } else { head + "_" + k })
+      }
+    }
+  }
+}
+
+func astTypeKeys(list: in String): Option[String] {
+  val parts = splitTopLevel(list)
+  var acc = ""
+  var i = 0
+  while i < parts.count {
+    match astTypeKey(parts[i]) {
+      case None -> {
+        return None
+      }
+      case Some(k) -> {
+        acc = if i == 0 { k } else { acc + "_" + k }
+      }
+    }
+    i = i + 1
+  }
+  Some(value = acc)
+}
+
 /// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Mono`'s
-/// `specFuncName`), when every argument is a primitive or a type of a package (a key with a bracket, a parenthesis or a
-/// space inside an argument is a type this does not mangle: the name is returned unchanged and finds no function).
+/// `specFuncName`: one `__` segment per type argument, each mangled by `astTypeKey`).  A key with an argument this does not
+/// mangle is returned unchanged and finds no function.
 pub func astInstanceName(name: in String): String {
   match Str.indexOf(name, "[") {
     case None -> name
@@ -228,19 +316,17 @@ pub func astInstanceName(name: in String): String {
       }
       val base = Str.substring(name, 0, open)
       val inner = Str.substring(name, open + 1, name.length - open - 2)
-      if Str.contains(inner, "[") or Str.contains(inner, "(") or Str.contains(inner, " ") or Str.contains(inner, "?") {
-        return name
-      }
+      val parts = splitTopLevel(inner)
       var res = base
-      var cur = ""
       var i = 0
-      while i <= inner.length {
-        if i == inner.length or inner[i] == ',' {
-          val seg = match Str.lastIndexOf(cur, "::") { case Some(ix) -> Str.substring(cur, ix + 2); case None -> cur }
-          res = res + "__" + seg
-          cur = ""
-        } else {
-          cur = cur + Str.substring(inner, i, 1)
+      while i < parts.count {
+        match astTypeKey(parts[i]) {
+          case None -> {
+            return name
+          }
+          case Some(k) -> {
+            res = res + "__" + k
+          }
         }
         i = i + 1
       }
@@ -5291,10 +5377,7 @@ func lowerListCompound(
   listCall(c, "get", [JInt], objectJvm())
   emitUnerase(c, el)
   // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
-  val operand = match value.kind {
-    case XConvert(CvErase, inner) -> inner
-    case _ -> value
-  }
+  val operand = match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value }
   lowerCompoundOp(c, place.ty, op, operand)
   match boxOf(el) {
     case Some(b) -> emit(c, b)
