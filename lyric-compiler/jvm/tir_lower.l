@@ -856,6 +856,8 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TNullable(_) -> Some(value = objectJvm())
     // D991: a slice is an `Object[]` of boxed elements, a `slice[Byte]` one of `java.lang.Byte` (D1024).
     case TSlice(_) -> Some(value = objectArrayJvm())
+    // The code generator's descriptors give a `Never` result the `void` of a `Unit` one: the call never returns.
+    case TNever -> Some(value = JVoid)
     case _ -> jvmTypeOfTy(t)
   }
 }

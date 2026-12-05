@@ -162,7 +162,9 @@ check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
 # `Byte` arithmetic, comparisons, compound assignment and `toString` (D1102).
 check_fixture bytes "5 of 5" '450\n27\n20\n249\n150\n250\n'
 # An opaque type of the package: construction and a field read through `$name()` (D1113).
-check_fixture opaques "4 of 4" '7\nb=4\n'
+check_fixture opaques "5 of 5" '7\nb=4\n250\n'
+# A function that returns `Never` and calls of one in a branch (D1114).
+check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
