@@ -5783,14 +5783,17 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvBoxToHost(host) -> {
-      // A host `byte[]` that came from a host call and goes straight to another (`in.read(buf.array(), 0, n)`) is passed as
+      // A host array that came from a host call and goes straight to another (`in.read(buf.array(), 0, n)`) is passed as
       // it is: the two conversions would hand the callee a copy, and the callee fills the host's own array (the AST
       // lowering's behaviour, which the kernels rely on).
-      if host.name == hostArrayName() and isHostByteArrayTy(e.ty) {
+      if host.name == hostArrayName() {
         match inner.kind {
-          case XConvert(CvFromHost, hostVal) -> if isHostByteArrayTy(hostVal.ty) {
-            lowerExpr(c, hostVal)
-            return
+          case XConvert(CvFromHost, hostVal) -> match (hostArrayElemJvm(hostVal.ty), hostArrayElemJvm(e.ty)) {
+            case (Some(have), Some(want)) -> if typeDescriptor(have) == typeDescriptor(want) {
+              lowerExpr(c, hostVal)
+              return
+            }
+            case _ -> ()
           }
           case _ -> ()
         }
