@@ -867,7 +867,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case Some(u) -> Some(value = MClass(className = u))
           case None -> match mapGet(env.ifaces, sym.id) {
             case Some(k) -> Some(value = MClass(className = k))
-            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { None }
+            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { nominalClassOf(env, sym) }
           }
         }
       }
@@ -885,6 +885,19 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case _ -> msilOfTy(t)
+  }
+}
+
+/// A named type no table above covers is, on the AST path, a class named after its package and declaration: an `opaque`
+/// or `protected` type, an interface or a distinct type of another package (D1119).  `None` for a symbol the key table
+/// does not know and for a key that is not a plain `Package::Name`.
+func nominalClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[MsilType] {
+  match env.keyOf(sym.id) {
+    case Some(k) -> match tirTypeKey(k) {
+      case Some(tn) -> Some(value = MClass(className = tn.pkg + "." + tn.name))
+      case None -> None
+    }
+    case None -> None
   }
 }
 
@@ -2499,7 +2512,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call through a generic interface")
         return
       }
-      match mapGet(c.env.callees, method.id) {
+      val known = match mapGet(c.env.callees, method.id) {
+        case Some(cl) -> Some(value = cl)
+        case None -> match c.env.externOf(method.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+      }
+      match known {
         case Some(cl) -> lowerKnownCall(c, e, cl, args)
         case None -> fail(c, "a call of an interface method the code generator does not know: " + keyOfSym(c, method))
       }

@@ -1,6 +1,7 @@
 //! lib.l - the library package of the two-package fixture of `msil-via-tir-project-e2e.sh` (docs/70 phase 4c, D975): a record,
 //! generic functions the entry package calls at its own and the library's types, an instance that calls an instance and a
-//! generic that calls a helper the package keeps to itself.
+//! generic that calls a helper the package keeps to itself, and an interface (with an implicit receiver) the entry package
+//! takes, returns and calls through (D1119).
 package MLib
 
 import Std.Core
@@ -36,4 +37,22 @@ pub func shifted[T](v: in T, n: in Int): Int {
 
 pub func sum(p: in Pt): Int {
   p.x + p.y
+}
+
+pub interface Namer {
+  func name(n: in Int): String
+}
+
+record Plain {
+  prefix: String
+}
+
+impl Namer for Plain {
+  func name(n: in Int): String {
+    self.prefix + toString(n)
+  }
+}
+
+pub func makeNamer(prefix: in String): Namer {
+  Plain(prefix = prefix)
 }
