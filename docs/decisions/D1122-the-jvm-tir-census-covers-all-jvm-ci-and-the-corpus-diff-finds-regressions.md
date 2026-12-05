@@ -21,3 +21,7 @@ Two more findings are recorded and left for the step they belong to. `closure-ze
 ## Verification
 
 `jvm-census-diff.sh` over the three jobs reports no regression. `tir_await_hoist_self_test.l` has three cases for the `try` operand (behind another argument, first argument, right side of a binary operator).
+
+## Limits found on the way
+
+Mixing the two paths is only sound where a check or a representation is the same on both sides of every call. Two cases showed it: a named distinct type is a wrapper class on the JVM (`LDistinctType`), so mapping it to its underlying scalar broke `SmallSigned.tryFrom`; an inline range parameter is checked by the AST lowering on entry, so a function with one stays on the AST path (the TIR checks the argument at the call). Both are listed in `docs/progress/2026-12-05-jvm-tir-fallback-census.md` and go when the AST lowering does.
