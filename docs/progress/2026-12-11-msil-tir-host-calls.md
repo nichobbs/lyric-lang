@@ -7,3 +7,5 @@ Slice 4 (D1136): tuples (`LyricTuple`), tuple patterns, destructuring `let`, uni
 Slice 5 (D1137): assignments to instance and static host properties (`externSetterPlanMsil`, `hostSetterPlanMsil`).
 
 Slice 6 (D1138): `s[i]` on a `String` with the surrogate guard; fixture `scripts/ci/msil-via-tir/stringindex.l`.
+
+Slice 7 (D1139): `implies`; fixture `scripts/ci/msil-via-tir/implies.l`.
