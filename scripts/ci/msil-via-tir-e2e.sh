@@ -179,6 +179,8 @@ check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A function value made by one path is called by the other: the functions that match an or-pattern binding a name stay on the AST
 # path (D1104).
 check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
+# Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions; the host members are called by the AST-lowered `main` (D1105).
+check_fallbacks externtypes 'kept \n2027\n5\nexit 0\n' 'a call of this kind'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
 # `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).
