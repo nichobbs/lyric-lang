@@ -858,17 +858,6 @@ func primArrayElemOf(t: in Ty): Option[JvmType] {
 
 /// The JVM type of a value of type `t`: a scalar or `String` as `jvmTypeOfTy` says, a record of the unit as its class
 /// (`Object` once it is applied to type arguments, as every descriptor of the AST lowering spells it), `None` otherwise.
-/// The underlying type of a distinct type (`type Cents = Long`): its representation on the JVM.
-func distinctUnderlying(env: in TirLowerEnv, sym: in SymbolId): Option[Ty] {
-  match mapGet(env.entries, sym.id) {
-    case Some(en) -> match en.kind {
-      case TSkType -> if en.isRecord { None } else { en.ty }
-      case _ -> None
-    }
-    case None -> None
-  }
-}
-
 pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   // D995: a `Task[T]` handle is an `Object`: a `Future` from a `spawn` in a `scope`, the value itself from one outside.
   if isTaskTy(t) {
@@ -900,10 +889,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
             case None -> if args.count == 0 {
               match opaqueClassOf(env, sym) {
                 case Some(cls) -> Some(value = JRef(className = cls))
-                case None -> match distinctUnderlying(env, sym) {
-                  case Some(u) -> jvmTyOf(env, u)
-                  case None -> None
-                }
+                case None -> None
               }
             } else {
               None
@@ -2017,18 +2003,10 @@ func scalarToStringParam(t: in Ty): Option[JvmType] {
   }
 }
 
-/// The scalar a distinct or range type is represented as, looking through both; any other type as it is.
-func scalarRepresentation(env: in TirLowerEnv, t: in Ty): Ty {
+/// The scalar an inline range type is represented as; any other type as it is.
+func scalarRepresentation(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> scalarRepresentation(env, u)
-    case TNamed(sym, args) -> if args.count == 0 {
-      match distinctUnderlying(env, sym) {
-        case Some(u) -> scalarRepresentation(env, u)
-        case None -> t
-      }
-    } else {
-      t
-    }
+    case TRefined(u, _, _, _) -> scalarRepresentation(u)
     case _ -> t
   }
 }
@@ -2036,7 +2014,7 @@ func scalarRepresentation(env: in TirLowerEnv, t: in Ty): Ty {
 /// `toString(v)` of a scalar or a `String`: the unsigned, `Byte` and floating forms the language prints, else
 /// `String.valueOf`.
 func lowerToStringValue(c: in LCtx, v: in TExpr): Unit {
-  val ut = scalarRepresentation(c.env, v.ty)
+  val ut = scalarRepresentation(v.ty)
   if isStringTy(ut) {
     lowerExpr(c, v)
     return
@@ -5581,9 +5559,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvFromNever -> lowerExpr(c, inner)
-    // A distinct or refined type is its underlying type's value: the wrap, the unwrap and the unrefine move no bits.
-    case CvWrapDistinct(_) -> lowerExpr(c, inner)
-    case CvUnwrapDistinct(_) -> lowerExpr(c, inner)
+    // An inline range type is its underlying scalar: the unrefine moves no bits.  A named distinct type is a wrapper class
+    // on the JVM (`LDistinctType`), so its wrap and unwrap stay on the AST path.
     case CvUnrefine -> lowerExpr(c, inner)
     case CvReinterpret -> lowerExpr(c, inner)
     case CvUpcast(_) -> lowerExpr(c, inner)

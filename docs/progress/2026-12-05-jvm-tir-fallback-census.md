@@ -85,7 +85,7 @@ Running every step of the three jobs with the switch off and on and comparing th
 - `newListWithCapacity(<expression with a branch>)` put an uninitialized object on the stack at a branch target (a `VerifyError` in `lyric-web`); a scope's exception path joined its unfinished tasks instead of `shutdownNow` (a hang in `async_spawn_self_test.l`);
 - a host `byte[]` taken from one host call and passed to another (`in.read(buf.array(), 0, n)`) was copied twice, so the callee filled a copy: every `Std.TcpHost` read returned zeros and no TLS handshake completed.
 
-New lowering in the same change: functions used as values, module vals of other packages, enum cases of other packages, `Unit` bindings in case and record patterns, `println` of scalars, distinct and range types as their underlying scalar (the `CvRangeCheck` node still falls back), overloaded functions through their per-arity registration. `LYRIC_JVM_VIA_TIR_SKIP=<names>` keeps the named functions (`name`, `<package>.<name>`, `<package>.`) on the AST path, which is how the `Std.TcpHost` regression was bisected.
+New lowering in the same change: functions used as values, module vals of other packages, enum cases of other packages, `Unit` bindings in case and record patterns, `println` of scalars, inline range types (`Int range 0 ..= 3`) as their underlying scalar (the `CvRangeCheck` node and a named distinct type, a wrapper class on the JVM, still fall back), overloaded functions through their per-arity registration. `LYRIC_JVM_VIA_TIR_SKIP=<names>` keeps the named functions (`name`, `<package>.<name>`, `<package>.`) on the AST path, which is how the `Std.TcpHost` regression was bisected.
 
 ## Left
 
