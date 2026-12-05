@@ -75,6 +75,35 @@ check_fallbacks() {
   echo "$name: outputs identical, as specified, and the fallbacks are the expected ones"
 }
 
+# check_tir_only <name> <expected census> <expected output (printf format, including the exit line)>
+# For a program only the TIR lowering can compile: the AST build is refused with the diagnostic, the via-TIR build runs, lowers
+# every function from TIR and prints what the program is specified to print.
+check_tir_only() {
+  local name="$1" census="$2" expected="$3"
+  if "$lyric_bin" build --target dotnet --no-via-tir "scripts/ci/msil-via-tir/$name.l" -o "$work/$name.ast.dll" \
+    > /dev/null 2> "$work/$name.ast.err.txt"; then
+    echo "::error::$name: the AST build was expected to be refused"
+    exit 1
+  fi
+  grep -q "lowered only from TIR" "$work/$name.ast.err.txt" || {
+    echo "::error::$name: the AST build was refused without the expected diagnostic"
+    cat "$work/$name.ast.err.txt"
+    exit 1
+  }
+  build_and_run "$name" tir
+  cat "$work/$name.tir.census.txt"
+  grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.tir.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built only via TIR, output as specified"
+}
+
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
@@ -164,8 +193,14 @@ for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test;
 done
 # A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
 check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
-# `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function and
-# stays on the AST path.
-check_fallbacks asyncs '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n' 'an await outside an async state machine'
+# `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).
+check_fixture asyncs "11 of 11" '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchecked\nno\nexit 0\n'
+# try/catch/finally and defer inside async funcs (D1088): an await after a `defer` re-enters its region through the region's own
+# dispatch, and the deferred block runs once, at the end.
+check_fixture asyncs_region "10 of 10" '5\n0\nfinally ran\n3\nafter first await\ndeferred once\n5\ninner deferred\nouter deferred\n5\ncleanup\n6\ncleanup\n3\n205\n7\nexit 0\n'
+# A `defer` whose block awaits (D1089, #9502): the block runs after the region; return, break, continue and a panic continue after it.
+check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 8\n0\nfell off\n30\nsecond declared\nfirst declared\n4\n204\ninner 1\ninner 2\nouter\n2000\ncleanup after panic\ncaught the panic\nexit 0\n'
+# `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
+check_fixture spawns "12 of 12" '14\n11\nhey!\nspawned\n42\n22\n18\nblocking\n16\nmain!\nexit 0\n'
 # Loops wholly inside `finally` and `defer` bodies keep their `break`/`continue` as branches inside the handler (D1080).
 check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'

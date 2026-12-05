@@ -20,6 +20,7 @@ import Std.String as Str
 import Std.Environment as Environment
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Walk
 import Msil.Lowering
 
 /// Why a function stayed on the AST path.
@@ -120,6 +121,21 @@ pub record TirLowerEnv {
   /// build and test (not closures: a record literal of the stage-0 seed cannot take a third closure field, #9682).
   optionSome: Option[TirGenericCase] = None
   optionNone: Option[TirGenericCase] = None
+  /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
+  tasks: Option[TirTaskEnv] = None
+}
+
+/// How the lowering handles tasks outside a state machine: a blocking `await` in a plain function and `spawn` (D1090).
+pub record TirTaskEnv {
+  isTask: (MsilType) -> Bool
+  awaiterTy: (MsilType) -> Option[MsilType]
+  taskResultTy: (MsilType) -> MsilType
+  /// `Task<T>` for a result type `T`, and the non-generic `Task` for `MVoid`.
+  taskOf: (MsilType) -> MsilType
+  emitGetAwaiter: (List[MInsn], MsilType) -> Unit
+  emitGetResult: (List[MInsn], MsilType) -> Unit
+  /// Wraps the value of type `t` on the stack as an already completed task (a callee that resolves synchronously).
+  wrapResolved: (List[MInsn], MsilType) -> MsilType
 }
 
 /// What the code generator knows of a symbol of another package.
@@ -468,9 +484,33 @@ pub record TirAsyncBody {
   locals: List[MsilType]
   nextLabel: Int
   resumeLabels: List[Int]
+  /// Where the state switch at the top of MoveNext sends each suspension: its resume label, or the entry of the outermost
+  /// protected region enclosing it, which re-dispatches (D1088).  Parallel to `resumeLabels`.
+  dispatchLabels: List[Int]
   fields: List[TirSmField]
   /// The local index of the result (-1 when the function returns nothing).
   resultLocal: Int
+}
+
+/// A `defer` whose block awaits (D1089).  The deferred block cannot suspend inside a `finally` handler, so the region
+/// is `try { rest } catch { pending = ex }` and the block runs after it, outside any protected region; what the region
+/// was doing is then continued: the pending exception rethrown, or the `return`, `break` or `continue` that left it.
+record PendRegion {
+  /// Where the deferred block starts: every way out of the region `leave`s here with `kindLocal` saying which.
+  runLabel: Int
+  /// 0: ran to its end; 1: an exception (in `exLocal`); 2: `return`; 3 and up: `exits[kind - 3]`.
+  kindLocal: Int
+  /// The protected-region depth the region was entered at.
+  depth: Int
+  exits: List[PendExit]
+  /// Whether some `return` left the region (`[true]`): only then does the deferred block's continuation re-route one.
+  returned: List[Bool]
+}
+
+record PendExit {
+  label: Int
+  /// The depth of the loop the jump targets.
+  depth: Int
 }
 
 /// The state of an `async func` being lowered: awaiter fields, resume labels, and the locals that are kept in state-machine
@@ -478,6 +518,13 @@ pub record TirAsyncBody {
 record AwState {
   env: TirAsyncEnv
   resumeLabels: List[Int]
+  /// The label the state switch of each suspension targets (see `TirAsyncBody.dispatchLabels`).
+  dispatch: List[Int]
+  /// How many catch or finally handler bodies enclose the code being lowered: a handler cannot be re-entered, so a
+  /// suspension there is refused.
+  handlers: List[Int]
+  /// The enclosing `defer` regions whose block awaits, innermost last.
+  pend: List[PendRegion]
   fields: List[TirSmField]
   /// The locals reloaded on resume, with the field each lives in.
   reloadSlots: List[Int]
@@ -673,6 +720,16 @@ func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> {
+      if sym.id == -1 and args.count == 1 {
+        // The checker's built-in `Task[T]` (`builtinTaskTypeId`): the CLR `Task<T>` (`Task` for `Unit`).
+        match env.tasks {
+          case Some(te) -> match msilTyOf(env, args[0]) {
+            case Some(t) -> return Some(value = te.taskOf(t))
+            case None -> return None
+          }
+          case None -> return None
+        }
+      }
       if args.count > 0 {
         return genericUnionTy(env, sym, args)
       }
@@ -2985,11 +3042,54 @@ func lowerForRange(
 
 /// A jump to `label` of a loop entered at region depth `loopDepth`: `leave` out of a deeper protected region, else `br`.
 func emitJump(c: in LCtx, label: in Int, loopDepth: in Int): Unit {
+  if c.aw.count > 0 and c.aw[0].pend.count > 0 {
+    val ps = c.aw[0].pend
+    val p = ps[ps.count - 1]
+    if p.depth >= loopDepth {
+      var ix = -1
+      var k = 0
+      while k < p.exits.count {
+        if p.exits[k].label == label and p.exits[k].depth == loopDepth {
+          ix = k
+        }
+        k = k + 1
+      }
+      if ix < 0 {
+        p.exits.add(PendExit(label = label, depth = loopDepth))
+        ix = p.exits.count - 1
+      }
+      leaveToPending(c, p, 3 + ix)
+      return
+    }
+  }
   if c.tryDepth[0] > loopDepth {
     emit(c, MLeave(label = label))
   } else {
     emit(c, MBr(label = label))
   }
+}
+
+/// Leaves a `defer` region to its deferred block, which then continues the way out `kind` names.
+func leaveToPending(c: in LCtx, p: in PendRegion, kind: in Int): Unit {
+  emit(c, MLdcI4(v = kind))
+  emit(c, MStloc(slot = p.kindLocal))
+  target(c, p.runLabel)
+  emit(c, MLeave(label = p.runLabel))
+}
+
+/// A `return` whose value (if any) is stashed in `retSlot`: through the innermost `defer` region that awaits, else to the
+/// function's epilogue.
+func leaveToEpilogue(c: in LCtx): Unit {
+  if c.aw.count > 0 and c.aw[0].pend.count > 0 {
+    val ps = c.aw[0].pend
+    ps[ps.count - 1].returned[0] = true
+    leaveToPending(c, ps[ps.count - 1], 2)
+    return
+  }
+  if c.epilogue[0] < 0 {
+    c.epilogue[0] = freshLabel(c)
+  }
+  emit(c, MLeave(label = c.epilogue[0]))
 }
 
 /// Places a handler's first label: control enters it from the CLR's unwinder, whatever precedes it.
@@ -3005,14 +3105,44 @@ func leaveTo(c: in LCtx, label: in Int): Unit {
 }
 
 /// `finally` handler [start, end) over the try region starting at `tryStart`.
-func lowerFinallyHandler(c: in LCtx, tryStart: in Int, fb: in TExpr): Unit {
+func enterHandler(c: in LCtx): Unit {
+  if c.aw.count > 0 {
+    c.aw[0].handlers[0] = c.aw[0].handlers[0] + 1
+  }
+}
+
+func exitHandler(c: in LCtx): Unit {
+  if c.aw.count > 0 {
+    c.aw[0].handlers[0] = c.aw[0].handlers[0] - 1
+  }
+}
+
+func lowerFinallyHandler(c: in LCtx, tryStart: in Int, fb: in TExpr, mark: in Int): Unit {
   val finStart = freshLabel(c)
   val finEnd = freshLabel(c)
   beginHandler(c, finStart)
+  // A region that suspends is left by the suspending `leave` too, with the state at the await's index: the handler runs
+  // only while the state is negative, that is, when the function finishes or unwinds (D1088).
+  var skip = -1
+  if regionHasAwait(c, mark) {
+    skip = freshLabel(c)
+    emit(c, MLdarg(slot = 0))
+    emit(c, MLdfldByName(ownerFqn = c.aw[0].env.smFqn, fieldName = "__state"))
+    emit(c, MLdcI4(v = 0))
+    emit(c, MClt)
+    emit(c, MBrFalse(label = skip))
+  }
+  enterHandler(c)
   c.inFinally[0] = c.inFinally[0] + 1
   lowerExpr(c, fb)
-  popValue(c, fb.ty)
   c.inFinally[0] = c.inFinally[0] - 1
+  exitHandler(c)
+  popValue(c, fb.ty)
+  if skip >= 0 {
+    target(c, skip)
+    emit(c, MLabel(id = skip))
+    c.dead[0] = false
+  }
   emit(c, MEndfinally)
   c.dead[0] = true
   emit(c, MLabel(id = finEnd))
@@ -3029,11 +3159,61 @@ func lowerFinallyHandler(c: in LCtx, tryStart: in Int, fb: in TExpr): Unit {
   )
 }
 
-func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], fin: in Option[TExpr]): Unit {
-  if c.aw.count > 0 {
-    fail(c, "a try in an async function")
+/// The index of the next suspension: the first one a protected region entered now contains (-1 outside a state machine).
+func regionMark(c: in LCtx): Int {
+  if c.aw.count == 0 {
+    -1
+  } else {
+    c.aw[0].resumeLabels.count
+  }
+}
+
+func regionHasAwait(c: in LCtx, mark: in Int): Bool {
+  mark >= 0 and c.aw[0].resumeLabels.count > mark
+}
+
+/// Closes a protected region whose body has been lowered.  The CLR forbids a branch into a protected region anywhere but
+/// its first instruction, so when the body suspends, the region's first instruction becomes a switch on the state that
+/// sends each of its suspensions to its resume label (a nested region's entry for a nested one), and the state switch at
+/// the top of MoveNext is redirected to the region's entry.  A running state machine has a negative state, which
+/// `state - mark` turns into a huge unsigned value that falls through the switch (D1088).
+func closeRegion(c: in LCtx, mark: in Int, bodyAt: in Int, tryStart: in Int): Unit {
+  if not regionHasAwait(c, mark) {
     return
   }
+  val a = c.aw[0]
+  val targets: List[Int] = newList()
+  var k = mark
+  while k < a.resumeLabels.count {
+    targets.add(a.dispatch[k])
+    a.dispatch[k] = tryStart
+    k = k + 1
+  }
+  target(c, tryStart)
+  val sw: List[MInsn] = newList()
+  sw.add(MLdarg(slot = 0))
+  sw.add(MLdfldByName(ownerFqn = a.env.smFqn, fieldName = "__state"))
+  sw.add(MLdcI4(v = mark))
+  sw.add(MSub)
+  sw.add(MSwitch(labels = targets))
+  val tail: List[MInsn] = newList()
+  var i = bodyAt
+  while i < c.insns.count {
+    tail.add(c.insns[i])
+    i = i + 1
+  }
+  while c.insns.count > bodyAt {
+    c.insns.removeAt(c.insns.count - 1)
+  }
+  for ins in sw {
+    c.insns.add(ins)
+  }
+  for ins in tail {
+    c.insns.add(ins)
+  }
+}
+
+func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], fin: in Option[TExpr]): Unit {
   if c.pending[0] > 0 {
     fail(c, "a try while operands are on the evaluation stack")
     return
@@ -3048,10 +3228,13 @@ func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], fin: in Opti
   val after = freshLabel(c)
   val tryEnd = freshLabel(c)
   emit(c, MLabel(id = tryStart))
+  val mark = regionMark(c)
+  val bodyAt = c.insns.count
   c.tryDepth[0] = c.tryDepth[0] + 1
   lowerExpr(c, body)
   popValue(c, body.ty)
   c.tryDepth[0] = c.tryDepth[0] - 1
+  closeRegion(c, mark, bodyAt, tryStart)
   leaveTo(c, after)
   emit(c, MLabel(id = tryEnd))
   for k in catches {
@@ -3066,7 +3249,9 @@ func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], fin: in Opti
       case None -> emit(c, MPop)
     }
     c.tryDepth[0] = c.tryDepth[0] + 1
+    enterHandler(c)
     lowerExpr(c, k.body)
+    exitHandler(c)
     popValue(c, k.body.ty)
     c.tryDepth[0] = c.tryDepth[0] - 1
     leaveTo(c, after)
@@ -3084,7 +3269,7 @@ func lowerTry(c: in LCtx, body: in TExpr, catches: in List[TCatch], fin: in Opti
     )
   }
   match fin {
-    case Some(fb) -> lowerFinallyHandler(c, tryStart, fb)
+    case Some(fb) -> lowerFinallyHandler(c, tryStart, fb, mark)
     case None -> ()
   }
   emit(c, MLabel(id = after))
@@ -3112,11 +3297,122 @@ func lowerBlockFrom(c: in LCtx, stmts: in List[TStmt], start: in Int, tail: in O
   }
 }
 
-func lowerDefer(c: in LCtx, stmts: in List[TStmt], at: in Int, db: in TExpr, tail: in Option[TExpr]): Unit {
-  if c.aw.count > 0 {
-    fail(c, "a defer in an async function")
-    return
+func noteAwait(found: in List[Bool], e: in TExpr): TExpr {
+  match e.kind {
+    case XAwait(_) -> found.add(true)
+    case _ -> ()
   }
+  e
+}
+
+/// Whether `e` contains an `await`.
+func exprHasAwait(e: in TExpr): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker({ x: TExpr -> None }, { x: TExpr -> noteAwait(found, x) })
+  val r = walkExpr(w, e)
+  found.count > 0
+}
+
+/// A `defer` whose block awaits inside an async function (D1089): see `PendRegion`.
+func lowerPendingDefer(
+  c: in LCtx,
+  stmts: in List[TStmt],
+  at: in Int,
+  db: in TExpr,
+  tail: in Option[TExpr],
+  resultSlot: in Int,
+): Unit {
+  val a = c.aw[0]
+  val kind = newLocal(c, MInt)
+  val exSlot = newLocal(c, MObject)
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = kind))
+  val tryStart = freshLabel(c)
+  val tryEnd = freshLabel(c)
+  val runD = freshLabel(c)
+  val region = PendRegion(
+    runLabel = runD,
+    kindLocal = kind,
+    depth = c.tryDepth[0],
+    exits = newList(),
+    returned = [false]
+  )
+  emit(c, MLabel(id = tryStart))
+  val mark = regionMark(c)
+  val bodyAt = c.insns.count
+  a.pend.add(region)
+  c.tryDepth[0] = c.tryDepth[0] + 1
+  lowerBlockFrom(c, stmts, at + 1, tail)
+  if resultSlot >= 0 and not isDead(c) {
+    emit(c, MStloc(slot = resultSlot))
+  }
+  c.tryDepth[0] = c.tryDepth[0] - 1
+  a.pend.removeAt(a.pend.count - 1)
+  closeRegion(c, mark, bodyAt, tryStart)
+  if not isDead(c) {
+    target(c, runD)
+    emit(c, MLeave(label = runD))
+  }
+  emit(c, MLabel(id = tryEnd))
+  val hStart = freshLabel(c)
+  val hEnd = freshLabel(c)
+  beginHandler(c, hStart)
+  emit(c, MStloc(slot = exSlot))
+  leaveToPending(c, region, 1)
+  emit(c, MLabel(id = hEnd))
+  emit(
+    c,
+    MEHClause(
+      flags = 0,
+      tryStart = tryStart,
+      tryEnd = tryEnd,
+      handlerStart = hStart,
+      handlerEnd = hEnd,
+      catchToken = c.env.tokens.exceptionType
+    )
+  )
+  target(c, runD)
+  emit(c, MLabel(id = runD))
+  c.dead[0] = false
+  c.inFinally[0] = c.inFinally[0] + 1
+  lowerExpr(c, db)
+  c.inFinally[0] = c.inFinally[0] - 1
+  popValue(c, db.ty)
+  // Continue the way the region was left.
+  val notEx = freshLabel(c)
+  emit(c, MLdloc(slot = kind))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MBrNe(label = notEx))
+  emit(c, MLdloc(slot = exSlot))
+  emit(c, MThrow)
+  emit(c, MLabel(id = notEx))
+  c.dead[0] = false
+  if region.returned[0] {
+    val notRet = freshLabel(c)
+    emit(c, MLdloc(slot = kind))
+    emit(c, MLdcI4(v = 2))
+    emit(c, MBrNe(label = notRet))
+    leaveToEpilogue(c)
+    emit(c, MLabel(id = notRet))
+    c.dead[0] = false
+  }
+  var k = 0
+  while k < region.exits.count {
+    val skip = freshLabel(c)
+    emit(c, MLdloc(slot = kind))
+    emit(c, MLdcI4(v = 3 + k))
+    emit(c, MBrNe(label = skip))
+    emitJump(c, region.exits[k].label, region.exits[k].depth)
+    emit(c, MLabel(id = skip))
+    c.dead[0] = false
+    k = k + 1
+  }
+  if resultSlot >= 0 {
+    emit(c, MLdloc(slot = resultSlot))
+  }
+}
+
+func lowerDefer(c: in LCtx, stmts: in List[TStmt], at: in Int, db: in TExpr, tail: in Option[TExpr]): Unit {
   if c.pending[0] > 0 {
     fail(c, "a defer while operands are on the evaluation stack")
     return
@@ -3133,19 +3429,26 @@ func lowerDefer(c: in LCtx, stmts: in List[TStmt], at: in Int, db: in TExpr, tai
     }
     case None -> ()
   }
+  if c.aw.count > 0 and exprHasAwait(db) {
+    lowerPendingDefer(c, stmts, at, db, tail, resultSlot)
+    return
+  }
   val tryStart = freshLabel(c)
   val after = freshLabel(c)
   val tryEnd = freshLabel(c)
   emit(c, MLabel(id = tryStart))
+  val mark = regionMark(c)
+  val bodyAt = c.insns.count
   c.tryDepth[0] = c.tryDepth[0] + 1
   lowerBlockFrom(c, stmts, at + 1, tail)
   if resultSlot >= 0 and not isDead(c) {
     emit(c, MStloc(slot = resultSlot))
   }
   c.tryDepth[0] = c.tryDepth[0] - 1
+  closeRegion(c, mark, bodyAt, tryStart)
   leaveTo(c, after)
   emit(c, MLabel(id = tryEnd))
-  lowerFinallyHandler(c, tryStart, db)
+  lowerFinallyHandler(c, tryStart, db, mark)
   emit(c, MLabel(id = after))
   if resultSlot >= 0 and not isDead(c) {
     emit(c, MLdloc(slot = resultSlot))
@@ -3279,10 +3582,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           }
           emit(c, MStloc(slot = c.retSlot[0]))
         }
-        if c.epilogue[0] < 0 {
-          c.epilogue[0] = freshLabel(c)
-        }
-        emit(c, MLeave(label = c.epilogue[0]))
+        leaveToEpilogue(c)
       } else {
         emit(c, MRet)
       }
@@ -4221,6 +4521,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XIf(cond, t, f) -> lowerIf(c, e, cond, t, f)
     case XBlock(stmts, tail) -> lowerBlockFrom(c, stmts, 0, tail)
     case XAwait(inner) -> lowerAwait(c, e, inner)
+    case XSpawn(inner) -> lowerSpawn(c, e, inner)
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
@@ -4400,9 +4701,80 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
       }
     }
     case _ -> {
+      // A handle of a spawned task: a local, a field or any other expression of the built-in `Task[T]` type.
+      match inner.ty {
+        case TNamed(sym, args) -> if sym.id == -1 and args.count == 1 {
+          match msilTyOf(c.env, inner.ty) {
+            case Some(t) -> {
+              lowerExpr(c, inner)
+              return Some(value = t)
+            }
+            case None -> ()
+          }
+        }
+        case _ -> ()
+      }
       fail(c, "an await of an operand that is not a call")
       None
     }
+  }
+}
+
+/// `await e` outside a state machine (a plain function, a test body): the awaiter's `GetResult` blocks the thread until the task
+/// finishes, as `emitBlockingAwait` does (D1090).
+func lowerBlockingAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  val te = match c.env.tasks {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "an await outside an async state machine")
+      return
+    }
+  }
+  val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+  if not te.isTask(taskTy) {
+    match msilTyOf(c.env, e.ty) {
+      case Some(rt) -> if rt != taskTy { fail(c, "an await whose result type is not the callee's") }
+      case None -> fail(c, "an await result of type " + showTy(c, e.ty))
+    }
+    return
+  }
+  val resTy = te.taskResultTy(taskTy)
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if rt != resTy { fail(c, "an await whose result type is not the task's"); return }
+    case None -> {
+      fail(c, "an await result of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  val awTy = match te.awaiterTy(taskTy) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "an awaiter of this task type")
+      return
+    }
+  }
+  te.emitGetAwaiter(c.insns, taskTy)
+  val awLocal = newLocalRaw(c, awTy)
+  emit(c, MStloc(slot = awLocal))
+  emit(c, MLdloca(slot = awLocal))
+  te.emitGetResult(c.insns, awTy)
+}
+
+/// `spawn e`: the call starts its task and the handle is the `Task` it returns; a callee that resolved synchronously is wrapped as
+/// a completed task, as the AST lowering does (D1090).
+func lowerSpawn(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  val te = match c.env.tasks {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a spawn")
+      return
+    }
+  }
+  val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+  val handleTy = if te.isTask(taskTy) { taskTy } else { te.wrapResolved(c.insns, taskTy) }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if rt != handleTy { fail(c, "a spawn whose handle type is not the call's task") }
+    case None -> fail(c, "a spawn of type " + showTy(c, e.ty))
   }
 }
 
@@ -4410,7 +4782,7 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
 /// a field of its own, the state set to the await's index, and every local reloaded from its field on resume.
 func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   if c.aw.count == 0 {
-    fail(c, "an await outside an async state machine")
+    lowerBlockingAwait(c, e, inner)
     return
   }
   if c.pending[0] > 0 {
@@ -4418,6 +4790,10 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
     return
   }
   val a = c.aw[0]
+  if a.handlers[0] > 0 {
+    fail(c, "an await in a catch or finally body")
+    return
+  }
   val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
   if not a.env.isTask(taskTy) {
     // The callee resolved the value already (a blocking host call): nothing to await.
@@ -4445,6 +4821,7 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   val n = a.resumeLabels.count
   val resumeL = freshLabel(c)
   a.resumeLabels.add(resumeL)
+  a.dispatch.add(resumeL)
   val awFld = "__aw" + toString(n)
   a.fields.add(TirSmField(name = awFld, ty = awTy))
   val sm = a.env.smFqn
@@ -4653,6 +5030,9 @@ func lowerAsyncPass(
   val st = AwState(
     env = aenv,
     resumeLabels = newList(),
+    dispatch = newList(),
+    handlers = [0],
+    pend = newList(),
     fields = newList(),
     reloadSlots = newList(),
     reloadFields = newList(),
@@ -4724,12 +5104,20 @@ func lowerAsyncPass(
   if not isDead(c) {
     emit(c, MRet)
   }
+  if c.epilogue[0] >= 0 {
+    emit(c, MLabel(id = c.epilogue[0]))
+    if c.retSlot[0] >= 0 {
+      emit(c, MLdloc(slot = c.retSlot[0]))
+    }
+    emit(c, MRet)
+  }
   Ok(
     value = TirAsyncBody(
       insns = c.insns,
       locals = c.locals,
       nextLabel = c.nextLabel[0],
       resumeLabels = st.resumeLabels,
+      dispatchLabels = st.dispatch,
       fields = st.fields,
       resultLocal = resultLocal
     )
