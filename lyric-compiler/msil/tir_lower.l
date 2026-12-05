@@ -1657,7 +1657,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   if not tyEq(vals[0].ty, vals[1].ty) {
-    fail(c, "an operator on operands of different types")
+    fail(c, "an operator on operands of different types: " + showTy(c, vals[0].ty) + " and " + showTy(c, vals[1].ty))
     return
   }
   if not compare {
@@ -5557,12 +5557,12 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
     match msilTyOf(env, p.local.ty) {
       case Some(MVoid) -> return "a Unit parameter"
       case Some(_) -> ()
-      case None -> return "a parameter of a type the MSIL lowering does not cover"
+      case None -> return "a parameter of type " + showTyEnv(env, p.local.ty)
     }
   }
   match msilTyOf(env, f.ret) {
     case Some(_) -> ""
-    case None -> "a result of a type the MSIL lowering does not cover"
+    case None -> "a result of type " + showTyEnv(env, f.ret)
   }
 }
 
