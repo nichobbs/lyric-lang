@@ -6541,7 +6541,7 @@ pub func sliceElemHasArrayTokenMsil(e: in MsilType): Bool {
 }
 
 /// A call of a host member as the TIR lowering asks the code generator to plan it (docs/66, docs/70 phase 4c): `kind` is 0 for
-/// a static method, 1 for an instance method, 2 for a constructor, 3 for an instance property read and 4 for a static one (`name` is the property's
+/// a static method, 1 for an instance method, 2 for a constructor, 3 for an instance property read, 4 for a static one, 5 and 6 for an assignment to an instance or a static property (the one argument is the value) (`name` is the property's
 /// name; the getter is `get_<name>`); `recvTy` is the receiver's type for kinds 1 and 3; `argTys` are the types of the arguments
 /// after the receiver.
 pub record HostCallQuery {

@@ -1,5 +1,5 @@
 //! hostcalls.l - calls of host (CLR) members lowered from TIR on dotnet (docs/70 phase 4c, docs/66, D1134): a static method, a
-//! constructor, an instance method and an instance property read, each resolved from the host's metadata by the code the AST
+//! constructor, an instance method, instance and static property reads and writes, each resolved from the host's metadata by the code the AST
 //! lowering's auto-FFI call sites share, with the arguments lowered in place.
 package HostCallsViaTirMsil
 
@@ -11,6 +11,8 @@ extern type Math = "System.Math"
 extern type Builder = "System.Text.StringBuilder"
 
 extern type Path = "System.IO.Path"
+
+extern type Env = "System.Environment"
 
 func larger(a: in Int, b: in Int): Int {
   Math.Max(a, b)
@@ -33,6 +35,18 @@ func sized(): Int {
   sb.Length
 }
 
+func shortened(): Int {
+  val sb = Builder.new()
+  sb.Append("hello")
+  sb.Length = 2
+  sb.Length
+}
+
+func exitCodeDefault(): Int {
+  Env.ExitCode = 0
+  Env.ExitCode
+}
+
 func fileOf(p: in String): String {
   Path.GetFileName(p)
 }
@@ -43,5 +57,7 @@ func main(): Int {
   Console.println(joined())
   Console.println(toString(sized()))
   Console.println(fileOf("/a/b/c.txt"))
+  Console.println(toString(shortened()))
+  Console.println(toString(exitCodeDefault()))
   return 0
 }
