@@ -4140,7 +4140,18 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       return
     }
   }
-  if kind == 2 {
+  // A `slice[Byte]` argument is copied into a `byte[]` by a loop, whose branch targets cannot have the receiver, an earlier
+  // operand or an uninitialised `new` on the stack: such a call waits with every operand in a local until they are all made.
+  var needSpill = false
+  for p in hm.params {
+    match p {
+      case JArray(_) -> needSpill = true
+      case _ -> ()
+    }
+  }
+  val spills: List[Int] = newList()
+  val spillTys: List[JvmType] = newList()
+  if kind == 2 and not needSpill {
     emit(c, LNew(className = hm.owner))
     emit(c, LDup)
   }
@@ -4149,8 +4160,9 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
     match a {
       case TArgIn(v) -> {
         lowerExpr(c, v)
-        if i >= skip {
+        val passTy = if i >= skip {
           adaptHostArg(c, argTys[i - skip], hm.params[i - skip])
+          hm.params[i - skip]
         } else {
           adaptTo(
             c,
@@ -4158,11 +4170,29 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
             JRef(className = hm.owner),
             "a host receiver"
           )
+          JRef(className = hm.owner)
+        }
+        if needSpill {
+          val sl = allocTemp(c, passTy)
+          emitStore(c, sl, passTy)
+          spills.add(sl)
+          spillTys.add(passTy)
         }
       }
       case _ -> ()
     }
     i = i + 1
+  }
+  if needSpill {
+    if kind == 2 {
+      emit(c, LNew(className = hm.owner))
+      emit(c, LDup)
+    }
+    var si = 0
+    while si < spills.count {
+      emitLoad(c, spills[si], spillTys[si])
+      si = si + 1
+    }
   }
   if kind == 2 {
     emit(c, LInvokespecial(owner = hm.owner, name = "<init>", params = hm.params, ret = JVoid))
