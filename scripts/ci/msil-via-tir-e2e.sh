@@ -184,8 +184,8 @@ check_fallbacks externtypes 'kept \n2027\n5\nexit 0\n' 'a call of this kind'
 # Interface methods with an implicit receiver (`func handle(req: in Request): Response`): the interface as a parameter, result and
 # local type and calls through it (D1106).
 check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello /w\nexit 0\n'
-# The `Option[Int]` `indexOf`/`lastIndexOf`, `Char.toInt`, `List.toArray` and the `message` of a caught exception (D1107).
-check_fixture builtins2 "7 of 7" '4\n-1\n3\n-1\n65\n7\np,q,\nfine\ntoo big: 5\nexit 0\n'
+# The `Option[Int]` `indexOf`/`lastIndexOf`, `Char.toInt`, `List.toArray`, the `message` of a caught exception (D1107) and `newListWithCapacity` (D1120).
+check_fixture builtins2 "8 of 8" '4\n-1\n3\n-1\n65\n7\np,q,\n7\nfine\ntoo big: 5\nexit 0\n'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
 # `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).
