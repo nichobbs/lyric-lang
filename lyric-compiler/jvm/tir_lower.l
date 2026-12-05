@@ -2182,7 +2182,17 @@ func lowerToStringValue(c: in LCtx, v: in TExpr): Unit {
       ps.add(pt)
       emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = ps, ret = stringJvm()))
     }
-    case None -> fail(c, "toString of " + showTy(c.env, v.ty))
+    case None -> match v.ty {
+      // A host object renders through its own `toString()` (`String.valueOf(Object)`, which prints a null the host returned as `null`).
+      case TExtern(_) -> match exprJvmTy(c, v) {
+        case Some(JRef(_)) -> {
+          lowerExpr(c, v)
+          emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [objectJvm()], ret = stringJvm()))
+        }
+        case _ -> fail(c, "toString of " + showTy(c.env, v.ty))
+      }
+      case _ -> fail(c, "toString of " + showTy(c.env, v.ty))
+    }
   }
   return
 }
@@ -3246,7 +3256,26 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
 /// The element type of a host collection a `for` loop iterates with its `Iterator`: a `Set[T]` (`HashSet`), the key view of a
 /// `Map[K, V]` (`java.util.Set`, K, or a `ConcurrentHashMap`'s `KeySetView`), its value view (`java.util.Collection`, V) and a host
 /// `java.util.List`.
-func iterableElemOf(t: in Ty): Option[Ty] {
+func iterableElemOf(t: in Ty, pat: in TPat): Option[Ty] {
+  match iterableElemOfKnown(t) {
+    case Some(el) -> Some(value = el)
+    // Any other host class the checker let a `for` iterate (it is an `Iterable`, D302, #7809): the loop variable has the type the
+    // checker gave it from the class's generic signature, and each element is cast to it.
+    case None -> match t {
+      case TExtern(h) -> if h.name == hostArrayName() {
+        None
+      } else {
+        match pat.kind {
+          case TpBind(decl, _) -> Some(value = decl.ty)
+          case _ -> None
+        }
+      }
+      case _ -> None
+    }
+  }
+}
+
+func iterableElemOfKnown(t: in Ty): Option[Ty] {
   match t {
     case TExtern(h) -> {
       val cls = hostClassOf(h.name)
@@ -5905,7 +5934,22 @@ func lowerFieldAssign(
     case _ -> {
       match jvmTyOf(c.env, placeTy) {
         case Some(pt) -> if typeDescriptor(pt) != typeDescriptor(slotTy) {
-          fail(c, "a compound assignment to a field whose layout type is not its type")
+          if not isObjectJvm(slotTy) {
+            fail(c, "a compound assignment to a field whose layout type is not its type")
+            return
+          }
+          // A field of a generic record holds an `Object` where its type is a scalar (`Box[Long].value += 1`): it is unerased to the
+          // field's type, combined with the value and boxed back.
+          emit(c, LDup)
+          emit(c, LGetfield(owner = info.cls, name = f.name, t = slotTy))
+          emitUnerase(c, pt)
+          val operand = match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value }
+          lowerCompoundOp(c, placeTy, op, operand)
+          match boxOf(pt) {
+            case Some(b) -> emit(c, b)
+            case None -> ()
+          }
+          emit(c, LPutfield(owner = info.cls, name = f.name, t = slotTy))
           return
         }
         case None -> {
@@ -6441,16 +6485,21 @@ func spillValue(c: in LCtx, v: in TExpr): TExpr {
 func lowerArrayCompound(
   c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
 ): Unit {
-  val el = match primArrayElemOf(recv.ty) {
-    case Some(el) -> el
-    case None -> {
-      fail(c, "a compound assignment to an element of " + showTy(c.env, recv.ty))
-      return
-    }
-  }
   if not isArrayIndexTy(idx.ty) {
     fail(c, "an array index of type " + showTy(c.env, idx.ty))
     return
+  }
+  val el = match primArrayElemOf(recv.ty) {
+    case Some(el) -> el
+    case None -> {
+      // An `array[N, T]` of a non-primitive element is an `ArrayList`: the element is updated as a list's is.
+      if isIntTy(idx.ty) and isSome(listElemOf(recv.ty)) {
+        lowerListCompound(c, place, recv, idx, op, value, true)
+      } else {
+        fail(c, "a compound assignment to an element of " + showTy(c.env, recv.ty))
+      }
+      return
+    }
   }
   val arrTy = JArray(elem = el)
   val arrSlot = allocTemp(c, arrTy)
@@ -6472,7 +6521,13 @@ func lowerArrayCompound(
 /// `xs[i] op= v` on a `List`: the list and the index wait in locals, the element is read, unboxed, combined with the value and
 /// boxed back with `set`.
 func lowerListCompound(
-  c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+  c: in LCtx,
+  place: in TPlace,
+  recv: in TExpr,
+  idx: in TExpr,
+  op: in AssignKind,
+  value: in TExpr,
+  arrayHeld: in Bool,
 ): Unit {
   if not isIntTy(idx.ty) {
     fail(c, "a list index of type " + showTy(c.env, idx.ty))
@@ -6497,7 +6552,12 @@ func lowerListCompound(
   lowerExpr(c, recv)
   emitStore(c, listSlot, listTy)
   val idxSlot = allocTemp(c, JInt)
-  lowerExpr(c, idx)
+  if arrayHeld {
+    // An `array[N, T]` held as a list: the index is checked against `0 ..< N` as an array's is.
+    lowerArrayIndex(c, recv.ty, idx)
+  } else {
+    lowerExpr(c, idx)
+  }
   emitStore(c, idxSlot, JInt)
   // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
   val operand = spillValue(c, match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value })
@@ -6610,15 +6670,15 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         )
       }
       case (IkArray, AkAdd) -> lowerArrayCompound(c, place, recv, idx, op, value)
-      case (IkList, AkAdd) -> lowerListCompound(c, place, recv, idx, op, value)
+      case (IkList, AkAdd) -> lowerListCompound(c, place, recv, idx, op, value, false)
       case (IkArray, AkSub) -> lowerArrayCompound(c, place, recv, idx, op, value)
-      case (IkList, AkSub) -> lowerListCompound(c, place, recv, idx, op, value)
+      case (IkList, AkSub) -> lowerListCompound(c, place, recv, idx, op, value, false)
       case (IkArray, AkMul) -> lowerArrayCompound(c, place, recv, idx, op, value)
-      case (IkList, AkMul) -> lowerListCompound(c, place, recv, idx, op, value)
+      case (IkList, AkMul) -> lowerListCompound(c, place, recv, idx, op, value, false)
       case (IkArray, AkDiv) -> lowerArrayCompound(c, place, recv, idx, op, value)
-      case (IkList, AkDiv) -> lowerListCompound(c, place, recv, idx, op, value)
+      case (IkList, AkDiv) -> lowerListCompound(c, place, recv, idx, op, value, false)
       case (IkArray, AkMod) -> lowerArrayCompound(c, place, recv, idx, op, value)
-      case (IkList, AkMod) -> lowerListCompound(c, place, recv, idx, op, value)
+      case (IkList, AkMod) -> lowerListCompound(c, place, recv, idx, op, value, false)
       case (IkArray, AkSet) -> match primArrayElemOf(recv.ty) {
         case Some(el) -> {
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
@@ -7850,7 +7910,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             elem,
             body
           )
-          case None -> match iterableElemOf(iter.ty) {
+          case None -> match iterableElemOf(iter.ty, pat) {
             case Some(elem) -> lowerForIterable(
               c,
               label,
