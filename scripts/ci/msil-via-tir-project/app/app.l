@@ -11,6 +11,14 @@ record Local {
   tag: String
 }
 
+func describe(nm: in Namer, n: in Int): String {
+  nm.name(n) + "!"
+}
+
+func build(): Namer {
+  makeNamer("id-")
+}
+
 func main(): Unit {
   Console.println(toString(ident(41) + 1))
   Console.println(ident("s") + "t")
@@ -19,4 +27,5 @@ func main(): Unit {
   Console.println(toString(firstOr(false, 1, 2)))
   Console.println(toString(shifted("x", 5)))
   Console.println(toString(sum(firstOr(true, Pt(x = 1, y = 1), Pt(x = 9, y = 9)))))
+  Console.println(describe(build(), 7))
 }

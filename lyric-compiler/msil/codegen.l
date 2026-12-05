@@ -38031,7 +38031,59 @@ func genericCaseLayoutMsil(
 }
 
 /// The case `key` (`Pkg::Union::Case`) of a non-generic union of another package, as the code generator laid it out.
+/// A method of an interface or record of another package, called as an instance method (D1119): the token and signature the
+/// AST lowering registered under `<package>.<Owner>/<name>/<parameters besides the receiver>`.  The key lists the receiver
+/// only where the declaration writes `self`, so both counts are tried; none, or both, is not known.
+func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+  match TirLower.tirMethodKey(key) {
+    case None -> TirLower.ExNone
+    case Some(mn) -> {
+      var found: List[TirLower.TirCallee] = newList()
+      var tryCount = mn.arity - 1
+      while tryCount <= mn.arity {
+        if tryCount >= 0 {
+          val reg = mn.pkg + "." + mn.owner + "/" + mn.name + "/" + toString(tryCount)
+          match mapGet(cctx.methodTokens, reg) {
+            case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+              case Some(rt) -> {
+                val mps: List[MsilType] = newList()
+                var ok = true
+                var mi = 0
+                while mi < tryCount {
+                  match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                    case Some(pt) -> mps.add(pt)
+                    case None -> {
+                      ok = false
+                    }
+                  }
+                  mi = mi + 1
+                }
+                if ok {
+                  found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+        tryCount = tryCount + 1
+      }
+      if found.count == 1 {
+        TirLower.ExCallee(target = found[0])
+      } else {
+        TirLower.ExNone
+      }
+    }
+  }
+}
+
 func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+  // `Pkg::Owner::method(...)`: a method of an interface (or record) of another package.
+  match TirLower.tirMethodKey(key) {
+    case Some(_) -> return externMethodMsil(cctx, key)
+    case None -> ()
+  }
   val sep = String.indexOfRaw(key, "::")
   if sep < 0 {
     return TirLower.ExNone

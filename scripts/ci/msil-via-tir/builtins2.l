@@ -36,6 +36,13 @@ func total(xs: in List[Int]): Int {
   sum
 }
 
+func sized(n: in Int): Int {
+  val xs: List[Int] = newListWithCapacity(n)
+  xs.add(n)
+  xs.add(2)
+  xs[0] + xs[1]
+}
+
 func words(xs: in List[String]): String {
   val arr = xs.toArray()
   var res = ""
@@ -70,6 +77,7 @@ func main(): Unit {
   ws.add("p")
   ws.add("q")
   println(words(ws))
+  println(sized(5))
   println(risky(1))
   println(risky(5))
 }

@@ -28,7 +28,7 @@ cat "$work/census.txt"
 (cd "$work/ast" && dotnet exec MsilViaTirProject.dll > "$work/ast.out")
 (cd "$work/tir" && dotnet exec MsilViaTirProject.dll > "$work/tir.out")
 diff -u "$work/ast.out" "$work/tir.out"
-printf '42\nst\n7\nloc\n2\n15\n2\n' | diff -u - "$work/tir.out"
+printf '42\nst\n7\nloc\n2\n15\n2\nid-7!\n' | diff -u - "$work/tir.out"
 if grep '^  fallback:' "$work/census.txt" | grep -v 'no TIR body'; then
   echo "::error::a project package has a TIR fallback other than the AST middle end's copies"
   exit 1
