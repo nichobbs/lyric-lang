@@ -2922,11 +2922,26 @@ pub func pipeTirSource(
   covariant: in Bool,
   recheck: in (SourceFile) -> CheckResult,
 ): TirSource {
+  pipeTirSourceWithThunks(file0, tcRes, covariant, false, recheck)
+}
+
+/// `pipeTirSource` for a package whose public callables' parameter defaults are compiled into thunks (D168, #7827): with
+/// `thunks`, the functions `synthesizeDefaultThunks` writes are added to the source the TIR is built from, so they are
+/// ordinary typed functions of the TIR (D1096) and a backend lowers them as it lowers any function, not from the AST.
+pub func pipeTirSourceWithThunks(
+  file0: in SourceFile,
+  tcRes: in CheckResult,
+  covariant: in Bool,
+  thunks: in Bool,
+  recheck: in (SourceFile) -> CheckResult,
+): TirSource {
   val withCovariant = covariant and tcRes.symbols.covariantSites.count > 0
-  if tcRes.symbols.showSites.count == 0 and not withCovariant {
+  val thunked = if thunks { synthesizeDefaultThunks(file0) } else { file0 }
+  val addsThunks = thunked.items.count > file0.items.count
+  if tcRes.symbols.showSites.count == 0 and not withCovariant and not addsThunks {
     return TirSource(file = file0, check = tcRes)
   }
-  val covered = if withCovariant { applyCovariantSites(file0, tcRes.symbols) } else { file0 }
+  val covered = if withCovariant { applyCovariantSites(thunked, tcRes.symbols) } else { thunked }
   val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(lowerShowSites(covered, tcRes.symbols)))).file
   val c2 = recheck(f1)
   if tirVerifyIrEnabled() {
@@ -3006,7 +3021,7 @@ pub func pipeCheckFront(
         tcRes.symbols.interner
       )
     }
-    val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+    val tirSrc = pipeTirSourceWithThunks(file0, tcRes, opts.bindListLiteralTypes, not opts.nativeIntrinsics, recheck)
     val pb0 = TirBuild.buildPackage(
       TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
       tirSrc.check.symbols,
