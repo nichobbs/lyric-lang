@@ -6530,3 +6530,12 @@ pub func lowerMPackagesWithCtx(pkgs: in List[MPackage], ctx: in LoweringCtx, ent
   val peBuf = assemblePe(inp)
   bufToList(peBuf)
 }
+
+/// Whether `slice[e]` has the `e[]` representation `sliceArraySpecTokenOpt` builds a type token for: a scalar or `String`
+/// element.  Any other element keeps the `List<object>` form behind a `T[]`-typed signature (docs/59, #2539), in both lowerings.
+pub func sliceElemHasArrayTokenMsil(e: in MsilType): Bool {
+  match e {
+    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte | MString -> true
+    case _ -> false
+  }
+}

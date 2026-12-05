@@ -40549,15 +40549,6 @@ func narrowBoxedParamMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   }
 }
 
-// Whether `slice[e]` has the `e[]` representation `sliceArraySpecTokenOpt`
-// builds a type token for.
-func sliceElemHasArrayTokenMsil(e: in MsilType): Bool {
-  match e {
-    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte | MString -> true
-    case _ -> false
-  }
-}
-
 // Whether the capture of `name`, a parameter of the lambda being lowered,
 // is stored in an `object` closure field: the parameter arrives boxed and its
 // type has no verifiable narrowing.  The field then holds the boxed value and
