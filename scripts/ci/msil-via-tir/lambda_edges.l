@@ -8,12 +8,7 @@ record Handler {
 }
 
 func withReturn(): Int {
-  val f = { n: Int ->
-    if n > 3 {
-      return n * 2
-    }
-    n
-  }
+  val f = { n: Int -> if n > 3 { return n * 2 }; n }
   f(1) + f(5)
 }
 

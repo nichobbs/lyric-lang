@@ -2467,12 +2467,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     return
   }
   val fnRet = match e.ty {
-    case TFunc(_, r, isAsync) -> if isAsync {
-      fail(c, "an async lambda")
-      return
-    } else {
-      r
-    }
+    case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
     case _ -> {
       fail(c, "a lambda of type " + showTy(c, e.ty))
       return
@@ -5134,13 +5129,7 @@ func lowerBlockingAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// `spawn e`: the call starts its task and the handle is the `Task` it returns; a callee that resolved synchronously is wrapped as
 /// a completed task, as the AST lowering does (D1090).
 func lowerSpawn(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
-  val te = match c.env.tasks {
-    case Some(t) -> t
-    case None -> {
-      fail(c, "a spawn")
-      return
-    }
-  }
+  val te = match c.env.tasks { case Some(t) -> t; case None -> { fail(c, "a spawn"); return } }
   val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
   val handleTy = if te.isTask(taskTy) { taskTy } else { te.wrapResolved(c.insns, taskTy) }
   match msilTyOf(c.env, e.ty) {

@@ -39,10 +39,7 @@ func adder(k: in Int): (Int) -> Int {
 
 func makeCounter(): () -> Int {
   var n = 0
-  val f = { ->
-    n = n + 1
-    n
-  }
+  val f = { -> n = n + 1; n }
   f
 }
 
@@ -56,19 +53,13 @@ func twoCounters(): Int {
 }
 
 func nested(a: in Int): Int {
-  val outer = { b: Int ->
-    val inner = { c: Int -> a + b + c }
-    inner(10)
-  }
+  val outer = { b: Int -> val inner = { c: Int -> a + b + c }; inner(10) }
   outer(5)
 }
 
 func nestedVar(): Int {
   var total = 0
-  val add = { n: Int ->
-    val bump = { -> total = total + n }
-    bump()
-  }
+  val add = { n: Int -> val bump = { -> total = total + n }; bump() }
   add(3)
   add(4)
   total
@@ -79,10 +70,7 @@ func perIteration(): Int {
   var i = 0
   while i < 3 {
     var captured = i * 10
-    val bump = { ->
-      captured = captured + 1
-      captured
-    }
+    val bump = { -> captured = captured + 1; captured }
     bump()
     sum = sum + bump()
     i = i + 1
@@ -91,10 +79,7 @@ func perIteration(): Int {
 }
 
 func onBox(b: in Box): Int {
-  val add = { k: Int ->
-    b.n = b.n + k
-    b.n
-  }
+  val add = { k: Int -> b.n = b.n + k; b.n }
   add(2)
   add(5)
 }
