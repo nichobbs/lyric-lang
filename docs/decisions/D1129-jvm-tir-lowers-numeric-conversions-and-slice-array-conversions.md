@@ -10,6 +10,8 @@ The builtin calls that were still fallbacks after D1127 are lowered as the AST l
 
 An `array[N, T]` indexed by a `Long`, `Byte`, `UInt` or `ULong` (docs/01 section 2.8) is range checked as a `Long` against `0 ..< N` and then narrowed to the `int` the JVM indexes by, panicking with the message of the `Int` check; the AST lowering narrowed with `l2i` first, so `a[4294967296]` read `a[0]`. `for c in s` over a `String` is a checker error (T0126), so it never reaches a backend and needs no lowering.
 
+A `spawn` that captures an `array[N, T]` hands the task a copy (docs/01 section 2.8), made at the capture with the copy of `XArrayCopy`; a `Unit` value in a collection or in a reference slot is the `null` that D271 makes it (the reading side already popped it); a method returning `Self` lowers as any other.
+
 A builtin that is still a fallback names its argument and result types in the census (`builtin Byte.wrappingAdd(Byte, Byte): Byte`), which the bare name did not.
 
 Covered by `scripts/ci/jvm-via-tir/builtinconv.l`.

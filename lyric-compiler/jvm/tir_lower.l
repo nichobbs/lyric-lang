@@ -931,8 +931,13 @@ func isObjectJvm(t: in JvmType): Bool {
 /// types the nodes carry say the cast holds), a primitive must already be the same primitive.
 func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
   match from {
+    // The one `Unit` value is a `null` where a reference is wanted (D271); an expression of type `Unit` left nothing on the stack.
     case JVoid -> {
-      fail(c, what + " of type Unit, which the AST lowering keeps as a value (D271)")
+      match to {
+        case JVoid -> ()
+        case JRef(_) -> emit(c, LAconstNull)
+        case _ -> fail(c, what + " of type Unit where " + typeDescriptor(to) + " is wanted")
+      }
       return
     }
     case _ -> ()
@@ -2270,7 +2275,8 @@ func objectParams(n: in Int): List[JvmType] {
 func lowerBoxed(c: in LCtx, v: in TExpr): Unit {
   lowerExpr(c, v)
   match exprJvmTy(c, v) {
-    case Some(JVoid) -> fail(c, "a Unit value in a collection, which the AST lowering keeps as a value (D271)")
+    // The one `Unit` value is a `null` in an erased slot (D271): Lyric has no null, so nothing else can be.
+    case Some(JVoid) -> emit(c, LAconstNull)
     case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
     case None -> fail(c, "a collection element of type " + showTy(c.env, v.ty))
   }
@@ -2570,7 +2576,12 @@ func lowerWideArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
   match kind {
     case TPULong -> emit(
       c,
-      LInvokestatic(owner = "java/lang/Long", name = "toUnsignedString", params = [JLong], ret = stringJvm())
+      LInvokestatic(
+        owner = "java/lang/Long",
+        name = "toUnsignedString",
+        params = [JLong],
+        ret = stringJvm()
+      )
     )
     case _ -> emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JLong], ret = stringJvm()))
   }
@@ -3035,15 +3046,24 @@ func lowerArrayLit(c: in LCtx, el: in JvmType, elems: in List[TExpr]): Unit {
 /// `XArrayCopy`: a fresh array with the elements of `inner` (a primitive has no identity, so one `Arrays.copyOf` is the whole
 /// value copy, as the AST lowering has it).
 func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
-  match primArrayElemOf(inner.ty) {
-    case None -> match inner.ty {
-      // An array held as a list is copied shallowly, as native does (`lyric_list_copy`); a nested array would need its
-      // elements copied in turn, which stays on the AST path.
+  lowerExpr(c, inner)
+  emitArrayCopyOnStack(c, inner.ty)
+}
+
+/// The array of type `t` on the stack replaced by a fresh copy of it: a primitive array has no identity, so one `Arrays.copyOf` is the
+/// whole value copy; an array held as a list is copied shallowly, as native does (`lyric_list_copy`), and a nested array would need its
+/// elements copied in turn, which stays on the AST path.
+func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
+  match primArrayElemOf(t) {
+    case None -> match t {
       case TArray(_, TArray(_, _)) -> fail(c, "a copy of an array of arrays")
       case TArray(_, _) -> {
+        val listTy = JRef(className = "java/util/ArrayList")
+        val src = allocTemp(c, listTy)
+        emitStore(c, src, listTy)
         emit(c, LNew(className = "java/util/ArrayList"))
         emit(c, LDup)
-        lowerExpr(c, inner)
+        emitLoad(c, src, listTy)
         emit(
           c,
           LInvokespecial(
@@ -3054,11 +3074,10 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
           )
         )
       }
-      case _ -> fail(c, "a copy of " + showTy(c.env, inner.ty))
+      case _ -> fail(c, "a copy of " + showTy(c.env, t))
     }
     case Some(el) -> {
       val arr = JArray(elem = el)
-      lowerExpr(c, inner)
       emit(c, LDup)
       emit(c, LArraylength)
       emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
@@ -6541,13 +6560,13 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   val ctorPs: List[JvmType] = newList()
   val seen: Map[Int, Bool] = newMap()
   val ids: List[LocalId] = newList()
-  val arrayLocals: Map[Int, Bool] = newMap()
+  val arrayLocals: Map[Int, Ty] = newMap()
   val w = newWalker(
     { x: TExpr ->
       match x.kind {
         case XLocal(l) -> {
           match x.ty {
-            case TArray(_, _) -> if not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, true) }
+            case TArray(_, _) -> if not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, x.ty) }
             case _ -> ()
           }
           if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
@@ -6563,11 +6582,6 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   )
   walkExpr(w, inner)
   for id in ids {
-    // An `array[N, T]` handed to a task is a copy (docs/01); the capture here shares the array, so it stays on the AST path.
-    if arrayLocals.containsKey(id.id) {
-      fail(c, "a spawn that captures an array")
-      return
-    }
     val slotTy = match mapGet(c.slotTys, id.id) {
       case Some(t) -> t
       case None -> {
@@ -6583,6 +6597,11 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
     ctorPs.add(slotTy)
     emitLocalValue(c, id)
+    // An `array[N, T]` handed to a task is a copy (docs/01 section 2.8): the task owns its array, whatever the spawner writes after.
+    match mapGet(arrayLocals, id.id) {
+      case Some(arrTy) -> emitArrayCopyOnStack(c, arrTy)
+      case None -> ()
+    }
     emit(bodyCtx, LAload(slot = 0))
     emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
     declareLocal(bodyCtx, id, slotTy)
