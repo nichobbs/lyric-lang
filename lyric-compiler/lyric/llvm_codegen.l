@@ -10062,7 +10062,22 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
       } else if not fnNames.containsKey(d.sym.id) {
         fnNames.add(d.sym.id, ast.name)
       }
-      match lowerWithTuples(ctx, maps, d) {
+      // A private helper copied into another package (`__priv_<Pkg>_<name>__copy`) lowers from the original's TIR, so
+      // it shares the original's symbol; it is lowered under its own name, or its constants and closures would take
+      // the original's names a second time.
+      val symTable = if d.isAsync { maps.asyncFns } else { fnNames }
+      val prevName = match mapGet(symTable, d.sym.id) { case Some(n) -> n; case None -> ast.name }
+      val renamed = prevName != ast.name
+      if renamed {
+        symTable.remove(d.sym.id)
+        symTable.add(d.sym.id, ast.name)
+      }
+      val lowered = lowerWithTuples(ctx, maps, d)
+      if renamed {
+        symTable.remove(d.sym.id)
+        symTable.add(d.sym.id, prevName)
+      }
+      match lowered {
         case Err(f) -> {
           if f.hard {
             panic(f.reason)
