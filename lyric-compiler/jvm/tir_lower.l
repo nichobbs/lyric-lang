@@ -669,6 +669,42 @@ func isAlnumChar(ch: in Char): Bool {
   (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
 }
 
+/// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a path, writes them to `<path>.<millis>.<tag>` instead under the
+/// build's label (the package or file being built; stderr stays as it was, so a test that compares a build's stderr is
+/// unaffected), so a CI job that sets the variable collects the census of every `--target jvm` build it runs and
+/// `scripts/ci/jvm-fallback-census.sh` can aggregate them (D1122).
+pub func reportCensus(label: in String, lines: in List[String]) {
+  val base = Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "")
+  if base == "" {
+    for line in lines {
+      Console.error(line)
+    }
+  } else if lines.count > 0 {
+    // One file per call, `<base>.<millis>-<nanos>.<header>`: builds run concurrently in a job (parallel test batches), and a
+    // shared file read and rewritten by each of them loses lines.  The header names the package the lines belong to.
+    val head = lines[0]
+    var tag = ""
+    var ti = 0
+    while ti < head.length and ti < 60 {
+      tag = tag + (if isAlnumChar(head[ti]) { Str.substring(head, ti, 1) } else { "_" })
+      ti = ti + 1
+    }
+    var text = ""
+    for line in lines {
+      text = text + label + "\t" + line + "\n"
+    }
+    val file = base + "." + toString(Time.nowEpochMillis()) + "-" + toString(Time.monotonicNanos()) + "." + tag
+    match File.writeText(file, text) {
+      case Ok(_) -> ()
+      case Err(_) -> Console.error("warning: the JVM TIR census could not be written to " + file)
+    }
+  }
+}
+
+func isAlnumChar(ch: in Char): Bool {
+  (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
+}
+
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
 /// most frequent first.
 /// The census of a bundled package (a dependency or sibling of the user's package) in the form the user package's is not
@@ -2248,6 +2284,106 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
   Some(value = xs)
 }
 
+/// The JVM type a numeric receiver of a conversion method (`Byte.toLong`) has on the stack: an `int` for `Int`, `UInt` and `Char`, a
+/// `long` for `Long`.  A `ULong` is not here: its conversions to `Double` and `Float` need the unsigned reading, which stays on the AST
+/// path.
+func numericRecvJvm(name: in String): Option[JvmType] {
+  if name == "Byte" {
+    Some(value = JByte)
+  } else if name == "Char" {
+    Some(value = JChar)
+  } else if name == "Int" or name == "UInt" {
+    Some(value = JInt)
+  } else if name == "Long" {
+    Some(value = JLong)
+  } else if name == "Float" {
+    Some(value = JFloat)
+  } else if name == "Double" {
+    Some(value = JDouble)
+  } else {
+    None
+  }
+}
+
+/// `x.toInt()`, `toLong()`, `toDouble()`, `toFloat()` and `toByte()` on a numeric receiver, as the AST lowering's `emitTo*Jvm` have
+/// them: a `Byte` is masked to its unsigned value first, and `toByte` keeps the low eight bits (a Lyric `Byte` is unsigned).  True when
+/// `name` is one.
+func lowerNumericConversion(c: in LCtx, name: in String, v: in TExpr): Bool {
+  val dot = match Str.indexOf(name, ".") { case Some(i) -> i; case None -> return false }
+  val recv = match numericRecvJvm(Str.substring(name, 0, dot)) { case Some(t) -> t; case None -> return false }
+  val m = Str.substring(name, dot + 1)
+  // `toChar` is checked for the wider types (`__lyricToChar`, handled apart); a `Byte` or a `Char` always is one.
+  val charFromNarrow = m == "toChar" and (name == "Byte.toChar" or name == "Char.toChar")
+  if not (m == "toInt" or m == "toLong" or m == "toDouble" or m == "toFloat" or m == "toByte" or charFromNarrow) {
+    return false
+  }
+  lowerExpr(c, v)
+  if charFromNarrow {
+    match recv {
+      case JByte -> maskUnsignedByte(c)
+      case _ -> ()
+    }
+    emit(c, LI2c)
+    return true
+  }
+  // A `UInt` is an `int` holding the unsigned value: `toLong`, `toDouble` and `toFloat` read it zero-extended.
+  val unsignedInt = Str.startsWith(name, "UInt.") and (m == "toLong" or m == "toDouble" or m == "toFloat")
+  if unsignedInt {
+    emit(c, LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedLong", params = [JInt], ret = JLong))
+    if m == "toDouble" {
+      emit(c, LL2d)
+    } else if m == "toFloat" {
+      emit(c, LL2f)
+    }
+  } else if m == "toLong" {
+    match recv {
+      case JLong -> ()
+      case JFloat -> emit(c, LF2l)
+      case JDouble -> emit(c, LD2l)
+      case JByte -> {
+        maskUnsignedByte(c)
+        emit(c, LI2l)
+      }
+      case _ -> emit(c, LI2l)
+    }
+  } else if m == "toDouble" {
+    match recv {
+      case JDouble -> ()
+      case JLong -> emit(c, LL2d)
+      case JFloat -> emit(c, LF2d)
+      case JByte -> {
+        maskUnsignedByte(c)
+        emit(c, LI2d)
+      }
+      case _ -> emit(c, LI2d)
+    }
+  } else if m == "toFloat" {
+    match recv {
+      case JFloat -> ()
+      case JDouble -> emit(c, LD2f)
+      case JLong -> emit(c, LL2f)
+      case JByte -> {
+        maskUnsignedByte(c)
+        emit(c, LI2f)
+      }
+      case _ -> emit(c, LI2f)
+    }
+  } else {
+    match recv {
+      case JLong -> emit(c, LL2i)
+      case JFloat -> emit(c, LF2i)
+      case JDouble -> emit(c, LD2i)
+      case JByte -> maskUnsignedByte(c)
+      case _ -> ()
+    }
+    if m == "toByte" {
+      emit(c, LIconst(v = 255))
+      emit(c, LIand)
+    }
+  }
+  true
+}
+
 /// `e.message` and `e.typeName` of a caught exception (`Ty::TException`), as the AST lowering has them: a null
 /// `getMessage()` (many JDK exceptions) falls back to `toString()`, since a Lyric `String` is never null.
 func lowerExceptionMember(c: in LCtx, member: in String, e: in TExpr): Unit {
@@ -2388,7 +2524,8 @@ func objectParams(n: in Int): List[JvmType] {
 func lowerBoxed(c: in LCtx, v: in TExpr): Unit {
   lowerExpr(c, v)
   match exprJvmTy(c, v) {
-    case Some(JVoid) -> fail(c, "a Unit value in a collection, which the AST lowering keeps as a value (D271)")
+    // The one `Unit` value is a `null` in an erased slot (D271): Lyric has no null, so nothing else can be.
+    case Some(JVoid) -> emit(c, LAconstNull)
     case Some(jt) -> match boxOf(jt) { case Some(b) -> emit(c, b); case None -> () }
     case None -> fail(c, "a collection element of type " + showTy(c.env, v.ty))
   }
@@ -2640,10 +2777,112 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
   false
 }
 
+/// Whether `t` is a type an `array[N, T]` may be indexed by: `Int`, or `Long`, `Byte`, `UInt`, `ULong` (docs/01 section 2.8).
+func isArrayIndexTy(t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> match k {
+      case TPInt -> true
+      case TPLong -> true
+      case TPByte -> true
+      case TPUInt -> true
+      case TPULong -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// The index of an access to an `array[n, T]` that is not an `Int`: it is range checked as a `Long` against `0 ..< n` and then narrowed
+/// to the `int` the JVM indexes by (a `Long` that wrapped when narrowed first would read another element).  The panic has the message
+/// of the `Int` check, with the index as the host prints it (a `ULong` unsigned).
+func lowerWideArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+  val n = match arrTy {
+    case TArray(len, _) -> match len {
+      case ALKnown(k) -> k
+      case _ -> {
+        fail(c, "an index of an array whose length is not known")
+        return
+      }
+    }
+    case _ -> {
+      fail(c, "an index of " + showTy(c.env, arrTy))
+      return
+    }
+  }
+  val kind = match idx.ty {
+    case TPrim(k) -> k
+    case _ -> {
+      fail(c, "an array index of type " + showTy(c.env, idx.ty))
+      return
+    }
+  }
+  lowerExpr(c, idx)
+  match kind {
+    case TPLong -> ()
+    case TPULong -> ()
+    case TPUInt -> emit(
+      c,
+      LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedLong", params = [JInt], ret = JLong)
+    )
+    case TPByte -> {
+      maskUnsignedByte(c)
+      emit(c, LI2l)
+    }
+    case _ -> {
+      fail(c, "an array index of type " + showTy(c.env, idx.ty))
+      return
+    }
+  }
+  val t = allocTemp(c, JLong)
+  emitStore(c, t, JLong)
+  val bad = freshLabel(c)
+  val ok = freshLabel(c)
+  emitLoad(c, t, JLong)
+  emit(c, LLconst(v = 0i64))
+  emit(c, LLcmp)
+  emit(c, LIflt(label = bad))
+  emitLoad(c, t, JLong)
+  emit(c, LLconst(v = n.toLong()))
+  emit(c, LLcmp)
+  emit(c, LIflt(label = ok))
+  emit(c, LLabel(name = bad))
+  emit(c, LPushString(s = "index "))
+  emitLoad(c, t, JLong)
+  match kind {
+    case TPULong -> emit(
+      c,
+      LInvokestatic(
+        owner = "java/lang/Long",
+        name = "toUnsignedString",
+        params = [JLong],
+        ret = stringJvm()
+      )
+    )
+    case _ -> emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JLong], ret = stringJvm()))
+  }
+  concatStrings(c)
+  emit(c, LPushString(s = " out of range for array[" + toString(n) + "]"))
+  concatStrings(c)
+  val msg = allocTemp(c, stringJvm())
+  emitStore(c, msg, stringJvm())
+  emit(c, LNew(className = "java/lang/RuntimeException"))
+  emit(c, LDup)
+  emitLoad(c, msg, stringJvm())
+  emit(c, LInvokespecial(owner = "java/lang/RuntimeException", name = "<init>", params = [stringJvm()], ret = JVoid))
+  emit(c, LAthrow)
+  emit(c, LLabel(name = ok))
+  emitLoad(c, t, JLong)
+  emit(c, LL2i)
+}
+
 /// The `Int` index of an access to an `array[n, T]`, checked against `0 ..< n`: a panic with the message the AST lowering's
 /// elaborated check has (`index 3 out of range for array[3]`).  A literal inside the range needs no check; the array operand is
 /// already on the stack, which the branches leave as it is.
 func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+  if not isIntTy(idx.ty) {
+    lowerWideArrayIndex(c, arrTy, idx)
+    return
+  }
   val n = match arrTy {
     case TArray(len, _) -> match len {
       case ALKnown(k) -> k
@@ -2859,7 +3098,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
     }
     case IkArray -> match primArrayElemOf(recv.ty) {
       case Some(el) -> {
-        if not isIntTy(idx.ty) {
+        if not isArrayIndexTy(idx.ty) {
           fail(c, "an array index of type " + showTy(c.env, idx.ty))
           return
         }
@@ -2874,7 +3113,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       case None -> match listElemOf(recv.ty) {
         case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
         case Some(_) -> {
-          if not isIntTy(idx.ty) {
+          if not isArrayIndexTy(idx.ty) {
             fail(c, "an array index of type " + showTy(c.env, idx.ty))
             return
           }
@@ -3085,15 +3324,24 @@ func lowerArrayLit(c: in LCtx, el: in JvmType, elems: in List[TExpr]): Unit {
 /// `XArrayCopy`: a fresh array with the elements of `inner` (a primitive has no identity, so one `Arrays.copyOf` is the whole
 /// value copy, as the AST lowering has it).
 func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
-  match primArrayElemOf(inner.ty) {
-    case None -> match inner.ty {
-      // An array held as a list is copied shallowly, as native does (`lyric_list_copy`); a nested array would need its
-      // elements copied in turn, which stays on the AST path.
+  lowerExpr(c, inner)
+  emitArrayCopyOnStack(c, inner.ty)
+}
+
+/// The array of type `t` on the stack replaced by a fresh copy of it: a primitive array has no identity, so one `Arrays.copyOf` is the
+/// whole value copy; an array held as a list is copied shallowly, as native does (`lyric_list_copy`), and a nested array would need its
+/// elements copied in turn, which stays on the AST path.
+func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
+  match primArrayElemOf(t) {
+    case None -> match t {
       case TArray(_, TArray(_, _)) -> fail(c, "a copy of an array of arrays")
       case TArray(_, _) -> {
+        val listTy = JRef(className = "java/util/ArrayList")
+        val src = allocTemp(c, listTy)
+        emitStore(c, src, listTy)
         emit(c, LNew(className = "java/util/ArrayList"))
         emit(c, LDup)
-        lowerExpr(c, inner)
+        emitLoad(c, src, listTy)
         emit(
           c,
           LInvokespecial(
@@ -3104,11 +3352,10 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
           )
         )
       }
-      case _ -> fail(c, "a copy of " + showTy(c.env, inner.ty))
+      case _ -> fail(c, "a copy of " + showTy(c.env, t))
     }
     case Some(el) -> {
       val arr = JArray(elem = el)
-      lowerExpr(c, inner)
       emit(c, LDup)
       emit(c, LArraylength)
       emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
@@ -3364,6 +3611,35 @@ func lowerStringBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy
     stringCall(c, m, [strTy], JInt)
     return true
   }
+  // With `import Std.String` in scope the same spelling is the `Option[Int]` search: `None` for the host's `-1`.
+  if vals.count == 2 and (m == "indexOf" or m == "lastIndexOf") and isStringTy(vals[1].ty) and showTy(c.env, resTy) == "Std.Core::Option[Int]" {
+    val found = allocTemp(c, JInt)
+    val opt = JRef(className = "Std/Core/Option")
+    val r = allocTemp(c, opt)
+    val none = freshLabel(c)
+    val done = freshLabel(c)
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    stringCall(c, m, [strTy], JInt)
+    emitStore(c, found, JInt)
+    emitLoad(c, found, JInt)
+    emit(c, LIflt(label = none))
+    emit(c, LNew(className = "Std/Core/Option$Some"))
+    emit(c, LDup)
+    emitLoad(c, found, JInt)
+    emit(c, LBoxInt)
+    emit(c, LInvokespecial(owner = "Std/Core/Option$Some", name = "<init>", params = objectParams(1), ret = JVoid))
+    emitStore(c, r, opt)
+    emit(c, LGoto(label = done))
+    emit(c, LLabel(name = none))
+    emit(c, LNew(className = "Std/Core/Option$None"))
+    emit(c, LDup)
+    emit(c, LInvokespecial(owner = "Std/Core/Option$None", name = "<init>", params = newList(), ret = JVoid))
+    emitStore(c, r, opt)
+    emit(c, LLabel(name = done))
+    emitLoad(c, r, opt)
+    return true
+  }
   if vals.count == 2 and m == "substring" {
     lowerExpr(c, vals[0])
     lowerExpr(c, vals[1])
@@ -3431,6 +3707,24 @@ func lowerBitBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 }
 
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in Ty): Unit {
+  // A slice's `.toArray()` is the identity (docs/01 section 2.7).
+  if name == "slice.toArray" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    return
+  }
+  // `.toSlice()` copies the elements of an `array[N, T]` into a slice: a typed primitive array is boxed into an `Object[]`, any
+  // other (an `ArrayList`) is copied by `toArray`.
+  if name == "array.toSlice" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    match primArrayElemOf(vals[0].ty) {
+      case Some(el) -> emitBoxHostArray(c, el)
+      case None -> match listElemOf(vals[0].ty) {
+        case Some(_) -> listCall(c, "toArray", newList(), objectArrayJvm())
+        case None -> fail(c, "a toSlice of " + showTy(c.env, vals[0].ty))
+      }
+    }
+    return
+  }
   if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
     lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
     return
@@ -3564,7 +3858,16 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     return
   }
   match convBuiltin(name) {
-    case None -> fail(c, "builtin " + name)
+    case None -> {
+      if vals.count == 1 and lowerNumericConversion(c, name, vals[0]) {
+        return
+      }
+      var shown = ""
+      for v in vals {
+        shown = shown + (if shown.length > 0 { ", " } else { "" }) + showTy(c.env, v.ty)
+      }
+      fail(c, "builtin " + name + "(" + shown + "): " + showTy(c.env, resTy))
+    }
     case Some(insns) -> {
       if vals.count != 1 {
         fail(c, "a malformed " + name)
@@ -5808,6 +6111,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         }
       }
       lowerExpr(c, inner)
+      // A function value passed where the host wants a functional interface becomes an adapter instance; where it wants an `Object` the
+      // function value is only boxed like any other value (an `Object` is no interface the lambda could implement).
       if isFunctionValue(inner) and host.name != "java.lang.Object" and host.name != "System.Object" {
         wrapAsHostLambda(c, hostClassOf(host.name))
         return
@@ -5971,7 +6276,7 @@ func lowerArrayCompound(
       return
     }
   }
-  if not isIntTy(idx.ty) {
+  if not isArrayIndexTy(idx.ty) {
     fail(c, "an array index of type " + showTy(c.env, idx.ty))
     return
   }
@@ -6156,7 +6461,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       case (IkArray, AkSet) -> match primArrayElemOf(recv.ty) {
         case Some(el) -> {
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
-          if not isIntTy(idx.ty) {
+          if not isArrayIndexTy(idx.ty) {
             fail(c, "an array index of type " + showTy(c.env, idx.ty))
             return
           }
@@ -6173,7 +6478,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           )
           case Some(_) -> {
             requireSameTy(c, value.ty, place.ty, "an array element assignment")
-            if not isIntTy(idx.ty) {
+            if not isArrayIndexTy(idx.ty) {
               fail(c, "an array index of type " + showTy(c.env, idx.ty))
               return
             }
@@ -6882,13 +7187,13 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   val ctorPs: List[JvmType] = newList()
   val seen: Map[Int, Bool] = newMap()
   val ids: List[LocalId] = newList()
-  val arrayLocals: Map[Int, Bool] = newMap()
+  val arrayLocals: Map[Int, Ty] = newMap()
   val w = newWalker(
     { x: TExpr ->
       match x.kind {
         case XLocal(l) -> {
           match x.ty {
-            case TArray(_, _) -> if not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, true) }
+            case TArray(_, _) -> if not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, x.ty) }
             case _ -> ()
           }
           if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
@@ -6904,11 +7209,6 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   )
   walkExpr(w, inner)
   for id in ids {
-    // An `array[N, T]` handed to a task is a copy (docs/01); the capture here shares the array, so it stays on the AST path.
-    if arrayLocals.containsKey(id.id) {
-      fail(c, "a spawn that captures an array")
-      return
-    }
     val slotTy = match mapGet(c.slotTys, id.id) {
       case Some(t) -> t
       case None -> {
@@ -6924,6 +7224,11 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
     ctorPs.add(slotTy)
     emitLocalValue(c, id)
+    // An `array[N, T]` handed to a task is a copy (docs/01 section 2.8): the task owns its array, whatever the spawner writes after.
+    match mapGet(arrayLocals, id.id) {
+      case Some(arrTy) -> emitArrayCopyOnStack(c, arrTy)
+      case None -> ()
+    }
     emit(bodyCtx, LAload(slot = 0))
     emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
     declareLocal(bodyCtx, id, slotTy)

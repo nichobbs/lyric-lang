@@ -113,15 +113,21 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981).
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' "its descriptor differs" "an impl method of an interface method with contracts" "a Unit value in a collection"
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' "its descriptor differs" "an impl method of an interface method with contracts"
 # Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
-check_fixture listops "6 of 6" '36\n2\n-1\n2\nab!c\n2.5\n'
+check_fixture listops "9 of 9" '36\n2\n-1\n2\nab!c\n2.5\n5000000017\n223\n'
 # Host calls taking and returning a `byte[]` (D1116).
 check_fixture hostbytes "6 of 6" '4501\n4\n3468\n4\n2\n'
 # Host arrays of scalars, strings and host classes, and a host `Object` result unboxed to a scalar (D1127).
 check_fixture hostarrays "11 of 11" '[3, 1, 2]\n[10, 20]\n5\n[3, 1, 2, 0, 0]\nhéllo\n3\n3\nc\ntrue\nfalse\ntrue\n24\n9000000000\n'
+# Numeric conversion methods, the Option-returning string search, and slice/array conversions (D1129).
+check_fixture builtinconv "5 of 5" '10\n1142\n11\n2\n'
+# An array indexed by a Long, Byte, UInt or ULong, range checked before it is narrowed (D1129).
+check_fixture wideindex "7 of 7" '30\n20\n10\n20\n75\ncaught\ncaught\n'
+# A spawn capturing an array (the task gets a copy), a Unit in a collection, a method returning Self (D1129).
+check_fixture lowerings "8 of 8" '6\n6\n2\n9\n'
 # A lambda passed to a host functional interface (D1126).
-check_fixture hostlambda "3 of 3" '7\n35\nran\nran\n'
+check_fixture hostlambda "5 of 5" '7\n35\nran\nran\n321\nabc!\n'
 # A `match` whose arms all return, one through a `try` (D1117).
 check_fixture nevertry "4 of 4" 'tf\n'
 # The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
@@ -131,9 +137,9 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has some, `unitList` among them.
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has some, `Twin.dup` among them.
 LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/collfallbacks.l -o "$work/collfallbacks.trace.jar" 2> "$work/collfallbacks.trace.txt" >/dev/null
-grep -q '^    fallback fn unitList: a Unit value in a collection' "$work/collfallbacks.trace.txt" || {
+grep -q '^    fallback fn Twin.dup: its descriptor differs' "$work/collfallbacks.trace.txt" || {
   echo "::error::collfallbacks: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }

@@ -2,73 +2,77 @@
 
 `LYRIC_JVM_TIR_CENSUS_FILE`, `scripts/ci/jvm-fallback-census.sh`, the `jvm-tir-census` action and `scripts/ci/run-ci-job-steps.py` with `scripts/ci/jvm-census-diff.sh` give the inventory D930 asks for before the default flip: every `--target jvm` build of the three `compiler-self-tests-jvm` jobs runs through the TIR path and reports the functions that stayed on the AST path, by reason and family, as a job summary and a `jvm-tir-census-<job>` artifact (the file of every build and the aggregated report).
 
-## The census
+## The first census
 
-The three `compiler-self-tests-jvm` jobs and the eight smaller jobs with a JVM step (`closure-zero-overhead-jvm`, `jvm-line-numbers`, `stdlib-builds`, `crosspackage-and-codegen-tests`, `e2e-cli-tests`, `ecosystem-tests`, the JVM steps of `compiler-self-tests-dotnet-a` and `-b`), run through `run-ci-job-steps.py` with the switch on, on the tree of this change with its lowering work (the numbers of the run before it, on the same corpus, were 8899 of 10163 and 3712 of 4056):
+The three `compiler-self-tests-jvm` jobs and the eight smaller jobs with a JVM step (`closure-zero-overhead-jvm`, `jvm-line-numbers`, `stdlib-builds`, `crosspackage-and-codegen-tests`, `e2e-cli-tests`, `ecosystem-tests`, the JVM steps of `compiler-self-tests-dotnet-a` and `-b`), run through `run-ci-job-steps.py` with the switch on, on the tree of this change before its lowering work:
 
-Counts are functions per reason: programs summed over every build of the three jobs and the eight smaller ones, bundled packages once per package.
+Counts are functions per reason (programs: summed over every build of the three jobs and the eight smaller ones; bundled packages: once per package).
 
-### Programs (the user package of each build) - 12330 of 14096 functions lowered from TIR
-
-| Count | Reason | Owner |
-|---:|---|---|
-| 444 | no TIR body | 3c (Tir.Mono, builder) |
-| 280 | an impl method of an interface method with contracts | 3c (clauses of an interface of another file or package, #9737) |
-| 65 | a for loop over Int | 4b part 8 |
-| 33 | an intrinsic operator | 4b part 8 |
-| 29 | a local of type #N[Int] | 4b part 8 |
-| 23 | its descriptor differs from the AST lowering's | 3c (Tir.Mono, builder) |
-| 20 | a conversion | 4b part 8 |
-| 18 | a parameter of type #N[Int] | 4b part 8 |
-| 17 | builtin String.indexOf | 4b part 9 (host and builtin tail) |
-| 17 | an argument of type Unit, which the AST lowering keeps as a value (D271) | 4b part 8 |
-| 15 | builtin slice.toArray | 4b part 9 (host and builtin tail) |
-| 15 | a call of a generic method through an interface | 3c (Tir.Mono, builder) |
-| 14 | a pattern binding of type Unit, which the AST lowering keeps as a value (D271) | 4b part 8 |
-| 13 | a cell of a type with no array form | 4b part 8 |
-| 13 | a Unit parameter | 4b part 8 |
-| 12 | builtin Char.toInt | 4b part 9 (host and builtin tail) |
-| 12 | a host call argument of type extern an array, pointer or by-reference type[Int] | 4b part 9 (host and builtin tail) |
-| 11 | a for loop pattern | 4b part 8 |
-| 11 | a String operator with an operand of type Int | 4b part 8 |
-| 10 | a result of type #N[Int] | 4b part 8 |
-| 10 | a copy of an array of arrays | 4b part 8 |
-| 8 | an overloaded function | 3c (Tir.Mono, builder) |
-| 8 | a for loop over extern java.lang.Iterable | 4b part 8 |
-| 7 | builtin Long.toByte | 4b part 9 (host and builtin tail) |
-| 7 | an operator on Int range 0 ..= 3 | 4b part 8 |
-| 7 | a copy of a record with an array field | 4b part 8 |
-
-### Bundled packages (the standard library and dependencies) - 4108 of 4595 functions lowered from TIR
+### Programs (the user package of each build) - 8899 of 10163 functions lowered from TIR
 
 | Count | Reason | Owner |
 |---:|---|---|
-| 178 | no TIR body | 3c (Tir.Mono, builder) |
-| 89 | an impl method of an interface method with contracts | 3c (clauses of an interface of another file or package, #9737) |
-| 42 | an overloaded function | 3c (Tir.Mono, builder) |
-| 16 | a copy of a record with an array field | 4b part 8 |
-| 9 | a host call result of a byte, char or array type | 4b part 9 (host and builtin tail) |
-| 8 | a parameter of type #N[Int] | 4b part 8 |
-| 7 | builtin Byte.toLong | 4b part 9 (host and builtin tail) |
+| 319 | no TIR body | 3c (Tir.Mono / builder) |
+| 269 | an impl method of an interface method with contracts | 3c (interface clauses of other packages) |
+| 80 | a pattern binding of type Unit, which the AST lowering keeps as a value (D271) | 4b part 8 |
+| 31 | an intrinsic operator | 4b part 8 |
+| 24 | println of Int | 4b part 8 |
+| 24 | a conversion | 4b part 8 |
+| 19 | a function value passed to a host member | 4b part 7 (host and builtin long tail) |
+| 16 | a host call result of a byte, char or array type | 4b part 7 (host and builtin long tail) |
+| 15 | builtin String.indexOf | 4b part 7 (host and builtin long tail) |
+| 15 | a call of a generic method through an interface | 3c (Tir.Mono / builder) |
+| 14 | builtin slice.toArray | 4b part 7 (host and builtin long tail) |
+| 12 | builtin Char.toInt | 4b part 7 (host and builtin long tail) |
+| 11 | a call of a function the code generator does not know: Std.String::substring(String,Int,Int) | 3c (Tir.Mono / builder) |
+| 9 | a host member the metadata does not resolve: java.io.ByteArrayInputStream.new | 4b part 7 (host and builtin long tail) |
+| 9 | a field value of type Int range 0 ..= 31536000 | 4b part 8 |
+| 8 | a host member the metadata does not resolve: java.util.Arrays.toString | 4b part 7 (host and builtin long tail) |
+| 7 | builtin Long.toByte | 4b part 7 (host and builtin long tail) |
+| 7 | a host member the metadata does not resolve: java.util.Arrays.copyOf | 4b part 7 (host and builtin long tail) |
+| 6 | builtin String.lastIndexOf | 4b part 7 (host and builtin long tail) |
+| 6 | a result of type Lyric.BoundedGenericOpsSelfTest::Score | 4b part 8 |
+| 6 | a local of type Int range 0 ..= 3 | 4b part 8 |
+| 6 | a compound assignment to an out or inout parameter | 4b part 8 |
+| 6 | a cell of a type with no array form | 4b part 8 |
+| 5 | an operator on Std.Core::Option[String] | 4b part 8 |
+| 5 | a result of type RangeSubtypeArithSelfTest::Cents | 4b part 8 |
+| 5 | a copy of a record with an array field | 4b part 8 |
+| 5 | a call result whose representation is not the destination's | 4b part 8 |
+| 4 | an assignment to an index | 4b part 8 |
+
+### Bundled packages (the standard library and dependencies) - 3712 of 4056 functions lowered from TIR
+
+| Count | Reason | Owner |
+|---:|---|---|
+| 86 | an impl method of an interface method with contracts | 3c (interface clauses of other packages) |
+| 60 | no TIR body | 3c (Tir.Mono / builder) |
+| 36 | a call of a function the code generator does not know: Std.String::substring(String,Int,Int) | 3c (Tir.Mono / builder) |
+| 25 | a host call result of a byte, char or array type | 4b part 7 (host and builtin long tail) |
+| 8 | a pattern binding of type Unit, which the AST lowering keeps as a value (D271) | 4b part 8 |
+| 7 | builtin Byte.toLong | 4b part 7 (host and builtin long tail) |
 | 7 | an argument whose representation is not the destination's | 4b part 8 |
-| 6 | a call of a function the code generator does not know: Ui.Widgets::element[Customers.Edit.Logic::Msg](WidgetKind,List[Prop],List[Handler[Msg]],List[View[Msg]]) | 3c (Tir.Mono, builder) |
-| 5 | builtin Long.toByte | 4b part 9 (host and builtin tail) |
-| 4 | builtin nativeNullPtr | 4b part 9 (host and builtin tail) |
-| 4 | a parameter of type Customers.Domain::CustomerId | 4b part 8 |
-| 4 | a local of type #N[Int] | 4b part 8 |
-| 4 | a conversion | 4b part 8 |
-| 3 | a result of type #N[Int] | 4b part 8 |
-| 3 | a global read of Grpc::GrpcServer::host, which is not a val of the unit | 4b part 9 (host and builtin tail) |
+| 5 | builtin Long.toByte | 4b part 7 (host and builtin long tail) |
+| 4 | builtin nativeNullPtr | 4b part 7 (host and builtin long tail) |
+| 4 | a host member the metadata does not resolve: java.security.MessageDigest.digest | 4b part 7 (host and builtin long tail) |
+| 4 | a host member the metadata does not resolve: java.lang.String.new | 4b part 7 (host and builtin long tail) |
+| 4 | a host member the metadata does not resolve: java.io.OutputStream.write | 4b part 7 (host and builtin long tail) |
+| 4 | a host member the metadata does not resolve: java.io.ByteArrayOutputStream.write | 4b part 7 (host and builtin long tail) |
+| 3 | a host member the metadata does not resolve: java.io.ByteArrayInputStream.new | 4b part 7 (host and builtin long tail) |
+| 3 | a global read of Grpc::GrpcServer::host, which is not a val of the unit | 4b part 7 (host and builtin long tail) |
 | 3 | a field assignment of OTel.Types::Span | 4b part 8 |
-| 3 | a call of a function the code generator does not know: Ui.Diff::resolveLazy[Ui.Session::SessionMsg[Ui.Host::NoMsg]](View[Msg],View[Msg]) | 3c (Tir.Mono, builder) |
-| 3 | a call of a function the code generator does not know: Ui.Diff::resolveLazy[Ui.Session::SessionMsg[Review.Logic::Msg]](View[Msg],View[Msg]) | 3c (Tir.Mono, builder) |
-| 3 | a binding of type Customers.Domain::CustomerId | 4b part 8 |
+| 3 | a conversion | 4b part 8 |
+| 3 | a call of a function the code generator does not know: Ui.Diff::resolveLazy[Ui.Session::SessionMsg[Ui.Host::NoMsg]](View[Msg],View[Msg]) | 3c (Tir.Mono / builder) |
 | 3 | a String operator with an operand of type Int | 4b part 8 |
-| 2 | builtin String.indexOf | 4b part 9 (host and builtin tail) |
-| 2 | builtin Char.toInt | 4b part 9 (host and builtin tail) |
-| 2 | an argument of type Customers.Domain::CustomerId | 4b part 8 |
-| 2 | a host call argument of type extern an array, pointer or by-reference type[extern java.lang.Object] | 4b part 9 (host and builtin tail) |
+| 2 | builtin String.indexOf | 4b part 7 (host and builtin long tail) |
+| 2 | builtin Char.toInt | 4b part 7 (host and builtin long tail) |
+| 2 | a host member the metadata does not resolve: java.util.HexFormat.formatHex | 4b part 7 (host and builtin long tail) |
+| 2 | a host member the metadata does not resolve: java.net.http.HttpRequest$BodyPublishers.ofByteArray | 4b part 7 (host and builtin long tail) |
+| 2 | a host member the metadata does not resolve: java.lang.reflect.Method.invoke | 4b part 7 (host and builtin long tail) |
+| 2 | a host member the metadata does not resolve: java.io.FileOutputStream.write | 4b part 7 (host and builtin long tail) |
 | 2 | a global read of Grpc::GrpcServer::reflectionEnabled, which is not a val of the unit | 4b part 8 |
+| 2 | a copy of a record with an array field | 4b part 8 |
+| 2 | a call of a function the code generator does not know: Std.TlsServerContext::invoke2[extern java.security.KeyStore,extern java.lang.Object,extern java.lang.Object](A,String,B,C) | 3c (Tir.Mono / builder) |
 
 `no TIR body` and the unknown calls are `Tir.Mono` instances the builder or the instance placement do not produce (a generic at a generic argument, a nested instance key, `Std.String::substring` overloads, `makeTypedArray1__JTrustManager`); `an impl method of an interface method with contracts` is an `impl` of an interface of another file or package, whose clauses the builder does not see yet (D1032 reads only a same-file interface: its restored-interface form is phase 5), so the code generator keeps the AST body.
 

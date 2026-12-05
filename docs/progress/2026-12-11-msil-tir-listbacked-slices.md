@@ -1,0 +1,3 @@
+# 2026-12-11: MSIL via-TIR lowers slices of records and unions (D1133)
+
+docs/70 phase 4c, part 7, slice 1. `Msil.TirLower` lowers `slice[T]` of records, unions and other class elements in the AST lowering's List-backed form (a `List<object>` behind a `T[]`-typed signature): literals, `length`, index and field reads, `for`, parameters, record fields and values crossing between TIR- and AST-lowered functions. `sliceElemHasArrayTokenMsil` is now shared in `lowering.l`. `append`, `concat` and `slice` of these slices still fall back. Fixture `scripts/ci/msil-via-tir/slices_listbacked.l`. Unification to one real-array representation: nichobbs/lyric-lang#9738.

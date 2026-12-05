@@ -16,6 +16,10 @@
 # switch on is the real finding, so each failure is rebuilt with it off and
 # reported as a TIR regression when that build passes.
 #
+# With no arguments it also builds the closure stage 2 emits (the compiler, `Lyric.Cli`, and every public `Std.*` package of
+# `lyric-stdlib/lyric.full.toml`, per package, as `bootstrap.sh` does) so the report shows everything the default flip needs
+# (D1135); `LYRIC_CENSUS_SKIP_COMPILER=1` leaves that one out.
+#
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/msil-via-tir-census.sh [lyric-*/lyric.toml ...]
 # ---------------------------------------------------------------------------
 set -uo pipefail
@@ -26,10 +30,12 @@ lyric_bin="${LYRIC_BIN:-./bin/lyric}"
 log="$(mktemp "${TMPDIR:-/tmp}/msil-via-tir-census.XXXXXX")"
 trap 'rm -f "$log"' EXIT
 
+compiler=0
 if [ $# -gt 0 ]; then
   manifests=("$@")
 else
   manifests=(lyric-*/lyric.toml)
+  [ "${LYRIC_CENSUS_SKIP_COMPILER:-}" = "1" ] || compiler=1
 fi
 
 regressions=0
@@ -48,6 +54,30 @@ for m in "${manifests[@]}"; do
     fi
   fi
 done
+
+if [ "$compiler" = "1" ]; then
+  # The closure `build_stage2` emits: the compiler (`Lyric.Cli`) and every public `Std.*` package of the full manifest, per
+  # package, in one pass.
+  echo "=== compiler and standard library packages (via TIR) ==="
+  work="$(mktemp -d "${TMPDIR:-/tmp}/msil-via-tir-closure.XXXXXX")"
+  {
+    echo "package MsilViaTirClosureCensus"
+    echo "import Lyric.Cli"
+    echo "import Lyric.ContractMetaEmit"
+    sed -n 's/^"\(Std\.[A-Za-z0-9.]*\)".*/\1/p' lyric-stdlib/lyric.full.toml | grep -v 'Host$' | while read -r pkg; do echo "import $pkg"; done
+    echo "func main(): Unit { }"
+  } > "$work/driver.l"
+  mkdir -p "$work/out"
+  if LYRIC_MSIL_VIA_TIR=1 "$lyric_bin" --internal-perpackage-build "$work/driver.l" "$work/out" --target dotnet > "$log" 2>&1; then
+    grep -E '^msil via-TIR: |^  fallback: ' "$log"
+  else
+    grep -E '^msil via-TIR: |^  fallback: ' "$log"
+    tail -20 "$log"
+    echo "::error::the compiler and standard library closure fails to build with the TIR lowering on"
+    regressions=$((regressions + 1))
+  fi
+  rm -rf "$work"
+fi
 
 if [ "$regressions" -gt 0 ]; then
   echo "::error::$regressions library build(s) fail only with the TIR lowering on"
