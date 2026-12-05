@@ -1402,17 +1402,23 @@ func nativePtrType(env: in TirLowerEnv, h: in HostTypeRef): Option[NType] {
     return None
   }
   match tyToN(env, h.args[0]) {
-    case Some(inner) -> match inner {
-      case NVoid -> None
-      case NPtr(_) -> if isRefN(inner) and not isStringN(inner) {
-        None
-      } else {
-        Some(value = NPtr(pointee = inner))
-      }
-      case NStruct(_, _) -> Some(value = NPtr(pointee = inner))
-      case _ -> if isScalarN(inner) { Some(value = NPtr(pointee = inner)) } else { None }
-    }
+    case Some(inner) -> tirNativePtrOf(inner)
     case None -> None
+  }
+}
+
+/// `NativePtr[T]` over an element of layout `inner`: the pointer to it, when `inner` is a scalar, a struct or a pointer
+/// that is not a counted reference.
+pub func tirNativePtrOf(inner: in NType): Option[NType] {
+  match inner {
+    case NVoid -> None
+    case NPtr(_) -> if isRefN(inner) and not isStringN(inner) {
+      None
+    } else {
+      Some(value = NPtr(pointee = inner))
+    }
+    case NStruct(_, _) -> Some(value = NPtr(pointee = inner))
+    case _ -> if isScalarN(inner) { Some(value = NPtr(pointee = inner)) } else { None }
   }
 }
 
@@ -3007,6 +3013,18 @@ func fnPtrAsFieldPtr(c: in LCtx, lay: in TirRecLayout, i: in Int, v: in Val): Va
         val d = tmp(c)
         c.insns.add(NBitcast(dest = d, fromTy = v.ty, value = v.value, toTy = lay.fieldTys[i]))
         Val(ty = lay.fieldTys[i], value = NLocal(name = d))
+      }
+      case _ -> v
+    }
+    // A `NativePtr[T]` field the layout erases to `i8*` (a pointer to a record that embeds itself, which the layout
+    // cannot name) takes the typed pointer as the same address.
+    case NPtr(_) -> match lay.fieldTys[i] {
+      case NPtr(NI8) -> if nTypeToIrString(v.ty) != nTypeToIrString(lay.fieldTys[i]) {
+        val d = tmp(c)
+        c.insns.add(NBitcast(dest = d, fromTy = v.ty, value = v.value, toTy = lay.fieldTys[i]))
+        Val(ty = lay.fieldTys[i], value = NLocal(name = d))
+      } else {
+        v
       }
       case _ -> v
     }
