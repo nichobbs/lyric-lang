@@ -35562,10 +35562,7 @@ func tirTryGeneratorMsil(
         taskResultTy = { t: MsilType -> taskResultType(t) },
         emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
         emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
-        emitGetResult = { insns: List[MInsn], t: MsilType ->
-          val rt = emitGetResultCallPB(cctx, insns, t)
-          ()
-        },
+        emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
         awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
         // A generator suspends only at a `yield`; its awaits block.
         awaitUnsafe = { t: MsilType -> MPop },
@@ -37197,9 +37194,7 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   var declared = false
   for k in mapKeys(cctx.externTypeNames) {
     match mapGet(cctx.externTypeNames, k) {
-      case Some(v) -> if v == clrFqn {
-        declared = true
-      }
+      case Some(v) -> if v == clrFqn { declared = true }
       case None -> ()
     }
   }
@@ -52554,6 +52549,8 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
 pub record StdlibPkg {
   name: String
   items: List[Item]
+  /// The package's whole parsed file, private functions and all: what its TIR is built from (docs/70 phase 3c, D1094).
+  file: SourceFile
   /// Dotted names of the packages this stdlib package itself imports.  Threaded
   /// into `ImportedPackage.imports` so the package's own signatures resolve a
   /// same-named sibling type through its declared imports (tier 2) instead of

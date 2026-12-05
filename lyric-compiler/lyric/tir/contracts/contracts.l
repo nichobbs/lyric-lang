@@ -780,6 +780,7 @@ pub func elaborateFnWith(
     barrier = d.barrier,
     ownerParamCount = d.ownerParamCount,
     isGenerator = d.isGenerator,
+    externTarget = d.externTarget,
     precondTexts = d.precondTexts,
     postcondTexts = d.postcondTexts,
     isPublic = d.isPublic,
