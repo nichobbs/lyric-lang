@@ -162,6 +162,9 @@ pub record TirLowerEnv {
   emitted: TirEmitted = newTirEmitted()
   /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
   rangeSubjects: Map[String, String] = newMap()
+  /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
+  /// function bound with `extern func`), and the code generator's registry knows it by name.
+  declared: Map[String, Bool] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -506,6 +509,10 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       case None -> ()
     }
   }
+  val declared: Map[String, Bool] = newMap()
+  for nm in mapKeys(counts) {
+    declared.add(nm, true)
+  }
   val callees: Map[Int, TirCallee] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -558,7 +565,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     lookups = lookups,
     dupMethods = dup,
     generators = generatorsOf(unit),
-    rangeSubjects = unit.rangeSubjects
+    rangeSubjects = unit.rangeSubjects,
+    declared = declared
   )
 }
 
@@ -1000,6 +1008,9 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         case Some(el) -> Some(value = JArray(elem = el))
         case None -> None
       }
+    } else if hostClassOf(h.name) == "lyric/native/NativePtr" {
+      // A `NativePtr[T]` is a `long` address on the JVM (D158).
+      Some(value = JLong)
     } else {
       Some(value = JRef(className = hostClassOf(h.name)))
     }
@@ -2240,6 +2251,74 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
     return None
   }
   Some(value = xs)
+}
+
+/// `nativeLoadByte(p, offset)` and `nativeStoreByte(p, offset, v)`: the byte at `p + offset` through a one-byte `MemorySegment`.  The
+/// pointer, the offset and the value wait in locals so a branch in one never leaves the others on the stack.
+func lowerNativeByte(c: in LCtx, store: in Bool, vals: in List[TExpr]): Unit {
+  val segTy = JRef(className = "java/lang/foreign/MemorySegment")
+  val layoutTy = JRef(className = "java/lang/foreign/ValueLayout$OfByte")
+  val p = allocTemp(c, JLong)
+  val off = allocTemp(c, JLong)
+  lowerExpr(c, vals[0])
+  emitStore(c, p, JLong)
+  lowerExpr(c, vals[1])
+  match exprJvmTy(c, vals[1]) {
+    case Some(JLong) -> ()
+    case _ -> emit(c, LI2l)
+  }
+  emitStore(c, off, JLong)
+  var v = 0 - 1
+  if store {
+    lowerExpr(c, vals[2])
+    v = allocTemp(c, JInt)
+    emitStore(c, v, JInt)
+  }
+  emitLoad(c, p, JLong)
+  emitLoad(c, off, JLong)
+  emit(c, LLadd)
+  emit(
+    c,
+    LInvokestaticIface(owner = "java/lang/foreign/MemorySegment", name = "ofAddress", params = [JLong], ret = segTy)
+  )
+  emit(c, LLconst(v = 1i64))
+  emit(
+    c,
+    LInvokeinterface(
+      owner = "java/lang/foreign/MemorySegment",
+      name = "reinterpret",
+      params = [JLong],
+      ret = segTy,
+      argCount = 3
+    )
+  )
+  emit(c, LGetstatic(owner = "java/lang/foreign/ValueLayout", name = "JAVA_BYTE", t = layoutTy))
+  emit(c, LLconst(v = 0i64))
+  if store {
+    emitLoad(c, v, JInt)
+    emit(
+      c,
+      LInvokeinterface(
+        owner = "java/lang/foreign/MemorySegment",
+        name = "set",
+        params = [layoutTy, JLong, JByte],
+        ret = JVoid,
+        argCount = 5
+      )
+    )
+  } else {
+    emit(
+      c,
+      LInvokeinterface(
+        owner = "java/lang/foreign/MemorySegment",
+        name = "get",
+        params = [layoutTy, JLong],
+        ret = JByte,
+        argCount = 4
+      )
+    )
+    maskUnsignedByte(c)
+  }
 }
 
 /// The JVM type a numeric receiver of a conversion method (`Byte.toLong`) has on the stack: an `int` for `Int`, `UInt` and `Char`, a
@@ -3692,6 +3771,29 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     maskUnsignedByte(c)
     return
   }
+  // C memory (D158, D161): a `NativePtr[T]` is a `long` address, null is 0, and a byte is read and written through a one-byte
+  // `MemorySegment` at the address plus an offset.
+  if name == "nativeNullPtr" and vals.count == 0 {
+    emit(c, LLconst(v = 0i64))
+    return
+  }
+  // C callbacks (D229): the runtime class `Lyric$Callbacks` keeps a closure alive under a `long` handle and releases it.
+  if name == "nativeKeepCallback" and vals.count == 1 {
+    markHelper(c, "Lyric/Lyric$Callbacks")
+    lowerExpr(c, vals[0])
+    emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "keep", params = [objectJvm()], ret = JLong))
+    return
+  }
+  if name == "nativeReleaseCallback" and vals.count == 1 {
+    markHelper(c, "Lyric/Lyric$Callbacks")
+    lowerExpr(c, vals[0])
+    emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "release", params = [JLong], ret = JVoid))
+    return
+  }
+  if (name == "nativeLoadByte" and vals.count == 2) or (name == "nativeStoreByte" and vals.count == 3) {
+    lowerNativeByte(c, name == "nativeStoreByte", vals)
+    return
+  }
   // A slice's `.toArray()` is the identity (docs/01 section 2.7).
   if name == "slice.toArray" and vals.count == 1 {
     lowerExpr(c, vals[0])
@@ -3898,6 +4000,22 @@ func lowerRefEquality(c: in LCtx, equal: in Bool): Unit {
 func lowerHostEquality(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   lowerExpr(c, vals[0])
   lowerExpr(c, vals[1])
+  // A `NativePtr[T]` is a `long` address (D158): equal when the addresses are.
+  match exprJvmTy(c, vals[0]) {
+    case Some(JLong) -> {
+      val no = freshLabel(c)
+      val done = freshLabel(c)
+      emit(c, LLcmp)
+      emit(c, if negate { LIfeq(label = no) } else { LIfne(label = no) })
+      emit(c, LIconst(v = 1))
+      emit(c, LGoto(label = done))
+      emit(c, LLabel(name = no))
+      emit(c, LIconst(v = 0))
+      emit(c, LLabel(name = done))
+      return
+    }
+    case _ -> ()
+  }
   markHelper(c, keyEqHelperName())
   emit(
     c,
@@ -4012,7 +4130,15 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
           }
         }
         case Some(n) -> if n.pkg == c.env.pkg {
-          None
+          // A function of the unit that the TIR does not declare (a C function bound with `extern func`) is linked by its name.
+          if c.env.declared.containsKey(n.name) {
+            None
+          } else {
+            match c.env.lookups.callee(dottedToPath(n.pkg) + "/" + n.name) {
+              case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+              case None -> None
+            }
+          }
         } else {
           // An overloaded function is registered once per arity (`Std/String/substring@3`) besides the plain key the
           // first overload won.
