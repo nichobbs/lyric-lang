@@ -116,6 +116,8 @@ check_fixture listops "6 of 6" '36\n2\n-1\n2\nab!c\n2.5\n'
 check_fixture hostbytes "6 of 6" '4501\n4\n3468\n4\n2\n'
 # Host arrays of scalars, strings and host classes, and a host `Object` result unboxed to a scalar (D1127).
 check_fixture hostarrays "11 of 11" '[3, 1, 2]\n[10, 20]\n5\n[3, 1, 2, 0, 0]\nhéllo\n3\n3\nc\ntrue\nfalse\ntrue\n24\n9000000000\n'
+# Numeric conversion methods, the Option-returning string search, and slice/array conversions (D1129).
+check_fixture builtinconv "5 of 5" '10\n1142\n11\n2\n'
 # A lambda passed to a host functional interface (D1126).
 check_fixture hostlambda "3 of 3" '7\n35\nran\nran\n'
 # A `match` whose arms all return, one through a `try` (D1117).

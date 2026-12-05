@@ -2030,6 +2030,106 @@ func convBuiltin(name: in String): Option[List[LInsn]] {
   Some(value = xs)
 }
 
+/// The JVM type a numeric receiver of a conversion method (`Byte.toLong`) has on the stack: an `int` for `Int`, `UInt` and `Char`, a
+/// `long` for `Long`.  A `ULong` is not here: its conversions to `Double` and `Float` need the unsigned reading, which stays on the AST
+/// path.
+func numericRecvJvm(name: in String): Option[JvmType] {
+  if name == "Byte" {
+    Some(value = JByte)
+  } else if name == "Char" {
+    Some(value = JChar)
+  } else if name == "Int" or name == "UInt" {
+    Some(value = JInt)
+  } else if name == "Long" {
+    Some(value = JLong)
+  } else if name == "Float" {
+    Some(value = JFloat)
+  } else if name == "Double" {
+    Some(value = JDouble)
+  } else {
+    None
+  }
+}
+
+/// `x.toInt()`, `toLong()`, `toDouble()`, `toFloat()` and `toByte()` on a numeric receiver, as the AST lowering's `emitTo*Jvm` have
+/// them: a `Byte` is masked to its unsigned value first, and `toByte` keeps the low eight bits (a Lyric `Byte` is unsigned).  True when
+/// `name` is one.
+func lowerNumericConversion(c: in LCtx, name: in String, v: in TExpr): Bool {
+  val dot = match Str.indexOf(name, ".") { case Some(i) -> i; case None -> return false }
+  val recv = match numericRecvJvm(Str.substring(name, 0, dot)) { case Some(t) -> t; case None -> return false }
+  val m = Str.substring(name, dot + 1)
+  // `toChar` is checked for the wider types (`__lyricToChar`, handled apart); a `Byte` or a `Char` always is one.
+  val charFromNarrow = m == "toChar" and (name == "Byte.toChar" or name == "Char.toChar")
+  if not (m == "toInt" or m == "toLong" or m == "toDouble" or m == "toFloat" or m == "toByte" or charFromNarrow) {
+    return false
+  }
+  lowerExpr(c, v)
+  if charFromNarrow {
+    match recv {
+      case JByte -> maskUnsignedByte(c)
+      case _ -> ()
+    }
+    emit(c, LI2c)
+    return true
+  }
+  // A `UInt` is an `int` holding the unsigned value: `toLong`, `toDouble` and `toFloat` read it zero-extended.
+  val unsignedInt = Str.startsWith(name, "UInt.") and (m == "toLong" or m == "toDouble" or m == "toFloat")
+  if unsignedInt {
+    emit(c, LInvokestatic(owner = "java/lang/Integer", name = "toUnsignedLong", params = [JInt], ret = JLong))
+    if m == "toDouble" {
+      emit(c, LL2d)
+    } else if m == "toFloat" {
+      emit(c, LL2f)
+    }
+  } else if m == "toLong" {
+    match recv {
+      case JLong -> ()
+      case JFloat -> emit(c, LF2l)
+      case JDouble -> emit(c, LD2l)
+      case JByte -> {
+        maskUnsignedByte(c)
+        emit(c, LI2l)
+      }
+      case _ -> emit(c, LI2l)
+    }
+  } else if m == "toDouble" {
+    match recv {
+      case JDouble -> ()
+      case JLong -> emit(c, LL2d)
+      case JFloat -> emit(c, LF2d)
+      case JByte -> {
+        maskUnsignedByte(c)
+        emit(c, LI2d)
+      }
+      case _ -> emit(c, LI2d)
+    }
+  } else if m == "toFloat" {
+    match recv {
+      case JFloat -> ()
+      case JDouble -> emit(c, LD2f)
+      case JLong -> emit(c, LL2f)
+      case JByte -> {
+        maskUnsignedByte(c)
+        emit(c, LI2f)
+      }
+      case _ -> emit(c, LI2f)
+    }
+  } else {
+    match recv {
+      case JLong -> emit(c, LL2i)
+      case JFloat -> emit(c, LF2i)
+      case JDouble -> emit(c, LD2i)
+      case JByte -> maskUnsignedByte(c)
+      case _ -> ()
+    }
+    if m == "toByte" {
+      emit(c, LIconst(v = 255))
+      emit(c, LIand)
+    }
+  }
+  true
+}
+
 /// `e.message` and `e.typeName` of a caught exception (`Ty::TException`), as the AST lowering has them: a null
 /// `getMessage()` (many JDK exceptions) falls back to `toString()`, since a Lyric `String` is never null.
 func lowerExceptionMember(c: in LCtx, member: in String, e: in TExpr): Unit {
@@ -3117,6 +3217,35 @@ func lowerStringBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy
     stringCall(c, m, [strTy], JInt)
     return true
   }
+  // With `import Std.String` in scope the same spelling is the `Option[Int]` search: `None` for the host's `-1`.
+  if vals.count == 2 and (m == "indexOf" or m == "lastIndexOf") and isStringTy(vals[1].ty) and showTy(c.env, resTy) == "Std.Core::Option[Int]" {
+    val found = allocTemp(c, JInt)
+    val opt = JRef(className = "Std/Core/Option")
+    val r = allocTemp(c, opt)
+    val none = freshLabel(c)
+    val done = freshLabel(c)
+    lowerExpr(c, vals[0])
+    lowerExpr(c, vals[1])
+    stringCall(c, m, [strTy], JInt)
+    emitStore(c, found, JInt)
+    emitLoad(c, found, JInt)
+    emit(c, LIflt(label = none))
+    emit(c, LNew(className = "Std/Core/Option$Some"))
+    emit(c, LDup)
+    emitLoad(c, found, JInt)
+    emit(c, LBoxInt)
+    emit(c, LInvokespecial(owner = "Std/Core/Option$Some", name = "<init>", params = objectParams(1), ret = JVoid))
+    emitStore(c, r, opt)
+    emit(c, LGoto(label = done))
+    emit(c, LLabel(name = none))
+    emit(c, LNew(className = "Std/Core/Option$None"))
+    emit(c, LDup)
+    emit(c, LInvokespecial(owner = "Std/Core/Option$None", name = "<init>", params = newList(), ret = JVoid))
+    emitStore(c, r, opt)
+    emit(c, LLabel(name = done))
+    emitLoad(c, r, opt)
+    return true
+  }
   if vals.count == 2 and m == "substring" {
     lowerExpr(c, vals[0])
     lowerExpr(c, vals[1])
@@ -3184,6 +3313,24 @@ func lowerBitBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 }
 
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in Ty): Unit {
+  // A slice's `.toArray()` is the identity (docs/01 section 2.7).
+  if name == "slice.toArray" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    return
+  }
+  // `.toSlice()` copies the elements of an `array[N, T]` into a slice: a typed primitive array is boxed into an `Object[]`, any
+  // other (an `ArrayList`) is copied by `toArray`.
+  if name == "array.toSlice" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    match primArrayElemOf(vals[0].ty) {
+      case Some(el) -> emitBoxHostArray(c, el)
+      case None -> match listElemOf(vals[0].ty) {
+        case Some(_) -> listCall(c, "toArray", newList(), objectArrayJvm())
+        case None -> fail(c, "a toSlice of " + showTy(c.env, vals[0].ty))
+      }
+    }
+    return
+  }
   if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
     lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
     return
@@ -3368,7 +3515,16 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     return
   }
   match convBuiltin(name) {
-    case None -> fail(c, "builtin " + name)
+    case None -> {
+      if vals.count == 1 and lowerNumericConversion(c, name, vals[0]) {
+        return
+      }
+      var shown = ""
+      for v in vals {
+        shown = shown + (if shown.length > 0 { ", " } else { "" }) + showTy(c.env, v.ty)
+      }
+      fail(c, "builtin " + name + "(" + shown + "): " + showTy(c.env, resTy))
+    }
     case Some(insns) -> {
       if vals.count != 1 {
         fail(c, "a malformed " + name)
