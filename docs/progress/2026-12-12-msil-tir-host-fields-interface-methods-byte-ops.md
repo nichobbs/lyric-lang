@@ -1,0 +1,9 @@
+# 2026-12-12: MSIL via-TIR reads host fields, finds restored interface methods, awaits interface calls, lowers `Byte` operators and `tryGetValue` (D1140-D1144)
+
+docs/70 phase 4c, part 8, slice 1.
+
+- D1140: `HMFieldGet` is lowered. A static property, constant or field is read by the code the AST lowering reads `Alias.Member` with (`tryExternStaticMemberReadMsil`, now taking an optional function context), a public instance field through an `ldfld` of a MemberRef built from the host's metadata (the AST lowering has no counterpart). Fixture `scripts/ci/msil-via-tir/hostfields.l`.
+- D1141: the methods of restored interfaces (`CacheStore`, `SessionStore`, `StorageBucket`, `MessageQueue`, `JobScheduler`, `TranslationStore`, `FlagStore`, ...) are known to the TIR lowering: `externMethodMsil` falls back to the uncounted key `registerRestoredIfaceMethod` registers.
+- D1142: `await` of a call through an interface is lowered. The part 7 inventory's "await of a host call" turned out to be awaits of interface calls; a host call returning a `Task` is untyped by the checker inside an `async func`, so there is no host-await program to match (real asynchronous lowering of host tasks: #9747). Fixture `scripts/ci/msil-via-tir/asyncifaces.l` (the async methods of the `impl` stay on the AST path).
+- D1143: `+`, `-`, `*`, `/` and `%` on `Byte`, with the checked overflow panic of the contract elaborator and the wrapping form of an unchecked package. Fixture `scripts/ci/msil-via-tir/byteops.l`.
+- D1144: `tryGetValue` of `Std.CollectionsHost` (the `out` seam under `mapGet`, `mapKeys` and the other `Map` readers) is lowered in place, so the instances `Tir.Mono` makes of the standard library's generic readers lower from TIR and the thousand-odd callers that counted them stop falling back. Fixture `scripts/ci/msil-via-tir/stdgenerics.l`.

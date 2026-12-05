@@ -128,6 +128,8 @@ check_fixture wideindex "7 of 7" '30\n20\n10\n20\n75\ncaught\ncaught\n'
 check_fixture lowerings "8 of 8" '6\n6\n2\n9\n'
 # A Byte widened to Long and ULong, Byte wrapping arithmetic, hashCode, Float.toChar, compound assignment to Byte elements (D1130).
 check_fixture hostmisc "8 of 8" '201\n201\n4240196\n3119\nA\n253060050\n255150\n'
+# A C function bound with `extern func`, pointers as longs, C memory and callbacks (D1131).
+check_fixture cbinding "2 of 2" '42\n'
 # A lambda passed to a host functional interface (D1126).
 check_fixture hostlambda "5 of 5" '7\n35\nran\nran\n321\nabc!\n'
 # A `match` whose arms all return, one through a `try` (D1117).
