@@ -2242,6 +2242,12 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     listCall(c, "contains", objectParams(1), JBoolean)
     return true
   }
+  if (m == "indexOf" or m == "lastIndexOf") and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    listCall(c, m, objectParams(1), JInt)
+    return true
+  }
   if m == "toArray" and vals.count == 1 {
     // A fresh `Object[]` of the boxed elements, the representation of a slice (D991).
     lowerExpr(c, vals[0])
@@ -5244,6 +5250,60 @@ func lowerArrayCompound(
   emit(c, arrayStoreInsn(el))
 }
 
+/// `xs[i] op= v` on a `List`: the list and the index wait in locals, the element is read, unboxed, combined with the value and
+/// boxed back with `set`.
+func lowerListCompound(
+  c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+): Unit {
+  if not isIntTy(idx.ty) {
+    fail(c, "a list index of type " + showTy(c.env, idx.ty))
+    return
+  }
+  val el = match jvmTyOf(c.env, place.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a compound assignment to an element of type " + showTy(c.env, place.ty))
+      return
+    }
+  }
+  match el {
+    case JByte -> {
+      fail(c, "a compound assignment to a Byte element")
+      return
+    }
+    case JVoid -> {
+      fail(c, "a compound assignment to a Unit element")
+      return
+    }
+    case _ -> ()
+  }
+  val listTy = JRef(className = "java/util/ArrayList")
+  val listSlot = allocTemp(c, listTy)
+  lowerExpr(c, recv)
+  emitStore(c, listSlot, listTy)
+  val idxSlot = allocTemp(c, JInt)
+  lowerExpr(c, idx)
+  emitStore(c, idxSlot, JInt)
+  emitLoad(c, listSlot, listTy)
+  emitLoad(c, idxSlot, JInt)
+  emitLoad(c, listSlot, listTy)
+  emitLoad(c, idxSlot, JInt)
+  listCall(c, "get", [JInt], objectJvm())
+  emitUnerase(c, el)
+  // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
+  val operand = match value.kind {
+    case XConvert(CvErase, inner) -> inner
+    case _ -> value
+  }
+  lowerCompoundOp(c, place.ty, op, operand)
+  match boxOf(el) {
+    case Some(b) -> emit(c, b)
+    case None -> ()
+  }
+  listCall(c, "set", [JInt, objectJvm()], objectJvm())
+  emit(c, LPop)
+}
+
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   match place.kind {
     case PlLocal(l) -> {
@@ -5337,10 +5397,15 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         )
       }
       case (IkArray, AkAdd) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkList, AkAdd) -> lowerListCompound(c, place, recv, idx, op, value)
       case (IkArray, AkSub) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkList, AkSub) -> lowerListCompound(c, place, recv, idx, op, value)
       case (IkArray, AkMul) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkList, AkMul) -> lowerListCompound(c, place, recv, idx, op, value)
       case (IkArray, AkDiv) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkList, AkDiv) -> lowerListCompound(c, place, recv, idx, op, value)
       case (IkArray, AkMod) -> lowerArrayCompound(c, place, recv, idx, op, value)
+      case (IkList, AkMod) -> lowerListCompound(c, place, recv, idx, op, value)
       case (IkArray, AkSet) -> match primArrayElemOf(recv.ty) {
         case Some(el) -> {
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
