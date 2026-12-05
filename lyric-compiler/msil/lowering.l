@@ -6530,3 +6530,34 @@ pub func lowerMPackagesWithCtx(pkgs: in List[MPackage], ctx: in LoweringCtx, ent
   val peBuf = assemblePe(inp)
   bufToList(peBuf)
 }
+
+/// Whether `slice[e]` has the `e[]` representation `sliceArraySpecTokenOpt` builds a type token for: a scalar or `String`
+/// element.  Any other element keeps the `List<object>` form behind a `T[]`-typed signature (docs/59, #2539), in both lowerings.
+pub func sliceElemHasArrayTokenMsil(e: in MsilType): Bool {
+  match e {
+    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte | MString -> true
+    case _ -> false
+  }
+}
+
+/// A call of a host member as the TIR lowering asks the code generator to plan it (docs/66, docs/70 phase 4c): `kind` is 0 for
+/// a static method, 1 for an instance method, 2 for a constructor, 3 for an instance property read and 4 for a static one (`name` is the property's
+/// name; the getter is `get_<name>`); `recvTy` is the receiver's type for kinds 1 and 3; `argTys` are the types of the arguments
+/// after the receiver.
+pub record HostCallQuery {
+  clrFqn: String
+  name: String
+  kind: Int
+  recvTy: Option[MsilType]
+  argTys: List[MsilType]
+}
+
+/// How to emit a host call whose arguments the caller lowers in place: after argument `i` the instructions `coercions[i]` adapt
+/// it to the parameter (empty when it already is), after the last argument `tail` supplies the defaults of omitted trailing
+/// parameters, makes the call and adapts the result, and `ret` is the result's type.  The AST lowering emits the same plan around
+/// its pre-lowered argument buffers.
+pub record HostCallPlan {
+  coercions: List[List[MInsn]]
+  tail: List[MInsn]
+  ret: MsilType
+}

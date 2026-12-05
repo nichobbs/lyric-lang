@@ -1,0 +1,27 @@
+# D1122: the JVM TIR census covers all JVM CI, and the corpus diff finds the regressions the fixtures miss
+
+Status: accepted; shipped (docs/70 phase 4b, part 8: step 1 of the endgame of D930, the analogue of D898).
+
+## Decision
+
+`LYRIC_JVM_TIR_CENSUS_FILE=<path>` makes every `--target jvm` build write its census to `<path>.<millis>.<tag>` (one file per package, so builds that run at once do not lose lines) as `<label><TAB><line>` lines (the label is the file the build compiled) instead of printing it on stderr, so a script that compares a build's stderr is not disturbed by the census; it also turns on the per-function trace (`LYRIC_JVM_VIA_TIR_TRACE=1`). `scripts/ci/jvm-fallback-census.sh <path> [--strict]` aggregates the files: the distinct reasons a function stayed on the AST path for the programs and, once per package, for the bundled packages, by family with the type, symbol and package names dropped, the functions behind each reason (`LYRIC_JVM_VIA_TIR_TRACE=1`), and the totals. The report goes to the job summary and to `$JVM_FALLBACK_CENSUS_OUT`. `--strict` fails when any function stayed on the AST path; D1124 turns it on.
+
+`.github/actions/jvm-tir-census` runs it as the last step of a job (`if: always()`) and uploads the file and the report as the `jvm-tir-census-<job>` artifact. The three `compiler-self-tests-jvm` jobs of `ci.yml` set `LYRIC_JVM_VIA_TIR=1` and `LYRIC_JVM_TIR_CENSUS_FILE` in their `env:`, so every JVM step of CI builds through the TIR path and the census covers all of it, unit tests, stdlib suites, ecosystem suites and e2e scripts alike (D898 found that a chosen set of programs is not enough: the other scripts find functions the set never sees).
+
+`scripts/ci/run-ci-job-steps.py <job> <on|off> <dir>` runs the `run:` steps of a `ci.yml` job outside GitHub Actions, resumably, one log and one exit status per step; `scripts/ci/jvm-census-diff.sh <on-dir> <off-dir>` lists the steps whose status differs between the two runs. The steps of the jobs are the corpus, so there is no second list to keep in step with CI.
+
+## What the first census found
+
+Over the three jobs and the eight smaller jobs with a JVM step, with the TIR path on: 6180 of 10154 functions of the programs and 2464 of 3833 of the bundled packages lowered from TIR (counted per build, before the work of D1115 to D1117 and of this entry). The largest families, by distinct function: slices (`slice[Byte]` in parameters, results, locals and arguments, part 7's), functions with no TIR body or a call of a function the code generator does not know (`Tir.Mono` instances: a generic at a generic argument, the instance keys `astInstanceName` does not mangle), `impl` methods that inherit the contracts of an interface method, a global read that is not a val of the unit (a val of another package, a function used as a value), generators, typed arrays, `defer`, `scope` and `try` with `finally`, tuples. The full table is in `docs/progress/2026-12-05-jvm-tir-fallback-census.md`.
+
+Diffing the steps with the switch on and off found regressions that no fixture covered, each fixed here: a `Float` or `Double` range pattern compared as `int` (a `VerifyError`); `Std.Environment.args()` (the AST path intercepts `hostGetCommandLineArgs` at the call site, the TIR path called the kernel body, which panics); `slice(start, end)` had no bounds check and the language's message; `s[i]` did not reject a surrogate half; a `try` expression behind another operand left a value on the stack at its handler (`J008`, stackmap depth). The last needed the hoisting pass on the JVM path: `Lyric.Tir.AwaitHoist` treats a block holding a `try` statement (the value of a `try` expression, `buildTryValue`) as it treats an `await`, binding the operands ahead of it to locals, and `Jvm.Bridge` runs `pipeHoistTriesTir` after `Tir.Erase`: the entry that hoists only `try` expressions, because the JVM awaits in place (hoisting its awaits as well, after the erasure pass, left an `Integer` where the hoisted local is an `int`: a `VerifyError` in `await_hoist_self_test.l`). The MSIL and native paths do not call the pass for `try` yet.
+
+Two more findings are recorded and left for the step they belong to. `closure-zero-overhead-jvm` counts boxing calls in the whole jar, and with both paths on the jar holds the closure classes of the AST path for a function the TIR path replaced as well as the TIR ones (3 + 3 against a budget of 3): the dead classes go with the AST lowering (D1125) or earlier if the flip (D1123) needs it. Steps that need Maven, Docker, GraalVM or a mail server do not run in the local corpus and are reported as such.
+
+## Verification
+
+`jvm-census-diff.sh` over the three jobs reports no regression. `tir_await_hoist_self_test.l` has three cases for the `try` operand (behind another argument, first argument, right side of a binary operator).
+
+## Limits found on the way
+
+Mixing the two paths is only sound where a check or a representation is the same on both sides of every call. Two cases showed it: a named distinct type is a wrapper class on the JVM (`LDistinctType`), so mapping it to its underlying scalar broke `SmallSigned.tryFrom`; an inline range parameter is checked by the AST lowering on entry, so a function with one stays on the AST path (the TIR checks the argument at the call). Both are listed in `docs/progress/2026-12-05-jvm-tir-fallback-census.md` and go when the AST lowering does.

@@ -1,5 +1,5 @@
 //! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981; the list compound assignment and `indexOf` lower since D1115, `bump` and `position` stay as the parity check):
-//! an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), an `impl` method of an interface method with `ensures:`, and a `Unit` in a collection.  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
+//! an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), an `impl` method of an interface method with `ensures:`.  (A `Unit` in a collection lowers from TIR since D1129; the function stays here as its case.)  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
 //! output and a counted fallback with its reason for each, next to a function that does lower.
 package CollFallbacksViaTirJvm
 

@@ -1,0 +1,47 @@
+name: JVM TIR fallback census
+description: >-
+  Aggregates the census every `--target jvm` build of the job appended to
+  LYRIC_JVM_TIR_CENSUS_FILE (docs/70 phase 4b, D1122): the distinct reasons a
+  function stayed on the AST path, in the job summary and as an artifact.
+
+# The job sets LYRIC_JVM_VIA_TIR=1 and LYRIC_JVM_TIR_CENSUS_FILE (which also turns the
+# per-function trace on) in its `env:` and runs this action last, under
+# `if: always()`, so a failed job still reports what it had measured.
+# Strict mode (a fallback is an error, D1124) is switched on with `strict`.
+
+inputs:
+  name:
+    description: Artifact name suffix (the job's name by default).
+    required: false
+    default: ${{ github.job }}
+  strict:
+    description: "'true' fails the step when any function stayed on the AST path."
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Aggregate the census
+      shell: bash
+      env:
+        JVM_FALLBACK_CENSUS_OUT: ${{ runner.temp }}/jvm-tir-census-report.txt
+        CENSUS_STRICT: ${{ inputs.strict }}
+      run: |
+        set +e
+        args=("$LYRIC_JVM_TIR_CENSUS_FILE")
+        if [ "$CENSUS_STRICT" = "true" ]; then args+=(--strict); fi
+        bash scripts/ci/jvm-fallback-census.sh "${args[@]}"
+        status=$?
+        cat "$LYRIC_JVM_TIR_CENSUS_FILE".* > "${{ runner.temp }}/jvm-tir-census.tsv" 2>/dev/null || true
+        exit $status
+    - name: Upload the census
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: jvm-tir-census-${{ inputs.name }}
+        path: |
+          ${{ runner.temp }}/jvm-tir-census-report.txt
+          ${{ runner.temp }}/jvm-tir-census.tsv
+        if-no-files-found: ignore
+        retention-days: 14

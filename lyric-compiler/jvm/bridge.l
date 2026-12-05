@@ -832,6 +832,7 @@ func runMiddleEnd(
   genericItemsOut: in List[Item] = newList(),
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   tirInterner: in List[DefPathInterner] = newList(),
+  rangeSubjectsOut: in Map[String, String] = newMap(),
 ): Option[SourceFile] {
   val importedItems = flattenImportedItems(importedPkgs)
   val opts = jvmMiddleEndOptions(
@@ -853,7 +854,8 @@ func runMiddleEnd(
     genericItemsOut,
     TirLower.viaTirRequested(),
     tirOut,
-    tirInterner
+    tirInterner,
+    rangeSubjectsOut
   )
   // `@library` extern funcs become foreign-function downcall methods (D158).
   match pipeMiddleEnd(file0, importedPkgs, importedItems, stdlibGenFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
@@ -923,6 +925,7 @@ func jvmMiddleEndOptions(
   wantTir: in Bool = false,
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   sharedInterner: in List[DefPathInterner] = newList(),
+  rangeSubjectsOut: in Map[String, String] = newMap(),
 ): MiddleEndOptions {
   // #7198: JVM's `async func` lowering is a synchronous stub with no suspend point, so F0045's
   // CLR-verifier-suspend-in-protected-region hazard (`awaitInTryIsHazard`) never fires on this target.
@@ -941,6 +944,7 @@ func jvmMiddleEndOptions(
     memberRecvClassesOut = recvClassesOut,
     methodCallAritiesOut = aritiesOut,
     calleeSitesOut = calleesOut,
+    rangeSubjectsOut = rangeSubjectsOut,
     typeArgCalleesOut = newMap(),
     genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = newList(),
@@ -1947,6 +1951,7 @@ func jvmBundleTirUnits(
   censuses: in Map[String, TirLower.TirCensus],
   checkedArith: in Map[String, Bool],
   ownContracts: in Bool,
+  rangeSubjects: in Map[String, Map[String, String]] = newMap(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -1982,7 +1987,9 @@ func jvmBundleTirUnits(
       si = si + 1
     }
   }
-  val erased = pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs)
+  // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
+  // expression that has operands ahead of it to a local first (D1122); the JVM awaits in place, so an `await` stays.
+  val erased = pipeHoistTriesTir(pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs))
   if erased.count == 0 {
     return res
   }
@@ -2006,7 +2013,8 @@ func jvmBundleTirUnits(
         cases = unit.cases,
         contractsElaborated = true,
         checkedArith = match mapGet(checkedArith, erased[i].pkg.name) { case Some(b) -> b; case None -> false },
-        keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) }
+        keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+        rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() }
       )
     )
     i = i + 1
@@ -4727,6 +4735,7 @@ pub func compileProjectToJarBundledWithRestored(
   val userRecvClasses: Map[String, String] = newMap()
   val userCallArities: Map[String, Int] = newMap()
   val userCallees: Map[String, String] = newMap()
+  val userRangeSubjects: Map[String, String] = newMap()
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
   val userGenerics: List[Item] = newList()
   val userTirOut: List[TirBuild.PackageBuild] = newList()
@@ -4755,6 +4764,7 @@ pub func compileProjectToJarBundledWithRestored(
     userIface,
     true,
     calleesOut = userCallees,
+    rangeSubjectsOut = userRangeSubjects,
     depDefaults = projDepDefaults,
     tirOut = userTirOut,
     tirInterner = userTirInterner,
@@ -4810,10 +4820,12 @@ pub func compileProjectToJarBundledWithRestored(
   // all of them have (D990).
   val tirBuilds: List[TirBuild.PackageBuild] = newList()
   val tirCensuses: Map[String, TirLower.TirCensus] = newMap()
+  val tirRangeSubjects: Map[String, Map[String, String]] = newMap()
   val tirArith: Map[String, Bool] = newMap()
   for pb in userTirOut {
     tirBuilds.add(pb)
     tirCensuses.add(pb.pkg.name, userTirCensus)
+    tirRangeSubjects.add(pb.pkg.name, userRangeSubjects)
     tirArith.add(pb.pkg.name, not hasWrappingArith(userFile))
   }
 
@@ -4859,6 +4871,7 @@ pub func compileProjectToJarBundledWithRestored(
       val siblingRecvClasses: Map[String, String] = newMap()
       val siblingCallArities: Map[String, Int] = newMap()
       val siblingCallees: Map[String, String] = newMap()
+      val siblingRangeSubjects: Map[String, String] = newMap()
       val siblingIface: List[IfaceBuild.IfaceOutcome] = newList()
       val siblingGenerics: List[Item] = newList()
       val siblingTirOut: List[TirBuild.PackageBuild] = newList()
@@ -4867,7 +4880,7 @@ pub func compileProjectToJarBundledWithRestored(
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects) {
         case Some(ff) -> {
           // #4994: only the project's OWN packages get a contract resource —
           // a merely-referenced stdlib package (isProjectPkg == false) never
@@ -4908,6 +4921,7 @@ pub func compileProjectToJarBundledWithRestored(
           for pb in siblingTirOut {
             tirBuilds.add(pb)
             tirCensuses.add(pb.pkg.name, siblingTirCensus)
+            tirRangeSubjects.add(pb.pkg.name, siblingRangeSubjects)
             if isProjectPkg {
               tirArith.add(pb.pkg.name, not hasWrappingArith(f))
             }
@@ -4978,7 +4992,7 @@ pub func compileProjectToJarBundledWithRestored(
   }
 
   val tirUnits: Map[String, TirLower.TirUnitInput] = if tirBuilds.count > 0 and userTirInterner.count > 0 {
-    jvmBundleTirUnits(userTirInterner[0], tirBuilds, tirCensuses, tirArith, contractsEnabled)
+    jvmBundleTirUnits(userTirInterner[0], tirBuilds, tirCensuses, tirArith, contractsEnabled, tirRangeSubjects)
   } else {
     newMap()
   }
@@ -5077,9 +5091,7 @@ pub func compileProjectToJarBundledWithRestored(
     tirUnitOf(tirUnits, userTirName)
   )
   if TirLower.viaTirRequested() {
-    for line in TirLower.tirCensusLines(userTirCensus) {
-      Console.error(line)
-    }
+    TirLower.reportCensus(userFileName, TirLower.tirCensusLines(userTirCensus))
   }
 
   // Every bundled package: its synthesised signatures, then its code.
@@ -5174,9 +5186,7 @@ pub func compileProjectToJarBundledWithRestored(
         tirUnitOf(tirUnits, m.tirName)
       )
       if TirLower.viaTirRequested() and m.tirName != "" {
-        for line in TirLower.tirBundledCensusLines(pkgName, m.census) {
-          Console.error(line)
-        }
+        TirLower.reportCensus(userFileName, TirLower.tirBundledCensusLines(pkgName, m.census))
       }
       true
     } catch Bug as b {

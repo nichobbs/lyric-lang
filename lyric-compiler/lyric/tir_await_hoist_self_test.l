@@ -111,6 +111,88 @@ func countStacked(acc: in List[Int], e: in TExpr): TExpr {
   e
 }
 
+func isTryBlock(e: in TExpr): Bool {
+  match e.kind {
+    case XBlock(stmts, _) -> {
+      var found = false
+      for st in stmts {
+        match st.kind {
+          case TsTry(_, _, _) -> {
+            found = true
+          }
+          case _ -> ()
+        }
+      }
+      found
+    }
+    case _ -> false
+  }
+}
+
+/// How many calls have a `try` expression among their arguments behind another argument: a handler empties the stack
+/// the call's earlier operands sit on (D1122).
+func stackedTries(pb: in PackageBuild): Int {
+  val acc: List[Int] = newList()
+  acc.add(0)
+  val w = newWalker(pre = { e: TExpr -> skipQuantifier(e) }, post = { e: TExpr -> countStackedTries(acc, e) })
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> {
+        walkExpr(w, b)
+      }
+      case None -> ()
+    }
+  }
+  acc[0]
+}
+
+func countStackedTries(acc: in List[Int], e: in TExpr): TExpr {
+  match e.kind {
+    case XCall(_, args) -> {
+      var i = 0
+      for a in args {
+        match a {
+          case TArgIn(v) -> {
+            if i > 0 and isTryBlock(v) {
+              acc[0] = acc[0] + 1
+            }
+            i = i + 1
+          }
+          case _ -> ()
+        }
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+test "a try expression after another argument is bound to a local ahead of the call (D1122)" {
+  val h = hoistOf(
+    "package App\nfunc g(): Int { 1 }\nfunc add(a: Int, b: Int): Int { a + b }\nfunc f(x: Int): Int {\n  add(x, try { g() } catch Bug as b { 0 })\n}\n"
+  )
+  assertEqualInt(stackedTries(h.before), 1, "one stacked try before")
+  assertEqualInt(stackedTries(h.pb), 0, "none after")
+  assertHoisted(h, "try argument")
+}
+
+test "a try expression as the first argument stays where it is (D1122)" {
+  val h = hoistOf(
+    "package App\nfunc g(): Int { 1 }\nfunc add(a: Int, b: Int): Int { a + b }\nfunc f(x: Int): Int {\n  add(try { g() } catch Bug as b { 0 }, x)\n}\n"
+  )
+  assertEqualInt(stackedTries(h.pb), 0, "none")
+  assertHoisted(h, "first try argument")
+}
+
+test "a try expression in a binary operand's right side is hoisted (D1122)" {
+  val h = hoistOf(
+    "package App\nfunc g(): Int { 1 }\nfunc f(x: Int): Int {\n  x + (try { g() } catch Bug as b { 0 })\n}\n"
+  )
+  assertEqualInt(stackedTries(h.before), 1, "one stacked try before")
+  assertEqualInt(stackedTries(h.pb), 0, "none after")
+  assertHoisted(h, "try in a binary")
+}
+
 test "an await after another argument is bound to a local ahead of the call" {
   val h = hoistOf(
     "package App\nasync func g(): Int { 1 }\nfunc add(a: Int, b: Int): Int { a + b }\nasync func f(x: Int): Int {\n  add(x, await g())\n}\n"

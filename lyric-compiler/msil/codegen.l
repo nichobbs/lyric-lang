@@ -37231,6 +37231,60 @@ func hostTypeResolverMsil(cctx: in CodegenCtx): (String) -> Option[MsilType] {
   { n: String -> hostTypeMsil(cctx, n) }
 }
 
+/// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[HostCallPlan] {
+  { q: HostCallQuery -> hostCallPlanMsil(cctx, q) }
+}
+
+/// The plan of a host call the TIR lowering asks for: the member is resolved from the host's reference-assembly metadata by the
+/// arguments' types, as the AST lowering's auto-FFI call sites resolve it (`tryAutoFfiFromMetadata`,
+/// `tryInstanceAutoFfiFromMetadata`), and planned by the code both lowerings share (`planResolvedAutoFfi`,
+/// `planResolvedInstanceAutoFfi`).  None for a member the AST path does not resolve or does not express as a plan: a generic
+/// method (its type arguments come from the arguments, `emitResolvedGenericAutoFfi`), a value-type receiver (it needs its address).
+func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  ensureMetadataIndex(cctx)
+  val argSigs: List[Mdr.SigType] = newList()
+  for t in q.argTys {
+    match argTyToSig(t) {
+      case Some(sg) -> argSigs.add(sg)
+      case None -> return None
+    }
+  }
+  val resolveName = if q.kind == 2 { ".ctor" } else if q.kind == 3 or q.kind == 4 { "get_" + q.name } else { q.name }
+  if q.kind == 0 and q.name == "new" {
+    return None
+  }
+  match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs) {
+    case None -> None
+    case Some(re) -> {
+      if q.kind == 0 or q.kind == 2 or q.kind == 4 {
+        if q.kind != 2 and (not re.sig.isStatic or re.sig.genericArity > 0) {
+          return None
+        }
+        planResolvedAutoFfi(
+          cctx,
+          None,
+          re.assemblyName,
+          re.declaringFqn,
+          resolveName,
+          if q.kind == 2 { "new" } else { q.name },
+          q.argTys,
+          re.sig
+        )
+      } else {
+        if re.sig.isStatic or re.sig.genericArity > 0 {
+          return None
+        }
+        match q.recvTy {
+          case Some(rt) -> if isValueTypeReceiverMsil(rt) { return None }
+          case None -> return None
+        }
+        planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, false)
+      }
+    }
+  }
+}
+
 /// `Func`N+1::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6, for a lambda built from TIR.
 func funcCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
   val toks: List[Int] = newList()
@@ -37751,6 +37805,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         closures = cctx.tirClosures,
         hostTy = hostTypeResolverMsil(cctx),
+        hostCall = hostCallPlanResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externOf = { id: Int ->
           match unit.keyOf(id) {
@@ -40553,15 +40608,6 @@ func narrowBoxedParamMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   match ty {
     case MArray(e) -> if sliceElemHasArrayTokenMsil(e) { emitObjectToSliceArrayMsil(cctx, fctx, insns, e) }
     case _ -> castObjectToMsil(cctx, insns, ty)
-  }
-}
-
-// Whether `slice[e]` has the `e[]` representation `sliceArraySpecTokenOpt`
-// builds a type token for.
-func sliceElemHasArrayTokenMsil(e: in MsilType): Bool {
-  match e {
-    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte | MString -> true
-    case _ -> false
   }
 }
 
@@ -47340,10 +47386,6 @@ func emitResolvedAutoFfi(
   argTys: in List[MsilType],
   m: in Mdr.ResolvedMethod,
 ): Option[MsilType] {
-  // Constructor shorthand: .ctor is an instance method with implicit this, but
-  // called via newobj (no pre-allocated receiver). Regular static/instance methods
-  // still require m.isStatic == true since we can only call static methods on a
-  // type name without an explicit receiver.
   val isConstructor = originalMethodName == "new"
   if not isConstructor and not m.isStatic {
     return None
@@ -47351,11 +47393,49 @@ func emitResolvedAutoFfi(
   if m.genericArity > 0 and not isConstructor {
     return emitResolvedGenericAutoFfi(cctx, fctxOpt, insns, asmName, clrFqn, clrMethodName, argBufs, argTys, m)
   }
+  match planResolvedAutoFfi(cctx, fctxOpt, asmName, clrFqn, clrMethodName, originalMethodName, argTys, m) {
+    case None -> None
+    case Some(plan) -> {
+      emitHostCallPlanMsil(insns, argBufs, plan)
+      Some(value = plan.ret)
+    }
+  }
+}
+
+// Emit a host call from its plan around argument buffers already lowered: each argument, then its coercion, then the plan's tail.
+func emitHostCallPlanMsil(insns: in List[MInsn], argBufs: in List[List[MInsn]], plan: in HostCallPlan): Unit {
+  var bi = 0
+  while bi < argBufs.count {
+    appendInsnsMsil(insns, argBufs[bi])
+    appendInsnsMsil(insns, plan.coercions[bi])  // exact: empty; widening: conv; object: box
+    bi = bi + 1
+  }
+  appendInsnsMsil(insns, plan.tail)
+}
+
+// The plan of a metadata-resolved static auto-FFI call or constructor (`.new`): the per-argument coercions, and the tail that
+// synthesizes the defaults of omitted trailing parameters, calls and adapts the result.  The AST lowering emits it around its
+// buffered arguments (`emitResolvedAutoFfi`); the TIR lowering lowers its arguments in place (`hostCallPlanMsil`).  With no
+// function context a plan is declined where it would need one: a value-type default (a scratch local), a `Char` result (the
+// surrogate guard).  None to fall back.
+func planResolvedAutoFfi(
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  asmName: in String,
+  clrFqn: in String,
+  clrMethodName: in String,
+  originalMethodName: in String,
+  argTys: in List[MsilType],
+  m: in Mdr.ResolvedMethod,
+): Option[HostCallPlan] {
+  // Constructor shorthand: .ctor is an instance method with implicit this, but
+  // called via newobj (no pre-allocated receiver).
+  val isConstructor = originalMethodName == "new"
   // Build the parameter MsilTypes (from the resolved signature) and the
   // per-argument coercion (exact / widening conv / box) needed to adapt each
   // argument to its parameter.  The resolved candidate may declare MORE
   // params than the caller supplied when the trailing ones are defaulted
-  // (#5605); those defaults are validated here and synthesized below.  Bail
+  // (#5605); those defaults are validated here and synthesized in the tail.  Bail
   // to the legacy path on any unsupported parameter shape.
   val hasFctx = match fctxOpt { case Some(_) -> true; case None -> false }
   val paramMsil: List[MsilType] = newList()
@@ -47406,25 +47486,38 @@ func emitResolvedAutoFfi(
       sigKey = sigKey + "_r" + sigTypeKeyFrag(m.returnType)
       val mrRow = ctxAddMemberRef(cctx.lctx, tRef, clrMethodName, sigKey, sig)
       val tok = 0x0A000000 + mrRow
-      var bi = 0
-      while bi < argBufs.count {
-        appendInsnsMsil(insns, argBufs[bi])
-        appendInsnsMsil(insns, coercions[bi])  // exact: empty; widening: conv; object: box
-        bi = bi + 1
-      }
+      val tail: List[MInsn] = newList()
       // Synthesize every unsupplied trailing default (#5605).
       var dk = argTys.count
       while dk < m.paramTypes.count {
-        emitAutoFfiDefaultLoad(cctx, fctxOpt, insns, paramMsil[dk], m.paramDefaults[dk])
+        emitAutoFfiDefaultLoad(cctx, fctxOpt, tail, paramMsil[dk], m.paramDefaults[dk])
         dk = dk + 1
       }
       // Constructor: emit newobj (allocates + initializes). Regular method: emit call.
       if isConstructor {
-        insns.add(MNewobj(ctorToken = tok))
+        tail.add(MNewobj(ctorToken = tok))
       } else {
-        insns.add(MCall(methodToken = tok))
+        tail.add(MCall(methodToken = tok))
       }
-      Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, retMsil)))
+      hostCallPlanOf(
+        fctxOpt,
+        coercions,
+        tail,
+        guardAutoFfiCharResultMsil(cctx, fctxOpt, tail, widenNarrowPrimResult(tail, retMsil))
+      )
+    }
+  }
+}
+
+// The plan of a call whose tail is built; declined for a `Char` result with no function context (the surrogate guard needs one).
+func hostCallPlanOf(
+  fctxOpt: in Option[FuncCtx], coercions: in List[List[MInsn]], tail: in List[MInsn], ret: in MsilType
+): Option[HostCallPlan] {
+  match fctxOpt {
+    case Some(_) -> Some(value = HostCallPlan(coercions = coercions, tail = tail, ret = ret))
+    case None -> match ret {
+      case MChar -> None
+      case _ -> Some(value = HostCallPlan(coercions = coercions, tail = tail, ret = ret))
     }
   }
 }
@@ -47451,6 +47544,27 @@ func emitResolvedInstanceAutoFfi(
   m: in Mdr.ResolvedMethod,
   valueTypeRecv: in Bool,
 ): Option[MsilType] {
+  // Receiver is already on the stack; push args (with coercions) then the plan's tail.
+  match planResolvedInstanceAutoFfi(cctx, fctxOpt, asmName, clrFqn, methodName, argTys, m, valueTypeRecv) {
+    case None -> None
+    case Some(plan) -> {
+      emitHostCallPlanMsil(insns, argBufs, plan)
+      Some(value = plan.ret)
+    }
+  }
+}
+
+// The plan of a metadata-resolved instance call (see `planResolvedAutoFfi`); the receiver is on the stack before the arguments.
+func planResolvedInstanceAutoFfi(
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  asmName: in String,
+  clrFqn: in String,
+  methodName: in String,
+  argTys: in List[MsilType],
+  m: in Mdr.ResolvedMethod,
+  valueTypeRecv: in Bool,
+): Option[HostCallPlan] {
   val hasFctx = match fctxOpt { case Some(_) -> true; case None -> false }
   val paramMsil: List[MsilType] = newList()
   val coercions: List[List[MInsn]] = newList()
@@ -47474,25 +47588,24 @@ func emitResolvedInstanceAutoFfi(
       sigKey = sigKey + "_r" + sigTypeKeyFrag(m.returnType)
       val mrRow = ctxAddMemberRef(cctx.lctx, tRef, methodName, sigKey, sig)
       val tok = 0x0A000000 + mrRow
-      // Receiver is already on the stack; push args (with coercions) then call.
-      var bi = 0
-      while bi < argBufs.count {
-        appendInsnsMsil(insns, argBufs[bi])
-        appendInsnsMsil(insns, coercions[bi])
-        bi = bi + 1
-      }
+      val tail: List[MInsn] = newList()
       // Synthesize every unsupplied trailing default (#5605).
       var dk = argTys.count
       while dk < m.paramTypes.count {
-        emitAutoFfiDefaultLoad(cctx, fctxOpt, insns, paramMsil[dk], m.paramDefaults[dk])
+        emitAutoFfiDefaultLoad(cctx, fctxOpt, tail, paramMsil[dk], m.paramDefaults[dk])
         dk = dk + 1
       }
       if valueTypeRecv {
-        insns.add(MCall(methodToken = tok))
+        tail.add(MCall(methodToken = tok))
       } else {
-        insns.add(MCallvirt(methodToken = tok))
+        tail.add(MCallvirt(methodToken = tok))
       }
-      Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, retMsil)))
+      hostCallPlanOf(
+        fctxOpt,
+        coercions,
+        tail,
+        guardAutoFfiCharResultMsil(cctx, fctxOpt, tail, widenNarrowPrimResult(tail, retMsil))
+      )
     }
   }
 }

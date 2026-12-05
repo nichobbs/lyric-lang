@@ -1106,7 +1106,11 @@ lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers the func
                                        # other function staying on the AST path. Off by default
                                        # (LYRIC_JVM_VIA_TIR=1 is the same switch); prints how many
                                        # functions were lowered that way, with each fallback and its
-                                       # reason. --no-via-tir (LYRIC_JVM_VIA_TIR=0) is the AST baseline
+                                       # reason. --no-via-tir (LYRIC_JVM_VIA_TIR=0) is the AST baseline.
+                                       # LYRIC_JVM_TIR_CENSUS_FILE=<path> writes that report to
+                                       # <path>.<millis>.<tag> instead of stderr (with the per-function
+                                       # trace), and scripts/ci/jvm-fallback-census.sh <path> aggregates
+                                       # the files of every build a job ran (docs/70 phase 4b, D1122)
 lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the functions the typed IR covers
                                        # (docs/70 phase 4c): scalars, strings, records, unions (including the
                                        # generic Option and Result and `?`), lists, impl members and more, each

@@ -2689,6 +2689,12 @@ pub func pipeHoistAwaitsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBui
   TirAwaitHoist.hoistAwaitsBundle(bundle)
 }
 
+/// `bundle` with every `try` expression evaluating on an empty stack, for a backend that awaits in place (the JVM): a
+/// `try` empties the stack at its handler, so the operands ahead of it are bound to locals first (D1122).
+pub func pipeHoistTriesTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
+  TirAwaitHoist.hoistTriesBundle(bundle)
+}
+
 /// The await-hoisting census of one built package (docs/70 §12.2, D504): hoisted, then verified.
 func pipeReportHoistCensus(label: in String, pb: in TirBuild.PackageBuild): Unit {
   val bundle: List[TirBuild.PackageBuild] = newList()
