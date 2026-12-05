@@ -999,6 +999,9 @@ pub union MInsn {
   // call RunBody() on the synthesised generator class before the MethodDef
   // table is fully populated (mirrors the MNewobjByName / MLdfldByName pattern).
   case MCallByName(className: String, methodName: String)
+  // `ldftn` of a method of an in-bundle class, resolved by name once the TypeDef and MethodDef tables are populated (a
+  // closure class's `Invoke`, whose row is not known where the delegate is built).
+  case MLdftnByName(className: String, methodName: String)
   // `call System.Runtime.CompilerServices.Unsafe.As<fromTy, toTy>(ref fromTy):
   // ref toTy`: reinterprets the managed pointer on the stack, a `fromTy&`, as
   // a `toTy&` (D183).  The MethodSpec is built at Phase 5, when an in-bundle
@@ -3016,6 +3019,15 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
         emitNewobj(mb, 0x06000000 + ctorRow)
       } else {
         panic("Msil.Lowering: MNewobjByName could not resolve .ctor for type '" + className + "'")
+      }
+    }
+    case MLdftnByName(className, methodName) -> {
+      val tdRow = findTypeDefRowByName(ctx, className)
+      val mdRow = findMethodDefRowOfType(ctx, tdRow, methodName, 0)
+      if mdRow > 0 {
+        emitLdftn(mb, 0x06000000 + mdRow)
+      } else {
+        panic("Msil.Lowering: MLdftnByName could not resolve '" + methodName + "' on type '" + className + "'")
       }
     }
     case MCallByName(className, methodName) -> {

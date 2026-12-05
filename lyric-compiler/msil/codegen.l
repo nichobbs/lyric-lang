@@ -938,6 +938,10 @@ pub record CodegenCtx {
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
+  /// The closure and cell classes of the lambdas the TIR lowering made, by class name, and the cell class of each type (D1104):
+  /// every package's `TirLowerEnv` shares them, and `drainLambdaClosureRecordsMsil` emits them.
+  tirClosures: Map[String, MRecord] = newMap()
+  tirCellClasses: Map[String, String] = newMap()
   /// A union (by class) to one of its registered cases, for the TIR lowering (D972); rebuilt when `caseParentUnion` has
   /// grown (`tirUnionIndexSize` holds the size it was built at).
   tirUnionIndex: Map[String, String] = newMap()
@@ -27629,6 +27633,7 @@ func insnStackDelta(insn: in MInsn): Int {
     case MInitobj(_) -> -1
     case MCallAwaitUnsafeOnCompleted(_, _, _) -> 1
     case MCallByName(_, _) -> 1
+    case MLdftnByName(_, _) -> 1
     case MCallUnsafeAsByref(_, _, _) -> 0
   }
 }
@@ -37024,6 +37029,29 @@ func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
   toks
 }
 
+/// `Func`N+1::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6, for a lambda built from TIR.
+func funcCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  var n = 0
+  while n <= 6 {
+    toks.add(buildFuncNCtorTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
+/// `Action`N::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6.
+func actionCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  toks.add(cctx.tokActionCtor)
+  var n = 1
+  while n <= 6 {
+    toks.add(buildActionNCtorTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
 /// `Action`N::Invoke` of the erased delegate for each parameter count 0 to 6.
 func actionInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
   val toks: List[Int] = newList()
@@ -37479,7 +37507,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           ilistGetItem = cctx.tokIListGetItem,
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
-          actionInvoke = actionInvokeTokensMsil(cctx)
+          actionInvoke = actionInvokeTokensMsil(cctx),
+          funcCtor = funcCtorTokensMsil(cctx),
+          actionCtor = actionCtorTokensMsil(cctx)
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
@@ -37494,6 +37524,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         ifaces = ifaces,
         optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
+        closures = cctx.tirClosures,
+        cellClasses = cctx.tirCellClasses,
         externOf = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
@@ -37912,6 +37944,11 @@ func tirTryImplMethodMsil(
 /// the body lowered from the package's TIR when the TIR covers the function and its types are the AST lowering's.
 func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astFn: in MFunc): MFunc {
   if not TirLower.viaTirRequested() {
+    return astFn
+  }
+  // The lifted body of a lambda the AST lowering made is not a function of the TIR: a TIR-lowered function builds its own
+  // lambdas (D1104), and one that stays on the AST path is counted for its own reason.
+  if String.startsWith(decl.name, "__lambda_") {
     return astFn
   }
   match mapGet(cctx.tirUnits, pkgName) {
@@ -50180,6 +50217,19 @@ pub func drainLambdaClosureRecordsMsil(cctx: in CodegenCtx): List[MPackageItem] 
     drained.add(MPRecord(rec = cctx.lambdaClosureRecordList[ci]))
     cctx.lambdaClosureEmittedCount.add(0)
     ci = ci + 1
+  }
+  // The closure and cell classes of the lambdas lowered from TIR (D1104), in name order, after the AST path's.
+  for name in sortedNamesMsil(mapKeys(cctx.tirClosures)) {
+    match mapGet(cctx.tirClosures, name) {
+      case Some(rec) -> {
+        for m in rec.methods {
+          m.maxStack = computeMaxStackMsil(m.insns)
+        }
+        drained.add(MPRecord(rec = rec))
+      }
+      case None -> ()
+    }
+    cctx.tirClosures.remove(name)
   }
   drained
 }
