@@ -4807,7 +4807,13 @@ func lowerFnRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
         return
       }
       for p in ps {
-        ptys.add(p)
+        match p.mode {
+          case TMIn -> ptys.add(p.ty)
+          case _ -> {
+            fail(c, "a function reference with an out or inout parameter")
+            return
+          }
+        }
       }
       rty = r
     }
