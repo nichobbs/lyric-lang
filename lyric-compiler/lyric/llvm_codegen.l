@@ -7662,8 +7662,15 @@ func tirKnownTypes(
   unions: in Map[Int, LlvmTir.TirUnionLayout],
   enums: in Map[Int, Bool],
   distincts: in Map[Int, NType],
+  protRecs: in Map[Int, LlvmTir.TirRecLayout],
 ): Map[Int, NType] {
   val known: Map[Int, NType] = newMap()
+  for id in mapKeys(protRecs) {
+    match mapGet(protRecs, id) {
+      case Some(l) -> known.add(id, l.ty)
+      case None -> ()
+    }
+  }
   for id in mapKeys(recs) {
     match mapGet(recs, id) {
       case Some(l) -> known.add(id, l.ty)
@@ -7825,7 +7832,7 @@ func registerTirInstances(
   ifaces: in Map[Int, LlvmTir.TirIfaceLayout],
   instIr: in Map[Int, String],
 ): Unit {
-  val known = tirKnownTypes(recs, unions, enums, distincts)
+  val known = tirKnownTypes(recs, unions, enums, distincts, protRecs)
   // An interface value is its box, so `Option[Loader]` is laid out over it.
   for iid in mapKeys(ifaces) {
     match mapGet(ifaces, iid) {
@@ -8777,6 +8784,7 @@ func tirUnitMaps(
       ctx,
       inputs[1],
       recs,
+      protRecs,
       unions,
       enums,
       distincts,
@@ -8963,7 +8971,7 @@ func tirImplVtable(
   }
   val recBare = Str.substring(im.gkey, recDot + 1, im.gkey.length - recDot - 1)
   val pkg = Str.substring(im.gkey, 0, recDot)
-  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
   val implIrs: List[String] = newList()
   var i = 0
   while i < info.methodNames.count {
@@ -9058,6 +9066,7 @@ func registerTirIfaceInstances(
   ctx: in Ctx,
   inst: in LlvmTir.TirUnitInput,
   recs: in Map[Int, LlvmTir.TirRecLayout],
+  protRecs: in Map[Int, LlvmTir.TirRecLayout],
   unions: in Map[Int, LlvmTir.TirUnionLayout],
   enums: in Map[Int, Bool],
   distincts: in Map[Int, NType],
@@ -9067,7 +9076,7 @@ func registerTirIfaceInstances(
   ifaceInfoById: in Map[Int, NIfaceInfo],
   recIrById: in Map[Int, String],
 ): Unit {
-  val known = tirKnownTypes(recs, unions, enums, distincts)
+  val known = tirKnownTypes(recs, unions, enums, distincts, protRecs)
   for kid in mapKeys(ctx.tirKnownAll) {
     match mapGet(ctx.tirKnownAll, kid) {
       case Some(kt) -> if not known.containsKey(kid) { known.add(kid, kt) }
@@ -9339,7 +9348,7 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
     return tirInstMiss(fsym, "4")
   }
   val gkey = ipkg + "." + bare + "/" + decl.params.count.toString()
-  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
   val envTys: List[NType] = newList()
   for a in ii.args {
     match tirInstArg(ctx, known, a) {
@@ -9384,7 +9393,7 @@ func instantiateTirMemberInst(
   pkg: in String,
   bare: in String,
 ): Bool {
-  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
   val envTys: List[NType] = newList()
   for a in ii.args {
     match tirInstArg(ctx, known, a) {
@@ -9472,7 +9481,7 @@ func instantiateTirProtectedMember(
   val declOwner = Str.substring(bare, 0, m)
   val member = Str.substring(bare, m + 2)
   val pkg = Str.substring(key, 0, sep)
-  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts)
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
   val envTys: List[NType] = newList()
   val lens: List[Int] = newList()
   for a in ii.args {
