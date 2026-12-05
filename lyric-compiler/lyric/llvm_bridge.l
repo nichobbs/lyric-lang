@@ -1339,13 +1339,6 @@ func mvInitCallExpr(vn: in String, sp: in Span): Expr {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. Public entry point.
-/// Whether this build lowers functions from TIR where it can (docs/70 phase
-/// 4a, D520); every function the TIR lowering does not cover stays on the AST
-/// path and is counted.
-pub func nativeViaTirRequested(): Bool {
-  LlvmTir.viaTirRequested()
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 /// Compile `source` to a native executable at `outputPath`.
 ///
@@ -1610,9 +1603,7 @@ pub func compileToNativeWithFeatures(
   val optsRangeSubjects: Map[String, String] = newMap()
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
   val tirInterner: List[DefPathInterner] = newList()
-  if LlvmTir.viaTirRequested() {
-    tirInterner.add(newDefPathInterner())
-  }
+  tirInterner.add(newDefPathInterner())
   val opts = nativeMiddleEndOptions(
     path,
     noSingleFileFiles,
@@ -1626,7 +1617,7 @@ pub func compileToNativeWithFeatures(
     false,
     newList(),
     optsCallees,
-    LlvmTir.viaTirRequested(),
+    true,
     optsTirOut,
     sharedInterner = tirInterner,
     rangeSubjectsOut = optsRangeSubjects
@@ -1692,11 +1683,9 @@ pub func compileToNativeWithFeatures(
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          if LlvmTir.viaTirRequested() {
-            match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
-              case Some(pb) -> stdBuilds.add(pb)
-              case None -> ()
-            }
+          match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
           }
           var fi = 0
           while fi < f.imports.count {
@@ -2051,9 +2040,7 @@ pub func compileProjectToNativeWithShape(
   // packages' (`stdBuilds`): all are checked with `projInterner` so `pipeMonoTir` reads the project as
   // one program.
   val projInterner: List[DefPathInterner] = newList()
-  if LlvmTir.viaTirRequested() {
-    projInterner.add(newDefPathInterner())
-  }
+  projInterner.add(newDefPathInterner())
   val ownBuilds: List[TirBuild.PackageBuild] = newList()
   val ownBuildIdx: List[Int] = newList()
   val ownArith: Map[String, Bool] = newMap()
@@ -2104,7 +2091,7 @@ pub func compileProjectToNativeWithShape(
       ownLibrary,
       optsIface,
       optsCallees,
-      LlvmTir.viaTirRequested(),
+      true,
       optsTirOut,
       projDepDefaults,
       projInterner,
@@ -2202,11 +2189,9 @@ pub func compileProjectToNativeWithShape(
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          if LlvmTir.viaTirRequested() {
-            match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
-              case Some(pb) -> stdBuilds.add(pb)
-              case None -> ()
-            }
+          match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
           }
           var fi = 0
           while fi < f.imports.count {
@@ -2378,7 +2363,6 @@ pub func compileProjectToNativeWithShape(
     }
   }
   val noSites: Map[String, String] = newMap()
-  val noTir: List[LlvmTir.TirUnitInput] = newList()
   val units: List[CodegenUnit] = newList()
   if mainOwnIdx >= 0 {
     units.add(
@@ -2404,7 +2388,7 @@ pub func compileProjectToNativeWithShape(
           ownCallArities[uoi],
           prunedPkg[uoi],
           if prunedPkg[uoi] { noSites } else { ownCallees[uoi] },
-          if prunedPkg[uoi] { noTir } else { ownTir[uoi] }
+          ownTir[uoi]
         )
       )
     }
@@ -3269,8 +3253,8 @@ func appendBundledUnits(
 /// The TIR of a bundled stdlib package for the `--via-tir` census: the package is checked
 /// against its import closure with numbered nodes and built, and its functions that TIR covers
 /// are lowered from it instead of from the AST.  Empty when the package does not check or build
-/// (it then stays on the AST path whole, silently: the census does not report it, so a package
-/// missing from the bundled line is the place to look).
+/// (a reachable function of such a package then fails the build with N0007, `nativeLoweringFailure`; the
+/// census does not report the package, so a package missing from the bundled line is the place to look).
 func bundledTirOf(
   pkg: in String, f: in SourceFile, stdlib: in NativeStdlib, interner: in DefPathInterner
 ): Option[TirBuild.PackageBuild] {
@@ -3324,7 +3308,7 @@ func bundledTirOf(
   for d in tcRes.diagnostics {
     if d.severity == DiagError {
       if LlvmTir.tirTraceRequested() {
-        Console.error("native via-TIR: bundled package " + pkg + " does not check, so it stays on the AST path")
+        Console.error("native via-TIR: bundled package " + pkg + " does not check, so none of its functions can be lowered")
       }
       return None
     }

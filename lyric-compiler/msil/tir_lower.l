@@ -18,6 +18,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Std.Environment as Environment
+import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Walk
@@ -51,6 +52,10 @@ pub record TirTokens {
   exceptionCtor: Int
   /// The TypeRef token of `System.Exception`, the type every `catch` clause names.
   exceptionType: Int
+  /// `Exception.get_Message`, `Object.GetType` and `Type.get_Name`: `message` and `typeName` of a caught exception.
+  excGetMessage: Int
+  objGetType: Int
+  typeGetName: Int
   objToString: Int
   boxInt: Int
   boxLong: Int
@@ -65,6 +70,7 @@ pub record TirTokens {
   stringStartsWith: Int
   stringEndsWith: Int
   stringIndexOf: Int
+  stringLastIndexOf: Int
   stringReplace: Int
   stringTrim: Int
   stringTrimStart: Int
@@ -83,6 +89,9 @@ pub record TirTokens {
   /// `Func`N+1::Invoke` and `Action`N::Invoke` of the erased delegate types, by the number of parameters N (0 to 6).
   funcInvoke: List[Int]
   actionInvoke: List[Int]
+  /// The constructors of the same delegate types, `Func`N+1::.ctor(object, native int)` and `Action`N::.ctor(object, native int)`.
+  funcCtor: List[Int]
+  actionCtor: List[Int]
   /// `castclass System.Collections.IList`, `ICollection.get_Count` and `IList.get_Item`: a slice is a genuine array or a
   /// `List`-backed one (#2539), and the reads test which.
   ilistCast: Int
@@ -121,6 +130,15 @@ pub record TirLowerEnv {
   /// build and test (not closures: a record literal of the stage-0 seed cannot take a third closure field, #9682).
   optionSome: Option[TirGenericCase] = None
   optionNone: Option[TirGenericCase] = None
+  /// The closure classes of the lambdas lowered so far and the heap cells of the captured `var`s, by class name, and the
+  /// cell class of each local type by `<package>|<type key>`: shared by every unit of the build and drained into the
+  /// module once every function is lowered (D1104).
+  closures: Map[String, MRecord] = newMap()
+  cellClasses: Map[String, String] = newMap()
+  /// The MSIL type of an extern (host) type of no type arguments by its CLR name, as the AST lowering gives a parameter,
+  /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
+  /// otherwise; `None` for a name no `extern type` of the build declares.
+  hostTy: (String) -> Option[MsilType] = { n: String -> None }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
 }
@@ -601,6 +619,57 @@ record LCtx {
   pending: List[Int]
   /// The state machine being lowered into (empty for a plain function).
   aw: List[AwState]
+  /// Lambdas, closures and heap cells (D1104).
+  lam: LamState
+}
+
+/// What lowering lambdas needs beyond the function's own tables.  `next` and `records` are shared by a function and the
+/// lambdas written in it (a nested lambda continues the numbering); `cellIds`, `cells` and `boxRet` belong to one body.
+record LamState {
+  /// The ordinal of the next lambda of the function.
+  next: List[Int]
+  /// The closure classes the function's lambdas made; committed to `TirLowerEnv.closures` when the function lowers.
+  records: List[MRecord]
+  /// The locals declared in this body that a lambda captures by reference: each lives in a heap cell.
+  cellIds: Map[Int, Bool]
+  /// The locals that are cells now (declared here, or taken from a closure field): the class of the cell.  The local's slot
+  /// holds the cell and `slotTys` the type of its value.
+  cells: Map[Int, String]
+  /// In the body of a lambda whose result is not `Unit`: the type of the value, which is boxed where the body returns.
+  boxRet: List[MsilType]
+}
+
+func lamStateFor(body: in TExpr): LamState {
+  LamState(next = [0], records = newList(), cellIds = cellIdsOf(body), cells = newMap(), boxRet = newList())
+}
+
+/// The state of a lambda body of the function whose state is `outer`.
+func lamStateInside(outer: in LamState, body: in TExpr, boxRet: in List[MsilType]): LamState {
+  LamState(next = outer.next, records = outer.records, cellIds = cellIdsOf(body), cells = newMap(), boxRet = boxRet)
+}
+
+/// The locals some lambda in `body` captures by reference (every captured `var`), by local id.
+func cellIdsOf(body: in TExpr): Map[Int, Bool] {
+  val found: Map[Int, Bool] = newMap()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XLambda(_, caps, _) -> {
+          for cap in caps {
+            match cap.mode {
+              case CmByRef -> if not found.containsKey(cap.local.id) { found.add(cap.local.id, true) }
+              case CmByValue -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  found
 }
 
 /// Lowers `e` while `n` operands of the enclosing expression are already on the evaluation stack.
@@ -710,10 +779,45 @@ func emitBackLabel(c: in LCtx, label: in Int): Unit {
 }
 
 func showTy(c: in LCtx, t: in Ty): String {
+  showTyEnv(c.env, t)
+}
+
+/// `t` for a fallback reason: the DefPath key of every named type in it (a symbol id means nothing across builds).
+func showTyEnv(env: in TirLowerEnv, t: in Ty): String {
   match t {
-    case TNamed(sym, _) -> match c.env.keyOf(sym.id) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
+    case TNamed(sym, args) -> {
+      val head = match env.keyOf(sym.id) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
+      if args.count == 0 {
+        head
+      } else {
+        head + "[" + showTysEnv(env, args) + "]"
+      }
+    }
+    case TSlice(el) -> "slice[" + showTyEnv(env, el) + "]"
+    case TTuple(els) -> "(" + showTysEnv(env, els) + ")"
+    case TNullable(inner) -> showTyEnv(env, inner) + "?"
+    case TFunc(ps, ret, _) -> {
+      val tys: List[Ty] = newList()
+      for p in ps {
+        tys.add(p.ty)
+      }
+      "func(" + showTysEnv(env, tys) + "): " + showTyEnv(env, ret)
+    }
     case _ -> renderTy(t)
   }
+}
+
+func showTysEnv(env: in TirLowerEnv, ts: in List[Ty]): String {
+  var res = ""
+  var i = 0
+  while i < ts.count {
+    if i > 0 {
+      res = res + ", "
+    }
+    res = res + showTyEnv(env, ts[i])
+    i = i + 1
+  }
+  res
 }
 
 /// The record of the symbol `id`: one of the unit's, or one of another package.
@@ -763,7 +867,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case Some(u) -> Some(value = MClass(className = u))
           case None -> match mapGet(env.ifaces, sym.id) {
             case Some(k) -> Some(value = MClass(className = k))
-            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { None }
+            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { nominalClassOf(env, sym) }
           }
         }
       }
@@ -777,10 +881,23 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
       case None -> match mapTys(env, t) {
         case Some(kv) -> Some(value = MConcreteMap(keyTy = kv[0], valTy = kv[1]))
-        case None -> None
+        case None -> if host.args.count == 0 { env.hostTy(host.name) } else { None }
       }
     }
     case _ -> msilOfTy(t)
+  }
+}
+
+/// A named type no table above covers is, on the AST path, a class named after its package and declaration: an `opaque`
+/// or `protected` type, an interface or a distinct type of another package (D1119).  `None` for a symbol the key table
+/// does not know and for a key that is not a plain `Package::Name`.
+func nominalClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[MsilType] {
+  match env.keyOf(sym.id) {
+    case Some(k) -> match tirTypeKey(k) {
+      case Some(tn) -> Some(value = MClass(className = tn.pkg + "." + tn.name))
+      case None -> None
+    }
+    case None -> None
   }
 }
 
@@ -1086,6 +1203,63 @@ func requireSameTy(c: in LCtx, actual: in Ty, expected: in Ty, what: in String):
 func newLocal(c: in LCtx, t: in MsilType): Int {
   c.locals.add(t)
   c.locals.count - 1
+}
+
+/// Declares a `var`: a local, or the local that holds the heap cell of a `var` some lambda captures.
+func declareVar(c: in LCtx, id: in LocalId, t: in MsilType): Int {
+  if not c.lam.cellIds.containsKey(id.id) {
+    return declareLocal(c, id, t)
+  }
+  val cls = cellClassFor(c, t)
+  val ix = newLocal(c, MClass(className = cls))
+  c.localIx.add(id.id, ix)
+  c.slotTys.add(id.id, t)
+  c.lam.cells.add(id.id, cls)
+  ix
+}
+
+/// Stores the value on the stack into a local `declareVar` declared: into the cell a new execution of the declaration makes.
+func storeDeclared(c: in LCtx, id: in LocalId, ix: in Int): Unit {
+  match mapGet(c.lam.cells, id.id) {
+    case Some(cls) -> {
+      val tmp = newLocal(c, match mapGet(c.slotTys, id.id) { case Some(t) -> t; case None -> MObject })
+      emit(c, MStloc(slot = tmp))
+      emit(c, MNewobjByName(className = cls))
+      emit(c, MDup)
+      emit(c, MLdloc(slot = tmp))
+      emit(c, MStfldByName(ownerFqn = cls, fieldName = "v"))
+      emit(c, MStloc(slot = ix))
+    }
+    case None -> emit(c, MStloc(slot = ix))
+  }
+}
+
+/// The class of the heap cells that hold a captured `var` of MSIL type `t`: one field `v`.  One class per type of the
+/// package, registered in the build's closure table.
+func cellClassFor(c: in LCtx, t: in MsilType): String {
+  val key = c.env.pkg + "|" + msilTypeKey(t)
+  match mapGet(c.env.cellClasses, key) {
+    case Some(name) -> name
+    case None -> {
+      val name = c.env.pkg + ".__TirCell_" + toString(mapSize(c.env.cellClasses))
+      c.env.cellClasses.add(key, name)
+      val fields: List[MField] = newList()
+      fields.add(MField(flags = 0x0006, name = "v", fieldType = t))
+      c.env.closures.add(
+        name,
+        MRecord(
+          className = name,
+          namespace = c.env.pkg,
+          baseClass = "System.Object",
+          fields = fields,
+          methods = newList(),
+          useDefaultCtor = true,
+          generics = newList()
+        )
+      )
+      name
+    }
+  }
 }
 
 func declareLocal(c: in LCtx, id: in LocalId, t: in MsilType): Int {
@@ -1533,7 +1707,7 @@ func convBuiltin(name: in String): Option[MInsn] {
     Some(value = MConvR8)
   } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" {
     Some(value = MConvR4)
-  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" {
+  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" or name == "Char.toInt" {
     Some(value = MConvI4)
   } else if name == "Int.toByte" or name == "Long.toByte" {
     // Wraps modulo 256, as the AST lowering's `conv.u1` does.
@@ -1757,8 +1931,35 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // `indexOf` is the raw search (`-1` when absent) only where the node is an `Int`; the `Option[Int]` spelling of `Std.String` is
   // another function.
-  val rawIndexOf = name != "String.indexOf" or tyEq(resTy, TPrim(TPInt))
-  if (name == "String.startsWith" or name == "String.endsWith" or name == "String.indexOf") and rawIndexOf and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+  // `List[T].toArray()` of a scalar or `String` element is a fresh `T[]` (`List.ToArray`), the slice the AST lowering makes.
+  if name == "List.toArray" and vals.count == 1 {
+    match listElemTy(c.env, vals[0].ty) {
+      case Some(el) -> match sliceElemTy(c.env, resTy) {
+        case Some(sel) -> if sel == el {
+          lowerExpr(c, vals[0])
+          emit(c, MListOp(op = LoToArray, elemTy = el))
+          return
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  // The members of a caught exception (held as an `object`): the CLR exception's message, and its type's simple name.
+  if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    if name == "Exception.message" {
+      emit(c, MCastclass(typeToken = c.env.tokens.exceptionType))
+      emit(c, MCallvirt(methodToken = c.env.tokens.excGetMessage))
+    } else {
+      emit(c, MCallvirt(methodToken = c.env.tokens.objGetType))
+      emit(c, MCallvirt(methodToken = c.env.tokens.typeGetName))
+    }
+    return
+  }
+  val isSearch = name == "String.indexOf" or name == "String.lastIndexOf"
+  val rawIndexOf = not isSearch or tyEq(resTy, TPrim(TPInt))
+  if (name == "String.startsWith" or name == "String.endsWith" or isSearch) and rawIndexOf and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
     lowerExpr(c, vals[0])
     lowerExprAhead(c, vals[1], 1)
     emit(c, MLdcI4(v = 4))
@@ -1769,11 +1970,54 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           c.env.tokens.stringStartsWith
         } else if name == "String.endsWith" {
           c.env.tokens.stringEndsWith
+        } else if name == "String.lastIndexOf" {
+          c.env.tokens.stringLastIndexOf
         } else {
           c.env.tokens.stringIndexOf
         }
       )
     )
+    return
+  }
+  // The `Option[Int]` spelling (`import Std.String`): `None` when the search finds nothing (`-1`), else `Some(index)`.
+  if isSearch and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+    val ol = match optionOf(c, resTy) {
+      case Some(o) -> o
+      case None -> {
+        fail(c, "the builtin " + name + " at a result type the code generator does not lay out")
+        return
+      }
+    }
+    if ol.targs.count != 1 or ol.targs[0] != MInt {
+      fail(c, "the builtin " + name + " at a result that is not an Option[Int]")
+      return
+    }
+    val found = newLocal(c, MInt)
+    val res = newLocal(c, ol.ty)
+    val noneL = freshLabel(c)
+    val endL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MLdcI4(v = 4))
+    emit(
+      c,
+      MCallvirt(methodToken = if name == "String.lastIndexOf" { c.env.tokens.stringLastIndexOf } else { c.env.tokens.stringIndexOf })
+    )
+    emit(c, MStloc(slot = found))
+    emit(c, MLdloc(slot = found))
+    emit(c, MLdcI4(v = -1))
+    emit(c, MBrEq(label = noneL))
+    emit(c, MLdloc(slot = found))
+    emitGenericCaseNew(c, ol.some, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MBr(label = endL))
+    emit(c, MLabel(id = noneL))
+    c.dead[0] = false
+    emitGenericCaseNew(c, ol.none, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MLabel(id = endL))
+    c.dead[0] = false
+    emit(c, MLdloc(slot = res))
     return
   }
   if name == "String.replace" and vals.count == 3 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) and isStringTy(vals[2].ty) {
@@ -1966,7 +2210,14 @@ func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: i
           case None -> emit(c, MLdarga(slot = p))
         }
         case None -> match mapGet(c.localIx, id.id) {
-          case Some(ix) -> emit(c, MLdloca(slot = ix))
+          // The address of the value in the heap cell of a captured local.
+          case Some(ix) -> match mapGet(c.lam.cells, id.id) {
+            case Some(cls) -> {
+              emit(c, MLdloc(slot = ix))
+              emit(c, MLdfldaByName(ownerFqn = cls, fieldName = "v"))
+            }
+            case None -> emit(c, MLdloca(slot = ix))
+          }
           case None -> fail(c, "an out or inout argument that is a local with no slot")
         }
       }
@@ -2224,6 +2475,21 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           case None -> ()
         }
       }
+      // `newListWithCapacity(n)`: the capacity is a hint; the argument is evaluated for its effects and dropped (D1120).
+      if args.count == 1 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newListWithCapacity") {
+        match listElemTy(c.env, e.ty) {
+          case Some(el) -> match args[0] {
+            case TArgIn(v) -> {
+              lowerExpr(c, v)
+              popValue(c, v.ty)
+              emit(c, MListOp(op = LoCtor, elemTy = el))
+              return
+            }
+            case _ -> ()
+          }
+          case None -> ()
+        }
+      }
       if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newMap") {
         match mapTys(c.env, e.ty) {
           case Some(kv) -> {
@@ -2261,7 +2527,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call through a generic interface")
         return
       }
-      match mapGet(c.env.callees, method.id) {
+      val known = match mapGet(c.env.callees, method.id) {
+        case Some(cl) -> Some(value = cl)
+        case None -> match c.env.externOf(method.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+      }
+      match known {
         case Some(cl) -> lowerKnownCall(c, e, cl, args)
         case None -> fail(c, "a call of an interface method the code generator does not know: " + keyOfSym(c, method))
       }
@@ -2283,6 +2553,8 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     case MByte -> emit(c, MBox(typeToken = c.env.tokens.elemByte))
     case MString -> ()
     case MClass(_) -> ()
+    case MObject -> ()
+    case MArray(_) -> ()
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
@@ -2299,6 +2571,10 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MByte -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemByte))
     case MString -> emit(c, MCastclass(typeToken = c.env.tokens.elemString))
     case MClass(cn) -> emit(c, MCastclassByName(className = cn))
+    case MObject -> ()
+    // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
+    // coercions read: it is not cast to `T[]` here.
+    case MArray(_) -> fail(c, "a slice passed through an erased function value")
     case _ -> fail(c, "a function result of type " + msilTypeKey(t))
   }
 }
@@ -2348,6 +2624,195 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
       case None -> fail(c, "a call result of type " + showTy(c, e.ty))
     }
   }
+}
+
+/// A lambda expression (D1104).  Its body is the `Invoke` method of a closure class of its own, `object`-typed as the erased
+/// delegate of docs/52 (so a function value made here is called by the AST path and the reverse): the prologue unboxes the
+/// parameters into locals and reads the captures from the closure's fields, a captured `var` as its heap cell, which the
+/// enclosing function holds as well.  The delegate is built over the closure instance: `newobj` the class, store each
+/// capture, `ldftn Invoke`, `newobj` the `Func` or `Action`.
+func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
+  if c.aw.count > 0 {
+    fail(c, "a lambda in an async function")
+    return
+  }
+  val fnRet = match e.ty {
+    case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
+    case _ -> {
+      fail(c, "a lambda of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(_) -> ()
+    case None -> {
+      fail(c, "a lambda of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  val retMt = match msilTyOf(c.env, fnRet) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a lambda that returns " + showTy(c, fnRet))
+      return
+    }
+  }
+  val ord = c.lam.next[0]
+  c.lam.next[0] = ord + 1
+  val cls = c.env.pkg + ".__TirLambda_" + toString(c.fnSym.id) + "_" + toString(ord)
+  val isVoidRet = match retMt { case MVoid -> true; case _ -> false }
+  val boxRet: List[MsilType] = newList()
+  match retMt {
+    case MVoid -> ()
+    case _ -> boxRet.add(retMt)
+  }
+  val bc = LCtx(
+    env = c.env,
+    fnSym = c.fnSym,
+    retTy = retMt,
+    retTirTy = fnRet,
+    insns = newList(),
+    locals = newList(),
+    params = newMap(),
+    localIx = newMap(),
+    slotTys = newMap(),
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    dead = [false],
+    targets = newMap(),
+    tryDepth = [0],
+    retSlot = [-1],
+    epilogue = [-1],
+    inFinally = [0],
+    pending = [0],
+    aw = newList(),
+    lam = lamStateInside(c.lam, body, boxRet)
+  )
+  val objs: List[MsilType] = newList()
+  var pi = 0
+  for p in params {
+    objs.add(MObject)
+    val mt = match msilTyOf(c.env, p.ty) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a lambda parameter of type " + showTy(c, p.ty))
+        return
+      }
+    }
+    match mt {
+      case MVoid -> {
+        fail(c, "a Unit lambda parameter")
+        return
+      }
+      case _ -> ()
+    }
+    emit(bc, MLdarg(slot = pi + 1))
+    emitUnboxFromErased(bc, mt)
+    val ix = declareLocal(bc, p.id, mt)
+    emit(bc, MStloc(slot = ix))
+    pi = pi + 1
+  }
+  // The captures: the closure is built where the lambda is, so its fields are stored after `newobj` and `dup`.
+  val fields: List[MField] = newList()
+  emit(c, MNewobjByName(className = cls))
+  var ci = 0
+  for cap in captures {
+    val id = cap.local
+    val lt = match mapGet(c.slotTys, id.id) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a captured local with no slot")
+        return
+      }
+    }
+    match lt {
+      case MByRef(_) -> {
+        fail(c, "a captured out or inout parameter")
+        return
+      }
+      case _ -> ()
+    }
+    val fname = "c" + toString(ci)
+    emit(c, MDup)
+    match mapGet(c.lam.cells, id.id) {
+      case Some(cellCls) -> {
+        match cap.mode {
+          case CmByRef -> {
+            // The cell itself: both bodies read and write through it.
+            fields.add(MField(flags = 0x0006, name = fname, fieldType = MClass(className = cellCls)))
+            emit(c, MLdloc(slot = match mapGet(c.localIx, id.id) { case Some(ix) -> ix; case None -> 0 }))
+            emit(c, MStfldByName(ownerFqn = cls, fieldName = fname))
+            emit(bc, MLdarg(slot = 0))
+            emit(bc, MLdfldByName(ownerFqn = cls, fieldName = fname))
+            val ix = newLocal(bc, MClass(className = cellCls))
+            emit(bc, MStloc(slot = ix))
+            bc.localIx.add(id.id, ix)
+            bc.slotTys.add(id.id, lt)
+            bc.lam.cells.add(id.id, cellCls)
+          }
+          case CmByValue -> {
+            fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
+            loadLocal(c, id)
+            emit(c, MStfldByName(ownerFqn = cls, fieldName = fname))
+            emit(bc, MLdarg(slot = 0))
+            emit(bc, MLdfldByName(ownerFqn = cls, fieldName = fname))
+            val ix = declareLocal(bc, id, lt)
+            emit(bc, MStloc(slot = ix))
+          }
+        }
+      }
+      case None -> {
+        match cap.mode {
+          case CmByRef -> {
+            fail(c, "a local captured by reference that has no cell")
+            return
+          }
+          case CmByValue -> ()
+        }
+        fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
+        loadLocal(c, id)
+        emit(c, MStfldByName(ownerFqn = cls, fieldName = fname))
+        emit(bc, MLdarg(slot = 0))
+        emit(bc, MLdfldByName(ownerFqn = cls, fieldName = fname))
+        val ix = declareLocal(bc, id, lt)
+        emit(bc, MStloc(slot = ix))
+      }
+    }
+    ci = ci + 1
+  }
+  finishBody(bc, body)
+  if bc.failures.count > 0 {
+    fail(c, bc.failures[0])
+    return
+  }
+  val invoke = MFunc(
+    flags = 0x0086,
+    name = "Invoke",
+    params = objs,
+    ret = if isVoidRet { MVoid } else { MObject },
+    insns = bc.insns,
+    maxStack = 8,
+    locals = bc.locals,
+    paramNames = newList()
+  )
+  val methods: List[MFunc] = newList()
+  methods.add(invoke)
+  c.lam.records.add(
+    MRecord(
+      className = cls,
+      namespace = c.env.pkg,
+      baseClass = "System.Object",
+      fields = fields,
+      methods = methods,
+      useDefaultCtor = true,
+      generics = newList()
+    )
+  )
+  emit(c, MLdftnByName(className = cls, methodName = "Invoke"))
+  val isUnit = match retMt { case MVoid -> true; case _ -> false }
+  val ctor = if isUnit { c.env.tokens.actionCtor[params.count] } else { c.env.tokens.funcCtor[params.count] }
+  emit(c, MNewobj(ctorToken = ctor))
 }
 
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
@@ -2480,7 +2945,13 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
       }
     }
     case None -> match mapGet(c.localIx, id.id) {
-      case Some(ix) -> emit(c, MLdloc(slot = ix))
+      case Some(ix) -> {
+        emit(c, MLdloc(slot = ix))
+        match mapGet(c.lam.cells, id.id) {
+          case Some(cls) -> emit(c, MLdfldByName(ownerFqn = cls, fieldName = "v"))
+          case None -> ()
+        }
+      }
       case None -> fail(c, "a read of a local with no slot")
     }
   }
@@ -2500,7 +2971,17 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
       case None -> emit(c, MStarg(slot = p))
     }
     case None -> match mapGet(c.localIx, id.id) {
-      case Some(ix) -> emit(c, MStloc(slot = ix))
+      case Some(ix) -> match mapGet(c.lam.cells, id.id) {
+        // The value is on the stack and the cell must go under it: park it in a local.
+        case Some(cls) -> {
+          val tmp = newLocal(c, match mapGet(c.slotTys, id.id) { case Some(t) -> t; case None -> MObject })
+          emit(c, MStloc(slot = tmp))
+          emit(c, MLdloc(slot = ix))
+          emit(c, MLdloc(slot = tmp))
+          emit(c, MStfldByName(ownerFqn = cls, fieldName = "v"))
+        }
+        case None -> emit(c, MStloc(slot = ix))
+      }
       case None -> fail(c, "an assignment to a local with no slot")
     }
   }
@@ -3564,13 +4045,19 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           if isDead(c) {
             return
           }
-          val ix = declareLocal(c, decl.id, mt)
-          emit(c, MStloc(slot = ix))
+          val ix = declareVar(c, decl.id, mt)
+          storeDeclared(c, decl.id, ix)
         }
         // The locals are zero-initialised (`.locals init`): a `var` the builder declares for a `try` that yields a value.
         case None -> {
-          val ix = declareLocal(c, decl.id, mt);
-          ()
+          val ix = declareVar(c, decl.id, mt)
+          match mapGet(c.lam.cells, decl.id.id) {
+            case Some(cls) -> {
+              emit(c, MNewobjByName(className = cls))
+              emit(c, MStloc(slot = ix))
+            }
+            case None -> ()
+          }
         }
       }
     }
@@ -3608,7 +4095,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
         leaveToEpilogue(c)
       } else {
-        emit(c, MRet)
+        emitRet(c)
       }
     }
     case TsBreak(label) -> match findLoop(c, label) {
@@ -4556,6 +5043,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XGlobal(sym, typeArgs) -> lowerGlobal(c, e, sym, typeArgs)
     case XField(recv, f) -> lowerField(c, e, recv, f)
     case XCopy(base, updates) -> lowerCopy(c, e, base, updates)
+    case XLambda(ps, caps, body) -> lowerLambda(c, e, ps, caps, body)
     case _ -> fail(c, "expression " + exprKindName(e))
   }
 }
@@ -4612,7 +5100,7 @@ pub func lowerTirFunctionAs(
   }
   val retTy = match msilTyOf(env, fn.ret) {
     case Some(t) -> t
-    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
   if retTy != sig.ret {
     return Err(
@@ -4646,7 +5134,8 @@ pub func lowerTirFunctionAs(
     epilogue = [-1],
     inFinally = [0],
     pending = [0],
-    aw = newList()
+    aw = newList(),
+    lam = lamStateFor(body)
   )
   var pi = 0
   for p in fn.params {
@@ -4656,7 +5145,7 @@ pub func lowerTirFunctionAs(
     }
     val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
-      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
     match mt {
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
@@ -4675,24 +5164,47 @@ pub func lowerTirFunctionAs(
     c.slotTys.add(p.local.id.id, if byref { MByRef(inner = mt) } else { mt })
     pi = pi + 1
   }
-  lowerExpr(c, body)
-  if hasValue(body.ty) {
-    requireSameTy(c, body.ty, fn.ret, "a result")
-  }
+  finishBody(c, body)
   if c.failures.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
   }
+  for r in c.lam.records {
+    if c.env.closures.containsKey(r.className) {
+      c.env.closures.remove(r.className)
+    }
+    c.env.closures.add(r.className, r)
+  }
+  Ok(value = TirBody(insns = c.insns, locals = c.locals))
+}
+
+/// Returns the value on the stack: a lambda boxes it as the `object` its erased delegate returns (D1104).
+func emitRet(c: in LCtx): Unit {
+  if c.lam.boxRet.count > 0 {
+    emitBoxForErased(c, c.lam.boxRet[0])
+  }
+  emit(c, MRet)
+}
+
+/// The end of a body: its value is on the stack unless the body leaves, and the epilogue returns what `return`s inside
+/// protected regions stashed.  A failure is left in `c.failures`.
+func finishBody(c: in LCtx, body: in TExpr): Unit {
+  lowerExpr(c, body)
+  if hasValue(body.ty) {
+    requireSameTy(c, body.ty, c.retTirTy, "a result")
+  }
+  if c.failures.count > 0 {
+    return
+  }
   if not isDead(c) {
-    emit(c, MRet)
+    emitRet(c)
   }
   if c.epilogue[0] >= 0 {
     emit(c, MLabel(id = c.epilogue[0]))
     if c.retSlot[0] >= 0 {
       emit(c, MLdloc(slot = c.retSlot[0]))
     }
-    emit(c, MRet)
+    emitRet(c)
   }
-  Ok(value = TirBody(insns = c.insns, locals = c.locals))
 }
 
 /// The callee of an awaited call and the lowering of its arguments: the call leaves a `Task` (or, for a callee the code
@@ -4844,13 +5356,7 @@ func lowerBlockingAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// `spawn e`: the call starts its task and the handle is the `Task` it returns; a callee that resolved synchronously is wrapped as
 /// a completed task, as the AST lowering does (D1090).
 func lowerSpawn(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
-  val te = match c.env.tasks {
-    case Some(t) -> t
-    case None -> {
-      fail(c, "a spawn")
-      return
-    }
-  }
+  val te = match c.env.tasks { case Some(t) -> t; case None -> { fail(c, "a spawn"); return } }
   val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
   val handleTy = if te.isTask(taskTy) { taskTy } else { te.wrapResolved(c.insns, taskTy) }
   match msilTyOf(c.env, e.ty) {
@@ -5106,7 +5612,7 @@ func lowerAsyncPass(
   }
   val retTy = match msilTyOf(env, fn.ret) {
     case Some(t) -> t
-    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
   if retTy != aenv.retTy {
     return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
@@ -5146,7 +5652,8 @@ func lowerAsyncPass(
     epilogue = [-1],
     inFinally = [0],
     pending = [0],
-    aw = [st]
+    aw = [st],
+    lam = LamState(next = [0], records = newList(), cellIds = newMap(), cells = newMap(), boxRet = newList())
   )
   var pi = 0
   for p in fn.params {
@@ -5156,7 +5663,7 @@ func lowerAsyncPass(
     }
     val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
-      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
     match mt {
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))

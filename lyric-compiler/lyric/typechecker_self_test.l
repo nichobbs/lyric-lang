@@ -16297,3 +16297,38 @@ test "a shared enum and union case read against another type is still rejected (
   val bad = check(parse(enumUnionCaseSource("  val n: Int = Ready")).file)
   assertTrue(errorCount(bad) > 0, "an Int is neither the enum nor the union")
 }
+
+// T0234 (D1092, #9704): a `return` inside a `defer` or `finally` body would replace the exit the function is already taking.
+test "return inside a defer block is T0234 (#9704)" {
+  val src = "package P\nfunc f(): Int {\n  defer {\n    return 1\n  }\n  2\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the defer block")
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("defer"),
+    "T0234 names the defer block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "return inside a finally block is T0234 (#9704)" {
+  val src = "package P\nfunc f(n: Int): Int {\n  try {\n    n\n  } finally {\n    return 0\n  }\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the finally block")
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("finally"),
+    "T0234 names the finally block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "return nested in an if or match inside a defer or finally is T0234 (#9704)" {
+  val d = "package P\nfunc f(n: Int): Int {\n  defer {\n    if n > 0 {\n      return n\n    }\n  }\n  n\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(d), "T0234"), 1, "return in an if inside a defer")
+  val m = "package P\nfunc f(n: Int): Int {\n  try {\n    n\n  } finally {\n    match n {\n      case 0 -> return 0\n      case _ -> println(\"x\")\n    }\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(m), "T0234"), 1, "return in a match arm inside a finally")
+}
+
+test "return in a lambda inside a defer or finally, and in a try or catch body, is accepted (#9704)" {
+  val lam = "package P\nfunc f(): Int {\n  defer {\n    val g = { x: Int -> return x }\n    println(\"d\")\n  }\n  1\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(lam), "T0234"), 0, "a lambda's return is its own")
+  val body = "package P\nfunc f(n: Int): Int {\n  try {\n    return n\n  } catch e {\n    return 0\n  } finally {\n    println(\"x\")\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(body), "T0234"), 0, "returns in try and catch bodies are fine")
+}

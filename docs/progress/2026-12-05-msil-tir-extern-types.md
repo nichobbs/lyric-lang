@@ -1,0 +1,3 @@
+# MSIL lowers extern types as parameter, result, local and field types from TIR (D1105)
+
+Docs/70 phase 4c, part 6, slice 2. `lyric build --target dotnet --via-tir` lowers a function whose parameters, results, locals or record fields are `extern type`s of no type arguments (`StringBuilder`, `DateTime`, `TimeSpan`, `JsonElement`, ...): the MSIL type is the `valuetype` or `class` TypeRef the AST lowering gives the same declaration, found by CLR name through `TirLowerEnv.hostTy`. Calls of host members stay on the AST path and are counted. `scripts/ci/msil-via-tir/externtypes.l` runs both ways in `msil-via-tir-e2e.sh`. See D1105 and docs/70 section 13, phase 4c.

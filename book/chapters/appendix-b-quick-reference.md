@@ -1094,16 +1094,13 @@ lyric build --verify-ir <file.l>       # after the check, print the typed-IR cen
                                        # verifier rule, sample sites; docs/70 §6.4); LYRIC_VERIFY_IR=1 does
                                        # the same. The build itself always builds and verifies every body
                                        # as typed IR and stops on I0002 or I0003 (D347)
-lyric build --target native --via-tir <file.l>  # the native backend lowers the functions the typed IR covers
-                                       # from the typed IR (docs/70 phase 4a); this is the default, each
-                                       # function it does not cover staying on the AST path. --via-tir
+lyric build --target native --via-tir <file.l>  # the native backend lowers every function from the typed IR
+                                       # (docs/70 phase 4a, D1073); a function the lowering refuses fails
+                                       # the build (N0007) with its reason. --via-tir
                                        # (LYRIC_NATIVE_VIA_TIR=1) also prints how many functions were
-                                       # lowered that way, with each fallback and its reason; the bundled
-                                       # standard library slice is counted separately;
-                                       # --no-via-tir (LYRIC_NATIVE_VIA_TIR=0) keeps every function on the
-                                       # AST path, the baseline of the typed-IR tests;
-                                       # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions and
-                                       # LYRIC_NATIVE_TIR_SKIP=a,b keeps the named functions on the AST path
+                                       # lowered, per package and for the bundled standard library;
+                                       # --no-via-tir is accepted and ignored for native;
+                                       # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions
 lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers the functions the typed IR covers from
                                        # the typed IR (docs/70 phase 4b): scalars, strings, records, unions, match, record methods and more, each
                                        # other function staying on the AST path. Off by default
@@ -1679,6 +1676,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0216` | An `impl` of a generic interface that gives a different number of type arguments than the interface declares (`impl Holder[Int, Int] for IntBox` for `interface Holder[T]`). |
 | `T0217` | An `impl` of a generic interface (`impl Holder[Int] for IntBox`, `interface Holder[T]`) on a target whose code generator does not lay out generic interfaces. `--target dotnet`, `--target jvm` and `--target native` all do (#7791), so a build reports it on none of them. |
 | `T0233` | A `where` bound names a generic interface (`where T: Holder[Int]`). A type parameter bounded by one is not supported (#7791); take the interface as the parameter's type. |
+| `T0234` | A `return` inside a `defer` block or a `finally` block, at any depth. The block runs while the function is already being left, and a `return` in it would replace that exit (swallowing a panic in flight or discarding another `return`'s value). Compute the value before the `defer` or `try` and return it after. A `return` in a lambda declared inside the block is allowed. |
 | `T0218` | A call to a function or method of a restored package leaves out a parameter whose default the package could not export, because its type names a type parameter or `Self`. Pass the argument explicitly (#8076). |
 | `T0219` | A file of a package uses a name (bare, qualified, a type, an alias or a renamed import) that only a sibling file's import makes visible. Imports are per file (docs/70 §4.1); the message names the sibling file and the import. Fix: add that import to this file (D300). |
 | `T0221` | A field of a `protected type` is read or written by name outside the type's own members (`entry`, `func`, invariant, `impl` method), in the declaring package or an importing one: `c.total` or `c.total = 5` would bypass the instance lock. Fix: add an `entry` or `func` that does the access and call that (D305). |
