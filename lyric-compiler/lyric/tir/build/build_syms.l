@@ -57,7 +57,15 @@ func tsigOf(
     }
   }
   match tyOfType(ctx, sig.returnTy) {
-    case Ok(r) -> Ok(value = TSig(typeParamCount = sig.generics.count, params = ps, ret = r, isAsync = sig.isAsync))
+    case Ok(r) -> Ok(
+      value = TSig(
+        typeParamCount = sig.generics.count,
+        params = ps,
+        ret = r,
+        isAsync = sig.isAsync,
+        isGenerator = sig.isGenerator
+      )
+    )
     case Err(msg) -> Err(error = msg)
   }
 }
@@ -207,7 +215,8 @@ func noteGenericIfaceMethodSym(
             typeParamCount = entry.sig.generics.count,
             params = ps,
             ret = r,
-            isAsync = entry.sig.isAsync
+            isAsync = entry.sig.isAsync,
+            isGenerator = entry.sig.isGenerator
           )
         ),
         fields = newList(),
@@ -441,7 +450,15 @@ func ownFnEntry(f: in TFnDecl): TSymEntry {
     sym = f.sym,
     kind = TSkFunc,
     typeParamCount = f.typeParams.count,
-    sig = Some(value = TSig(typeParamCount = f.typeParams.count, params = ps, ret = f.ret, isAsync = f.isAsync)),
+    sig = Some(
+      value = TSig(
+        typeParamCount = f.typeParams.count,
+        params = ps,
+        ret = f.ret,
+        isAsync = f.isAsync,
+        isGenerator = f.isGenerator
+      )
+    ),
     fields = newList(),
     ty = None,
     mutable = false

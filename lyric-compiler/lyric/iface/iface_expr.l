@@ -491,7 +491,7 @@ pub func paramDefaultOf(i: in Iface, fnKey: in String, name: in String): Option[
   for d in i.decls {
     if defPathKey(d.path) == fnKey {
       match d.detail {
-        case IfDFunc(_, ps, _, _, _, _) -> {
+        case IfDFunc(_, ps, _, _, _, _, _) -> {
           for p in ps {
             if p.name == name {
               return p.dflt
@@ -553,6 +553,7 @@ func putEntry(w: in IfaceWriter, it: in DefPathInterner, e: in TSymEntry) {
       }
       putTy(w, it, s.ret)
       putBool(w, s.isAsync)
+      putBool(w, s.isGenerator)
     }
     case None -> putBool(w, false)
   }
@@ -589,7 +590,11 @@ func readEntry(r: in IfaceReader, it: in DefPathInterner): TSymEntry {
       i = i + 1
     }
     val ret = readTy(r, it)
-    sig = Some(value = TSig(typeParamCount = stpc, params = ps, ret = ret, isAsync = readBool(r)))
+    val sIsAsync = readBool(r)
+    val sIsGenerator = readBool(r)
+    sig = Some(
+      value = TSig(typeParamCount = stpc, params = ps, ret = ret, isAsync = sIsAsync, isGenerator = sIsGenerator)
+    )
   }
   val nf = readCount(r)
   val fs: List[TFieldSig] = newList()
@@ -654,7 +659,7 @@ pub func paramDefaultWithEntries(i: in Iface, fnKey: in String, name: in String)
   for d in i.decls {
     if defPathKey(d.path) == fnKey {
       match d.detail {
-        case IfDFunc(_, ps, _, _, _, _) -> {
+        case IfDFunc(_, ps, _, _, _, _, _) -> {
           for p in ps {
             if p.name == name {
               match p.dflt {

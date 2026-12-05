@@ -430,6 +430,8 @@ pub record TSig {
   params: List[TParamTy]
   ret: Ty
   isAsync: Bool
+  /// An `async func` whose body yields (`TFnDecl.isGenerator`): a call of it is the iterable of a `for` and nothing else (D1038).
+  isGenerator: Bool = false
 }
 
 pub record TFieldSig {

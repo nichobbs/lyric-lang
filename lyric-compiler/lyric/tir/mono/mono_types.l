@@ -658,7 +658,15 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
       sym = inst,
       kind = kind,
       typeParamCount = 0,
-      sig = Some(value = TSig(typeParamCount = 0, params = ps, ret = mTy(c, sub, d.ret), isAsync = d.isAsync)),
+      sig = Some(
+        value = TSig(
+          typeParamCount = 0,
+          params = ps,
+          ret = mTy(c, sub, d.ret),
+          isAsync = d.isAsync,
+          isGenerator = d.isGenerator
+        )
+      ),
       fields = newList(),
       ty = None,
       mutable = false
@@ -805,7 +813,8 @@ func instIfaceMethod(c: in MCtx, iface: in SymbolId, args: in List[Ty], method: 
           typeParamCount = sg.typeParamCount,
           params = mParamTys(c, sub, sg.params),
           ret = mTy(c, sub, sg.ret),
-          isAsync = sg.isAsync
+          isAsync = sg.isAsync,
+          isGenerator = sg.isGenerator
         )
       ),
       fields = newList(),

@@ -132,7 +132,7 @@ pub record IfField {
 /// - `IfDExtern`: an extern type and the host type it names.
 pub union IfDetail {
   case IfDNone
-  case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool)
+  case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool, isGenerator: Bool)
   case IfDRecord(typeParams: List[TTypeParam], fields: List[IfField])
   case IfDType(typeParams: List[TTypeParam])
   case IfDAlias(typeParams: List[TTypeParam], underlying: Ty)

@@ -4869,3 +4869,52 @@ test "== at a record in a body the AST monomorphiser copied is built as the stru
   }
   assertEqualInt(acc.count, 1, "only the identity record's comparison is an IoEq at a record type")
 }
+
+func hasForOverCall(pkg: in TPackage): Bool {
+  var found = false
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> e },
+    preStmt = { st: TStmt ->
+      match st.kind {
+        case TsFor(_, _, iter, _) -> match iter.kind { case XCall(Direct(_, _), _) -> { found = true }; case _ -> () }
+        case _ -> ()
+      }
+      None
+    }
+  )
+  for f in pkg.funcs {
+    match f.body {
+      case Some(b) -> {
+        walkExpr(w, b)
+      }
+      case None -> ()
+    }
+  }
+  found
+}
+
+test "a for over an async generator's call builds, is typed by the yielded type and verifies (D1038)" {
+  val c = censusOf(
+    "package App\nasync func three(): Int {\n  yield 1\n  yield 2\n}\nfunc total(): Int {\n  var s = 0\n  for x in three() {\n    s = s + x\n  }\n  s\n}\n"
+  )
+  assertEqualInt(c.built, 2, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "both build" })
+  assertTrue(hasForOverCall(c.pkg), "the iterable is a direct call")
+  var generators = 0
+  for f in c.pkg.funcs {
+    if f.isGenerator {
+      generators = generators + 1
+    }
+  }
+  assertEqualInt(generators, 1, "one generator")
+  var entryIsGenerator = false
+  for en in c.pkg.symbols {
+    match en.sig {
+      case Some(sg) -> if sg.isGenerator { entryIsGenerator = true }
+      case None -> ()
+    }
+  }
+  assertTrue(entryIsGenerator, "the generator's symbol entry says so, as a callee of another package is read")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}

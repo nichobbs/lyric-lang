@@ -35,7 +35,8 @@ func mEntry(c: in MCtx, en: in TSymEntry): TSymEntry {
         typeParamCount = g.typeParamCount,
         params = mParamTys(c, s, g.params),
         ret = mTy(c, s, g.ret),
-        isAsync = g.isAsync
+        isAsync = g.isAsync,
+        isGenerator = g.isGenerator
       )
     )
     case None -> None

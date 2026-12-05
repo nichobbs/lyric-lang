@@ -2364,4 +2364,68 @@ else
   echo "FAIL (unimported_type_in_open_join)"; grep -E "first error" "$WORK/unimp.log" | head -3; fail=1
 fi
 
+# A `for` over an async generator's call (D1038): the iterable is the direct call, typed by the yielded type, which the
+# verifier accepts only as a `for` iterable; the generator may be declared in another package of the build.
+check generator_for "" <<'LYRIC'
+package Shapes18
+
+async func three(): Int {
+  yield 1
+  yield 2
+  yield 3
+}
+
+func total(): Int {
+  var s = 0
+  for x in three() {
+    s = s + x
+  }
+  s
+}
+LYRIC
+mkdir -p "$WORK/genproj/src/lib" "$WORK/genproj/src/app"
+cat > "$WORK/genproj/lyric.toml" <<'TOML'
+[package]
+name = "GenShapes"
+version = "0.1.0"
+
+[project]
+name = "GenShapes"
+output = "single"
+output_assembly = "GenShapes.dll"
+
+[project.packages]
+"GenShapes.Lib" = "src/lib"
+"GenShapes.App" = "src/app"
+TOML
+cat > "$WORK/genproj/src/lib/lib.l" <<'LYRIC'
+package GenShapes.Lib
+
+pub async func three(): Int {
+  yield 1
+  yield 2
+  yield 3
+}
+LYRIC
+cat > "$WORK/genproj/src/app/app.l" <<'LYRIC'
+package GenShapes.App
+
+import GenShapes.Lib
+
+func total(): Int {
+  var s = 0
+  for x in three() {
+    s = s + x
+  }
+  s
+}
+LYRIC
+(cd "$WORK/genproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/genproj.log" 2>&1)
+if grep -q "TIR build census \[.*src/app/app.l\]: 1 of 1 function bodies built" "$WORK/genproj.log" && \
+   grep -q "I0003 census \[.*src/app/app.l\]: 0 diagnostic" "$WORK/genproj.log"; then
+  echo "ok   generator_for_other_package"
+else
+  echo "FAIL (generator_for_other_package)"; grep -E "first error|I0003" "$WORK/genproj.log" | head -3; fail=1
+fi
+
 exit $fail
