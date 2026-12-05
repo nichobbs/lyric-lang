@@ -2689,13 +2689,6 @@ pub func pipeHoistAwaitsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBui
   TirAwaitHoist.hoistAwaitsBundle(bundle)
 }
 
-/// `bundle` with every `try`, `defer` and `scope` evaluating on an empty stack (the JVM's counterpart of `pipeHoistAwaitsTir`, which
-/// leaves an `await` there: a handler is entered with only the exception on the stack).  Run before `pipeEraseTir`, so a hoisted operand
-/// is bound at its own type.
-pub func pipeHoistProtectedTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
-  TirAwaitHoist.hoistProtectedBundle(bundle)
-}
-
 /// The await-hoisting census of one built package (docs/70 §12.2, D504): hoisted, then verified.
 func pipeReportHoistCensus(label: in String, pb: in TirBuild.PackageBuild): Unit {
   val bundle: List[TirBuild.PackageBuild] = newList()

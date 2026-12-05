@@ -2387,35 +2387,9 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
     return true
   }
   if m == "slice" and vals.count == 3 {
-    // `0 <= start <= end <= length` or a panic with the message the AST lowering has (#5252): `copyOfRange` alone would surface
-    // a host `ArrayIndexOutOfBoundsException` or `IllegalArgumentException`.
-    val a = allocTemp(c, arr)
-    val from = allocTemp(c, JInt)
-    val to = allocTemp(c, JInt)
-    val bad = freshLabel(c)
-    val ok = freshLabel(c)
     lowerExpr(c, vals[0])
-    emitStore(c, a, arr)
     lowerExpr(c, vals[1])
-    emitStore(c, from, JInt)
     lowerExpr(c, vals[2])
-    emitStore(c, to, JInt)
-    emitLoad(c, from, JInt)
-    emit(c, LIflt(label = bad))
-    emitLoad(c, to, JInt)
-    emitLoad(c, from, JInt)
-    emit(c, LIfIcmplt(label = bad))
-    emitLoad(c, to, JInt)
-    emitLoad(c, a, arr)
-    emit(c, LArraylength)
-    emit(c, LIfIcmpgt(label = bad))
-    emit(c, LGoto(label = ok))
-    emit(c, LLabel(name = bad))
-    emitPanicMessage(c, "slice(start, end) requires 0 <= start <= end <= length")
-    emit(c, LLabel(name = ok))
-    emitLoad(c, a, arr)
-    emitLoad(c, from, JInt)
-    emitLoad(c, to, JInt)
     emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOfRange", params = [arr, JInt, JInt], ret = arr))
     return true
   }
@@ -2619,14 +2593,11 @@ func isHostStringClass(name: in String): Bool {
 func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
   match how {
     case IkString -> {
-      // A surrogate half is not a `Char` (docs/01 section 2.1, D-progress-1006): the checked helper panics on one.
       lowerExpr(c, recv)
       lowerExpr(c, idx)
-      markHelper(c, "__lyricCharAt")
-      emit(
-        c,
-        LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricCharAt", params = [stringJvm(), JInt], ret = JChar)
-      )
+      val ps: List[JvmType] = newList()
+      ps.add(JInt)
+      stringCall(c, "charAt", ps, JChar)
     }
     case IkList -> match listElemOf(recv.ty) {
       case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
@@ -4406,24 +4377,6 @@ func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
   }
 }
 
-/// A read of the process argv the entry point stored in `__LyricJvmRuntime.commandLineArgs` (#5377).  A module-level `val` initialiser
-/// can run before the entry point does (#6587): the field is then still null, which panics with the cause.
-func lowerCommandLineArgs(c: in LCtx): Unit {
-  val argvTy = JArray(elem = stringJvm())
-  val slot = allocTemp(c, argvTy)
-  val ok = freshLabel(c)
-  emit(c, LGetstatic(owner = "__LyricJvmRuntime", name = "commandLineArgs", t = argvTy))
-  emitStore(c, slot, argvTy)
-  emitLoad(c, slot, argvTy)
-  emit(c, LIfnonnull(label = ok))
-  emitPanicMessage(
-    c,
-    "Std.Environment.args() was called before the JVM entry-point wrapper populated its argv holder (__LyricJvmRuntime.commandLineArgs is still null). This happens when a module-level `val` initializer calls Std.Environment.args() during class-loading of some OTHER class, which the JVM can run ahead of main() ever executing. Move the call into a function invoked explicitly from main() (or later), rather than a module-level initializer."
-  )
-  emit(c, LLabel(name = ok))
-  emitLoad(c, slot, argvTy)
-}
-
 /// `mapGet(map, key)`: `Some(value)` when the key is present, `None` otherwise, as the AST lowering has it (the generic function's
 /// own body reads the map through a host call with an `out` argument).  The map and the boxed key wait in locals so the stack is
 /// empty at the branch targets.
@@ -4490,12 +4443,6 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
-        return
-      }
-      // The JDK has no process-wide argv: the entry point stores it in the `__LyricJvmRuntime` holder and every call of the host
-      // function is a read of it (#5377); its Lyric body only fails loudly where this interception is missing.
-      if args.count == 0 and isStdFn(c, sym, "Std.EnvironmentHost", "hostGetCommandLineArgs") {
-        lowerCommandLineArgs(c)
         return
       }
       if args.count == 2 and isStdFn(c, sym, "Std.Collections", "mapGet") {
@@ -5056,44 +5003,10 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
 /// The current value of a place is on the stack: applies `op` with `value` (`s += "x"` is the concatenation, a number's is its
 /// arithmetic with the overflow check).
 func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TExpr): Unit {
-  lowerCompoundOpWith(c, placeTy, op, value, -1)
-}
-
-/// The operand of a compound assignment: the value of `value`, or, when it was evaluated ahead (`preSlot` is its local), that local.
-func pushCompoundOperand(c: in LCtx, value: in TExpr, preSlot: in Int): Unit {
-  if preSlot < 0 {
-    lowerExpr(c, value)
-    return
-  }
-  match exprJvmTy(c, value) {
-    case Some(t) -> emitLoad(c, preSlot, t)
-    case None -> fail(c, "a compound assignment operand of type " + showTy(c.env, value.ty))
-  }
-}
-
-/// Evaluates the operand of `xs[i] op= v` into a fresh local, ahead of the read of the element: the right-hand side runs before the
-/// container is read (the order of every other backend), so a write it makes to the same slot is not lost.  Returns the local, or -1
-/// when the operand's type has no JVM form.
-func evalCompoundOperand(c: in LCtx, value: in TExpr): Int {
-  match exprJvmTy(c, value) {
-    case Some(t) -> {
-      lowerExpr(c, value)
-      val slot = allocTemp(c, t)
-      emitStore(c, slot, t)
-      slot
-    }
-    case None -> {
-      fail(c, "a compound assignment operand of type " + showTy(c.env, value.ty))
-      return 0 - 1
-    }
-  }
-}
-
-func lowerCompoundOpWith(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TExpr, preSlot: in Int): Unit {
   if isStringTy(placeTy) {
     match op {
       case AkAdd -> if isStringTy(value.ty) {
-        pushCompoundOperand(c, value, preSlot)
+        lowerExpr(c, value)
         concatStrings(c)
       } else {
         fail(c, "a String compound assignment with an operand of type " + showTy(c.env, value.ty))
@@ -5106,7 +5019,7 @@ func lowerCompoundOpWith(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: i
     case TPrim(TPByte) -> {
       requireSameTy(c, value.ty, placeTy, "a compound assignment")
       maskUnsignedByte(c)
-      pushCompoundOperand(c, value, preSlot)
+      lowerExpr(c, value)
       maskUnsignedByte(c)
       val bop = match op {
         case AkAdd -> IoAdd
@@ -5122,7 +5035,7 @@ func lowerCompoundOpWith(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: i
   }
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, value.ty, placeTy, "a compound assignment")
-  pushCompoundOperand(c, value, preSlot)
+  lowerExpr(c, value)
   val aop = match op {
     case AkAdd -> IoAdd
     case AkSub -> IoSub
@@ -5385,15 +5298,6 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvBoxToHost(host) -> {
-      // A host array converted to a slice only to be passed to the host again is passed as it is, so a host that fills it (`nextBytes(
-      // buffer.array())`) fills the caller's array as the AST lowering has it (#7283).
-      match inner.kind {
-        case XConvert(CvFromHost, hostArr) -> if host.name == hostArrayName() and tyEq(hostArr.ty, e.ty) {
-          lowerExpr(c, hostArr)
-          return
-        }
-        case _ -> ()
-      }
       lowerExpr(c, inner)
       if isFunctionValue(inner) and host.name != "java.lang.Object" and host.name != "System.Object" {
         wrapAsHostLambda(c, hostClassOf(host.name))
@@ -5555,13 +5459,12 @@ func lowerArrayCompound(
   val idxSlot = allocTemp(c, JInt)
   lowerArrayIndex(c, recv.ty, idx)
   emitStore(c, idxSlot, JInt)
-  val valSlot = evalCompoundOperand(c, value)
   emitLoad(c, arrSlot, arrTy)
   emitLoad(c, idxSlot, JInt)
   emitLoad(c, arrSlot, arrTy)
   emitLoad(c, idxSlot, JInt)
   emit(c, arrayLoadInsn(el))
-  lowerCompoundOpWith(c, place.ty, op, value, valSlot)
+  lowerCompoundOp(c, place.ty, op, value)
   emit(c, arrayStoreInsn(el))
 }
 
@@ -5599,16 +5502,15 @@ func lowerListCompound(
   val idxSlot = allocTemp(c, JInt)
   lowerExpr(c, idx)
   emitStore(c, idxSlot, JInt)
-  // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
-  val operand = match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value }
-  val valSlot = evalCompoundOperand(c, operand)
   emitLoad(c, listSlot, listTy)
   emitLoad(c, idxSlot, JInt)
   emitLoad(c, listSlot, listTy)
   emitLoad(c, idxSlot, JInt)
   listCall(c, "get", [JInt], objectJvm())
   emitUnerase(c, el)
-  lowerCompoundOpWith(c, place.ty, op, operand, valSlot)
+  // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
+  val operand = match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value }
+  lowerCompoundOp(c, place.ty, op, operand)
   match boxOf(el) {
     case Some(b) -> emit(c, b)
     case None -> ()
@@ -5887,17 +5789,7 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
 /// Pushes the constant of a literal pattern at the scrutinee's JVM type.
 func pushPatLit(c: in LCtx, lit: in TLit, t: in JvmType): Unit {
   match lit {
-    case TLInt(v) -> match t {
-      case JLong -> emit(c, LLconst(v = v))
-      case JFloat -> emit(c, LFconst(v = v.toDouble()))
-      case JDouble -> emit(c, LDconst(v = v.toDouble()))
-      case _ -> emit(c, LIconst(v = v.toInt()))
-    }
-    case TLFloat(v) -> match t {
-      case JFloat -> emit(c, LFconst(v = v))
-      case JDouble -> emit(c, LDconst(v = v))
-      case _ -> fail(c, "a float literal pattern against " + typeDescriptor(t))
-    }
+    case TLInt(v) -> match t { case JLong -> emit(c, LLconst(v = v)); case _ -> emit(c, LIconst(v = v.toInt())) }
     case TLChar(cp) -> emit(c, LIconst(v = cp))
     case TLBool(b) -> emit(c, LIconst(v = if b { 1 } else { 0 }))
     case TLString(text) -> emit(c, LPushString(s = text))
@@ -5920,14 +5812,6 @@ func testPatLit(c: in LCtx, lit: in TLit, slot: in Int, t: in JvmType, onFail: i
       emit(c, LLcmp)
       emit(c, LIfne(label = onFail))
     }
-    case JFloat -> {
-      emit(c, LFcmpl)
-      emit(c, LIfne(label = onFail))
-    }
-    case JDouble -> {
-      emit(c, LDcmpl)
-      emit(c, LIfne(label = onFail))
-    }
     case _ -> emit(c, LIfIcmpne(label = onFail))
   }
 }
@@ -5941,21 +5825,11 @@ func testPatRange(
   t: in JvmType,
   onFail: in String,
 ): Unit {
-  // A NaN is in no range: the lower bound compares with `fcmpl`/`dcmpl` (-1 for a NaN, which `iflt` rejects) and the upper bound with
-  // `fcmpg`/`dcmpg` (1 for a NaN, which `ifgt` and `ifge` reject).
   emitLoad(c, slot, t)
   pushPatLit(c, lo, t)
   match t {
     case JLong -> {
       emit(c, LLcmp)
-      emit(c, LIflt(label = onFail))
-    }
-    case JFloat -> {
-      emit(c, LFcmpl)
-      emit(c, LIflt(label = onFail))
-    }
-    case JDouble -> {
-      emit(c, LDcmpl)
       emit(c, LIflt(label = onFail))
     }
     case _ -> emit(c, LIfIcmplt(label = onFail))
@@ -5965,22 +5839,6 @@ func testPatRange(
   match t {
     case JLong -> {
       emit(c, LLcmp)
-      if inclusive {
-        emit(c, LIfgt(label = onFail))
-      } else {
-        emit(c, LIfge(label = onFail))
-      }
-    }
-    case JFloat -> {
-      emit(c, LFcmpg)
-      if inclusive {
-        emit(c, LIfgt(label = onFail))
-      } else {
-        emit(c, LIfge(label = onFail))
-      }
-    }
-    case JDouble -> {
-      emit(c, LDcmpg)
       if inclusive {
         emit(c, LIfgt(label = onFail))
       } else {
@@ -6580,29 +6438,6 @@ func emitFinBody(c: in LCtx, f: in Fin): Unit {
   }
 }
 
-/// The finalizer's code on the way out by an exception.  A scope's executor is not closed there: `close` waits for every spawned task,
-/// so a body that throws with a task still running would hang behind it instead of propagating.  The outstanding tasks are cancelled
-/// (`shutdownNow` interrupts them and returns), which is first-failure semantics (docs/01, D119, #5569).
-func emitFinBodyOnThrow(c: in LCtx, f: in Fin): Unit {
-  match f.body {
-    case Some(_) -> emitFinBody(c, f)
-    case None -> {
-      emitLoad(c, f.execSlot, executorJvm())
-      emit(
-        c,
-        LInvokeinterface(
-          owner = "java/util/concurrent/ExecutorService",
-          name = "shutdownNow",
-          params = newList(),
-          ret = JRef(className = "java/util/List"),
-          argCount = 1
-        )
-      )
-      emit(c, LPop)
-    }
-  }
-}
-
 /// Runs the finalizer `i` inline.  The exception range is closed first, so an exception the finalizer throws is not caught
 /// by its own handler, and reopened after when `reopen` (the code that follows is still in the region).  The finalizers
 /// opened after `i` are out of scope while it runs: a `return` inside it replays only the outer ones.
@@ -6715,7 +6550,7 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
     emit(c, LLabel(name = handlerL))
     val ex = allocTemp(c, throwable)
     emitStore(c, ex, throwable)
-    emitFinBodyOnThrow(c, f)
+    emitFinBody(c, f)
     emitLoad(c, ex, throwable)
     emit(c, LAthrow)
   }
