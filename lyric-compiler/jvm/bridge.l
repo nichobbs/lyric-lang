@@ -1983,8 +1983,8 @@ func jvmBundleTirUnits(
     }
   }
   // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
-  // expression that has operands ahead of it to a local first, as it does an `await` (D1122).
-  val erased = pipeHoistAwaitsTir(pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs))
+  // expression that has operands ahead of it to a local first (D1122); the JVM awaits in place, so an `await` stays.
+  val erased = pipeHoistTriesTir(pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs))
   if erased.count == 0 {
     return res
   }

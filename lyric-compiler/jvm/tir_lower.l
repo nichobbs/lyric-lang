@@ -4487,9 +4487,14 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       if args.count == 1 and isStdFn(c, sym, "Std.CollectionsHost", "newListWithCapacity") {
         match args[0] {
           case TArgIn(cap) -> {
+            // The capacity goes to a temp before `new; dup`: a branch inside it would meet a frame holding an
+            // uninitialized object, which the stack map does not describe (the AST lowering's discipline).
+            lowerExpr(c, cap)
+            val capSlot = allocTemp(c, JInt)
+            emitStore(c, capSlot, JInt)
             emit(c, LNew(className = "java/util/ArrayList"))
             emit(c, LDup)
-            lowerExpr(c, cap)
+            emitLoad(c, capSlot, JInt)
             emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
           }
           case _ -> fail(c, "an out or inout capacity")
@@ -5589,6 +5594,23 @@ func popValue(c: in LCtx, t: in Ty): Unit {
   }
 }
 
+/// `v` evaluated now into a local that the returned expression reads: an element read that follows must see what `v`
+/// wrote (`xs[i] += f()` reads `xs[i]` after `f` ran), and the container and index were evaluated before `v`.
+func spillValue(c: in LCtx, v: in TExpr): TExpr {
+  match jvmTyOf(c.env, v.ty) {
+    case None -> {
+      fail(c, "a compound assignment operand of type " + showTy(c.env, v.ty))
+      v
+    }
+    case Some(jt) -> {
+      lowerExpr(c, v)
+      val lid = LocalId(id = 1900000000 + c.nextSlot[0])
+      declareLocal(c, lid, jt)
+      TExpr(id = v.id, ty = v.ty, span = v.span, kind = XLocal(local = lid))
+    }
+  }
+}
+
 /// `a[i] op= v` of a typed primitive array: the array and the checked index are evaluated once, into locals.
 func lowerArrayCompound(
   c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
@@ -5618,12 +5640,13 @@ func lowerArrayCompound(
   val idxSlot = allocTemp(c, JInt)
   lowerArrayIndex(c, recv.ty, idx)
   emitStore(c, idxSlot, JInt)
+  val operand = spillValue(c, value)
   emitLoad(c, arrSlot, arrTy)
   emitLoad(c, idxSlot, JInt)
   emitLoad(c, arrSlot, arrTy)
   emitLoad(c, idxSlot, JInt)
   emit(c, arrayLoadInsn(el))
-  lowerCompoundOp(c, place.ty, op, value)
+  lowerCompoundOp(c, place.ty, op, operand)
   emit(c, arrayStoreInsn(el))
 }
 
@@ -5661,14 +5684,14 @@ func lowerListCompound(
   val idxSlot = allocTemp(c, JInt)
   lowerExpr(c, idx)
   emitStore(c, idxSlot, JInt)
+  // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
+  val operand = spillValue(c, match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value })
   emitLoad(c, listSlot, listTy)
   emitLoad(c, idxSlot, JInt)
   emitLoad(c, listSlot, listTy)
   emitLoad(c, idxSlot, JInt)
   listCall(c, "get", [JInt], objectJvm())
   emitUnerase(c, el)
-  // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
-  val operand = match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value }
   lowerCompoundOp(c, place.ty, op, operand)
   match boxOf(el) {
     case Some(b) -> emit(c, b)

@@ -27,6 +27,9 @@ import Lyric.Tir.Walk
 record HCtx {
   nextNode: List[Int]
   nextLocal: List[Int]
+  /// Whether an `await` needs an empty stack (the state machines of the MSIL and native backends); a backend that awaits
+  /// in place (the JVM) only needs a `try` expression to start on an empty stack.
+  awaits: Bool
 }
 
 func firstHoistNodeId(): Int {
@@ -51,10 +54,11 @@ func hLocal(c: in HCtx, ty: in Ty): LocalDecl {
 
 /// Whether `e` contains an `await` that runs as part of evaluating it: not inside a lambda or a `spawn`, and not inside a
 /// quantifier, which ranges over a type and is never evaluated as code (docs/01, W0002).
-func hasAwait(e: in TExpr): Bool {
+func hasAwait(c: in HCtx, e: in TExpr): Bool {
   val found: List[Bool] = newList()
   found.add(false)
-  val w = newWalker(pre = { x: TExpr -> awaitPre(x) }, post = { x: TExpr -> awaitPost(found, x) })
+  val awaits = c.awaits
+  val w = newWalker(pre = { x: TExpr -> awaitPre(x) }, post = { x: TExpr -> awaitPost(awaits, found, x) })
   walkExpr(w, e)
   found[0]
 }
@@ -69,10 +73,12 @@ func awaitPre(x: in TExpr): Option[TExpr] {
   }
 }
 
-func awaitPost(found: in List[Bool], x: in TExpr): TExpr {
+func awaitPost(awaits: in Bool, found: in List[Bool], x: in TExpr): TExpr {
   match x.kind {
     case XAwait(_) -> {
-      found[0] = true
+      if awaits {
+        found[0] = true
+      }
     }
     // A `try` leaves the evaluation stack empty at its handler, so a block holding one (the value of a `try`
     // expression, `Lyric.Tir.Build.buildTryValue`) is an operand that needs the same empty stack an `await` does.
@@ -101,7 +107,7 @@ func bindTemp(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
 
 /// A conditional part of an expression as a block of its own: its prelude stays inside it.
 func inBlock(c: in HCtx, e: in TExpr): TExpr {
-  if not hasAwait(e) {
+  if not hasAwait(c, e) {
     return e
   }
   val inner: List[TStmt] = newList()
@@ -234,7 +240,7 @@ func rebuildCopy(updates: in List[TFieldUpdate], xs: in List[TExpr]): TExprKind 
 
 /// `e` with every `await` in it evaluating on an empty stack, the statements that must run first appended to `acc`.
 func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
-  if not hasAwait(e) {
+  if not hasAwait(c, e) {
     return e
   }
   match e.kind {
@@ -298,7 +304,7 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
       var last = -1
       var i = 0
       while i < sp.ops.count {
-        if hasAwait(sp.ops[i]) {
+        if hasAwait(c, sp.ops[i]) {
           last = i
         }
         i = i + 1
@@ -394,7 +400,7 @@ func normStmt(c: in HCtx, acc: in List[TStmt], st: in TStmt): Unit {
       acc.add(TStmt(id = st.id, span = st.span, kind = TsFor(label = label, pat = pat, iter = it, body = inBlock(c, body))))
     }
     case TsWhile(label, cond, body) -> {
-      if hasAwait(cond) {
+      if hasAwait(c, cond) {
         // `while cond body` re-evaluates cond each turn: loop { prelude; if cond' { body } else { break } }.
         val turn: List[TStmt] = newList()
         val nc = norm(c, turn, cond)
@@ -425,27 +431,42 @@ func normStmt(c: in HCtx, acc: in List[TStmt], st: in TStmt): Unit {
   }
 }
 
-/// `d` with its body's awaits on an empty stack.  A function with no `await` is returned as it is.
-pub func hoistAwaitsFn(d: in TFnDecl, nextNode: in List[Int]): TFnDecl {
+/// `d` with its body's awaits (and `try` expressions) on an empty stack, or only its `try` expressions when `awaits` is
+/// false.  A function with none is returned as it is.
+pub func hoistFn(d: in TFnDecl, nextNode: in List[Int], awaits: in Bool): TFnDecl {
   val body = match d.body { case Some(b) -> b; case None -> return d }
-  if not hasAwait(body) {
-    return d
-  }
   val nl: List[Int] = newList()
   nl.add(firstHoistLocalId())
-  val c = HCtx(nextNode = nextNode, nextLocal = nl)
+  val c = HCtx(nextNode = nextNode, nextLocal = nl, awaits = awaits)
+  if not hasAwait(c, body) {
+    return d
+  }
   d.copy(body = Some(value = inBlock(c, body)))
+}
+
+/// `d` with its body's awaits on an empty stack.
+pub func hoistAwaitsFn(d: in TFnDecl, nextNode: in List[Int]): TFnDecl {
+  hoistFn(d, nextNode, true)
 }
 
 /// `bundle` with `hoistAwaitsFn` applied to every function of every package.
 pub func hoistAwaitsBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
+  hoistBundle(bundle, true)
+}
+
+/// `bundle` with only its `try` expressions on an empty stack: the JVM awaits in place.
+pub func hoistTriesBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
+  hoistBundle(bundle, false)
+}
+
+func hoistBundle(bundle: in List[PackageBuild], awaits: in Bool): List[PackageBuild] {
   val res: List[PackageBuild] = newList()
   for pb in bundle {
     val nn: List[Int] = newList()
     nn.add(firstHoistNodeId())
     val fns: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
-      fns.add(hoistAwaitsFn(f, nn))
+      fns.add(hoistFn(f, nn, awaits))
     }
     val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> hoistAwaitsFn(f, nn) })
     res.add(
