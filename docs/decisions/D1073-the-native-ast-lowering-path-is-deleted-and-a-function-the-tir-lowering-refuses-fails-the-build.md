@@ -17,6 +17,12 @@ Status: accepted (docs/70 phase 4a, #8613; follows D520, D1067-D1072, D1075-D107
    - ordinary generics of `Std.CollectionsHost` (`dictForEachEntry`, so `Std.Collections.mapPutAll`) are instantiated from TIR, only its body-less externs and the reserved accessors are excluded;
    - a generator is refused with the N0099 diagnostic the AST path gave (async and synchronous variants);
    - a captured variable passed by reference inside a lambda is N0024 at the argument (the lambda is no longer refused before its body is lowered).
+   - a pruned dependency package carries its own TIR, so its functions lower in the unit loop;
+   - the numbered helpers appended to the AST after the TIR is built (`__lyric_str_N`, `__lyric_range_N`) are not emitted: the TIR carries the rendering and the range check at the use, and a stray reference to one would be a link error (monomorphised `__lyric_str_<instance>` renderers have TIR bodies and are lowered);
+   - a call through an interface method on a concrete receiver upcast for the call, with an `out`/`inout` `Self` argument, binds to the implementing member of the `impl` (the cell protocol of a call through an interface value needs an interface-typed place);
+   - protected types are known type arguments of instances (`Option[Protected]` from `mapGet`), `NativePtr[T]` is an instance argument, and a typed `NativePtr` stored in a field the layout erases to `i8*` is bitcast;
+   - a private helper copied into another package (`__priv_<Pkg>_<name>__copy`) lowers under its own name, so its constants and closures do not repeat the original's;
+   - a vtable that cannot be built from its TIR impl is a hard error naming the impl, the member and the reason.
 6. The panic-text checks of `native-via-tir-e2e.sh` and `native-via-tir-overflow-e2e.sh`, which compared the AST build's message with the TIR build's, assert the message literally (the text the AST path printed). `native-fallback-report.sh`, which only measured the AST fallback, is retired and its CI call sites run the wrapped scripts directly.
 
 ## Consequences
