@@ -139,6 +139,10 @@ pub record TirLowerEnv {
   /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
   /// otherwise; `None` for a name no `extern type` of the build declares.
   hostTy: (String) -> Option[MsilType] = { n: String -> None }
+  /// The plan of a host call (static, instance, constructor or property read) the code generator resolves from the host's
+  /// metadata with the AST lowering's own resolution (D1134); `None` when it resolves nothing or needs more than the plan can
+  /// express (a generic method, a value-type receiver, a `Char` result, a default that needs a scratch local).
+  hostCall: (HostCallQuery) -> Option[HostCallPlan] = { q: HostCallQuery -> None }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
 }
@@ -867,7 +871,11 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case Some(u) -> Some(value = MClass(className = u))
           case None -> match mapGet(env.ifaces, sym.id) {
             case Some(k) -> Some(value = MClass(className = k))
-            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { nominalClassOf(env, sym) }
+            case None -> if isEnumSym(env, sym.id) {
+              Some(value = MInt)
+            } else {
+              nominalClassOf(env, sym)
+            }
           }
         }
       }
@@ -875,7 +883,10 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
     case TSlice(_) -> match sliceElemTy(env, t) {
       case Some(el) -> Some(value = MArray(elemTy = el))
-      case None -> None
+      case None -> match sliceListElemTy(env, t) {
+        case Some(el) -> Some(value = MArray(elemTy = el))
+        case None -> None
+      }
     }
     case TExtern(host) -> match listElemTy(env, t) {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
@@ -1045,19 +1056,28 @@ func arraySpecTok(env: in TirLowerEnv, el: in MsilType): Int {
   env.tokens.arraySpecs[arraySpecIndex(el)]
 }
 
-/// The element type of a `slice[T]`, which is a genuine CLI array `T[]` for a scalar or `String` element (docs/09, #2539, D976).
-/// A slice of any other element type keeps the AST lowering's erased `List`-backed form and is not lowered.
+/// The element type of a `slice[T]`, which is a genuine CLI array `T[]` for a scalar or `String` element (docs/09, #2539, D976):
+/// the elements `sliceElemHasArrayTokenMsil` accepts, the predicate the AST lowering uses.  A slice of any other element is
+/// `sliceListElemTy`'s.
 func sliceElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TSlice(e) -> match msilTyOf(env, e) {
-      case Some(MInt) -> Some(value = MInt)
-      case Some(MLong) -> Some(value = MLong)
-      case Some(MDouble) -> Some(value = MDouble)
-      case Some(MFloat) -> Some(value = MFloat)
-      case Some(MBool) -> Some(value = MBool)
-      case Some(MChar) -> Some(value = MChar)
-      case Some(MByte) -> Some(value = MByte)
-      case Some(MString) -> Some(value = MString)
+      case Some(el) -> if sliceElemHasArrayTokenMsil(el) { Some(value = el) } else { None }
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
+/// The element type of a `slice[T]` whose element is a record, union or other class: the AST lowering's erased form, a
+/// `List<object>` behind a `T[]`-typed signature (docs/59, #2539).  TIR- and AST-lowered functions exchange these values, so the
+/// TIR lowering reads and builds the same representation (reads through `IList`, literals as `List<object>`, `length` through
+/// `ICollection`).  Once the AST lowering is gone, making this a real `T[]` is a change at the sites that call this function
+/// (docs/70 section 13, nichobbs/lyric-lang#2539).
+func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TSlice(e) -> match msilTyOf(env, e) {
+      case Some(MClass(cn)) -> Some(value = MClass(className = cn))
       case _ -> None
     }
     case _ -> None
@@ -1892,6 +1912,15 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     return
   }
   if name == "slice.length" and vals.count == 1 {
+    match sliceListElemTy(c.env, vals[0].ty) {
+      case Some(_) -> {
+        lowerExpr(c, vals[0])
+        emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+        emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
+        return
+      }
+      case None -> ()
+    }
     match sliceElemTy(c.env, vals[0].ty) {
       case Some(sel) -> {
         val obj = newLocal(c, MObject)
@@ -1961,7 +1990,15 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           emit(c, MListOp(op = LoToArray, elemTy = el))
           return
         }
-        case None -> ()
+        // A class element: `List<e>.ToArray()` is a genuine `e[]`, which the List-backed slice's `IList` reads accept (D1133).
+        case None -> match sliceListElemTy(c.env, resTy) {
+          case Some(sel) -> if sel == el {
+            lowerExpr(c, vals[0])
+            emit(c, MListOp(op = LoToArray, elemTy = el))
+            return
+          }
+          case None -> ()
+        }
       }
       case None -> ()
     }
@@ -2022,7 +2059,13 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     emit(c, MLdcI4(v = 4))
     emit(
       c,
-      MCallvirt(methodToken = if name == "String.lastIndexOf" { c.env.tokens.stringLastIndexOf } else { c.env.tokens.stringIndexOf })
+      MCallvirt(
+        methodToken = if name == "String.lastIndexOf" {
+          c.env.tokens.stringLastIndexOf
+        } else {
+          c.env.tokens.stringIndexOf
+        }
+      )
     )
     emit(c, MStloc(slot = found))
     emit(c, MLdloc(slot = found))
@@ -2558,7 +2601,116 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
     }
     case Indirect(fnValue) -> lowerIndirectCall(c, e, fnValue, args)
+    case Extern(member) -> lowerHostCall(c, e, member, args)
     case _ -> fail(c, "a call of this kind")
+  }
+}
+
+/// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
+/// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
+func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
+  if member.owner.args.count > 0 or member.typeArgs.count > 0 {
+    fail(c, "a call of a member of a generic host type or a generic host method")
+    return
+  }
+  val kind = match member.kind {
+    case HMMethod -> if member.isStatic { 0 } else { 1 }
+    case HMConstructor -> 2
+    case HMPropertyGet -> if member.isStatic { 4 } else { 3 }
+    case _ -> {
+      fail(c, "a host member of this kind")
+      return
+    }
+  }
+  val skip = if kind == 1 or kind == 3 { 1 } else { 0 }
+  val tys: List[MsilType] = newList()
+  for a in args {
+    match a {
+      case TArgIn(v) -> match msilTyOf(c.env, v.ty) {
+        case Some(MVoid) -> {
+          fail(c, "a Unit argument of a host call")
+          return
+        }
+        case Some(t) -> tys.add(t)
+        case None -> {
+          fail(c, "a host call argument of type " + showTy(c, v.ty))
+          return
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument of a host call")
+        return
+      }
+    }
+  }
+  if tys.count < skip {
+    fail(c, "a host call without its receiver")
+    return
+  }
+  val recvTy = if skip == 1 { Some(value = tys[0]) } else { None }
+  val argTys: List[MsilType] = newList()
+  var k = skip
+  while k < tys.count {
+    argTys.add(tys[k])
+    k = k + 1
+  }
+  val q = HostCallQuery(clrFqn = member.owner.name, name = member.name, kind = kind, recvTy = recvTy, argTys = argTys)
+  val plan = match c.env.hostCall(q) {
+    case Some(p) -> p
+    case None -> {
+      fail(
+        c,
+        "a host call the code generator does not resolve (no matching overload, a generic method, a value-type receiver or a Char result): " +
+          member.owner.name +
+          "." +
+          member.name
+      )
+      return
+    }
+  }
+  if plan.coercions.count != argTys.count {
+    fail(c, "a host call whose plan covers a different number of arguments")
+    return
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if rt != plan.ret {
+      fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(rt))
+      return
+    }
+    case None -> {
+      fail(c, "a host call result of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  if c.aw.count > 0 and isTaskResult(c, plan.ret) {
+    fail(c, "a host call that returns a Task in an async function")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExprAhead(c, v, ai)
+        if ai >= skip {
+          for ins in plan.coercions[ai - skip] {
+            emit(c, ins)
+          }
+        }
+      }
+      case _ -> ()
+    }
+    ai = ai + 1
+  }
+  for ins in plan.tail {
+    emit(c, ins)
+  }
+}
+
+/// Whether the MSIL type `t` is a `Task` the AST lowering's auto-FFI call would block on in an async function.
+func isTaskResult(c: in LCtx, t: in MsilType): Bool {
+  match c.env.tasks {
+    case Some(te) -> te.isTask(t)
+    case None -> false
   }
 }
 
@@ -4202,13 +4354,28 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             pat,
             iter,
             el,
+            false,
             body
           )
-          case None -> fail(
-            c,
-            "a for loop over " +
-              showTy(c, iter.ty)
-          )
+          case None -> match sliceListElemTy(c.env, iter.ty) {
+            case Some(el) -> lowerForSlice(
+              c,
+              label,
+              pat,
+              iter,
+              el,
+              true,
+              body
+            )
+            case None -> fail(
+              c,
+              "a for loop over " +
+                showTy(
+                  c,
+                  iter.ty
+                )
+            )
+          }
         }
         case _ -> match listElemTy(c.env, iter.ty) {
           case Some(el) -> lowerForList(
@@ -4812,9 +4979,20 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
         lowerSliceLit(c, sel, elems)
         return
       }
-      case None -> {
-        fail(c, "a slice literal of type " + showTy(c, e.ty))
-        return
+      case None -> match sliceListElemTy(c.env, e.ty) {
+        case Some(el) -> {
+          emit(c, MListOp(op = LoCtor, elemTy = MObject))
+          for v in elems {
+            emit(c, MDup)
+            lowerElem(c, el, v, 2)
+            emit(c, MListOp(op = LoAdd, elemTy = MObject))
+          }
+          return
+        }
+        case None -> {
+          fail(c, "a slice literal of type " + showTy(c, e.ty))
+          return
+        }
       }
     }
     case _ -> ()
@@ -4837,6 +5015,31 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
 func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in IndexKind): Unit {
   match how {
     case IkSlice -> {
+      match sliceListElemTy(c.env, recv.ty) {
+        case Some(el) -> {
+          match idx.ty {
+            case TPrim(TPInt) -> ()
+            case _ -> {
+              fail(c, "a slice index that is not an Int")
+              return
+            }
+          }
+          match msilTyOf(c.env, e.ty) {
+            case Some(t) -> if t != el { fail(c, "a slice element read whose type is not the slice's"); return }
+            case None -> {
+              fail(c, "a slice element read of type " + showTy(c, e.ty))
+              return
+            }
+          }
+          lowerExpr(c, recv)
+          emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+          lowerExprAhead(c, idx, 1)
+          emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
+          emitUnboxFromErased(c, el)
+          return
+        }
+        case None -> ()
+      }
       val el = match sliceElemTy(c.env, recv.ty) {
         case Some(el) -> el
         case None -> {
@@ -4977,14 +5180,30 @@ func lowerForList(
   c.loops.removeAt(c.loops.count - 1)
 }
 
-/// `for x in slice { body }` over a `T[]` array: by index up to the array's length, each element read once.
+/// `for x in slice { body }` over a `T[]` array: by index up to the array's length, each element read once.  With `listBacked`
+/// the slice is the `List<object>` of `sliceListElemTy`: read through `IList`, its count taken once.
 func lowerForSlice(
-  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, el: in MsilType, body: in TExpr
+  c: in LCtx,
+  label: in Option[String],
+  pat: in TPat,
+  iter: in TExpr,
+  el: in MsilType,
+  listBacked: in Bool,
+  body: in TExpr,
 ): Unit {
-  val arrSlot = newLocal(c, MArray(elemTy = el))
+  val arrSlot = newLocal(c, if listBacked { MObject } else { MArray(elemTy = el) })
   val idx = newLocal(c, MInt)
+  val cnt = newLocal(c, MInt)
   lowerExpr(c, iter)
-  narrowSliceInto(c, el, arrSlot)
+  if listBacked {
+    emit(c, MStloc(slot = arrSlot))
+    emit(c, MLdloc(slot = arrSlot))
+    emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+    emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
+    emit(c, MStloc(slot = cnt))
+  } else {
+    narrowSliceInto(c, el, arrSlot)
+  }
   emit(c, MLdcI4(v = 0))
   emit(c, MStloc(slot = idx))
   val head = freshLabel(c)
@@ -5001,9 +5220,13 @@ func lowerForSlice(
   )
   emitBackLabel(c, head)
   emit(c, MLdloc(slot = idx))
-  emit(c, MLdloc(slot = arrSlot))
-  emit(c, MLdlen)
-  emit(c, MConvI4)
+  if listBacked {
+    emit(c, MLdloc(slot = cnt))
+  } else {
+    emit(c, MLdloc(slot = arrSlot))
+    emit(c, MLdlen)
+    emit(c, MConvI4)
+  }
   emit(c, MBrGe(label = done))
   match pat.kind {
     case TpWild -> ()
@@ -5017,8 +5240,15 @@ func lowerForSlice(
       }
       val ix = declareLocal(c, decl.id, el)
       emit(c, MLdloc(slot = arrSlot))
-      emit(c, MLdloc(slot = idx))
-      emitSliceLdelem(c, el)
+      if listBacked {
+        emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+        emit(c, MLdloc(slot = idx))
+        emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
+        emitUnboxFromErased(c, el)
+      } else {
+        emit(c, MLdloc(slot = idx))
+        emitSliceLdelem(c, el)
+      }
       emit(c, MStloc(slot = ix))
     }
     case _ -> {
