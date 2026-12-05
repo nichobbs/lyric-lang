@@ -1232,6 +1232,18 @@ if grep -q '^  fallback:' "$work/sn_census.txt"; then
   exit 1
 fi
 
+# A value-generic array length (D1073): monomorphisation gives every instance a constant length, so the array-fill
+# lowering never meets a non-constant one, and the program lowers entirely from TIR.
+vgsrc=scripts/ci/native-via-tir/valuegenarray.l
+"$lyric_bin" build --target native --via-tir "$vgsrc" -o "$work/vg_tir" 2> "$work/vg_census.txt" >/dev/null
+cat "$work/vg_census.txt"
+"$work/vg_tir" > "$work/vg_tir.out"
+printf '6\n100\n' | diff -u - "$work/vg_tir.out"
+grep -q '^native via-TIR: 3 of 3 functions lowered from TIR' "$work/vg_census.txt" || {
+  echo "::error::expected every function of valuegenarray.l to be lowered from TIR"
+  exit 1
+}
+
 # Integer overflow (D163): the checks the elaborator would have rewritten into the AST.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-overflow-e2e.sh
 
