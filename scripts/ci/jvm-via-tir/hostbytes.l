@@ -37,6 +37,12 @@ func nested(bytes: in slice[Byte]): Int {
   d.available()
 }
 
+func window(bytes: in slice[Byte]): Int {
+  val acc: JBAOS = JBAOS.new()
+  acc.write(bytes, 1, 2)
+  acc.size()
+}
+
 func main(): Int {
   val a = stringToUtf8Bytes("hé")
   val b = stringToUtf8Bytes("!")
@@ -45,5 +51,6 @@ func main(): Int {
   Console.println(toString(through(joined)))
   Console.println(toString(total(a)))
   Console.println(toString(nested(joined)))
+  Console.println(toString(window(joined)))
   0
 }
