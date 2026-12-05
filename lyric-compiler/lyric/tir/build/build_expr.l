@@ -5295,6 +5295,7 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           barrier = c.barrier,
           ownerParamCount = ownerCount,
           isGenerator = functionIsGenerator(fn),
+          externTarget = externTargetStringOf(fn.annotations),
           precondTexts = c.preTexts,
           postcondTexts = c.postTexts,
           isPublic = env.memberPublic.count > 0 or
@@ -5306,6 +5307,22 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
     }
     case None -> None
   }
+}
+
+/// The `"Type.Member"` string of an `@externTarget(...)` annotation, or "" when the function has none.
+func externTargetStringOf(anns: in List[Annotation]): String {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == "externTarget" {
+      for arg in a.args {
+        match arg {
+          case ALiteral(v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case AAName(_, v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+  }
+  ""
 }
 
 /// How many function bodies of a file the builder covers, and what it has no

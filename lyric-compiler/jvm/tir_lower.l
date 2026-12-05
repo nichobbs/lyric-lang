@@ -3771,6 +3771,7 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     maskUnsignedByte(c)
     return
   }
+<<<<<<< HEAD
   // C memory (D158, D161): a `NativePtr[T]` is a `long` address, null is 0, and a byte is read and written through a one-byte
   // `MemorySegment` at the address plus an offset.
   if name == "nativeNullPtr" and vals.count == 0 {
@@ -3794,6 +3795,8 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     lowerNativeByte(c, name == "nativeStoreByte", vals)
     return
   }
+=======
+>>>>>>> origin/main
   // A slice's `.toArray()` is the identity (docs/01 section 2.7).
   if name == "slice.toArray" and vals.count == 1 {
     lowerExpr(c, vals[0])

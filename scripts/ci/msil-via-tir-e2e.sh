@@ -166,6 +166,7 @@ check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'
+check_fixture implies "2 of 2" '4\n-3\nexit 134\n'
 check_fixture stringindex "2 of 2" 'e\ny\nexit 134\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
