@@ -37221,6 +37221,12 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   Some(value = ty)
 }
 
+/// `hostTypeMsil` as a function value (a function of its own: the stage-0 seed cannot take a third lambda literal in the
+/// `TirLowerEnv` literal, #9682).
+func hostTypeResolverMsil(cctx: in CodegenCtx): (String) -> Option[MsilType] {
+  { n: String -> hostTypeMsil(cctx, n) }
+}
+
 /// `Func`N+1::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6, for a lambda built from TIR.
 func funcCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
   val toks: List[Int] = newList()
@@ -37735,7 +37741,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         closures = cctx.tirClosures,
-        hostTy = { n: String -> hostTypeMsil(cctx, n) },
+        hostTy = hostTypeResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externOf = { id: Int ->
           match unit.keyOf(id) {
