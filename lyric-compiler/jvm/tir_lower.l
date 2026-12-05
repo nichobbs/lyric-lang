@@ -15,7 +15,9 @@ package Jvm.TirLower
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Console as Console
 import Std.Environment as Environment
+import Std.File as File
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -61,6 +63,11 @@ pub record TirHostMember {
 
 /// What the code generator answers from its own registries (docs/70 section 9.5): the invocation of a function by
 /// `<jvm package path>/<name>`, the fields of a class by its JVM name, and whether a class is an opaque type.
+pub record TirImportedVal {
+  owner: String
+  ty: JvmType
+}
+
 pub record TirLookups {
   callee: (String) -> Option[TirCallee]
   /// An instance method by `<jvm class>#<method>`, the code generator's key for it.
@@ -69,6 +76,11 @@ pub record TirLookups {
   isOpaque: (String) -> Bool
   /// The JVM type of a module-level `val` of the unit's package, by its bare name (a `getstatic` of the package class).
   global: (String) -> Option[JvmType]
+  /// The JVM class and type of a module-level `val` of another package, by `<class path>/val:<name>` (the code
+  /// generator's registry): a `getstatic` of the declaring package's class.
+  importedVal: (String) -> Option[TirImportedVal]
+  /// The class of the enum that declares a case, by `enumpkg:<dotted package>.<case>`: the enums of other packages.
+  enumCaseOwner: (String) -> Option[String]
   /// Whether a JVM class is an enum the code generator emits (a class with one static field per case).
   isEnum: (String) -> Bool
   /// Whether a JVM class is an interface the code generator emits.
@@ -85,6 +97,8 @@ pub func noTirLookups(): TirLookups {
     layout = { k: String -> None },
     isOpaque = { k: String -> false },
     global = { k: String -> None },
+    importedVal = { k: String -> None },
+    enumCaseOwner = { k: String -> None },
     isEnum = { k: String -> false },
     isInterface = { k: String -> false },
     hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None }
@@ -499,6 +513,28 @@ func keyOfSym(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 /// Whether the JVM TIR lowering is on: `lyric build --target jvm --via-tir` sets `LYRIC_JVM_VIA_TIR=1`.
 pub func viaTirRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") == "1"
+}
+
+/// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a file, appends them there instead under the
+/// build's label (the package or file being built; stderr stays as it was, so a test that compares a build's stderr is
+/// unaffected), so a CI job that sets the variable collects the census of every `--target jvm` build it runs and
+/// `scripts/ci/jvm-fallback-census.sh` can aggregate them (D1122).
+pub func reportCensus(label: in String, lines: in List[String]) {
+  val path = Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "")
+  if path == "" {
+    for line in lines {
+      Console.error(line)
+    }
+  } else {
+    var text = match File.readText(path) { case Ok(t) -> t; case Err(_) -> "" }
+    for line in lines {
+      text = text + label + "\t" + line + "\n"
+    }
+    match File.writeText(path, text) {
+      case Ok(_) -> ()
+      case Err(_) -> ()
+    }
+  }
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
@@ -1876,7 +1912,8 @@ func isStdFn(c: in LCtx, sym: in SymbolId, pkg: in String, name: in String): Boo
   match keyOfSym(c.env, sym) {
     case Some(k) -> match tirTopLevelFn(k) {
       case Some(n) -> n.pkg == pkg and
-        (n.name == name or (n.isInstance and Str.startsWith(n.name, name + "__")))
+        (n.name == name or
+          (n.isInstance and (Str.startsWith(n.name, name + "__") or Str.startsWith(n.name, name + "["))))
       case None -> false
     }
     case None -> false
@@ -2119,9 +2156,35 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
     return true
   }
   if m == "slice" and vals.count == 3 {
+    // `slice(start, end)` checks `0 <= start <= end <= length` and panics with the language's message; the operands
+    // go to temps first, so the checks and the copy read them on an empty stack as the AST lowering does.
+    val r = allocTemp(c, arr)
+    val st = allocTemp(c, JInt)
+    val en = allocTemp(c, JInt)
     lowerExpr(c, vals[0])
+    emitStore(c, r, arr)
     lowerExpr(c, vals[1])
+    emitStore(c, st, JInt)
     lowerExpr(c, vals[2])
+    emitStore(c, en, JInt)
+    val bad = freshLabel(c)
+    val ok = freshLabel(c)
+    emitLoad(c, st, JInt)
+    emit(c, LIflt(label = bad))
+    emitLoad(c, en, JInt)
+    emitLoad(c, st, JInt)
+    emit(c, LIfIcmplt(label = bad))
+    emitLoad(c, en, JInt)
+    emitLoad(c, r, arr)
+    emit(c, LArraylength)
+    emit(c, LIfIcmpgt(label = bad))
+    emit(c, LGoto(label = ok))
+    emit(c, LLabel(name = bad))
+    emitPanicMessage(c, "slice(start, end) requires 0 <= start <= end <= length")
+    emit(c, LLabel(name = ok))
+    emitLoad(c, r, arr)
+    emitLoad(c, st, JInt)
+    emitLoad(c, en, JInt)
     emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOfRange", params = [arr, JInt, JInt], ret = arr))
     return true
   }
@@ -2134,9 +2197,17 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
     case IkString -> {
       lowerExpr(c, recv)
       lowerExpr(c, idx)
-      val ps: List[JvmType] = newList()
-      ps.add(JInt)
-      stringCall(c, "charAt", ps, JChar)
+      // The static helper rejects a surrogate unit: a surrogate half is not a `Char` (D-progress-1006).
+      markHelper(c, "__lyricCharAt")
+      emit(
+        c,
+        LInvokestatic(
+          owner = dottedToPath(c.env.pkg),
+          name = "__lyricCharAt",
+          params = [stringJvm(), JInt],
+          ret = JChar
+        )
+      )
     }
     case IkList -> match listElemOf(recv.ty) {
       case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
@@ -3333,6 +3404,49 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
         return
       }
+      if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newSet") {
+        emit(c, LNew(className = "java/util/HashSet"))
+        emit(c, LDup)
+        emit(c, LInvokespecial(owner = "java/util/HashSet", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if args.count == 1 and isStdFn(c, sym, "Std.CollectionsHost", "newListWithCapacity") {
+        // The capacity goes to a temp before `new; dup`, as the AST lowering does (branch-target discipline).
+        match args[0] {
+          case TArgIn(v) -> {
+            lowerExpr(c, v)
+            val capSlot = allocTemp(c, JInt)
+            emitStore(c, capSlot, JInt)
+            emit(c, LNew(className = "java/util/ArrayList"))
+            emit(c, LDup)
+            emitLoad(c, capSlot, JInt)
+            val ps: List[JvmType] = newList()
+            ps.add(JInt)
+            emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = ps, ret = JVoid))
+          }
+          case _ -> fail(c, "an out or inout capacity")
+        }
+        return
+      }
+      if args.count == 0 and isStdFn(c, sym, "Std.EnvironmentHost", "hostGetCommandLineArgs") {
+        // The argv holder the entry-point wrapper fills (#5377), read with the ordering guard of #6587, as the AST
+        // lowering's call-site interception does: the kernel's own body only panics.
+        val argvTy = JArray(elem = stringJvm())
+        emit(c, LGetstatic(owner = "__LyricJvmRuntime", name = "commandLineArgs", t = argvTy))
+        val argvSlot = allocTemp(c, argvTy)
+        emitStore(c, argvSlot, argvTy)
+        emitLoad(c, argvSlot, argvTy)
+        val argvOk = freshLabel(c)
+        emit(c, LIfnonnull(label = argvOk))
+        emitPanicMessage(
+          c,
+          "Std.Environment.args() was called before the JVM entry-point wrapper populated its argv holder (__LyricJvmRuntime.commandLineArgs is still null). This happens when a module-level `val` initializer calls Std.Environment.args() during class-loading of some OTHER class, which the JVM can run ahead of main() ever executing. Move the call into a function invoked explicitly from main() (or later), rather than a module-level initializer."
+        )
+        emit(c, LLabel(name = argvOk))
+        emitLoad(c, argvSlot, argvTy)
+        adaptCallResult(c, e, argvTy)
+        return
+      }
       if typeArgs.count > 0 {
         fail(
           c,
@@ -3640,13 +3754,182 @@ func globalOf(c: in LCtx, sym: in SymbolId, what: in String): Option[(String, Jv
   }
 }
 
-func lowerGlobalRead(c: in LCtx, sym: in SymbolId, typeArgs: in List[Ty]): Unit {
+/// A module-level `val` of another package: the declaring package's class and the field's JVM type, from the code
+/// generator's registry.
+func importedGlobalOf(c: in LCtx, sym: in SymbolId): Option[(String, String, JvmType)] {
+  val isVal = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.kind { case TSkVal -> true; case _ -> false }
+    case None -> false
+  }
+  if not isVal {
+    return None
+  }
+  match keyOfSym(c.env, sym) {
+    case None -> None
+    case Some(key) -> match Str.indexOf(key, "::") {
+      case None -> None
+      case Some(sep) -> {
+        val pkg = Str.substring(key, 0, sep)
+        val name = Str.substring(key, sep + 2)
+        if pkg == c.env.pkg or Str.contains(name, "::") {
+          return None
+        }
+        match c.env.lookups.importedVal(dottedToPath(pkg) + "/val:" + name) {
+          case Some(v) -> Some(value = (v.owner, name, v.ty))
+          case None -> None
+        }
+      }
+    }
+  }
+}
+
+/// A top-level function used as a value: a closure class with no captures whose `invoke` unpacks the argument array,
+/// calls the function and boxes the result, as a lambda `{ a, b -> f(a, b) }` would.
+func lowerFnRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
+  val ptys: List[Ty] = newList()
+  var rty: Ty = tyUnit()
+  match e.ty {
+    case TFunc(ps, r, isAsync) -> {
+      if isAsync {
+        fail(c, "a reference to an async function")
+        return
+      }
+      for p in ps {
+        ptys.add(p)
+      }
+      rty = r
+    }
+    case _ -> {
+      fail(c, "a function reference of type " + showTy(c.env, e.ty))
+      return
+    }
+  }
+  val cl = match calleeFor(c, sym, ptys.count) {
+    case Some(x) -> x
+    case None -> {
+      fail(
+        c,
+        "a reference to a function the code generator does not know: " +
+          (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
+      )
+      return
+    }
+  }
+  if cl.isInstance or cl.params.count != ptys.count {
+    fail(c, "a reference to a function with another arity than its type")
+    return
+  }
+  val cls = dottedToPath(c.env.pkg) + "$TirLam$" + toString(c.env.emitted.shapes.count)
+  c.env.emitted.shapes.add("lambda#" + cls, cls)
+  markHelper(c, lambdaIface())
+  val bodyCtx = LCtx(
+    env = c.env,
+    fnSym = c.fnSym,
+    retTy = objectJvm(),
+    retTirTy = rty,
+    insns = newList(),
+    slots = newMap(),
+    slotTys = newMap(),
+    nextSlot = [2],
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    targets = newMap(),
+    lambdaRet = Some(value = rty)
+  )
+  var pi = 0
+  for p in ptys {
+    val jt = match jvmTyOf(c.env, p) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a function reference with a parameter of type " + showTy(c.env, p))
+        return
+      }
+    }
+    match jt {
+      case JVoid -> {
+        fail(c, "a function reference with a Unit parameter")
+        return
+      }
+      case _ -> ()
+    }
+    emit(bodyCtx, LAload(slot = 1))
+    emit(bodyCtx, LIconst(v = pi))
+    emit(bodyCtx, LAaload)
+    emitUnerase(bodyCtx, jt)
+    adaptTo(bodyCtx, jt, cl.params[pi], "an argument")
+    pi = pi + 1
+  }
+  emit(bodyCtx, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+  if hasValue(rty) {
+    match jvmTyOf(c.env, rty) {
+      case Some(rt) -> adaptTo(bodyCtx, cl.ret, rt, "a result")
+      case None -> fail(c, "a function reference with a result of type " + showTy(c.env, rty))
+    }
+  }
+  emitResult(bodyCtx, hasValue(rty), rty)
+  if bodyCtx.failures.count > 0 {
+    fail(c, bodyCtx.failures[0])
+    return
+  }
+  emit(c, LNew(className = cls))
+  emit(c, LDup)
+  emit(c, LInvokespecial(owner = cls, name = "<init>", params = newList(), ret = JVoid))
+  c.env.emitted.closures.add(
+    LClosure(
+      closureClass = cls,
+      ifaceClass = lambdaIface(),
+      ifaceMethod = "invoke",
+      captures = newList(),
+      methodParams = [objectArrayJvm()],
+      methodRet = objectJvm(),
+      bodyInsns = bodyCtx.insns,
+      bodyMaxLocals = bodyCtx.nextSlot[0],
+      extraMethods = newList()
+    )
+  )
+}
+
+func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty]): Unit {
   if typeArgs.count > 0 {
     fail(c, "a read of a generic global")
     return
   }
+  match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.kind {
+      case TSkFunc -> {
+        lowerFnRef(c, e, sym)
+        return
+      }
+      case _ -> ()
+    }
+    case None -> ()
+  }
+  match importedGlobalOf(c, sym) {
+    case Some((owner, name, t)) -> {
+      emit(c, LGetstatic(owner = owner, name = name, t = t))
+      match t {
+        case JByte -> {
+          emit(c, LIconst(v = 255))
+          emit(c, LIand)
+        }
+        case _ -> ()
+      }
+      return
+    }
+    case None -> ()
+  }
   match globalOf(c, sym, "a global read") {
-    case Some((name, t)) -> emit(c, LGetstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
+    case Some((name, t)) -> {
+      emit(c, LGetstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
+      match t {
+        case JByte -> {
+          emit(c, LIconst(v = 255))
+          emit(c, LIand)
+        }
+        case _ -> ()
+      }
+    }
     case None -> ()
   }
 }
@@ -3663,8 +3946,13 @@ func enumCaseOf(c: in LCtx, sym: in SymbolId): Option[(String, String)] {
           case None -> None
           case Some(sep2) -> {
             val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + Str.substring(rest, 0, sep2)
-            if c.env.lookups.isEnum(cls) {
-              Some(value = (cls, Str.substring(rest, sep2 + 2)))
+            val caseName = Str.substring(rest, sep2 + 2)
+            val declared = match c.env.lookups.enumCaseOwner("enumpkg:" + Str.substring(key, 0, sep) + "." + caseName) {
+              case Some(o) -> o == cls
+              case None -> false
+            }
+            if c.env.lookups.isEnum(cls) or declared {
+              Some(value = (cls, caseName))
             } else {
               None
             }
@@ -3708,6 +3996,18 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
   }
 }
 
+/// `getfield`, with a `Byte` zero-extended: a Lyric `Byte` is unsigned and the field's `B` descriptor reads back signed.
+func emitGetfield(c: in LCtx, owner: in String, name: in String, t: in JvmType): Unit {
+  emit(c, LGetfield(owner = owner, name = name, t = t))
+  match t {
+    case JByte -> {
+      emit(c, LIconst(v = 255))
+      emit(c, LIand)
+    }
+    case _ -> ()
+  }
+}
+
 func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   val info = match recordOf(c, recv.ty, "a field read") { case Some(i) -> i; case None -> return }
   if f.index < 0 or f.index >= info.fields.count {
@@ -3715,7 +4015,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     return
   }
   lowerRecordRecv(c, recv, info)
-  emit(c, LGetfield(owner = info.cls, name = f.name, t = info.fields[f.index].ty))
+  emitGetfield(c, info.cls, f.name, info.fields[f.index].ty)
 }
 
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
@@ -3865,6 +4165,12 @@ func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Uni
   }
 }
 
+func zeroExtendIntToLong(c: in LCtx): Unit {
+  emit(c, LI2l)
+  emit(c, LLconst(v = 4294967295))
+  emit(c, LLand)
+}
+
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
   match kind {
     case CvWiden(to) -> {
@@ -3883,6 +4189,14 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case (TPLong, TPDouble) -> emit(c, LL2d)
         case (TPLong, TPFloat) -> emit(c, LL2f)
         case (TPFloat, TPDouble) -> emit(c, LF2d)
+        // An unsigned `int` zero-extends: `i2l` sign-extends, so the high word is masked off.
+        case (TPUInt, TPULong) -> zeroExtendIntToLong(c)
+        case (TPUInt, TPLong) -> zeroExtendIntToLong(c)
+        // A `Byte` is already the unsigned value in an `int`.
+        case (TPByte, TPInt) -> ()
+        case (TPByte, TPUInt) -> ()
+        case (TPByte, TPLong) -> emit(c, LI2l)
+        case (TPByte, TPULong) -> emit(c, LI2l)
         case _ -> fail(c, "a widening from " + primKindName(from) + " to " + primKindName(to))
       }
     }
@@ -4166,7 +4480,17 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
 /// Pushes the constant of a literal pattern at the scrutinee's JVM type.
 func pushPatLit(c: in LCtx, lit: in TLit, t: in JvmType): Unit {
   match lit {
-    case TLInt(v) -> match t { case JLong -> emit(c, LLconst(v = v)); case _ -> emit(c, LIconst(v = v.toInt())) }
+    case TLInt(v) -> match t {
+      case JLong -> emit(c, LLconst(v = v))
+      case JFloat -> emit(c, LFconst(v = v.toDouble()))
+      case JDouble -> emit(c, LDconst(v = v.toDouble()))
+      case _ -> emit(c, LIconst(v = v.toInt()))
+    }
+    case TLFloat(v) -> match t {
+      case JFloat -> emit(c, LFconst(v = v))
+      case JDouble -> emit(c, LDconst(v = v))
+      case _ -> fail(c, "a float literal pattern on a scrutinee that is not a Float or Double")
+    }
     case TLChar(cp) -> emit(c, LIconst(v = cp))
     case TLBool(b) -> emit(c, LIconst(v = if b { 1 } else { 0 }))
     case TLString(text) -> emit(c, LPushString(s = text))
@@ -4189,6 +4513,14 @@ func testPatLit(c: in LCtx, lit: in TLit, slot: in Int, t: in JvmType, onFail: i
       emit(c, LLcmp)
       emit(c, LIfne(label = onFail))
     }
+    case JFloat -> {
+      emit(c, LFcmpl)
+      emit(c, LIfne(label = onFail))
+    }
+    case JDouble -> {
+      emit(c, LDcmpl)
+      emit(c, LIfne(label = onFail))
+    }
     case _ -> emit(c, LIfIcmpne(label = onFail))
   }
 }
@@ -4202,11 +4534,21 @@ func testPatRange(
   t: in JvmType,
   onFail: in String,
 ): Unit {
+  // A `Float` range compares in binary32 against bounds rounded to the nearest `Float` (D155), a `Double` one in
+  // binary64: `fcmpl`/`dcmpl` order a NaN below everything, so a NaN scrutinee fails the lower bound.
   emitLoad(c, slot, t)
   pushPatLit(c, lo, t)
   match t {
     case JLong -> {
       emit(c, LLcmp)
+      emit(c, LIflt(label = onFail))
+    }
+    case JFloat -> {
+      emit(c, LFcmpl)
+      emit(c, LIflt(label = onFail))
+    }
+    case JDouble -> {
+      emit(c, LDcmpl)
       emit(c, LIflt(label = onFail))
     }
     case _ -> emit(c, LIfIcmplt(label = onFail))
@@ -4216,6 +4558,22 @@ func testPatRange(
   match t {
     case JLong -> {
       emit(c, LLcmp)
+      if inclusive {
+        emit(c, LIfgt(label = onFail))
+      } else {
+        emit(c, LIfge(label = onFail))
+      }
+    }
+    case JFloat -> {
+      emit(c, LFcmpl)
+      if inclusive {
+        emit(c, LIfgt(label = onFail))
+      } else {
+        emit(c, LIfge(label = onFail))
+      }
+    }
+    case JDouble -> {
+      emit(c, LDcmpl)
       if inclusive {
         emit(c, LIfgt(label = onFail))
       } else {
@@ -4326,7 +4684,7 @@ func lowerCtorPattern(
       case _ -> {
         val fld = info.fields[i]
         emitLoad(c, caseSlot, caseTy)
-        emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        emitGetfield(c, info.cls, fld.name, fld.ty)
         var valueTy = fld.ty
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, a.ty) {
@@ -4396,7 +4754,7 @@ func lowerRecordPattern(
         }
         val fld = info.fields[i]
         emitLoad(c, clsSlot, clsTy)
-        emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        emitGetfield(c, info.cls, fld.name, fld.ty)
         var valueTy = fld.ty
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, fp.pat.ty) {
@@ -4822,7 +5180,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
     case XAwait(inner) -> lowerAwait(c, inner)
-    case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, sym, typeArgs)
+    case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, e, sym, typeArgs)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XField(recv, f) -> lowerField(c, e, recv, f)
     case XCopy(base, updates) -> lowerCopy(c, e, base, updates)

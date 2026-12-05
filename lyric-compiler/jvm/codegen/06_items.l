@@ -1292,6 +1292,18 @@ func tirEnvOfPackage(
     },
     isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
     global = { name: String -> mapGet(moduleVals, name) },
+    importedVal = { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(vsig) -> Some(value = TirLower.TirImportedVal(owner = vsig.owner, ty = vsig.ret))
+        case None -> None
+      }
+    },
+    enumCaseOwner = { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(sig) -> Some(value = sig.owner)
+        case None -> None
+      }
+    },
     isEnum = { cls: String -> enumClasses.containsKey(cls) },
     isInterface = { cls: String -> ifaceClasses.containsKey(cls) },
     hostMember = { fqn: String, name: String, kind: Int, argTys: List[JvmType] ->

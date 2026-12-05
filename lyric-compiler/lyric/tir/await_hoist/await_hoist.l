@@ -1,7 +1,9 @@
 //! await_hoist.l - Lyric.Tir.AwaitHoist: await hoisting on TIR, the last middle-end pass (docs/70 §7.2, D504).
 //!
 //! A backend that lowers `await` to a state machine on a stack machine loses whatever is on the evaluation
-//! stack when it suspends.  This pass leaves every `await` evaluating on an empty stack: where an operand list
+//! stack when it suspends, and a `try` empties it at its handler (a `try` expression is a block holding a `try`
+//! statement, so the pass treats it as it does an `await`, D1122).  This pass leaves every `await` and `try`
+//! evaluating on an empty stack: where an operand list
 //! (call arguments, a construction's fields, tuple, list and interpolation elements, an index, a range, a copy)
 //! has an operand that contains an `await` and operands ahead of it, each operand up to and including that one
 //! is bound, in evaluation order, to a fresh local ahead of the statement, and the expression reads the locals.
@@ -71,6 +73,18 @@ func awaitPost(found: in List[Bool], x: in TExpr): TExpr {
   match x.kind {
     case XAwait(_) -> {
       found[0] = true
+    }
+    // A `try` leaves the evaluation stack empty at its handler, so a block holding one (the value of a `try`
+    // expression, `Lyric.Tir.Build.buildTryValue`) is an operand that needs the same empty stack an `await` does.
+    case XBlock(stmts, _) -> {
+      for st in stmts {
+        match st.kind {
+          case TsTry(_, _, _) -> {
+            found[0] = true
+          }
+          case _ -> ()
+        }
+      }
     }
     case _ -> ()
   }
