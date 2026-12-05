@@ -4149,6 +4149,11 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       case _ -> ()
     }
   }
+  // A constructor's operands are made before the `new` too: an operand may itself contain such a loop (`DataInputStream.new(
+  // ByteArrayInputStream.new(bytes))`), and a loop's branch target cannot follow an uninitialised `new`.
+  if kind == 2 and args.count > 0 {
+    needSpill = true
+  }
   val spills: List[Int] = newList()
   val spillTys: List[JvmType] = newList()
   if kind == 2 and not needSpill {

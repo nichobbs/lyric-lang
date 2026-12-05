@@ -10,6 +10,8 @@ extern type JBAOS = "java.io.ByteArrayOutputStream"
 
 extern type JBAIS = "java.io.ByteArrayInputStream"
 
+extern type JDIS = "java.io.DataInputStream"
+
 func collect(a: in slice[Byte], b: in slice[Byte]): slice[Byte] {
   val acc: JBAOS = JBAOS.new()
   acc.write(a)
@@ -30,6 +32,11 @@ func through(bytes: in slice[Byte]): Int {
   src.available()
 }
 
+func nested(bytes: in slice[Byte]): Int {
+  val d = JDIS.new(JBAIS.new(bytes))
+  d.available()
+}
+
 func main(): Int {
   val a = stringToUtf8Bytes("hé")
   val b = stringToUtf8Bytes("!")
@@ -37,5 +44,6 @@ func main(): Int {
   Console.println(toString(total(joined)))
   Console.println(toString(through(joined)))
   Console.println(toString(total(a)))
+  Console.println(toString(nested(joined)))
   0
 }
