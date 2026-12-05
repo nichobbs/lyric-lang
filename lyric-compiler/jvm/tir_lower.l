@@ -19,6 +19,7 @@ import Std.Console as Console
 import Std.Environment as Environment
 import Std.File as File
 import Std.Time as Time
+import Std.Parse as Parse
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -156,6 +157,8 @@ pub record TirLowerEnv {
   generators: Map[Int, Bool] = newMap()
   /// The classes and helpers the lowered functions of the package need, drained by the code generator after each function.
   emitted: TirEmitted = newTirEmitted()
+  /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
+  rangeSubjects: Map[String, String] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -203,6 +206,8 @@ pub record TirUnitInput {
   /// Whether `+`, `-`, `*` and unary `-` on `Int`, `Long`, `UInt` and `ULong` panic on overflow (D163: a user package
   /// not marked as wrapping); false wraps (the standard library).
   checkedArith: Bool
+  /// See `TirLowerEnv.rangeSubjects`.
+  rangeSubjects: Map[String, String] = newMap()
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -463,7 +468,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     cases = unionCasesOf(unit),
     lookups = lookups,
     dupMethods = dup,
-    generators = generatorsOf(unit)
+    generators = generatorsOf(unit),
+    rangeSubjects = unit.rangeSubjects
   )
 }
 
@@ -5469,6 +5475,111 @@ func wrapAsHostLambda(c: in LCtx, ifaceBin: in String): Unit {
   emit(c, LInvokespecial(owner = adapterCls, name = "<init>", params = [lamTy], ret = JVoid))
 }
 
+/// The subject the checker recorded for the value at `sp`: the exact span, else the only recorded one inside it.
+func rangeSubjectOf(c: in LCtx, sp: in Span): String {
+  match mapGet(c.env.rangeSubjects, spanKey(sp)) {
+    case Some(s) -> return s
+    case None -> ()
+  }
+  var found = "value"
+  var n = 0
+  for k in mapKeys(c.env.rangeSubjects) {
+    match Str.indexOf(k, ":") {
+      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
+        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
+          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
+            match mapGet(c.env.rangeSubjects, k) {
+              case Some(s) -> {
+                found = s
+                n = n + 1
+              }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if n == 1 { found } else { "value" }
+}
+
+/// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
+func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
+  val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
+  val op = if inclusive { "..=" } else { ".." }
+  val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
+  showTy(c.env, u) + " range " + loText + op + hiText
+}
+
+/// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
+/// panic names the subject the checker recorded and the range.  An unsigned or floating range stays on the AST path.
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  match e.ty {
+    case TRefined(u, lo, hi, inclusive) -> {
+      val jt = match u {
+        case TPrim(TPInt) -> JInt
+        case TPrim(TPLong) -> JLong
+        case _ -> {
+          fail(c, "a range check on " + showTy(c.env, u))
+          return
+        }
+      }
+      lowerExpr(c, inner)
+      val slot = allocTemp(c, jt)
+      emitStore(c, slot, jt)
+      val bad = freshLabel(c)
+      val ok = freshLabel(c)
+      match lo {
+        case Some(l) -> {
+          emitLoad(c, slot, jt)
+          match jt {
+            case JLong -> {
+              emit(c, LLconst(v = l))
+              emit(c, LLcmp)
+              emit(c, LIflt(label = bad))
+            }
+            case _ -> {
+              emit(c, LIconst(v = l.toInt()))
+              emit(c, LIfIcmplt(label = bad))
+            }
+          }
+        }
+        case None -> ()
+      }
+      match hi {
+        case Some(h) -> {
+          emitLoad(c, slot, jt)
+          match jt {
+            case JLong -> {
+              emit(c, LLconst(v = h))
+              emit(c, LLcmp)
+              if inclusive { emit(c, LIfgt(label = bad)) } else { emit(c, LIfge(label = bad)) }
+            }
+            case _ -> {
+              emit(c, LIconst(v = h.toInt()))
+              if inclusive { emit(c, LIfIcmpgt(label = bad)) } else { emit(c, LIfIcmpge(label = bad)) }
+            }
+          }
+        }
+        case None -> ()
+      }
+      emit(c, LGoto(label = ok))
+      emit(c, LLabel(name = bad))
+      val subjectSpan = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
+      emitPanicMessage(
+        c,
+        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
+      )
+      emit(c, LLabel(name = ok))
+      emitLoad(c, slot, jt)
+    }
+    case _ -> fail(c, "a range check to " + showTy(c.env, e.ty))
+  }
+}
+
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
   match kind {
     case CvWiden(to) -> {
@@ -5561,6 +5672,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvFromNever -> lowerExpr(c, inner)
     // An inline range type is its underlying scalar: the unrefine moves no bits.  A named distinct type is a wrapper class
     // on the JVM (`LDistinctType`), so its wrap and unwrap stay on the AST path.
+    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
     case CvUnrefine -> lowerExpr(c, inner)
     case CvReinterpret -> lowerExpr(c, inner)
     case CvUpcast(_) -> lowerExpr(c, inner)
