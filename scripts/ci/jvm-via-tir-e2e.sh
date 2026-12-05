@@ -114,6 +114,8 @@ check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1
 check_fixture listops "6 of 6" '36\n2\n-1\n2\nab!c\n2.5\n'
 # Host calls taking and returning a `byte[]` (D1116).
 check_fixture hostbytes "6 of 6" '4501\n4\n3468\n4\n2\n'
+# Host arrays of scalars, strings and host classes, and a host `Object` result unboxed to a scalar (D1127).
+check_fixture hostarrays "11 of 11" '[3, 1, 2]\n[10, 20]\n5\n[3, 1, 2, 0, 0]\nhéllo\n3\n3\nc\ntrue\nfalse\ntrue\n24\n9000000000\n'
 # A lambda passed to a host functional interface (D1126).
 check_fixture hostlambda "3 of 3" '7\n35\nran\nran\n'
 # A `match` whose arms all return, one through a `try` (D1117).
