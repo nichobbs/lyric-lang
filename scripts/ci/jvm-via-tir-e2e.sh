@@ -119,9 +119,9 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has one, `bump`.
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has some, `runThread` among them.
 LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/collfallbacks.l -o "$work/collfallbacks.trace.jar" 2> "$work/collfallbacks.trace.txt" >/dev/null
-grep -q '^    fallback fn bump: an assignment to an index' "$work/collfallbacks.trace.txt" || {
+grep -q '^    fallback fn runThread: a function value passed to a host member' "$work/collfallbacks.trace.txt" || {
   echo "::error::collfallbacks: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
