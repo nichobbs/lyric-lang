@@ -176,6 +176,9 @@ check_fixture funcvalues "9 of 9" '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexi
 # Lambda expressions and closures (D1104): a closure class with typed capture fields, a heap cell per captured `var`, nested lambdas.
 check_fixture lambdas "13 of 13" '6\nran\n0\n1\n15\n121\n16\n7\n36\n8\n24\nx3y2.5\nexit 0\n'
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
+# A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
+# instance nor its closure class is emitted (D1104).
+check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'an or-pattern that binds'
 # A function value made by one path is called by the other: the functions that match an or-pattern binding a name stay on the AST
 # path (D1104).
 check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
