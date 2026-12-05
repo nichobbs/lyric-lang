@@ -22,6 +22,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Walk
+import Lyric.Tir.Build.{hostArrayName}
 import Msil.Lowering
 
 /// Why a function stayed on the AST path.
@@ -105,6 +106,15 @@ pub record TirTokens {
   surrogateIndexMsg: String = ""
   /// The TypeSpec tokens of `T[]` for the element types of a slice array, in the order of `arraySpecIndex`.
   arraySpecs: List[Int]
+  /// The enumerator protocol of a `for` over a host collection (D1146): `castclass IEnumerable`, `IEnumerable.GetEnumerator`,
+  /// `IEnumerator.MoveNext`, `IEnumerator.get_Current`, `IDisposable` as a type and its `Dispose`, and the type of the enumerator's slot.
+  ienumerableCast: Int = 0
+  ienumerableGetEnumerator: Int = 0
+  ienumeratorMoveNext: Int = 0
+  ienumeratorGetCurrent: Int = 0
+  idisposableCast: Int = 0
+  idisposableDispose: Int = 0
+  ienumeratorTy: MsilType = MObject
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -908,7 +918,17 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
       case None -> match mapTys(env, t) {
         case Some(kv) -> Some(value = MConcreteMap(keyTy = kv[0], valTy = kv[1]))
-        case None -> if host.args.count == 0 { env.hostTy(host.name) } else { None }
+        case None -> if host.name == hostArrayName() and host.args.count == 1 {
+          // A host array of a scalar or `String` element is the CLR array a slice of that element is (D1147).
+          match msilTyOf(env, host.args[0]) {
+            case Some(el) -> if sliceElemHasArrayTokenMsil(el) { Some(value = MArray(elemTy = el)) } else { None }
+            case None -> None
+          }
+        } else if host.args.count == 0 {
+          env.hostTy(host.name)
+        } else {
+          None
+        }
       }
     }
     case _ -> msilOfTy(t)
@@ -1697,6 +1717,21 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
+  // `s + x` with a scalar `x` is the concatenation of `s` and `x.toString()`, as the AST lowering's `+` on a `String` does (D1145).
+  if not compare and k == TPString and op == IoAdd and not tyEq(vals[0].ty, vals[1].ty) {
+    match vals[1].ty {
+      case TPrim(TPUnit) -> ()
+      case TPrim(_) -> {
+        lowerExpr(c, vals[0])
+        c.pending[0] = c.pending[0] + 1
+        lowerToString(c, vals[1])
+        c.pending[0] = c.pending[0] - 1
+        emit(c, MCall(methodToken = c.env.tokens.concat2))
+        return
+      }
+      case _ -> ()
+    }
+  }
   if not tyEq(vals[0].ty, vals[1].ty) {
     fail(c, "an operator on operands of different types: " + showTy(c, vals[0].ty) + " and " + showTy(c, vals[1].ty))
     return
@@ -2063,6 +2098,13 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
         case MClass(_) -> emit(c, MLdNull)
         case MObject -> emit(c, MLdNull)
         case MArray(_) -> emit(c, MLdNull)
+        // A reference to a generic class, a concrete list or map, a host class or a tuple: `null`, as the AST lowering's (D1145).
+        case MConcreteList(_) -> emit(c, MLdNull)
+        case MConcreteMap(_, _) -> emit(c, MLdNull)
+        case MGenericInst(_, _, _) -> emit(c, MLdNull)
+        case MGenericInstByName(_, _) -> emit(c, MLdNull)
+        case MClassRef(_, _) -> emit(c, MLdNull)
+        case MTuple(_) -> emit(c, MLdNull)
         case _ -> fail(c, "the builtin default at type " + msilTypeKey(t))
       }
       case None -> fail(c, "the builtin default at type " + showTy(c, resTy))
@@ -3163,6 +3205,59 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       match msilTyOf(c.env, inner.ty) {
         case Some(MClass(_)) -> lowerExpr(c, inner)
         case _ -> fail(c, "an upcast of " + showTy(c, inner.ty))
+      }
+    }
+    // A host value used where the language has its own type (D1147): the same CLR value when the two types lower alike (a host
+    // `byte[]` and a `slice[Byte]`, a `Task<T>` and the built-in `Task[T]`), a host `Object` unboxed or cast to the type the
+    // checker wants, as the AST lowering's `coerceArgTo` does.
+    case CvFromHost -> {
+      val from = match msilTyOf(c.env, inner.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a host result of type " + showTy(c, inner.ty))
+          return
+        }
+      }
+      val to = match msilTyOf(c.env, e.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a host result converted to " + showTy(c, e.ty))
+          return
+        }
+      }
+      lowerExpr(c, inner)
+      if from != to {
+        match from {
+          case MObject -> emitUnboxFromErased(c, to)
+          case MClassRef(_, "System.Object") -> emitUnboxFromErased(c, to)
+          case _ -> fail(c, "a host result converted from " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+        }
+      }
+    }
+    // A value passed where a host member wants its own type: a slice as the host array it is, a scalar boxed where the host
+    // wants an `Object`, anything else as it is when the two lower alike.
+    case CvBoxToHost(_) -> {
+      val from = match msilTyOf(c.env, inner.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a value of type " + showTy(c, inner.ty) + " passed to the host")
+          return
+        }
+      }
+      val to = match msilTyOf(c.env, e.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a value passed as the host type " + showTy(c, e.ty))
+          return
+        }
+      }
+      lowerExpr(c, inner)
+      if from != to {
+        match to {
+          case MObject -> emitBoxForErased(c, from)
+          case MClassRef(_, "System.Object") -> emitBoxForErased(c, from)
+          case _ -> fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
+        }
       }
     }
     case _ -> fail(c, "a conversion: " + convKindName(kind) + " of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
@@ -4622,11 +4717,20 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             el,
             body
           )
-          case None -> fail(
-            c,
-            "a for loop over " +
-              showTy(c, iter.ty)
-          )
+          case None -> match iter.ty {
+            case TExtern(_) -> lowerForHost(
+              c,
+              label,
+              pat,
+              iter,
+              body
+            )
+            case _ -> fail(
+              c,
+              "a for loop over " +
+                showTy(c, iter.ty)
+            )
+          }
         }
       }
     }
@@ -5502,6 +5606,119 @@ func lowerForList(
   target(c, head)
   emit(c, MLabel(id = done))
   c.loops.removeAt(c.loops.count - 1)
+}
+
+/// `for x in host { body }` over a host collection that is neither a `List` nor a slice (a `Dictionary`'s key view, a `HashSet`,
+/// `File.ReadLines`): the untyped `IEnumerable` protocol of the AST lowering's `emitIEnumerableProtocolForMsil`, `GetEnumerator`,
+/// then `MoveNext` and `get_Current` cast to the loop variable's type in a `try` whose `finally` disposes the enumerator when it is
+/// `IDisposable` (D1146).  A loop in an async function, which would suspend inside the region, stays on the AST path.
+func lowerForHost(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, body: in TExpr): Unit {
+  if c.env.tokens.ienumerableCast == 0 {
+    fail(c, "a for loop over " + showTy(c, iter.ty))
+    return
+  }
+  if c.aw.count > 0 or c.pending[0] > 0 {
+    fail(c, "a for loop over a host collection in an async function or with operands on the evaluation stack")
+    return
+  }
+  val el = match pat.kind {
+    case TpWild -> MObject
+    case TpBind(decl, None) -> match msilTyOf(c.env, decl.ty) {
+      case Some(t) -> t
+      case None -> {
+        fail(c, "a for loop variable of type " + showTy(c, decl.ty))
+        return
+      }
+    }
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  val enumSlot = newLocal(c, c.env.tokens.ienumeratorTy)
+  lowerExpr(c, iter)
+  emit(c, MCastclass(typeToken = c.env.tokens.ienumerableCast))
+  emit(c, MCallvirt(methodToken = c.env.tokens.ienumerableGetEnumerator))
+  emit(c, MStloc(slot = enumSlot))
+  val tryStart = freshLabel(c)
+  val after = freshLabel(c)
+  emit(c, MLabel(id = tryStart))
+  val mark = regionMark(c)
+  val bodyAt = c.insns.count
+  c.tryDepth[0] = c.tryDepth[0] + 1
+  val head = freshLabel(c)
+  val cont = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(
+    LoopLabels(
+      label = label,
+      breakLabel = done,
+      continueLabel = cont,
+      tryDepth = c.tryDepth[0],
+      finallyDepth = c.inFinally[0]
+    )
+  )
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = enumSlot))
+  emit(c, MCallvirt(methodToken = c.env.tokens.ienumeratorMoveNext))
+  emit(c, MBrFalse(label = done))
+  match pat.kind {
+    case TpBind(decl, None) -> {
+      val ix = declareLocal(c, decl.id, el)
+      emit(c, MLdloc(slot = enumSlot))
+      emit(c, MCallvirt(methodToken = c.env.tokens.ienumeratorGetCurrent))
+      match el {
+        // The host's own `Object` is what the protocol yields: no cast.
+        case MClassRef(_, "System.Object") -> ()
+        case _ -> emitUnboxFromErased(c, el)
+      }
+      emit(c, MStloc(slot = ix))
+    }
+    case _ -> ()
+  }
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  c.targets.add(cont, true)
+  emit(c, MLabel(id = cont))
+  emit(c, MBr(label = head))
+  target(c, head)
+  emit(c, MLabel(id = done))
+  c.dead[0] = false
+  c.loops.removeAt(c.loops.count - 1)
+  c.tryDepth[0] = c.tryDepth[0] - 1
+  closeRegion(c, mark, bodyAt, tryStart)
+  leaveTo(c, after)
+  val finStart = freshLabel(c)
+  val finEnd = freshLabel(c)
+  val skip = freshLabel(c)
+  val disp = newLocal(c, MObject)
+  beginHandler(c, finStart)
+  emit(c, MLdloc(slot = enumSlot))
+  emit(c, MIsinst(typeToken = c.env.tokens.idisposableCast))
+  emit(c, MStloc(slot = disp))
+  emit(c, MLdloc(slot = disp))
+  emit(c, MBrFalse(label = skip))
+  emit(c, MLdloc(slot = disp))
+  emit(c, MCastclass(typeToken = c.env.tokens.idisposableCast))
+  emit(c, MCallvirt(methodToken = c.env.tokens.idisposableDispose))
+  target(c, skip)
+  emit(c, MLabel(id = skip))
+  c.dead[0] = false
+  emit(c, MEndfinally)
+  c.dead[0] = true
+  emit(c, MLabel(id = finEnd))
+  emit(
+    c,
+    MEHClause(
+      flags = 2,
+      tryStart = tryStart,
+      tryEnd = finStart,
+      handlerStart = finStart,
+      handlerEnd = finEnd,
+      catchToken = 0
+    )
+  )
+  emit(c, MLabel(id = after))
 }
 
 /// `for x in slice { body }` over a `T[]` array: by index up to the array's length, each element read once.  With `listBacked`

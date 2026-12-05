@@ -37875,7 +37875,17 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           funcInvoke = funcInvokeTokensMsil(cctx),
           actionInvoke = actionInvokeTokensMsil(cctx),
           funcCtor = funcCtorTokensMsil(cctx),
-          actionCtor = actionCtorTokensMsil(cctx)
+          actionCtor = actionCtorTokensMsil(cctx),
+          ienumerableCast = 0x01000000 + cctx.trIEnumerable,
+          ienumerableGetEnumerator = cctx.tokIEnumerableGetEnumerator,
+          ienumeratorMoveNext = cctx.tokIEnumeratorMoveNext,
+          ienumeratorGetCurrent = cctx.tokIEnumeratorGetCurrent,
+          idisposableCast = 0x01000000 + cctx.trIDisposable,
+          idisposableDispose = cctx.tokIDisposableDispose,
+          ienumeratorTy = MClassRef(
+            typeRefCode = tdrTypeRef(cctx.trIEnumerator),
+            clrFqn = "System.Collections.IEnumerator"
+          )
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
