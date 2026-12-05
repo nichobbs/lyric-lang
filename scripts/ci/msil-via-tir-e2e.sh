@@ -160,8 +160,11 @@ check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TI
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
 # slices of records and unions: the AST lowering's List<object> behind a T[]-typed signature (D1133).
 check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
+check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
 check_fixture hostcalls "6 of 6" '9\n5\nabcd\n5\nc.txt\nexit 0\n'
+# tuples, destructuring let, union equality and map index reads (D1136).
+check_fixture tuples "10 of 10" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\nexit 0\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).

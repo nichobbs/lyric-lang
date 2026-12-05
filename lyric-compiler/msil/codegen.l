@@ -37771,6 +37771,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           ilistCast = cctx.tokIListCast,
           icollGetCount = cctx.tokICollGetCount,
           ilistGetItem = cctx.tokIListGetItem,
+          ilistClear = cctx.tokIListClear,
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
           actionInvoke = actionInvokeTokensMsil(cctx),
@@ -37905,7 +37906,16 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                                 )
                                 case None -> TirLower.ExNone
                               }
-                              case None -> TirLower.ExNone
+                              // A restored package's literal constant is registered under `Package.NAME` (D1136).
+                              case None -> match mapGet(cctx.constValues, staticKey) {
+                                case Some(v) -> TirLower.ExGlobal(
+                                  inlined = v,
+                                  isInlined = true,
+                                  token = 0,
+                                  ty = constValueTypeMsil(cctx, staticKey)
+                                )
+                                case None -> TirLower.ExNone
+                              }
                             }
                           }
                         }
