@@ -152,7 +152,8 @@ check_fixture thunks "5 of 5" 'x!\n6\nexit 0\n'
 # More `String` members, `==` on an enum of the standard library and element assignment on lists and maps (D974).
 check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\nexit 0\n'
 # `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).
-# The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks.
+# The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks; the instances of
+# `mapGet` and the others `Tir.Mono` makes lower now that `tryGetValue` does (D1144).
 check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n' 'no TIR body'
 # Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
 # The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
@@ -165,6 +166,12 @@ check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
 check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
 check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
+# reads of static host constants and fields (D1140).
+check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
+# await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
+check_fallbacks asyncifaces 'msaved\nm4,m5\nexit 0\n' 'an async function'
+# operators on Byte (D1143).
+check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'
