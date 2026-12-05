@@ -1,0 +1,3 @@
+# MSIL lowers function-typed values and calls through them from TIR (D979)
+
+Docs/70 phase 4c, part 4, slice 5a. `lyric build --target dotnet --via-tir` lowers a function that takes, returns, stores or calls a function value: the type is the erased `Func`/`Action` delegate the AST lowering builds (docs/52), each argument is boxed and the result unboxed or cast, and a `Unit` function is an `Action`. Lambda expressions, closures and bare function names as values stay on the AST path and are counted. `scripts/ci/msil-via-tir/funcvalues.l` runs both ways in `msil-via-tir-e2e.sh` with AST-lowered code passing lambdas to TIR-lowered functions and back. See D979 and docs/70 section 13, phase 4c.

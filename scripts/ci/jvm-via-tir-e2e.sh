@@ -108,8 +108,10 @@ check_fixture listcap "3 of 3" '4\n4\n0\n0\n'
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
-# What stays on the AST path (D949, D981): a compound assignment to a list element, `indexOf`.
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n5\n1\n1\n' 'an assignment to an index' 'builtin List.indexOf' "its descriptor differs" "a Byte in a boxed or erased slot" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+# What stays on the AST path (D949, D981).
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' "its descriptor differs" "an impl method of an interface method with contracts" "a Unit value in a collection" "a function value passed to a host member"
+# Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
+check_fixture listops "6 of 6" '36\n2\n-1\n2\nab!c\n2.5\n'
 # The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
 # too; the guard keeps the renderers from ever being counted as a missing body again (D1006).
 check_fixture astonly "3 of 3" 'P(x = 1, y = 2)\n[7]\n'
@@ -117,9 +119,9 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has one, `bump`.
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has some, `runThread` among them.
 LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/collfallbacks.l -o "$work/collfallbacks.trace.jar" 2> "$work/collfallbacks.trace.txt" >/dev/null
-grep -q '^    fallback fn bump: an assignment to an index' "$work/collfallbacks.trace.txt" || {
+grep -q '^    fallback fn runThread: a function value passed to a host member' "$work/collfallbacks.trace.txt" || {
   echo "::error::collfallbacks: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
@@ -128,7 +130,7 @@ check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
 # An opaque type of another package (D992): `StringBuilder` as a local, parameter and result.
 check_fixture opaque "3 of 3" 'ababab\n'
 # Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
-check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n'
+check_fixture slices "16 of 16" '6\n4\n65\nabc\n9000000000\n505\n302\n24\n54\n0\n4/2\n63\n25\n11\n'
 # Lambdas and calls through function values (D984): captures by value and by reference, nested lambdas.
 check_fixture closures "10 of 10" '42\n42\n15\n4\noh hey!\n112\n7\n6\n'
 # `toString` of `Double` (D985): .NET's text, through the package helper.
@@ -141,18 +143,49 @@ check_fixture hostcalls "5 of 5" '9\n10000000000\na7true\n12\n'
 check_fixture spawns "11 of 11" '14\n11\nhi!\n7\n-1\n'
 # `try`/`finally` and `defer` (D994): the finalizer on the fall-off, before `return`/`break`/`continue`, and on a panic.
 check_fixture finals "11 of 11" '1 body,fin,\n10 fin,\n20 late,fin,\n2 f1,f2,f3,f4,\n-1 fin,caught,\n1 inner,outer,\n7 work,deferred,\n3 d1,\n4 rest,d1,\n69 d,d,\n'
+# A `Byte` in a boxed or erased slot and `slice[Byte]` (D1024): the canonical 0..255 form through a slice, `Option`, `List`, a record field and a call result.
+check_fixture byteslots "9 of 9" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
+# `stringToUtf8Bytes` as a boxed byte slice (D1027): the bytes of a non-ASCII string, read as unsigned values.
+check_fixture utf8 "2 of 2" '3468\n'
+# A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
+check_fixture geniface "6 of 6" '3\nhi!\n6\n'
+# Members of a generic type and calls of them (D1022): `T` erased to `Object`, the receiver cast, the result unerased.
+check_fixture generics2 "5 of 5" '5\n8\n5\nhi!\n9\n'
 # `array[N, T]` of a primitive element: the typed Java array (D1081).
-check_fixture arrays "7 of 7" '24\n27\n7\n203\n199\n'
+check_fixture arrays "10 of 10" '24\n27\n7\n203\n199\nac2\nxz\n'
+# By-reference array elements and arrays (D1084): `a[i]` as an `out`/`inout` argument, an `out`/`inout` parameter of an array type.
+check_fixture arrayrefs "11 of 11" '116\nxy!\n33\n1018\n71\n'
+# Compound assignment to a field, an element of a typed array and a `String` (D1086).
+check_fixture compound "4 of 4" '10\n10000000004\nx!4\n29\nab3\n'
+# `Set` values: `newSet`, `setAdd`, `setContains`, `setRemove`, `setSize` (D1099).
+check_fixture sets "10 of 10" '4\ntrue\nfalse\ntrue\nfalse\n3\n2\ntrue\n'
+# `for` over a `Set` (D1101).
+check_fixture setloops "6 of 6" '27\n20\n5\n'
+# Widening a `Byte` to `Int` and `UInt`, and a `UInt` to `ULong` (D1100).
+check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
+# `Byte` arithmetic, comparisons, compound assignment and `toString` (D1102).
+check_fixture bytes "5 of 5" '450\n27\n20\n249\n150\n250\n'
+# An opaque type of the package: construction and a field read through `$name()` (D1113).
+check_fixture opaques "5 of 5" '7\nb=4\n250\n'
+# A function that returns `Never` and calls of one in a branch (D1114).
+check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
 check_fixture unitlocals "3 of 3" '0\n3\n'
+check_fallbacks unitcapture '1\n' 'a captured local with no slot'
+# A generic function of another package called with concrete types, and `mapGet` (D1082).
+check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
+# `==` and `!=` of two host values (D1082).
+check_fixture hosteq "3 of 3" 'true\nfalse\ntrue\n'
 # Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).
 check_fixture unsignedrange "4 of 4" 'tiny\nlow\nhigh\ntiny\nlow\nhigh\n4000000000\n'
 # Tuples, `implies` and `??` (D1053).
 check_fixture tuples "8 of 8" 'zero:a\n7b\n42\n7\n-1\ntrue\nfalse\ntrue\nnone\ntrue\n'
 # Host members with `Char` and `Byte` values and host constants (D1051).
 check_fixture hostmembers "8 of 8" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n200\n'
+# An interface and an enum of another package (D993): `HttpClient` and `HttpMethod` as parameters and results.
+check_fixture kinds "3 of 3" 'get\n'
 # Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.

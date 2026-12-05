@@ -15235,6 +15235,7 @@ func lowerStmtsExprFromMsil(
     lowerBlockMsil(cctx, fctx, insns, deferBody)
     return MVoid
   }
+  rejectAwaitInDeferMsil(fctx, deferBody)
   val tryStartL = freshLabelMsil(fctx)
   val afterL = freshLabelMsil(fctx)
   insns.add(MLabel(id = tryStartL))
@@ -27299,6 +27300,17 @@ pub func lowerBlockMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
 // exception, on `return` via the function epilogue's `leave` (D-progress-373),
 // and on `break`/`continue` via their `leave` lowering (D-progress-371).
 // Multiple defers nest, giving reverse-declaration execution order.  #1477.
+// A deferred block that awaits, in an async function's state machine, cannot be a `finally` handler: the CLR cannot suspend
+// inside one.  Only the TIR lowering (docs/70 phase 4c, D1089) runs it outside the protected region; without it the
+// program would load as invalid IL, so refuse with the reason (#9502).
+func rejectAwaitInDeferMsil(fctx: in FuncCtx, deferBody: in Block): Unit {
+  if fctx.phaseBCtx.count > 0 and blockContainsAwaitMsil(deferBody) {
+    panic(
+      "an `await` in a `defer` block of an async function is lowered only from TIR; build with `--via-tir` (docs/70 phase 4c, #9502)"
+    )
+  }
+}
+
 func lowerStmtsFromMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -27318,6 +27330,7 @@ func lowerStmtsFromMsil(
         }
         val restBlock = Block(statements = rest, span = stmts[i].span)
         val noCatches: List[CatchClause] = newList()
+        rejectAwaitInDeferMsil(fctx, deferBody)
         lowerTryCatchMsil(cctx, fctx, insns, restBlock, noCatches, Some(value = deferBody))
         return
       }
@@ -33315,6 +33328,9 @@ func collectAwaitTypesStmtPB(
       }
     }
     case SExpr(e) -> collectAwaitTypesExprPB(cctx, pkgName, e, acc, spawnNms, spawnTys, localNms, localTys)
+    // A deferred block's awaits suspend the state machine too (D1089: lowered from TIR only); counting them keeps the
+    // pre-scan's field and label counts equal to what that lowering emits.
+    case SDefer(b) -> collectAwaitTypesBlockPB(cctx, pkgName, b, acc, spawnNms, spawnTys, localNms, localTys)
     case SReturn(valOpt) -> match valOpt {
       case Some(e) -> collectAwaitTypesExprPB(
         cctx,
@@ -34092,7 +34108,9 @@ func countSpillsStmt(stmt: in Statement): Int {
     case SFor(_, _, i, b) -> countSpillsExpr(i) + countSpillsBlock(b)
     case SLoop(_, b) -> countSpillsBlock(b)
     case SScope(_, b) -> countSpillsBlock(b)
-    case SDefer(b) -> countSpillsBlock(b)
+    // A deferred block that awaits runs after its region (D1089): the TIR lowering keeps the way the region was left, the
+    // pending exception and a stashed return value in three more fields.
+    case SDefer(b) -> countSpillsBlock(b) + (if blockContainsAwaitMsil(b) { 3 } else { 0 })
     case STry(b, catches, finally_) -> {
       var n = countSpillsBlock(b)
       var ci = 0
@@ -34681,6 +34699,100 @@ func emitPhaseBAwait(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn
   emitGetResultCallPB(cctx, insns, awTy)
 }
 
+/// The MemberRef row of `AsyncTaskMethodBuilder[<retTy>].AwaitUnsafeOnCompleted` for a state machine whose result is `retTy`.
+func atmbAwaitMrRowMsil(cctx: in CodegenCtx, retTy: in MsilType, isVoid: in Bool): Int {
+  if isVoid {
+    cctx.tokAtmbAwaitUnsafeMr
+  } else {
+    val awTsArgs: List[MsilType] = newList()
+    awTsArgs.add(retTy)
+    val awTaKey = msilTypeKey(retTy)
+    val awTsKey = "atmb1_ts_" + awTaKey
+    val awTsRow = ctxAddGenericInstTypeSpec(cctx.lctx, awTsKey, tdrTypeRef(cctx.trAtmb1), awTsArgs, true)
+    val awSig = buildAwaitUnsafeOnCompletedOpenSig()
+    val awMrKey = "atmb1_await_unsafe_mr_" + awTaKey
+    ctxAddMemberRefForTypeSpec(cctx.lctx, awTsRow, "AwaitUnsafeOnCompleted", awMrKey, awSig)
+  }
+}
+
+/// The `initobj` token that zeroes a resumed awaiter field of a task whose result type is `resT`.
+func awaiterInitobjTokenMsil(cctx: in CodegenCtx, resT: in MsilType): Int {
+  if resT == MVoid {
+    0x01000000 + cctx.trTaskAwaiter
+  } else {
+    val awTsArgs: List[MsilType] = newList()
+    awTsArgs.add(resT)
+    val awTsKey = "taskaw1_ts_" + msilTypeKey(resT)
+    val awTsRow = ctxAddGenericInstTypeSpec(cctx.lctx, awTsKey, tdrTypeRef(cctx.trTaskAwaiter1), awTsArgs, true)
+    0x1B000000 + awTsRow
+  }
+}
+
+/// The MoveNext body of `decl` lowered from the package's TIR (docs/70 phase 4c, D1087), when the TIR covers it and the state
+/// machine it needs fits in the field count Pass 1 predicted for the class (`baseFields` are the fields it already has).
+func tirTryAsyncMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  smFqn: in String,
+  retTy: in MsilType,
+  atmbMrRow: in Int,
+  normalDone: in Int,
+  suspendLeave: in Int,
+  baseFields: in Int,
+): Option[TirLower.TirAsyncBody] {
+  if not TirLower.viaTirRequested() {
+    return None
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> None
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val paramTys: List[MsilType] = newList()
+      for p in decl.params {
+        paramTys.add(typeExprToMsilCtx(cctx, p.ty, pkgName))
+      }
+      val aenv = TirLower.TirAsyncEnv(
+        smFqn = smFqn,
+        labelBase = 1000,
+        normalDone = normalDone,
+        suspendLeave = suspendLeave,
+        retTy = retTy,
+        paramTys = paramTys,
+        isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+        awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+        taskResultTy = { t: MsilType -> taskResultType(t) },
+        emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
+        emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
+        emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
+        awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
+        awaitUnsafe = { t: MsilType ->
+          MCallAwaitUnsafeOnCompleted(smFqn = smFqn, atmbMrRow = atmbMrRow, awaiterMsilTy = t)
+        }
+      )
+      match TirLower.tirTryAsync(unit, env, decl.name, decl.params.count, aenv) {
+        case None -> None
+        case Some(body) -> {
+          val predKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
+          match mapGet(cctx.smFieldCountPredictions, predKey) {
+            case Some(predicted) -> if baseFields + body.fields.count > predicted {
+              TirLower.tirNoteAsyncFallback(unit, decl.name, "more state-machine fields than Pass 1 predicted")
+              None
+            } else {
+              TirLower.tirCountAsyncLowered(unit, decl.name)
+              Some(value = body)
+            }
+            case None -> {
+              TirLower.tirCountAsyncLowered(unit, decl.name)
+              Some(value = body)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 // ── Phase B.1: IAsyncStateMachine synthesis with real `await` suspension ─────
 //
 // Emits a sealed class SM with:
@@ -34766,15 +34878,7 @@ func synthesizeAsyncSmPhaseBMsil(
     smPi = smPi + 1
   }
 
-  // Awaiter fields __aw0 .. __awM-1
   val awaiterFieldNames: List[String] = newList()
-  var awi = 0
-  while awi < awCount {
-    val awName = "__aw" + toString(awi)
-    awaiterFieldNames.add(awName)
-    smFields.add(MField(flags = FDA_PUBLIC, name = awName, fieldType = awaiterTypes[awi]))
-    awi = awi + 1
-  }
 
   // ── MoveNext() ────────────────────────────────────────────────────────────
   val mnInsns: List[MInsn] = newList()
@@ -34816,27 +34920,7 @@ func synthesizeAsyncSmPhaseBMsil(
   // Epilogue for nested-try returns inside the body (points to normalDoneL)
   mnFctx.epilogueLabel = normalDoneL
 
-  // Build the AwaitUnsafeOnCompleted MemberRef for this SM's ATMB type.
-  // For void: use the pre-built ATMB void row.
-  // For non-void: the CLR requires the MemberRef parent to be a TypeSpec
-  // (closed instantiation ATMB`1<retTy>), not an open TypeRef — ECMA-335
-  // §II.22.25 row 13.  The open-TypeRef row stored in cctx.tokAtmb1AwaitUnsafeMr
-  // causes a TypeLoadException at runtime.
-  val atmbMrRowForAwait = if isVoid {
-    cctx.tokAtmbAwaitUnsafeMr
-  } else {
-    val awTsArgs: List[MsilType] = newList()
-    awTsArgs.add(retTy)
-    val awTaKey = msilTypeKey(retTy)
-    // Use the canonical "atmb1_ts_" prefix so ctxAddTypeSpec deduplicates against
-    // the same key used by SetResult / SetException / Start / get_Task; a distinct
-    // "await_"-prefixed key produced a redundant TypeSpec row for the same type.
-    val awTsKey = "atmb1_ts_" + awTaKey
-    val awTsRow = ctxAddGenericInstTypeSpec(cctx.lctx, awTsKey, tdrTypeRef(cctx.trAtmb1), awTsArgs, true)
-    val awSig = buildAwaitUnsafeOnCompletedOpenSig()
-    val awMrKey = "atmb1_await_unsafe_mr_" + awTaKey
-    ctxAddMemberRefForTypeSpec(cctx.lctx, awTsRow, "AwaitUnsafeOnCompleted", awMrKey, awSig)
-  }
+  val atmbMrRowForAwait = atmbAwaitMrRowMsil(cctx, retTy, isVoid)
 
   // Install the PhaseBCtx singleton in mnFctx
   val pbCtx = PhaseBCtx(
@@ -34857,10 +34941,43 @@ func synthesizeAsyncSmPhaseBMsil(
   )
   mnFctx.phaseBCtx.add(pbCtx)
 
+  // The MoveNext body from the package's TIR, when it covers the function and the fields it needs fit what Pass 1 predicted
+  // (docs/70 phase 4c, D1087); the awaiter fields are then its own and the AST pre-scan's are not created.
+  val tirAsync = tirTryAsyncMsil(
+    cctx,
+    decl,
+    pkgName,
+    smFqn,
+    retTy,
+    atmbMrRowForAwait,
+    normalDoneL,
+    afterTryL,
+    smFields.count
+  )
+  var tirResultLocal = -1
+  match tirAsync {
+    case Some(tb) -> {
+      for f in tb.fields {
+        smFields.add(MField(flags = FDA_PUBLIC, name = f.name, fieldType = f.ty))
+      }
+      tirResultLocal = tb.resultLocal
+    }
+    case None -> {
+      var awi = 0
+      while awi < awCount {
+        val awName = "__aw" + toString(awi)
+        awaiterFieldNames.add(awName)
+        smFields.add(MField(flags = FDA_PUBLIC, name = awName, fieldType = awaiterTypes[awi]))
+        awi = awi + 1
+      }
+    }
+  }
+
   // Pre-allocate result slot for non-void (must exist before body lowering
   // so patched returns can reference it).
   var rSlot = -1
-  if not isVoid {
+  val tirTaken = match tirAsync { case Some(_) -> true; case None -> false }
+  if not isVoid and not tirTaken {
     rSlot = allocSlotMsil(mnFctx, "__sm_result", retTy)
     // Protected-region returns (`return` inside try/catch/finally) `leave` to
     // normalDoneL after stashing into retvalSlot; route that into the same slot
@@ -34870,7 +34987,7 @@ func synthesizeAsyncSmPhaseBMsil(
 
   // ── Preamble: load user params from SM fields into local slots ────────────
   var mpre = 0
-  while mpre < decl.params.count {
+  while mpre < decl.params.count and not tirTaken {
     val p = decl.params[mpre]
     val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
     val pSlot = allocSlotMsil(mnFctx, p.name, pTy)
@@ -34899,64 +35016,83 @@ func synthesizeAsyncSmPhaseBMsil(
   mnInsns.add(MLabel(id = bodyStartL))
 
   // ── Lower user body ───────────────────────────────────────────────────────
-  match decl.body {
-    case Some(body) -> {
-      match body {
-        case FBBlock(block) -> {
-          if not isVoid {
-            val bodyInsns: List[MInsn] = newList()
-            pushCollExpect(mnFctx, retTy)
-            val trailTy = lowerBlockExprMsil(cctx, mnFctx, bodyInsns, block)
-            popCollExpect(mnFctx)
-            // Patch MRet → [stloc rSlot; br normalDoneL]
-            var lastWasPatchedRet = false
-            var pbi = 0
-            while pbi < bodyInsns.count {
-              match bodyInsns[pbi] {
-                case MRet -> {
-                  mnInsns.add(MStloc(slot = rSlot - 1))
-                  mnInsns.add(MBr(label = normalDoneL))
-                  lastWasPatchedRet = true
-                }
-                case _ -> {
-                  mnInsns.add(bodyInsns[pbi])
-                  lastWasPatchedRet = false
-                }
-              }
-              pbi = pbi + 1
+  match tirAsync {
+    case Some(tb) -> {
+      // A `ret` of the TIR body completes the state machine: the value goes to the result local, as it does below.
+      for ins in tb.insns {
+        match ins {
+          case MRet -> {
+            if not isVoid {
+              mnInsns.add(MStloc(slot = tb.resultLocal))
             }
-            if not lastWasPatchedRet {
-              coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, trailTy, retTy)
-              mnInsns.add(MStloc(slot = rSlot - 1))
-            }
-          } else {
-            val bodyInsns2: List[MInsn] = newList()
-            lowerBlockMsil(cctx, mnFctx, bodyInsns2, block)
-            var pbi2 = 0
-            while pbi2 < bodyInsns2.count {
-              match bodyInsns2[pbi2] {
-                case MRet -> mnInsns.add(MBr(label = normalDoneL))
-                case _ -> mnInsns.add(bodyInsns2[pbi2])
-              }
-              pbi2 = pbi2 + 1
-            }
+            mnInsns.add(MBr(label = normalDoneL))
           }
-        }
-        case FBExpr(e) -> {
-          if not isVoid {
-            pushCollExpect(mnFctx, retTy)
-            val eTy = lowerExprMsil(cctx, mnFctx, mnInsns, e)
-            popCollExpect(mnFctx)
-            coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, eTy, retTy)
-            mnInsns.add(MStloc(slot = rSlot - 1))
-          } else {
-            lowerExprMsil(cctx, mnFctx, mnInsns, e)
-            mnInsns.add(MPop)
-          }
+          case _ -> mnInsns.add(ins)
         }
       }
     }
-    case None -> {
+    case None -> ()
+  }
+  if not tirTaken {
+    match decl.body {
+      case Some(body) -> {
+        match body {
+          case FBBlock(block) -> {
+            if not isVoid {
+              val bodyInsns: List[MInsn] = newList()
+              pushCollExpect(mnFctx, retTy)
+              val trailTy = lowerBlockExprMsil(cctx, mnFctx, bodyInsns, block)
+              popCollExpect(mnFctx)
+              // Patch MRet → [stloc rSlot; br normalDoneL]
+              var lastWasPatchedRet = false
+              var pbi = 0
+              while pbi < bodyInsns.count {
+                match bodyInsns[pbi] {
+                  case MRet -> {
+                    mnInsns.add(MStloc(slot = rSlot - 1))
+                    mnInsns.add(MBr(label = normalDoneL))
+                    lastWasPatchedRet = true
+                  }
+                  case _ -> {
+                    mnInsns.add(bodyInsns[pbi])
+                    lastWasPatchedRet = false
+                  }
+                }
+                pbi = pbi + 1
+              }
+              if not lastWasPatchedRet {
+                coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, trailTy, retTy)
+                mnInsns.add(MStloc(slot = rSlot - 1))
+              }
+            } else {
+              val bodyInsns2: List[MInsn] = newList()
+              lowerBlockMsil(cctx, mnFctx, bodyInsns2, block)
+              var pbi2 = 0
+              while pbi2 < bodyInsns2.count {
+                match bodyInsns2[pbi2] {
+                  case MRet -> mnInsns.add(MBr(label = normalDoneL))
+                  case _ -> mnInsns.add(bodyInsns2[pbi2])
+                }
+                pbi2 = pbi2 + 1
+              }
+            }
+          }
+          case FBExpr(e) -> {
+            if not isVoid {
+              pushCollExpect(mnFctx, retTy)
+              val eTy = lowerExprMsil(cctx, mnFctx, mnInsns, e)
+              popCollExpect(mnFctx)
+              coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, eTy, retTy)
+              mnInsns.add(MStloc(slot = rSlot - 1))
+            } else {
+              lowerExprMsil(cctx, mnFctx, mnInsns, e)
+              mnInsns.add(MPop)
+            }
+          }
+        }
+      }
+      case None -> {
+      }
     }
   }
 
@@ -34967,12 +35103,20 @@ func synthesizeAsyncSmPhaseBMsil(
   // set to a CONSUMED index at run time, so these targets are unreachable;
   // falling through them lands on the normal-completion epilogue.
   var unusedRl = pbCtx.nextAwaitIndex.count
-  while unusedRl < resumeLabels.count {
+  while unusedRl < resumeLabels.count and not tirTaken {
     mnInsns.add(MLabel(id = resumeLabels[unusedRl]))
     unusedRl = unusedRl + 1
   }
+  match tirAsync {
+    case Some(tb) -> {
+      for rl in tb.dispatchLabels {
+        outerAwaitTargets.add(rl)
+      }
+    }
+    case None -> ()
+  }
   var oat = 0
-  while oat < resumeLabels.count {
+  while oat < resumeLabels.count and not tirTaken {
     if oat < pbCtx.dispatchTargets.count {
       outerAwaitTargets.add(pbCtx.dispatchTargets[oat])
     } else {
@@ -34989,7 +35133,7 @@ func synthesizeAsyncSmPhaseBMsil(
   mnInsns.add(MLdarg(slot = 0))
   mnInsns.add(MLdfldaByName(ownerFqn = smFqn, fieldName = "__builder"))
   if not isVoid {
-    mnInsns.add(MLdloc(slot = rSlot - 1))
+    mnInsns.add(MLdloc(slot = if tirTaken { tirResultLocal } else { rSlot - 1 }))
     val taKey = msilTypeKey(retTy)
     val tsArgsB: List[MsilType] = newList()
     tsArgsB.add(retTy)
@@ -35017,14 +35161,25 @@ func synthesizeAsyncSmPhaseBMsil(
   // declaration matches what the CLR pushes on the catch stack and the IL
   // verifier sees a type-correct load before the SetException(Exception) call.
   val exTy = MClassRef(typeRefCode = tdrTypeRef(cctx.trException), clrFqn = "System.Exception")
-  val exSlot = allocSlotMsil(mnFctx, "__sm_ex", exTy)
-  mnInsns.add(MStloc(slot = exSlot - 1))
+  // The exception local is the next one of whichever locals list the MoveNext ends up with.
+  var exLocal = -1
+  match tirAsync {
+    case Some(tb) -> {
+      tb.locals.add(exTy)
+      exLocal = tb.locals.count - 1
+    }
+    case None -> {
+      val exSlot = allocSlotMsil(mnFctx, "__sm_ex", exTy)
+      exLocal = exSlot - 1
+    }
+  }
+  mnInsns.add(MStloc(slot = exLocal))
   mnInsns.add(MLdarg(slot = 0))
   mnInsns.add(MLdcI4(v = -2))
   mnInsns.add(MStfldByName(ownerFqn = smFqn, fieldName = "__state"))
   mnInsns.add(MLdarg(slot = 0))
   mnInsns.add(MLdfldaByName(ownerFqn = smFqn, fieldName = "__builder"))
-  mnInsns.add(MLdloc(slot = exSlot - 1))
+  mnInsns.add(MLdloc(slot = exLocal))
   // SetException signature: (Exception): void
   val seParam = MClassRef(typeRefCode = tdrTypeRef(cctx.trException), clrFqn = "System.Exception")
   val seArgList: List[MsilType] = newList()
@@ -35069,7 +35224,7 @@ func synthesizeAsyncSmPhaseBMsil(
     ret = MVoid,
     insns = mnInsns,
     maxStack = computeMaxStackMsil(mnInsns),
-    locals = mnFctx.locals
+    locals = match tirAsync { case Some(tb) -> tb.locals; case None -> mnFctx.locals }
   )
 
   // ── SetStateMachine() stub (identical to Phase B.0) ───────────────────────
@@ -35353,6 +35508,88 @@ func genStmtKindNameMsil(st: in Statement): String {
   }
 }
 
+// The MoveNext body of an async generator from the package's TIR (docs/70 phase 4c, D1091), or `None` (counted with its reason)
+// when the switch is off, the TIR does not cover it, or the fields its hoisted locals need exceed Pass 1's prediction.
+func tirTryGeneratorMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  genFqn: in String,
+  normalDone: in Int,
+  suspendLeave: in Int,
+  elemTy: in MsilType,
+  tokTcsSetResult: in Int,
+  tsTcsBoolToken: in Int,
+  tick: in Int,
+): Option[TirLower.TirAsyncBody] {
+  if not TirLower.viaTirRequested() {
+    return None
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> None
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val paramTys: List[MsilType] = newList()
+      for p in decl.params {
+        paramTys.add(typeExprToMsilCtx(cctx, p.ty, pkgName))
+      }
+      val genEnv = TirLower.TirGenEnv(
+        box = { insns: List[MInsn], t: MsilType -> boxIfNeededMsil(cctx, insns, t) },
+        completeYield = { insns: List[MInsn] ->
+          insns.add(MLdarg(slot = 0))
+          insns.add(MLdfldByName(ownerFqn = genFqn, fieldName = "_tcs"))
+          insns.add(MCastclass(typeToken = tsTcsBoolToken))
+          insns.add(MLdcI4(v = 1))
+          insns.add(MCallvirt(methodToken = tokTcsSetResult))
+        }
+      )
+      val aenv = TirLower.TirAsyncEnv(
+        smFqn = genFqn,
+        labelBase = 1000,
+        normalDone = normalDone,
+        suspendLeave = suspendLeave,
+        retTy = elemTy,
+        paramTys = paramTys,
+        isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+        awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+        taskResultTy = { t: MsilType -> taskResultType(t) },
+        emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
+        emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
+        emitGetResult = { insns: List[MInsn], t: MsilType ->
+          val rt = emitGetResultCallPB(cctx, insns, t)
+          ()
+        },
+        awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
+        // A generator suspends only at a `yield`; its awaits block.
+        awaitUnsafe = { t: MsilType -> MPop },
+        gen = Some(value = genEnv)
+      )
+      match TirLower.tirTryGenerator(unit, env, decl.name, decl.params.count, aenv) {
+        case None -> None
+        case Some(body) -> {
+          // The class gets a field for the four fixed members, each parameter and each hoisted local (and the exception
+          // the completion handler stores).
+          val hoisted: Map[Int, Bool] = newMap()
+          for ins in body.insns {
+            val sl = match ins { case MLdloc(s) -> s; case MStloc(s) -> s; case _ -> -1 }
+            if sl >= decl.params.count {
+              hoisted.add(sl, true)
+            }
+          }
+          val needed = 4 + decl.params.count + mapKeys(hoisted).count + 1
+          if tick < cctx.genFieldCountPredictions.count and needed > cctx.genFieldCountPredictions[tick] {
+            TirLower.tirNoteAsyncFallback(unit, decl.name, "more generator fields than Pass 1 predicted")
+            None
+          } else {
+            TirLower.tirCountAsyncLowered(unit, decl.name)
+            Some(value = body)
+          }
+        }
+      }
+    }
+  }
+}
+
 func synthesizeGeneratorMsil(
   cctx: in CodegenCtx,
   decl: in FunctionDecl,
@@ -35607,12 +35844,42 @@ func synthesizeGeneratorMsil(
   )
   mnFctx.lazyGenCtx.add(lgCtx)
 
-  // Preamble: load user params from fields into local slots (before the try).
+  // The body from the package's TIR, when it covers the generator and its hoisted locals fit what Pass 1 predicted (D1091).
+  val tirGen = tirTryGeneratorMsil(
+    cctx,
+    decl,
+    pkgName,
+    genFqn,
+    normalDoneL,
+    afterTryL,
+    lgCtx.elemTy,
+    tokTcsSetResult,
+    tsTcsBoolToken,
+    tick
+  )
+  val tirGenTaken = match tirGen { case Some(_) -> true; case None -> false }
+
+  // Preamble: load user params from fields into local slots (before the try).  The locals of a TIR body are allocated as they
+  // are numbered there, the parameters first.
+  match tirGen {
+    case Some(tb) -> {
+      var tli = 0
+      while tli < tb.locals.count {
+        val tSlot = allocSlotMsil(mnFctx, "__tirg_" + toString(tli), tb.locals[tli])
+        tli = tli + 1
+      }
+      resumeLabels.clear()
+      for rl in tb.resumeLabels {
+        resumeLabels.add(rl)
+      }
+    }
+    case None -> ()
+  }
   var mpre = 0
   while mpre < decl.params.count {
     val p = decl.params[mpre]
     val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
-    val pSlot = allocSlotMsil(mnFctx, p.name, pTy)
+    val pSlot = if tirGenTaken { mpre + 1 } else { allocSlotMsil(mnFctx, p.name, pTy) }
     mnInsns.add(MLdarg(slot = 0))
     mnInsns.add(MLdfldByName(ownerFqn = genFqn, fieldName = "__p" + toString(mpre)))
     mnInsns.add(MStloc(slot = pSlot - 1))
@@ -35642,23 +35909,44 @@ func synthesizeGeneratorMsil(
   mnInsns.add(MLabel(id = bodyStartL))
 
   // Lower user body.
-  match decl.body {
-    case Some(body) -> {
-      match body {
-        case FBBlock(block) -> {
-          lowerBlockMsil(cctx, mnFctx, mnInsns, block)
-        }
-        case FBExpr(e) -> {
-          lowerExprMsil(cctx, mnFctx, mnInsns, e)
-          mnInsns.add(MPop)
+  match tirGen {
+    case Some(tb) -> {
+      // A `ret` of the TIR body ends the sequence.
+      for ins in tb.insns {
+        match ins {
+          case MRet -> mnInsns.add(MBr(label = normalDoneL))
+          case _ -> mnInsns.add(ins)
         }
       }
     }
     case None -> {
+      match decl.body {
+        case Some(body) -> {
+          match body {
+            case FBBlock(block) -> {
+              lowerBlockMsil(cctx, mnFctx, mnInsns, block)
+            }
+            case FBExpr(e) -> {
+              lowerExprMsil(cctx, mnFctx, mnInsns, e)
+              mnInsns.add(MPop)
+            }
+          }
+        }
+        case None -> {
+        }
+      }
     }
   }
 
-  if lgCtx.dispatchTargets.count != yieldCount {
+  match tirGen {
+    case Some(tb) -> {
+      for dl in tb.dispatchLabels {
+        lgCtx.dispatchTargets.add(dl)
+      }
+    }
+    case None -> ()
+  }
+  if not tirGenTaken and lgCtx.dispatchTargets.count != yieldCount {
     panic(
       "synthesizeGeneratorMsil: '" + genFqn + "' lowered " + toString(lgCtx.dispatchTargets.count) +
         " yields but countYieldsInFuncBody counted " +
@@ -36854,6 +37142,51 @@ func emitFreeHandleMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
 /// The TIR lowering's linkage table for `pkgName` (docs/70 section 9.5, D961), built once from the registries
 /// `addPackageTokens` filled: a function of the unit that no other function of the unit shares its name and arity with
 /// is callable by the token and signature registered under `<pkg>.<name>/<arity>`.
+/// The TypeSpec of `T[]` for each element type of a slice array the TIR lowering lowers, in the order `Int`, `Long`, `Double`,
+/// `Float`, `Bool`, `Char`, `Byte`, `String`.
+func sliceArraySpecTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val elems: List[MsilType] = newList()
+  elems.add(MInt)
+  elems.add(MLong)
+  elems.add(MDouble)
+  elems.add(MFloat)
+  elems.add(MBool)
+  elems.add(MChar)
+  elems.add(MByte)
+  elems.add(MString)
+  val toks: List[Int] = newList()
+  for e in elems {
+    match sliceArraySpecTokenOpt(cctx, e) {
+      case Some(t) -> toks.add(t)
+      case None -> toks.add(0)
+    }
+  }
+  toks
+}
+
+/// `Func`N+1::Invoke` of the erased delegate for each parameter count 0 to 6, for the TIR lowering of a call through a function value.
+func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  var n = 0
+  while n <= 6 {
+    toks.add(buildFuncNInvokeTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
+/// `Action`N::Invoke` of the erased delegate for each parameter count 0 to 6.
+func actionInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  toks.add(cctx.tokActionInvoke)
+  var n = 1
+  while n <= 6 {
+    toks.add(buildActionNInvokeTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
   match mapGet(cctx.tirEnvs, pkgName) {
     case Some(env) -> env
@@ -37283,7 +37616,21 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringTrimStart = cctx.tokStringTrimStart,
           stringTrimEnd = cctx.tokStringTrimEnd,
           stringToLower = cctx.tokStringToLower,
-          stringToUpper = cctx.tokStringToUpper
+          stringToUpper = cctx.tokStringToUpper,
+          elemInt = 0x01000000 + cctx.trInt32,
+          elemLong = 0x01000000 + cctx.trInt64,
+          elemDouble = 0x01000000 + cctx.trDouble,
+          elemFloat = 0x01000000 + cctx.trSingle,
+          elemBool = 0x01000000 + cctx.trBoolean,
+          elemChar = 0x01000000 + cctx.trChar,
+          elemByte = 0x01000000 + cctx.trByte,
+          elemString = 0x01000000 + cctx.trString,
+          ilistCast = cctx.tokIListCast,
+          icollGetCount = cctx.tokICollGetCount,
+          ilistGetItem = cctx.tokIListGetItem,
+          arraySpecs = sliceArraySpecTokensMsil(cctx),
+          funcInvoke = funcInvokeTokensMsil(cctx),
+          actionInvoke = actionInvokeTokensMsil(cctx)
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
@@ -37296,6 +37643,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        tasks = Some(
+          value = TirLower.TirTaskEnv(
+            isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+            awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+            taskResultTy = { t: MsilType -> taskResultType(t) },
+            taskOf = { t: MsilType -> taskOfResultMsil(cctx, t) },
+            emitGetAwaiter = { insns: List[MInsn], t: MsilType ->
+              emitGetAwaiterCallPB(cctx, insns, t)
+            },
+            emitGetResult = { insns: List[MInsn], t: MsilType ->
+              val rt = emitGetResultCallPB(cctx, insns, t);
+              ()
+            },
+            wrapResolved = { insns: List[MInsn], t: MsilType ->
+              wrapResolvedAsTaskMsil(cctx, insns, t)
+            }
+          )
+        ),
         optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         externOf = { id: Int ->
@@ -37881,6 +38246,8 @@ pub func tirInstancesMsil(
   var again = true
   while again {
     again = false
+    // The first row after every row the packages' own `addPackageTokens` reserved: the instances class is appended after
+    // the last package's items and before the closure classes, so nothing is emitted between and no row drifts.
     val base = cctx.nextMethodDefRow.count + 1
     for e in mapKeys(envs) {
       match mapGet(envs, e) {
