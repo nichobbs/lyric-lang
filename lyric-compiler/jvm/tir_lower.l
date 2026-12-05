@@ -99,6 +99,8 @@ pub record TirLookups {
   /// A member of a host class by the class's dotted name, the member's name, its kind (0 static method, 1 instance method,
   /// 2 constructor) and the JVM types of the arguments after the receiver: the overload the metadata gives.
   hostMember: (String, String, Int, List[JvmType]) -> Option[TirHostMember]
+  /// The JVM type of a field of a `config { }` block of the unit's package, by `<block>/<field>`: a `getstatic` of the block's class.
+  configField: (String) -> Option[JvmType]
   /// A public field of a host class by the class's dotted name and the field's name, looked up on the class and its superclasses.
   hostField: (String, String) -> Option[TirHostField]
   /// The adapter class that makes a Lyric lambda an instance of a host functional interface (a binary class name), as a closure
@@ -118,6 +120,7 @@ pub func noTirLookups(): TirLookups {
     isEnum = { k: String -> false },
     isInterface = { k: String -> false },
     hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None },
+    configField = { k: String -> None },
     hostField = { cls: String, name: String -> None },
     hostSamAdapter = { cls: String -> None }
   )
@@ -3162,7 +3165,8 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
 }
 
 /// The element type of a host collection a `for` loop iterates with its `Iterator`: a `Set[T]` (`HashSet`), the key view of a
-/// `Map[K, V]` (`java.util.Set`, K) and its value view (`java.util.Collection`, V).
+/// `Map[K, V]` (`java.util.Set`, K, or a `ConcurrentHashMap`'s `KeySetView`), its value view (`java.util.Collection`, V) and a host
+/// `java.util.List`.
 func iterableElemOf(t: in Ty): Option[Ty] {
   match t {
     case TExtern(h) -> {
@@ -3170,6 +3174,10 @@ func iterableElemOf(t: in Ty): Option[Ty] {
       if cls == "java/util/HashSet" and h.args.count == 1 {
         Some(value = h.args[0])
       } else if cls == "java/util/Set" and h.args.count == 2 {
+        Some(value = h.args[0])
+      } else if cls == "java/util/List" and h.args.count == 1 {
+        Some(value = h.args[0])
+      } else if cls == "java/util/concurrent/ConcurrentHashMap$KeySetView" and h.args.count == 2 {
         Some(value = h.args[0])
       } else if cls == "java/util/Collection" and h.args.count == 2 {
         Some(value = h.args[1])
@@ -3662,6 +3670,28 @@ func lowerBitBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 }
 
 func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in Ty): Unit {
+  // `hashCode(x)`, which `@derive(Hash)` writes for every field: the value boxed, then `Object.hashCode()` dispatched virtually so a
+  // record's own override is the one that runs.
+  if name == "hashCode" and vals.count == 1 {
+    lowerBoxed(c, vals[0])
+    emit(c, LInvokevirtual(owner = "java/lang/Object", name = "hashCode", params = newList(), ret = JInt))
+    return
+  }
+  // `Byte.wrappingAdd`, `wrappingSub` and `wrappingMul` wrap modulo 256 whatever the build profile (D163): the plain `int`
+  // operator on the unsigned operands, masked to the low eight bits.
+  if (name == "Byte.wrappingAdd" or name == "Byte.wrappingSub" or name == "Byte.wrappingMul") and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    maskUnsignedByte(c)
+    lowerExpr(c, vals[1])
+    maskUnsignedByte(c)
+    lowerArith(
+      c,
+      TPInt,
+      if name == "Byte.wrappingAdd" { IoAdd } else if name == "Byte.wrappingSub" { IoSub } else { IoMul }
+    )
+    maskUnsignedByte(c)
+    return
+  }
   // A slice's `.toArray()` is the identity (docs/01 section 2.7).
   if name == "slice.toArray" and vals.count == 1 {
     lowerExpr(c, vals[0])
@@ -3793,11 +3823,15 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     return
   }
   // The checked narrowings to `Char` (D-progress-1006): the value must be a scalar value of the BMP.
-  if (name == "Int.toChar" or name == "Long.toChar" or name == "Double.toChar") and vals.count == 1 {
+  if (name == "Int.toChar" or name == "Long.toChar" or name == "Double.toChar" or name == "Float.toChar") and vals.count == 1 {
     lowerExpr(c, vals[0])
-    val isD = name == "Double.toChar"
+    val isD = name == "Double.toChar" or name == "Float.toChar"
     if name == "Int.toChar" {
       emit(c, LI2l)
+    }
+    // A `Float` is range checked as the `Double` it widens to exactly.
+    if name == "Float.toChar" {
+      emit(c, LF2d)
     }
     val helper = if isD { "__lyricToCharD" } else { "__lyricToChar" }
     markHelper(c, helper)
@@ -5472,12 +5506,49 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
     }
     case None -> ()
   }
+  match configFieldOf(c, sym) {
+    case Some((cls, name, t)) -> {
+      emit(c, LGetstatic(owner = cls, name = name, t = t))
+      maskIfByte(c, t)
+      return
+    }
+    case None -> ()
+  }
   match globalOf(c, sym, "a global read") {
     case Some((name, t)) -> {
       emit(c, LGetstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
       maskIfByte(c, t)
     }
     case None -> ()
+  }
+}
+
+/// A field of a `config { }` block of the unit's package as the class of the block, the field's name and its JVM type, from the key
+/// `Pkg::Block::field`: the code generator emits one class per block with a static field per config field (#3228).
+func configFieldOf(c: in LCtx, sym: in SymbolId): Option[(String, String, JvmType)] {
+  match keyOfSym(c.env, sym) {
+    case None -> None
+    case Some(key) -> match Str.indexOf(key, "::") {
+      case None -> None
+      case Some(sep) -> {
+        val rest = Str.substring(key, sep + 2)
+        match Str.indexOf(rest, "::") {
+          case None -> None
+          case Some(sep2) -> {
+            val block = Str.substring(rest, 0, sep2)
+            val field = Str.substring(rest, sep2 + 2)
+            if Str.substring(key, 0, sep) != c.env.pkg or Str.contains(field, "::") {
+              None
+            } else {
+              match c.env.lookups.configField(block + "/" + field) {
+                case Some(t) -> Some(value = (dottedToPath(c.env.pkg) + "/" + block, field, t))
+                case None -> None
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -5902,7 +5973,11 @@ func rangeSubjectOf(c: in LCtx, sp: in Span): String {
       case None -> ()
     }
   }
-  if n == 1 { found } else { "value" }
+  if n == 1 {
+    found
+  } else {
+    "value"
+  }
 }
 
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
@@ -5955,11 +6030,19 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
             case JLong -> {
               emit(c, LLconst(v = h))
               emit(c, LLcmp)
-              if inclusive { emit(c, LIfgt(label = bad)) } else { emit(c, LIfge(label = bad)) }
+              if inclusive {
+                emit(c, LIfgt(label = bad))
+              } else {
+                emit(c, LIfge(label = bad))
+              }
             }
             case _ -> {
               emit(c, LIconst(v = h.toInt()))
-              if inclusive { emit(c, LIfIcmpgt(label = bad)) } else { emit(c, LIfIcmpge(label = bad)) }
+              if inclusive {
+                emit(c, LIfIcmpgt(label = bad))
+              } else {
+                emit(c, LIfIcmpge(label = bad))
+              }
             }
           }
         }
@@ -6001,6 +6084,14 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         // already masked.
         case (TPByte, TPInt) -> maskUnsignedByte(c)
         case (TPByte, TPUInt) -> maskUnsignedByte(c)
+        case (TPByte, TPLong) -> {
+          maskUnsignedByte(c)
+          emit(c, LI2l)
+        }
+        case (TPByte, TPULong) -> {
+          maskUnsignedByte(c)
+          emit(c, LI2l)
+        }
         // A `UInt` is an `int` holding the unsigned value: a `ULong` takes it zero-extended.
         case (TPUInt, TPULong) -> {
           emit(c, LI2l)
@@ -6235,13 +6326,6 @@ func lowerArrayCompound(
     fail(c, "an array index of type " + showTy(c.env, idx.ty))
     return
   }
-  match el {
-    case JByte -> {
-      fail(c, "a compound assignment to a Byte element")
-      return
-    }
-    case _ -> ()
-  }
   val arrTy = JArray(elem = el)
   val arrSlot = allocTemp(c, arrTy)
   lowerExpr(c, recv)
@@ -6276,10 +6360,6 @@ func lowerListCompound(
     }
   }
   match el {
-    case JByte -> {
-      fail(c, "a compound assignment to a Byte element")
-      return
-    }
     case JVoid -> {
       fail(c, "a compound assignment to a Unit element")
       return
@@ -6831,9 +6911,7 @@ func lowerCtorPattern(
   for a in args {
     match a.kind {
       case TpWild -> ()
-      case _ -> if not isUnitBinding(c, a) {
-        needsCase = true
-      }
+      case _ -> if not isUnitBinding(c, a) { needsCase = true }
     }
   }
   if not needsCase {
