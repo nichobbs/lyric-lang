@@ -1,0 +1,7 @@
+# D1127: the JVM TIR lowering crosses host arrays of scalars, strings and host classes, and unboxes a host `Object` result
+
+Status: accepted (docs/70 phase 4b).
+
+D1116 lowered the host's `byte[]` only. A host array `T[]` is now lowered for any `T` the language has a host form for (`Bool`, `Byte`, `Char`, `Int`, `Long`, `Float`, `Double`, `String`, a host class): its JVM type is the typed array (`jvmTyOf`), the metadata lookup is made with that array, a `slice[T]` argument is copied into a new `T[]` (a scalar element unboxed, a host class element checked and cast; an `Object[]` parameter takes the slice as it is) so a host that writes into the array does not change the slice, and a primitive array result is boxed into the `Object[]` the slice is (a reference array already is one: JVM arrays are covariant, as in the AST lowering). A typed `array[N, T]` of the same element type crosses as it is (D1081). An array of arrays, and an array of a type with no host form (`UInt`, `ULong`, `Nat`, `Unit`), keep the fallback. The `Byte` case is the same code with the element type `JByte`, so `emitBoxBytes` and `emitUnboxBytes` are thin wrappers over `emitBoxHostArray` and `emitUnboxHostArray`.
+
+A generic host member's erased `Object` result that the checker instantiated at a scalar (`HashMap<String, Long>.get`) is checked and unboxed by `CvFromHost` (`emitUnerase`), as the AST lowering's argument coercion does. Covered by `scripts/ci/jvm-via-tir/hostarrays.l`.
