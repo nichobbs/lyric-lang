@@ -6779,16 +6779,6 @@ func endIfNever(c: in LCtx, e: in TExpr): Unit {
 }
 
 /// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
-/// An `if`, `match` or block of type `Never` has no value for a join after it: control cannot reach the next instruction (every
-/// path returned, threw or called a function that never returns, possibly through a `try`'s dead jumps), so say so, or the
-/// join is a frame with an empty stack where the code that follows expects a value.
-func endIfNever(c: in LCtx, e: in TExpr): Unit {
-  match e.ty {
-    case TNever -> if c.failures.count == 0 and not endsInJump(c) { emitUnreachable(c) }
-    case _ -> ()
-  }
-}
-
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
     return
