@@ -931,13 +931,8 @@ func isObjectJvm(t: in JvmType): Bool {
 /// types the nodes carry say the cast holds), a primitive must already be the same primitive.
 func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
   match from {
-    // The one `Unit` value is a `null` where a reference is wanted (D271); an expression of type `Unit` left nothing on the stack.
     case JVoid -> {
-      match to {
-        case JVoid -> ()
-        case JRef(_) -> emit(c, LAconstNull)
-        case _ -> fail(c, what + " of type Unit where " + typeDescriptor(to) + " is wanted")
-      }
+      fail(c, what + " of type Unit, which the AST lowering keeps as a value (D271)")
       return
     }
     case _ -> ()
