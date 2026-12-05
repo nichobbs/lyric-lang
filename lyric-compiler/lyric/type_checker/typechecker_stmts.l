@@ -734,6 +734,7 @@ pub func checkStatement(
 
     case SDefer(body) -> {
       checkNoYieldInHandler(diag, body, "a `defer` block", stmt.span)
+      checkNoReturnInCleanup(diag, body, "a `defer` block", stmt.span)
       val _ = checkBlock(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, body, false, tyErrorSilent())
     }
 
@@ -852,6 +853,7 @@ pub func checkStatement(
         }
         case Some(fb) -> {
           checkNoYieldInHandler(diag, fb, "a `finally` block", fb.span)
+          checkNoReturnInCleanup(diag, fb, "a `finally` block", fb.span)
           val _ = checkBlock(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, fb, false, tyErrorSilent())
         }
       }
@@ -876,6 +878,24 @@ func checkNoYieldInHandler(diag: in List[Diagnostic], body: in Block, what: in S
         "`yield` cannot appear inside " + what +
           ": a generator cannot suspend while a handler or deferred block is running. Move the `yield` " +
           "into the `try` body, or record the value and yield it after the `try`",
+        sp
+      )
+    )
+  }
+}
+
+// T0234: a `defer` or `finally` body runs while the function is already leaving, by a `return`, a `break`, a `continue`
+// or an exception, and a `return` inside it would replace that exit: it would swallow a panic in flight and discard the
+// value another `return` was about to produce, differently on each target.  Compute the value before the `defer` or `try`
+// and return it after.  A `return` inside a lambda declared in the body returns from that lambda and is fine.
+func checkNoReturnInCleanup(diag: in List[Diagnostic], body: in Block, what: in String, sp: in Span): Unit {
+  if blockContainsReturn(body) {
+    diag.add(
+      errorDiagnostic(
+        "T0234",
+        "`return` cannot appear inside " + what +
+          ": the block runs while the function is already being left (by a `return`, `break`, `continue` or an exception), " +
+          "and a `return` here would replace that exit. Compute the value before the `defer` or `try` and return it after",
         sp
       )
     )
@@ -1381,6 +1401,7 @@ pub func checkBlock(
           case Some(fb) -> {
             // The `finally` block's value is always discarded.
             checkNoYieldInHandler(diag, fb, "a `finally` block", fb.span)
+            checkNoReturnInCleanup(diag, fb, "a `finally` block", fb.span)
             val _ = checkBlock(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, fb, false, tyErrorSilent())
           }
         }

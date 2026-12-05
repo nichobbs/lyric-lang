@@ -1,0 +1,7 @@
+[package]
+name = "reject-return-in-defer-nested"
+version = "0.1.0"
+[project]
+name = "RejectReturnInDeferNested"
+[project.packages]
+"App" = "app"
