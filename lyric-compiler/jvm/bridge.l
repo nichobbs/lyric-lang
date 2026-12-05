@@ -1982,7 +1982,9 @@ func jvmBundleTirUnits(
       si = si + 1
     }
   }
-  val erased = pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs)
+  // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
+  // expression that has operands ahead of it to a local first (D1122); the JVM awaits in place, so an `await` stays.
+  val erased = pipeHoistTriesTir(pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs))
   if erased.count == 0 {
     return res
   }
@@ -5077,9 +5079,7 @@ pub func compileProjectToJarBundledWithRestored(
     tirUnitOf(tirUnits, userTirName)
   )
   if TirLower.viaTirRequested() {
-    for line in TirLower.tirCensusLines(userTirCensus) {
-      Console.error(line)
-    }
+    TirLower.reportCensus(userFileName, TirLower.tirCensusLines(userTirCensus))
   }
 
   // Every bundled package: its synthesised signatures, then its code.
@@ -5174,9 +5174,7 @@ pub func compileProjectToJarBundledWithRestored(
         tirUnitOf(tirUnits, m.tirName)
       )
       if TirLower.viaTirRequested() and m.tirName != "" {
-        for line in TirLower.tirBundledCensusLines(pkgName, m.census) {
-          Console.error(line)
-        }
+        TirLower.reportCensus(userFileName, TirLower.tirBundledCensusLines(pkgName, m.census))
       }
       true
     } catch Bug as b {
