@@ -162,7 +162,7 @@ check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0
 check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
 check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
-check_fixture hostcalls "6 of 6" '9\n5\nabcd\n5\nc.txt\nexit 0\n'
+check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'

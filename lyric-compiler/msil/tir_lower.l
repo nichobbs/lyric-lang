@@ -2669,16 +2669,13 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
       fail(c, "a write of a host field")
       return
     }
-    case HMPropertySet -> {
-      fail(c, "a write of a host property")
-      return
-    }
+    case HMPropertySet -> if member.isStatic { 6 } else { 5 }
     case _ -> {
       fail(c, "a host indexer")
       return
     }
   }
-  val skip = if kind == 1 or kind == 3 { 1 } else { 0 }
+  val skip = if kind == 1 or kind == 3 or kind == 5 { 1 } else { 0 }
   val tys: List[MsilType] = newList()
   for a in args {
     match a {
