@@ -2475,6 +2475,21 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           case None -> ()
         }
       }
+      // `newListWithCapacity(n)`: the capacity is a hint; the argument is evaluated for its effects and dropped (D1120).
+      if args.count == 1 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newListWithCapacity") {
+        match listElemTy(c.env, e.ty) {
+          case Some(el) -> match args[0] {
+            case TArgIn(v) -> {
+              lowerExpr(c, v)
+              popValue(c, v.ty)
+              emit(c, MListOp(op = LoCtor, elemTy = el))
+              return
+            }
+            case _ -> ()
+          }
+          case None -> ()
+        }
+      }
       if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newMap") {
         match mapTys(c.env, e.ty) {
           case Some(kv) -> {
