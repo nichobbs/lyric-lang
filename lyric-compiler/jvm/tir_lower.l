@@ -18,6 +18,7 @@ import Std.String as Str
 import Std.Console as Console
 import Std.Environment as Environment
 import Std.File as File
+import Std.Time as Time
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -526,26 +527,39 @@ pub func viaTirRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") == "1"
 }
 
-/// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a file, appends them there instead under the
+/// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a path, writes them to `<path>.<millis>.<tag>` instead under the
 /// build's label (the package or file being built; stderr stays as it was, so a test that compares a build's stderr is
 /// unaffected), so a CI job that sets the variable collects the census of every `--target jvm` build it runs and
 /// `scripts/ci/jvm-fallback-census.sh` can aggregate them (D1122).
 pub func reportCensus(label: in String, lines: in List[String]) {
-  val path = Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "")
-  if path == "" {
+  val base = Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "")
+  if base == "" {
     for line in lines {
       Console.error(line)
     }
-  } else {
-    var text = match File.readText(path) { case Ok(t) -> t; case Err(_) -> "" }
+  } else if lines.count > 0 {
+    // One file per call, `<base>.<millis>.<header>`: builds run concurrently in a job (parallel test batches), and a
+    // shared file read and rewritten by each of them loses lines.  The header names the package the lines belong to.
+    val head = lines[0]
+    var tag = ""
+    var ti = 0
+    while ti < head.length and ti < 60 {
+      tag = tag + (if isAlnumChar(head[ti]) { Str.substring(head, ti, 1) } else { "_" })
+      ti = ti + 1
+    }
+    var text = ""
     for line in lines {
       text = text + label + "\t" + line + "\n"
     }
-    match File.writeText(path, text) {
+    match File.writeText(base + "." + toString(Time.nowEpochMillis()) + "." + tag, text) {
       case Ok(_) -> ()
       case Err(_) -> ()
     }
   }
+}
+
+func isAlnumChar(ch: in Char): Bool {
+  (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
@@ -611,7 +625,7 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     remaining = remaining - 1
   }
   // `LYRIC_JVM_VIA_TIR_TRACE=1` names each function kept on the AST path with its reason, as the native trace does.
-  if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" {
+  if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" or Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != "" {
     for f in c.fallbacks {
       lines.add("    fallback fn " + f)
     }
@@ -2534,12 +2548,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       markHelper(c, "__lyricCharAt")
       emit(
         c,
-        LInvokestatic(
-          owner = dottedToPath(c.env.pkg),
-          name = "__lyricCharAt",
-          params = [stringJvm(), JInt],
-          ret = JChar
-        )
+        LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricCharAt", params = [stringJvm(), JInt], ret = JChar)
       )
     }
     case IkList -> match listElemOf(recv.ty) {
@@ -4914,13 +4923,7 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
     return
   }
   match mapGet(c.env.entries, sym.id) {
-    case Some(en) -> match en.kind {
-      case TSkFunc -> {
-        lowerFnRef(c, e, sym)
-        return
-      }
-      case _ -> ()
-    }
+    case Some(en) -> match en.kind { case TSkFunc -> { lowerFnRef(c, e, sym); return }; case _ -> () }
     case None -> ()
   }
   match importedGlobalOf(c, sym) {
@@ -5545,10 +5548,7 @@ func lowerListCompound(
   listCall(c, "get", [JInt], objectJvm())
   emitUnerase(c, el)
   // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
-  val operand = match value.kind {
-    case XConvert(CvErase, inner) -> inner
-    case _ -> value
-  }
+  val operand = match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value }
   lowerCompoundOp(c, place.ty, op, operand)
   match boxOf(el) {
     case Some(b) -> emit(c, b)

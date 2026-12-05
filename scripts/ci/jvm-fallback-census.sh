@@ -3,34 +3,42 @@
 # jvm-fallback-census.sh - aggregate the JVM TIR census over every `--target jvm`
 # build a CI job (or a local run) performed (docs/70 phase 4b, D1122).
 #
-# Set `LYRIC_JVM_VIA_TIR=1`, `LYRIC_JVM_VIA_TIR_TRACE=1` and
-# `LYRIC_JVM_TIR_CENSUS_FILE=<file>` for the whole job: every build then appends
-# its census to <file> as `<label><TAB><line>` (the label is the file the build
-# compiled).  This script reads that file and prints, most frequent first, the
+# Set `LYRIC_JVM_VIA_TIR=1` and `LYRIC_JVM_TIR_CENSUS_FILE=<path>` for the whole job:
+# every build then writes its census to `<path>.<millis>.<tag>` as `<label><TAB><line>`
+# (the label is the file the build compiled; the per-function trace is on too).  This
+# script reads those files and prints, most frequent first, the
 # distinct reasons a function stayed on the AST path, once for the program's own
 # functions and once for the bundled packages (each package counted once however
 # many programs bundle it), with the totals and the functions behind each reason.
 #
-# Usage: scripts/ci/jvm-fallback-census.sh <census-file> [--strict]
+# Usage: scripts/ci/jvm-fallback-census.sh <census-path> [--strict]
+#   Each build writes `<census-path>.<millis>.<tag>` (concurrent builds never share a file); the script reads every
+#   such file, and `<census-path>` itself when a single merged file exists.
 #   --strict  exit 1 when any function stayed on the AST path (D1124).
 # The report is also written to $GITHUB_STEP_SUMMARY and, when
 # $JVM_FALLBACK_CENSUS_OUT is set, to that file (the CI artefact).
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
-file="${1:-}"
+path="${1:-}"
 strict="${2:-}"
-if [ -z "$file" ]; then
-  echo "usage: jvm-fallback-census.sh <census-file> [--strict]" >&2
+if [ -z "$path" ]; then
+  echo "usage: jvm-fallback-census.sh <census-path> [--strict]" >&2
   exit 2
 fi
+file="$(mktemp "${TMPDIR:-/tmp}/jvm-census-all.XXXXXX")"
+shopt -s nullglob
+for f in "$path" "$path".*; do
+  [ -f "$f" ] && cat "$f" >> "$file"
+done
 if [ ! -s "$file" ]; then
-  echo "jvm-fallback-census: no census recorded in $file (no --target jvm build ran with LYRIC_JVM_TIR_CENSUS_FILE set)" >&2
+  rm -f "$file"
+  echo "jvm-fallback-census: no census recorded under $path (no --target jvm build ran with LYRIC_JVM_TIR_CENSUS_FILE set)" >&2
   exit 0
 fi
 
 out="$(mktemp "${TMPDIR:-/tmp}/jvm-census.XXXXXX")"
-trap 'rm -f "$out"' EXIT
+trap 'rm -f "$out" "$file"' EXIT
 
 norm() { sed -E 's/#-?[0-9]+/#N/g'; }
 
