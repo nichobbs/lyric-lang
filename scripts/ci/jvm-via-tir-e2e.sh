@@ -204,6 +204,15 @@ check_fixture kinds "3 of 3" 'get\n'
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
 check_fixture structtostring_generic "5 of 5" 'P(x = 1, y = 2)\n5\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
+# A call on the concrete type of an `impl` member whose defaults differ from its interface's, across packages (D1040): the
+# impl member's default (3), not the interface method's (2); a call through the interface still takes the interface's.
+idf=scripts/ci/jvm-via-tir/impldefaults/lyric.toml
+"$lyric_bin" build --manifest "$idf" --target jvm --no-via-tir -o "$work/id_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$idf" --target jvm --via-tir -o "$work/id_tir.jar" >/dev/null
+java -jar "$work/id_ast.jar" > "$work/id_ast.out" 2>/dev/null
+java -jar "$work/id_tir.jar" > "$work/id_tir.out" 2>/dev/null
+diff -u "$work/id_ast.out" "$work/id_tir.out"
+printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
