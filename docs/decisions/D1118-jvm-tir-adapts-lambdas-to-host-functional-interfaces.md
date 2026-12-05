@@ -1,0 +1,5 @@
+# D1118: the JVM TIR lowering adapts a lambda passed to a host functional interface
+
+Status: accepted (docs/70 phase 4b).
+
+A closure class of the TIR lowering implements only `Lyric$Lambda`, so a lambda passed to a host method whose parameter is a functional interface (`Thread.new(Runnable)`, a `Comparator`, a `Function`) needs an adapter class that implements the interface and calls the lambda. The builder already marks such an argument with `CvBoxToHost` over the lambda. The code generator answers a new lookup, `hostSamAdapter`, with the adapter class for an interface (the one the AST lowering synthesises, now built by `buildSamAdapterClosure` in one place for both lowerings: one class per package and interface, its method boxes the typed parameters into an `Object[]`, calls the wrapped lambda and adapts the boxed result to the method's return type); the TIR lowering adds that class to the package once per interface and builds it around the lambda after `new` and `dup` with the lambda held in a local. A host class that is not a functional interface keeps the fallback.
