@@ -21,6 +21,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Erase
 import Lyric.Tir.Walk
+import Lyric.Tir.Build.{hostArrayName}
 import Jvm.Lowering
 
 /// Why a function stayed on the AST path.
@@ -842,7 +843,12 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         }
       }
     }
-    case TExtern(h) -> Some(value = JRef(className = hostClassOf(h.name)))
+    case TExtern(h) -> if h.name == hostArrayName() {
+      // Only the host's `byte[]` crosses (converted to and from a `slice[Byte]`); another host array keeps the fallback.
+      if isHostByteArrayTy(t) { Some(value = JArray(elem = JByte)) } else { None }
+    } else {
+      Some(value = JRef(className = hostClassOf(h.name)))
+    }
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
     // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`.
@@ -2495,17 +2501,6 @@ func emitUnboxBytes(c: in LCtx): Unit {
   emitLoad(c, dst, byteArr)
 }
 
-/// The Lyric type of the `i`th argument of a host call, or `Unit` when it is out of range or not an `in` argument.
-func argTyAt(args: in List[TArg], i: in Int): Ty {
-  if i < 0 or i >= args.count {
-    return TPrim(TPUnit)
-  }
-  match args[i] {
-    case TArgIn(v) -> v.ty
-    case _ -> TPrim(TPUnit)
-  }
-}
-
 /// Whether the Lyric type is a `slice[Byte]`, which crosses a host boundary as a `byte[]`.
 func isByteSliceTy(t: in Ty): Bool {
   match t {
@@ -2513,6 +2508,14 @@ func isByteSliceTy(t: in Ty): Bool {
       case TPrim(TPByte) -> true
       case _ -> false
     }
+    case _ -> false
+  }
+}
+
+/// Whether `t` is the host's `byte[]` (the array name applied to `Byte`, D472), which is a `byte[]` on the JVM.
+func isHostByteArrayTy(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> h.name == hostArrayName() and h.args.count == 1 and (match h.args[0] { case TPrim(TPByte) -> true; case _ -> false })
     case _ -> false
   }
 }
@@ -4019,6 +4022,7 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
 /// boundary, and an array or a slice is converted, none of which this lowering does yet.
 func isPlainHostTy(t: in JvmType): Bool {
   match t {
+    case JArray(JByte) -> true
     case JArray(_) -> false
     case JVoid -> false
     case _ -> true
@@ -4089,9 +4093,6 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
         match exprJvmTy(c, v) {
           case Some(t) -> if isPlainHostTy(t) {
             argTys.add(t)
-          } else if isByteSliceTy(v.ty) {
-            // A `slice[Byte]` is the `byte[]` parameter the metadata names (copied at the call).
-            argTys.add(JArray(elem = JByte))
           } else {
             fail(c, "a host call argument of type " + showTy(c.env, v.ty))
             return
@@ -4112,7 +4113,11 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   val hm = match c.env.lookups.hostMember(bare, m.name, kind, argTys) {
     case Some(x) -> x
     case None -> {
-      fail(c, "a host member the metadata does not resolve: " + bare + "." + m.name)
+      var shown = ""
+      for t in argTys {
+        shown = shown + (if shown.length > 0 { "," } else { "" }) + typeDescriptor(t)
+      }
+      fail(c, "a host member the metadata does not resolve: " + bare + "." + m.name + "(" + shown + ")")
       return
     }
   }
@@ -4120,45 +4125,22 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
     fail(c, "a host member whose arity is not the call's")
     return
   }
-  // A `byte[]` result is the `slice[Byte]` of the Lyric type (boxed element by element); no other array crosses.
-  var retBytes = false
   if kind != 2 and not isPlainHostTy(hm.ret) {
     match hm.ret {
       case JVoid -> ()
-      case JArray(JByte) -> if isByteSliceTy(m.ret) {
-        retBytes = true
-      } else {
-        fail(c, "a host call result of a byte array that is not a slice[Byte]")
-        return
-      }
       case _ -> {
         fail(c, "a host call result of a byte, char or array type")
         return
       }
     }
   }
-  // A `slice[Byte]` argument becomes a `byte[]`, a copy made by a loop: the loop's branch targets need an empty operand stack,
-  // so every operand waits in a local until the conversions have run.
-  var needSpill = false
-  var pi = 0
   for p in hm.params {
-    match p {
-      case JArray(JByte) -> if isByteSliceTy(argTyAt(args, pi + skip)) {
-        needSpill = true
-      } else {
-        fail(c, "a host member with a byte array parameter that is not given a slice[Byte]")
-        return
-      }
-      case _ -> if not isPlainHostTy(p) {
-        fail(c, "a host member with an array parameter")
-        return
-      }
+    if not isPlainHostTy(p) {
+      fail(c, "a host member with a byte, char or array parameter")
+      return
     }
-    pi = pi + 1
   }
-  val spills: List[Int] = newList()
-  val spillTys: List[JvmType] = newList()
-  if not needSpill and kind == 2 {
+  if kind == 2 {
     emit(c, LNew(className = hm.owner))
     emit(c, LDup)
   }
@@ -4167,43 +4149,20 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
     match a {
       case TArgIn(v) -> {
         lowerExpr(c, v)
-        var passTy = match exprJvmTy(c, v) { case Some(t) -> t; case None -> objectJvm() }
         if i >= skip {
-          match hm.params[i - skip] {
-            case JArray(JByte) -> {
-              emitUnboxBytes(c)
-              passTy = JArray(elem = JByte)
-            }
-            case _ -> {
-              adaptHostArg(c, argTys[i - skip], hm.params[i - skip])
-              passTy = hm.params[i - skip]
-            }
-          }
+          adaptHostArg(c, argTys[i - skip], hm.params[i - skip])
         } else {
-          adaptTo(c, passTy, JRef(className = hm.owner), "a host receiver")
-          passTy = JRef(className = hm.owner)
-        }
-        if needSpill {
-          val sl = allocTemp(c, passTy)
-          emitStore(c, sl, passTy)
-          spills.add(sl)
-          spillTys.add(passTy)
+          adaptTo(
+            c,
+            match exprJvmTy(c, v) { case Some(t) -> t; case None -> objectJvm() },
+            JRef(className = hm.owner),
+            "a host receiver"
+          )
         }
       }
       case _ -> ()
     }
     i = i + 1
-  }
-  if needSpill {
-    if kind == 2 {
-      emit(c, LNew(className = hm.owner))
-      emit(c, LDup)
-    }
-    var si = 0
-    while si < spills.count {
-      emitLoad(c, spills[si], spillTys[si])
-      si = si + 1
-    }
   }
   if kind == 2 {
     emit(c, LInvokespecial(owner = hm.owner, name = "<init>", params = hm.params, ret = JVoid))
@@ -4224,14 +4183,10 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   }
   if kind != 2 {
     guardHostResult(c, hm.ret)
-    if retBytes {
-      emitBoxBytes(c)
-    }
-    val haveRet = if retBytes { objectArrayJvm() } else { hm.ret }
     // The value the call leaves must be the one the TIR node's type is (the builder wrote any conversion as a node).
     match jvmTyOf(c.env, m.ret) {
-      case Some(want) -> if typeDescriptor(want) != typeDescriptor(haveRet) {
-        match (want, haveRet) {
+      case Some(want) -> if typeDescriptor(want) != typeDescriptor(hm.ret) {
+        match (want, hm.ret) {
           case (JRef(_), JRef(_)) -> ()
           case _ -> fail(c, "a host call whose result is not the Lyric type's representation")
         }
@@ -5197,6 +5152,14 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     case CvFromHost -> {
       lowerExpr(c, inner)
+      if isHostByteArrayTy(inner.ty) {
+        if isByteSliceTy(e.ty) {
+          emitBoxBytes(c)
+        } else {
+          fail(c, "a host byte array converted to " + showTy(c.env, e.ty))
+        }
+        return
+      }
       match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
         case (Some(from), Some(to)) -> match (from, to) {
           case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
@@ -5207,8 +5170,16 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "a host result converted to " + showTy(c.env, e.ty))
       }
     }
-    case CvBoxToHost(_) -> {
+    case CvBoxToHost(host) -> {
       lowerExpr(c, inner)
+      if host.name == hostArrayName() {
+        if isHostByteArrayTy(e.ty) and isByteSliceTy(inner.ty) {
+          emitUnboxBytes(c)
+        } else {
+          fail(c, "a " + showTy(c.env, inner.ty) + " passed as a host array")
+        }
+        return
+      }
       match exprJvmTy(c, inner) {
         case Some(t) -> match boxOf(t) { case Some(b) -> emit(c, b); case None -> () }
         case None -> fail(c, "a value of type " + showTy(c.env, inner.ty) + " passed as a host object")
