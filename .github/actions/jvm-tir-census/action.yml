@@ -26,10 +26,11 @@ runs:
       shell: bash
       env:
         JVM_FALLBACK_CENSUS_OUT: ${{ runner.temp }}/jvm-tir-census-report.txt
+        CENSUS_STRICT: ${{ inputs.strict }}
       run: |
         set +e
         args=("$LYRIC_JVM_TIR_CENSUS_FILE")
-        if [ "${{ inputs.strict }}" = "true" ]; then args+=(--strict); fi
+        if [ "$CENSUS_STRICT" = "true" ]; then args+=(--strict); fi
         bash scripts/ci/jvm-fallback-census.sh "${args[@]}"
         status=$?
         cat "$LYRIC_JVM_TIR_CENSUS_FILE".* > "${{ runner.temp }}/jvm-tir-census.tsv" 2>/dev/null || true

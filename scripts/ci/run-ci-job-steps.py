@@ -12,13 +12,16 @@ last finished step.
 `on` sets LYRIC_JVM_VIA_TIR=1 and LYRIC_JVM_TIR_CENSUS_FILE=<out>/census.tsv (each build
 writes census.tsv.<millis>.<tag>, which jvm-fallback-census.sh reads); `off` is the
 baseline run to diff the per-step results against.  `--only-jvm` keeps the steps whose script mentions jvm.
-Steps with a `${{ }}` expression in their `env:` skip that variable.
+Steps with a `${{ }}` expression in their `env:` skip that variable.  Needs PyYAML.
 """
 import os
 import subprocess
 import sys
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    sys.exit("run-ci-job-steps.py needs PyYAML (pip install pyyaml)")
 
 
 def main() -> int:

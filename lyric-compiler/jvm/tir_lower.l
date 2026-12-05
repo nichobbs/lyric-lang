@@ -543,7 +543,7 @@ pub func reportCensus(label: in String, lines: in List[String]) {
       Console.error(line)
     }
   } else if lines.count > 0 {
-    // One file per call, `<base>.<millis>.<header>`: builds run concurrently in a job (parallel test batches), and a
+    // One file per call, `<base>.<millis>-<nanos>.<header>`: builds run concurrently in a job (parallel test batches), and a
     // shared file read and rewritten by each of them loses lines.  The header names the package the lines belong to.
     val head = lines[0]
     var tag = ""
@@ -556,7 +556,7 @@ pub func reportCensus(label: in String, lines: in List[String]) {
     for line in lines {
       text = text + label + "\t" + line + "\n"
     }
-    val file = base + "." + toString(Time.nowEpochMillis()) + "." + tag
+    val file = base + "." + toString(Time.nowEpochMillis()) + "-" + toString(Time.monotonicNanos()) + "." + tag
     match File.writeText(file, text) {
       case Ok(_) -> ()
       case Err(_) -> Console.error("warning: the JVM TIR census could not be written to " + file)
