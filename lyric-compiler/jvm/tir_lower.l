@@ -5566,6 +5566,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     case CvBoxToHost(host) -> {
       lowerExpr(c, inner)
+      // A function value passed where the host wants a functional interface becomes an adapter instance; where it wants an `Object` the
+      // function value is only boxed like any other value (an `Object` is no interface the lambda could implement).
       if isFunctionValue(inner) and host.name != "java.lang.Object" and host.name != "System.Object" {
         wrapAsHostLambda(c, hostClassOf(host.name))
         return

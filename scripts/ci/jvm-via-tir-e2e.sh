@@ -111,7 +111,7 @@ check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981).
 check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' "its descriptor differs" "an impl method of an interface method with contracts"
 # Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
-check_fixture listops "6 of 6" '36\n2\n-1\n2\nab!c\n2.5\n'
+check_fixture listops "9 of 9" '36\n2\n-1\n2\nab!c\n2.5\n5000000017\n223\n'
 # Host calls taking and returning a `byte[]` (D1116).
 check_fixture hostbytes "6 of 6" '4501\n4\n3468\n4\n2\n'
 # Host arrays of scalars, strings and host classes, and a host `Object` result unboxed to a scalar (D1127).
@@ -123,7 +123,7 @@ check_fixture wideindex "7 of 7" '30\n20\n10\n20\n75\ncaught\ncaught\n'
 # A spawn capturing an array (the task gets a copy), a Unit in a collection, a method returning Self (D1129).
 check_fixture lowerings "8 of 8" '6\n6\n2\n9\n'
 # A lambda passed to a host functional interface (D1126).
-check_fixture hostlambda "3 of 3" '7\n35\nran\nran\n'
+check_fixture hostlambda "5 of 5" '7\n35\nran\nran\n321\nabc!\n'
 # A `match` whose arms all return, one through a `try` (D1117).
 check_fixture nevertry "4 of 4" 'tf\n'
 # The checker's `__lyric_str_N` renderers are typed functions in the TIR since D1034, so `main`'s structured `toString` lowers
