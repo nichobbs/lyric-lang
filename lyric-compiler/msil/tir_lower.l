@@ -52,6 +52,10 @@ pub record TirTokens {
   exceptionCtor: Int
   /// The TypeRef token of `System.Exception`, the type every `catch` clause names.
   exceptionType: Int
+  /// `Exception.get_Message`, `Object.GetType` and `Type.get_Name`: `message` and `typeName` of a caught exception.
+  excGetMessage: Int
+  objGetType: Int
+  typeGetName: Int
   objToString: Int
   boxInt: Int
   boxLong: Int
@@ -66,6 +70,7 @@ pub record TirTokens {
   stringStartsWith: Int
   stringEndsWith: Int
   stringIndexOf: Int
+  stringLastIndexOf: Int
   stringReplace: Int
   stringTrim: Int
   stringTrimStart: Int
@@ -130,6 +135,10 @@ pub record TirLowerEnv {
   /// module once every function is lowered (D1104).
   closures: Map[String, MRecord] = newMap()
   cellClasses: Map[String, String] = newMap()
+  /// The MSIL type of an extern (host) type of no type arguments by its CLR name, as the AST lowering gives a parameter,
+  /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
+  /// otherwise; `None` for a name no `extern type` of the build declares.
+  hostTy: (String) -> Option[MsilType] = { n: String -> None }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
 }
@@ -770,10 +779,45 @@ func emitBackLabel(c: in LCtx, label: in Int): Unit {
 }
 
 func showTy(c: in LCtx, t: in Ty): String {
+  showTyEnv(c.env, t)
+}
+
+/// `t` for a fallback reason: the DefPath key of every named type in it (a symbol id means nothing across builds).
+func showTyEnv(env: in TirLowerEnv, t: in Ty): String {
   match t {
-    case TNamed(sym, _) -> match c.env.keyOf(sym.id) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
+    case TNamed(sym, args) -> {
+      val head = match env.keyOf(sym.id) { case Some(k) -> k; case None -> "#" + toString(sym.id) }
+      if args.count == 0 {
+        head
+      } else {
+        head + "[" + showTysEnv(env, args) + "]"
+      }
+    }
+    case TSlice(el) -> "slice[" + showTyEnv(env, el) + "]"
+    case TTuple(els) -> "(" + showTysEnv(env, els) + ")"
+    case TNullable(inner) -> showTyEnv(env, inner) + "?"
+    case TFunc(ps, ret, _) -> {
+      val tys: List[Ty] = newList()
+      for p in ps {
+        tys.add(p.ty)
+      }
+      "func(" + showTysEnv(env, tys) + "): " + showTyEnv(env, ret)
+    }
     case _ -> renderTy(t)
   }
+}
+
+func showTysEnv(env: in TirLowerEnv, ts: in List[Ty]): String {
+  var res = ""
+  var i = 0
+  while i < ts.count {
+    if i > 0 {
+      res = res + ", "
+    }
+    res = res + showTyEnv(env, ts[i])
+    i = i + 1
+  }
+  res
 }
 
 /// The record of the symbol `id`: one of the unit's, or one of another package.
@@ -823,7 +867,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case Some(u) -> Some(value = MClass(className = u))
           case None -> match mapGet(env.ifaces, sym.id) {
             case Some(k) -> Some(value = MClass(className = k))
-            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { None }
+            case None -> if isEnumSym(env, sym.id) { Some(value = MInt) } else { nominalClassOf(env, sym) }
           }
         }
       }
@@ -837,10 +881,23 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
       case None -> match mapTys(env, t) {
         case Some(kv) -> Some(value = MConcreteMap(keyTy = kv[0], valTy = kv[1]))
-        case None -> None
+        case None -> if host.args.count == 0 { env.hostTy(host.name) } else { None }
       }
     }
     case _ -> msilOfTy(t)
+  }
+}
+
+/// A named type no table above covers is, on the AST path, a class named after its package and declaration: an `opaque`
+/// or `protected` type, an interface or a distinct type of another package (D1119).  `None` for a symbol the key table
+/// does not know and for a key that is not a plain `Package::Name`.
+func nominalClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[MsilType] {
+  match env.keyOf(sym.id) {
+    case Some(k) -> match tirTypeKey(k) {
+      case Some(tn) -> Some(value = MClass(className = tn.pkg + "." + tn.name))
+      case None -> None
+    }
+    case None -> None
   }
 }
 
@@ -1650,7 +1707,7 @@ func convBuiltin(name: in String): Option[MInsn] {
     Some(value = MConvR8)
   } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" {
     Some(value = MConvR4)
-  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" {
+  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" or name == "Char.toInt" {
     Some(value = MConvI4)
   } else if name == "Int.toByte" or name == "Long.toByte" {
     // Wraps modulo 256, as the AST lowering's `conv.u1` does.
@@ -1874,8 +1931,35 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // `indexOf` is the raw search (`-1` when absent) only where the node is an `Int`; the `Option[Int]` spelling of `Std.String` is
   // another function.
-  val rawIndexOf = name != "String.indexOf" or tyEq(resTy, TPrim(TPInt))
-  if (name == "String.startsWith" or name == "String.endsWith" or name == "String.indexOf") and rawIndexOf and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+  // `List[T].toArray()` of a scalar or `String` element is a fresh `T[]` (`List.ToArray`), the slice the AST lowering makes.
+  if name == "List.toArray" and vals.count == 1 {
+    match listElemTy(c.env, vals[0].ty) {
+      case Some(el) -> match sliceElemTy(c.env, resTy) {
+        case Some(sel) -> if sel == el {
+          lowerExpr(c, vals[0])
+          emit(c, MListOp(op = LoToArray, elemTy = el))
+          return
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  // The members of a caught exception (held as an `object`): the CLR exception's message, and its type's simple name.
+  if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    if name == "Exception.message" {
+      emit(c, MCastclass(typeToken = c.env.tokens.exceptionType))
+      emit(c, MCallvirt(methodToken = c.env.tokens.excGetMessage))
+    } else {
+      emit(c, MCallvirt(methodToken = c.env.tokens.objGetType))
+      emit(c, MCallvirt(methodToken = c.env.tokens.typeGetName))
+    }
+    return
+  }
+  val isSearch = name == "String.indexOf" or name == "String.lastIndexOf"
+  val rawIndexOf = not isSearch or tyEq(resTy, TPrim(TPInt))
+  if (name == "String.startsWith" or name == "String.endsWith" or isSearch) and rawIndexOf and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
     lowerExpr(c, vals[0])
     lowerExprAhead(c, vals[1], 1)
     emit(c, MLdcI4(v = 4))
@@ -1886,11 +1970,54 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           c.env.tokens.stringStartsWith
         } else if name == "String.endsWith" {
           c.env.tokens.stringEndsWith
+        } else if name == "String.lastIndexOf" {
+          c.env.tokens.stringLastIndexOf
         } else {
           c.env.tokens.stringIndexOf
         }
       )
     )
+    return
+  }
+  // The `Option[Int]` spelling (`import Std.String`): `None` when the search finds nothing (`-1`), else `Some(index)`.
+  if isSearch and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
+    val ol = match optionOf(c, resTy) {
+      case Some(o) -> o
+      case None -> {
+        fail(c, "the builtin " + name + " at a result type the code generator does not lay out")
+        return
+      }
+    }
+    if ol.targs.count != 1 or ol.targs[0] != MInt {
+      fail(c, "the builtin " + name + " at a result that is not an Option[Int]")
+      return
+    }
+    val found = newLocal(c, MInt)
+    val res = newLocal(c, ol.ty)
+    val noneL = freshLabel(c)
+    val endL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MLdcI4(v = 4))
+    emit(
+      c,
+      MCallvirt(methodToken = if name == "String.lastIndexOf" { c.env.tokens.stringLastIndexOf } else { c.env.tokens.stringIndexOf })
+    )
+    emit(c, MStloc(slot = found))
+    emit(c, MLdloc(slot = found))
+    emit(c, MLdcI4(v = -1))
+    emit(c, MBrEq(label = noneL))
+    emit(c, MLdloc(slot = found))
+    emitGenericCaseNew(c, ol.some, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MBr(label = endL))
+    emit(c, MLabel(id = noneL))
+    c.dead[0] = false
+    emitGenericCaseNew(c, ol.none, ol.targs)
+    emit(c, MStloc(slot = res))
+    emit(c, MLabel(id = endL))
+    c.dead[0] = false
+    emit(c, MLdloc(slot = res))
     return
   }
   if name == "String.replace" and vals.count == 3 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) and isStringTy(vals[2].ty) {
@@ -2348,6 +2475,21 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           case None -> ()
         }
       }
+      // `newListWithCapacity(n)`: the capacity is a hint; the argument is evaluated for its effects and dropped (D1120).
+      if args.count == 1 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newListWithCapacity") {
+        match listElemTy(c.env, e.ty) {
+          case Some(el) -> match args[0] {
+            case TArgIn(v) -> {
+              lowerExpr(c, v)
+              popValue(c, v.ty)
+              emit(c, MListOp(op = LoCtor, elemTy = el))
+              return
+            }
+            case _ -> ()
+          }
+          case None -> ()
+        }
+      }
       if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newMap") {
         match mapTys(c.env, e.ty) {
           case Some(kv) -> {
@@ -2385,7 +2527,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call through a generic interface")
         return
       }
-      match mapGet(c.env.callees, method.id) {
+      val known = match mapGet(c.env.callees, method.id) {
+        case Some(cl) -> Some(value = cl)
+        case None -> match c.env.externOf(method.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+      }
+      match known {
         case Some(cl) -> lowerKnownCall(c, e, cl, args)
         case None -> fail(c, "a call of an interface method the code generator does not know: " + keyOfSym(c, method))
       }
@@ -4954,7 +5100,7 @@ pub func lowerTirFunctionAs(
   }
   val retTy = match msilTyOf(env, fn.ret) {
     case Some(t) -> t
-    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
   if retTy != sig.ret {
     return Err(
@@ -4999,7 +5145,7 @@ pub func lowerTirFunctionAs(
     }
     val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
-      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
     match mt {
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
@@ -5466,7 +5612,7 @@ func lowerAsyncPass(
   }
   val retTy = match msilTyOf(env, fn.ret) {
     case Some(t) -> t
-    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + renderTy(fn.ret)))
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
   if retTy != aenv.retTy {
     return Err(error = TirFallback(sym = fn.sym, reason = "its result type differs from the AST lowering's"))
@@ -5517,7 +5663,7 @@ func lowerAsyncPass(
     }
     val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
-      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + renderTy(p.local.ty)))
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
     match mt {
       case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))

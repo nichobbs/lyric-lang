@@ -1365,7 +1365,13 @@ func tirEnvOfPackage(
         }
       }
     },
-    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) }
+    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) },
+    hostSamAdapter = { ifaceBin: String ->
+      match findSamMethod(autoFfi, ifaceBin) {
+        case Some(sam) -> Some(value = buildSamAdapterClosure(pkgPath, ifaceBin, sam))
+        case None -> None
+      }
+    }
   )
   TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
 }

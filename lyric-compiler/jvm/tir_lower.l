@@ -100,6 +100,9 @@ pub record TirLookups {
   hostMember: (String, String, Int, List[JvmType]) -> Option[TirHostMember]
   /// A public field of a host class by the class's dotted name and the field's name, looked up on the class and its superclasses.
   hostField: (String, String) -> Option[TirHostField]
+  /// The adapter class that makes a Lyric lambda an instance of a host functional interface (a binary class name), as a closure
+  /// class to emit: `None` for a class that is not a functional interface.  Its constructor takes the `Lyric$Lambda`.
+  hostSamAdapter: (String) -> Option[LClosure]
 }
 
 pub func noTirLookups(): TirLookups {
@@ -114,7 +117,8 @@ pub func noTirLookups(): TirLookups {
     isEnum = { k: String -> false },
     isInterface = { k: String -> false },
     hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None },
-    hostField = { cls: String, name: String -> None }
+    hostField = { cls: String, name: String -> None },
+    hostSamAdapter = { cls: String -> None }
   )
 }
 
@@ -4217,12 +4221,6 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
   for a in args {
     match a {
       case TArgIn(v) -> if ai >= skip {
-        // The AST lowering adapts a lambda to the host's functional interface (`Runnable`, a delegate-shaped class); a
-        // closure class of this lowering implements only `Lyric$Lambda`.
-        if isFunctionValue(v) {
-          fail(c, "a function value passed to a host member")
-          return
-        }
         match exprJvmTy(c, v) {
           case Some(t) -> if isPlainHostTy(t) {
             argTys.add(t)
@@ -5463,6 +5461,36 @@ func lowerErasure(c: in LCtx, e: in TExpr, erase: in Bool, inner: in TExpr): Uni
   }
 }
 
+/// The `Lyric$Lambda` on the stack as an instance of the host functional interface `ifaceBin`: the closure class of this lowering
+/// implements only `Lyric$Lambda`, so the host gets an adapter class (one per interface and package, made by the code generator)
+/// that implements the interface and calls the lambda.  The lambda waits in a local while the adapter is constructed.
+func wrapAsHostLambda(c: in LCtx, ifaceBin: in String): Unit {
+  val shape = "sam#" + ifaceBin
+  val adapterCls = match mapGet(c.env.emitted.shapes, shape) {
+    case Some(cls) -> cls
+    case None -> match c.env.lookups.hostSamAdapter(ifaceBin) {
+      case None -> {
+        fail(c, "a function value passed to a host member that is not a functional interface: " + ifaceBin)
+        return
+      }
+      case Some(cl) -> {
+        c.env.emitted.shapes.add(shape, cl.closureClass)
+        c.env.emitted.closures.add(cl)
+        cl.closureClass
+      }
+    }
+  }
+  markHelper(c, lambdaIface())
+  val lamTy = JRef(className = lambdaIface())
+  emit(c, LCheckcast(className = lambdaIface()))
+  val tmp = allocTemp(c, lamTy)
+  emitStore(c, tmp, lamTy)
+  emit(c, LNew(className = adapterCls))
+  emit(c, LDup)
+  emitLoad(c, tmp, lamTy)
+  emit(c, LInvokespecial(owner = adapterCls, name = "<init>", params = [lamTy], ret = JVoid))
+}
+
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
   match kind {
     case CvWiden(to) -> {
@@ -5535,6 +5563,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         }
       }
       lowerExpr(c, inner)
+      if isFunctionValue(inner) and host.name != "java.lang.Object" and host.name != "System.Object" {
+        wrapAsHostLambda(c, hostClassOf(host.name))
+        return
+      }
       if host.name == hostArrayName() {
         if isHostByteArrayTy(e.ty) and isByteSliceTy(inner.ty) {
           emitUnboxBytes(c)
@@ -7156,7 +7188,6 @@ func findLoop(c: in LCtx, label: in Option[String]): Option[LoopLabels] {
   }
 }
 
-/// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
 /// An `if`, `match` or block of type `Never` has no value for a join after it: control cannot reach the next instruction (every
 /// path returned, threw or called a function that never returns, possibly through a `try`'s dead jumps), so say so, or the
 /// join is a frame with an empty stack where the code that follows expects a value.
@@ -7167,6 +7198,7 @@ func endIfNever(c: in LCtx, e: in TExpr): Unit {
   }
 }
 
+/// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
     return

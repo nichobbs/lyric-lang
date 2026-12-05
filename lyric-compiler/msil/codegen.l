@@ -942,6 +942,8 @@ pub record CodegenCtx {
   /// every package's `TirLowerEnv` shares them, and `drainLambdaClosureRecordsMsil` emits them.
   tirClosures: Map[String, MRecord] = newMap()
   tirCellClasses: Map[String, String] = newMap()
+  /// The extern types the TIR lowering has asked the MSIL type of, by CLR name (D1105).
+  tirHostTypes: Map[String, MsilType] = newMap()
   /// A union (by class) to one of its registered cases, for the TIR lowering (D972); rebuilt when `caseParentUnion` has
   /// grown (`tirUnionIndexSize` holds the size it was built at).
   tirUnionIndex: Map[String, String] = newMap()
@@ -37180,6 +37182,60 @@ func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
   toks
 }
 
+/// The MSIL type of the extern type `clrFqn` as `typeExprToMsilCtx` gives a parameter or result declared with it (docs/66, D1105),
+/// for the TIR lowering: the `valuetype` of a struct or enum, `object` for a closed generic instantiation, a class reference
+/// otherwise.  `None` for a CLR name no `extern type` of the build declares and for a package of Lyric itself (which the AST
+/// lowering resolves through the package's own types).
+func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
+  match mapGet(cctx.tirHostTypes, clrFqn) {
+    case Some(t) -> return Some(value = t)
+    case None -> ()
+  }
+  if String.startsWith(clrFqn, "Lyric.") {
+    return None
+  }
+  var declared = false
+  for k in mapKeys(cctx.externTypeNames) {
+    match mapGet(cctx.externTypeNames, k) {
+      case Some(v) -> if v == clrFqn {
+        declared = true
+      }
+      case None -> ()
+    }
+  }
+  if not declared {
+    return None
+  }
+  if String.contains(clrFqn, "[") {
+    cctx.tirHostTypes.add(clrFqn, MObject)
+    return Some(value = MObject)
+  }
+  ensureMetadataIndex(cctx)
+  val refRow = internFfiTypeRefNested(cctx, clrFqn)
+  val ty = if Mdr.isValueTypeFqn(cctx.metadataVtypeSet, clrFqn) or clrIsValueType(clrFqn) {
+    MValueTypeRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn)
+  } else {
+    MClassRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn)
+  }
+  cctx.tirHostTypes.add(clrFqn, ty)
+  Some(value = ty)
+}
+
+/// The parameters of an interface method counting its receiver: the TIR signature has the receiver first whether the
+/// declaration writes `self` or leaves it implicit, while the DefPath key lists only the parameters written (D1106).
+func ifaceMethodArity(en: in TSymEntry, keyArity: in Int): Int {
+  match en.sig {
+    case Some(sg) -> sg.params.count
+    case None -> keyArity
+  }
+}
+
+/// `hostTypeMsil` as a function value (a function of its own: the stage-0 seed cannot take a third lambda literal in the
+/// `TirLowerEnv` literal, #9682).
+func hostTypeResolverMsil(cctx: in CodegenCtx): (String) -> Option[MsilType] {
+  { n: String -> hostTypeMsil(cctx, n) }
+}
+
 /// `Func`N+1::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6, for a lambda built from TIR.
 func funcCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
   val toks: List[Int] = newList()
@@ -37514,10 +37570,11 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         match en.kind {
           case TSkInterfaceMethod -> match mapGet(unit.names, en.sym.id) {
             case Some(key) -> match TirLower.tirMethodKey(key) {
-              case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 and en.typeParamCount == 0 {
+              case Some(mn) -> if mn.pkg == pkgName and ifaceMethodArity(en, mn.arity) >= 1 and en.typeParamCount == 0 {
                 match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
                   case Some(ie) -> if ie.typeParamCount == 0 and not ie.isRecord {
-                    val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+                    val nParams = ifaceMethodArity(en, mn.arity)
+                    val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(nParams - 1)
                     val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
                     if others == 0 and cctx.methodTokens.containsKey(reg) {
                       match mapGet(cctx.methodRetTypes, reg) {
@@ -37525,7 +37582,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                           val mps: List[MsilType] = newList()
                           var mi = 0
                           var mok = true
-                          while mi < mn.arity - 1 {
+                          while mi < nParams - 1 {
                             match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
                               case Some(pt) -> mps.add(pt)
                               case None -> {
@@ -37625,6 +37682,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringCompareOrdinal = cctx.tokStringCompareOrdinal,
           exceptionCtor = cctx.tokExceptionCtor,
           exceptionType = 0x01000000 + cctx.trException,
+          excGetMessage = cctx.tokExcGetMessage,
+          objGetType = cctx.tokObjGetType,
+          typeGetName = cctx.tokTypeGetName,
           objToString = cctx.tokObjToString,
           boxInt = boxTypeRef(cctx, MInt),
           boxLong = boxTypeRef(cctx, MLong),
@@ -37639,6 +37699,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringStartsWith = cctx.tokStringStartsWith,
           stringEndsWith = cctx.tokStringEndsWith,
           stringIndexOf = cctx.tokStringIndexOf,
+          stringLastIndexOf = cctx.tokStringLastIndexOf,
           stringReplace = cctx.tokStringReplace,
           stringTrim = cctx.tokStringTrim,
           stringTrimStart = cctx.tokStringTrimStart,
@@ -37694,6 +37755,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         closures = cctx.tirClosures,
+        hostTy = hostTypeResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externOf = { id: Int ->
           match unit.keyOf(id) {
@@ -37969,7 +38031,59 @@ func genericCaseLayoutMsil(
 }
 
 /// The case `key` (`Pkg::Union::Case`) of a non-generic union of another package, as the code generator laid it out.
+/// A method of an interface or record of another package, called as an instance method (D1119): the token and signature the
+/// AST lowering registered under `<package>.<Owner>/<name>/<parameters besides the receiver>`.  The key lists the receiver
+/// only where the declaration writes `self`, so both counts are tried; none, or both, is not known.
+func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+  match TirLower.tirMethodKey(key) {
+    case None -> TirLower.ExNone
+    case Some(mn) -> {
+      var found: List[TirLower.TirCallee] = newList()
+      var tryCount = mn.arity - 1
+      while tryCount <= mn.arity {
+        if tryCount >= 0 {
+          val reg = mn.pkg + "." + mn.owner + "/" + mn.name + "/" + toString(tryCount)
+          match mapGet(cctx.methodTokens, reg) {
+            case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+              case Some(rt) -> {
+                val mps: List[MsilType] = newList()
+                var ok = true
+                var mi = 0
+                while mi < tryCount {
+                  match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                    case Some(pt) -> mps.add(pt)
+                    case None -> {
+                      ok = false
+                    }
+                  }
+                  mi = mi + 1
+                }
+                if ok {
+                  found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+        tryCount = tryCount + 1
+      }
+      if found.count == 1 {
+        TirLower.ExCallee(target = found[0])
+      } else {
+        TirLower.ExNone
+      }
+    }
+  }
+}
+
 func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+  // `Pkg::Owner::method(...)`: a method of an interface (or record) of another package.
+  match TirLower.tirMethodKey(key) {
+    case Some(_) -> return externMethodMsil(cctx, key)
+    case None -> ()
+  }
   val sep = String.indexOfRaw(key, "::")
   if sep < 0 {
     return TirLower.ExNone

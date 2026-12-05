@@ -1008,6 +1008,8 @@ func fnHasAnnotation(fn: in FunctionDecl, name: in String): Bool {
 union ExprProbe {
   case ProbeYield
   case ProbeQuantifier
+  /// A `return` statement (not inside a nested lambda, whose `return` is its own).
+  case ProbeReturn
 }
 
 // Return true if any expression in the block/statement/expr tree is what
@@ -1016,11 +1018,16 @@ union ExprProbe {
 // Lyric.TypeChecker cannot depend on Lyric.Emitter.  Keep both in sync.
 func exprContains(e: in Expr, probe: in ExprProbe): Bool {
   match e.kind {
-    case EYield(inner) -> match probe { case ProbeYield -> true; case ProbeQuantifier -> exprContains(inner, probe) }
+    case EYield(inner) -> match probe {
+      case ProbeYield -> true
+      case ProbeQuantifier -> exprContains(inner, probe)
+      case ProbeReturn -> exprContains(inner, probe)
+    }
     // yield inside a lambda is not a generator yield
     case ELambda(_, body) -> match probe {
       case ProbeYield -> false
       case ProbeQuantifier -> blockContains(body, probe)
+      case ProbeReturn -> false
     }
     case ELiteral(_) -> false
     case EPath(_) -> false
@@ -1164,8 +1171,8 @@ func stmtContains(stmt: in Statement, probe: in ExprProbe): Bool {
   match stmt.kind {
     case SExpr(e) -> exprContains(e, probe)
     case SThrow(e) -> exprContains(e, probe)
-    case SReturn(Some(e)) -> exprContains(e, probe)
-    case SReturn(None) -> false
+    case SReturn(Some(e)) -> isReturnProbe(probe) or exprContains(e, probe)
+    case SReturn(None) -> isReturnProbe(probe)
     case SBreak(_) -> false
     case SContinue(_) -> false
     case SInvariant(_) -> false
@@ -1206,7 +1213,21 @@ func isQuantifierProbe(probe: in ExprProbe): Bool {
   match probe {
     case ProbeQuantifier -> true
     case ProbeYield -> false
+    case ProbeReturn -> false
   }
+}
+
+func isReturnProbe(probe: in ExprProbe): Bool {
+  match probe {
+    case ProbeReturn -> true
+    case ProbeYield -> false
+    case ProbeQuantifier -> false
+  }
+}
+
+/// Whether the block holds a `return` statement that returns from the enclosing function: not one inside a nested lambda.
+func blockContainsReturn(blk: in Block): Bool {
+  blockContains(blk, ProbeReturn)
 }
 
 func exprContainsYield(e: in Expr): Bool {

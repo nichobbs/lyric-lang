@@ -2144,6 +2144,14 @@ func ensureSamAdapterClass(ctx: in FuncCtx, ifaceBin: in String, sam: in ClassMe
     }
     ei = ei + 1
   }
+  ctx.closureAcc.add(buildSamAdapterClosure(ctx.pkgName, ifaceBin, sam))
+  adapterClass
+}
+
+// The adapter class bridging `Lyric$Lambda` to `ifaceBin`'s SAM method, named for the package: its SAM method boxes the
+// typed parameters into an `Object[]`, invokes the wrapped lambda held in a capture field, and adapts the boxed result.
+func buildSamAdapterClosure(pkgName: in String, ifaceBin: in String, sam: in ClassMethod): LClosure {
+  val adapterClass = samAdapterClassName(pkgName, ifaceBin)
   val lambdaIface = lambdaIfaceName()
   val paramDescs = parseDescriptorParams(sam.descriptor)
   val retTy = descStrToJvmType(returnDescFromMethodDesc(sam.descriptor))
@@ -2188,20 +2196,17 @@ func ensureSamAdapterClass(ctx: in FuncCtx, ifaceBin: in String, sam: in ClassMe
   )
   emitSamAdapterReturn(body, retTy)
 
-  ctx.closureAcc.add(
-    LClosure(
-      closureClass = adapterClass,
-      ifaceClass = ifaceBin,
-      ifaceMethod = sam.name,
-      captures = captures,
-      methodParams = paramTys,
-      methodRet = retTy,
-      bodyInsns = body,
-      bodyMaxLocals = 0,
-      extraMethods = newList()
-    )
+  LClosure(
+    closureClass = adapterClass,
+    ifaceClass = ifaceBin,
+    ifaceMethod = sam.name,
+    captures = captures,
+    methodParams = paramTys,
+    methodRet = retTy,
+    bodyInsns = body,
+    bodyMaxLocals = 0,
+    extraMethods = newList()
   )
-  adapterClass
 }
 
 // Wrap the `Lyric$Lambda` value on top of the stack in the adapter class for

@@ -2919,7 +2919,7 @@ jobs:
       - name: Native lyric-web/lyric-ws smoke
         background: true
         working-directory: ${{ github.workspace }}
-        run: bash scripts/ci/native-fallback-report.sh scripts/ci/native-web-smoke.sh
+        run: bash scripts/ci/native-web-smoke.sh
 
       # lyric-ui's desktop host on --target native: a real webview window
       # under Xvfb (docs/65 U5, #7990).
