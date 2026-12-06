@@ -228,6 +228,10 @@ pub record TirFnName {
   /// Whether the key names an instance of a generic function (`name[Int]`): `Tir.Mono` makes one instance for every package that
   /// calls it, and each package's class lowers it under its own `name__Int` (D990).
   isInstance: Bool
+  /// The instance name when a type argument from another package is keyed the way the AST path keys a type written
+  /// qualified (`concat__Ws_WsEndpoint` for `Ws.WsEndpoint`, whose bare spelling is `concat__WsEndpoint`); `name` otherwise.
+  /// The AST names an instance by the spelling in the source, which the TIR does not keep, so both are looked up.
+  altName: String
 }
 
 func paramCount(params: in String): Int {
@@ -283,15 +287,28 @@ func lastSegment(path: in String): String {
   }
 }
 
+/// `lastSegment` with the last segment of the package kept in front (`Std.Core::Option` is `Core_Option`): the key the AST
+/// path gives a type the source writes as `Core.Option`.
+func qualifiedSegment(path: in String): String {
+  match Str.lastIndexOf(path, "::") {
+    case Some(ix) -> {
+      val pkg = Str.substring(path, 0, ix)
+      val tail = match Str.lastIndexOf(pkg, ".") { case Some(d) -> Str.substring(pkg, d + 1); case None -> pkg }
+      tail + "_" + Str.substring(path, ix + 2)
+    }
+    case None -> path
+  }
+}
+
 /// `Lyric.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
 /// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
 /// for a shape this does not mangle (a function type, a type with a space or an array length).
-func astTypeKey(ty: in String): Option[String] {
+func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
   }
   if Str.endsWith(ty, "?") {
-    return match astTypeKey(Str.substring(ty, 0, ty.length - 1)) {
+    return match astTypeKey(Str.substring(ty, 0, ty.length - 1), qualified) {
       case Some(k) -> Some(value = "Nullable_" + k)
       case None -> None
     }
@@ -300,23 +317,24 @@ func astTypeKey(ty: in String): Option[String] {
     if not Str.endsWith(ty, ")") {
       return None
     }
-    return match astTypeKeys(Str.substring(ty, 1, ty.length - 2)) {
+    return match astTypeKeys(Str.substring(ty, 1, ty.length - 2), qualified) {
       case Some(k) -> Some(value = "Tup_" + k)
       case None -> None
     }
   }
   match Str.indexOf(ty, "[") {
-    case None -> Some(value = lastSegment(ty))
+    case None -> Some(value = if qualified { qualifiedSegment(ty) } else { lastSegment(ty) })
     case Some(open) -> {
       if not Str.endsWith(ty, "]") {
         return None
       }
-      val head = lastSegment(Str.substring(ty, 0, open))
+      val headPath = Str.substring(ty, 0, open)
+      val head = if qualified { qualifiedSegment(headPath) } else { lastSegment(headPath) }
       val inner = Str.substring(ty, open + 1, ty.length - open - 2)
       if head == "array" {
-        return astArrayKey(inner)
+        return astArrayKey(inner, qualified)
       }
-      match astTypeKeys(inner) {
+      match astTypeKeys(inner, qualified) {
         case None -> None
         case Some(k) -> Some(value = if head == "slice" { "Slice_" + k } else { head + "_" + k })
       }
@@ -326,7 +344,7 @@ func astTypeKey(ty: in String): Option[String] {
 
 /// `Lyric.Mono`'s key of `array[N, T]`: `Arr` and the length as a value argument (`V2`), `_`, the element's key.  The length
 /// is a literal in the TIR key; an element this does not mangle, or a length that is not a number, gives `None`.
-func astArrayKey(inner: in String): Option[String] {
+func astArrayKey(inner: in String, qualified: in Bool = false): Option[String] {
   val parts = splitTopLevel(inner)
   if parts.count != 2 or parts[0].length == 0 {
     return None
@@ -339,18 +357,18 @@ func astArrayKey(inner: in String): Option[String] {
     }
     i = i + 1
   }
-  match astTypeKey(parts[1]) {
+  match astTypeKey(parts[1], qualified) {
     case Some(k) -> Some(value = "ArrV" + parts[0] + "_" + k)
     case None -> None
   }
 }
 
-func astTypeKeys(list: in String): Option[String] {
+func astTypeKeys(list: in String, qualified: in Bool = false): Option[String] {
   val parts = splitTopLevel(list)
   var acc = ""
   var i = 0
   while i < parts.count {
-    match astTypeKey(parts[i]) {
+    match astTypeKey(parts[i], qualified) {
       case None -> {
         return None
       }
@@ -366,7 +384,7 @@ func astTypeKeys(list: in String): Option[String] {
 /// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Mono`'s
 /// `specFuncName`: one `__` segment per type argument, each mangled by `astTypeKey`).  A key with an argument this does not
 /// mangle is returned unchanged and finds no function.
-pub func astInstanceName(name: in String): String {
+pub func astInstanceName(name: in String, qualified: in Bool = false): String {
   match Str.indexOf(name, "[") {
     case None -> name
     case Some(open) -> {
@@ -379,7 +397,7 @@ pub func astInstanceName(name: in String): String {
       var res = base
       var i = 0
       while i < parts.count {
-        match astTypeKey(parts[i]) {
+        match astTypeKey(parts[i], qualified) {
           case None -> {
             return name
           }
@@ -457,7 +475,8 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
               pkg = Str.substring(key, 0, sep),
               name = astInstanceName(head),
               arity = paramCount(params),
-              isInstance = Str.contains(head, "[")
+              isInstance = Str.contains(head, "["),
+              altName = astInstanceName(head, true)
             )
           )
         }
@@ -591,7 +610,12 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
           if unique {
             match lookups.callee(pkgPath + "/" + n.name) {
               case Some(cl) -> callees.add(f.sym.id, cl)
-              case None -> ()
+              case None -> if n.altName != n.name {
+                match lookups.callee(pkgPath + "/" + n.altName) {
+                  case Some(cl) -> callees.add(f.sym.id, cl)
+                  case None -> ()
+                }
+              }
             }
           }
         }
@@ -699,9 +723,18 @@ func keyOfSym(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
-/// Whether the JVM TIR lowering is on: `lyric build --target jvm --via-tir` sets `LYRIC_JVM_VIA_TIR=1`.
+/// Whether the JVM TIR lowering is on: every `--target jvm` build lowers each function the typed IR covers from it and keeps
+/// the rest on the AST path (D1123), unless `LYRIC_JVM_VIA_TIR=0` (`lyric build --no-via-tir`) asks for the AST path alone.
 pub func viaTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") == "1"
+  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") != "0"
+}
+
+/// Whether the build reports how many functions were lowered from TIR and why the others were not: `--via-tir`
+/// (`LYRIC_JVM_VIA_TIR=1`), the per-function trace or a census file asks for it; a default build prints what the AST path's did.
+pub func tirCensusRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != ""
 }
 
 /// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a path, writes them to `<path>.<millis>.<tag>` instead under the
@@ -4195,6 +4228,40 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
 }
 
+/// The function registered as `plain` (or, overloaded, `plain@<argCount>`) taking `argCount` parameters.
+func calleeByNameAt(c: in LCtx, plain: in String, argCount: in Int): Option[TirCallee] {
+  val byArity = match c.env.lookups.callee(plain + "@" + toString(argCount)) {
+    case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+    case None -> None
+  }
+  match byArity {
+    case Some(cl) -> Some(value = cl)
+    case None -> match c.env.lookups.callee(plain) {
+      case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+      case None -> None
+    }
+  }
+}
+
+/// A function of the unit's own package under `n.name` or, for an instance at a type of another package, `n.altName`.
+func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in Int): Option[TirCallee] {
+  val first = match c.env.lookups.callee(prefix + n.name) {
+    case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+    case None -> None
+  }
+  match first {
+    case Some(cl) -> Some(value = cl)
+    case None -> if n.altName != n.name {
+      match c.env.lookups.callee(prefix + n.altName) {
+        case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+        case None -> None
+      }
+    } else {
+      None
+    }
+  }
+}
+
 /// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
 /// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
 /// parameter count must agree with the key's).
@@ -4220,25 +4287,19 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
           if c.env.declared.containsKey(n.name) {
             None
           } else {
-            match c.env.lookups.callee(dottedToPath(n.pkg) + "/" + n.name) {
-              case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+            match calleeByName(c, dottedToPath(n.pkg) + "/", n, argCount) {
+              case Some(cl) -> Some(value = cl)
               case None -> None
             }
           }
         } else {
           // An overloaded function is registered once per arity (`Std/String/substring@3`) besides the plain key the
           // first overload won.
-          val plain = dottedToPath(n.pkg) + "/" + n.name
-          val byArity = match c.env.lookups.callee(plain + "@" + toString(argCount)) {
-            case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-            case None -> None
-          }
-          match byArity {
+          val prefix = dottedToPath(n.pkg) + "/"
+          val byName = calleeByNameAt(c, prefix + n.name, argCount)
+          match byName {
             case Some(cl) -> Some(value = cl)
-            case None -> match c.env.lookups.callee(plain) {
-              case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-              case None -> None
-            }
+            case None -> if n.altName != n.name { calleeByNameAt(c, prefix + n.altName, argCount) } else { None }
           }
         }
       }
@@ -8434,7 +8495,7 @@ pub func tirTryFunction(
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and n.name == declName and f.params.count == arity {
+        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName) and f.params.count == arity {
           found.add(f)
         }
         case None -> ()
