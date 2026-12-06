@@ -584,13 +584,27 @@ func dottedOfJvmPath(path: in String): String {
 /// looked up as `<jvm package path>/<name>` through `lookup`, which answers from the code generator's signature
 /// registry.
 pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in TirLookups): TirLowerEnv {
+  val unitPkg = dottedOfJvmPath(pkgPath)
+  // A name the unit's own package declares is not made ambiguous by another package's instance of the same name.
+  val ownNames: Map[String, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == unitPkg { ownNames.add(n.name, true) }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   val counts: Map[String, Int] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> match mapGet(counts, n.name) {
-          case Some(k) -> counts.add(n.name, k + 1)
-          case None -> counts.add(n.name, 1)
+        case Some(n) -> if n.pkg == unitPkg or not ownNames.containsKey(n.name) {
+          match mapGet(counts, n.name) {
+            case Some(k) -> counts.add(n.name, k + 1)
+            case None -> counts.add(n.name, 1)
+          }
         }
         case None -> ()
       }
@@ -607,7 +621,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       case Some(key) -> match tirTopLevelFn(key) {
         case Some(n) -> {
           val unique = match mapGet(counts, n.name) { case Some(k) -> k == 1; case None -> false }
-          if unique {
+          if unique and (n.pkg == unitPkg or not ownNames.containsKey(n.name)) {
             match lookups.callee(pkgPath + "/" + n.name) {
               case Some(cl) -> callees.add(f.sym.id, cl)
               case None -> if n.altName != n.name {
@@ -8491,18 +8505,25 @@ pub func tirTryFunction(
   astParams: in List[JvmType],
   astRet: in JvmType,
 ): Option[LFunc] {
-  val found: List[TFnDecl] = newList()
+  val candidates: List[TFnDecl] = newList()
+  val own: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
         case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName) and f.params.count == arity {
-          found.add(f)
+          candidates.add(f)
+          if n.pkg == env.pkg {
+            own.add(f)
+          }
         }
         case None -> ()
       }
       case None -> ()
     }
   }
+  // Two packages that declare a generic of one name (`makeTypedArray1`) each have an instance at the same type in a
+  // bundle, and each class lowers its own: a function of the unit's package outranks an instance of another package's.
+  val found = if candidates.count > 1 and own.count == 1 { own } else { candidates }
   if skippedByEnv(env.pkg, declName) {
     return fallbackOf(unit, declName, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
   }

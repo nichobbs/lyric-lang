@@ -1,5 +1,5 @@
 //! app.l - the entry package of the two-package fixture of `jvm-via-tir-project-e2e.sh` (docs/70 phase 4b, D990): calls into
-//! another project package, and instances of the standard library's generic `unwrapOr` at `Int` and at the library's record.
+//! another project package, instances of the standard library's generic `unwrapOr` at `Int` and at the library's record, and a private generic named as one of the library's (D1153).
 package XApp
 
 import Std.Core
@@ -10,7 +10,13 @@ func pick(o: in Option[Pt]): Pt {
   unwrapOr(o, origin())
 }
 
+func twice[T](a: in T, b: in T): T {
+  a
+}
+
 func main(): Unit {
+  Console.println(toString(twice(8, 9)))
+  Console.println(toString(libTwice(6)))
   Console.println(toString(plain(1)))
   Console.println(toString(sum(Pt(x = 3, y = 4))))
   Console.println(toString(unwrapOr(Some(value = 5), 9)))
