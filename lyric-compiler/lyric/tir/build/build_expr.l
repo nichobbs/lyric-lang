@@ -7979,6 +7979,13 @@ func openLocalBuiltinProperty(env: in BuildEnv, recv: in Expr, name: in String):
 /// `length`, as the checker names the built-in members (`List.count`).  A user type
 /// that happens to be named `List` is not the stdlib's.
 func builtinPropertyName(env: in BuildEnv, recv: in Expr, name: in String): Option[String] {
+  // A receiver the checker left unchecked and the builder settled as a `String` (D1155).
+  if name == "length" {
+    match mapGet(env.settled, recv.nodeId) {
+      case Some(t) -> if tyEq(t, TPrim(kind = TPString)) { return Some(value = "String.length") }
+      case None -> ()
+    }
+  }
   val rty = match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
     case Some(t) -> t
     case None -> return openLocalBuiltinProperty(env, recv, name)
