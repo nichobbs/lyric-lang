@@ -274,16 +274,16 @@ test "an interface written at format version 8 reads back with no contracts and 
   match buildIface(res, newList(), targets()) {
     case Err(errs) -> assertTrue(false, joinLines(errs))
     case Ok(iface) -> {
-      val old = iface.copy(header = iface.header.copy(formatVersion = 8))
+      val v8 = iface.copy(header = iface.header.copy(formatVersion = 8))
       val it = res.symbols.interner
-      match encodeIface(old, it) {
+      match encodeIface(v8, it) {
         case Err(e) -> assertTrue(false, e)
         case Ok(bytes) -> {
           val other = newDefPathInterner()
           match decodeIface(bytes, other) {
             case Err(e) -> assertTrue(false, e)
             case Ok(back) -> {
-              assertEqual(back.header.formatVersion, 8, "the version is kept")
+              assertEqual(toString(back.header.formatVersion), "8", "the version is kept")
               for d in back.decls {
                 assertTrue(d.contracts == None, "no contract is recorded in version 8")
               }

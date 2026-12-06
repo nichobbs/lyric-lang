@@ -86,7 +86,9 @@ pub func contractCarriable(e: in TExpr): Bool {
 /// Starts a clause: the parameters take their positions as slots and quantifier variables count on from
 /// the parameter count.
 func beginClauseWrite(w: in IfaceWriter, paramLocals: in List[Int]) {
-  w.locals.clear()
+  for k0 in mapKeys(w.locals) {
+    w.locals.remove(k0)
+  }
   var k = 0
   while k < paramLocals.count {
     w.locals.add(paramLocals[k], k)

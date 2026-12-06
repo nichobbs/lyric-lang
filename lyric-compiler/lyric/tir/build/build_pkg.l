@@ -12,6 +12,7 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.Tir
 import Lyric.Iface
+import Lyric.Tir.Walk
 
 /// A function body the builder could not build (an I0002 site): its name, its symbol when
 /// the checker has one, and the reasons.
@@ -884,6 +885,21 @@ func requiresDeclared(fn: in FunctionDecl, inherited: in List[ContractClause]): 
   n
 }
 
+/// A clause with the blocks that only wrap their value removed: a quantifier's braced body is a block of one
+/// expression, which the interface records as the expression.
+func unwrapValueBlocks(e: in TExpr): TExpr {
+  val w = newWalker(
+    { x: TExpr -> None },
+    { x: TExpr ->
+      match x.kind {
+        case XBlock(stmts, Some(tail)) -> if stmts.count == 0 { tail } else { x }
+        case _ -> x
+      }
+    }
+  )
+  walkExpr(w, e)
+}
+
 func noteContracts(
   tbl: in SymbolTable,
   acc: in Map[String, IfContracts],
@@ -912,15 +928,17 @@ func noteContracts(
       }
       var i = 0
       while i < d.preconds.count {
-        if contractCarriable(d.preconds[i]) {
-          preClauses.add(IfClause(expr = d.preconds[i], text = d.precondTexts[i]))
+        val pe = unwrapValueBlocks(d.preconds[i])
+        if contractCarriable(pe) {
+          preClauses.add(IfClause(expr = pe, text = d.precondTexts[i]))
         }
         i = i + 1
       }
       var j = 0
       while j < d.postconds.count {
-        if contractCarriable(d.postconds[j]) {
-          postClauses.add(IfClause(expr = d.postconds[j], text = d.postcondTexts[j]))
+        val qe = unwrapValueBlocks(d.postconds[j])
+        if contractCarriable(qe) {
+          postClauses.add(IfClause(expr = qe, text = d.postcondTexts[j]))
         }
         j = j + 1
       }
