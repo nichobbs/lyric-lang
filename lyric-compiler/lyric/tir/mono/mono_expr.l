@@ -888,6 +888,7 @@ func mFnDecl(c: in MCtx, s: in Subst, sym: in SymbolId, d: in TFnDecl): TFnDecl 
     externHint = d.externHint,
     isPublic = d.isPublic,
     invariants = mExprs(c, s, d.invariants),
-    invariantTexts = d.invariantTexts
+    invariantTexts = d.invariantTexts,
+    requiresPublic = d.requiresPublic
   )
 }

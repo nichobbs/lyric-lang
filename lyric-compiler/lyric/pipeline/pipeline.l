@@ -2673,8 +2673,9 @@ pub func pipeContractsTir(
   bundle: in List[TirBuild.PackageBuild],
   enabled: in Bool,
   visible: in List[TirBuild.PackageBuild] = newList(),
+  releaseElided: in Map[String, Bool] = newMap(),
 ): List[TirBuild.PackageBuild] {
-  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible)
+  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible, releaseElided)
 }
 
 /// `bundle` with every crossing of an erased slot marked `CvErase` or `CvUnerase` (docs/70 section 7.3, D930): the JVM's

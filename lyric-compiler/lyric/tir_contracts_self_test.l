@@ -26,13 +26,19 @@ record Elab {
   diagnostics: Int
 }
 
-func elabOf(src: in String): Elab {
+func elabOf(src: in String): Elab = elabOfWith(src, false)
+
+func elabOfWith(src: in String, release: in Bool): Elab {
   val file = renumberNodeIds(parse(src).file).file
   val cr = check(file)
   val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
   val bundle: List[PackageBuild] = newList()
   bundle.add(pb)
-  val done = elaborateBundle(cr.symbols.interner, bundle, true)
+  val elided: Map[String, Bool] = newMap()
+  if release {
+    elided.add("App", true)
+  }
+  val done = elaborateBundleWith(cr.symbols.interner, bundle, true, newList(), elided)
   Elab(pb = done[0], before = pb, diagnostics = cr.diagnostics.count)
 }
 
@@ -439,7 +445,7 @@ test "a public function checks an in parameter of another package's invariant ty
   bundle.add(app)
   val visible: List[PackageBuild] = newList()
   visible.add(lib)
-  val done = elaborateBundleWith(interner, bundle, true, visible)
+  val done = elaborateBundleWith(interner, bundle, true, visible, newMap())
   val take = match funcOf(done[0], "take") { case Some(f) -> f; case None -> appFns[0] }
   assertTrue(firstStmtIsDirectCall(take), "the checker is called before the body")
   val ds = verifyPackage(done[0].pkg, newList())
@@ -534,7 +540,7 @@ test "a public generic function checks a generic invariant parameter of another 
   bundle.add(app)
   val visible: List[PackageBuild] = newList()
   visible.add(lib)
-  val done = elaborateBundleWith(interner, bundle, true, visible)
+  val done = elaborateBundleWith(interner, bundle, true, visible, newMap())
   val take = match funcOf(done[0], "takeCell") { case Some(f) -> f; case None -> appFns[0] }
   assertTrue(firstStmtIsDirectCall(take), "the checker is called before the body")
   assertEqualInt(checkerCallTypeArgs(take), 1, "at the one type argument of the parameter's type")
@@ -589,7 +595,7 @@ func entryCheckTypeArgs(src: in String, fname: in String): List[Ty] {
   bundle.add(app)
   val visible: List[PackageBuild] = newList()
   visible.add(lib)
-  val done = elaborateBundleWith(cr.symbols.interner, bundle, true, visible)
+  val done = elaborateBundleWith(cr.symbols.interner, bundle, true, visible, newMap())
   val found: List[Ty] = newList()
   match funcOf(done[0], fname) {
     case Some(d) -> match d.body {
@@ -738,4 +744,34 @@ test "an impl member's message names the target type and the member, as the AST 
   assertEqual(ownerNameOf("App::Impl::$impl(Div)::div(Self,Int)"), "App.Impl.div", "the interface segment is dropped")
   assertEqual(ownerNameOf("App::Box[Int]::$impl(Show[(Int)])::show(Self)"), "App.Box[Int].show", "nested parentheses")
   assertEqual(ownerNameOf("App::f(Int)"), "App.f", "a plain function")
+}
+
+test "the release policy drops every ensures and the requires of a non-pub function (#9763)" {
+  val e = elabOfWith(
+    "package App\nfunc internal(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\npub func external(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n",
+    true
+  )
+  assertVerifies(e, "release")
+  assertEqualInt(messagesOf(e, "internal").count, 0, "a non-pub function checks nothing")
+  val ms = messagesOf(e, "external")
+  assertEqualInt(ms.count, 1, "a pub function keeps its requires only")
+  assertTrue(ms[0] == "PreconditionViolated: App.external requires x > 0", "the message: " + ms[0])
+}
+
+test "the release policy keeps the requires of a pub record's method and drops a private record's (#9763)" {
+  val e = elabOfWith(
+    "package App\npub record P { n: Int\n  func get(self: in P, k: in Int): Int\n    requires: k > 0\n    ensures: result > 0\n  { k } }\nrecord Q { n: Int\n  func get(self: in Q, k: in Int): Int\n    requires: k > 0\n  { k } }\n",
+    true
+  )
+  assertVerifies(e, "release methods")
+  assertEqualInt(messagesOf(e, "P::get").count, 1, "a pub record's method keeps its requires")
+  assertEqualInt(messagesOf(e, "Q::get").count, 0, "a private record's method checks nothing")
+}
+
+test "without the release policy every clause is checked (#9763)" {
+  val e = elabOfWith(
+    "package App\nfunc internal(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n",
+    false
+  )
+  assertEqualInt(messagesOf(e, "internal").count, 2, "both clauses")
 }

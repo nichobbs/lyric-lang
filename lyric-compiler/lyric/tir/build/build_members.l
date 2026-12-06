@@ -33,6 +33,9 @@ pub record MemberSite {
   /// Whether the member is part of the public invariant boundary (D512): a method of a `pub` record, or an `impl`
   /// member (docs/08 §7.1).
   isPublic: Bool = false
+  /// Whether the member belongs to a `pub` protected type: its `requires:` is part of the public boundary under the release
+  /// contract policy, though the member is not itself an invariant boundary.
+  typePublic: Bool = false
   /// The `requires:`/`ensures:` clauses an `impl` member inherits from its interface's method of the same file
   /// (docs/01 §6.1.1, D1032), written over `inheritedNames`, the interface method's parameter names.
   inherited: List[ContractClause] = newList()
@@ -255,7 +258,8 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
                   implTarget = None,
                   isEntry = false,
                   owner = owner,
-                  invariants = typeInvs
+                  invariants = typeInvs,
+                  typePublic = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
                 )
               )
             }
@@ -269,7 +273,8 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
                   implTarget = None,
                   isEntry = true,
                   owner = owner,
-                  invariants = typeInvs
+                  invariants = typeInvs,
+                  typePublic = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
                 )
               )
             }
@@ -561,6 +566,9 @@ func buildMemberInner(
   }
   if site.isPublic {
     env.memberPublic.add(true)
+  }
+  if site.typePublic {
+    env.memberTypePublic.add(true)
   }
   if mode == 1 {
     buildFnSigDecl(env, site.fn, tbl)

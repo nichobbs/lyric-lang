@@ -428,6 +428,10 @@ pub record TFnDecl {
   /// postconditions at every way out of it (docs/08 §7.1, D509).
   invariants: List[TExpr] = newList()
   invariantTexts: List[String] = newList()
+  /// Whether the member's `requires:` clauses are part of a public boundary: a `pub` function, a member of a `pub` type, an
+  /// `impl` member (reached through its interface).  The release contract policy (book chapter 17, section 17.4) keeps
+  /// exactly these `requires:` clauses and drops every `ensures:` (#9763).
+  requiresPublic: Bool = false
 }
 
 /// A callable's signature, as a call checks against it.

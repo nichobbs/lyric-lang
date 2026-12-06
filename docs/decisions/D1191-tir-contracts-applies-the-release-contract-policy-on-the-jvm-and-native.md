@@ -1,0 +1,9 @@
+# D1191 - `Tir.Contracts` applies the release contract policy, on the JVM and native
+
+**Status:** shipped
+
+Book chapter 17, section 17.4: a `--release` build does not check `ensures:`, nor the `requires:` of a function that is not part of a public boundary, unless `--release-contracts` or `@runtime_checked(release_contracts = full)` asks for them. `Lyric.Tir.Contracts` knew only contracts on or off, so native (TIR-only) checked every clause in a release build (`scripts/ci/release-contracts-e2e.sh native` failed on main, and CI ran only `dotnet jvm`), and the JVM kept every function with clauses in a release-elided package on the AST lowering (`contractsElaborated = false`, D1123) to get the policy from the AST elaborator.
+
+`TFnDecl.requiresPublic` records whether the member's `requires:` is part of a public boundary: a `pub` function, a member of a `pub` record, a member of a `pub` protected type (the builder sets it from the item's visibility, `MemberSite.typePublic`), an `impl` member (reached through its interface, so the clauses it inherits stay too). `elaborateBundleWith` takes `releaseElided`, the packages that follow the policy, and `elaborateFnWith` drops every `ensures:` and the `requires:` of a member without `requiresPublic` for them; the system checks (public-boundary invariants, a protected type's `invariant:` clauses) stay. `ContractElaborator.releaseElides(fileAnnotations)` (the file marker `Lyric.Pipeline` sets, and not `@proof_required`) is the shared test; `Jvm.Bridge` and `Lyric.LlvmBridge` pass the map of their own packages (the bundled standard library always checks). The JVM workaround is gone: a release-elided package's functions with clauses lower from TIR.
+
+Pinned by `tir_contracts_self_test.l` (the policy on functions and record methods) and `release-contracts-e2e.sh`, which now runs on native in the `native-backend-self-tests` CI job as well as on dotnet and the JVM.
