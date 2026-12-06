@@ -1712,6 +1712,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `W0040` | warning | A `pub func` is left out of the `--shape module` JS glue because a parameter or its result is a type the module shape cannot carry (a record, list or option), or it is generic, overloaded, or takes an `out`/`inout` parameter. The function is still compiled; it just has no JS wrapper. |
 | `W0041` | retired | Formerly: a `pub async func` exported from a `--shape component` build was a blocking WIT function. Since D184 it is a WIT `async func`, so the warning is no longer issued. |
 | `W0042` | retired | Formerly: `.count` on a `slice[T]`. Since D358 it is the error `T0228`. |
+| `W0043` | warning | The interface of a dependency cannot be read, so its functions are not checked against V0002 on the typed IR (docs/70 §10.3, D1185) |
 
 ### Emitter (E-series)
 
@@ -1889,7 +1890,7 @@ At load time a `PluginLoadIssue` carries `K0102` (a grant wider than the request
 | Code | Severity | Meaning |
 |---|---|---|
 | `V0001` | error | `@proof_required` package imports a `@runtime_checked` package (for a package known by its interface: one whose public functions it may call none of) |
-| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` / non-`@axiom` callee (decided per function from the dependency's interface, at `lyric build` and `lyric prove`) |
+| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` / non-`@axiom` callee (decided per function from the dependency's interface, at `lyric build` and `lyric prove`, by name and, for a call through a value, by the callee the checker resolved) |
 | `V0003` | error | `unsafe { }` block exits without an explicit `assert` |
 | `V0004` | error | `@axiom` annotation on a function that has a non-empty body |
 | `V0005` | error | `@proof_required` loop has no `invariant:` clause |
