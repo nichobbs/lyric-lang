@@ -592,7 +592,10 @@ rule that a `@proof_required` caller may call only `@proof_required` or
 package-level proxy in V0001/V0002 (`modechecker_check.l:177`). Assuming the
 postcondition of a `RuntimeChecked` callee is sound for partial correctness,
 because execution cannot continue past a violated `ensures:`; whether to
-allow it for `@proof_required` callers is open (§15, Q-TIR-002).
+allow it for `@proof_required` callers is open (§15, Q-TIR-002).  The
+verifier implements the conservative answer (D1181): such a caller assumes an
+imported callee's `ensures:` only when the callee is `Proven` or `@axiom`, and
+every precondition is a goal at the call.
 
 A call site whose precondition the verifier discharges records that fact;
 using it to drop the runtime pre-check in a `@proof_required` package is a

@@ -53,10 +53,7 @@ pub func postconditionAssumed(callerProofRequired: in Bool, level: in IfVerif, p
   match proof {
     case IfPProven(_, _) -> true
     case IfPAxiom -> true
-    case IfPNone -> match level {
-      case IfAxiom -> true
-      case _ -> false
-    }
+    case IfPNone -> match level { case IfAxiom -> true; case _ -> false }
   }
 }
 
@@ -107,17 +104,16 @@ func primName(k: in TPrimKind): Option[String] {
 
 func tyToTypeExpr(t: in Ty, tparams: in List[String]): Option[TypeExpr] {
   match t {
-    case TPrim(kind) -> match primName(kind) {
-      case Some(n) -> Some(value = typeRef(n))
-      case None -> None
-    }
+    case TPrim(kind) -> match primName(kind) { case Some(n) -> Some(value = typeRef(n)); case None -> None }
     case TParam(_, index) -> if index >= 0 and index < tparams.count {
       Some(value = typeRef(tparams[index]))
     } else {
       None
     }
     case TirT.TSlice(element) -> match tyToTypeExpr(element, tparams) {
-      case Some(e) -> Some(value = TypeExpr(kind = Px.TSlice(element = e), span = ifaceSpan()))
+      case Some(e) -> Some(
+        value = TypeExpr(kind = Px.TSlice(element = e), span = ifaceSpan())
+      )
       case None -> None
     }
     case _ -> None
@@ -207,12 +203,7 @@ func quantifierToAst(
   }
   var guard: Option[Expr] = None
   match wh {
-    case Some(w) -> match exprToAst(w, names) {
-      case Some(g) -> {
-        guard = Some(value = g)
-      }
-      case None -> return None
-    }
+    case Some(w) -> match exprToAst(w, names) { case Some(g) -> { guard = Some(value = g) }; case None -> return None }
     case None -> ()
   }
   val bd = match exprToAst(body, names) { case Some(x) -> x; case None -> return None }
@@ -260,12 +251,7 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
     case XShort(op, lhs, rhs) -> {
       val l = match exprToAst(lhs, names) { case Some(x) -> x; case None -> return None }
       val r = match exprToAst(rhs, names) { case Some(x) -> x; case None -> return None }
-      val bo = match op {
-        case ShAnd -> BAnd
-        case ShOr -> BOr
-        case ShImplies -> BImplies
-        case ShCoalesce -> BCoalesce
-      }
+      val bo = match op { case ShAnd -> BAnd; case ShOr -> BOr; case ShImplies -> BImplies; case ShCoalesce -> BCoalesce }
       Some(value = mkExpr(EBinop(op = bo, lhs = l, rhs = r)))
     }
     case XIndex(recv, idx, _) -> {
@@ -285,16 +271,8 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
       }
       val xs = match exprsToAst(operands, names) { case Some(x) -> x; case None -> return None }
       match op {
-        case IoNeg -> if xs.count == 1 {
-          Some(value = mkExpr(EPrefix(op = PreNeg, operand = xs[0])))
-        } else {
-          None
-        }
-        case IoNot -> if xs.count == 1 {
-          Some(value = mkExpr(EPrefix(op = PreNot, operand = xs[0])))
-        } else {
-          None
-        }
+        case IoNeg -> if xs.count == 1 { Some(value = mkExpr(EPrefix(op = PreNeg, operand = xs[0]))) } else { None }
+        case IoNot -> if xs.count == 1 { Some(value = mkExpr(EPrefix(op = PreNot, operand = xs[0]))) } else { None }
         case _ -> match binopOf(op) {
           case Some(bo) -> if xs.count == 2 {
             Some(value = mkExpr(EBinop(op = bo, lhs = xs[0], rhs = xs[1])))
