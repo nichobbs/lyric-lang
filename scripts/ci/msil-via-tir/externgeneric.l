@@ -8,6 +8,8 @@ import Std.Core
 
 extern type ConcurrentDict[K, V] = "System.Collections.Concurrent.ConcurrentDictionary`2"
 
+extern type ConcurrentQ[T] = "System.Collections.Concurrent.ConcurrentQueue`1"
+
 ref record Gate {
   var hits: Int
 }
@@ -20,6 +22,17 @@ func dictTryAdd[K, V](dict: in ConcurrentDict[K, V], key: in K, value: in V): Bo
 
 @externTarget("System.Collections.Concurrent.ConcurrentDictionary`2.TryGetValue")
 func dictTryGetValue[K, V](dict: in ConcurrentDict[K, V], key: in K, value: out V): Bool = ()
+
+@externTarget("System.Collections.Concurrent.ConcurrentQueue`1..ctor")
+func newQueueOf[T](): ConcurrentQ[T] = ()
+
+@externInstance
+@externTarget("System.Collections.Concurrent.ConcurrentQueue`1.Enqueue")
+func queueEnqueue[T](q: in ConcurrentQ[T], item: in T): Unit = ()
+
+@externInstance
+@externTarget("System.Collections.Concurrent.ConcurrentQueue`1.get_Count")
+func queueSize[T](q: in ConcurrentQ[T]): Int = ()
 
 @axiom("System.Threading.Monitor.Enter acquires an exclusive lock on obj")
 @externStatic
@@ -60,5 +73,9 @@ func main(): Int {
   val g = Gate(hits = 0)
   println(guarded(g))
   println(guarded(g))
+  val q: ConcurrentQ[String] = newQueueOf()
+  queueEnqueue(q, "x")
+  queueEnqueue(q, "y")
+  println(queueSize(q))
   return 0
 }
