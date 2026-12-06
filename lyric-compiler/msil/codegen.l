@@ -1396,7 +1396,7 @@ pub func newCodegenCtx(
   val tokArrayCopy = 0x0A000000 +
     ctxAddMemberRef(lctx, trArray, "Copy", "array_copy", buildStaticMethodSig(arrayCopyPs, MVoid))
   // System.Collections.ICollection.CopyTo(Array, int32): void — the loop-free copy of a List-backed slice into an array, for the
-  // TIR lowering's slice reads (D1150).
+  // TIR lowering's slice reads (D1160).
   val icollCopyToPs: List[MsilType] = newList()
   icollCopyToPs.add(arrayRefTy)
   icollCopyToPs.add(MInt)

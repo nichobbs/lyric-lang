@@ -1,4 +1,4 @@
-# D1151: A pattern that binds the `Unit` payload of a generic case is lowered from TIR on dotnet (docs/70 phase 4c, part 8, slice 6)
+# D1161: A pattern that binds the `Unit` payload of a generic case is lowered from TIR on dotnet (docs/70 phase 4c, part 8, slice 6)
 
 **Status:** accepted; implemented. Extends D972.
 

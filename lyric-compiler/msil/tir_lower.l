@@ -115,9 +115,9 @@ pub record TirTokens {
   idisposableCast: Int = 0
   idisposableDispose: Int = 0
   ienumeratorTy: MsilType = MObject
-  /// `Array.Copy(Array, int, Array, int, int)`, the copy of the slice builtins (D1150).
+  /// `Array.Copy(Array, int, Array, int, int)`, the copy of the slice builtins (D1160).
   arrayCopy: Int = 0
-  /// `ICollection.CopyTo(Array, int)`, the loop-free copy of a `List`-backed slice into an array (D1150).
+  /// `ICollection.CopyTo(Array, int)`, the loop-free copy of a `List`-backed slice into an array (D1160).
   icollCopyTo: Int = 0
 }
 
@@ -938,7 +938,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     // A nullable reference is the reference itself, `null` being its absent value; a nullable scalar is boxed on the AST path
-    // and has no MSIL type here (D1150).
+    // and has no MSIL type here (D1160).
     case TNullable(inner) -> match msilTyOf(env, inner) {
       case Some(MString) -> Some(value = MString)
       case Some(MClass(cn)) -> Some(value = MClass(className = cn))
@@ -1739,7 +1739,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case _ -> ()
     }
   }
-  // C pointers compare by address (D1152).
+  // C pointers compare by address (D1162).
   if compare and (op == IoEq or op == IoNeq) {
     match (msilTyOf(c.env, vals[0].ty), msilTyOf(c.env, vals[1].ty)) {
       case (Some(MNativeInt), Some(MNativeInt)) -> {
@@ -2122,7 +2122,7 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // `indexOf` is the raw search (`-1` when absent) only where the node is an `Int`; the `Option[Int]` spelling of `Std.String` is
   // another function.
-  // C memory (D158): a `NativePtr[T]` is a `native int` on .NET and the null pointer is zero (D1152).
+  // C memory (D158): a `NativePtr[T]` is a `native int` on .NET and the null pointer is zero (D1162).
   if name == "nativeNullPtr" and vals.count == 0 {
     emit(c, MLdcI4(v = 0))
     emit(c, MConvI)
@@ -3302,7 +3302,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
       }
     }
-    // A reference is its own nullable form (D1150).
+    // A reference is its own nullable form (D1160).
     case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
       case (Some(a), Some(b)) -> if a == b {
         lowerExpr(c, inner)
@@ -3455,7 +3455,7 @@ func lowerShort(c: in LCtx, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit 
       emit(c, MLabel(id = afterL))
       c.dead[0] = false
     }
-    // `a ?? b` over a nullable reference: the value when it is not `null`, else `b` (D1150).
+    // `a ?? b` over a nullable reference: the value when it is not `null`, else `b` (D1160).
     case ShCoalesce -> match msilTyOf(c.env, lhs.ty) {
       case Some(_) -> {
         val endL = freshLabel(c)
@@ -3765,7 +3765,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         case None -> ()
       }
       match msilTyOf(c.env, decl.ty) {
-        // The `Unit` payload of a generic case is stored as an `object`: the binding carries no value and has no slot (D1151).
+        // The `Unit` payload of a generic case is stored as an `object`: the binding carries no value and has no slot (D1161).
         case Some(MVoid) -> if t == MObject {
           return
         } else {
@@ -5259,7 +5259,7 @@ func emitSliceCopy(
   dstStart: in Int,
 ): Unit {
   // `Array.Copy(src, srcStart, dst, dstStart, count)`: one call, so the copy needs no backward branch and the slice builtins lower
-  // with operands on the evaluation stack (D1150).
+  // with operands on the evaluation stack (D1160).
   emit(c, MLdloc(slot = src))
   emit(c, MLdloc(slot = srcStart))
   emit(c, MLdloc(slot = dst))
@@ -5966,7 +5966,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   }
   match e.kind {
     case XLit(lit) -> lowerLit(c, e, lit)
-    // A `Unit` local is the binding of a `Unit` payload (D1151): it has no slot and reads as nothing.
+    // A `Unit` local is the binding of a `Unit` payload (D1161): it has no slot and reads as nothing.
     case XLocal(l) -> if hasValue(e.ty) { loadLocal(c, l) }
     case XCall(callee, args) -> lowerCall(c, e, callee, args)
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)

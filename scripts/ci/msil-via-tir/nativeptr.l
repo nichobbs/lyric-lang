@@ -1,4 +1,4 @@
-//! nativeptr.l - `NativePtr[T]` values lowered from TIR on dotnet (docs/70 phase 4c, D1152): a C pointer is a `native int`, the null
+//! nativeptr.l - `NativePtr[T]` values lowered from TIR on dotnet (docs/70 phase 4c, D1162): a C pointer is a `native int`, the null
 //! pointer is zero, and two pointers compare by address.
 package NativePtrViaTirMsil
 

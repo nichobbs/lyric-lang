@@ -1,4 +1,4 @@
-# D1150: Nullable references, `??` and the slice builtins with operands pending are lowered from TIR on dotnet (docs/70 phase 4c, part 8, slice 5)
+# D1160: Nullable references, `??` and the slice builtins with operands pending are lowered from TIR on dotnet (docs/70 phase 4c, part 8, slice 5)
 
 **Status:** accepted; implemented. Extends D1103 and D1147.
 

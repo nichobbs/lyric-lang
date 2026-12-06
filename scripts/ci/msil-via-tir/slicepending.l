@@ -1,5 +1,5 @@
 //! slicepending.l - the slice builtins `append`, `concat` and `slice` with operands already on the evaluation stack, lowered from TIR
-//! on dotnet (docs/70 phase 4c, D1150): the copy is one `Array.Copy` call, so no backward branch needs an empty stack.
+//! on dotnet (docs/70 phase 4c, D1160): the copy is one `Array.Copy` call, so no backward branch needs an empty stack.
 package SlicePendingViaTirMsil
 
 import Std.Core

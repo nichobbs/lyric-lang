@@ -1,4 +1,4 @@
-# D1152: `NativePtr[T]` is a `native int` in the TIR lowering on dotnet (docs/70 phase 4c, part 8, slice 6)
+# D1162: `NativePtr[T]` is a `native int` in the TIR lowering on dotnet (docs/70 phase 4c, part 8, slice 6)
 
 **Status:** accepted; implemented. Extends D158.
 
