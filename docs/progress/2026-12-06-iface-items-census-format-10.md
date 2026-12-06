@@ -5,3 +5,5 @@ Format 10 adds per-declaration attributes (`IfAttrs`: source position, `ref`/`fo
 `Lyric.IfaceItems` builds a package's declaration items from its interface, and `lyric interface census` compares them with the contract metadata's items per package (see D1171). The checker still reads the contract metadata path; switching a package over waits for its census to be empty.
 
 Slice 3 (D1172): the interface records `impl Iface for Target` of the package's public types (`IfKImpl`/`IfDImpl`); `Lyric.IfaceItems` rebuilds them and `lyric interface census` compares them. Census: compiler bundle 115 of 115 packages, stdlib 103 of 108 (unchanged: `Std.Time`'s two extern aliases of one host type, and four packages with carried private generics).
+
+D1173: the checker switch to interface-built items waits for the MSIL and JVM AST lowering deletions (the default-thunk ABI, D482). `scripts/ci/iface-census.sh` (run by `compiler-self-tests-batch.sh`) keeps the compiler bundle's census at parity in CI.
