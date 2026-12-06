@@ -5041,3 +5041,43 @@ test "a length read off a host byte array local stays an array read, not a Strin
   val st = buildFirstFnJvm(src)
   builtCleanly(st, "a host byte array's length")
 }
+
+func countIsEmptyShapes(b: in TExpr, eqs: in List[Int], builtins: in List[Int]): Unit {
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteIsEmptyShape(e, eqs, builtins) },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+}
+
+func noteIsEmptyShape(e: in TExpr, eqs: in List[Int], builtins: in List[Int]): TExpr {
+  match e.kind {
+    case XCall(Intrinsic(IoEq), _) -> {
+      eqs[0] = eqs[0] + 1
+    }
+    case XCall(Intrinsic(IoBuiltin(n)), _) -> {
+      if n == "String.isEmpty" {
+        builtins[0] = builtins[0] + 1
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+test "s.isEmpty on a String is its length compared with zero, built from existing nodes (#9780)" {
+  val st = buildFirstFn("package App\nfunc f(s: in String): Bool {\n  s.isEmpty\n}\n")
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  val eqs: List[Int] = newList()
+  eqs.add(0)
+  val builtins: List[Int] = newList()
+  builtins.add(0)
+  match st.body {
+    case Some(b) -> countIsEmptyShapes(b, eqs, builtins)
+    case None -> assertTrue(false, "the body builds")
+  }
+  assertEqualInt(eqs[0], 1, "one comparison")
+  assertEqualInt(builtins[0], 0, "no String.isEmpty built-in for a backend to lower")
+}

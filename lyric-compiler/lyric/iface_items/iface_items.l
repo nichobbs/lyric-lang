@@ -1,0 +1,1137 @@
+//! iface_items.l - Lyric.IfaceItems: a package interface as declaration items (docs/70 §9, phase 5b).
+//!
+//! The checker reads a dependency as `ImportedPackage.items`, the declarations of a package as
+//! the parser writes them.  A restored dependency's items come from the contract metadata's
+//! `repr` text (`Lyric.RestoredPackages.synthesiseSource`).  This package builds the same kind of
+//! items from the dependency's package interface (`Lyric.Iface`) instead, signature only: no
+//! bodies, no spans, no doc comments.  `itemShapes` renders a package's items in a normal form so
+//! the two can be compared declaration by declaration (`lyric interface census`).
+package Lyric.IfaceItems
+
+import Std.Core
+import Std.Collections
+import Std.String as Str
+import Std.Sort.{sortStrings}
+import Std.Sort
+import Lyric.Lexer
+import Lyric.Parser
+import Lyric.Parser as Px
+import Lyric.Symbols
+import Lyric.Tir
+import Lyric.Tir as TirT
+import Lyric.Iface
+
+/// The items of one interface, and what the converter could not express as an item.
+pub record IfaceItemsResult {
+  items: List[Item]
+  notes: List[String]
+}
+
+ref record ItemsCtx {
+  it: DefPathInterner
+  /// The names of the generic parameters each declaration owns, by the `SymbolId.id` of its DefPath.
+  names: Map[Int, List[String]]
+  /// The declared name of each extern type by host name, from this interface.
+  externNames: Map[String, String]
+  /// The names this package declares its extern types by, by host name: preferred to
+  /// `externNames`, since one host type may be declared under a different name by each package.
+  ownExterns: Map[String, String]
+  notes: List[String]
+}
+
+func sp(): Span {
+  noSourceSpan()
+}
+
+func pathOf(name: in String): ModulePath {
+  val segs: List[String] = newList()
+  segs.add(name)
+  ModulePath(segments = segs, span = sp())
+}
+
+func refTy(name: in String): TypeExpr {
+  TypeExpr(kind = TRef(path = pathOf(name)), span = sp())
+}
+
+func note(c: in ItemsCtx, msg: in String) {
+  c.notes.add(msg)
+}
+
+func lastSegment(key: in String): String {
+  var res = key
+  var searching = true
+  var from = 0
+  while searching {
+    match Str.indexOfFrom(key, "::", from) {
+      case Some(i) -> {
+        res = key.substring(i + 2, key.length - i - 2)
+        from = i + 2
+      }
+      case None -> {
+        searching = false
+      }
+    }
+  }
+  res
+}
+
+/// The part of a method or function segment before its `(` parameter key.
+func nameOfSegment(seg: in String): String {
+  match seg.indexOf("(") {
+    case Some(i) -> seg.substring(0, i)
+    case None -> seg
+  }
+}
+
+/// An extern type's name as the host names it: `System.Collections.Generic.List`1` is `List`.
+func derivedExternName(host: in String): String {
+  var n = host
+  match n.indexOf("`") {
+    case Some(i) -> {
+      n = n.substring(0, i)
+    }
+    case None -> ()
+  }
+  var dot = 0 - 1
+  var i = 0
+  while i < n.length {
+    if n.substring(i, 1) == "." {
+      dot = i
+    }
+    i = i + 1
+  }
+  if dot >= 0 {
+    n.substring(dot + 1, n.length - dot - 1)
+  } else {
+    n
+  }
+}
+
+func primTypeName(k: in TPrimKind): String {
+  primKindName(k)
+}
+
+func intExpr(v: in Long): Expr {
+  Expr(kind = ELiteral(lit = LInt(value = v, suffix = NoIntSuffix, raw = "")), span = sp())
+}
+
+func rangeOf(lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool): RangeBound {
+  match lo {
+    case Some(l) -> match hi {
+      case Some(h) -> if hiInclusive {
+        RBClosed(lo = intExpr(l), hi = intExpr(h))
+      } else {
+        RBHalfOpen(lo = intExpr(l), hi = intExpr(h), bareDotDot = false)
+      }
+      case None -> RBUpperOpen(lo = intExpr(l))
+    }
+    case None -> match hi { case Some(h) -> RBLowerOpen(hi = intExpr(h)); case None -> RBUpperOpen(lo = intExpr(0)) }
+  }
+}
+
+func typeArgOf(c: in ItemsCtx, t: in Ty): TypeArg {
+  match t {
+    case TLen(n) -> TAValue(expr = intExpr(n.toLong()))
+    case _ -> TAType(ty = tyExpr(c, t))
+  }
+}
+
+func namedExpr(name: in String, args: in List[Ty], c: in ItemsCtx): TypeExpr {
+  if args.count == 0 {
+    return refTy(name)
+  }
+  val targs: List[TypeArg] = newList()
+  for a in args {
+    targs.add(typeArgOf(c, a))
+  }
+  TypeExpr(kind = TGenericApp(head = pathOf(name), args = targs), span = sp())
+}
+
+/// A `Ty` as the type expression a signature would have written.
+func tyExpr(c: in ItemsCtx, t: in Ty): TypeExpr {
+  match t {
+    case TPrim(kind) -> match kind {
+      case TPUnit -> TypeExpr(kind = TUnit, span = sp())
+      case _ -> refTy(primTypeName(kind))
+    }
+    case TirT.TTuple(elems) -> {
+      val es: List[TypeExpr] = newList()
+      for e in elems {
+        es.add(tyExpr(c, e))
+      }
+      TypeExpr(kind = Px.TTuple(types = es), span = sp())
+    }
+    case TirT.TNullable(inner) -> TypeExpr(kind = Px.TNullable(inner = tyExpr(c, inner)), span = sp())
+    case TFunc(params, ret, _) -> {
+      val ps: List[TypeExpr] = newList()
+      for p in params {
+        ps.add(tyExpr(c, p.ty))
+      }
+      TypeExpr(kind = TFunction(parameters = ps, retTy = tyExpr(c, ret)), span = sp())
+    }
+    case TirT.TArray(len, element) -> {
+      val size = match len {
+        case ALKnown(n) -> TAValue(expr = intExpr(n.toLong()))
+        case ALParam(owner, index) -> TAType(ty = refTy(paramName(c, owner, index)))
+        case ALUnsized -> TAValue(expr = intExpr(0))
+      }
+      TypeExpr(kind = Px.TArray(size = size, element = tyExpr(c, element)), span = sp())
+    }
+    case TirT.TSlice(element) -> TypeExpr(kind = Px.TSlice(element = tyExpr(c, element)), span = sp())
+    case TNamed(sym, args) -> if isBuiltinSymbol(sym) {
+      namedExpr(if sym.id == 0 - 1 { "Task" } else { "buffer" }, args, c)
+    } else {
+      match defPathKeyOf(c.it, sym) {
+        case Some(key) -> namedExpr(lastSegment(key), args, c)
+        case None -> {
+          note(c, "a type names the symbol " + toString(sym.id) + ", which has no DefPath")
+          refTy("?")
+        }
+      }
+    }
+    case TParam(owner, index) -> refTy(paramName(c, owner, index))
+    case TirT.TRefined(underlying, lo, hi, hiInclusive) -> {
+      val base = match tyExpr(c, underlying).kind { case TRef(p) -> p; case _ -> pathOf("?") }
+      TypeExpr(kind = Px.TRefined(underlying = base, range = rangeOf(lo, hi, hiInclusive)), span = sp())
+    }
+    case TLen(n) -> refTy(toString(n))
+    case TirT.TNever -> TypeExpr(kind = Px.TNever, span = sp())
+    case TException -> refTy("Exception")
+    case TExtern(host) -> {
+      val name = match mapGet(c.ownExterns, host.name) {
+        case Some(n) -> n
+        case None -> match mapGet(c.externNames, host.name) {
+          case Some(n) -> n
+          case None -> derivedExternName(host.name)
+        }
+      }
+      namedExpr(name, host.args, c)
+    }
+  }
+}
+
+func paramName(c: in ItemsCtx, owner: in SymbolId, index: in Int): String {
+  if index < 0 {
+    return "Self"
+  }
+  match mapGet(c.names, owner.id) {
+    case Some(ns) -> if index < ns.count { ns[index] } else { "?" }
+    case None -> "?"
+  }
+}
+
+// ── Declaration pieces ───────────────────────────────────────────────────────
+func visOf(v: in IfVis): Option[Visibility] {
+  match v {
+    case IfPublic -> Some(value = VisPub(span = sp()))
+    case IfInternal -> Some(value = VisInternal(span = sp()))
+    case IfPrivate -> None
+  }
+}
+
+func annotation(name: in String): Annotation {
+  Annotation(name = pathOf(name), args = newList(), span = sp())
+}
+
+func genericsOf(tps: in List[TTypeParam], c: in ItemsCtx): Option[GenericParams] {
+  if tps.count == 0 {
+    return None
+  }
+  val ps: List[GenericParam] = newList()
+  for tp in tps {
+    match tp.valueTy {
+      case Some(vt) -> ps.add(GPValue(name = tp.name, constraint = tyExpr(c, vt), span = sp()))
+      case None -> ps.add(GPType(name = tp.name, span = sp()))
+    }
+  }
+  Some(value = GenericParams(params = ps, span = sp(), legacyPrefixForm = false))
+}
+
+func constraintOf(c: in ItemsCtx, b: in Ty): ConstraintRef {
+  match b {
+    case TNamed(sym, args) -> {
+      val name = match defPathKeyOf(c.it, sym) { case Some(key) -> lastSegment(key); case None -> "?" }
+      val targs: List[TypeArg] = newList()
+      for a in args {
+        targs.add(typeArgOf(c, a))
+      }
+      ConstraintRef(head = pathOf(name), args = targs, span = sp())
+    }
+    case _ -> ConstraintRef(head = pathOf("?"), args = newList(), span = sp())
+  }
+}
+
+func whereOf(tps: in List[TTypeParam], c: in ItemsCtx): Option[WhereClause] {
+  val bs: List[WhereBound] = newList()
+  for tp in tps {
+    if tp.bounds.count > 0 {
+      val cs: List[ConstraintRef] = newList()
+      for b in tp.bounds {
+        cs.add(constraintOf(c, b))
+      }
+      bs.add(WhereBound(name = tp.name, constraints = cs, span = sp()))
+    }
+  }
+  if bs.count == 0 {
+    None
+  } else {
+    Some(value = WhereClause(bounds = bs, span = sp()))
+  }
+}
+
+func placeholderDefault(): Option[Expr] {
+  Some(value = intExpr(0))
+}
+
+func paramOf(c: in ItemsCtx, p: in IfParam): Param {
+  val mode = match p.mode { case TMIn -> PMIn; case TMOut -> PMOut; case TMInout -> PMInout }
+  Param(
+    mode = mode,
+    modeExplicit = false,
+    name = p.name,
+    ty = tyExpr(c, p.ty),
+    dflt = if p.hasDefault { placeholderDefault() } else { None },
+    annotations = newList(),
+    span = sp()
+  )
+}
+
+func retOf(c: in ItemsCtx, ret: in Ty): Option[TypeExpr] {
+  match ret {
+    case TPrim(k) -> match k { case TPUnit -> None; case _ -> Some(value = tyExpr(c, ret)) }
+    case _ -> Some(value = tyExpr(c, ret))
+  }
+}
+
+func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Option[FunctionDecl] {
+  match d.detail {
+    case IfDFunc(typeParams, params, ret, isAsync, _, isPure, _) -> {
+      val ps: List[Param] = newList()
+      for p in params {
+        ps.add(paramOf(c, p))
+      }
+      val anns: List[Annotation] = newList()
+      if isPure {
+        anns.add(annotation("pure"))
+      }
+      if d.attrs.isIo {
+        anns.add(annotation("io"))
+      }
+      Some(
+        value = FunctionDecl(
+          docComments = newList(),
+          annotations = anns,
+          visibility = visOf(vis),
+          isAsync = isAsync,
+          name = name,
+          generics = genericsOf(typeParams, c),
+          params = ps,
+          ret = retOf(c, ret),
+          whereClause = whereOf(typeParams, c),
+          contracts = newList(),
+          body = None,
+          span = sp()
+        )
+      )
+    }
+    case _ -> None
+  }
+}
+
+func sigOf(c: in ItemsCtx, name: in String, d: in IfDecl): Option[FunctionSig] {
+  match funcOf(c, name, IfPrivate, d) {
+    case Some(fn) -> Some(
+      value = FunctionSig(
+        docComments = newList(),
+        isAsync = fn.isAsync,
+        name = fn.name,
+        generics = fn.generics,
+        params = fn.params,
+        ret = fn.ret,
+        whereClause = fn.whereClause,
+        contracts = newList(),
+        span = sp(),
+        annotations = fn.annotations
+      )
+    )
+    case None -> None
+  }
+}
+
+func fieldDeclOf(c: in ItemsCtx, f: in IfField): FieldDecl {
+  FieldDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    isMutable = f.mutable,
+    name = f.name,
+    ty = tyExpr(c, f.ty),
+    dflt = if f.hasDefault { placeholderDefault() } else { None },
+    span = sp(),
+    trailingAnnotationCount = 0
+  )
+}
+
+func unionCaseOf(c: in ItemsCtx, name: in String, d: in IfDecl): UnionCase {
+  val fs: List[UnionField] = newList()
+  match d.detail {
+    case IfDCase(fields) -> {
+      for f in fields {
+        fs.add(UFNamed(name = f.name, ty = tyExpr(c, f.ty), span = sp()))
+      }
+    }
+    case _ -> ()
+  }
+  UnionCase(docComments = newList(), annotations = newList(), name = name, fields = fs, span = sp())
+}
+
+func entryOf(fn: in FunctionDecl): EntryDecl {
+  EntryDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    name = fn.name,
+    params = fn.params,
+    ret = fn.ret,
+    contracts = newList(),
+    body = FBExpr(expr = intExpr(0)),
+    span = sp(),
+    hasBody = false
+  )
+}
+
+func segCount(d: in IfDecl): Int {
+  d.path.segments.count
+}
+
+/// The declarations whose DefPath is directly under `owner`, of kind `kind`.
+func membersOf(decls: in List[IfDecl], owner: in DefPath, kind: in IfKind): List[IfDecl] {
+  val res: List[IfDecl] = newList()
+  for d in decls {
+    if d.path.pkg == owner.pkg and d.path.segments.count == owner.segments.count + 1 and ifKindCode(d.kind) == ifKindCode(kind) {
+      var under = true
+      var i = 0
+      while i < owner.segments.count {
+        if d.path.segments[i] != owner.segments[i] {
+          under = false
+        }
+        i = i + 1
+      }
+      if under {
+        res.add(d)
+      }
+    }
+  }
+  res
+}
+
+/// `ds` in the order the package declared them, when the artifact carries it.
+func inSourceOrder(ds: in List[IfDecl]): List[IfDecl] {
+  val res: List[IfDecl] = newList()
+  for d in Sort.sort(ds.toArray(), { a, b -> a.attrs.position - b.attrs.position }) {
+    res.add(d)
+  }
+  res
+}
+
+func lastOf(p: in DefPath): String {
+  p.segments[p.segments.count - 1]
+}
+
+/// A method of a type that is declared in the type's body.  An artifact that does not carry the
+/// attribute (format 8 or 9) has every method in the body.
+func methodInBody(m: in IfDecl): Bool {
+  not m.attrs.carried or m.attrs.inBody
+}
+
+func recordMembers(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): List[RecordMember] {
+  val ms: List[RecordMember] = newList()
+  match d.detail {
+    case IfDRecord(_, fields) -> {
+      for f in fields {
+        ms.add(RMField(field = fieldDeclOf(c, f)))
+      }
+    }
+    case _ -> ()
+  }
+  for m in membersOf(decls, d.path, IfKMethod) {
+    if methodInBody(m) {
+      match funcOf(c, nameOfSegment(lastOf(m.path)), IfPrivate, m) {
+        case Some(fn) -> ms.add(RMFunc(fn = fn))
+        case None -> ()
+      }
+    }
+  }
+  ms
+}
+
+func mkItem(vis: in IfVis, kind: in ItemKind): Item {
+  Item(docComments = newList(), annotations = newList(), visibility = visOf(vis), kind = kind, span = sp())
+}
+
+func typeParamsOfDecl(d: in IfDecl): List[TTypeParam] {
+  match d.detail {
+    case IfDRecord(tps, _) -> tps
+    case IfDType(tps) -> tps
+    case IfDAlias(tps, _) -> tps
+    case IfDExtern(tps, _) -> tps
+    case IfDFunc(tps, _, _, _, _, _, _) -> tps
+    case _ -> newList()
+  }
+}
+
+/// A method declared outside its type, as `func Type.method`.
+func outsideMethodItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
+  if d.attrs.carried and not d.attrs.inBody and segCount(d) == 2 and ifKindCode(d.kind) == ifKindCode(IfKMethod) {
+    var ownerIsInterface = false
+    for o in decls {
+      if o.path.pkg == d.path.pkg and o.path.segments.count == 1 and o.path.segments[0] == d.path.segments[0] {
+        ownerIsInterface = ifKindCode(o.kind) == ifKindCode(IfKInterface)
+      }
+    }
+    if not ownerIsInterface {
+      match funcOf(c, d.path.segments[0] + "." + nameOfSegment(lastOf(d.path)), d.vis, d) {
+        case Some(fn) -> return Some(value = mkItem(d.vis, IFunc(decl = fn)))
+        case None -> ()
+      }
+    }
+  }
+  None
+}
+
+func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
+  if segCount(d) == 2 {
+    return outsideMethodItem(c, decls, d)
+  }
+  if segCount(d) != 1 {
+    return None
+  }
+  val name = nameOfSegment(lastOf(d.path))
+  val tps = typeParamsOfDecl(d)
+  val gen = genericsOf(tps, c)
+  val wh = whereOf(tps, c)
+  match d.kind {
+    case IfKFunc -> match funcOf(c, name, d.vis, d) {
+      case Some(fn) -> Some(value = mkItem(d.vis, IFunc(decl = fn)))
+      case None -> None
+    }
+    case IfKRecord -> Some(
+      value = mkItem(
+        d.vis,
+        IRecord(
+          decl = RecordDecl(
+            name = name,
+            generics = gen,
+            whereClause = wh,
+            members = recordMembers(c, decls, d),
+            span = sp(),
+            isForeign = d.attrs.isForeign,
+            isRef = d.attrs.isRef
+          )
+        )
+      )
+    )
+    case IfKExposedRecord -> Some(
+      value = mkItem(
+        d.vis,
+        IExposedRec(
+          decl = RecordDecl(
+            name = name,
+            generics = gen,
+            whereClause = wh,
+            members = recordMembers(c, decls, d),
+            span = sp(),
+            isForeign = false,
+            isRef = false
+          )
+        )
+      )
+    )
+    case IfKUnion -> {
+      val cases: List[UnionCase] = newList()
+      for cd in inSourceOrder(membersOf(decls, d.path, IfKUnionCase)) {
+        cases.add(unionCaseOf(c, lastOf(cd.path), cd))
+      }
+      Some(
+        value = mkItem(
+          d.vis,
+          IUnion(decl = UnionDecl(name = name, generics = gen, whereClause = wh, cases = cases, span = sp()))
+        )
+      )
+    }
+    case IfKEnum -> {
+      val cases: List[EnumCase] = newList()
+      for cd in inSourceOrder(membersOf(decls, d.path, IfKEnumCase)) {
+        cases.add(EnumCase(docComments = newList(), annotations = newList(), name = lastOf(cd.path), span = sp()))
+      }
+      Some(value = mkItem(d.vis, IEnum(decl = EnumDecl(name = name, cases = cases, span = sp()))))
+    }
+    case IfKOpaque -> Some(
+      value = mkItem(
+        d.vis,
+        IOpaque(
+          decl = OpaqueTypeDecl(
+            name = name,
+            generics = gen,
+            whereClause = wh,
+            annotations = newList(),
+            members = newList(),
+            hasBody = false,
+            span = sp()
+          )
+        )
+      )
+    )
+    case IfKProtected -> {
+      val ms: List[ProtectedMember] = newList()
+      match d.detail {
+        case IfDRecord(_, fields) -> {
+          for f in fields {
+            ms.add(PMField(field = PFImmutable(field = fieldDeclOf(c, f))))
+          }
+        }
+        case _ -> ()
+      }
+      for m in membersOf(decls, d.path, IfKMethod) {
+        match funcOf(c, nameOfSegment(lastOf(m.path)), IfPrivate, m) {
+          case Some(fn) -> if m.attrs.isEntry { ms.add(PMEntry(entryDecl = entryOf(fn))) } else { ms.add(PMFunc(fn = fn)) }
+          case None -> ()
+        }
+      }
+      Some(
+        value = mkItem(
+          d.vis,
+          IProtected(
+            decl = ProtectedTypeDecl(name = name, generics = gen, whereClause = wh, members = ms, span = sp())
+          )
+        )
+      )
+    }
+    case IfKDistinct -> match d.detail {
+      case IfDAlias(_, underlying) -> {
+        val base = match underlying { case TirT.TRefined(u, _, _, _) -> u; case _ -> underlying }
+        val range = match underlying {
+          case TirT.TRefined(_, lo, hi, hiInclusive) -> Some(value = rangeOf(lo, hi, hiInclusive))
+          case _ -> None
+        }
+        Some(
+          value = mkItem(
+            d.vis,
+            IDistinctType(
+              decl = DistinctTypeDecl(
+                name = name,
+                generics = gen,
+                underlying = tyExpr(c, base),
+                rangeClause = range,
+                derives = newList(),
+                span = sp()
+              )
+            )
+          )
+        )
+      }
+      case _ -> None
+    }
+    case IfKAlias -> match d.detail {
+      case IfDAlias(_, underlying) -> Some(
+        value = mkItem(
+          d.vis,
+          ITypeAlias(
+            decl = TypeAliasDecl(
+              name = name,
+              generics = gen,
+              rhs = tyExpr(c, underlying),
+              span = sp()
+            )
+          )
+        )
+      )
+      case _ -> None
+    }
+    case IfKInterface -> {
+      val ms: List[InterfaceMember] = newList()
+      for m in membersOf(decls, d.path, IfKMethod) {
+        match sigOf(c, nameOfSegment(lastOf(m.path)), m) {
+          case Some(sig) -> ms.add(IMSig(sig = sig))
+          case None -> ()
+        }
+      }
+      Some(
+        value = mkItem(
+          d.vis,
+          IInterface(decl = InterfaceDecl(name = name, generics = gen, whereClause = wh, members = ms, span = sp()))
+        )
+      )
+    }
+    case IfKExternType -> match d.detail {
+      case IfDExtern(_, host) -> Some(
+        value = mkItem(
+          IfPublic,
+          IExternType(
+            decl = ExternTypeDecl(
+              name = declaredExternName(c, host),
+              generics = gen,
+              clrName = host,
+              clrNameQuoted = true,
+              arityAppended = false,
+              span = sp()
+            )
+          )
+        )
+      )
+      case _ -> None
+    }
+    case IfKConst -> match d.detail {
+      case IfDValue(ty, _, value) -> Some(
+        value = mkItem(
+          d.vis,
+          IConst(
+            decl = ConstDecl(
+              name = name,
+              ty = tyExpr(c, ty),
+              init = constExpr(value),
+              span = sp()
+            )
+          )
+        )
+      )
+      case _ -> None
+    }
+    case IfKVal -> match d.detail {
+      case IfDValue(ty, _, value) -> {
+        val pat = Pattern(kind = PBinding(name = name, inner = None), span = sp())
+        Some(
+          value = mkItem(
+            d.vis,
+            IVal(
+              decl = ValDecl(pattern = pat, ty = Some(value = tyExpr(c, ty)), init = constExpr(value), span = sp())
+            )
+          )
+        )
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+func declaredExternName(c: in ItemsCtx, host: in String): String {
+  match mapGet(c.ownExterns, host) {
+    case Some(n) -> n
+    case None -> derivedExternName(host)
+  }
+}
+
+func constExpr(v: in Option[TLit]): Expr {
+  match v {
+    case Some(l) -> match l {
+      case TLInt(n) -> intExpr(n)
+      case TLBool(b) -> Expr(kind = ELiteral(lit = LBool(value = b)), span = sp())
+      case TLString(s) -> Expr(kind = ELiteral(lit = LString(text = s)), span = sp())
+      case _ -> intExpr(0)
+    }
+    case None -> intExpr(0)
+  }
+}
+
+/// The declared names of the extern types `i` declares, by host name, added to `into`.  A package
+/// refers to an extern type of another package by its host name only, so the names of every
+/// package a consumer loads are gathered first (format 10, `IfAttrs.declName`).
+pub func externNamesOf(i: in Iface, into: in Map[String, String]) {
+  for d in i.decls {
+    match d.detail {
+      case IfDExtern(_, host) -> if d.attrs.declName.length > 0 and not into.containsKey(host) {
+        into.add(host, d.attrs.declName)
+      }
+      case _ -> ()
+    }
+  }
+}
+
+/// The signature-only items of `i`, numbered with `it`, the interner `i` was decoded with.
+/// `externNames` are the declared names of the extern types the package may name (`externNamesOf`).
+pub func itemsOfIface(i: in Iface, it: in DefPathInterner, externNames: in Map[String, String]): IfaceItemsResult {
+  val c = ItemsCtx(it = it, names = newMap(), externNames = externNames, ownExterns = newMap(), notes = newList())
+  externNamesOf(i, c.ownExterns)
+  externNamesOf(i, c.externNames)
+  for d in i.decls {
+    val tps = typeParamsOfDecl(d)
+    if tps.count > 0 {
+      val ns: List[String] = newList()
+      for tp in tps {
+        ns.add(tp.name)
+      }
+      val id = internDefPath(it, d.path).id
+      if not c.names.containsKey(id) {
+        c.names.add(id, ns)
+      }
+    }
+  }
+  val items: List[Item] = newList()
+  for d in i.decls {
+    match itemOf(c, i.decls, d) {
+      case Some(item) -> items.add(item)
+      case None -> ()
+    }
+  }
+  IfaceItemsResult(items = items, notes = c.notes)
+}
+
+// ── Shapes ───────────────────────────────────────────────────────────────────
+func joinWith(xs: in List[String], sep: in String): String {
+  var s = ""
+  var k = 0
+  while k < xs.count {
+    if k > 0 {
+      s = s + sep
+    }
+    s = s + xs[k]
+    k = k + 1
+  }
+  s
+}
+
+func lastName(p: in ModulePath): String {
+  p.segments[p.segments.count - 1]
+}
+
+func shapeArg(a: in TypeArg): String {
+  match a {
+    case TAType(t) -> shapeTy(t)
+    case TAValue(e) -> match e.kind {
+      case ELiteral(lit) -> match lit { case LInt(v, _, _) -> toString(v); case _ -> "?" }
+      case _ -> "?"
+    }
+  }
+}
+
+/// A type expression as text, package qualifiers dropped.
+pub func shapeTy(t: in TypeExpr): String {
+  match t.kind {
+    case TUnit -> "Unit"
+    case Px.TNever -> "Never"
+    case TSelf -> "Self"
+    case TRef(p) -> lastName(p)
+    case TGenericApp(h, args) -> {
+      val parts: List[String] = newList()
+      for a in args {
+        parts.add(shapeArg(a))
+      }
+      lastName(h) + "[" + joinWith(parts, ", ") + "]"
+    }
+    case Px.TSlice(e) -> "slice[" + shapeTy(e) + "]"
+    case Px.TNullable(inner) -> shapeTy(inner) + "?"
+    case TParen(inner) -> shapeTy(inner)
+    case Px.TArray(size, e) -> "array[" + shapeArg(size) + ", " + shapeTy(e) + "]"
+    case Px.TTuple(ts) -> {
+      val parts: List[String] = newList()
+      for x in ts {
+        parts.add(shapeTy(x))
+      }
+      "(" + joinWith(parts, ", ") + ")"
+    }
+    case TFunction(ps, r) -> {
+      val parts: List[String] = newList()
+      for x in ps {
+        parts.add(shapeTy(x))
+      }
+      "(" + joinWith(parts, ", ") + ") -> " + shapeTy(r)
+    }
+    case Px.TRefined(u, range) -> lastName(u) + " range " + shapeRange(range)
+    case TError -> "<error>"
+  }
+}
+
+func shapeBound(e: in Expr): String {
+  match e.kind {
+    case ELiteral(lit) -> match lit { case LInt(v, _, _) -> toString(v); case _ -> "?" }
+    case EPrefix(_, operand) -> "-" + shapeBound(operand)
+    case _ -> "?"
+  }
+}
+
+func shapeRange(r: in RangeBound): String {
+  match r {
+    case RBClosed(lo, hi) -> shapeBound(lo) + "..=" + shapeBound(hi)
+    case RBHalfOpen(lo, hi, _) -> shapeBound(lo) + ".." + shapeBound(hi)
+    case RBLowerOpen(hi) -> ".." + shapeBound(hi)
+    case RBUpperOpen(lo) -> shapeBound(lo) + ".."
+  }
+}
+
+func shapeGenerics(g: in Option[GenericParams], wh: in Option[WhereClause]): String {
+  var s = ""
+  match g {
+    case Some(gp) -> {
+      val parts: List[String] = newList()
+      for p in gp.params {
+        match p {
+          case GPType(n, _) -> parts.add(n)
+          case GPValue(n, ct, _) -> parts.add(n + ": " + shapeTy(ct))
+        }
+      }
+      if parts.count > 0 {
+        s = "[" + joinWith(parts, ", ") + "]"
+      }
+    }
+    case None -> ()
+  }
+  match wh {
+    case Some(w) -> {
+      val parts: List[String] = newList()
+      for b in w.bounds {
+        val cs: List[String] = newList()
+        for cr in b.constraints {
+          var cs1 = lastName(cr.head)
+          if cr.args.count > 0 {
+            val targs: List[String] = newList()
+            for a in cr.args {
+              targs.add(shapeArg(a))
+            }
+            cs1 = cs1 + "[" + joinWith(targs, ", ") + "]"
+          }
+          cs.add(cs1)
+        }
+        parts.add(b.name + ": " + joinWith(cs, " + "))
+      }
+      if parts.count > 0 {
+        s = s + " where " + joinWith(parts, ", ")
+      }
+    }
+    case None -> ()
+  }
+  s
+}
+
+func hasAnn(anns: in List[Annotation], name: in String): Bool {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == name {
+      return true
+    }
+  }
+  false
+}
+
+func shapeParam(p: in Param): String {
+  val mode = match p.mode { case PMIn -> "in"; case PMOut -> "out"; case PMInout -> "inout" }
+  val dflt = match p.dflt { case Some(_) -> " = _"; case None -> "" }
+  p.name + ": " + mode + " " + shapeTy(p.ty) + dflt
+}
+
+/// A return type; an omitted one and an explicit `Unit` are the same signature.
+func shapeRet(r: in Option[TypeExpr]): String {
+  match r {
+    case Some(t) -> match shapeTy(t) { case "Unit" -> ""; case other -> ": " + other }
+    case None -> ""
+  }
+}
+
+func shapeFunc(fn: in FunctionDecl): String {
+  shapeFuncWith(fn, newList())
+}
+
+/// `outer` are the annotations on the item around the function: the parser puts `@pure` and `@io`
+/// there when the declaration is a `pub func`.
+func shapeFuncWith(fn: in FunctionDecl, outer: in List[Annotation]): String {
+  val ps: List[String] = newList()
+  for p in fn.params {
+    ps.add(shapeParam(p))
+  }
+  val ret = shapeRet(fn.ret)
+  val flags = (if fn.isAsync { "async " } else { "" }) +
+    (if hasAnn(fn.annotations, "pure") or hasAnn(outer, "pure") { "@pure " } else { "" }) +
+    (if hasAnn(fn.annotations, "io") or hasAnn(outer, "io") { "@io " } else { "" })
+  flags + "func " + fn.name + shapeGenerics(fn.generics, fn.whereClause) + "(" + joinWith(ps, ", ") + ")" + ret
+}
+
+func shapeInit(init: in Option[Expr]): String {
+  match init {
+    case Some(_) -> " = _"
+    case None -> ""
+  }
+}
+
+func shapeParams(params: in List[Param]): String {
+  val ps: List[String] = newList()
+  for p in params {
+    ps.add(shapeParam(p))
+  }
+  joinWith(ps, ", ")
+}
+
+func shapeSig(sig: in FunctionSig): String {
+  val ps: List[String] = newList()
+  for p in sig.params {
+    ps.add(shapeParam(p))
+  }
+  val ret = shapeRet(sig.ret)
+  val flags = (if sig.isAsync { "async " } else { "" }) + (if hasAnn(sig.annotations, "pure") { "@pure " } else { "" })
+  flags + "func " + sig.name + shapeGenerics(sig.generics, sig.whereClause) + "(" + joinWith(ps, ", ") + ")" + ret
+}
+
+func shapeField(f: in FieldDecl): String {
+  (if f.isMutable { "var " } else { "" }) + f.name + ": " + shapeTy(f.ty) +
+    (match f.dflt { case Some(_) -> " = _"; case None -> "" })
+}
+
+func shapeVis(v: in Option[Visibility]): String {
+  match v {
+    case Some(vis) -> match vis { case VisPub(_) -> "pub "; case VisInternal(_) -> "internal " }
+    case None -> ""
+  }
+}
+
+func sorted(xs: in List[String]): List[String] {
+  val res: List[String] = newList()
+  for s in sortStrings(xs.toArray()) {
+    res.add(s)
+  }
+  res
+}
+
+/// One declaration of `it` as a line of normal-form text: `<kind> <name>` then the signature.
+/// `None` for an item kind the comparison does not cover.
+pub func itemShape(it: in Item): Option[String] {
+  val vis = shapeVis(it.visibility)
+  match it.kind {
+    case IFunc(fn) -> Some(value = vis + shapeFuncWith(fn, it.annotations))
+    case IRecord(r) -> {
+      val parts: List[String] = newList()
+      val methods: List[String] = newList()
+      for m in r.members {
+        match m {
+          case RMField(f) -> parts.add(shapeField(f))
+          case RMFunc(fn) -> methods.add(shapeFunc(fn))
+          case _ -> ()
+        }
+      }
+      Some(
+        value = vis + (if r.isRef { "ref " } else { "" }) + (if r.isForeign { "foreign " } else { "" }) + "record " + r.name +
+          shapeGenerics(r.generics, r.whereClause) +
+          " { " +
+          joinWith(parts, ", ") +
+          " }" +
+          (if methods.count > 0 { " methods { " + joinWith(sorted(methods), "; ") + " }" } else { "" })
+      )
+    }
+    case IExposedRec(r) -> {
+      val parts: List[String] = newList()
+      for m in r.members {
+        match m {
+          case RMField(f) -> parts.add(shapeField(f))
+          case _ -> ()
+        }
+      }
+      Some(
+        value = vis + "exposed record " + r.name + shapeGenerics(r.generics, r.whereClause) + " { " + joinWith(parts, ", ") +
+          " }"
+      )
+    }
+    case IUnion(u) -> {
+      val cs: List[String] = newList()
+      for cs1 in u.cases {
+        val fs: List[String] = newList()
+        for f in cs1.fields {
+          match f {
+            case UFNamed(n, t, _) -> fs.add(n + ": " + shapeTy(t))
+            case UFPos(t, _) -> fs.add(shapeTy(t))
+          }
+        }
+        cs.add(cs1.name + "(" + joinWith(fs, ", ") + ")")
+      }
+      Some(value = vis + "union " + u.name + shapeGenerics(u.generics, u.whereClause) + " { " + joinWith(cs, ", ") + " }")
+    }
+    case IEnum(e) -> {
+      val cs: List[String] = newList()
+      for c in e.cases {
+        cs.add(c.name)
+      }
+      Some(value = vis + "enum " + e.name + " { " + joinWith(cs, ", ") + " }")
+    }
+    case IOpaque(o) -> Some(value = vis + "opaque " + o.name + shapeGenerics(o.generics, o.whereClause))
+    case IProtected(p) -> {
+      val parts: List[String] = newList()
+      val methods: List[String] = newList()
+      for m in p.members {
+        match m {
+          case PMField(pf) -> match pf {
+            case PFImmutable(f) -> parts.add(shapeField(f))
+            case PFVar(n, t, init, _, _, _) -> parts.add("var " + n + ": " + shapeTy(t) + shapeInit(init))
+            case PFLet(n, t, init, _, _, _) -> parts.add(n + ": " + shapeTy(t) + shapeInit(init))
+          }
+          case PMFunc(fn) -> methods.add(shapeFunc(fn))
+          case PMEntry(e) -> methods.add("entry " + e.name + "(" + shapeParams(e.params) + ")" + shapeRet(e.ret))
+          case _ -> ()
+        }
+      }
+      Some(
+        value = vis + "protected " + p.name + shapeGenerics(p.generics, p.whereClause) + " { " + joinWith(parts, ", ") +
+          " }" +
+          (if methods.count > 0 { " methods { " + joinWith(sorted(methods), "; ") + " }" } else { "" })
+      )
+    }
+    case IDistinctType(d) -> Some(
+      value = vis + "distinct " + d.name + shapeGenerics(d.generics, None) + " = " +
+        shapeTy(d.underlying) +
+        (
+          match d.rangeClause {
+            case Some(r) -> " range " + shapeRange(r)
+            case None -> ""
+          }
+        )
+    )
+    case ITypeAlias(a) -> Some(
+      value = vis + "alias " + a.name + shapeGenerics(a.generics, None) + " = " + shapeTy(a.rhs)
+    )
+    case IInterface(i) -> {
+      val ms: List[String] = newList()
+      for m in i.members {
+        match m {
+          case IMSig(sig) -> ms.add(shapeSig(sig))
+          case IMFunc(fn) -> ms.add(shapeFunc(fn))
+          case _ -> ()
+        }
+      }
+      Some(
+        value = vis + "interface " + i.name + shapeGenerics(i.generics, i.whereClause) + " { " + joinWith(sorted(ms), "; ") +
+          " }"
+      )
+    }
+    case IExternType(e) -> Some(value = "extern type " + e.name + shapeGenerics(e.generics, None) + " = " + e.clrName)
+    case IConst(c) -> Some(value = vis + "const " + c.name + ": " + shapeTy(c.ty))
+    case IVal(v) -> match v.pattern.kind {
+      case PBinding(n, _) -> Some(
+        value = vis + "val " + n +
+          (
+            match v.ty {
+              case Some(t) -> ": " + shapeTy(t)
+              case None -> ""
+            }
+          )
+      )
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// The shapes of the items that cross a package boundary (`pub` or `internal`, and extern types),
+/// as `kind name` keys with their shape text, sorted by key.
+pub func itemShapes(items: in List[Item]): List[String] {
+  val res: List[String] = newList()
+  for it in items {
+    val visible = match it.visibility { case Some(_) -> true; case None -> false }
+    val isExt = match it.kind { case IExternType(_) -> true; case _ -> false }
+    val isFn = match it.kind {
+      case IFunc(fd) -> match fd.visibility { case Some(_) -> true; case None -> false }
+      case _ -> false
+    }
+    if visible or isExt or isFn {
+      match itemShape(it) {
+        case Some(s) -> res.add(s)
+        case None -> ()
+      }
+    }
+  }
+  sorted(res)
+}

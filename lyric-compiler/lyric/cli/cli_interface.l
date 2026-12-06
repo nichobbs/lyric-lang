@@ -130,6 +130,9 @@ func interfacesOf(path: in String): Option[List[FoundIface]] {
 }
 
 func cmdInterface(argv: in slice[String]): Int {
+  if argv.length >= 2 and argv[1] == "census" {
+    return cmdInterfaceCensus(argv)
+  }
   if argv.length != 3 or argv[1] != "dump" {
     return interfaceUsage()
   }
