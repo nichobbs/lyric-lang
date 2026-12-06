@@ -26,6 +26,15 @@ differently (headers come from TIR in step e). A function the typed IR does not 
 corpus comparison is the evidence that matters: every step of the dotnet CI jobs gives the same result as with
 `LYRIC_MSIL_VIA_TIR=0`.
 
+## The release contract policy
+
+`Lyric.Tir.Contracts` knows contracts on or off, not the release policy of book chapter 17, section 17.4 (`ensures:` and the
+`requires:` of non-`pub` functions unchecked). `release-contracts-e2e.sh` (run by `compiler-self-tests-core`, outside the jobs of
+D1165, so the local corpus had not covered it) found the default checking every clause in a `--release` build on dotnet, as it
+did on the JVM (D1123). A package whose file carries the release marker (and is not `@proof_required`) is given to the lowering
+as not contract-elaborated: its functions with clauses stay on the AST lowering, which applies the policy, counted as `a function
+with contracts`. The dotnet lowering of the policy itself is the deletion step's.
+
 ## Verification
 
 The flip's own pull request is the corpus run: every dotnet job of `ci.yml` builds through the typed IR by default, so a step whose
