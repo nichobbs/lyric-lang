@@ -5681,10 +5681,13 @@ func lowerForHost(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
     }
   }
   val enumSlot = newLocal(c, c.env.tokens.ienumeratorTy)
+  val unwinding = newLocal(c, MInt)
   lowerExpr(c, iter)
   emit(c, MCastclass(typeToken = c.env.tokens.ienumerableCast))
   emit(c, MCallvirt(methodToken = c.env.tokens.ienumerableGetEnumerator))
   emit(c, MStloc(slot = enumSlot))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = unwinding))
   val tryStart = freshLabel(c)
   val after = freshLabel(c)
   emit(c, MLabel(id = tryStart))
@@ -5733,21 +5736,59 @@ func lowerForHost(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   c.tryDepth[0] = c.tryDepth[0] - 1
   closeRegion(c, mark, bodyAt, tryStart)
   leaveTo(c, after)
+  // A fault handler flags an exception in flight; the `finally` then disposes inside a `try`/`catch` that swallows what `Dispose` throws,
+  // so the loop's own exception reaches the caller (the AST lowering's `endForDisposeRegionMsil`, ECMA-334 section 13.9.5).
+  val faultStart = freshLabel(c)
+  val faultEnd = freshLabel(c)
+  beginHandler(c, faultStart)
+  emit(c, MLdcI4(v = 1))
+  emit(c, MStloc(slot = unwinding))
+  emit(c, MEndfinally)
+  c.dead[0] = true
+  emit(c, MLabel(id = faultEnd))
+  emit(
+    c,
+    MEHClause(
+      flags = 4,
+      tryStart = tryStart,
+      tryEnd = faultStart,
+      handlerStart = faultStart,
+      handlerEnd = faultEnd,
+      catchToken = 0
+    )
+  )
   val finStart = freshLabel(c)
   val finEnd = freshLabel(c)
-  val skip = freshLabel(c)
+  val suppressTry = freshLabel(c)
+  val suppressCatch = freshLabel(c)
+  val suppressEnd = freshLabel(c)
+  val disposed = freshLabel(c)
   val disp = newLocal(c, MObject)
   beginHandler(c, finStart)
-  emit(c, MLdloc(slot = enumSlot))
-  emit(c, MIsinst(typeToken = c.env.tokens.idisposableCast))
-  emit(c, MStloc(slot = disp))
-  emit(c, MLdloc(slot = disp))
-  emit(c, MBrFalse(label = skip))
-  emit(c, MLdloc(slot = disp))
-  emit(c, MCastclass(typeToken = c.env.tokens.idisposableCast))
-  emit(c, MCallvirt(methodToken = c.env.tokens.idisposableDispose))
-  target(c, skip)
-  emit(c, MLabel(id = skip))
+  emit(c, MLdloc(slot = unwinding))
+  emit(c, MBrTrue(label = suppressTry))
+  emitDisposeEnumerator(c, enumSlot, disp)
+  emit(c, MBr(label = disposed))
+  emit(c, MLabel(id = suppressTry))
+  c.dead[0] = false
+  emitDisposeEnumerator(c, enumSlot, disp)
+  emit(c, MLeave(label = disposed))
+  beginHandler(c, suppressCatch)
+  emit(c, MPop)
+  emit(c, MLeave(label = disposed))
+  emit(c, MLabel(id = suppressEnd))
+  emit(
+    c,
+    MEHClause(
+      flags = 0,
+      tryStart = suppressTry,
+      tryEnd = suppressCatch,
+      handlerStart = suppressCatch,
+      handlerEnd = suppressEnd,
+      catchToken = c.env.tokens.exceptionType
+    )
+  )
+  emit(c, MLabel(id = disposed))
   c.dead[0] = false
   emit(c, MEndfinally)
   c.dead[0] = true
@@ -5764,6 +5805,21 @@ func lowerForHost(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
     )
   )
   emit(c, MLabel(id = after))
+}
+
+/// Disposes the enumerator in `enumSlot` when it is `IDisposable`; `disp` holds the `isinst` result.
+func emitDisposeEnumerator(c: in LCtx, enumSlot: in Int, disp: in Int): Unit {
+  val skip = freshLabel(c)
+  emit(c, MLdloc(slot = enumSlot))
+  emit(c, MIsinst(typeToken = c.env.tokens.idisposableCast))
+  emit(c, MStloc(slot = disp))
+  emit(c, MLdloc(slot = disp))
+  emit(c, MBrFalse(label = skip))
+  emit(c, MLdloc(slot = disp))
+  emit(c, MCastclass(typeToken = c.env.tokens.idisposableCast))
+  emit(c, MCallvirt(methodToken = c.env.tokens.idisposableDispose))
+  emit(c, MLabel(id = skip))
+  c.dead[0] = false
 }
 
 /// `for x in slice { body }` over a `T[]` array: by index up to the array's length, each element read once.  With `listBacked`
