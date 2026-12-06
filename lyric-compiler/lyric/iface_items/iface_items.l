@@ -314,6 +314,9 @@ func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Optio
       if isPure {
         anns.add(annotation("pure"))
       }
+      if d.attrs.isIo {
+        anns.add(annotation("io"))
+      }
       Some(
         value = FunctionDecl(
           docComments = newList(),

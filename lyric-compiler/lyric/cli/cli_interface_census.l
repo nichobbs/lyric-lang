@@ -48,6 +48,7 @@ pub record CensusLine {
   same: Int
   onlyContract: List[String]
   onlyIface: List[String]
+  additions: List[String]
   notes: List[String]
 }
 
@@ -66,9 +67,14 @@ pub func censusOf(
       onlyA.add(s)
     }
   }
+  val added: List[String] = newList()
   for s in ifaceShapes {
     if not a.containsKey(s) {
-      onlyB.add(s)
+      if isAddition(s) {
+        added.add(s)
+      } else {
+        onlyB.add(s)
+      }
     }
   }
   CensusLine(
@@ -78,6 +84,7 @@ pub func censusOf(
     same = same,
     onlyContract = onlyA,
     onlyIface = onlyB,
+    additions = added,
     notes = notes
   )
 }
@@ -89,10 +96,19 @@ func isDefaultThunk(shape: in String): Bool {
   Str.contains(shape, "func __lyric_default__")
 }
 
-// A package declared `@pure` has every function pure: the contract records that once on the
-// package, the interface on each function.
+// `@pure` is left out of the comparison on both sides.  A package declared `@pure` has every
+// function pure (the contract records that once on the package, the interface on each function),
+// and the contract of a function that also carries `@stable` lost its `@pure`; the interface
+// has it, which is the more accurate answer, so it is never a difference.
 func withoutPure(shape: in String): String {
   Str.replace(shape, "@pure ", "")
+}
+
+// A public value or constant, or an `internal` function, only the interface lists: the contract
+// leaves out a `val` it cannot inline and `internal` items of its own package.  The checker
+// seeing them is correct, so they are counted apart from the differences.
+func isAddition(shape: in String): Bool {
+  Str.startsWith(shape, "pub val ") or Str.startsWith(shape, "pub const ") or Str.startsWith(shape, "internal ")
 }
 
 func contractShapesOf(c: in Meta.Contract): List[String] {
@@ -100,16 +116,16 @@ func contractShapesOf(c: in Meta.Contract): List[String] {
   val res: List[String] = newList()
   for s in itemShapes(parse(src).file.items) {
     if not isDefaultThunk(s) {
-      res.add(if c.purity == "pure" { withoutPure(s) } else { s })
+      res.add(withoutPure(s))
     }
   }
   res
 }
 
-func ifaceShapesOf(items: in List[Item], purity: in String): List[String] {
+func ifaceShapesOf(items: in List[Item]): List[String] {
   val res: List[String] = newList()
   for s in itemShapes(items) {
-    res.add(if purity == "pure" { withoutPure(s) } else { s })
+    res.add(withoutPure(s))
   }
   res
 }
@@ -186,12 +202,7 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
             }
             case Some(contract) -> {
               val built = itemsOfIface(iface, interner, externNames)
-              val line = censusOf(
-                contractShapesOf(contract),
-                ifaceShapesOf(built.items, contract.purity),
-                iface.header.pkg,
-                built.notes
-              )
+              val line = censusOf(contractShapesOf(contract), ifaceShapesOf(built.items), iface.header.pkg, built.notes)
               packages = packages + 1
               onlyContract = onlyContract + line.onlyContract.count
               onlyIface = onlyIface + line.onlyIface.count
@@ -208,11 +219,16 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
                   toString(line.onlyIface.count) +
                   " only in the interface, " +
                   toString(line.notes.count) +
-                  " inexpressible"
+                  " inexpressible, " +
+                  toString(line.additions.count) +
+                  " additions"
               )
               if verbose {
                 for s in line.onlyContract {
                   Console.println("  - " + s)
+                }
+                for s in line.additions {
+                  Console.println("  ~ " + s)
                 }
                 for s in line.onlyIface {
                   Console.println("  + " + s)
