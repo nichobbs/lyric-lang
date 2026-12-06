@@ -192,7 +192,7 @@ func isIdentChar(c: in Int): Bool {
 
 /// `text` with each identifier in `from` replaced by the name at the same position in `to`, all at once: a name after
 /// a `.` is a member and a name inside a string literal is text, and neither is renamed.
-func renameIdentsInText(text: in String, from: in List[String], to: in List[String]): String {
+pub func renameIdentsInText(text: in String, from: in List[String], to: in List[String]): String {
   var acc = ""
   var i = 0
   var inStr = false
