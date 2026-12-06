@@ -885,6 +885,28 @@ func requiresDeclared(fn: in FunctionDecl, inherited: in List[ContractClause]): 
   n
 }
 
+/// How many `ensures:` clauses `fn` declares of its own and `inherited` adds.
+func ensuresDeclared(fn: in FunctionDecl, inherited: in List[ContractClause]): Int {
+  var n = 0
+  for c in fn.contracts {
+    match c {
+      case CCEnsures(_, _) -> {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  for c in inherited {
+    match c {
+      case CCEnsures(_, _) -> {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  n
+}
+
 /// A clause with the blocks that only wrap their value removed: a quantifier's braced body is a block of one
 /// expression, which the interface records as the expression.
 func unwrapValueBlocks(e: in TExpr): TExpr {
@@ -910,6 +932,7 @@ func noteContracts(
   sym: in Option[SymbolId],
 ): Unit {
   val declared = requiresDeclared(fn, inherited)
+  val postDeclared = ensuresDeclared(fn, inherited)
   val key = match fd { case Some(d) -> defPathKey(tbl, Some(value = d.sym)); case None -> defPathKey(tbl, sym) }
   val k = match key { case Some(x) -> x; case None -> return }
   if acc.containsKey(k) {
@@ -951,6 +974,7 @@ func noteContracts(
       pre = preClauses,
       post = postClauses,
       complete = preClauses.count == declared,
+      postComplete = postClauses.count == postDeclared,
       entries = entriesOf(env)
     )
   )
@@ -978,6 +1002,9 @@ pub func buildPackageContracts(ctx: in TyConvCtx, tbl: in SymbolTable, file: in 
     }
   }
   val sites = memberSites(ctx, tbl, file)
+  for isite in interfaceSigSites(ctx, tbl, file, true) {
+    sites.add(isite)
+  }
   for site in sites {
     val env = newBuildEnvSharing(ctx, counter)
     noteContracts(

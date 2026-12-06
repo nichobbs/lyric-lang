@@ -94,3 +94,63 @@ pub func readCarriedValueTy(
   }
   None
 }
+
+/// What the interface of a dependency says an interface method requires and ensures, for an `impl` in this
+/// build (D1170).  `FcUnknown`: no readable interface, no recorded contract for the method, or one that
+/// leaves a clause out, so the clauses an `impl` must assert are not all known and it stays on the AST path.
+/// `FcNone`: a complete contract with no clause.  `FcKnown`: a complete contract, numbered with the reader's
+/// interner.
+pub union ForeignClauses {
+  case FcUnknown
+  case FcNone
+  case FcKnown(contracts: IfContracts, names: List[String])
+}
+
+/// The contract of the method `name` taking `arity` parameters of the interface declared at the DefPath key
+/// `ifaceKey`, read from the interface of its package.
+pub func readCarriedMethodContracts(
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  ifaceKey: in String,
+  name: in String,
+  arity: in Int,
+  it: in DefPathInterner,
+): ForeignClauses {
+  val i = match readDepIface(dep, cache, keyPackage(ifaceKey), it) { case Some(x) -> x; case None -> return FcUnknown }
+  val prefix = ifaceKey + "::" + name + "("
+  for d in i.decls {
+    val key = defPathKey(d.path)
+    if key.length >= prefix.length and key.substring(0, prefix.length) == prefix {
+      match d.detail {
+        case IfDFunc(tps, ps, _, _, _, _, _) -> if ps.count == arity {
+          // A generic method's clauses are written over its own type parameters, which the `impl` member does
+          // not share a symbol with: left to the AST path.
+          if tps.count > 0 {
+            return FcUnknown
+          }
+          match d.contracts {
+            case Some(c) -> {
+              if not (c.complete and c.postComplete) {
+                return FcUnknown
+              }
+              if c.pre.count == 0 and c.post.count == 0 {
+                return FcNone
+              }
+              if c.paramLocals.count != ps.count {
+                return FcUnknown
+              }
+              val names: List[String] = newList()
+              for p in ps {
+                names.add(p.name)
+              }
+              return FcKnown(contracts = c, names = names)
+            }
+            case None -> return FcUnknown
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  FcUnknown
+}

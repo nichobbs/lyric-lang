@@ -1106,6 +1106,8 @@ bare-name resolution) read each file's own or receive resolved symbols
 
 Release after; republish the ecosystem.
 
+  Status of 5b: started (D1170-D1179). Slice 1 (D1170): an `impl` of an interface of another package inherits the interface's clauses from the contract the package interface carries (`readCarriedMethodContracts`; the interface records every method's contract, `postComplete`), places them on the member over its own parameter names, and a member whose interface contract is not known is marked `inheritsKnown = false` and stays on the JVM AST path. Next: dependencies' declarations and carried bodies loaded from interfaces (the old path stays as the counted fallback for a seed-built artifact), linkage tables, hidden exports, the wire intrinsics.
+
 ### Phase 6: contracts across packages
 
 - **6a** Contract entry points and caller-side checks (§10.2) on every

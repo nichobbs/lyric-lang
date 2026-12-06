@@ -13,6 +13,7 @@ import Lyric.Parser
 import Lyric.Resolve
 import Lyric.TypeChecker
 import Lyric.Tir
+import Lyric.Iface
 
 /// A member to build: its function (an entry is converted to one), its qualified name, the
 /// owner's type name for symbol lookup, the receiver's type, and whether it is an entry.
@@ -41,6 +42,56 @@ pub record MemberSite {
   /// method's parameters share with a different parameter of the member): the member then stays uncovered, so the
   /// AST path, which renames the clauses, keeps asserting them.
   inheritedUnsound: Bool = false
+  /// The clauses of the interface method of another package an `impl` member implements, read from that package's
+  /// interface (empty or one entry), with the interface method's parameter names (D1170).
+  foreign: List[IfContracts] = newList()
+  foreignNames: List[String] = newList()
+  /// Whether the clauses the member inherits are not all known: the interface of another package has no readable
+  /// contract for the method.  The member still builds (as it did before interfaces carried contracts) and is
+  /// marked so a backend that cannot assert what it does not know keeps the AST path.
+  contractsOpen: Bool = false
+}
+
+/// What an `impl` member inherits from an interface of another package (D1170).
+record ForeignSite {
+  contracts: List[IfContracts]
+  names: List[String]
+  open: Bool
+}
+
+func noForeign(): ForeignSite {
+  ForeignSite(contracts = newList(), names = newList(), open = false)
+}
+
+/// The contract of the interface method `fn` implements when the interface is declared in another package, read from
+/// that package's interface.
+func foreignClausesOf(
+  ctx: in TyConvCtx,
+  tbl: in SymbolTable,
+  file: in SourceFile,
+  decl: in ImplDecl,
+  fn: in FunctionDecl,
+): ForeignSite {
+  if isSome(ifaceOfFile(file, decl)) {
+    return noForeign()
+  }
+  val gc = GenericContext(params = newList(), owners = newList(), stackDepths = newList())
+  val diag: List[Diagnostic] = newList()
+  val ifaceTy = resolveType(tbl, gc, diag, TypeExpr(kind = TRef(path = decl.iface.head), span = decl.span))
+  val ifaceSym = match ifaceTy { case TyUser(id, _, _) -> id; case _ -> return noForeign() }
+  if decl.iface.args.count > 0 {
+    return ForeignSite(contracts = newList(), names = newList(), open = true)
+  }
+  val key = match symTableDefPathKeyOf(tbl, ifaceSym) { case Some(k) -> k; case None -> return noForeign() }
+  match readCarriedMethodContracts(ctx.dep, ctx.depRead, key, fn.name, fn.params.count, tbl.interner) {
+    case FcUnknown -> ForeignSite(contracts = newList(), names = newList(), open = true)
+    case FcNone -> noForeign()
+    case FcKnown(c, names) -> {
+      val one: List[IfContracts] = newList()
+      one.add(c)
+      ForeignSite(contracts = one, names = names, open = false)
+    }
+  }
 }
 
 /// What an `impl` member inherits from its interface: see `MemberSite.inherited`.
@@ -294,6 +345,7 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
           match m {
             case IMplFunc(fn) -> if isSome(fn.body) {
               val inh = inheritedClausesOf(file, decl, fn)
+              val fsite = foreignClausesOf(ctx, tbl, file, decl, fn)
               res.add(
                 MemberSite(
                   name = "impl." + fn.name,
@@ -306,7 +358,10 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
                   isPublic = true,
                   inherited = inh.clauses,
                   inheritedNames = inh.names,
-                  inheritedUnsound = inh.unsound
+                  inheritedUnsound = inh.unsound,
+                  foreign = fsite.contracts,
+                  foreignNames = fsite.names,
+                  contractsOpen = fsite.open
                 )
               )
             }
@@ -393,6 +448,27 @@ func buildImplDecl(
 /// The interface methods of `file` that declare a default for a parameter, as body-less member sites:
 /// the defaults a call through the interface takes (D442).  A generic interface is left out.
 pub func interfaceDefaultSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): List[MemberSite] {
+  interfaceSigSites(ctx, tbl, file, false)
+}
+
+/// Whether a contract list holds a `requires:` or `ensures:` clause.
+pub func declaresContractClauses(cs: in List[ContractClause]): Bool {
+  for c in cs {
+    match c {
+      case CCRequires(_, _) -> return true
+      case CCEnsures(_, _) -> return true
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// The methods of the non-generic interfaces of `file` that declare a default or, with `withContracts`, every
+/// method, as body-less member sites: what a package interface records for a call through the interface and
+/// what an `impl` in another package inherits (D1170).
+pub func interfaceSigSites(
+  ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile, withContracts: in Bool
+): List[MemberSite] {
   val res: List[MemberSite] = newList()
   val pkg = modulePathJoin(file.packageDecl.path.segments)
   for it in file.items {
@@ -409,6 +485,9 @@ pub func interfaceDefaultSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in 
                   if isSome(p.dflt) {
                     declares = true
                   }
+                }
+                if withContracts {
+                  declares = true
                 }
                 if declares {
                   res.add(
@@ -565,6 +644,15 @@ func buildMemberInner(
   }
   for n in site.inheritedNames {
     env.inheritedNames.add(n)
+  }
+  for fc in site.foreign {
+    env.foreignClauses.add(fc)
+  }
+  for fnm in site.foreignNames {
+    env.foreignNames.add(fnm)
+  }
+  if site.contractsOpen {
+    env.contractsOpen.add(true)
   }
   if site.isPublic {
     env.memberPublic.add(true)
