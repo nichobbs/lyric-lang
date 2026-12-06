@@ -25,7 +25,8 @@ fi
 work="$(mktemp -d)"
 out="$work/out"
 err="$work/err"
-trap 'rm -rf "$work"' EXIT
+# KEEP_WORK=1 leaves the temporary work directory in place, to debug a failing case.
+[ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "FAIL: $1"
@@ -162,3 +163,65 @@ make_app app_ax AppAx RtLib rtlib 'func f(x: in Int): Int
 rc="$(run prove app_ax)"
 [ "$rc" -eq 0 ] || fail "an axiom function of a runtime-checked library is callable"
 echo "PASS: an @axiom function of a runtime-checked library is callable"
+
+# 5. The same rule at `lyric build` (D1184): the build holds every dependency's interface, so a
+#    proof-required package that calls a runtime-checked function of a dependency does not build, and
+#    one that calls only its @axiom function does.
+rc="$(run "$lyric_bin" build --manifest "$work/app_rt/lyric.toml")"
+[ "$rc" -ne 0 ] || fail "building a package that calls a runtime-checked dependency function must fail"
+grep -q "V0002" "$out" "$err" || fail "expected V0002 from the build"
+echo "PASS: lyric build refuses a proof-required call of a runtime-checked dependency function (V0002)"
+
+rc="$(run "$lyric_bin" build --manifest "$work/app_ax/lyric.toml")"
+[ "$rc" -eq 0 ] || fail "building a package that calls only an @axiom dependency function must pass"
+echo "PASS: lyric build accepts a proof-required call of an @axiom dependency function"
+
+# 6. A call through a value (D1185): the callee the checker resolved, not a name, so a method of a
+#    dependency's record is refused in a proof-required package whatever the call is written as, at
+#    `lyric build` and at `lyric prove`.
+make_lib_methods() {
+  local dir="$1" name="$2" header="$3"
+  mkdir -p "$work/$dir/src"
+  cat > "$work/$dir/lyric.toml" <<TOML
+[package]
+name = "$name"
+version = "0.1.0"
+
+[project]
+name = "$name"
+output = "single"
+output_assembly = "$name.dll"
+
+[project.packages]
+"$name" = "src/lib.l"
+TOML
+  cat > "$work/$dir/src/lib.l" <<L
+$header
+package $name
+
+pub record Box {
+  n: Int
+
+  func get(self: in Box): Int {
+    self.n
+  }
+}
+
+pub func mk(n: Int): Box {
+  Box(n = n)
+}
+L
+  "$lyric_bin" build --manifest "$work/$dir/lyric.toml" > "$out" 2> "$err" || fail "building $name"
+}
+make_lib_methods mlib MLib ""
+make_app app_val AppVal MLib mlib 'func f(): Int {
+  val b = MLib.mk(1)
+  b.get()
+}' "@proof_required"
+rc="$(run prove app_val)"
+[ "$rc" -ne 0 ] || fail "a method call through a value must be refused at prove"
+grep -q "V0002" "$out" "$err" || fail "expected V0002 for the method call at prove"
+rc="$(run "$lyric_bin" build --manifest "$work/app_val/lyric.toml")"
+[ "$rc" -ne 0 ] || fail "a method call through a value must be refused at build"
+grep -q "V0002" "$out" "$err" || fail "expected V0002 for the method call at build"
+echo "PASS: a proof-required call of a dependency's method through a value is V0002"

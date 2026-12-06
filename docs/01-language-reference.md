@@ -1657,6 +1657,8 @@ stability check see no argument types: they take every declaration the call
 fits as reachable (V0002, S0001), and the verifier resolves a call only when
 exactly one declaration fits it and fails closed otherwise.
 
+A `@proof_required` caller of a function of another package is checked per callee from that package's interface (D1182, D1184, D1185): V0002 unless the callee is `@axiom`, `@pure` or at a level that dominates the caller's, whether the call is written by name or through a value, and W0043 when the dependency's interface cannot be read.
+
 A dot-named function may be generic, over type parameters and over value
 parameters (§2.11): `func Box.get[T](self: in Box[T]): T` and
 `func Ints.sum[N: Nat](self: in Ints[N]): Int`. Both call forms, the method

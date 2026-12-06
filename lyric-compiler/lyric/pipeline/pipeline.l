@@ -60,6 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
+import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -2673,8 +2674,9 @@ pub func pipeContractsTir(
   bundle: in List[TirBuild.PackageBuild],
   enabled: in Bool,
   visible: in List[TirBuild.PackageBuild] = newList(),
+  releaseElided: in Map[String, Bool] = newMap(),
 ): List[TirBuild.PackageBuild] {
-  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible)
+  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible, releaseElided)
 }
 
 /// `bundle` with every crossing of an erased slot marked `CvErase` or `CvUnerase` (docs/70 section 7.3, D930): the JVM's
@@ -3008,6 +3010,9 @@ pub func pipeCheckFront(
   if verifyIr and errorCount(tcRes.diagnostics) == 0 {
     pipeReportTirCensus(opts.pkgLabel, file0, tcRes, opts.depDefaults)
   }
+  // V0002 found on the typed IR (D1185): the calls the checker resolved to a function of a dependency, whatever they were
+  // written as; reported with the mode check's diagnostics, below.
+  val tirCallDiags: List[Diagnostic] = newList()
   if errorCount(tcRes.diagnostics) == 0 {
     // The TIR gate (docs/70 §12.2, D347): every function body builds as TIR and the verifier accepts it.
     val recheck = { f1: SourceFile ->
@@ -3042,6 +3047,19 @@ pub func pipeCheckFront(
     )
     if opts.wantTir {
       opts.tirOut.add(pb)
+    }
+    val fileLevel0 = levelOfFile(file0, newList())
+    if vlIsProofRequired(fileLevel0) and opts.depDefaults.ifaces.count > 0 {
+      val callerLevels: Map[String, VerificationLevel] = newMap()
+      for item in file0.items {
+        match item.kind {
+          case IFunc(fn) -> callerLevels.add(fn.name, levelOfFunction(fileLevel0, fn))
+          case _ -> ()
+        }
+      }
+      for dg in crossPackageDiagnostics(pb.pkg.funcs, modulePathJoin(file0.packageDecl.path.segments), tirSrc.check.symbols.interner, opts.depDefaults.ifaces, callerLevels, fileLevel0) {
+        tirCallDiags.add(dg)
+      }
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
@@ -3248,8 +3266,34 @@ pub func pipeCheckFront(
   // overflow pass, which finds compound assignments by their own spans.
   val checked = insertRangeSiteChecks(overflowChecked, tcRes.symbols.rangeCheckSites, tcRes.symbols.rangeCompoundSites)
 
-  val mcRes = checkFileWithExtraItems(checked, pipeImportedModeItems(checked, importedPkgs))
-  if gateTo(sink, opts.pkgLabel, opts.filePaths, mcRes.diagnostics) {
+  // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
+  // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
+  val importedNames: List[String] = newList()
+  for imp in checked.imports {
+    if not imp.isExtern and imp.path.segments.count > 0 {
+      importedNames.add(Str.joinList(".", imp.path.segments))
+    }
+  }
+  val mcRes = checkFileWithImportsAndExtra(
+    checked,
+    importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
+    pipeImportedModeItems(checked, importedPkgs)
+  )
+  // A call the mode check's name-based pass already refused is not reported twice.
+  val modeDiags: List[Diagnostic] = newList()
+  val refusedAt: Map[String, Bool] = newMap()
+  for d in mcRes.diagnostics {
+    modeDiags.add(d)
+    if d.code == "V0002" {
+      refusedAt.add(toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column), true)
+    }
+  }
+  for d in tirCallDiags {
+    if not refusedAt.containsKey(toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column)) {
+      modeDiags.add(d)
+    }
+  }
+  if gateTo(sink, opts.pkgLabel, opts.filePaths, modeDiags) {
     return None
   }
 

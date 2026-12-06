@@ -294,9 +294,19 @@ pub record TirFnName {
   isInstance: Bool
 }
 
-/// Whether the MSIL TIR lowering is on: `lyric build --target dotnet --via-tir` sets `LYRIC_MSIL_VIA_TIR=1`.
+/// Whether the MSIL TIR lowering is on, which it is unless `LYRIC_MSIL_VIA_TIR=0` (`lyric build --target dotnet --no-via-tir`, the
+/// AST baseline) says otherwise (D1167).
 pub func viaTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") == "1"
+  Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") != "0"
+}
+
+/// Whether the build reports its census: `lyric build --target dotnet --via-tir` (`LYRIC_MSIL_VIA_TIR=1`), the per-function lines
+/// (`LYRIC_MSIL_VIA_TIR_VERBOSE=1`) or a census file (`LYRIC_MSIL_TIR_CENSUS_FILE`) ask for it.  A default build prints none, so its
+/// stderr is the AST path's.
+pub func censusRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
@@ -933,7 +943,14 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         } else if host.args.count == 0 {
           env.hostTy(host.name)
         } else {
-          None
+          // A generic host class (`ConcurrentDictionary`2` over its arguments) is `object` where the AST lowering holds a value
+          // of it, its type arguments erased (D1166); a host struct keeps its own type and has none here.
+          // The counterpart guard is `externHasTypedCollectionMsil` (codegen.l): an instance whose signature is a `List` or
+          // `Dictionary` host type, which the AST erases differently, is refused.
+          match env.hostTy(host.name) {
+            case Some(MClassRef(_, _)) -> Some(value = MObject)
+            case _ -> None
+          }
         }
       }
     }

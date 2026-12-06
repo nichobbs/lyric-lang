@@ -428,6 +428,10 @@ pub record TFnDecl {
   /// postconditions at every way out of it (docs/08 §7.1, D509).
   invariants: List[TExpr] = newList()
   invariantTexts: List[String] = newList()
+  /// Whether the member's `requires:` clauses are part of a public boundary: a `pub` function, a member of a `pub` type, an
+  /// `impl` member (reached through its interface).  The release contract policy (book chapter 17, section 17.4) keeps
+  /// exactly these `requires:` clauses and drops every `ensures:` (#9763).
+  requiresPublic: Bool = false
   /// False for an `impl` member of an interface of another package whose contract the build could not read: the
   /// clauses the member must assert are not all in `preconds`/`postconds`, and a backend that lowers it without
   /// them keeps what the AST path asserts (D1170).
