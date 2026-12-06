@@ -1,0 +1,5 @@
+# D1158 - An equality operand with a type of its own is not settled from the other side
+
+**Status:** shipped
+
+For `a == b` and `a != b` the builder gives an untyped left operand the type of the right one (`None == x`, where the bare `None` has none of its own). `settleLeftFromRight` did it for any left operand the checker recorded no type for, including `id.toLong()` on a range subtype or a distinct type, whose type the builder works out itself (`openConvMethodTy`: the `Long` the conversion names). In `id.toLong() == 7` the literal's `Int` was settled onto the `Long` conversion, so the node had type `Int` over a value that is a `Long`, and the literal was not widened; the JVM lowering of the distinct and range types (D1192) then compared a `long` with `if_icmpeq` (a `VerifyError` in `examples/ui-customers`). A left operand now takes the right one's type only when the builder has no type of its own for it (`openHoleTy`); the comparison then unifies the two primitive operands as it does for typed ones, widening the literal to `Long`. Pinned by `tir_build_self_test.l` (found by 4b part 10).

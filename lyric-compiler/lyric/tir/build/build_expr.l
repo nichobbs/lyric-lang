@@ -2754,11 +2754,18 @@ func ctorListJoinTy(env: in BuildEnv, xs: in List[Expr]): Option[Ty] {
   None
 }
 
-/// An operand `lhs` of `==` or `!=` the checker left untyped takes the type of `rhs` when that is typed.
+/// An operand `lhs` of `==` or `!=` the checker left untyped takes the type of `rhs` when that is typed, unless it has a
+/// type of its own the builder can work out (`id.toLong() == 7`: the `Long` the conversion names, not the literal's `Int`).
 func settleLeftFromRight(env: in BuildEnv, lhs: in Expr, rhs: in Expr): Unit {
   match exprTy(env.ctx, lhs.nodeId) {
     case Ok(_) -> ()
-    case Err(_) -> match exprOrOpenTy(env, rhs) { case Some(rt) -> settleHole(env, lhs, rt); case None -> () }
+    case Err(_) -> match openHoleTy(env, lhs) {
+      case Some(_) -> ()
+      case None -> match exprOrOpenTy(env, rhs) {
+        case Some(rt) -> settleHole(env, lhs, rt)
+        case None -> ()
+      }
+    }
   }
 }
 

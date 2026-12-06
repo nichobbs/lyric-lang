@@ -5081,3 +5081,42 @@ test "s.isEmpty on a String is its length compared with zero, built from existin
   assertEqualInt(eqs[0], 1, "one comparison")
   assertEqualInt(builtins[0], 0, "no String.isEmpty built-in for a backend to lower")
 }
+
+func eqOperandTys(b: in TExpr, acc: in List[String]): Unit {
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteEqOperands(e, acc) },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+}
+
+func noteEqOperands(e: in TExpr, acc: in List[String]): TExpr {
+  match e.kind {
+    case XCall(Intrinsic(IoEq), args) -> {
+      for a in args {
+        match a {
+          case TArgIn(v) -> acc.add(renderTy(v.ty))
+          case _ -> ()
+        }
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+test "a comparison of a range subtype's toLong() with an Int literal has Long operands (D1158)" {
+  val src = "package App\ntype CustomerId = Long range 1 ..= 9999999\nfunc eq7(id: in CustomerId): Bool {\n  id.toLong() == 7\n}\n"
+  val st = buildFirstFn(src)
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  val tys: List[String] = newList()
+  match st.body {
+    case Some(b) -> eqOperandTys(b, tys)
+    case None -> assertTrue(false, "the body builds")
+  }
+  assertEqualInt(tys.count, 2, "one comparison of two operands")
+  assertEqual(tys[0], "Long", "the left operand is the Long the conversion produces")
+  assertEqual(tys[1], "Long", "and the literal is widened to match")
+}
