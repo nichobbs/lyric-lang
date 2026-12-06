@@ -1046,6 +1046,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - JVM instances at qualified types (D1151): `TirFnName.altName` is the instance name with each type of another package keyed as `<last package segment>_<type>`, the way the AST path names an instance at a type the source writes qualified; the lowering looks up both.
   - JVM generics of one name in two packages (D1153): a function of the unit's package outranks another package's instance of the same AST name, in the seam and in the callee table, so each package lowers its own.
   - Unchecked host values (D1155): the builder gives an operand or receiver the checker left unchecked (a host `String` result) the type its use demands (`??`: `T?` with the default's type; `+`: `String`; a `String` built-in member: `String`), with the conversions a checker-typed host call has.
+  - String `isEmpty` (D1156): `s.isEmpty` builds as `String.length == 0`, from nodes every backend already lowers.
   - Mono (D516): an upcast to an instance of a generic interface names the instance, as `Callee.Interface` does.
   - Equality (D515): `==`/`!=` on a tuple or union holding an array, in a record leaf or directly, is a match over its parts and cases on TIR; only a leaf path through a generic record keeps the single `IoEq`.
   - Verifier (D517): `CvUpcast` must name the interface its node's type is, before and after monomorphisation.
@@ -1110,7 +1111,7 @@ bare-name resolution) read each file's own or receive resolved symbols
 
 Release after; republish the ecosystem.
 
-  Status of 5b: started (D1170-D1179). Slice 1 (D1170): an `impl` of an interface of another package inherits the interface's clauses from the contract the package interface carries (`readCarriedMethodContracts`; the interface records every method's contract, `postComplete`), places them on the member over its own parameter names, and a member whose interface contract is not known is marked `inheritsKnown = false` and stays on the JVM AST path. Next: dependencies' declarations and carried bodies loaded from interfaces (the old path stays as the counted fallback for a seed-built artifact), linkage tables, hidden exports, the wire intrinsics.
+  Status of 5b: started (D1170-D1179). Slice 1 (D1170): an `impl` of an interface of another package inherits the interface's clauses from the contract the package interface carries (`readCarriedMethodContracts`; the interface records every method's contract, `postComplete`), places them on the member over its own parameter names, and a member whose interface contract is not known is marked `inheritsKnown = false` and stays on the JVM AST path. Slice 2 (D1171): interface format 10 records per-declaration attributes (`IfAttrs`: source position, `ref`/`foreign`, derives, `@sendable`, `@io`, in-body methods, `@externTarget` data, extern type names, `extern func` symbols; readers accept 8 to 10); `Lyric.IfaceItems` builds a dependency's declaration items from its interface and `lyric interface census` compares them with the contract metadata's per package (the shadow stage; the checker is switched per package once its census is empty). Next: `impl` declarations and aspect/wire/config/scope content in the interface, the switch, carried bodies and hidden exports, linkage tables, the wire intrinsics.
 
 ### Phase 6: contracts across packages
 

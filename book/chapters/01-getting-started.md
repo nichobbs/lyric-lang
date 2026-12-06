@@ -525,6 +525,7 @@ Core commands you will use constantly:
 | `lyric doc <file.l>` | Generate Markdown documentation from doc comments |
 | `lyric doc` | Generate docs for all packages in the discovered project |
 | `lyric interface dump <file.lyri\|assembly.dll\|library.jar>` | Print package interfaces as text, each followed by its hash (docs/70 §9.6); each function shows its verification level, proof status and `requires:`/`ensures:` clauses (format 9); a .NET library embeds one per package, a JVM library one `META-INF/lyric/<Pkg>.lyri` entry per package, a native project build a `<Pkg>.lyri` beside its output |
+| `lyric interface census [--verbose] [--with <library>]... <assembly.dll\|library.jar>` | Compare, per package, the declarations in the contract metadata with those built from the package interface and count the differences (docs/70 phase 5b) |
 | `lyric prove <file.l>` | Type-check, then run the SMT-backed verifier on `@proof_required` modules (an ill-typed program is not proved) |
 | `lyric prove` | Verify all packages in the discovered project |
 | `lyric prove --target <t> --features <f> --define K=V` | Type-check the program for that build before proving it |

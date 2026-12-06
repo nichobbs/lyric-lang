@@ -1,0 +1,253 @@
+package Lyric.Cli
+
+import Std.Core
+import Std.Collections
+import Std.Console as Console
+import Std.String as Str
+import Lyric.Parser
+import Lyric.Symbols
+import Lyric.Iface
+import Lyric.IfaceItems
+import Lyric.ContractMeta as Meta
+import Lyric.RestoredPackages as Restored
+
+// ─────────────────────────────────────────────────────────────────────────────
+// `lyric interface census <assembly.dll|library.jar>` (docs/70 phase 5b)
+// ─────────────────────────────────────────────────────────────────────────────
+// For each package the library embeds, compares the declarations a consumer reads from the
+// contract metadata (the parse of the synthesised source) with the ones `Lyric.IfaceItems`
+// builds from the package interface, one line of normal-form text per declaration
+// (`Lyric.IfaceItems.itemShapes`), and counts the differences.  A package whose two sets are
+// equal can be consumed from its interface.  `--verbose` lists each differing line.
+// Exit 0 when every package matches, 1 when any differs or the library cannot be read.
+func censusUsage(): Int {
+  printErr("usage: lyric interface census [--verbose] [--with <library>]... <assembly.dll|library.jar>")
+  1
+}
+
+func shapeSet(shapes: in List[String]): Map[String, Bool] {
+  val m: Map[String, Bool] = newMap()
+  for s in shapes {
+    m.add(s, true)
+  }
+  m
+}
+
+func contractEntriesOf(path: in String): List[Meta.ContractEntry] {
+  if Str.endsWith(path, ".jar") {
+    Meta.readAllContractsFromJarFile(path)
+  } else {
+    Meta.readAllContractsFromFile(path)
+  }
+}
+
+pub record CensusLine {
+  pkg: String
+  contractCount: Int
+  ifaceCount: Int
+  same: Int
+  onlyContract: List[String]
+  onlyIface: List[String]
+  additions: List[String]
+  notes: List[String]
+}
+
+pub func censusOf(
+  contractShapes: in List[String], ifaceShapes: in List[String], pkg: in String, notes: in List[String]
+): CensusLine {
+  val a = shapeSet(contractShapes)
+  val b = shapeSet(ifaceShapes)
+  val onlyA: List[String] = newList()
+  val onlyB: List[String] = newList()
+  var same = 0
+  for s in contractShapes {
+    if b.containsKey(s) {
+      same = same + 1
+    } else {
+      onlyA.add(s)
+    }
+  }
+  val added: List[String] = newList()
+  for s in ifaceShapes {
+    if not a.containsKey(s) {
+      if isAddition(s) {
+        added.add(s)
+      } else {
+        onlyB.add(s)
+      }
+    }
+  }
+  CensusLine(
+    pkg = pkg,
+    contractCount = contractShapes.count,
+    ifaceCount = ifaceShapes.count,
+    same = same,
+    onlyContract = onlyA,
+    onlyIface = onlyB,
+    additions = added,
+    notes = notes
+  )
+}
+
+// A default's thunk is a function of the contract's source (`Lyric.ContractElaborator`'s
+// `__lyric_default__...`); the interface carries the default itself as typed TIR (D482), so a
+// thunk has no declaration to compare.
+func isDefaultThunk(shape: in String): Bool {
+  Str.contains(shape, "func __lyric_default__")
+}
+
+// `@pure` is left out of the comparison on both sides.  A package declared `@pure` has every
+// function pure (the contract records that once on the package, the interface on each function),
+// and the contract of a function that also carries `@stable` lost its `@pure`; the interface
+// has it, which is the more accurate answer, so it is never a difference.
+func withoutPure(shape: in String): String {
+  Str.replace(shape, "@pure ", "")
+}
+
+// A public value or constant, or an `internal` function, only the interface lists: the contract
+// leaves out a `val` it cannot inline and `internal` items of its own package.  The checker
+// seeing them is correct, so they are counted apart from the differences.
+func isAddition(shape: in String): Bool {
+  Str.startsWith(shape, "pub val ") or Str.startsWith(shape, "pub const ") or Str.startsWith(shape, "internal ")
+}
+
+func contractShapesOf(c: in Meta.Contract): List[String] {
+  val src = Restored.synthesiseSource(c, newList())
+  val res: List[String] = newList()
+  for s in itemShapes(parse(src).file.items) {
+    if not isDefaultThunk(s) {
+      res.add(withoutPure(s))
+    }
+  }
+  res
+}
+
+func ifaceShapesOf(items: in List[Item]): List[String] {
+  val res: List[String] = newList()
+  for s in itemShapes(items) {
+    res.add(withoutPure(s))
+  }
+  res
+}
+
+func cmdInterfaceCensus(argv: in slice[String]): Int {
+  var verbose = false
+  val withLibs: List[String] = newList()
+  var path = ""
+  var i = 2
+  while i < argv.length {
+    if argv[i] == "--verbose" {
+      verbose = true
+    } else if argv[i] == "--with" and i + 1 < argv.length {
+      withLibs.add(argv[i + 1])
+      i = i + 1
+    } else if path.length == 0 {
+      path = argv[i]
+    } else {
+      return censusUsage()
+    }
+    i = i + 1
+  }
+  if path.length == 0 {
+    return censusUsage()
+  }
+  match interfacesOf(path) {
+    case None -> 1
+    case Some(found) -> {
+      // The extern types the library may name are declared by it or by a library it builds on.
+      val externNames: Map[String, String] = newMap()
+      val named: List[FoundIface] = newList()
+      for f0 in found {
+        named.add(f0)
+      }
+      for lib in withLibs {
+        match interfacesOf(lib) {
+          case Some(more) -> {
+            for f1 in more {
+              named.add(f1)
+            }
+          }
+          case None -> return 1
+        }
+      }
+      for entry in named {
+        match decodeIface(entry.bytes, newDefPathInterner()) {
+          case Ok(iface) -> externNamesOf(iface, externNames)
+          case Err(_) -> ()
+        }
+      }
+      val contracts: Map[String, Meta.Contract] = newMap()
+      for e in contractEntriesOf(path) {
+        match Meta.parseFromJson(e.json) {
+          case Some(c) -> contracts.add(c.packageName, c)
+          case None -> ()
+        }
+      }
+      var status = 0
+      var packages = 0
+      var matching = 0
+      var onlyContract = 0
+      var onlyIface = 0
+      for entry in found {
+        val interner = newDefPathInterner()
+        match decodeIface(entry.bytes, interner) {
+          case Err(msg) -> {
+            printErr("interface census: " + path + " (" + entry.label + "): " + msg)
+            status = 1
+          }
+          case Ok(iface) -> match mapGet(contracts, iface.header.pkg) {
+            case None -> {
+              Console.println(iface.header.pkg + ": no contract metadata to compare with")
+              status = 1
+            }
+            case Some(contract) -> {
+              val built = itemsOfIface(iface, interner, externNames)
+              val line = censusOf(contractShapesOf(contract), ifaceShapesOf(built.items), iface.header.pkg, built.notes)
+              packages = packages + 1
+              onlyContract = onlyContract + line.onlyContract.count
+              onlyIface = onlyIface + line.onlyIface.count
+              val differs = line.onlyContract.count + line.onlyIface.count + line.notes.count
+              if differs == 0 {
+                matching = matching + 1
+              } else {
+                status = 1
+              }
+              Console.println(
+                line.pkg + ": " + toString(line.same) + " of " + toString(line.contractCount) + " contract declarations match, " +
+                  toString(line.onlyContract.count) +
+                  " only in the contract, " +
+                  toString(line.onlyIface.count) +
+                  " only in the interface, " +
+                  toString(line.notes.count) +
+                  " inexpressible, " +
+                  toString(line.additions.count) +
+                  " additions"
+              )
+              if verbose {
+                for s in line.onlyContract {
+                  Console.println("  - " + s)
+                }
+                for s in line.additions {
+                  Console.println("  ~ " + s)
+                }
+                for s in line.onlyIface {
+                  Console.println("  + " + s)
+                }
+                for s in line.notes {
+                  Console.println("  ! " + s)
+                }
+              }
+            }
+          }
+        }
+      }
+      Console.println(
+        "census: " + toString(matching) + " of " + toString(packages) + " packages match (" + toString(onlyContract) +
+          " declarations only in the contract, " +
+          toString(onlyIface) +
+          " only in the interface)"
+      )
+      status
+    }
+  }
+}
