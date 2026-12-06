@@ -946,6 +946,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
+    env: {LYRIC_MSIL_VIA_TIR: "${{ vars.MSIL_VIA_TIR_CI == '1' && '1' || '' }}", LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/msil-tir-census.tsv}
     if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true'
     steps:
       # Point TMPDIR at `runner.temp` before the concurrent `background: true`
@@ -2603,6 +2604,7 @@ jobs:
   # dedicated runner gives clang/ASan the whole machine instead of queuing
   # behind unrelated self-tests, and keeps a slow native-backend run from
   # extending compiler-self-tests-dotnet-a's own `wait-all` barriers.
+      - {if: always(), uses: ./.github/actions/msil-tir-census}
   native-backend-self-tests:
     runs-on: ${{ !github.event.pull_request.head.repo.fork && (vars.CI_NATIVE_RUNNER || vars.CI_HEAVY_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 90
@@ -2976,6 +2978,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
+    env: {LYRIC_MSIL_VIA_TIR: "${{ vars.MSIL_VIA_TIR_CI == '1' && '1' || '' }}", LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/msil-tir-census.tsv}
     if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true'
     steps:
       # Point TMPDIR at `runner.temp` before the concurrent `background: true`
@@ -3824,6 +3827,7 @@ jobs:
             echo "::error::compiler-self-tests-dotnet-b: one or more self-test batches failed above (see the failing step for details)"
             exit 1
           fi
+      - {if: always(), uses: ./.github/actions/msil-tir-census}
   aot-smoke:
     runs-on: ubuntu-latest
     needs: [build]
@@ -7691,6 +7695,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
+    env: {LYRIC_MSIL_VIA_TIR: "${{ vars.MSIL_VIA_TIR_CI == '1' && '1' || '' }}", LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/msil-tir-census.tsv}
     if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -8239,6 +8244,7 @@ jobs:
 
       - name: Wait for all parallel tests
         wait-all: true
+      - {if: always(), uses: ./.github/actions/msil-tir-census}
   e2e-cli-tests:
     runs-on: ubuntu-latest
     needs: [build]

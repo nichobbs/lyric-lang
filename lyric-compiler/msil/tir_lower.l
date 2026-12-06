@@ -300,7 +300,7 @@ pub func viaTirRequested(): Bool {
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
-/// most frequent first; with `LYRIC_MSIL_VIA_TIR_VERBOSE=1`, then each function that fell back with its reason.
+/// most frequent first; with `LYRIC_MSIL_VIA_TIR_VERBOSE=1` (or `LYRIC_MSIL_TIR_CENSUS_FILE`), then each function that fell back with its reason.
 pub func tirCensusLines(c: in TirCensus): List[String] {
   val total = c.lowered.count + c.fallbacks.count
   val lines: List[String] = newList()
@@ -335,7 +335,7 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     lines.add("  fallback: " + best + " x " + toString(bestN))
     remaining = remaining - 1
   }
-  if Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" {
+  if Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" or Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != "" {
     for f in c.fallbacks {
       lines.add("  fallback-fn: " + f)
     }

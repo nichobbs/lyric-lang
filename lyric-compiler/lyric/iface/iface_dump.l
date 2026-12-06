@@ -101,26 +101,6 @@ func litText(l: in TLit): String {
   }
 }
 
-func exprsText(it: in DefPathInterner, xs: in List[TExpr]): String {
-  val parts: List[String] = newList()
-  for x in xs {
-    parts.add(exprText(it, x))
-  }
-  joinList(parts, ", ")
-}
-
-func argsText(it: in DefPathInterner, args: in List[TArg]): String {
-  val parts: List[String] = newList()
-  for a in args {
-    match a {
-      case TArgIn(v) -> parts.add(exprText(it, v))
-      case TArgOut(_) -> parts.add("<out>")
-      case TArgInout(_) -> parts.add("<inout>")
-    }
-  }
-  joinList(parts, ", ")
-}
-
 func convText(it: in DefPathInterner, k: in ConvKind): String {
   match k {
     case CvWiden(to) -> "widen " + primKindName(to)
@@ -173,11 +153,48 @@ func memberText(it: in DefPathInterner, m: in HostMemberRef): String {
 
 /// A default expression as text: every field the codec records, with its type.
 pub func exprText(it: in DefPathInterner, e: in TExpr): String {
+  exprTextIn(it, newMap(), e)
+}
+
+/// `exprText` with the names of the locals a contract clause reads, by `LocalId.id` (a producer's ids and a
+/// decoded interface's slots print alike).  A quantifier's variables are added as it is met.
+func exprTextIn(it: in DefPathInterner, names: in Map[Int, String], e: in TExpr): String {
   val body = match e.kind {
     case XLit(l) -> litText(l)
+    case XLocal(l) -> match mapGet(names, l.id) {
+      case Some(n) -> "local " + n
+      case None -> "local #" + toString(l.id)
+    }
+    case XResult -> "result"
+    case XOld(inner) -> "old (" + exprTextIn(it, names, inner) + ")"
+    case XField(recv, f) -> "field " + f.name + "#" + toString(f.index) + " of " + symText(it, f.owner) +
+      " (" +
+      exprTextIn(it, names, recv) +
+      ")"
+    case XIf(c, t, el) -> {
+      val e2 = match el { case Some(x) -> " else " + exprTextIn(it, names, x); case None -> "" }
+      "if " + exprTextIn(it, names, c) + " then " + exprTextIn(it, names, t) + e2
+    }
+    case XShort(op, lhs, rhs) -> {
+      val o = match op { case ShAnd -> "and"; case ShOr -> "or"; case ShImplies -> "implies"; case ShCoalesce -> "??" }
+      "(" + exprTextIn(it, names, lhs) + " " + o + " " + exprTextIn(it, names, rhs) + ")"
+    }
+    case XIndex(recv, idx, how) -> {
+      val h = match how {
+        case IkArray -> "array"
+        case IkSlice -> "slice"
+        case IkString -> "string"
+        case IkList -> "list"
+        case IkMap -> "map"
+        case _ -> "?"
+      }
+      "index " + h + " (" + exprTextIn(it, names, recv) + ")[" + exprTextIn(it, names, idx) + "]"
+    }
+    case XForall(binders, wh, bd) -> quantifierText(it, names, "forall", binders, wh, bd)
+    case XExists(binders, wh, bd) -> quantifierText(it, names, "exists", binders, wh, bd)
     case XGlobal(s, targs) -> "global " + symText(it, s) + "[" + tysText(it, targs) + "]"
     case XValueParam(o, i) -> "value-param " + symText(it, o) + "#" + toString(i)
-    case XArrayCopy(inner) -> "array-copy (" + exprText(it, inner) + ")"
+    case XArrayCopy(inner) -> "array-copy (" + exprTextIn(it, names, inner) + ")"
     case XZeroValue(zt) -> "zero-value " + tyText(it, zt)
     case XCall(callee, args) -> {
       val c = match callee {
@@ -186,15 +203,80 @@ pub func exprText(it: in DefPathInterner, e: in TExpr): String {
         case Intrinsic(op) -> "intrinsic " + intrinsicText(op)
         case _ -> "callee?"
       }
-      c + "(" + argsText(it, args) + ")"
+      c + "(" + argsTextIn(it, names, args) + ")"
     }
-    case XConstruct(s, fields) -> "new " + symText(it, s) + "(" + exprsText(it, fields) + ")"
-    case XConvert(k, inner) -> "convert " + convText(it, k) + " (" + exprText(it, inner) + ")"
-    case XListLit(elems) -> "list [" + exprsText(it, elems) + "]"
-    case XTuple(elems) -> "tuple (" + exprsText(it, elems) + ")"
+    case XConstruct(s, fields) -> "new " + symText(it, s) + "(" + exprsTextIn(it, names, fields) + ")"
+    case XConvert(k, inner) -> "convert " + convText(it, k) + " (" + exprTextIn(it, names, inner) + ")"
+    case XListLit(elems) -> "list [" + exprsTextIn(it, names, elems) + "]"
+    case XTuple(elems) -> "tuple (" + exprsTextIn(it, names, elems) + ")"
     case _ -> "expr?"
   }
   "{" + body + " : " + tyText(it, e.ty) + "}"
+}
+
+func quantifierText(
+  it: in DefPathInterner,
+  names: in Map[Int, String],
+  word: in String,
+  binders: in List[LocalDecl],
+  wh: in Option[TExpr],
+  body: in TExpr,
+): String {
+  val bs: List[String] = newList()
+  for b in binders {
+    names.add(b.id.id, b.name)
+    bs.add(b.name + ": " + tyText(it, b.ty))
+  }
+  val w2 = match wh { case Some(x) -> " where " + exprTextIn(it, names, x); case None -> "" }
+  word + " " + joinList(bs, ", ") + w2 + " -> " + exprTextIn(it, names, body)
+}
+
+func exprsTextIn(it: in DefPathInterner, names: in Map[Int, String], xs: in List[TExpr]): String {
+  val parts: List[String] = newList()
+  for x in xs {
+    parts.add(exprTextIn(it, names, x))
+  }
+  joinList(parts, ", ")
+}
+
+func argsTextIn(it: in DefPathInterner, names: in Map[Int, String], args: in List[TArg]): String {
+  val parts: List[String] = newList()
+  for a in args {
+    match a {
+      case TArgIn(v) -> parts.add(exprTextIn(it, names, v))
+      case TArgOut(_) -> parts.add("<out>")
+      case TArgInout(_) -> parts.add("<inout>")
+    }
+  }
+  joinList(parts, ", ")
+}
+
+func clausesText(
+  it: in DefPathInterner,
+  paramNames: in List[String],
+  c: in IfContracts,
+  cs: in List[IfClause],
+  word: in String,
+): List[String] {
+  val lines: List[String] = newList()
+  for cl in cs {
+    val names: Map[Int, String] = newMap()
+    var k = 0
+    while k < c.paramLocals.count and k < paramNames.count {
+      names.add(c.paramLocals[k], paramNames[k])
+      k = k + 1
+    }
+    lines.add("      " + word + " " + cl.text + " = " + exprTextIn(it, names, cl.expr))
+  }
+  lines
+}
+
+func proofText(p: in IfProof): String {
+  match p {
+    case IfPNone -> "unproven"
+    case IfPProven(verifier, goalHash) -> "proven by " + verifier + " (goals " + goalHash + ")"
+    case IfPAxiom -> "axiom"
+  }
 }
 
 func defaultText(it: in DefPathInterner, hasDefault: in Bool, dflt: in Option[TExpr]): String {
@@ -296,6 +378,35 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
   lines.add("declarations (" + toString(c.decls.count) + "):")
   for d in c.decls {
     lines.add("  " + ifVisName(d.vis) + " " + ifKindName(d.kind) + " " + defPathKey(d.path) + detailText(it, d.detail))
+    match d.detail {
+      case IfDFunc(_, ps, _, _, _, _, _) -> {
+        if c.header.formatVersion >= 9 {
+          lines.add("      level " + ifVerifName(d.level) + ", " + proofText(d.proof))
+          match d.contracts {
+            case Some(cs) -> {
+              val pnames: List[String] = newList()
+              if cs.paramLocals.count > ps.count {
+                pnames.add("self")
+              }
+              for p in ps {
+                pnames.add(p.name)
+              }
+              if not cs.complete {
+                lines.add("      contract incomplete")
+              }
+              for ln in clausesText(it, pnames, cs, cs.pre, "requires") {
+                lines.add(ln)
+              }
+              for ln in clausesText(it, pnames, cs, cs.post, "ensures") {
+                lines.add(ln)
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case _ -> ()
+    }
   }
   joinList(lines, "\n") + "\n"
 }

@@ -29,10 +29,14 @@ pub val ifaceMagic2: Int = 82
 
 pub val ifaceMagic3: Int = 73
 
-/// The format version this compiler writes and reads.  Interfaces replace
-/// contract metadata outright (docs/70 §12.3); a reader never accepts an
-/// older or newer version.
-pub val ifaceFormatVersion: Int = 8
+/// The format version this compiler writes.  Version 9 adds, for each function, its verification
+/// level, proof status and contract clauses (docs/70 §9.2, §10.3, D1180).
+pub val ifaceFormatVersion: Int = 9
+
+/// The oldest version a reader accepts.  Version 8 has no per-function level, proof status or
+/// contracts; a function read from it is `@runtime_checked` with no recorded contract, so an
+/// artifact the released seed wrote keeps a meaning (docs/70 §12.2).  A newer version is never read.
+pub val ifaceMinFormatVersion: Int = 8
 
 /// Collects the body of an interface and the string table it refers to.
 /// `err` is the first thing the model could not be encoded as (a type that
@@ -42,10 +46,22 @@ pub ref record IfaceWriter {
   strings: Map[String, Int]
   table: List[String]
   var err: String
+  /// The format version being written (`ifaceMinFormatVersion` to `ifaceFormatVersion`).
+  version: Int = 0
+  /// The slot each local of the contract clause being written has (`bindContractLocal`): parameters take
+  /// their position and a quantifier binder the next free number, so the bytes do not depend on the
+  /// builder's local numbering.
+  locals: Map[Int, Int] = newMap()
+  var nextSlot: Int = 0
 }
 
 pub func newIfaceWriter(): IfaceWriter {
-  IfaceWriter(buf = newList(), strings = newMap(), table = newList(), err = "")
+  IfaceWriter(buf = newList(), strings = newMap(), table = newList(), err = "", version = ifaceFormatVersion)
+}
+
+/// A writer that writes format version `version`.
+pub func newIfaceWriterAt(version: in Int): IfaceWriter {
+  IfaceWriter(buf = newList(), strings = newMap(), table = newList(), err = "", version = version)
 }
 
 func putByteTo(buf: in List[Byte], b: in Int) {
@@ -116,7 +132,7 @@ pub func finishIface(w: in IfaceWriter): slice[Byte] {
   putByteTo(all, ifaceMagic1)
   putByteTo(all, ifaceMagic2)
   putByteTo(all, ifaceMagic3)
-  putUTo(all, ifaceFormatVersion)
+  putUTo(all, w.version)
   putUTo(all, w.table.count)
   for s in w.table {
     val bytes = Enc.encodeUtf8(s)
@@ -143,6 +159,11 @@ pub ref record IfaceReader {
   var err: String
   var depth: Int
   strings: List[String]
+  /// The format version the file declares, set by `readIfacePrelude`.
+  var version: Int = 0
+  /// The next quantifier-variable slot of the contract clause being read: the clause's parameter count
+  /// to begin with (`beginClauseRead`).
+  var nextSlot: Int = 0
 }
 
 pub func newIfaceReader(data: in slice[Byte]): IfaceReader {
@@ -264,14 +285,17 @@ pub func readIfacePrelude(r: in IfaceReader) {
   if r.failed {
     return
   }
-  if v != ifaceFormatVersion {
+  if v < ifaceMinFormatVersion or v > ifaceFormatVersion {
     readFail(
       r,
-      "unsupported interface format version " + toString(v) + " (this compiler reads " + toString(ifaceFormatVersion) +
+      "unsupported interface format version " + toString(v) + " (this compiler reads " + toString(ifaceMinFormatVersion) +
+        " to " +
+        toString(ifaceFormatVersion) +
         ")"
     )
     return
   }
+  r.version = v
   val n = readCount(r)
   var k = 0
   while k < n and not r.failed {

@@ -5026,7 +5026,7 @@ func buildFnCore(
   val invs: List[TExpr] = newList()
   val invTexts: List[String] = newList()
   var barrier: Option[TExpr] = None
-  if ok and not sigOnly {
+  if ok and (not sigOnly or mode == 3) {
     // The interface's clauses name the interface method's parameters: they are bound to the member's, by
     // position, for the clauses only (the member's own names are the ones its body reads).
     val aliased: List[String] = newList()
@@ -5065,7 +5065,10 @@ func buildFnCore(
             preTexts.add(clauseText(env, fn, x, inheritedHere))
           }
           case None -> {
-            ok = false
+            // A package interface keeps the clauses that build (mode 3): the caller counts the ones that did not.
+            if mode != 3 {
+              ok = false
+            }
           }
         }
         case CCEnsures(x, _) -> match buildClauseExpr(env, x, inheritedHere) {
@@ -5074,7 +5077,9 @@ func buildFnCore(
             postTexts.add(clauseText(env, fn, x, inheritedHere))
           }
           case None -> {
-            ok = false
+            if mode != 3 {
+              ok = false
+            }
           }
         }
         case CCWhen(x, _) -> match buildExpr(env, x) {
@@ -5258,6 +5263,13 @@ pub func buildFnDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable)
 /// A function's signature as a body-less `TFnDecl`: what describes a function whose body does not build.
 pub func buildFnSigDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable): Option[TFnDecl] {
   buildFnDeclWith(env, fn, tbl, 1)
+}
+
+/// A function's signature with its `requires:` and `ensures:` clauses, as a body-less `TFnDecl`: the contract a package
+/// interface carries (docs/70 §10.1).  A clause that does not build is left out, not an error of the declaration: the
+/// caller counts the clauses the function declares against `preconds` and `postconds`.
+pub func buildFnContractsDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable): Option[TFnDecl] {
+  buildFnDeclWith(env, fn, tbl, 3)
 }
 
 /// A function's signature with the defaults of its parameters, as a body-less `TFnDecl`: the defaults a

@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 8)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 9)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -712,8 +712,8 @@ test "parameter defaults of every carried kind round trip through another intern
 test "a default of a kind the interface cannot record fails the write rather than being dropped" {
   val it = newDefPathInterner()
   val x = intLit(1i64)
-  val lam = node(TPrim(kind = TPInt), XIf(cond = x, thenBranch = x, elseBranch = Some(value = x)))
-  assertFalse(defaultCarriable(lam), "an if is not carried")
+  val lam = node(TPrim(kind = TPInt), XAwait(inner = x))
+  assertFalse(defaultCarriable(lam), "an await is not carried")
   assertTrue(defaultCarriable(x), "a literal is")
   val dflts: List[Option[TExpr]] = newList()
   dflts.add(Some(value = lam))
@@ -835,6 +835,168 @@ test "the declarations a default names, and a record field's default, survive a 
           }
           assertFalse(isSome(fieldDefaultOf(back, "T::Rec", "nope")), "no such field")
         }
+      }
+    }
+  }
+}
+
+func localNode(id: in Int): TExpr {
+  node(TPrim(kind = TPInt), XLocal(local = LocalId(id = id)))
+}
+
+func geZero(id: in Int): TExpr {
+  val args: List[TArg] = newList()
+  args.add(TArgIn(value = localNode(id)))
+  args.add(TArgIn(value = intLit(0i64)))
+  node(TPrim(kind = TPBool), XCall(callee = Intrinsic(op = IoGte), args = args))
+}
+
+func oneParamFn(): IfDetail {
+  val ps: List[IfParam] = newList()
+  ps.add(IfParam(name = "x", mode = TMIn, ty = TPrim(kind = TPInt), hasDefault = false))
+  IfDFunc(
+    typeParams = newList(),
+    params = ps,
+    ret = TPrim(kind = TPInt),
+    isAsync = false,
+    isAxiom = false,
+    isPure = false,
+    isGenerator = false
+  )
+}
+
+func contractIface(builderId: in Int): Iface {
+  val pre: List[IfClause] = newList()
+  pre.add(IfClause(expr = geZero(builderId), text = "x >= 0"))
+  val post: List[IfClause] = newList()
+  post.add(IfClause(expr = node(TPrim(kind = TPBool), XLit(lit = TLBool(value = true))), text = "true"))
+  val locals: List[Int] = newList()
+  locals.add(builderId)
+  val c = IfContracts(paramLocals = locals, pre = pre, post = post, complete = true, entries = newList())
+  val d = declWith("Contracts", "f", IfKFunc, oneParamFn()).copy(
+    level = IfProofRequired,
+    proof = IfPProven(verifier = "v1", goalHash = "ab12"),
+    contracts = Some(value = c)
+  )
+  val decls: List[IfDecl] = newList()
+  decls.add(d)
+  Iface(header = header("Contracts"), decls = decls, reexports = newList())
+}
+
+test "a function's level, proof status and contract clauses round trip (D1180)" {
+  val it = newDefPathInterner()
+  val i = contractIface(7)
+  val bytes = enc(i, it)
+  val other = newDefPathInterner()
+  match decodeIface(bytes, other) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqual(dumpIface(back, other), dumpIface(i, it), "the dump is unchanged by the round trip")
+      val d = back.decls[0]
+      assertTrue(d.level == IfProofRequired, "the level")
+      match d.proof {
+        case IfPProven(v, h) -> {
+          assertEqual(v, "v1", "the verifier")
+          assertEqual(h, "ab12", "the goal hash")
+        }
+        case _ -> assertTrue(false, "proven")
+      }
+      match d.contracts {
+        case Some(c) -> {
+          assertEqualInt(c.pre.count, 1, "one precondition")
+          assertEqualInt(c.post.count, 1, "one postcondition")
+          assertTrue(c.complete, "complete")
+          assertEqualInt(c.paramLocals[0], 0, "a decoded parameter is its position")
+        }
+        case None -> assertTrue(false, "a contract")
+      }
+    }
+  }
+}
+
+test "the bytes of a contract do not depend on the numbering of the builder's locals" {
+  val a = enc(contractIface(7), newDefPathInterner())
+  val b = enc(contractIface(901), newDefPathInterner())
+  assertEqual(toString(a.length), toString(b.length), "same length")
+  var same = true
+  var k = 0
+  while k < a.length {
+    if a[k] != b[k] {
+      same = false
+    }
+    k = k + 1
+  }
+  assertTrue(same, "same bytes")
+}
+
+test "a clause that reads a local that is not a parameter fails the write rather than being dropped" {
+  val i = contractIface(7)
+  val d = i.decls[0]
+  val c = match d.contracts { case Some(x) -> x; case None -> return }
+  val bad = c.copy(paramLocals = newList())
+  val decls: List[IfDecl] = newList()
+  decls.add(d.copy(contracts = Some(value = bad)))
+  val j = Iface(header = i.header, decls = decls, reexports = newList())
+  match encodeIface(j, newDefPathInterner()) {
+    case Ok(_) -> assertTrue(false, "the write should fail")
+    case Err(e) -> assertTrue(e.contains("neither a parameter nor a quantifier"), e)
+  }
+}
+
+test "format version 8 is read, 10 is not" {
+  val it = newDefPathInterner()
+  val i = contractIface(3)
+  val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
+  val bytes = enc(v8, it)
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(back) -> {
+      assertTrue(back.decls[0].contracts == None, "no contract in version 8")
+      assertTrue(back.decls[0].level == IfRuntimeChecked, "runtime-checked in version 8")
+    }
+    case Err(e) -> assertTrue(false, e)
+  }
+  val v10 = Iface(header = i.header.copy(formatVersion = 10), decls = i.decls, reexports = newList())
+  match encodeIface(v10, it) {
+    case Ok(_) -> assertTrue(false, "version 10 is not written")
+    case Err(_) -> ()
+  }
+}
+
+test "a quantifier's binders are numbered after the parameters, in the order written" {
+  val intTy = TPrim(kind = TPInt)
+  val boolTy = TPrim(kind = TPBool)
+  val bi = LocalDecl(id = LocalId(id = 40), name = "i", ty = intTy, mutable = false)
+  val bj = LocalDecl(id = LocalId(id = 41), name = "j", ty = intTy, mutable = false)
+  val inner = node(boolTy, XExists(binders = [bj], whereExpr = None, body = geZero(41)))
+  val outer = node(boolTy, XForall(binders = [bi], whereExpr = Some(value = geZero(40)), body = inner))
+  val pre: List[IfClause] = newList()
+  pre.add(IfClause(expr = outer, text = "forall i where i >= 0 { exists j { j >= 0 } }"))
+  val locals: List[Int] = newList()
+  locals.add(7)
+  val c = IfContracts(paramLocals = locals, pre = pre, post = newList(), complete = true, entries = newList())
+  val d = declWith("Q", "f", IfKFunc, oneParamFn()).copy(contracts = Some(value = c))
+  val decls: List[IfDecl] = newList()
+  decls.add(d)
+  val i = Iface(header = header("Q"), decls = decls, reexports = newList())
+  val it = newDefPathInterner()
+  val bytes = enc(i, it)
+  val other = newDefPathInterner()
+  match decodeIface(bytes, other) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqual(dumpIface(back, other), dumpIface(i, it), "the quantified clause round trips")
+      match back.decls[0].contracts {
+        case Some(bc) -> match bc.pre[0].expr.kind {
+          case XForall(bs, wh, body) -> {
+            assertEqualInt(bs[0].id.id, 1, "the first binder follows the one parameter")
+            match body.kind {
+              case XExists(inner2, _, _) -> assertEqualInt(inner2[0].id.id, 2, "the nested binder is the next slot")
+              case _ -> assertTrue(false, "an exists")
+            }
+          }
+          case _ -> assertTrue(false, "a forall")
+        }
+        case None -> assertTrue(false, "a contract")
       }
     }
   }

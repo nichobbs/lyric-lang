@@ -141,12 +141,60 @@ pub union IfDetail {
   case IfDExtern(typeParams: List[TTypeParam], host: String)
 }
 
+/// What is known of a function's proof (docs/70 §10.3).
+///
+/// - `IfPNone`: no proof is recorded; a function of a `@runtime_checked` package is checked at run time,
+///   a `@proof_required` one has not been through `lyric prove` yet.
+/// - `IfPProven`: `lyric prove` discharged every goal of the function's package.  `verifier` is the
+///   verifier's version and `goalHash` a hash of the goals it discharged, so a consumer can tell a stale
+///   proof from a current one.
+/// - `IfPAxiom`: `@axiom`, trusted, audited by docs/17.
+pub union IfProof {
+  case IfPNone
+  case IfPProven(verifier: String, goalHash: String)
+  case IfPAxiom
+}
+
+/// A `requires:` or `ensures:` clause as a typed TIR expression with its source text as the formatter
+/// renders it (what a violation message prints).  A clause reads the function's parameters as
+/// `XLocal` of the parameter's position (`IfContracts.paramLocals`), the result as `XResult`, and binds
+/// quantifier variables from the parameter count up.
+pub record IfClause {
+  expr: TExpr
+  text: String
+}
+
+/// A function's contract (docs/70 §10.1): the clauses as data, and the declarations they name.
+///
+/// `complete` is false when a `requires:` clause could not be recorded (an expression of a kind the
+/// interface has no case for): a consumer must then treat the precondition as unknown, never as absent.
+/// An `ensures:` clause that could not be recorded is left out, which only weakens what a caller may
+/// assume.  A function that declares no clauses has `pre` and `post` empty and `complete` true.
+pub record IfContracts {
+  /// The `LocalId.id` the clauses read each parameter as, in the order of the built declaration's
+  /// parameters: a receiver the declaration leaves implicit (a protected type's member) comes first and
+  /// is not in `IfDFunc.params`.  A producer fills it with the builder's ids; a decoded contract has
+  /// `0, 1, 2, ...` (the slots).
+  paramLocals: List[Int]
+  pre: List[IfClause]
+  post: List[IfClause]
+  complete: Bool
+  entries: List[TSymEntry]
+}
+
 /// One declaration of the package's interface.
+///
+/// A function (`IfDFunc`) also carries its own verification level, proof status and contract (docs/70
+/// §9.2).  `level` is the package's unless the function is `@axiom`; a reader of format version 8 gives
+/// every function `IfRuntimeChecked`, `IfPNone` and no contract.
 pub record IfDecl {
   path: DefPath
   kind: IfKind
   vis: IfVis
   detail: IfDetail
+  level: IfVerif = IfRuntimeChecked
+  proof: IfProof = IfPNone
+  contracts: Option[IfContracts] = None
 }
 
 /// A package interface.  `reexports` lists the packages the package re-exports

@@ -12,6 +12,7 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.Tir
 import Lyric.Iface
+import Lyric.Tir.Walk
 
 /// A function body the builder could not build (an I0002 site): its name, its symbol when
 /// the checker has one, and the reasons.
@@ -858,6 +859,136 @@ pub func buildPackageDefaults(
         case None -> ()
       }
     }
+  }
+  acc
+}
+
+/// How many `requires:` clauses `fn` declares of its own and `inherited` adds.
+func requiresDeclared(fn: in FunctionDecl, inherited: in List[ContractClause]): Int {
+  var n = 0
+  for c in fn.contracts {
+    match c {
+      case CCRequires(_, _) -> {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  for c in inherited {
+    match c {
+      case CCRequires(_, _) -> {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  n
+}
+
+/// A clause with the blocks that only wrap their value removed: a quantifier's braced body is a block of one
+/// expression, which the interface records as the expression.
+func unwrapValueBlocks(e: in TExpr): TExpr {
+  val w = newWalker(
+    { x: TExpr -> None },
+    { x: TExpr ->
+      match x.kind {
+        case XBlock(stmts, Some(tail)) -> if stmts.count == 0 { tail } else { x }
+        case _ -> x
+      }
+    }
+  )
+  walkExpr(w, e)
+}
+
+func noteContracts(
+  tbl: in SymbolTable,
+  acc: in Map[String, IfContracts],
+  env: in BuildEnv,
+  fd: in Option[TFnDecl],
+  fn: in FunctionDecl,
+  inherited: in List[ContractClause],
+  sym: in Option[SymbolId],
+): Unit {
+  val declared = requiresDeclared(fn, inherited)
+  val key = match fd { case Some(d) -> defPathKey(tbl, Some(value = d.sym)); case None -> defPathKey(tbl, sym) }
+  val k = match key { case Some(x) -> x; case None -> return }
+  if acc.containsKey(k) {
+    return
+  }
+  val preClauses: List[IfClause] = newList()
+  val postClauses: List[IfClause] = newList()
+  val locals: List[Int] = newList()
+  match fd {
+    case Some(d) -> {
+      for p in d.params {
+        locals.add(p.local.id.id)
+      }
+      var i = 0
+      while i < d.preconds.count {
+        val pe = unwrapValueBlocks(d.preconds[i])
+        if contractCarriable(pe) {
+          preClauses.add(IfClause(expr = pe, text = d.precondTexts[i]))
+        }
+        i = i + 1
+      }
+      var j = 0
+      while j < d.postconds.count {
+        val qe = unwrapValueBlocks(d.postconds[j])
+        if contractCarriable(qe) {
+          postClauses.add(IfClause(expr = qe, text = d.postcondTexts[j]))
+        }
+        j = j + 1
+      }
+    }
+    case None -> ()
+  }
+  // A `requires:` the interface cannot record leaves the contract incomplete: a caller must not read its
+  // absence as "no precondition".
+  acc.add(
+    k,
+    IfContracts(
+      paramLocals = locals,
+      pre = preClauses,
+      post = postClauses,
+      complete = preClauses.count == declared,
+      entries = entriesOf(env)
+    )
+  )
+}
+
+/// The contract of every function and member of the package, built for its interface (docs/70 §10.1,
+/// D1180), by the function's DefPath key: its `requires:` and `ensures:` clauses as typed expressions over
+/// its parameters, with the declarations they name, and whether every `requires:` was recorded.  A
+/// function that declares no clause has an empty complete contract, so a reader of the interface can tell
+/// it from one whose contract was not recorded.  A clause the builder has no case for, or the codec no
+/// kind for, is left out and makes the contract incomplete when it is a `requires:`.
+pub func buildPackageContracts(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfContracts] {
+  val acc: Map[String, IfContracts] = newMap()
+  val counter: List[Int] = newList()
+  counter.add(firstSynthNodeId())
+  val pkgName = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> {
+        val env = newBuildEnvSharing(ctx, counter)
+        val none: List[ContractClause] = newList()
+        noteContracts(tbl, acc, env, buildFnContractsDecl(env, decl, tbl), decl, none, symTableFuncSymOf(tbl, decl))
+      }
+      case _ -> ()
+    }
+  }
+  val sites = memberSites(ctx, tbl, file)
+  for site in sites {
+    val env = newBuildEnvSharing(ctx, counter)
+    noteContracts(
+      tbl,
+      acc,
+      env,
+      buildMemberContracts(env, tbl, pkgName, site),
+      site.fn,
+      site.inherited,
+      memberSymOf(tbl, pkgName, site)
+    )
   }
   acc
 }
