@@ -123,6 +123,7 @@ pub record CodegenCtx {
   // (`emitSliceCopyLoopMsil`, #7259).
   tokArrayCopy: Int
   tokICollGetCount: Int  // ICollection.get_Count(): int32  callvirt
+  tokICollCopyTo: Int  // ICollection.CopyTo(Array, int32): void  callvirt
   tokIDictContains: Int  // IDictionary.Contains(object): bool  callvirt (structural `==`, #8169)
   tokIDictGetItem: Int  // IDictionary.get_Item(object): object  callvirt
   tokIDictGetKeys: Int  // IDictionary.get_Keys(): ICollection  callvirt
@@ -1394,6 +1395,19 @@ pub func newCodegenCtx(
   arrayCopyPs.add(MInt)
   val tokArrayCopy = 0x0A000000 +
     ctxAddMemberRef(lctx, trArray, "Copy", "array_copy", buildStaticMethodSig(arrayCopyPs, MVoid))
+  // System.Collections.ICollection.CopyTo(Array, int32): void — the loop-free copy of a List-backed slice into an array, for the
+  // TIR lowering's slice reads (D1160).
+  val icollCopyToPs: List[MsilType] = newList()
+  icollCopyToPs.add(arrayRefTy)
+  icollCopyToPs.add(MInt)
+  val tokICollCopyTo = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      trICollection,
+      "CopyTo",
+      "icoll_copyto",
+      buildInstanceMethodSig(icollCopyToPs, MVoid)
+    )
   // Non-generic IList::Clear(): void — clears a list regardless of element type,
   // so `xs.clear()` works whether `xs` is a concrete `List<Foo>` or an erased
   // `List<object>` (mirrors the `.count` path through non-generic ICollection).
@@ -2412,6 +2426,7 @@ pub func newCodegenCtx(
     tokIListGetItem = tokIListGetItem,
     tokArrayCopy = tokArrayCopy,
     tokICollGetCount = tokICollGetCount,
+    tokICollCopyTo = tokICollCopyTo,
     tokIDictContains = tokIDictContains,
     tokIDictGetItem = tokIDictGetItem,
     tokIDictGetKeys = tokIDictGetKeys,
@@ -37875,7 +37890,19 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           funcInvoke = funcInvokeTokensMsil(cctx),
           actionInvoke = actionInvokeTokensMsil(cctx),
           funcCtor = funcCtorTokensMsil(cctx),
-          actionCtor = actionCtorTokensMsil(cctx)
+          actionCtor = actionCtorTokensMsil(cctx),
+          ienumerableCast = 0x01000000 + cctx.trIEnumerable,
+          ienumerableGetEnumerator = cctx.tokIEnumerableGetEnumerator,
+          ienumeratorMoveNext = cctx.tokIEnumeratorMoveNext,
+          ienumeratorGetCurrent = cctx.tokIEnumeratorGetCurrent,
+          idisposableCast = 0x01000000 + cctx.trIDisposable,
+          idisposableDispose = cctx.tokIDisposableDispose,
+          arrayCopy = cctx.tokArrayCopy,
+          icollCopyTo = cctx.tokICollCopyTo,
+          ienumeratorTy = MClassRef(
+            typeRefCode = tdrTypeRef(cctx.trIEnumerator),
+            clrFqn = "System.Collections.IEnumerator"
+          )
         ),
         internString = { s: String -> ctxInternUs(cctx.lctx, s) },
         keys = unit.names,
