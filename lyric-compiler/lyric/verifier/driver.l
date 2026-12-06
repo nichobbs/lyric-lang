@@ -18,6 +18,7 @@ import Lyric.Cfg as Cfg
 import Lyric.Discovery as Disc
 import Lyric.Manifest as Mf
 import Lyric.Iface.{Iface}
+import Lyric.VerifierIface.{InterfaceContracts, interfaceContractsOf}
 import Std.File as File
 import Std.Path as Path
 import Std.String as Str
@@ -410,7 +411,15 @@ pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope 
   for p in sc.interfaces {
     more.add(p)
   }
-  more.add(interfaceContractsOf(i))
+  val raw = interfaceContractsOf(i)
+  val admitted: List[FunctionDecl] = newList()
+  for fn in raw.callees {
+    match importedCallee(fn) {
+      case Some(a) -> admitted.add(a)
+      case None -> ()
+    }
+  }
+  more.add(InterfaceContracts(name = raw.name, callees = admitted, functions = raw.functions, trusted = raw.trusted))
   ImportScope(packages = sc.packages, interfaces = more)
 }
 

@@ -1,4 +1,4 @@
-//! verifier/iface_callee.l - imported contracts from a package interface (docs/70 §10.3, D1181).
+//! verifier_iface/iface_callee.l - imported contracts from a package interface (docs/70 §10.3, D1181).
 //!
 //! `lyric prove` reads a dependency's `requires:` and `ensures:` clauses from its package interface
 //! (`Lyric.Iface`, format 9) instead of from its source.  The clauses are typed TIR; the verifier
@@ -6,7 +6,7 @@
 //! parameter names, and the function is admitted exactly as a source function is (`importedCallee`).
 //! A function whose contract cannot be recorded or converted is not admitted: its callers get no
 //! facts from it, and a precondition is never treated as absent (`IfContracts.complete`).
-package Lyric.Verifier
+package Lyric.VerifierIface
 
 import Std.Core
 import Std.Collections
@@ -18,13 +18,20 @@ import Lyric.Tir
 import Lyric.Tir as TirT
 import Lyric.Iface
 
-/// The functions of one package, read from its interface: those the verifier can apply the contract of,
-/// every function's name and arity (a bare name's ambiguity), and the names whose postcondition a
-/// `@proof_required` caller may assume (`postconditionAssumed`).
+/// A function's name and how many parameters it declares.
+pub record IfaceFnArity {
+  pub name: String
+  pub paramCount: Int
+}
+
+/// The functions of one package, read from its interface: the converted public functions with a
+/// complete contract (the verifier admits among them, `importedCallee`), every public function's name and
+/// arity (a bare name's ambiguity), and the names whose postcondition a `@proof_required` caller may
+/// assume (`postconditionAssumed`).
 pub record InterfaceContracts {
   pub name: String
   pub callees: List[FunctionDecl]
-  pub functions: List[FunctionArity]
+  pub functions: List[IfaceFnArity]
   pub trusted: List[String]
 }
 
@@ -401,7 +408,8 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
   }
 }
 
-/// The functions of `i` a proof of a file that imports its package can use.  A name two functions of the
+/// The functions of `i` a proof of a file that imports its package can use, before the verifier's own
+/// admission (`importedCallee`).  A name two functions of the
 /// package share (overloads) is left out: which one a call reaches is the checker's to say, and the
 /// verifier would pick one.
 pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
@@ -413,7 +421,7 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
         val n = declName(d)
         counts.add(n, (match mapGet(counts, n) { case Some(c) -> c; case None -> 0 }) + 1)
         match d.detail {
-          case IfDFunc(_, ps, _, _, _, _, _) -> res.functions.add(FunctionArity(name = n, paramCount = ps.count))
+          case IfDFunc(_, ps, _, _, _, _, _) -> res.functions.add(IfaceFnArity(name = n, paramCount = ps.count))
           case _ -> ()
         }
       }
@@ -423,14 +431,11 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
   for d in i.decls {
     if (match mapGet(counts, declName(d)) { case Some(c) -> c == 1; case None -> false }) and d.kind == IfKFunc {
       match functionOfDecl(d) {
-        case Some(fn) -> match importedCallee(fn) {
-          case Some(admitted) -> {
-            res.callees.add(admitted)
-            if postconditionAssumed(true, d.level, d.proof) {
-              res.trusted.add(admitted.name)
-            }
+        case Some(fn) -> {
+          res.callees.add(fn)
+          if postconditionAssumed(true, d.level, d.proof) {
+            res.trusted.add(fn.name)
           }
-          case None -> ()
         }
         case None -> ()
       }

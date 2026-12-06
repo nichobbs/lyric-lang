@@ -71,7 +71,7 @@ func caller(call: in String): String {
 
 test "the contract of an imported function is read from its interface" {
   val i = builtInterface(libSource())
-  val ic = interfaceContractsOf(i)
+  val ic = importScopeWithInterface(emptyImportScope(), i).interfaces[0]
   assertEqualInt(ic.callees.count, 1, "only a function with a contract is applied")
   assertEqual(ic.callees[0].name, "sub", "its name is the declaration's, without the signature key")
   assertEqualInt(ic.callees[0].contracts.count, 3, "one requires and two ensures")
@@ -124,5 +124,5 @@ test "an interface whose contract is incomplete applies nothing" {
     }
   }
   val broken = Iface(header = i.header, decls = ds, reexports = i.reexports)
-  assertEqualInt(interfaceContractsOf(broken).callees.count, 0, "an unknown precondition is never absent")
+  assertEqualInt(importScopeWithInterface(emptyImportScope(), broken).interfaces[0].callees.count, 0, "an unknown precondition is never absent")
 }

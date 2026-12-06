@@ -8,6 +8,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ModeChecker
 import Lyric.SelfFields as SelfFields
+import Lyric.VerifierIface.{InterfaceContracts, calleeForCaller}
 
 // Register each non-generic type alias whose right-hand side is a scalar —
 // a primitive, an inline range (`alias Pct = Int range 0 ..= 100`), a
