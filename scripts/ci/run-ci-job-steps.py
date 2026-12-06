@@ -7,11 +7,13 @@ would drift: each step runs in its own `bash -eo pipefail`, its output goes to <
 and name to <out>/result.NNN, and an empty <out>/done.NNN marks it finished, so a restarted run resumes after the
 last finished step.
 
-  run-ci-job-steps.py <job> <on|off> <out-dir> [--only-jvm]
+  run-ci-job-steps.py <job> <on|off> <out-dir> [--only-jvm] [--target msil]
 
 `on` runs the default (the TIR lowering, D1123) with LYRIC_JVM_TIR_CENSUS_FILE=<out>/census.tsv (each build
 writes census.tsv.<millis>.<tag>, which jvm-fallback-census.sh reads); `off` sets LYRIC_JVM_VIA_TIR=0, the AST
 baseline to diff the per-step results against.  `--only-jvm` keeps the steps whose script mentions jvm.
+`--target msil` is the dotnet analogue (docs/70 phase 4c, D1165): `on` sets LYRIC_MSIL_VIA_TIR=1 and
+LYRIC_MSIL_TIR_CENSUS_FILE=<out>/census.tsv (aggregated by msil-fallback-census.sh), `off` sets LYRIC_MSIL_VIA_TIR=0.
 Steps with a `${{ }}` expression in their `env:` skip that variable.  Needs PyYAML.
 """
 import os
@@ -30,6 +32,7 @@ def main() -> int:
         return 2
     job, mode, out = sys.argv[1:4]
     only_jvm = "--only-jvm" in sys.argv[4:]
+    msil = "msil" in sys.argv[4:] and "--target" in sys.argv[4:]
     workflow = os.environ.get("CI_WORKFLOW", ".github/workflows/ci.yml")
     with open(workflow) as f:
         doc = yaml.safe_load(f)
@@ -40,7 +43,11 @@ def main() -> int:
     env = dict(os.environ)
     env.setdefault("BUILD_CONFIG", (doc.get("env") or {}).get("BUILD_CONFIG", "Release"))
     env.setdefault("GITHUB_STEP_SUMMARY", "/dev/null")
-    if mode == "on":
+    if msil:
+        env["LYRIC_MSIL_VIA_TIR"] = "1" if mode == "on" else "0"
+        if mode == "on":
+            env["LYRIC_MSIL_TIR_CENSUS_FILE"] = os.path.abspath(f"{out}/census.tsv")
+    elif mode == "on":
         env.pop("LYRIC_JVM_VIA_TIR", None)
         env["LYRIC_JVM_TIR_CENSUS_FILE"] = os.path.abspath(f"{out}/census.tsv")
     else:

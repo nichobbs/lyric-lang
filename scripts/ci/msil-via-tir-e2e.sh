@@ -176,8 +176,10 @@ check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
 check_fixture hostiter "7 of 7" '12\n4\nalpha\nnone\nexit 0\n'
 # `@externTarget` stubs emitted from their TIR types: static, instance and constructor targets, a `Unit` result, an overloaded member (D1163).
 check_fixture externstubs "8 of 8" '9\n1024\nabcd\ntrue\nfalse\n2\nexit 0\n'
-# A stub with a nullable reference result stays on the AST front half and is counted with its reason (D1163).
-check_fallbacks externstubs_nullable 'a/b\nnone\nexit 0\n' 'an extern stub whose TIR types differ from the AST lowering'
+# A stub with a nullable reference result lowers from its TIR types; its caller stays on the AST path until headers come from TIR (D1163).
+check_fallbacks externstubs_nullable 'a/b\nnone\nexit 0\n' 'a call whose result type'
+# A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller stays on the AST path (D1163).
+check_fallbacks externdelegates 'worker ran\njoined\nexit 0\n' 'an argument whose type'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).

@@ -10,6 +10,7 @@ package Msil.Bridge
 import Std.Core
 import Std.Collections
 import Std.File
+import Std.Time as TirTime
 import Lyric.Lexer
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.Parser
@@ -369,9 +370,41 @@ func declaresGenericFunction(f: in SourceFile): Bool {
   false
 }
 
-func printTirCensusMsil(census: in TirLower.TirCensus): Unit {
-  for line in TirLower.tirCensusLines(census) {
-    TirConsole.error(line)
+/// Prints a package's census to stderr, or, when `LYRIC_MSIL_TIR_CENSUS_FILE` names a path, writes it to
+/// `<path>.<millis>-<nanos>.<tag>` as `<label><TAB><line>` lines instead (D1165): builds run concurrently in a CI job, so each
+/// writes a file of its own, and stderr stays as it was for a test that compares a build's stderr.
+/// `scripts/ci/msil-fallback-census.sh` aggregates the files; the per-function lines are on in this mode.
+func printTirCensusMsil(label: in String, census: in TirLower.TirCensus): Unit {
+  val lines = TirLower.tirCensusLines(census)
+  val base = TirEnv.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "")
+  if base == "" {
+    for line in lines {
+      TirConsole.error(line)
+    }
+  } else if lines.count > 0 {
+    var tag = ""
+    var ti = 0
+    while ti < label.length and ti < 60 {
+      val ch = label[ti]
+      tag = tag +
+        (
+          if (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') {
+            toString(ch)
+          } else {
+            "_"
+          }
+        )
+      ti = ti + 1
+    }
+    var text = ""
+    for line in lines {
+      text = text + label + "\t" + line + "\n"
+    }
+    val file = base + "." + toString(TirTime.nowEpochMillis()) + "-" + toString(TirTime.monotonicNanos()) + "." + tag
+    match writeText(file, text) {
+      case Ok(_) -> ()
+      case Err(_) -> TirConsole.error("warning: the MSIL TIR census could not be written to " + file)
+    }
   }
 }
 
@@ -803,7 +836,7 @@ pub func compileToMsilWithVersion(
     pkg.items.add(ii)
   }
   if TirLower.viaTirRequested() and singleFileTirOut.count > 0 {
-    printTirCensusMsil(singleFileCensus)
+    printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
@@ -1757,7 +1790,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
     if TirLower.viaTirRequested() and perPkgTir[ci].count > 0 {
-      printTirCensusMsil(tirCensus)
+      printTirCensusMsil(tirPkgName, tirCensus)
     }
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {

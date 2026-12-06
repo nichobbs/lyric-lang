@@ -42,7 +42,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -28248,7 +28248,11 @@ func buildValueTaskGenericMsilTypeFromClrFqn(cctx: in CodegenCtx, declaredClrFqn
 // exact shape that crashed the mint-only F# emitter (see
 // lookupDeclaredClrFqnForTypeExpr's doc comment).
 func resolveValueTaskGenericMsilType(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String): Option[MsilType] {
-  val declaredClrFqn = lookupDeclaredClrFqnForTypeExpr(cctx, te, pkgName)
+  valueTaskTypeOfFqnMsil(cctx, lookupDeclaredClrFqnForTypeExpr(cctx, te, pkgName))
+}
+
+/// The closed `ValueTask<T>` of the extern type whose CLR name is `declaredClrFqn`, or `None` when it is not one.
+func valueTaskTypeOfFqnMsil(cctx: in CodegenCtx, declaredClrFqn: in String): Option[MsilType] {
   val prefix = "System.Threading.Tasks.ValueTask`1["
   if declaredClrFqn.length > 0 and String.startsWith(declaredClrFqn, prefix) and String.endsWith(declaredClrFqn, "]") {
     Some(value = buildValueTaskGenericMsilTypeFromClrFqn(cctx, declaredClrFqn))
@@ -28849,36 +28853,42 @@ func externTargetBracketGenericInstMsil(
         return None
       }
       match mapGet(cctx.externTypeNames, seg) {
-        case Some(clrFqn) -> {
-          if String.startsWith(clrFqn, "Lyric.") or not isClosedGenericInstFqn(clrFqn) {
-            None
-          } else {
-            ensureMetadataIndex(cctx)
-            val cleanFqn = stripBracketSuffix(clrFqn)
-            val concreteArgFqns = parseBracketArgFqns(clrFqn)
-            // Same SDK-less fallback as `argFqnToMsil` (#7484): an empty
-            // metadata vtypeSet must not silently mistag a value-type
-            // generic-declaring type (e.g. a hypothetical `ValueTask`1[...]`
-            // alias) as a reference type.
-            val isValType = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, cleanFqn) or clrIsValueType(cleanFqn)
-            val giRefRow = internFfiTypeRefNested(cctx, cleanFqn)
-            val typeArgs: List[MsilType] = newList()
-            var i = 0
-            while i < concreteArgFqns.count {
-              typeArgs.add(argFqnToMsil(cctx, concreteArgFqns[i]))
-              i = i + 1
-            }
-            if isValType {
-              Some(value = MValueTypeGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
-            } else {
-              Some(value = MGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
-            }
-          }
-        }
+        case Some(clrFqn) -> bracketGenericInstOfFqnMsil(cctx, clrFqn)
         case None -> None
       }
     }
     case _ -> None
+  }
+}
+
+/// The closed `GENERICINST` of the extern type whose CLR name is the bracket-suffixed `clrFqn`
+/// (`System.Collections.Generic.List`1[System.String]`), or `None` for any other name.  What an `@externTarget`
+/// parameter or result declared with such an alias maps to, for the AST (`externTargetBracketGenericInstMsil`) and
+/// the TIR (`externStubOfTirMsil`) front halves alike.
+func bracketGenericInstOfFqnMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
+  if String.startsWith(clrFqn, "Lyric.") or not isClosedGenericInstFqn(clrFqn) {
+    None
+  } else {
+    ensureMetadataIndex(cctx)
+    val cleanFqn = stripBracketSuffix(clrFqn)
+    val concreteArgFqns = parseBracketArgFqns(clrFqn)
+    // Same SDK-less fallback as `argFqnToMsil` (#7484): an empty
+    // metadata vtypeSet must not silently mistag a value-type
+    // generic-declaring type (e.g. a hypothetical `ValueTask`1[...]`
+    // alias) as a reference type.
+    val isValType = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, cleanFqn) or clrIsValueType(cleanFqn)
+    val giRefRow = internFfiTypeRefNested(cctx, cleanFqn)
+    val typeArgs: List[MsilType] = newList()
+    var i = 0
+    while i < concreteArgFqns.count {
+      typeArgs.add(argFqnToMsil(cctx, concreteArgFqns[i]))
+      i = i + 1
+    }
+    if isValType {
+      Some(value = MValueTypeGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
+    } else {
+      Some(value = MGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
+    }
   }
 }
 
@@ -29663,53 +29673,104 @@ func typeExprToMsilGenBodyOrCtx(
 // erasing the type arguments to `object`.  Mirrors the `retArgs` selection
 // there; the two must agree or the delegate and the receiver TypeSpec diverge.
 func externGenericReifiedMsil(
-  cctx: in CodegenCtx,
-  decl: in FunctionDecl,
-  pkgName: in String,
-  declGenerics: in List[String],
+  info: in ExternSigInfo,
   cleanFqn: in String,
   arity: in Int,
   isCtor: in Bool,
   isInstance: in Bool,
 ): Bool {
   if isCtor {
-    match decl.ret {
-      case None -> false
-      case Some(te) -> {
-        val ty = match resolveValueTaskGenericMsilType(cctx, te, pkgName) {
-          case Some(rt) -> rt
-          case None -> match externTargetBracketGenericInstMsil(cctx, te, pkgName, declGenerics) {
-            case Some(gi) -> gi
-            case None -> typeExprToMsilGenBodyOrCtx(cctx, te, pkgName, declGenerics)
-          }
-        }
-        match ty {
-          case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
-          case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
-          case _ -> false
-        }
-      }
+    match info.retTy() {
+      case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+      case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+      case _ -> false
     }
-  } else if isInstance and decl.params.count > 0 {
-    val p0 = decl.params[0].ty
-    match p0.kind {
-      case TFunction(_, _) -> true
-      case _ -> {
-        val ty = match externTargetBracketGenericInstMsil(cctx, p0, pkgName, declGenerics) {
-          case Some(gi) -> gi
-          case None -> typeExprToMsilGenBodyOrCtx(cctx, p0, pkgName, declGenerics)
-        }
-        match ty {
-          case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
-          case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
-          case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
-          case _ -> false
-        }
+  } else if isInstance and info.paramCount > 0 {
+    if info.fnArity[0] >= 0 {
+      true
+    } else {
+      match info.param0Ty() {
+        case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+        case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
+        case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
+        case _ -> false
       }
     }
   } else {
     false
   }
+}
+
+/// What the resolution of an `@externTarget` function's delegate parameters reads of the function (D1163): its target and
+/// hint, how many parameters it has and which are function-typed (their arity, else -1), the MSIL type the general mapping
+/// gives each parameter (the overload scoring compares it), the result type, and the type of the first parameter (the
+/// receiver of an instance call).  Built from the AST (`externSigInfoOfDecl`) or from the TIR (`externStubOfTirMsil`), so
+/// the slot logic is shared.
+record ExternSigInfo {
+  target: String
+  hint: ResolveHint
+  paramCount: Int
+  fnArity: List[Int]
+  argTy: (Int) -> MsilType
+  param0Ty: () -> MsilType
+  retTy: () -> MsilType
+}
+
+func constArgTyFnMsil(tys: in List[MsilType]): (Int) -> MsilType {
+  { i: Int -> tys[i] }
+}
+
+func constTyFnMsil(t: in MsilType): () -> MsilType {
+  { -> t }
+}
+
+func declArgTyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): (Int) -> MsilType {
+  { i: Int -> typeExprToMsilCtx(cctx, decl.params[i].ty, pkgName) }
+}
+
+func declParam0TyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): () -> MsilType {
+  { ->
+    val declGenerics = genericNamesOf(decl.generics)
+    val p0 = decl.params[0].ty
+    match externTargetBracketGenericInstMsil(cctx, p0, pkgName, declGenerics) {
+      case Some(gi) -> gi
+      case None -> typeExprToMsilGenBodyOrCtx(cctx, p0, pkgName, declGenerics)
+    }
+  }
+}
+
+func declRetTyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): () -> MsilType {
+  { ->
+    val declGenerics = genericNamesOf(decl.generics)
+    match decl.ret {
+      case None -> MVoid
+      case Some(te) -> match resolveValueTaskGenericMsilType(cctx, te, pkgName) {
+        case Some(rt) -> rt
+        case None -> match externTargetBracketGenericInstMsil(cctx, te, pkgName, declGenerics) {
+          case Some(gi) -> gi
+          case None -> typeExprToMsilGenBodyOrCtx(cctx, te, pkgName, declGenerics)
+        }
+      }
+    }
+  }
+}
+
+/// The `ExternSigInfo` of `decl`, read from its annotations and type expressions.  The type mappings are read on demand, as
+/// the slot resolution asks for them: building the info interns nothing.
+func externSigInfoOfDecl(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): ExternSigInfo {
+  val fnArity: List[Int] = newList()
+  for p in decl.params {
+    fnArity.add(match p.ty.kind { case TFunction(fnParams, _) -> fnParams.count; case _ -> -1 })
+  }
+  ExternSigInfo(
+    target = externTargetStringMsil(decl.annotations),
+    hint = hintFromAnnotations(decl.annotations),
+    paramCount = decl.params.count,
+    fnArity = fnArity,
+    argTy = declArgTyFnMsil(cctx, decl, pkgName),
+    param0Ty = declParam0TyFnMsil(cctx, decl, pkgName),
+    retTy = declRetTyFnMsil(cctx, decl, pkgName)
+  )
 }
 
 // How an `@externTarget` function-typed parameter reaches the BCL (#5525,
@@ -29750,18 +29811,18 @@ func isFuncOrActionFqnMsil(fqn: in String): Bool {
 // carries a real closed instantiation (`externGenericReifiedMsil`); the slot's
 // `mask` reflects that one decision so the delegate, the wrapper's parameter
 // and the lifted lambda cannot disagree.
-func externDelegateSlotMsil(
-  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, idx: in Int
+func externDelegateSlotOfInfoMsil(
+  cctx: in CodegenCtx, info: in ExternSigInfo, idx: in Int
 ): Option[ExternDelegateSlotMsil] {
-  val target = externTargetStringMsil(decl.annotations)
+  val target = info.target
   if target == "" {
     return None
   }
-  val nparams = match decl.params[idx].ty.kind { case TFunction(fnParams, _) -> fnParams.count; case _ -> -1 }
+  val nparams = info.fnArity[idx]
   if nparams < 0 {
     return None
   }
-  match resolveExternTarget(target, hintFromAnnotations(decl.annotations)) {
+  match resolveExternTarget(target, info.hint) {
     case None -> None
     case Some(r) -> {
       val arity = genericArityOfName(r.typeName)
@@ -29770,7 +29831,7 @@ func externDelegateSlotMsil(
       val declGenericArgsKnown = arity > 0 and parseBracketArgFqns(r.typeName).count == arity
       ensureMetadataIndex(cctx)
       // The delegate is the receiver of its own `Invoke`.
-      if idx == 0 and arity <= 0 and r.memberName == "Invoke" and not r.isCtor and decl.params.count > 1 and (match delegateInvokeMethodMsil(cctx, cleanFqn) { case Some(_) -> true; case None -> false }) {
+      if idx == 0 and arity <= 0 and r.memberName == "Invoke" and not r.isCtor and info.paramCount > 1 and (match delegateInvokeMethodMsil(cctx, cleanFqn) { case Some(_) -> true; case None -> false }) {
         if isFuncOrActionFqnMsil(cleanFqn) {
           return None
         }
@@ -29805,14 +29866,14 @@ func externDelegateSlotMsil(
                   val inst = not m.isStatic and not r.isCtor
                   val declOffset = if inst { 1 } else { 0 }
                   val bi = idx - declOffset
-                  if m.name == r.memberName and m.genericArity == 0 and m.paramTypes.count == decl.params.count - declOffset and bi >= 0 and delegateParamFitsMsil(cctx, m.paramTypes[bi], nparams) {
+                  if m.name == r.memberName and m.genericArity == 0 and m.paramTypes.count == info.paramCount - declOffset and bi >= 0 and delegateParamFitsMsil(cctx, m.paramTypes[bi], nparams) {
                     var total = 0
                     var ok = true
                     var pj = 0
                     while pj < m.paramTypes.count and ok {
                       val lyricIdx = pj + declOffset
                       if lyricIdx != idx {
-                        match argTyToSig(typeExprToMsilCtx(cctx, decl.params[lyricIdx].ty, pkgName)) {
+                        match argTyToSig(info.argTy(lyricIdx)) {
                           case Some(sg) -> {
                             val sc = Mdr.scoreSigTypeLenient(sg, m.paramTypes[pj])
                             if sc < 0 {
@@ -29840,7 +29901,7 @@ func externDelegateSlotMsil(
                     val bclIdx = if bestInstance { idx - 1 } else { idx }
                     // Whether this call erases the declaring type's arguments.
                     val erasing = arity > 0 and not declGenericArgsKnown and
-                      not externGenericReifiedMsil(cctx, decl, pkgName, genericNamesOf(decl.generics), cleanFqn, arity, r.isCtor, bestInstance)
+                      not externGenericReifiedMsil(info, cleanFqn, arity, r.isCtor, bestInstance)
                     match delegateParamMsilType(cctx, chosen.paramTypes[bclIdx]) {
                       case Some(MGenericInst(_, headFqn, targs)) -> {
                         val delegateFqn = stripBracketSuffix(headFqn)
@@ -30032,6 +30093,33 @@ func namedDelegateSlotMsil(
         )
       )
     }
+  }
+}
+
+/// The delegate slot of `decl`'s parameter `idx` (see `externDelegateSlotOfInfoMsil`), for the header builders.
+func externDelegateSlotMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, idx: in Int
+): Option[ExternDelegateSlotMsil] {
+  if externTargetStringMsil(decl.annotations) == "" {
+    return None
+  }
+  match decl.params[idx].ty.kind {
+    case TFunction(_, _) -> externDelegateSlotOfInfoMsil(cctx, externSigInfoOfDecl(cctx, decl, pkgName), idx)
+    case _ -> None
+  }
+}
+
+func erasedDelegateMaskOfInfoMsil(cctx: in CodegenCtx, info: in ExternSigInfo, idx: in Int): List[Bool] {
+  match externDelegateSlotOfInfoMsil(cctx, info, idx) {
+    case Some(slot) -> slot.mask
+    case None -> newList()
+  }
+}
+
+func namedDelegateParamTypeOfInfoMsil(cctx: in CodegenCtx, info: in ExternSigInfo, idx: in Int): Option[MsilType] {
+  match externDelegateSlotOfInfoMsil(cctx, info, idx) {
+    case Some(slot) -> if slot.named { Some(value = slot.delegateTy) } else { None }
+    case None -> None
   }
 }
 
@@ -31222,10 +31310,46 @@ record ExternStub {
   ffiRetTy: MsilType
 }
 
+/// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
+/// (as `externTargetBracketGenericInstMsil` gives the AST's), otherwise the general mapping.
+func externParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TExtern(host) -> if host.args.count == 0 {
+      match bracketGenericInstOfFqnMsil(cctx, host.name) {
+        case Some(g) -> Some(value = g)
+        case None -> TirLower.msilTyOf(env, t)
+      }
+    } else {
+      TirLower.msilTyOf(env, t)
+    }
+    case _ -> TirLower.msilTyOf(env, t)
+  }
+}
+
+/// The MSIL type of an `@externTarget` result of TIR type `t`: a `ValueTask<T>` alias as `resolveValueTaskGenericMsilType`
+/// gives the AST's, then as a parameter.
+func externRetTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TExtern(host) -> if host.args.count == 0 {
+      match valueTaskTypeOfFqnMsil(cctx, host.name) {
+        case Some(v) -> Some(value = v)
+        case None -> externParamTyOfTirMsil(cctx, env, t)
+      }
+    } else {
+      externParamTyOfTirMsil(cctx, env, t)
+    }
+    case _ -> externParamTyOfTirMsil(cctx, env, t)
+  }
+}
+
 /// The stub of the `@externTarget` function `fn` read from its TIR types and its `externTarget`/`externHint` (D1095,
 /// D1097), named `name` in messages, or why those do not describe it.  The TIR front half of `ExternStub` (D1163): a
-/// parameter of function type, a generic stub, a type with no MSIL type, and a nullable scalar stay on the AST front half.
-func externStubOfTirMsil(env: in TirLower.TirLowerEnv, fn: in TFnDecl, name: in String): Result[ExternStub, String] {
+/// function-typed parameter becomes the typed `Func`/`Action` or named delegate the member's metadata asks for, a
+/// bracket-suffixed extern alias a closed `GENERICINST`, a `ValueTask<T>` result its closed type.  A generic stub, an
+/// `async` delegate and a type with no MSIL type stay on the AST front half.
+func externStubOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, fn: in TFnDecl, name: in String
+): Result[ExternStub, String] {
   if fn.externTarget == "" {
     return Err(error = "not an @externTarget function")
   }
@@ -31239,29 +31363,96 @@ func externStubOfTirMsil(env: in TirLower.TirLowerEnv, fn: in TFnDecl, name: in 
   } else {
     RHEither
   }
-  val byref: List[Bool] = newList()
-  val defParamTys: List[MsilType] = newList()
-  val paramTypes: List[MsilType] = newList()
+  val fnArity: List[Int] = newList()
+  val argTys: List[MsilType] = newList()
   for p in fn.params {
-    val isRef = match p.mode { case TMIn -> false; case _ -> true }
     match p.local.ty {
-      case TFunc(_, _, _) -> return Err(error = "a function-typed parameter")
-      case _ -> ()
+      case TFunc(ps, _, isAsync) -> {
+        if isAsync {
+          return Err(error = "an async function-typed parameter")
+        }
+        fnArity.add(ps.count)
+        argTys.add(MObject)
+      }
+      case _ -> {
+        fnArity.add(-1)
+        match TirLower.msilTyOf(env, p.local.ty) {
+          case Some(t) -> argTys.add(t)
+          case None -> return Err(error = "a parameter type with no MSIL type")
+        }
+      }
     }
-    val mt = match TirLower.msilTyOf(env, p.local.ty) {
+  }
+  val param0Ty = if fn.params.count > 0 and fnArity[0] < 0 {
+    match externParamTyOfTirMsil(cctx, env, fn.params[0].local.ty) {
       case Some(t) -> t
       case None -> return Err(error = "a parameter type with no MSIL type")
     }
-    byref.add(isRef)
-    defParamTys.add(if isRef { MVoid } else { mt })
-    paramTypes.add(if isRef { MByRef(inner = mt) } else { mt })
+  } else {
+    MVoid
   }
-  val retTy = match TirLower.msilTyOf(env, fn.ret) {
-    case Some(t) -> t
-    case None -> return Err(error = "a result type with no MSIL type")
+  // A nullable result is `object` in the wrapper's MethodDef while the AST lowering supplies the header (D1163): the member's own
+  // type is `ffiRetTy` below.
+  val retTy = match fn.ret {
+    case TNullable(_) -> MObject
+    case _ -> match externRetTyOfTirMsil(cctx, env, fn.ret) {
+      case Some(t) -> t
+      case None -> return Err(error = "a result type with no MSIL type")
+    }
+  }
+  val info = ExternSigInfo(
+    target = fn.externTarget,
+    hint = hint,
+    paramCount = fn.params.count,
+    fnArity = fnArity,
+    argTy = constArgTyFnMsil(argTys),
+    param0Ty = constTyFnMsil(param0Ty),
+    retTy = constTyFnMsil(retTy)
+  )
+  val byref: List[Bool] = newList()
+  val defParamTys: List[MsilType] = newList()
+  val paramTypes: List[MsilType] = newList()
+  var pi = 0
+  for p in fn.params {
+    val isRef = match p.mode { case TMIn -> false; case _ -> true }
+    val baseTy = match p.local.ty {
+      case TFunc(ps, r, _) -> {
+        val innerParamTys: List[MsilType] = newList()
+        for ip in ps {
+          match TirLower.msilTyOf(env, ip.ty) {
+            case Some(t) -> innerParamTys.add(t)
+            case None -> return Err(error = "a function-typed parameter with a type that has no MSIL type")
+          }
+        }
+        val innerRetTy = match externRetTyOfTirMsil(cctx, env, r) {
+          case Some(t) -> t
+          case None -> return Err(error = "a function-typed parameter with a result that has no MSIL type")
+        }
+        match namedDelegateParamTypeOfInfoMsil(cctx, info, pi) {
+          case Some(namedTy) -> namedTy
+          case None -> {
+            val erasedMask = erasedDelegateMaskOfInfoMsil(cctx, info, pi)
+            buildTypedFuncOrActionMsilType(
+              cctx,
+              eraseMaskedParamsMsil(erasedMask, innerParamTys),
+              eraseMaskedRetMsil(erasedMask, innerParamTys.count, innerRetTy)
+            )
+          }
+        }
+      }
+      case _ -> match externParamTyOfTirMsil(cctx, env, p.local.ty) {
+        case Some(t) -> t
+        case None -> return Err(error = "a parameter type with no MSIL type")
+      }
+    }
+    val isFn = fnArity[pi] >= 0
+    byref.add(isRef)
+    defParamTys.add(if isRef or isFn { MVoid } else { argTys[pi] })
+    paramTypes.add(if isRef { MByRef(inner = baseTy) } else { baseTy })
+    pi = pi + 1
   }
   val ffiRetTy = match fn.ret {
-    case TNullable(inner) -> match TirLower.msilTyOf(env, inner) {
+    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, env, inner) {
       case Some(t) -> t
       case None -> return Err(error = "a nullable result with no MSIL type")
     }
@@ -31309,7 +31500,7 @@ func externStubViaTirMsil(
           TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
           astStub
         }
-        case Ok(fn) -> match externStubOfTirMsil(env, fn, decl.name) {
+        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name) {
           case Err(why) -> {
             TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
             astStub
