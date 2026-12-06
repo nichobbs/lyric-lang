@@ -1249,8 +1249,13 @@ func isObjectJvm(t: in JvmType): Bool {
 /// types the nodes carry say the cast holds), a primitive must already be the same primitive.
 func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
   match from {
+    // The one `Unit` value is a `null` in an `Object` slot (D271); the argument was evaluated for its effects.
     case JVoid -> {
-      fail(c, what + " of type Unit, which the AST lowering keeps as a value (D271)")
+      if isObjectJvm(to) {
+        emit(c, LAconstNull)
+      } else {
+        fail(c, what + " of type Unit where " + typeDescriptor(to) + " is wanted")
+      }
       return
     }
     case _ -> ()
@@ -5523,10 +5528,6 @@ func lowerInterfaceCall(
   typeArgs: in List[Ty],
   args: in List[TArg],
 ): Unit {
-  if typeArgs.count > 0 {
-    fail(c, "a call of a generic method through an interface")
-    return
-  }
   val cls = match ifaceClassOf(c.env, iface) {
     case Some(k) -> k
     case None -> {
@@ -8535,9 +8536,10 @@ pub func lowerTirFunctionAs(
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
     }
-    match jt {
-      case JVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
-      case _ -> ()
+    // A `Unit` parameter is an `Object` holding `null` in the descriptor (D271) and has no slot to read (`LCtx.unitLocals`).
+    val isUnitParam = match jt { case JVoid -> true; case _ -> false }
+    if isUnitParam and isRef {
+      return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout Unit parameter"))
     }
     if isRef {
       if isMethod and not selfSeen {
@@ -8553,10 +8555,14 @@ pub func lowerTirFunctionAs(
       val refSlot = allocSlot(c, p.local.id, refTy)
       c.refParams.add(p.local.id.id, jt)
     } else {
+      val slotTy = if isUnitParam { objectJvm() } else { jt }
       if not (isMethod and ptys.count == 0 and not selfSeen) {
-        ptys.add(jt)
+        ptys.add(slotTy)
       }
-      val slot = allocSlot(c, p.local.id, jt)
+      val slot = allocSlot(c, p.local.id, slotTy)
+      if isUnitParam {
+        c.unitLocals.add(p.local.id.id, true)
+      }
       selfSeen = true
       // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
       // callee's check; the TIR also checks the argument at the call (`CvRangeCheck`), which that caller does not run.
