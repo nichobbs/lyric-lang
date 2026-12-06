@@ -225,7 +225,9 @@ func checkCrossPackageCallee(ctx: in WalkCtx, pkgName: in String, fnName: in Str
 // A call of the public function `fnName` of a package known by its interface: every function of that name
 // (an overload set) must be admissible for the caller, as a local callee is (`vlDominates` or `@pure`).  A
 // name the interface does not list is the type checker's to report.
-func checkImportedFunction(ctx: in WalkCtx, meta: in ImportedMeta, shownPkg: in String, fnName: in String, span: in Span): Unit {
+func checkImportedFunction(
+  ctx: in WalkCtx, meta: in ImportedMeta, shownPkg: in String, fnName: in String, span: in Span
+): Unit {
   for f in meta.functions {
     if f.name == fnName {
       val level = levelStringToMode(f.level)
@@ -233,8 +235,7 @@ func checkImportedFunction(ctx: in WalkCtx, meta: in ImportedMeta, shownPkg: in 
         ctx.diag.add(
           errorDiagnostic(
             "V0002",
-            "proof-required function '" + ctx.fnName + "' may not call '" + shownPkg + "." + fnName + "' (" +
-              vlDisplay(level) +
+            "proof-required function '" + ctx.fnName + "' may not call '" + shownPkg + "." + fnName + "' (" + vlDisplay(level) +
               "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
             span
           )

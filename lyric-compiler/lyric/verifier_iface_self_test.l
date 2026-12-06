@@ -28,7 +28,18 @@ func builtInterface(src: in String): Iface {
   match buildIface(res, newList(), targets) {
     case Err(errs) -> {
       assertTrue(false, "the library builds an interface: " + toString(errs.count))
-      Iface(header = IfHeader(formatVersion = ifaceFormatVersion, pkg = "", builtAgainst = newList(), verification = IfRuntimeChecked, consumerAnnotations = newList(), targets = newList()), decls = newList(), reexports = newList())
+      Iface(
+        header = IfHeader(
+          formatVersion = ifaceFormatVersion,
+          pkg = "",
+          builtAgainst = newList(),
+          verification = IfRuntimeChecked,
+          consumerAnnotations = newList(),
+          targets = newList()
+        ),
+        decls = newList(),
+        reexports = newList()
+      )
     }
     case Ok(i) -> {
       // As a consumer reads it: through the bytes, with an interner of its own.
@@ -84,7 +95,10 @@ test "the policy: a caller that is not proof-required assumes every postconditio
   assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPProven(verifier = "v", goalHash = "h")), "proven")
   assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPAxiom), "axiom")
   assertTrue(postconditionAssumed(true, IfAxiom, IfPNone), "an axiom level")
-  assertFalse(postconditionAssumed(true, IfRuntimeChecked, IfPNone), "a runtime-checked callee is not assumed (Q-TIR-002)")
+  assertFalse(
+    postconditionAssumed(true, IfRuntimeChecked, IfPNone),
+    "a runtime-checked callee is not assumed (Q-TIR-002)"
+  )
   assertFalse(postconditionAssumed(true, IfProofRequired, IfPNone), "an unproven proof-required callee is not assumed")
 }
 
@@ -100,10 +114,16 @@ test "the precondition of an imported function is a goal at the call" {
 test "a proof-required caller assumes the postcondition of a proven callee only" {
   val unproven = builtInterface(libSource())
   val withheld = proveWith(unproven, "@proof_required\n", caller("Lib.sub(x, 2)"))
-  assertTrue(summaryHasFailure(withheld), "an unproven callee's ensures is not assumed, so the caller's ensures is not proved")
+  assertTrue(
+    summaryHasFailure(withheld),
+    "an unproven callee's ensures is not assumed, so the caller's ensures is not proved"
+  )
   val proven = withProof(unproven, IfPProven(verifier = "test", goalHash = "00"))
   val assumed = proveWith(proven, "@proof_required\n", caller("Lib.sub(x, 2)"))
-  assertTrue(not summaryHasErrorDiag(assumed) and not summaryHasFailure(assumed), "a proven callee's ensures is assumed")
+  assertTrue(
+    not summaryHasErrorDiag(assumed) and not summaryHasFailure(assumed),
+    "a proven callee's ensures is assumed"
+  )
   val axiom = withProof(unproven, IfPAxiom)
   val trusted = proveWith(axiom, "@proof_required\n", caller("Lib.sub(x, 2)"))
   assertTrue(not summaryHasErrorDiag(trusted) and not summaryHasFailure(trusted), "an axiom's ensures is assumed")
@@ -134,11 +154,24 @@ test "an interface whose contract is incomplete applies nothing" {
     }
   }
   val broken = Iface(header = i.header, decls = ds, reexports = i.reexports)
-  assertEqualInt(importScopeWithInterface(emptyImportScope(), broken).interfaces[0].callees.count, 0, "an unknown precondition is never absent")
+  assertEqualInt(
+    importScopeWithInterface(emptyImportScope(), broken).interfaces[0].callees.count,
+    0,
+    "an unknown precondition is never absent"
+  )
 }
 
 func rtLibSource(): String {
   "package Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n{\n  a - b\n}\n\n@pure\npub func twice(a: Int): Int {\n  a + a\n}\n\n@axiom\npub func trusted(a: Int): Int\n  ensures: result == a\n"
+}
+
+func summaryHasErrorCode(s: in ProofSummary, code: in String): Bool {
+  for d in s.diagnostics.toArray() {
+    if d.code == code {
+      return true
+    }
+  }
+  false
 }
 
 func v0002Count(s: in ProofSummary): Int {
@@ -186,5 +219,8 @@ test "V0001: a proof-required package imports nothing that offers it a callable 
   val s = proveCaller(onlyRuntime, "import Lib", "func f(x: in Int): Int {\n  x\n}\n")
   assertTrue(summaryHasErrorCode(s, "V0001"), "no callable function")
   val offers = builtInterface(rtLibSource())
-  assertFalse(summaryHasErrorCode(proveCaller(offers, "import Lib", "func f(x: in Int): Int {\n  x\n}\n"), "V0001"), "an axiom function is offered")
+  assertFalse(
+    summaryHasErrorCode(proveCaller(offers, "import Lib", "func f(x: in Int): Int {\n  x\n}\n"), "V0001"),
+    "an axiom function is offered"
+  )
 }
