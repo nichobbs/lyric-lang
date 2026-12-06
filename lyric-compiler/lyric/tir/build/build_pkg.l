@@ -862,6 +862,122 @@ pub func buildPackageDefaults(
   acc
 }
 
+/// How many `requires:` clauses `fn` declares of its own and `inherited` adds.
+func requiresDeclared(fn: in FunctionDecl, inherited: in List[ContractClause]): Int {
+  var n = 0
+  for c in fn.contracts {
+    match c {
+      case CCRequires(_, _) -> {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  for c in inherited {
+    match c {
+      case CCRequires(_, _) -> {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  n
+}
+
+func noteContracts(
+  tbl: in SymbolTable,
+  acc: in Map[String, IfContracts],
+  env: in BuildEnv,
+  fd: in Option[TFnDecl],
+  fn: in FunctionDecl,
+  inherited: in List[ContractClause],
+  sym: in Option[SymbolId],
+): Unit {
+  val declared = requiresDeclared(fn, inherited)
+  val key = match fd {
+    case Some(d) -> defPathKey(tbl, Some(value = d.sym))
+    case None -> defPathKey(tbl, sym)
+  }
+  val k = match key { case Some(x) -> x; case None -> return }
+  if acc.containsKey(k) {
+    return
+  }
+  val requires: List[IfClause] = newList()
+  val ensures: List[IfClause] = newList()
+  val locals: List[Int] = newList()
+  match fd {
+    case Some(d) -> {
+      for p in d.params {
+        locals.add(p.local.id.id)
+      }
+      var i = 0
+      while i < d.preconds.count {
+        if contractCarriable(d.preconds[i]) {
+          requires.add(IfClause(expr = d.preconds[i], text = d.precondTexts[i]))
+        }
+        i = i + 1
+      }
+      var j = 0
+      while j < d.postconds.count {
+        if contractCarriable(d.postconds[j]) {
+          ensures.add(IfClause(expr = d.postconds[j], text = d.postcondTexts[j]))
+        }
+        j = j + 1
+      }
+    }
+    case None -> ()
+  }
+  // A `requires:` the interface cannot record leaves the contract incomplete: a caller must not read its
+  // absence as "no precondition".
+  acc.add(
+    k,
+    IfContracts(
+      paramLocals = locals,
+      requires = requires,
+      ensures = ensures,
+      complete = requires.count == declared,
+      entries = entriesOf(env)
+    )
+  )
+}
+
+/// The contract of every function and member of the package, built for its interface (docs/70 §10.1,
+/// D1180), by the function's DefPath key: its `requires:` and `ensures:` clauses as typed expressions over
+/// its parameters, with the declarations they name, and whether every `requires:` was recorded.  A
+/// function that declares no clause has an empty complete contract, so a reader of the interface can tell
+/// it from one whose contract was not recorded.  A clause the builder has no case for, or the codec no
+/// kind for, is left out and makes the contract incomplete when it is a `requires:`.
+pub func buildPackageContracts(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfContracts] {
+  val acc: Map[String, IfContracts] = newMap()
+  val counter: List[Int] = newList()
+  counter.add(firstSynthNodeId())
+  val pkgName = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> {
+        val env = newBuildEnvSharing(ctx, counter)
+        val none: List[ContractClause] = newList()
+        noteContracts(tbl, acc, env, buildFnContractsDecl(env, decl, tbl), decl, none, symTableFuncSymOf(tbl, decl))
+      }
+      case _ -> ()
+    }
+  }
+  val sites = memberSites(ctx, tbl, file)
+  for site in sites {
+    val env = newBuildEnvSharing(ctx, counter)
+    noteContracts(
+      tbl,
+      acc,
+      env,
+      buildMemberContracts(env, tbl, pkgName, site),
+      site.fn,
+      site.inherited,
+      memberSymOf(tbl, pkgName, site)
+    )
+  }
+  acc
+}
+
 /// The defaults of the fields of the non-generic record `decl`, built and converted to each field's type (D902).  A
 /// record with no defaults, a generic one, or one with a default that does not build or convert has no entry: a
 /// partial set would let a zero value take a field's own zero where the declaration says otherwise.

@@ -51,7 +51,7 @@ pub func canonicalIface(i: in Iface): Iface {
   }
   Iface(
     header = IfHeader(
-      formatVersion = ifaceFormatVersion,
+      formatVersion = i.header.formatVersion,
       pkg = i.header.pkg,
       builtAgainst = outAgainst,
       verification = i.header.verification,
@@ -269,11 +269,73 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
   }
 }
 
+/// A function's verification level, proof status and contract (format version 9); nothing for another kind.
+func putFuncExtras(w: in IfaceWriter, it: in DefPathInterner, d: in IfDecl) {
+  match d.detail {
+    case IfDFunc(_, _, _, _, _, _, _) -> {
+      putU(w, ifVerifCode(d.level))
+      match d.proof {
+        case IfPNone -> putU(w, 0)
+        case IfPProven(verifier, goalHash) -> {
+          putU(w, 1)
+          putStr(w, verifier)
+          putStr(w, goalHash)
+        }
+        case IfPAxiom -> putU(w, 2)
+      }
+      match d.contracts {
+        case Some(c) -> {
+          putBool(w, true)
+          putContracts(w, it, c)
+        }
+        case None -> putBool(w, false)
+      }
+    }
+    case _ -> ()
+  }
+}
+
+/// Reads what `putFuncExtras` wrote for a declaration with `detail`: version 8 files have none.
+func readFuncExtras(r: in IfaceReader, it: in DefPathInterner, detail: in IfDetail): IfDecl {
+  val base = IfDecl(path = DefPath(pkg = "", segments = newList()), kind = IfKFunc, vis = IfPrivate, detail = detail)
+  if r.version < 9 {
+    return base
+  }
+  match detail {
+    case IfDFunc(_, _, _, _, _, _, _) -> {
+      val lc = readU(r)
+      val level = match ifVerifOfCode(lc) {
+        case Some(v) -> v
+        case None -> {
+          readFail(r, "unknown function verification level " + toString(lc))
+          IfRuntimeChecked
+        }
+      }
+      val pc = readU(r)
+      var proof: IfProof = IfPNone
+      if pc == 1 {
+        val verifier = readStr(r)
+        proof = IfPProven(verifier = verifier, goalHash = readStr(r))
+      } else if pc == 2 {
+        proof = IfPAxiom
+      } else if pc != 0 {
+        readFail(r, "unknown proof status " + toString(pc))
+      }
+      val contracts = if readBool(r) then Some(value = readContracts(r, it)) else None
+      base.copy(level = level, proof = proof, contracts = contracts)
+    }
+    case _ -> base
+  }
+}
+
 /// The canonical bytes of `i`, or the reason it cannot be written: a type
 /// that names a declaration `it` has no DefPath for.
 pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], String] {
   val c = canonicalIface(i)
-  val w = newIfaceWriter()
+  if c.header.formatVersion < ifaceMinFormatVersion or c.header.formatVersion > ifaceFormatVersion {
+    return Err(error = "cannot write interface format version " + toString(c.header.formatVersion))
+  }
+  val w = newIfaceWriterAt(c.header.formatVersion)
   putStr(w, c.header.pkg)
   putU(w, c.header.builtAgainst.count)
   for b in c.header.builtAgainst {
@@ -291,6 +353,9 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
     putU(w, ifKindCode(d.kind))
     putU(w, ifVisCode(d.vis))
     putDetail(w, it, d.detail)
+    if w.version >= 9 {
+      putFuncExtras(w, it, d)
+    }
   }
   if w.err.length > 0 {
     Err(error = w.err)
@@ -356,12 +421,13 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     val kindCode = readU(r)
     val visCode = readU(r)
     val detail = readDetail(r, it)
+    val extras = readFuncExtras(r, it, detail)
     if not r.failed {
       match ifKindOfCode(kindCode) {
         case None -> readFail(r, "unknown declaration kind " + toString(kindCode))
         case Some(kind) -> match ifVisOfCode(visCode) {
           case None -> readFail(r, "unknown visibility " + toString(visCode))
-          case Some(vis) -> decls.add(IfDecl(path = path, kind = kind, vis = vis, detail = detail))
+          case Some(vis) -> decls.add(extras.copy(path = path, kind = kind, vis = vis))
         }
       }
     }
@@ -378,7 +444,7 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     case Some(verification) -> {
       val iface = Iface(
         header = IfHeader(
-          formatVersion = ifaceFormatVersion,
+          formatVersion = r.version,
           pkg = pkg,
           builtAgainst = against,
           verification = verification,

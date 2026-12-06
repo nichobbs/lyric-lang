@@ -487,6 +487,13 @@ pub func buildMemberDefaults(
   buildMemberWith(env, tbl, pkg, site, 2)
 }
 
+/// The member's signature with its contract clauses, as a body-less declaration (docs/70 §10.1).
+pub func buildMemberContracts(
+  env: in BuildEnv, tbl: in SymbolTable, pkg: in String, site: in MemberSite
+): Option[TFnDecl] {
+  buildMemberWith(env, tbl, pkg, site, 3)
+}
+
 func buildMemberWith(
   env: in BuildEnv, tbl: in SymbolTable, pkg: in String, site: in MemberSite, mode: in Int
 ): Option[TFnDecl] {
@@ -566,6 +573,8 @@ func buildMemberInner(
     buildFnSigDecl(env, site.fn, tbl)
   } else if mode == 2 {
     buildFnDefaultsDecl(env, site.fn, tbl)
+  } else if mode == 3 {
+    buildFnContractsDecl(env, site.fn, tbl)
   } else {
     buildFnDecl(env, site.fn, tbl)
   }

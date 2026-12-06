@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
@@ -729,6 +729,20 @@ func indexOfDot(s: in String): Int {
   -1
 }
 
+// A function's own verification level, proof status and contract (docs/70 §9.2, §10.3).  An `@axiom` function
+// is trusted; any other takes the package's level and is unproven until `lyric prove` records it.  A function
+// whose contract was not built (an interface method's signature) has none recorded.
+func withFuncExtras(d: in IfDecl, contracts: in Map[String, IfContracts], pkgLevel: in IfVerif): IfDecl {
+  match d.detail {
+    case IfDFunc(_, _, _, _, isAxiom, _, _) -> d.copy(
+      level = if isAxiom then IfAxiom else pkgLevel,
+      proof = if isAxiom then IfPAxiom else IfPNone,
+      contracts = mapGet(contracts, defPathKey(d.path))
+    )
+    case _ -> d
+  }
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 /// The interface of the checked package `res`: its declarations, re-exports
 /// and header.  `builtAgainst` and `targets` are what the build knows (the
@@ -753,6 +767,11 @@ pub func buildIface(
   if bc.errs.count > 0 {
     return Err(error = bc.errs)
   }
+  val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
+  val withExtras: List[IfDecl] = newList()
+  for d in decls {
+    withExtras.add(withFuncExtras(d, contracts, ifVerifOf(fileLevel)))
+  }
   val anns: List[String] = newList()
   if annotationNamed(file.fileAnnotations, "pure") {
     anns.add("pure")
@@ -770,7 +789,7 @@ pub func buildIface(
         consumerAnnotations = anns,
         targets = targets
       ),
-      decls = decls,
+      decls = withExtras,
       reexports = reexportsOf(file.imports)
     )
   )
