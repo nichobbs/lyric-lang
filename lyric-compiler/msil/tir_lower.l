@@ -2939,16 +2939,22 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     case MArray(_) -> ()
     case MTuple(_) -> ()
     // A reference to a closed generic class, a concrete list or map or a host class needs no box (D1148).
-    case MGenericInst(_, _, _) -> ()
-    case MGenericInstByName(_, _) -> ()
+    case MGenericInst(_, h, _) -> if isDelegateHead(h) { fail(c, "a function argument of type " + msilTypeKey(t)) }
+    case MGenericInstByName(h, _) -> if isDelegateHead(h) { fail(c, "a function argument of type " + msilTypeKey(t)) }
     case MConcreteList(_) -> ()
     case MConcreteMap(_, _) -> ()
-    case MClassRef(_, _) -> ()
+    case MClassRef(_, f) -> if isDelegateHead(f) { fail(c, "a function argument of type " + msilTypeKey(t)) }
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
 
 /// The `object` on the stack as a value of MSIL type `t`.
+/// Whether `fqn` is the head of a delegate type: `Func`N`, `Action`N` and the delegate base classes.
+func isDelegateHead(fqn: in String): Bool {
+  Str.startsWith(fqn, "System.Func`") or Str.startsWith(fqn, "System.Action") or fqn == "System.Delegate" or
+    fqn == "System.MulticastDelegate"
+}
+
 func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
   match t {
     case MInt -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemInt))
@@ -2962,14 +2968,24 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MClass(cn) -> emit(c, MCastclassByName(className = cn))
     case MTuple(_) -> emit(c, MCastclassByName(className = tupleClassFqn()))
     case MObject -> ()
-    // The closed generic class, concrete list or map and host class an erased delegate carries as an `object`, narrowed back as the
-    // AST lowering's `castObjectToMsil` does: an in-bundle generic instance (`MGenericInstByName`) is left as it is, since it may be an
-    // erased `Box<object>` there (D1148).
-    case MGenericInst(_, headFqn, targs) -> emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
-    case MGenericInstByName(_, _) -> ()
+    // The closed generic class, concrete list or map and host class an erased delegate or a tuple carries as an `object`, narrowed back
+    // as the AST lowering's `castObjectToMsil` does; a function value keeps its own handling (`castObjectToDelegateMsil`) and stays
+    // a fallback (D1148).
+    case MGenericInst(_, headFqn, targs) -> if isDelegateHead(headFqn) {
+      fail(c, "a function result of type " + msilTypeKey(t))
+    } else {
+      emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
+    }
+    case MGenericInstByName(headFqn, targs) -> if isDelegateHead(headFqn) {
+      fail(c, "a function result of type " + msilTypeKey(t))
+    } else {
+      emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
+    }
     case MConcreteList(el) -> emit(c, MListOp(op = LoCastclass, elemTy = el))
     case MConcreteMap(k, v) -> emit(c, MDictOp(op = DoCastclass, keyTy = k, valTy = v))
-    case MClassRef(code, fqn) -> if fqn != "System.Object" and not Str.startsWith(fqn, "System.Func`") and not Str.startsWith(fqn, "System.Action") and fqn != "System.Delegate" and fqn != "System.MulticastDelegate" {
+    case MClassRef(code, fqn) -> if isDelegateHead(fqn) {
+      fail(c, "a function result of type " + msilTypeKey(t))
+    } else if fqn != "System.Object" {
       emit(c, MCastclass(typeToken = 0x01000000 + code / 4))
     }
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
