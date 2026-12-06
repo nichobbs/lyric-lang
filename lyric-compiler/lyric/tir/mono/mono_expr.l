@@ -269,12 +269,94 @@ func mPat(c: in MCtx, s: in Subst, p: in TPat): TPat {
   TPat(id = nid(c, s, p.id), ty = mTy(c, s, p.ty), span = p.span, kind = k)
 }
 
+/// Whether `t` was written as a type parameter.
+func isTyParamTy(t: in Ty): Bool {
+  match t {
+    case TParam(_, _) -> true
+    case _ -> false
+  }
+}
+
+/// Whether `e` reads an array out of a place that a later write could change.
+func isArrayPlaceRead(e: in TExpr): Bool {
+  match e.ty {
+    case TArray(_, _) -> match e.kind {
+      case XLocal(_) -> true
+      case XField(_, _) -> true
+      case XIndex(_, _, _) -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// The mapped expression `m` as the value of a store: an array read of a place is copied, and a `{ }` block, an `if` or a
+/// `match` yielding one is copied at each branch's value.
+func copyStored(c: in MCtx, m: in TExpr): TExpr {
+  if isArrayPlaceRead(m) {
+    return TExpr(id = freshNode(c), ty = m.ty, span = m.span, kind = XArrayCopy(inner = m))
+  }
+  match m.kind {
+    case XBlock(stmts, tail) -> match tail {
+      case Some(t) -> m.copy(
+        kind = XBlock(stmts = stmts, tail = Some(value = copyStored(c, t)))
+      )
+      case None -> m
+    }
+    case XIf(cond, t, f) -> m.copy(
+      kind = XIf(
+        cond = cond,
+        thenBranch = copyStored(c, t),
+        elseBranch = match f {
+          case Some(x) -> Some(value = copyStored(c, x))
+          case None -> None
+        }
+      )
+    )
+    case XMatch(scrut, arms, exh) -> {
+      val copied: List[TArm] = newList()
+      for a in arms {
+        copied.add(TArm(pat = a.pat, guard = a.guard, body = copyStored(c, a.body)))
+      }
+      m.copy(kind = XMatch(scrutinee = scrut, arms = copied, exhaustive = exh))
+    }
+    case _ -> m
+  }
+}
+
+/// `v` copied the value of a store (an initialiser, an assignment, a field of a record, a returned value).  The checker marks
+/// the array copy sites (D167) of a body it sees at an array type; a generic body is checked at `T`, where nothing is
+/// marked, so an instance at `T = array[N, E]` whose stored value is a read of a place copies it here, as the AST path's
+/// re-check of the specialisation does, and the stored array never shares storage with its source.
+func mStored(c: in MCtx, s: in Subst, v: in TExpr): TExpr {
+  val m = mExpr(c, s, v)
+  match m.ty {
+    case TArray(_, _) -> if isTyParamTy(v.ty) { copyStored(c, m) } else { m }
+    case _ -> m
+  }
+}
+
+func mStoredOpt(c: in MCtx, s: in Subst, o: in Option[TExpr]): Option[TExpr] {
+  match o {
+    case Some(e) -> Some(value = mStored(c, s, e))
+    case None -> None
+  }
+}
+
+func mStoredList(c: in MCtx, s: in Subst, xs: in List[TExpr]): List[TExpr] {
+  val res: List[TExpr] = newList()
+  for x in xs {
+    res.add(mStored(c, s, x))
+  }
+  res
+}
+
 func mStmt(c: in MCtx, s: in Subst, st: in TStmt): TStmt {
   val k: TStmtKind = match st.kind {
-    case TsLet(pat, init) -> TsLet(pat = mPat(c, s, pat), init = mExpr(c, s, init))
-    case TsVar(d, init) -> TsVar(decl = mLocal(c, s, d), init = mOptExpr(c, s, init))
+    case TsLet(pat, init) -> TsLet(pat = mPat(c, s, pat), init = mStored(c, s, init))
+    case TsVar(d, init) -> TsVar(decl = mLocal(c, s, d), init = mStoredOpt(c, s, init))
     case TsExpr(e) -> TsExpr(expr = mExpr(c, s, e))
-    case TsReturn(v) -> TsReturn(value = mOptExpr(c, s, v))
+    case TsReturn(v) -> TsReturn(value = mStoredOpt(c, s, v))
     case TsBreak(_) -> st.kind
     case TsContinue(_) -> st.kind
     case TsThrow(e) -> TsThrow(expr = mExpr(c, s, e))
@@ -687,13 +769,13 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
     }
     case XConstruct(sym, fields) -> XConstruct(
       sym = instCtorSym(c, s, sym, e.ty),
-      fields = mExprs(c, s, fields)
+      fields = mStoredList(c, s, fields)
     )
     case XField(recv, f) -> XField(recv = mExpr(c, s, recv), field = mField(c, s, recv.ty, f))
     case XCopy(base, updates) -> {
       val us: List[TFieldUpdate] = newList()
       for u in updates {
-        us.add(TFieldUpdate(field = mField(c, s, base.ty, u.field), value = mExpr(c, s, u.value)))
+        us.add(TFieldUpdate(field = mField(c, s, base.ty, u.field), value = mStored(c, s, u.value)))
       }
       XCopy(base = mExpr(c, s, base), updates = us)
     }
@@ -760,13 +842,25 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       whereExpr = mOptExpr(c, s, w),
       body = mExpr(c, s, body)
     )
-    case XAssign(p, op, v) -> XAssign(place = mPlace(c, s, p), op = op, value = mExpr(c, s, v))
+    case XAssign(p, op, v) -> XAssign(
+      place = mPlace(c, s, p),
+      op = op,
+      value = if op == AkSet { mStored(c, s, v) } else { mExpr(c, s, v) }
+    )
   }
   TExpr(id = nid(c, s, e.id), ty = mTy(c, s, e.ty), span = e.span, kind = k)
 }
 
 func mParamDecl(c: in MCtx, s: in Subst, p: in TParamDecl): TParamDecl {
   TParamDecl(local = mLocal(c, s, p.local), mode = p.mode, dflt = mOptExpr(c, s, p.dflt))
+}
+
+/// The body of `d`; where `d` returns a type parameter, its value is a stored value (`mStored`).
+func mBody(c: in MCtx, s: in Subst, d: in TFnDecl): Option[TExpr] {
+  match d.body {
+    case None -> None
+    case Some(b) -> if isTyParamTy(d.ret) { Some(value = mStored(c, s, b)) } else { Some(value = mExpr(c, s, b)) }
+  }
 }
 
 /// `d` read at `s` and named `sym`: the declaration of an instance (generic parameters substituted,
@@ -785,7 +879,7 @@ func mFnDecl(c: in MCtx, s: in Subst, sym: in SymbolId, d: in TFnDecl): TFnDecl 
     isAsync = d.isAsync,
     preconds = mExprs(c, s, d.preconds),
     postconds = mExprs(c, s, d.postconds),
-    body = mOptExpr(c, s, d.body),
+    body = mBody(c, s, d),
     span = d.span,
     barrier = mOptExpr(c, s, d.barrier),
     ownerParamCount = 0,

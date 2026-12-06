@@ -1366,6 +1366,29 @@ func tirEnvOfPackage(
         }
       }
     },
+    wireMember = { key: String, argc: Int ->
+      val found = match mapGet(funcSigs, pkgPath + "::" + key + "@" + toString(argc)) {
+        case Some(sg) -> Some(value = sg)
+        case None -> match mapGet(funcSigs, pkgPath + "::" + key) {
+          case Some(sg) -> Some(value = sg)
+          case None -> match mapGet(funcSigs, key + "@" + toString(argc)) {
+            case Some(sg) -> Some(value = sg)
+            case None -> mapGet(funcSigs, key)
+          }
+        }
+      }
+      match found {
+        case Some(sig) -> Some(
+          value = TirLower.TirCallee(
+            owner = sig.owner,
+            name = if sig.jvmMethodName != "" { sig.jvmMethodName } else { jvmDotMethodNameFromDeclName(key) },
+            params = sig.params,
+            ret = sig.ret
+          )
+        )
+        case None -> None
+      }
+    },
     configField = { key: String -> mapGet(configFieldTypes, key) },
     hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) },
     hostSamAdapter = { ifaceBin: String ->

@@ -130,6 +130,12 @@ check_fixture lowerings "8 of 8" '6\n6\n2\n9\n'
 check_fixture hostmisc "8 of 8" '201\n201\n4240196\n3119\nA\n253060050\n255150\n'
 # A C function bound with `extern func`, pointers as longs, C memory and callbacks (D1131).
 check_fixture cbinding "2 of 2" '42\n'
+# toString of a host object, compound assignment to a String array element and a generic field (D1132).
+check_fixture hostiter "4 of 4" 'a/b\na!b?\n10000000014\n'
+# A wire's generated factory: `bootstrap(provided...)` and the accessor of an exposed binding (D1132).
+check_fixture wires "3 of 3" 'LOG\nDEBUG\n'
+# A Byte captured by a closure, `m[k] op= v` on a Map, a type-test pattern and Std.Environment.args (D1128).
+check_fixture morelower "5 of 5" '251\n252\n16\n5000000007\n7\n0\n'
 # A lambda passed to a host functional interface (D1126).
 check_fixture hostlambda "5 of 5" '7\n35\nran\nran\n321\nabc!\n'
 # A `match` whose arms all return, one through a `try` (D1117).
@@ -225,6 +231,10 @@ diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
+# An instance of a generic function at an array type is found under the AST lowering's `ArrV2_Int` spelling (D1150).
+check_fixture arrayinst "3 of 3" '1\n'
+# An instance of a generic function at extern types is found under the alias the program declares (D1098).
+check_fixture externinst "3 of 3" '0\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null

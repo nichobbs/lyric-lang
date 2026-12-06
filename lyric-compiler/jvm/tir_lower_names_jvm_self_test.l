@@ -5,6 +5,7 @@
 package Jvm.TirLowerNamesJvmSelfTest
 
 import Std.Core
+import Std.Collections
 import Std.Testing
 import Jvm.TirLower
 
@@ -24,6 +25,9 @@ test "an applied, tupled or nullable argument is mangled like Mono's typeExprKey
   assertEqual(astInstanceName("keep[(Int,Int)]"), "keep__Tup_Int_Int", "a tuple")
   assertEqual(astInstanceName("keep[Int?]"), "keep__Nullable_Int", "a nullable")
   assertEqual(astInstanceName("keep[slice[Byte]]"), "keep__Slice_Byte", "a slice")
+  assertEqual(astInstanceName("keep[array[2,Int]]"), "keep__ArrV2_Int", "an array")
+  assertEqual(astInstanceName("keep[List[array[3,String]]]"), "keep__List_ArrV3_String", "an array in an application")
+  assertEqual(astInstanceName("keep[array[N,Int]]"), "keep[array[N,Int]]", "a named length stays on the AST path")
   assertEqual(astInstanceName("pairUp[Msg[Int],String]"), "pairUp__Msg_Int__String", "two arguments, one applied")
 }
 
@@ -63,4 +67,31 @@ test "an instance key reads both spellings" {
     case Some(n) -> assertEqual(n.altName, n.name, "no type argument")
     case None -> assertTrue(false, "the key is a top-level function")
   }
+}
+
+test "an extern type argument is read as the alias the program declares for the host (D1098)" {
+  val alias: Map[String, String] = newMap()
+  alias.add("java.lang.Object", "JObj")
+  alias.add("java.lang.String", "JStr")
+  assertEqual(
+    astInstanceName(aliasExternArgs("keepFirst[extern java.lang.Object]", alias)),
+    "keepFirst__JObj",
+    "one extern argument"
+  )
+  assertEqual(
+    aliasExternArgs("Main::both[extern java.lang.Object,extern java.lang.String](T)", alias),
+    "Main::both[JObj,JStr](T)",
+    "two"
+  )
+  assertEqual(
+    aliasExternArgs("Main::f[List[extern java.lang.Object]](T)", alias),
+    "Main::f[List[JObj]](T)",
+    "inside an application"
+  )
+  assertEqual(
+    aliasExternArgs("Main::g[extern java.io.File](T)", alias),
+    "Main::g[extern java.io.File](T)",
+    "a host with no alias is left as it is"
+  )
+  assertEqual(aliasExternArgs("Main::h[Int](T)", alias), "Main::h[Int](T)", "no extern argument")
 }

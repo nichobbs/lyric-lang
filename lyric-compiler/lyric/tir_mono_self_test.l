@@ -1026,3 +1026,51 @@ test "toString of a parameter-typed value at a record calls the renderer the pip
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
   assertTrue(holdsGenericToString(bundle), "the bundle has a generic toString of a parameter-typed value")
 }
+
+func countArrayCopies(m: in Mono): Int {
+  val n: List[Int] = newList()
+  n.add(0)
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteArrayCopy(n, e) },
+    preStmt = { st: TStmt -> None }
+  )
+  for pb in m.r.pkgs {
+    for f in pb.pkg.funcs {
+      match f.body {
+        case Some(b) -> {
+          walkExpr(w, b)
+        }
+        case None -> ()
+      }
+    }
+  }
+  n[0]
+}
+
+func noteArrayCopy(n: in List[Int], e: in TExpr): TExpr {
+  match e.kind {
+    case XArrayCopy(_) -> {
+      n[0] = n[0] + 1
+    }
+    case _ -> ()
+  }
+  e
+}
+
+val genericArrayStoreSrc: String = "package App\nrecord Cell[T] {\n  v: T\n}\nfunc put[T](o: out T, v: in T) {\n  o = v\n}\nfunc first[T](c: in Cell[T]): T {\n  c.v\n}\nfunc pick[T](c: in Bool, a: in T, b: in T): T {\n  if c { a } else { b }\n}\nfunc main(): Int {\n  val src: array[3, Int] = [1, 2, 3]\n  var dst: array[3, Int]\n  put(dst, src)\n  var n = 0\n  put(n, 5)\n  val cell = Cell(v = src)\n  val got = first(cell)\n  val other: array[3, Int] = [4, 5, 6]\n  val chosen = pick(true, src, other)\n  n + got[0] + chosen[0]\n}\n"
+
+test "a value of a parameter type stored at an array instance is copied, and a scalar instance is not (D1152)" {
+  val m = monoOf(genericArrayStoreSrc)
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(m.diagnostics, 0, "the program checks")
+  // main's `Cell(v = src)` is the checker's own copy site.  put at array[3, Int] stores a read of `v`, first at array[3, Int]
+  // returns a read of a field, and pick at array[3, Int] returns a read in each branch of its `if`; put at Int adds none.
+  assertEqualInt(
+    countArrayCopies(m),
+    5,
+    "the checker's site, the store, the returned field and one for each branch of the if"
+  )
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
