@@ -1,0 +1,9 @@
+# D1183: `lyric prove` reads the package interfaces of a project's restored dependencies (docs/70 phase 6b, §10.3)
+
+Status: accepted (docs/70 phase 6b, slice 3).
+
+- A proof used to read only the standard library's sources and the project's own packages; a dependency was "not read", and what it declared stayed unresolved. `lyric prove` now also reads the package interfaces (format 9, D1180) of the dependencies of the manifests a file's proof belongs to: a .NET assembly's `Lyric.Interface.<Pkg>` resources and a JAR's `META-INF/lyric/<Pkg>.lyri` entries, through the same reader as `lyric interface dump` (`interfacesOfAs`, quiet for an artifact with no interface). The proof scope gains each (`Verifier.importScopeWithInterface`), so the contracts of the dependency's functions are applied (D1181) and V0001/V0002 are decided per function (D1182).
+- A manifest with no dependency, whose `lyric.lock` is missing or stale, or whose dependencies cannot all be used, adds nothing: the type check of the proof already stops on an unbuilt dependency, and a package without an interface stays unknown (its calls are not checked against a contract). A package already read from source is not read twice.
+- `lyric prove` does not yet record `Proven` in an interface, so every imported function is unproven or an axiom to a proof today: a `@proof_required` caller assumes only an `@axiom` function's postcondition (D1181). Recording `Proven` (the verifier version and a hash of the discharged goals, written back by the library's `lyric prove`) is the remaining part of docs/70 §10.3 and is tracked on #8613.
+
+Covered by `scripts/ci/prove-imported-interface.sh` (run by the proof step of `ci.yml`), through the real CLI against a library built to an assembly: a discharged precondition is proved, a call that breaks the precondition fails at the call (V0008), an unproven callee's postcondition is not assumed, a runtime-checked callee is V0002, its `@axiom` function is callable.

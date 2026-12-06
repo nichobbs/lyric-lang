@@ -872,14 +872,8 @@ func proveImportScopeWithDependencies(
 ): Verifier.ImportScope {
   var acc = sc
   for mfPath in manifestPaths {
-    val mfText = match File.readText(mfPath) {
-      case Ok(t) -> t
-      case Err(_) -> continue
-    }
-    val manifest = match Mf.parseManifest(mfText, mfPath) {
-      case Ok(m) -> m
-      case Err(_) -> continue
-    }
+    val mfText = match File.readText(mfPath) { case Ok(t) -> t; case Err(_) -> continue }
+    val manifest = match Mf.parseManifest(mfText, mfPath) { case Ok(m) -> m; case Err(_) -> continue }
     if manifest.deps.count == 0 or lockNeedsRestore(mfPath, manifest) {
       continue
     }

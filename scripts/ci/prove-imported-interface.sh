@@ -103,6 +103,7 @@ import $lib
 
 $body
 L
+  "$lyric_bin" restore --manifest "$work/$dir/lyric.toml" > "$out" 2> "$err" || fail "restoring $name's dependencies"
 }
 
 make_lib provlib ProvLib "@proof_required"
@@ -129,6 +130,7 @@ make_app app_break AppBreak ProvLib provlib 'func g(): Int {
 }' "@proof_required"
 rc="$(run prove app_break)"
 [ "$rc" -ne 0 ] || fail "a broken precondition must not be proved"
+grep -q "V0008" "$out" "$err" || fail "expected the call's precondition goal to fail (V0008)"
 echo "PASS: a call that breaks an imported precondition is refuted"
 
 # 3. The caller's postcondition needs the library's, which is not assumed.
@@ -140,6 +142,7 @@ make_app app_post AppPost ProvLib provlib 'func h(x: in Int): Int
 }' "@proof_required"
 rc="$(run prove app_post)"
 [ "$rc" -ne 0 ] || fail "a proof that needs an unproven callee's ensures must fail"
+grep -q "postcondition of h" "$out" "$err" || fail "expected the caller's postcondition to fail"
 echo "PASS: an unproven callee's postcondition is not assumed by a proof-required caller"
 
 # 4. A runtime-checked library's function: V0002; its axiom function is callable.
