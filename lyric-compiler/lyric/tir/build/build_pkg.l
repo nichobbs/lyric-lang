@@ -933,8 +933,8 @@ func noteContracts(
     k,
     IfContracts(
       paramLocals = locals,
-      requires = requires,
-      ensures = ensures,
+      pre = requires,
+      post = ensures,
       complete = requires.count == declared,
       entries = entriesOf(env)
     )

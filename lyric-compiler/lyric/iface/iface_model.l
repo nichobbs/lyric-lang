@@ -169,15 +169,15 @@ pub record IfClause {
 /// `complete` is false when a `requires:` clause could not be recorded (an expression of a kind the
 /// interface has no case for): a consumer must then treat the precondition as unknown, never as absent.
 /// An `ensures:` clause that could not be recorded is left out, which only weakens what a caller may
-/// assume.  A function that declares no clauses has `requires` and `ensures` empty and `complete` true.
+/// assume.  A function that declares no clauses has `pre` and `post` empty and `complete` true.
 pub record IfContracts {
   /// The `LocalId.id` the clauses read each parameter as, in the order of the built declaration's
   /// parameters: a receiver the declaration leaves implicit (a protected type's member) comes first and
   /// is not in `IfDFunc.params`.  A producer fills it with the builder's ids; a decoded contract has
   /// `0, 1, 2, ...` (the slots).
   paramLocals: List[Int]
-  requires: List[IfClause]
-  ensures: List[IfClause]
+  pre: List[IfClause]
+  post: List[IfClause]
   complete: Bool
   entries: List[TSymEntry]
 }

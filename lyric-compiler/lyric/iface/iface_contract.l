@@ -122,8 +122,8 @@ pub func putContracts(w: in IfaceWriter, it: in DefPathInterner, c: in IfContrac
   putU(w, c.paramLocals.count)
   putBool(w, c.complete)
   putEntries(w, it, c.entries)
-  putClauses(w, it, c.paramLocals, c.requires)
-  putClauses(w, it, c.paramLocals, c.ensures)
+  putClauses(w, it, c.paramLocals, c.pre)
+  putClauses(w, it, c.paramLocals, c.post)
 }
 
 /// Reads what `putContracts` wrote.
@@ -131,15 +131,15 @@ pub func readContracts(r: in IfaceReader, it: in DefPathInterner): IfContracts {
   val paramCount = readCount(r)
   val complete = readBool(r)
   val entries = readEntries(r, it)
-  val requires = readClauses(r, it, paramCount)
-  val ensures = readClauses(r, it, paramCount)
+  val pre = readClauses(r, it, paramCount)
+  val post = readClauses(r, it, paramCount)
   val slots: List[Int] = newList()
   var k = 0
   while k < paramCount {
     slots.add(k)
     k = k + 1
   }
-  IfContracts(paramLocals = slots, requires = requires, ensures = ensures, complete = complete, entries = entries)
+  IfContracts(paramLocals = slots, pre = pre, post = post, complete = complete, entries = entries)
 }
 
 /// The contract recorded for the function declared at the DefPath key `fnKey` in `i`.

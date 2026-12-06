@@ -380,10 +380,10 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
               if not cs.complete {
                 lines.add("      contract incomplete")
               }
-              for ln in clausesText(it, pnames, cs, cs.requires, "requires") {
+              for ln in clausesText(it, pnames, cs, cs.pre, "requires") {
                 lines.add(ln)
               }
-              for ln in clausesText(it, pnames, cs, cs.ensures, "ensures") {
+              for ln in clausesText(it, pnames, cs, cs.post, "ensures") {
                 lines.add(ln)
               }
             }
