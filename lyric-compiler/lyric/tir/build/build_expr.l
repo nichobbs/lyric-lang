@@ -7883,16 +7883,22 @@ func buildFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr, name
     case None -> match buildHostPropertyRead(env, e, ty, rt, name) {
       case Some(x) -> Some(value = x)
       case None -> match builtinPropertyName(env, recv, name) {
-        case Some(bn) -> Some(
-          value = mkExpr(
-            e,
-            ty,
-            XCall(
-              callee = Intrinsic(op = IoBuiltin(name = bn)),
-              args = inArgs(singleTExpr(rt))
-            )
+        // `s.isEmpty` is `s.length == 0`, from the nodes a length read and a comparison already have (#9780).
+        case Some(bn) -> if bn == "String.isEmpty" {
+          val len = TExpr(
+            id = freshNodeId(env),
+            ty = tyInt(),
+            span = e.span,
+            kind = XCall(callee = Intrinsic(op = IoBuiltin(name = "String.length")), args = inArgs(singleTExpr(rt)))
           )
-        )
+          val zero = TExpr(id = freshNodeId(env), ty = tyInt(), span = e.span, kind = XLit(lit = TLInt(value = 0i64)))
+          val two: List[TExpr] = newList()
+          two.add(len)
+          two.add(zero)
+          Some(value = mkExpr(e, ty, intrinsicCall(IoEq, two)))
+        } else {
+          Some(value = mkExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = bn)), args = inArgs(singleTExpr(rt)))))
+        }
         case None -> match buildAccessorCall(env, e, ty, rt, name) {
           case Some(x) -> Some(value = x)
           case None -> uncoveredExprDetail(
@@ -7975,6 +7981,9 @@ func stdCoreProjection(env: in BuildEnv, id: in SymbolId, hd: in String, name: i
 /// `length` of a local the checker left untyped at the read (`var chunk = fis.readNBytes(n)`: a host
 /// array result), by the type the local was declared at.
 func openLocalBuiltinProperty(env: in BuildEnv, recv: in Expr, name: in String): Option[String] {
+  if name == "isEmpty" {
+    return match openLocalTy(env, recv) { case Some(TPrim(TPString)) -> Some(value = "String.isEmpty"); case _ -> None }
+  }
   if name != "length" and name != "count" {
     return None
   }
@@ -8000,9 +8009,11 @@ func openLocalBuiltinProperty(env: in BuildEnv, recv: in Expr, name: in String):
 /// that happens to be named `List` is not the stdlib's.
 func builtinPropertyName(env: in BuildEnv, recv: in Expr, name: in String): Option[String] {
   // A receiver the checker left unchecked and the builder settled as a `String` (D1155).
-  if name == "length" {
+  if name == "length" or name == "isEmpty" {
     match mapGet(env.settled, recv.nodeId) {
-      case Some(t) -> if tyEq(t, TPrim(kind = TPString)) { return Some(value = "String.length") }
+      case Some(t) -> if tyEq(t, TPrim(kind = TPString)) {
+        return Some(value = if name == "length" { "String.length" } else { "String.isEmpty" })
+      }
       case None -> ()
     }
   }
@@ -8011,7 +8022,11 @@ func builtinPropertyName(env: in BuildEnv, recv: in Expr, name: in String): Opti
     case None -> return openLocalBuiltinProperty(env, recv, name)
   }
   match rty {
-    case TyPrim(PtString) -> if name == "length" { return Some(value = "String.length") }
+    case TyPrim(PtString) -> if name == "length" {
+      return Some(value = "String.length")
+    } else if name == "isEmpty" {
+      return Some(value = "String.isEmpty")
+    }
     case TySlice(_) -> if name == "length" { return Some(value = "slice.length") }
     case TyArray(_, _, _) -> if name == "length" { return Some(value = "array.length") }
     case TyException -> if name == "message" {
