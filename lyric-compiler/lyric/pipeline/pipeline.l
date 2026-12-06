@@ -2691,6 +2691,12 @@ pub func pipeHoistAwaitsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBui
   TirAwaitHoist.hoistAwaitsBundle(bundle)
 }
 
+/// `bundle` with every `await`, `try` expression and `return` evaluating on an empty stack: the MSIL backend, where a `ret` or
+/// a branch to the epilogue with operands of the enclosing expression on the stack is invalid IL (docs/70 phase 4c part 10).
+pub func pipeHoistAwaitsReturnsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
+  TirAwaitHoist.hoistAwaitsReturnsBundle(bundle)
+}
+
 /// `bundle` with every `try` expression evaluating on an empty stack, for a backend that awaits in place (the JVM): a
 /// `try` empties the stack at its handler, so the operands ahead of it are bound to locals first (D1122).
 pub func pipeHoistTriesTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
