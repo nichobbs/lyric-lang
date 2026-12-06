@@ -115,6 +115,10 @@ pub record TirTokens {
   idisposableCast: Int = 0
   idisposableDispose: Int = 0
   ienumeratorTy: MsilType = MObject
+  /// `Array.Copy(Array, int, Array, int, int)`, the copy of the slice builtins (D1150).
+  arrayCopy: Int = 0
+  /// `ICollection.CopyTo(Array, int)`, the loop-free copy of a `List`-backed slice into an array (D1150).
+  icollCopyTo: Int = 0
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -930,6 +934,23 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           None
         }
       }
+    }
+    // A nullable reference is the reference itself, `null` being its absent value; a nullable scalar is boxed on the AST path
+    // and has no MSIL type here (D1150).
+    case TNullable(inner) -> match msilTyOf(env, inner) {
+      case Some(MString) -> Some(value = MString)
+      case Some(MClass(cn)) -> Some(value = MClass(className = cn))
+      case Some(MConcreteList(el)) -> Some(value = MConcreteList(elemTy = el))
+      case Some(MConcreteMap(k, v)) -> Some(value = MConcreteMap(keyTy = k, valTy = v))
+      case Some(MGenericInst(code, h, ta)) -> Some(
+        value = MGenericInst(
+          typeRefCode = code,
+          headFqn = h,
+          typeArgs = ta
+        )
+      )
+      case Some(MClassRef(code, f)) -> Some(value = MClassRef(typeRefCode = code, clrFqn = f))
+      case _ -> None
     }
     case _ -> msilOfTy(t)
   }
@@ -2562,6 +2583,27 @@ func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[
   if key == "Std.CollectionsHost::tryGetValue" and args.count == 3 {
     return lowerTryGetValue(c, args)
   }
+  // `dictGetKeys(m)` and `dictGetValues(m)`: the host's key and value views, `m.get_Keys()` and `m.get_Values()` (D1149).
+  if (key == "Std.CollectionsHost::dictGetKeys" or key == "Std.CollectionsHost::dictGetValues") and args.count == 1 {
+    match args[0] {
+      case TArgIn(m) -> match mapTys(c.env, m.ty) {
+        case Some(kv) -> {
+          lowerExpr(c, m)
+          emit(
+            c,
+            MDictOp(
+              op = if key == "Std.CollectionsHost::dictGetKeys" { DoGetKeys } else { DoGetValues },
+              keyTy = kv[0],
+              valTy = kv[1]
+            )
+          )
+        }
+        case None -> fail(c, key + " at types the code generator does not lay out")
+      }
+      case _ -> return false
+    }
+    return true
+  }
   val vals: List[TExpr] = newList()
   for a in args {
     match a {
@@ -3219,6 +3261,15 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
       }
     }
+    // A reference is its own nullable form (D1150).
+    case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
+      case (Some(a), Some(b)) -> if a == b {
+        lowerExpr(c, inner)
+      } else {
+        fail(c, "a nullable of " + showTy(c, inner.ty))
+      }
+      case _ -> fail(c, "a nullable of " + showTy(c, inner.ty))
+    }
     case CvUpcast(_) -> {
       match msilTyOf(c.env, inner.ty) {
         case Some(MClass(_)) -> lowerExpr(c, inner)
@@ -3363,7 +3414,20 @@ func lowerShort(c: in LCtx, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit 
       emit(c, MLabel(id = afterL))
       c.dead[0] = false
     }
-    case ShCoalesce -> fail(c, "a coalescing operator")
+    // `a ?? b` over a nullable reference: the value when it is not `null`, else `b` (D1150).
+    case ShCoalesce -> match msilTyOf(c.env, lhs.ty) {
+      case Some(_) -> {
+        val endL = freshLabel(c)
+        lowerExpr(c, lhs)
+        emit(c, MDup)
+        emit(c, MBrTrue(label = endL))
+        emit(c, MPop)
+        lowerExpr(c, rhs)
+        emit(c, MLabel(id = endL))
+        c.dead[0] = false
+      }
+      case None -> fail(c, "a coalescing operator over " + showTy(c, lhs.ty))
+    }
   }
 }
 
@@ -5104,14 +5168,7 @@ func emitObjectToElem(c: in LCtx, el: in MsilType): Unit {
 /// array, otherwise a copy of the `List`-backed slice an extern binding or a restored function can return (#2539, #7259).
 /// The copy loops, so the evaluation stack must be empty.
 func narrowSliceInto(c: in LCtx, el: in MsilType, dest: in Int): Unit {
-  if c.pending[0] > 0 {
-    fail(c, "a slice read while operands are on the evaluation stack")
-    return
-  }
   val obj = newLocal(c, MObject)
-  val cnt = newLocal(c, MInt)
-  val idx = newLocal(c, MInt)
-  val head = freshLabel(c)
   val done = freshLabel(c)
   emit(c, MStloc(slot = obj))
   emit(c, MLdloc(slot = obj))
@@ -5119,33 +5176,17 @@ func narrowSliceInto(c: in LCtx, el: in MsilType, dest: in Int): Unit {
   emit(c, MStloc(slot = dest))
   emit(c, MLdloc(slot = dest))
   emit(c, MBrTrue(label = done))
+  // `ICollection.CopyTo` unboxes each element into the new array (`Array.Copy` semantics): no loop, so no backward branch.
   emit(c, MLdloc(slot = obj))
   emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
   emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
-  emit(c, MStloc(slot = cnt))
-  emit(c, MLdloc(slot = cnt))
   emit(c, MNewarr(typeToken = arrayElemTok(c.env, el)))
   emit(c, MStloc(slot = dest))
-  emit(c, MLdcI4(v = 0))
-  emit(c, MStloc(slot = idx))
-  emitBackLabel(c, head)
-  emit(c, MLdloc(slot = idx))
-  emit(c, MLdloc(slot = cnt))
-  emit(c, MBrGe(label = done))
-  emit(c, MLdloc(slot = dest))
-  emit(c, MLdloc(slot = idx))
   emit(c, MLdloc(slot = obj))
   emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
-  emit(c, MLdloc(slot = idx))
-  emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
-  emitObjectToElem(c, el)
-  emitSliceStelem(c, el)
-  emit(c, MLdloc(slot = idx))
-  emit(c, MLdcI4(v = 1))
-  emit(c, MAdd)
-  emit(c, MStloc(slot = idx))
-  emit(c, MBr(label = head))
-  target(c, head)
+  emit(c, MLdloc(slot = dest))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MCallvirt(methodToken = c.env.tokens.icollCopyTo))
   emit(c, MLabel(id = done))
 }
 
@@ -5169,32 +5210,14 @@ func emitSliceCopy(
   dst: in Int,
   dstStart: in Int,
 ): Unit {
-  val i = newLocal(c, MInt)
-  emit(c, MLdcI4(v = 0))
-  emit(c, MStloc(slot = i))
-  val head = freshLabel(c)
-  val done = freshLabel(c)
-  emitBackLabel(c, head)
-  emit(c, MLdloc(slot = i))
-  emit(c, MLdloc(slot = count))
-  emit(c, MBrGe(label = done))
-  emit(c, MLdloc(slot = dst))
-  emit(c, MLdloc(slot = dstStart))
-  emit(c, MLdloc(slot = i))
-  emit(c, MAdd)
+  // `Array.Copy(src, srcStart, dst, dstStart, count)`: one call, so the copy needs no backward branch and the slice builtins lower
+  // with operands on the evaluation stack (D1150).
   emit(c, MLdloc(slot = src))
   emit(c, MLdloc(slot = srcStart))
-  emit(c, MLdloc(slot = i))
-  emit(c, MAdd)
-  emitSliceLdelem(c, el)
-  emitSliceStelem(c, el)
-  emit(c, MLdloc(slot = i))
-  emit(c, MLdcI4(v = 1))
-  emit(c, MAdd)
-  emit(c, MStloc(slot = i))
-  emit(c, MBr(label = head))
-  target(c, head)
-  emit(c, MLabel(id = done))
+  emit(c, MLdloc(slot = dst))
+  emit(c, MLdloc(slot = dstStart))
+  emit(c, MLdloc(slot = count))
+  emit(c, MCall(methodToken = c.env.tokens.arrayCopy))
 }
 
 /// The slice builtins `append`, `concat` and `slice`: each makes a fresh array, so a slice value is never aliased, and
@@ -5205,11 +5228,6 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
   }
   val el = match sliceElemTy(c.env, vals[0].ty) { case Some(el) -> el; case None -> return false }
   val m = Str.substring(name, 6)
-  if (m == "append" or m == "concat" or m == "slice") and c.pending[0] > 0 {
-    // The copy loop branches backwards, which needs an empty evaluation stack.
-    fail(c, "a slice " + m + " while operands are on the evaluation stack")
-    return true
-  }
   val arrTy = MArray(elemTy = el)
   val tok = arrayElemTok(c.env, el)
   val zero = newLocal(c, MInt)
