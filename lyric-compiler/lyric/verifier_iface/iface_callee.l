@@ -624,7 +624,17 @@ pub func crossPackageDiagnostics(
         val parsed: Option[Iface] = match mapGet(ifaces, pkg) {
           case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
             case Ok(i) -> Some(value = i)
-            case Err(_) -> None
+            case Err(msg) -> {
+              diags.add(
+                warningDiagnostic(
+                  "W0040",
+                  "the interface of package '" + pkg + "' cannot be read (" + msg +
+                    "), so its functions are not checked against V0002 here",
+                  span
+                )
+              )
+              None
+            }
           }
           case None -> None
         }
