@@ -175,6 +175,8 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/extern-callback-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh native
 # D163: a debug build panics on integer overflow, a release build wraps.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/overflow-profile-e2e.sh native
+# The release contract policy on native (#9763, D1191): Tir.Contracts drops `ensures:` and non-public `requires:`.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/release-contracts-e2e.sh native
 # D167: an array index outside `0 ..< N` panics with the index and length.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/fixed-array-e2e.sh native
 # docs/67 G1: Vec3 arithmetic and an inline array of Vec3 allocate nothing.

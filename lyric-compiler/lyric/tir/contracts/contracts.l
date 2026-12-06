@@ -599,20 +599,23 @@ func clauseText(texts: in List[String], i: in Int): String {
 pub func elaborateFn(d: in TFnDecl, owner: in String, enabled: in Bool): TFnDecl {
   val nn: List[Int] = newList()
   nn.add(firstContractNodeId())
-  elaborateFnWith(d, owner, enabled, nn, None)
+  elaborateFnWith(d, owner, enabled, nn, None, false)
 }
 
 /// `elaborateFn` drawing its made-up node ids from `nextNode`, shared by every function of a package: node ids
 /// are unique within a package.  `boundary` adds the public-boundary invariant checks of D507: each `in` or
 /// `inout` parameter of another package's invariant-carrying type is checked on entry, and each `inout`/`out`
 /// parameter and the result at every exit.  Those are system checks like the AST pass's, so they run when
-/// `enabled` is false too (only the source `requires:`/`ensures:` clauses are gated).
+/// `enabled` is false too (only the source `requires:`/`ensures:` clauses are gated).  `release` applies the release
+/// policy of book chapter 17, section 17.4 (#9763): every `ensures:` and the `requires:` of a member that is not part of a
+/// public boundary (`requiresPublic`) are dropped; the system checks and a protected type's `invariant:` clauses stay.
 pub func elaborateFnWith(
   d: in TFnDecl,
   owner: in String,
   enabled: in Bool,
   nextNode: in List[Int],
   boundary: in Option[BoundaryCtx],
+  release: in Bool,
 ): TFnDecl {
   val body = match d.body { case Some(b) -> b; case None -> return d }
   if d.isGenerator {
@@ -620,10 +623,12 @@ pub func elaborateFnWith(
   }
   val c = newCCtx(nextNode)
   val sp = body.span
-  val userPre: List[TExpr] = if enabled { runtimeCheckableClauses(c, d.preconds) } else { newList() }
-  val userPost: List[TExpr] = if enabled { runtimeCheckableClauses(c, d.postconds) } else { newList() }
-  val userPreTexts: List[String] = if enabled { d.precondTexts } else { newList() }
-  val userPostTexts: List[String] = if enabled { d.postcondTexts } else { newList() }
+  val keepPre = enabled and (not release or d.requiresPublic)
+  val keepPost = enabled and not release
+  val userPre: List[TExpr] = if keepPre { runtimeCheckableClauses(c, d.preconds) } else { newList() }
+  val userPost: List[TExpr] = if keepPost { runtimeCheckableClauses(c, d.postconds) } else { newList() }
+  val userPreTexts: List[String] = if keepPre { d.precondTexts } else { newList() }
+  val userPostTexts: List[String] = if keepPost { d.postcondTexts } else { newList() }
   val entryChecks: List[TStmt] = newList()
   val exitPosts: List[TExpr] = newList()
   val exitMessages: List[String] = newList()
@@ -786,7 +791,8 @@ pub func elaborateFnWith(
     postcondTexts = d.postcondTexts,
     isPublic = d.isPublic,
     invariants = d.invariants,
-    invariantTexts = d.invariantTexts
+    invariantTexts = d.invariantTexts,
+    requiresPublic = d.requiresPublic
   )
 }
 
@@ -923,17 +929,19 @@ func simpleNameOf(key: in String): String {
 pub func elaborateBundle(
   interner: in DefPathInterner, bundle: in List[PackageBuild], enabled: in Bool
 ): List[PackageBuild] {
-  elaborateBundleWith(interner, bundle, enabled, newList())
+  elaborateBundleWith(interner, bundle, enabled, newList(), newMap())
 }
 
 /// `elaborateBundle` with the public-boundary invariant checks of D507: the construction checkers come from
 /// `bundle` and from `visible`, the other packages of the build the bundle's functions may cross into (the native
-/// bridge elaborates its own packages and the standard library's separately).
+/// bridge elaborates its own packages and the standard library's separately).  `releaseElided` names the packages (by
+/// name) that follow the release policy of book chapter 17, section 17.4 (#9763).
 pub func elaborateBundleWith(
   interner: in DefPathInterner,
   bundle: in List[PackageBuild],
   enabled: in Bool,
   visible: in List[PackageBuild],
+  releaseElided: in Map[String, Bool],
 ): List[PackageBuild] {
   val all: List[PackageBuild] = newList()
   for pb in visible {
@@ -949,9 +957,10 @@ pub func elaborateBundleWith(
     val nextNode: List[Int] = newList()
     nextNode.add(firstContractNodeId())
     val ctx = BoundaryCtx(checkers = checkers, pkg = pb.pkg.name, used = newMap())
+    val release = match mapGet(releaseElided, pb.pkg.name) { case Some(b) -> b; case None -> false }
     for f in pb.pkg.funcs {
       val key = match defPathKeyOf(interner, f.sym) { case Some(k) -> k; case None -> "" }
-      fns.add(elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx)))
+      fns.add(elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx), release))
     }
     val syms: List[TSymEntry] = newList()
     val have: Map[Int, Bool] = newMap()
@@ -971,7 +980,7 @@ pub func elaborateBundleWith(
       pb.pkg.vals,
       { f: TFnDecl ->
         val key = match defPathKeyOf(interner, f.sym) { case Some(k) -> k; case None -> "" }
-        elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx))
+        elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx), release)
       }
     )
     res.add(
