@@ -4176,6 +4176,12 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
       } else {
         None
       }
+      // A conversion method of an unsigned-backed distinct value (`HighHalf.from(x).toLong()`) is the wrapper's own projection, which keeps the
+      // bit pattern; the builder spells it as the checked builtin of the underlying type, which panics above `Long.MaxValue`.
+      if (Str.startsWith(name, "ULong.") or Str.startsWith(name, "UInt.")) and vals.count == 1 and isUnwrappedDistinct(vals[0]) {
+        fail(c, "builtin " + name + " of an unsigned distinct value")
+        return
+      }
       match (wanted, jvmTyOf(c.env, resTy)) {
         case (Some(w), Some(have)) -> if typeDescriptor(w) != typeDescriptor(have) {
           fail(c, "builtin " + name + " typed " + showTy(c.env, resTy))
@@ -4347,6 +4353,15 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     lowerCompare(c, k, op)
   } else {
     lowerArithOp(c, k, op)
+  }
+}
+
+/// Whether `e` is a distinct value unwrapped to its underlying one (through an unrefine).
+func isUnwrappedDistinct(e: in TExpr): Bool {
+  match e.kind {
+    case XConvert(CvUnwrapDistinct(_), _) -> true
+    case XConvert(CvUnrefine, inner) -> isUnwrappedDistinct(inner)
+    case _ -> false
   }
 }
 
