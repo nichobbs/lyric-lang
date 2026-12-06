@@ -1,6 +1,6 @@
 # D1167: the dotnet backend lowers from the typed IR by default, with a per-function fallback to the AST lowering (docs/70 phase 4c, part 9, step d)
 
-**Status:** accepted; implemented. The analogue of D859 (native) and D1123 (JVM); reorders the endgame of D961 as D1123 did.
+**Status:** accepted; implemented. The analogue of D859 (native) and D1123 (JVM); reorders the endgame of D961 as D1123 did. Supersedes the job-switch part of D1165.
 
 ## Decision
 
@@ -13,7 +13,7 @@ functions were lowered from TIR, each fallback and its reason); the report is al
 
 The AST middle end (the monomorphiser and the lambda lifting) still runs and its output is what a fallback function and its
 callers use; both paths interoperate under the rules of D932. The deletion of the AST monomorphiser and of the AST lowering is
-step (g), once the report is empty. The three census jobs of D1165 set only `LYRIC_MSIL_TIR_CENSUS_FILE` (the repository variable
+step (g), once the report is empty. The repository variable `MSIL_VIA_TIR_CI` of D1165 existed for the diagnostic run and for this flip, it was not a toggle for the owner (a variable that changes every pull request's dotnet jobs at once is an early flip for unrelated work), and this decision removes it. The three census jobs of D1165 set only `LYRIC_MSIL_TIR_CENSUS_FILE` (the repository variable
 that switched them is gone, and `ci.yml` is under its size ceiling: the file path is short for that reason); a dotnet job gives the
 AST baseline with `LYRIC_MSIL_VIA_TIR=0` in its `env:`.
 
