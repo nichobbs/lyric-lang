@@ -2922,11 +2922,26 @@ pub func pipeTirSource(
   covariant: in Bool,
   recheck: in (SourceFile) -> CheckResult,
 ): TirSource {
+  pipeTirSourceWithThunks(file0, tcRes, covariant, false, recheck)
+}
+
+/// `pipeTirSource` for a package whose public callables' parameter defaults are compiled into thunks (D168, #7827): with
+/// `thunks`, the functions `synthesizeDefaultThunks` writes are added to the source the TIR is built from, so they are
+/// ordinary typed functions of the TIR (D1096) and a backend lowers them as it lowers any function, not from the AST.
+pub func pipeTirSourceWithThunks(
+  file0: in SourceFile,
+  tcRes: in CheckResult,
+  covariant: in Bool,
+  thunks: in Bool,
+  recheck: in (SourceFile) -> CheckResult,
+): TirSource {
   val withCovariant = covariant and tcRes.symbols.covariantSites.count > 0
-  if tcRes.symbols.showSites.count == 0 and not withCovariant {
+  val thunked = if thunks { synthesizeDefaultThunks(file0) } else { file0 }
+  val addsThunks = thunked.items.count > file0.items.count
+  if tcRes.symbols.showSites.count == 0 and not withCovariant and not addsThunks {
     return TirSource(file = file0, check = tcRes)
   }
-  val covered = if withCovariant { applyCovariantSites(file0, tcRes.symbols) } else { file0 }
+  val covered = if withCovariant { applyCovariantSites(thunked, tcRes.symbols) } else { thunked }
   val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(lowerShowSites(covered, tcRes.symbols)))).file
   val c2 = recheck(f1)
   if tirVerifyIrEnabled() {
@@ -3006,7 +3021,7 @@ pub func pipeCheckFront(
         tcRes.symbols.interner
       )
     }
-    val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+    val tirSrc = pipeTirSourceWithThunks(file0, tcRes, opts.bindListLiteralTypes, not opts.nativeIntrinsics, recheck)
     val pb0 = TirBuild.buildPackage(
       TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
       tirSrc.check.symbols,
@@ -8446,4 +8461,91 @@ pub func pipeVerifyTir(pass: in String, pkg: in Tir.TPackage, deps: in List[Tir.
     res.add(TirVerify.renderVerifyDiag(pass, d))
   }
   res
+}
+
+/// What a target says about the package whose TIR `pipeBundledPackageTir` builds: the checker's intrinsics and string-method
+/// surface as the target's own packages are checked, whether list literals are bound to their declared type, the host
+/// metadata for `import extern` iteration, and the carried defaults of packages already built.
+pub record BundledTirOptions {
+  nativeIntrinsics: Bool
+  stringSurface: StringMethodSurface
+  bindListLiteralTypes: Bool
+  externIterResolver: List[ExternIterResolver]
+  depDefaults: TirBuild.DepDefaults
+  /// Print why a package is left out (`LYRIC_*_VIA_TIR_TRACE`); `traceLabel` names the target in the line.
+  trace: Bool
+  traceLabel: String
+}
+
+/// The TIR of a package of the bundle that is not a user package of the build (the standard library, a restored
+/// dependency's source), docs/70 phase 3c: the package is checked against `visible` with numbered nodes, its structural
+/// renderers and covariant helpers are written (`pipeTirSource`), and it is built, so its generic functions are declarations
+/// `Tir.Mono` can instantiate in a caller and its other functions can be lowered from TIR by a target that bundles them.
+/// None when the package does not check; a function that does not build is in the result's `failed`.
+pub func pipeBundledPackageTir(
+  pkg: in String,
+  f: in SourceFile,
+  visible: in List[ImportedPackage],
+  interner: in DefPathInterner,
+  opts: in BundledTirOptions,
+): Option[TirBuild.PackageBuild] {
+  val file0 = Resolve.renumberNodeIds(f).file
+  val noIterElems: Map[String, ExternIterInfo] = newMap()
+  val tcRes = checkWithImportedPackagesForTargetIterShared(
+    file0,
+    visible,
+    opts.nativeIntrinsics,
+    opts.stringSurface,
+    noIterElems,
+    opts.externIterResolver,
+    interner
+  )
+  for d in tcRes.diagnostics {
+    if d.severity == DiagError {
+      if opts.trace {
+        Console.error(
+          opts.traceLabel + ": bundled package " + pkg + " does not check, so none of its functions can be lowered"
+        )
+      }
+      return None
+    }
+  }
+  val recheck = { f1: SourceFile ->
+    checkWithImportedPackagesForTargetIterShared(
+      f1,
+      visible,
+      opts.nativeIntrinsics,
+      opts.stringSurface,
+      noIterElems,
+      opts.externIterResolver,
+      interner
+    )
+  }
+  val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+  val pb0 = TirBuild.buildPackage(
+    TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
+    tirSrc.check.symbols,
+    tirSrc.file,
+    pkg
+  )
+  val pb = pb0.copy(
+    host = Some(
+      value = TirBuild.ShowHost(
+        file = tirSrc.file,
+        symbols = tirSrc.check.symbols,
+        recheck = recheck,
+        rebuild = { c2: CheckResult, f2: SourceFile ->
+          TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, pkg)
+        }
+      )
+    )
+  )
+  if opts.trace {
+    for failed in pb.failed {
+      if failed.messages.count > 0 {
+        Console.error(opts.traceLabel + ": bundled " + pkg + " cannot build " + failed.name + ": " + failed.messages[0])
+      }
+    }
+  }
+  Some(value = pb)
 }

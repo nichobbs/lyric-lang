@@ -130,7 +130,7 @@ check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 # What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a generic
 # function and its caller, and a function-typed parameter (D961).
-check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of a type the MSIL lowering does not cover' 'no TIR body'
+check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of type' 'no TIR body'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -147,10 +147,13 @@ check_fallbacks propagate_operand '14\nbad x\nexit 0\n' 'a return while operands
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
 check_fixture maps "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n1\nhe\nlo\ntrue\nfalse\nexit 0\n'
+# The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
+check_fixture thunks "5 of 5" 'x!\n6\nexit 0\n'
 # More `String` members, `==` on an enum of the standard library and element assignment on lists and maps (D974).
 check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\nexit 0\n'
 # `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).
-# The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks.
+# The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks; the instances of
+# `mapGet` and the others `Tir.Mono` makes lower now that `tryGetValue` does (D1144).
 check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n' 'no TIR body'
 # Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
 # The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
@@ -160,8 +163,20 @@ check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TI
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
 # slices of records and unions: the AST lowering's List<object> behind a T[]-typed signature (D1133).
 check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
+check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
-check_fixture hostcalls "6 of 6" '9\n5\nabcd\n5\nc.txt\nexit 0\n'
+check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
+# reads of static host constants and fields (D1140).
+check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
+# await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
+check_fallbacks asyncifaces 'msaved\nm4,m5\nexit 0\n' 'an async function'
+# operators on Byte (D1143).
+check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
+# tuples, destructuring let, union equality and map index reads (D1136).
+check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
+check_fixture never "3 of 3" '42\nexit 134\n'
+check_fixture implies "2 of 2" '4\n-3\nexit 134\n'
+check_fixture stringindex "2 of 2" 'e\ny\nexit 134\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).

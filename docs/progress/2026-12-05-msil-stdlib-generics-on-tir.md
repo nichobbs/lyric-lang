@@ -1,0 +1,3 @@
+# MSIL: the standard library's generic functions are TIR declarations of the bundle (docs/70 phase 3c, D1094, D1095)
+
+`Pipeline.pipeBundledPackageTir` (shared with native's `bundledTirOf`) builds a non-user package's TIR; `Msil.Bridge.msilStdlibTirBuilds` adds the generic functions of the imported standard library packages to the bundle as dependency-only builds, so `Tir.Mono` instantiates `mapKeys` and the rest like a user generic and the instance lives in the build's first package. `TFnDecl.externTarget` carries the `@externTarget` string of a body-less function for a backend that emits it as a stub.

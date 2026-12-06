@@ -1952,6 +1952,7 @@ func jvmBundleTirUnits(
   checkedArith: in Map[String, Bool],
   ownContracts: in Bool,
   rangeSubjects: in Map[String, Map[String, String]] = newMap(),
+  externAliases: in Map[String, String] = newMap(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -2003,12 +2004,19 @@ func jvmBundleTirUnits(
       pair.add(erased[erased.count - 1])
     }
     val unit = mergeInstances(pair)
+    val unitNames: Map[Int, String] = newMap()
+    for id in mapKeys(unit.names) {
+      match mapGet(unit.names, id) {
+        case Some(k) -> unitNames.add(id, TirLower.aliasExternArgs(k, externAliases))
+        case None -> ()
+      }
+    }
     val census = match mapGet(censuses, erased[i].pkg.name) { case Some(c) -> c; case None -> TirLower.newTirCensus() }
     res.add(
       erased[i].pkg.name,
       TirLower.TirUnitInput(
         pkg = unit.pkg,
-        names = unit.names,
+        names = unitNames,
         census = census,
         cases = unit.cases,
         contractsElaborated = true,
@@ -4992,7 +5000,34 @@ pub func compileProjectToJarBundledWithRestored(
   }
 
   val tirUnits: Map[String, TirLower.TirUnitInput] = if tirBuilds.count > 0 and userTirInterner.count > 0 {
-    jvmBundleTirUnits(userTirInterner[0], tirBuilds, tirCensuses, tirArith, contractsEnabled, tirRangeSubjects)
+    // The host types the program names by an alias: an instance of a generic at one is named by the alias (`keepFirst__JObj`).
+    val externAliases: Map[String, String] = newMap()
+    val aliasFiles: List[SourceFile] = newList()
+    aliasFiles.add(userFile)
+    for m in mids {
+      aliasFiles.add(m.file)
+    }
+    for af in aliasFiles {
+      for it in af.items {
+        match it.kind {
+          case IExternType(decl) -> {
+            if isNone(decl.generics) and not externAliases.containsKey(decl.clrName) {
+              externAliases.add(decl.clrName, decl.name)
+            }
+          }
+          case _ -> ()
+        }
+      }
+    }
+    jvmBundleTirUnits(
+      userTirInterner[0],
+      tirBuilds,
+      tirCensuses,
+      tirArith,
+      contractsEnabled,
+      tirRangeSubjects,
+      externAliases
+    )
   } else {
     newMap()
   }

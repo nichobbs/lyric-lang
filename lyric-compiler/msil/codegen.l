@@ -12290,7 +12290,7 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                 if not fctx.slots.containsKey(extQual) and not fctx.hoistedCellSlot.containsKey(extQual) and not fctx.captureNameToIndex.containsKey(extQual) and not hasLyricTypeCandidateInScope(cctx, fctx.pkgName, extQual) {
                   match mapGet(cctx.externTypeNames, extQual) {
                     case Some(extFqn) -> {
-                      match tryExternStaticMemberReadMsil(cctx, fctx, insns, extFqn, memberName) {
+                      match tryExternStaticMemberReadMsil(cctx, Some(value = fctx), insns, extFqn, memberName) {
                         case Some(extTy) -> return extTy
                         // #6449: a user-reachable resolution failure (typo, or a real
                         // method/overload the auto-FFI static-property/const/field probes
@@ -35562,10 +35562,7 @@ func tirTryGeneratorMsil(
         taskResultTy = { t: MsilType -> taskResultType(t) },
         emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
         emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
-        emitGetResult = { insns: List[MInsn], t: MsilType ->
-          val rt = emitGetResultCallPB(cctx, insns, t)
-          ()
-        },
+        emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
         awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
         // A generator suspends only at a `yield`; its awaits block.
         awaitUnsafe = { t: MsilType -> MPop },
@@ -37197,9 +37194,7 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   var declared = false
   for k in mapKeys(cctx.externTypeNames) {
     match mapGet(cctx.externTypeNames, k) {
-      case Some(v) -> if v == clrFqn {
-        declared = true
-      }
+      case Some(v) -> if v == clrFqn { declared = true }
       case None -> ()
     }
   }
@@ -37248,6 +37243,12 @@ func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[Ho
 /// method (its type arguments come from the arguments, `emitResolvedGenericAutoFfi`), a value-type receiver (it needs its address).
 func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
   ensureMetadataIndex(cctx)
+  if q.kind == 7 {
+    return hostStaticReadPlanMsil(cctx, q)
+  }
+  if q.kind == 8 {
+    return hostFieldReadPlanMsil(cctx, q)
+  }
   val argSigs: List[Mdr.SigType] = newList()
   for t in q.argTys {
     match argTyToSig(t) {
@@ -37258,6 +37259,9 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
   val resolveName = if q.kind == 2 { ".ctor" } else if q.kind == 3 or q.kind == 4 { "get_" + q.name } else { q.name }
   if q.kind == 0 and q.name == "new" {
     return None
+  }
+  if q.kind == 5 or q.kind == 6 {
+    return hostSetterPlanMsil(cctx, q)
   }
   match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs) {
     case None -> None
@@ -37285,6 +37289,98 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
           case None -> return None
         }
         planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, false)
+      }
+    }
+  }
+}
+
+/// The plan of a read of a static host member that is no method call (`q.kind` 7): a property getter, a literal constant or a
+/// static field, resolved by the code the AST lowering reads `Alias.Member` with (`tryExternStaticMemberReadMsil`).  A `Char`
+/// result is declined (its surrogate guard needs a function context).
+func hostStaticReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  val tail: List[MInsn] = newList()
+  val noFctx: Option[FuncCtx] = None
+  match tryExternStaticMemberReadMsil(cctx, noFctx, tail, q.clrFqn, q.name) {
+    case Some(rt) -> {
+      val noCoercions: List[List[MInsn]] = newList()
+      hostCallPlanOf(noFctx, noCoercions, tail, rt)
+    }
+    case None -> None
+  }
+}
+
+/// The plan of a read of a public instance field of a host type (`q.kind` 8), the receiver on the stack: an `ldfld` of a
+/// MemberRef whose signature is the field's own type, read from the host's metadata.  The AST lowering reads instance members
+/// through their getters only; a field read there fails the build, so this is the one resolution.
+func hostFieldReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  var asmPathV = ""
+  match Mdr.assemblyForType(cctx.metadataTypeIndex, q.clrFqn) {
+    case Some(asmName) -> match mapGet(cctx.metadataPathIndex, asmName) {
+      case Some(p) -> {
+        asmPathV = p
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  if asmPathV.length == 0 {
+    return None
+  }
+  match Mdr.findFieldExtern(asmPathV, q.clrFqn, q.name) {
+    case None -> None
+    case Some(fi) -> {
+      if fi.isStatic or fi.isLiteral {
+        return None
+      }
+      match resolvedSigToMsil(cctx, fi.fieldType) {
+        case None -> None
+        case Some(fty) -> {
+          val asmName = assemblyForTypeMsil(cctx, q.clrFqn)
+          val tRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
+          val fldSig = buildFieldSigWithCtx(fty, cctx.lctx)
+          val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, q.name, "autoffi_ifld_" + q.clrFqn + "." + q.name, fldSig)
+          val tail: List[MInsn] = newList()
+          tail.add(MLdfld(fieldToken = 0x0A000000 + frRow))
+          val noCoercions: List[List[MInsn]] = newList()
+          val noFctx: Option[FuncCtx] = None
+          hostCallPlanOf(noFctx, noCoercions, tail, widenNarrowPrimResult(tail, fty))
+        }
+      }
+    }
+  }
+}
+
+/// The plan of an assignment to a host property (`q.kind` 5, an instance property, 6, a static one): the setter is resolved
+/// against the property's own type read off its getter, as the AST lowering resolves it (`resolveExternSetterMsil`).
+func hostSetterPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  if q.argTys.count != 1 {
+    return None
+  }
+  val noArgs: List[Mdr.SigType] = newList()
+  var getterOpt: Option[Mdr.ResolvedExtern] = None
+  match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, "get_" + q.name, noArgs) {
+    case Some(gp) -> {
+      if gp.sig.isStatic == (q.kind == 6) {
+        getterOpt = Some(value = gp)
+      }
+    }
+    case None -> ()
+  }
+  match resolveExternSetterMsil(cctx, q.clrFqn, q.name, getterOpt, q.argTys[0]) {
+    case None -> None
+    case Some(sp) -> {
+      if sp.sig.isStatic != (q.kind == 6) {
+        return None
+      }
+      if q.kind == 5 {
+        match q.recvTy {
+          case Some(rt) -> if isValueTypeReceiverMsil(rt) { return None }
+          case None -> return None
+        }
+      }
+      match externSetterPlanMsil(cctx, sp, q.clrFqn, q.name, q.argTys[0]) {
+        case Ok(plan) -> Some(value = plan)
+        case Err(_) -> None
       }
     }
   }
@@ -37771,6 +37867,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           ilistCast = cctx.tokIListCast,
           icollGetCount = cctx.tokICollGetCount,
           ilistGetItem = cctx.tokIListGetItem,
+          ilistClear = cctx.tokIListClear,
+          stringGetChars = cctx.tokStringGetChars,
+          indexOorCtor = systemExcCtorTokenMsil(cctx, "IndexOutOfRangeException"),
+          surrogateIndexMsg = stringIndexSurrogateMessage(),
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
           actionInvoke = actionInvokeTokensMsil(cctx),
@@ -37905,7 +38005,16 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                                 )
                                 case None -> TirLower.ExNone
                               }
-                              case None -> TirLower.ExNone
+                              // A restored package's literal constant is registered under `Package.NAME` (D1136).
+                              case None -> match mapGet(cctx.constValues, staticKey) {
+                                case Some(v) -> TirLower.ExGlobal(
+                                  inlined = v,
+                                  isInlined = true,
+                                  token = 0,
+                                  ty = constValueTypeMsil(cctx, staticKey)
+                                )
+                                case None -> TirLower.ExNone
+                              }
                             }
                           }
                         }
@@ -38123,6 +38232,32 @@ func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
           }
         }
         tryCount = tryCount + 1
+      }
+      // A method of a restored interface is registered under `<package>.<Interface>/<name>` with no parameter count
+      // (`registerRestoredIfaceMethod`); its parameters are the `#<i>` entries, counted here (D1141).
+      if found.count == 0 {
+        val reg = mn.pkg + "." + mn.owner + "/" + mn.name
+        match mapGet(cctx.methodTokens, reg) {
+          case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+            case Some(rt) -> {
+              val mps: List[MsilType] = newList()
+              var more = true
+              while more {
+                match mapGet(cctx.methodParamTypes, reg + "#" + toString(mps.count)) {
+                  case Some(pt) -> mps.add(pt)
+                  case None -> {
+                    more = false
+                  }
+                }
+              }
+              if mps.count == mn.arity or mps.count == mn.arity - 1 {
+                found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
       }
       if found.count == 1 {
         TirLower.ExCallee(target = found[0])
@@ -47685,7 +47820,7 @@ func emitExternConstMsil(
 // none of the three; the caller decides how loud to fail.
 func tryExternStaticMemberReadMsil(
   cctx: in CodegenCtx,
-  fctx: in FuncCtx,
+  fctxOpt: in Option[FuncCtx],
   insns: in List[MInsn],
   clrFqn: in String,
   memberName: in String,
@@ -47699,7 +47834,7 @@ func tryExternStaticMemberReadMsil(
         val emptyTys: List[MsilType] = newList()
         val noFctx: Option[FuncCtx] = None
         match emitResolvedAutoFfi(cctx, noFctx, insns, gp.assemblyName, gp.declaringFqn, "get_" + memberName, "get_" + memberName, emptyBufs, emptyTys, gp.sig) {
-          case Some(rt) -> return Some(value = guardAutoFfiCharResultMsil(cctx, Some(value = fctx), insns, rt))
+          case Some(rt) -> return Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, rt))
           case None -> ()
         }
       }
@@ -47738,7 +47873,7 @@ func tryExternStaticMemberReadMsil(
       return Some(
         value = guardAutoFfiCharResultMsil(
           cctx,
-          Some(value = fctx),
+          fctxOpt,
           insns,
           emitExternConstMsil(cctx, insns, asmPathV, clrFqn, cv)
         )
@@ -47760,7 +47895,7 @@ func tryExternStaticMemberReadMsil(
             val fldSig = buildFieldSigWithCtx(fty, cctx.lctx)
             val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, memberName, "autoffi_fld_" + clrFqn + "." + memberName, fldSig)
             insns.add(MLdsfld(fieldToken = 0x0A000000 + frRow))
-            return Some(value = guardAutoFfiCharResultMsil(cctx, Some(value = fctx), insns, widenNarrowPrimResult(insns, fty)))
+            return Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, fty)))
           }
           case None -> ()
         }
@@ -47931,9 +48066,28 @@ func emitExternSetterCallMsil(
   valueInsns: in List[MInsn],
   valueTy: in MsilType,
 ): Unit {
+  match externSetterPlanMsil(cctx, setter, clrFqn, memberName, valueTy) {
+    case Err(msg) -> panic(msg)
+    case Ok(plan) -> {
+      appendInsnsMsil(insns, valueInsns)
+      appendInsnsMsil(insns, plan.coercions[0])
+      appendInsnsMsil(insns, plan.tail)
+    }
+  }
+}
+
+// The plan of a property assignment through the resolved `set_<Member>`: the coercion of the assigned value to the setter's
+// parameter, and the call.  Err carries the diagnostic the AST lowering panics with; the TIR lowering falls back on it.
+func externSetterPlanMsil(
+  cctx: in CodegenCtx,
+  setter: in Mdr.ResolvedExtern,
+  clrFqn: in String,
+  memberName: in String,
+  valueTy: in MsilType,
+): Result[HostCallPlan, String] {
   if setter.sig.paramTypes.count != 1 {
-    panic(
-      "Msil.Codegen: 'set_" + memberName + "' on '" + clrFqn +
+    return Err(
+      error = "Msil.Codegen: 'set_" + memberName + "' on '" + clrFqn +
         "' does not take exactly one parameter; cannot emit a property assignment."
     )
   }
@@ -47943,8 +48097,8 @@ func emitExternSetterCallMsil(
     case Some(pm) -> {
       paramMsilV = pm
     }
-    case None -> panic(
-      "Msil.Codegen: the parameter type of 'set_" + memberName + "' on '" + clrFqn +
+    case None -> return Err(
+      error = "Msil.Codegen: the parameter type of 'set_" + memberName + "' on '" + clrFqn +
         "' cannot be expressed by the auto-FFI emitter; declare an @externTarget wrapper instead."
     )
   }
@@ -47953,13 +48107,11 @@ func emitExternSetterCallMsil(
     case Some(c) -> {
       coercionV = c
     }
-    case None -> panic(
-      "Msil.Codegen: cannot adapt a value of the assigned type to '" + clrFqn + ".set_" + memberName +
+    case None -> return Err(
+      error = "Msil.Codegen: cannot adapt a value of the assigned type to '" + clrFqn + ".set_" + memberName +
         "''s parameter type; declare an @externTarget wrapper instead."
     )
   }
-  appendInsnsMsil(insns, valueInsns)
-  appendInsnsMsil(insns, coercionV)
   // Parent the MemberRef on the DECLARING type (== clrFqn unless the setter
   // was inherited and the Extends walk found it on a base type, #5562).
   val tRefRow = internExternTypeRefMsil(cctx, setter.assemblyName, setter.declaringFqn)
@@ -47970,11 +48122,15 @@ func emitExternSetterCallMsil(
     "_" +
     msilTypeKeyStr(paramMsilV)
   val mrRow = ctxAddMemberRef(cctx.lctx, tRefRow, "set_" + memberName, sigKey, sig)
+  val tail: List[MInsn] = newList()
   if setter.sig.isStatic {
-    insns.add(MCall(methodToken = 0x0A000000 + mrRow))
+    tail.add(MCall(methodToken = 0x0A000000 + mrRow))
   } else {
-    insns.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
+    tail.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
   }
+  val coercions: List[List[MInsn]] = newList()
+  coercions.add(coercionV)
+  Ok(value = HostCallPlan(coercions = coercions, tail = tail, ret = MVoid))
 }
 
 // Emit `Alias.Prop op= value` — a STATIC extern property assignment.  For a
@@ -52667,6 +52823,8 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
 pub record StdlibPkg {
   name: String
   items: List[Item]
+  /// The package's whole parsed file, private functions and all: what its TIR is built from (docs/70 phase 3c, D1094).
+  file: SourceFile
   /// Dotted names of the packages this stdlib package itself imports.  Threaded
   /// into `ImportedPackage.imports` so the package's own signatures resolve a
   /// same-named sibling type through its declared imports (tier 2) instead of

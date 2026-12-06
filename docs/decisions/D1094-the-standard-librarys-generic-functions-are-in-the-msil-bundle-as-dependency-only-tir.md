@@ -1,0 +1,9 @@
+# D1094 - The standard library's generic functions are in the MSIL bundle as dependency-only TIR
+
+**Status:** shipped
+
+The MSIL bundle's `Tir.Mono` run read only the user packages' TIR, so a call of a generic function of the standard library (`mapKeys`, `mapValues`, `mapSize`, 185 calls in the compiler and stdlib closure) had no declaration to instantiate: the caller fell back ("a call of a generic function") and the monomorphised copy the AST path writes (`mapKeys__String__String`) was an AST-only function ("no TIR body").
+
+`Lyric.Pipeline.pipeBundledPackageTir` checks a package of the bundle that is not a user package against the packages it can see, writes its structural renderers and covariant helpers, and builds it: the path native's `bundledTirOf` took, now one function with the target's checker settings in `BundledTirOptions` (native passes its own and builds the same TIR as before). `Msil.Bridge.msilStdlibTirBuilds` builds, for the standard library packages the user packages import (transitively) that declare a generic function with a body, those declarations only and passes them to `msilBundleTir` as dependency builds: they feed `Tir.Mono` (and the passes before it) but get no unit and no instances of their own, because the package is compiled into `Lyric.Stdlib.dll`. A package's other functions are left out, as they would only be roots making instances nobody here calls, and so are generic functions with no body (`@externTarget`), which the lowering calls through the erased member as before.
+
+An instance of a generic a dependency declares lives in the `__TirInstances` class of the build's first package (D975, D1001), as the AST monomorphiser's copy lives in the package that needs it. Both the single-file and the project path do it. The instance bodies still fall back where the lowering lacks something (a `for` over a host collection, a module value of another package): the lowering's to close, no longer the missing declaration.
