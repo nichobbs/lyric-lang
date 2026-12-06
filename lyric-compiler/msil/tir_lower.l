@@ -945,6 +945,8 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         } else {
           // A generic host class (`ConcurrentDictionary`2` over its arguments) is `object` where the AST lowering holds a value
           // of it, its type arguments erased (D1166); a host struct keeps its own type and has none here.
+          // The counterpart guard is `externHasTypedCollectionMsil` (codegen.l): an instance whose signature is a `List` or
+          // `Dictionary` host type, which the AST erases differently, is refused.
           match env.hostTy(host.name) {
             case Some(MClassRef(_, _)) -> Some(value = MObject)
             case _ -> None
