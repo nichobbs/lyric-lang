@@ -123,6 +123,7 @@ func readClauses(r: in IfaceReader, it: in DefPathInterner, paramCount: in Int):
 pub func putContracts(w: in IfaceWriter, it: in DefPathInterner, c: in IfContracts) {
   putU(w, c.paramLocals.count)
   putBool(w, c.complete)
+  putBool(w, c.postComplete)
   putEntries(w, it, c.entries)
   putClauses(w, it, c.paramLocals, c.pre)
   putClauses(w, it, c.paramLocals, c.post)
@@ -136,6 +137,7 @@ pub func readContracts(r: in IfaceReader, it: in DefPathInterner): IfContracts {
     readFail(r, "parameter count " + toString(paramCount) + " is out of range")
   }
   val complete = readBool(r)
+  val postComplete = readBool(r)
   val entries = readEntries(r, it)
   val pre = readClauses(r, it, paramCount)
   val post = readClauses(r, it, paramCount)
@@ -145,7 +147,14 @@ pub func readContracts(r: in IfaceReader, it: in DefPathInterner): IfContracts {
     slots.add(k)
     k = k + 1
   }
-  IfContracts(paramLocals = slots, pre = pre, post = post, complete = complete, entries = entries)
+  IfContracts(
+    paramLocals = slots,
+    pre = pre,
+    post = post,
+    complete = complete,
+    postComplete = postComplete,
+    entries = entries
+  )
 }
 
 /// The contract recorded for the function declared at the DefPath key `fnKey` in `i`.
