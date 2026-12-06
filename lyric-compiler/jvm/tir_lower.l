@@ -935,6 +935,45 @@ func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
+/// A named distinct or range type (`type Age = Int range 0 ..= 150`, `type Cents = Long`): a wrapper class with a private `$value`
+/// field behind a `$value()` accessor and the static `from` and `tryFrom` that check the range (`Jvm.Lowering.lowerDistinctType`).
+record DistinctRep {
+  cls: String
+  under: JvmType
+  underTy: Ty
+}
+
+/// The wrapper class and the underlying type of the distinct type `sym`; None for any other type.  The builder records a distinct
+/// type's underlying type on its entry (`ty`), which no other type does.
+func distinctRepOf(env: in TirLowerEnv, sym: in SymbolId): Option[DistinctRep] {
+  match mapGet(env.entries, sym.id) {
+    case None -> None
+    case Some(en) -> {
+      val isType = match en.kind { case TSkType -> true; case _ -> false }
+      if not isType or en.isRecord {
+        return None
+      }
+      val underTy = match en.ty { case Some(u) -> u; case None -> return None }
+      val under = match jvmTyOf(env, underTy) { case Some(t) -> t; case None -> return None }
+      match keyOfSym(env, sym) {
+        case None -> None
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> None
+          case Some(sep) -> {
+            val name = Str.substring(key, sep + 2)
+            if Str.contains(name, "::") {
+              return None
+            }
+            Some(
+              value = DistinctRep(cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name, under = under, underTy = underTy)
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
 /// The JVM class of an opaque type, `Pkg/Name`, when the code generator emits one.  An opaque type is a value of its class
 /// wherever it appears (a local, a parameter, a result); its fields are private behind `$name` accessors, so a construction
 /// or a field access still falls back (`recordClassOf` does not name it).
@@ -1108,7 +1147,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
             case None -> if args.count == 0 {
               match opaqueClassOf(env, sym) {
                 case Some(cls) -> Some(value = JRef(className = cls))
-                case None -> None
+                case None -> match distinctRepOf(env, sym) {
+                  case Some(d) -> Some(value = JRef(className = d.cls))
+                  case None -> None
+                }
               }
             } else {
               None
@@ -2083,6 +2125,35 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     return
   }
   match op {
+    // `T.tryFrom(x)` on a distinct or range type `T`: the wrapper class's static `tryFrom`, which answers `Ok(T)` or `Err(message)`.
+    case IoTryFrom -> {
+      val target = match e.ty {
+        case TNamed(_, rargs) -> if rargs.count == 2 { rargs[0] } else { fail(c, "a malformed tryFrom"); return }
+        case _ -> {
+          fail(c, "a malformed tryFrom")
+          return
+        }
+      }
+      val rep = match target {
+        case TNamed(dsym, _) -> match distinctRepOf(c.env, dsym) {
+          case Some(d) -> d
+          case None -> {
+            fail(c, "tryFrom of " + showTy(c.env, target))
+            return
+          }
+        }
+        case _ -> {
+          fail(c, "tryFrom of " + showTy(c.env, target))
+          return
+        }
+      }
+      if vals.count != 1 {
+        fail(c, "a malformed tryFrom")
+        return
+      }
+      lowerExpr(c, vals[0])
+      emit(c, LInvokestatic(owner = rep.cls, name = "tryFrom", params = [rep.under], ret = JRef(className = "Std/Core/Result")))
+    }
     case IoNot -> {
       if vals.count != 1 {
         fail(c, "a malformed not")
@@ -2253,7 +2324,15 @@ func scalarRepresentation(t: in Ty): Ty {
 
 /// `toString(v)` of a scalar or a `String`: the unsigned, `Byte` and floating forms the language prints, else
 /// `String.valueOf`.
-func lowerToStringValue(c: in LCtx, v: in TExpr): Unit {
+func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
+  // A distinct value renders as its underlying value (docs/01 section 2.3): unwrapped, then as that scalar or string.
+  val v = match v0.ty {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> TExpr(id = v0.id, ty = d.underTy, span = v0.span, kind = XConvert(kind = CvUnwrapDistinct(sym = sym), inner = v0))
+      case None -> v0
+    }
+    case _ -> v0
+  }
   val ut = scalarRepresentation(v.ty)
   if isStringTy(ut) {
     lowerExpr(c, v)
@@ -6528,6 +6607,20 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvRangeCheck -> lowerRangeCheck(c, e, inner)
     case CvUnrefine -> lowerExpr(c, inner)
     case CvReinterpret -> lowerExpr(c, inner)
+    case CvWrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> {
+        lowerExpr(c, inner)
+        emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+      }
+      case None -> fail(c, "a conversion to the distinct type " + showTy(c.env, e.ty))
+    }
+    case CvUnwrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> {
+        lowerExpr(c, inner)
+        emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      }
+      case None -> fail(c, "a conversion from the distinct type " + showTy(c.env, inner.ty))
+    }
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
