@@ -897,3 +897,15 @@ test "auto-FFI passes a scalar static char field through the boundary check (#82
   assertEqualInt(JCharacter.MAX_VALUE.toInt(), 65535, "Character.MAX_VALUE")
   assertEqualInt(JCharacter.MIN_VALUE.toInt(), 0, "Character.MIN_VALUE")
 }
+
+extern type JStringReader = "java.io.StringReader"
+
+extern type JStreamTokenizer = "java.io.StreamTokenizer"
+
+test "a public instance field of a JDK class is written and read through the extern type (host field set)" {
+  val tk = JStreamTokenizer.new(JStringReader.new("a"))
+  tk.ttype = 7
+  assertEqualInt(tk.ttype, 7, "the field holds what was written")
+  tk.ttype = 3
+  assertEqualInt(tk.ttype, 3, "and is written again")
+}
