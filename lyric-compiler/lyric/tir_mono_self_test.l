@@ -1056,14 +1056,14 @@ func noteArrayCopy(n: in List[Int], e: in TExpr): TExpr {
   e
 }
 
-val genericArrayStoreSrc: String = "package App\nrecord Cell[T] {\n  v: T\n}\nfunc put[T](o: out T, v: in T) {\n  o = v\n}\nfunc first[T](c: in Cell[T]): T {\n  c.v\n}\nfunc main(): Int {\n  val src: array[3, Int] = [1, 2, 3]\n  var dst: array[3, Int]\n  put(dst, src)\n  var n = 0\n  put(n, 5)\n  val cell = Cell(v = src)\n  val got = first(cell)\n  n + got[0]\n}\n"
+val genericArrayStoreSrc: String = "package App\nrecord Cell[T] {\n  v: T\n}\nfunc put[T](o: out T, v: in T) {\n  o = v\n}\nfunc first[T](c: in Cell[T]): T {\n  c.v\n}\nfunc pick[T](c: in Bool, a: in T, b: in T): T {\n  if c { a } else { b }\n}\nfunc main(): Int {\n  val src: array[3, Int] = [1, 2, 3]\n  var dst: array[3, Int]\n  put(dst, src)\n  var n = 0\n  put(n, 5)\n  val cell = Cell(v = src)\n  val got = first(cell)\n  val other: array[3, Int] = [4, 5, 6]\n  val chosen = pick(true, src, other)\n  n + got[0] + chosen[0]\n}\n"
 
 test "a value of a parameter type stored at an array instance is copied, and a scalar instance is not (D1152)" {
   val m = monoOf(genericArrayStoreSrc)
   assertEqualInt(m.built, m.total, "every body builds")
   assertEqualInt(m.diagnostics, 0, "the program checks")
   // put at array[3, Int] stores a read of `v`, and first at array[3, Int] returns a read of a field: one copy each.  put at Int adds none.
-  assertEqualInt(countArrayCopies(m), 2, "one copy for the store and one for the returned field")
+  assertEqualInt(countArrayCopies(m), 4, "one copy for the store, one for the returned field and one for each branch of the if")
   val v = verifyMonoBundle(m.r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
