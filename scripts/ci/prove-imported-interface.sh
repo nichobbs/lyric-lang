@@ -25,6 +25,7 @@ fi
 work="$(mktemp -d)"
 out="$work/out"
 err="$work/err"
+# KEEP_WORK=1 leaves the temporary work directory in place, to debug a failing case.
 [ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$work"' EXIT
 
 fail() {
