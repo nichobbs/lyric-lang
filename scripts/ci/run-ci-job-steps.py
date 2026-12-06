@@ -9,9 +9,9 @@ last finished step.
 
   run-ci-job-steps.py <job> <on|off> <out-dir> [--only-jvm]
 
-`on` sets LYRIC_JVM_VIA_TIR=1 and LYRIC_JVM_TIR_CENSUS_FILE=<out>/census.tsv (each build
-writes census.tsv.<millis>.<tag>, which jvm-fallback-census.sh reads); `off` is the
-baseline run to diff the per-step results against.  `--only-jvm` keeps the steps whose script mentions jvm.
+`on` runs the default (the TIR lowering, D1123) with LYRIC_JVM_TIR_CENSUS_FILE=<out>/census.tsv (each build
+writes census.tsv.<millis>.<tag>, which jvm-fallback-census.sh reads); `off` sets LYRIC_JVM_VIA_TIR=0, the AST
+baseline to diff the per-step results against.  `--only-jvm` keeps the steps whose script mentions jvm.
 Steps with a `${{ }}` expression in their `env:` skip that variable.  Needs PyYAML.
 """
 import os
@@ -41,8 +41,10 @@ def main() -> int:
     env.setdefault("BUILD_CONFIG", (doc.get("env") or {}).get("BUILD_CONFIG", "Release"))
     env.setdefault("GITHUB_STEP_SUMMARY", "/dev/null")
     if mode == "on":
-        env["LYRIC_JVM_VIA_TIR"] = "1"
+        env.pop("LYRIC_JVM_VIA_TIR", None)
         env["LYRIC_JVM_TIR_CENSUS_FILE"] = os.path.abspath(f"{out}/census.tsv")
+    else:
+        env["LYRIC_JVM_VIA_TIR"] = "0"
     failed = 0
     for i, step in enumerate(steps):
         mark = f"{out}/done.{i:03d}"

@@ -4001,7 +4001,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    env: {LYRIC_JVM_VIA_TIR: '1', LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
+    env: {LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
     # has_jvm_changes (not has_core_changes): this job,
     # compiler-self-tests-jvm-b and -c are the JVM-specific compiler
     # self-test suite, and -c also carries the only JVM-kernel
@@ -5564,7 +5564,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    env: {LYRIC_JVM_VIA_TIR: '1', LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
+    env: {LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
     # Second half of the JVM self-test suite, split from
     # compiler-self-tests-jvm at its batch-2 barrier so the two halves run
     # on separate runners (each ~5 min instead of ~10 min in one job).
@@ -6470,7 +6470,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    env: {LYRIC_JVM_VIA_TIR: '1', LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
+    env: {LYRIC_JVM_TIR_CENSUS_FILE: /tmp/jvm-tir-census.tsv}
     # The heavy ecosystem and library JVM suites (the web smoke, the
     # UI suites), split from
     # compiler-self-tests-jvm-b's last batch, where running them together
