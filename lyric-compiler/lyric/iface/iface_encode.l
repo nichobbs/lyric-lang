@@ -269,6 +269,52 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
   }
 }
 
+func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
+  putU(w, a.position)
+  putU(
+    w,
+    (if a.isRef { 1 } else { 0 }) + (if a.isForeign { 2 } else { 0 }) + (if a.sendable { 4 } else { 0 }) +
+      (if a.isIo { 8 } else { 0 }) +
+      (if a.inBody { 16 } else { 0 }) +
+      (if a.clrQuoted { 32 } else { 0 }) +
+      (if a.arityAppended { 64 } else { 0 })
+  )
+  putStrList(w, a.derives)
+  putStr(w, a.externTarget)
+  putStr(w, a.externHint)
+  putStr(w, a.declName)
+  putStr(w, a.symbol)
+}
+
+func readAttrs(r: in IfaceReader): IfAttrs {
+  if r.version < 10 {
+    return notCarriedAttrs()
+  }
+  val position = readU(r)
+  val flags = readU(r)
+  val derives = readStrList(r)
+  val externTarget = readStr(r)
+  val externHint = readStr(r)
+  val declName = readStr(r)
+  val symbol = readStr(r)
+  IfAttrs(
+    carried = true,
+    position = position,
+    isRef = flags.and(1) != 0,
+    isForeign = flags.and(2) != 0,
+    derives = derives,
+    sendable = flags.and(4) != 0,
+    isIo = flags.and(8) != 0,
+    inBody = flags.and(16) != 0,
+    externTarget = externTarget,
+    externHint = externHint,
+    declName = declName,
+    clrQuoted = flags.and(32) != 0,
+    arityAppended = flags.and(64) != 0,
+    symbol = symbol
+  )
+}
+
 /// A function's verification level, proof status and contract (format version 9); nothing for another kind.
 func putFuncExtras(w: in IfaceWriter, it: in DefPathInterner, d: in IfDecl) {
   match d.detail {
@@ -358,6 +404,9 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
     if w.version >= 9 {
       putFuncExtras(w, it, d)
     }
+    if w.version >= 10 {
+      putAttrs(w, d.attrs)
+    }
   }
   if w.err.length > 0 {
     Err(error = w.err)
@@ -423,7 +472,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     val kindCode = readU(r)
     val visCode = readU(r)
     val detail = readDetail(r, it)
-    val extras = readFuncExtras(r, it, detail)
+    val extras0 = readFuncExtras(r, it, detail)
+    val extras = extras0.copy(attrs = readAttrs(r))
     if not r.failed {
       match ifKindOfCode(kindCode) {
         case None -> readFail(r, "unknown declaration kind " + toString(kindCode))
