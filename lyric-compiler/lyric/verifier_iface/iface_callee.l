@@ -17,7 +17,8 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir as TirT
 import Lyric.Iface
-import Lyric.ModeChecker.{ImportedMeta, ImportedFnMeta}
+import Lyric.ModeChecker.{ImportedMeta, ImportedFnMeta, VerificationLevel, VLRuntimeChecked, VLProofRequired, VLProofRequiredUnsafe, VLProofRequiredChecked, VLAxiom, vlDominates, vlDisplay, vlIsProofRequired}
+import Lyric.Tir.Walk
 
 /// A function's name and how many parameters it declares.
 pub record IfaceFnArity {
@@ -506,4 +507,161 @@ pub func importedMetasOfBytes(names: in List[String], ifaces: in Map[String, sli
     }
   }
   metas
+}
+
+// ── Calls through the typed IR (docs/70 §10.3, D1185) ────────────────────────
+/// The package a DefPath key (`Pkg::segments`) names.
+func keyPackageOf(key: in String): String {
+  var i = 0
+  while i + 1 < key.length {
+    if key.substring(i, 2) == "::" {
+      return key.substring(0, i)
+    }
+    i = i + 1
+  }
+  ""
+}
+
+/// The name a DefPath key declares, without its package or its signature.
+func keyDisplayName(key: in String): String {
+  var start = 0
+  var i = 0
+  while i + 1 < key.length {
+    if key.substring(i, 2) == "::" {
+      start = i + 2
+    }
+    i = i + 1
+  }
+  var name = key.substring(start, key.length - start)
+  var j = 0
+  while j < name.length {
+    if name.substring(j, 1) == "(" {
+      name = name.substring(0, j)
+      j = name.length
+    }
+    j = j + 1
+  }
+  name
+}
+
+func levelOfIfVerif(v: in IfVerif): VerificationLevel {
+  match v {
+    case IfRuntimeChecked -> VLRuntimeChecked
+    case IfProofRequired -> VLProofRequired
+    case IfProofRequiredUnsafe -> VLProofRequiredUnsafe
+    case IfProofRequiredChecked -> VLProofRequiredChecked
+    case IfAxiom -> VLAxiom
+  }
+}
+
+/// A call of a declaration of another package: its DefPath key and where the call is.
+record CrossCall {
+  key: String
+  span: Span
+}
+
+/// The calls the body of `fn` makes to a declaration of a package other than `ownPkg`.  A call through an
+/// interface is the interface method's.
+func crossCallsOf(fn: in TFnDecl, ownPkg: in String, it: in DefPathInterner): List[CrossCall] {
+  val found: List[CrossCall] = newList()
+  val body = match fn.body { case Some(b) -> b; case None -> return found }
+  val note = { sym: SymbolId, span: Span ->
+    match defPathKeyOf(it, sym) {
+      case Some(key) -> {
+        val pkg = keyPackageOf(key)
+        if pkg != "" and pkg != ownPkg {
+          found.add(CrossCall(key = key, span = span))
+        }
+      }
+      case None -> ()
+    }
+  }
+  val w = newWalker(
+    { x: TExpr ->
+      match x.kind {
+        case XCall(callee, _) -> match callee {
+          case Direct(sym, _) -> note(sym, x.span)
+          case Interface(_, _, method, _) -> note(method, x.span)
+          case _ -> ()
+        }
+        case _ -> ()
+      }
+      None
+    },
+    { x: TExpr -> x }
+  )
+  val _ = walkExpr(w, body)
+  found
+}
+
+/// V0002 for the calls a `@proof_required` function of the package `ownPkg` makes, in its built bodies `funcs`, to a
+/// function of another package whose interface is in `ifaces` (the interfaces a build holds, by package name): the callee
+/// the checker resolved, so a method call through a value and a function reached any other way are found as well as a
+/// qualified name.  A callee that is not `@axiom`, `@pure` or at a level that dominates the caller's is refused.
+/// `callerLevels` names the level of each function of the file by name; a function it does not name has `fileLevel`.
+pub func crossPackageDiagnostics(
+  funcs: in List[TFnDecl],
+  ownPkg: in String,
+  it: in DefPathInterner,
+  ifaces: in Map[String, slice[Byte]],
+  callerLevels: in Map[String, VerificationLevel],
+  fileLevel: in VerificationLevel,
+): List[Diagnostic] {
+  val diags: List[Diagnostic] = newList()
+  val decoded: Map[String, Option[Iface]] = newMap()
+  for fn in funcs {
+    val callerKey = match defPathKeyOf(it, fn.sym) { case Some(k) -> k; case None -> "" }
+    val callerName = keyDisplayName(callerKey)
+    val callerLevel = match mapGet(callerLevels, callerName) { case Some(l) -> l; case None -> fileLevel }
+    if not vlIsProofRequired(callerLevel) {
+      continue
+    }
+    for cc in crossCallsOf(fn, ownPkg, it) {
+      val calleeKey = cc.key
+      val span = cc.span
+      val pkg = keyPackageOf(calleeKey)
+      if not decoded.containsKey(pkg) {
+        val parsed: Option[Iface] = match mapGet(ifaces, pkg) {
+          case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+            case Ok(i) -> Some(value = i)
+            case Err(_) -> None
+          }
+          case None -> None
+        }
+        decoded.add(pkg, parsed)
+      }
+      val known: Option[Iface] = match mapGet(decoded, pkg) {
+        case Some(o) -> o
+        case None -> None
+      }
+      match known {
+        case Some(iface) -> {
+          for d in iface.decls {
+            if defPathKey(d.path) == calleeKey {
+              match d.detail {
+                case IfDFunc(_, _, _, _, _, isPure, _) -> {
+                  val level = levelOfIfVerif(d.level)
+                  if not (isPure or vlDominates(level, callerLevel)) {
+                    diags.add(
+                      errorDiagnostic(
+                        "V0002",
+                        "proof-required function '" + callerName + "' may not call '" + pkg + "." + keyDisplayName(calleeKey) +
+                          "' (" +
+                          vlDisplay(level) +
+                          "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
+                        span
+                      )
+                    )
+                  }
+                }
+                case _ -> ()
+              }
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  diags
 }

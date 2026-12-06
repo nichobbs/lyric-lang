@@ -60,7 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
-import Lyric.VerifierIface.{importedMetasOfBytes}
+import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -3009,6 +3009,9 @@ pub func pipeCheckFront(
   if verifyIr and errorCount(tcRes.diagnostics) == 0 {
     pipeReportTirCensus(opts.pkgLabel, file0, tcRes, opts.depDefaults)
   }
+  // V0002 found on the typed IR (D1185): the calls the checker resolved to a function of a dependency, whatever they were
+  // written as; reported with the mode check's diagnostics, below.
+  val tirCallDiags: List[Diagnostic] = newList()
   if errorCount(tcRes.diagnostics) == 0 {
     // The TIR gate (docs/70 §12.2, D347): every function body builds as TIR and the verifier accepts it.
     val recheck = { f1: SourceFile ->
@@ -3043,6 +3046,26 @@ pub func pipeCheckFront(
     )
     if opts.wantTir {
       opts.tirOut.add(pb)
+    }
+    val fileLevel0 = levelOfFile(file0, newList())
+    if vlIsProofRequired(fileLevel0) and opts.depDefaults.ifaces.count > 0 {
+      val callerLevels: Map[String, VerificationLevel] = newMap()
+      for item in file0.items {
+        match item.kind {
+          case IFunc(fn) -> callerLevels.add(fn.name, levelOfFunction(fileLevel0, fn))
+          case _ -> ()
+        }
+      }
+      for dg in crossPackageDiagnostics(
+        pb.pkg.funcs,
+        modulePathJoin(file0.packageDecl.path.segments),
+        tirSrc.check.symbols.interner,
+        opts.depDefaults.ifaces,
+        callerLevels,
+        fileLevel0
+      ) {
+        tirCallDiags.add(dg)
+      }
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
@@ -3262,7 +3285,21 @@ pub func pipeCheckFront(
     importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
     pipeImportedModeItems(checked, importedPkgs)
   )
-  if gateTo(sink, opts.pkgLabel, opts.filePaths, mcRes.diagnostics) {
+  // A call the mode check's name-based pass already refused is not reported twice.
+  val modeDiags: List[Diagnostic] = newList()
+  val refusedAt: Map[String, Bool] = newMap()
+  for d in mcRes.diagnostics {
+    modeDiags.add(d)
+    if d.code == "V0002" {
+      refusedAt.add(toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column), true)
+    }
+  }
+  for d in tirCallDiags {
+    if not refusedAt.containsKey(toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column)) {
+      modeDiags.add(d)
+    }
+  }
+  if gateTo(sink, opts.pkgLabel, opts.filePaths, modeDiags) {
     return None
   }
 
