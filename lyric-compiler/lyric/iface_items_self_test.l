@@ -84,6 +84,13 @@ test "interfaces and bounds" {
   )
 }
 
+test "impls of public types are items of the interface" {
+  same(
+    "package P\n\npub interface Show {\n  func show(self: in Self): String\n}\n\npub record Point {\n  x: Int\n}\n\nimpl Show for Point {\n  func show(self: in Point): String {\n    \"p\"\n  }\n}\n",
+    "impls"
+  )
+}
+
 test "private declarations are not items of the interface" {
   val both = shapesOf("package P\n\nfunc hidden(): Int {\n  1\n}\n\npub func shown(): Int {\n  1\n}\n")
   assertEqual(joinLines(both[1]), joinLines(both[0]), "private")

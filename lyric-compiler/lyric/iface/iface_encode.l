@@ -193,6 +193,12 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
       putTypeParams(w, it, tps)
       putStr(w, host)
     }
+    case IfDImpl(tps, iface, target) -> {
+      putU(w, 8)
+      putTypeParams(w, it, tps)
+      putTy(w, it, iface)
+      putTy(w, it, target)
+    }
   }
 }
 
@@ -261,6 +267,11 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
     case 7 -> {
       val tps = readTypeParams(r, it)
       IfDExtern(typeParams = tps, host = readStr(r))
+    }
+    case 8 -> {
+      val tps = readTypeParams(r, it)
+      val iface = readTy(r, it)
+      IfDImpl(typeParams = tps, iface = iface, target = readTy(r, it))
     }
     case _ -> {
       readFail(r, "unknown declaration detail tag " + toString(tag))
