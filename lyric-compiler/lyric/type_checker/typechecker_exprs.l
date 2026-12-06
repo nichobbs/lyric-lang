@@ -4654,19 +4654,6 @@ func stringIndexOfMember(tbl: in SymbolTable, name: in String): Option[Type] {
 // returns `None` and keeps falling through to `builtinMember`/`TyError`
 // exactly as before, so an unmapped method call keeps whatever leniency it
 // had — no new false positive for JVM's wider surface.
-/// The type of the `String` built-in member `name`: `length` and `isEmpty` as the field-style reads the checker gives
-/// them, and the documented host-method surface (`stringHostMethodType`) as the function type it has.  The TIR builder
-/// uses it for a member of a host value the checker left unchecked, which the code puts to use as a `String` (D1155).
-pub func stringBuiltinMemberType(name: in String): Option[Type] {
-  if name == "length" {
-    return Some(value = TyPrim(pt = PtInt))
-  }
-  if name == "isEmpty" {
-    return Some(value = TyPrim(pt = PtBool))
-  }
-  stringHostMethodType(name)
-}
-
 func stringHostMethodType(name: in String): Option[Type] {
   val strT = TyPrim(pt = PtString)
   val boolT = TyPrim(pt = PtBool)
@@ -4717,6 +4704,19 @@ func stringHostMethodType(name: in String): Option[Type] {
     return Some(value = TyFunction(params = ps, ret = TySlice(element = strT), isAsync = false))
   }
   None
+}
+
+/// The type of the `String` built-in member `name`: `length` and `isEmpty` as the field-style reads the checker gives
+/// them, and the documented host-method surface (`stringHostMethodType`) as the function type it has.  The TIR builder
+/// uses it for a member of a host value the checker left unchecked, which the code puts to use as a `String` (D1155).
+pub func stringBuiltinMemberType(name: in String): Option[Type] {
+  if name == "length" {
+    return Some(value = TyPrim(pt = PtInt))
+  }
+  if name == "isEmpty" {
+    return Some(value = TyPrim(pt = PtBool))
+  }
+  stringHostMethodType(name)
 }
 
 // #7737: is `tid` the stdlib `Std.CollectionsHost` type called `name`

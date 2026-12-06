@@ -5035,3 +5035,9 @@ test "a carried clause's text is renamed to the member's parameter names, all at
   )
   assertEqual(renameIdentsInText("kk > k1", names("k", "z"), names("by", "w")), "kk > k1", "only whole identifiers")
 }
+
+test "a length read off a host byte array local stays an array read, not a String's (D1155)" {
+  val src = "package App\nextern type JBais = \"java.io.ByteArrayInputStream\"\nfunc f(b: in slice[Byte]): Int {\n  val fis = JBais.new(b)\n  var chunk = fis.readNBytes(8)\n  while chunk.length > 0 {\n    chunk = fis.readNBytes(8)\n  }\n  0\n}\n"
+  val st = buildFirstFnJvm(src)
+  builtCleanly(st, "a host byte array's length")
+}

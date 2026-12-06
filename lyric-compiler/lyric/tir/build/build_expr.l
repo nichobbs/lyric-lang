@@ -1985,12 +1985,20 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
   openHoistedTy(env, e)
 }
 
-/// Whether the checker left `x` unchecked on purpose (docs/01 section 2.11): a host call or member read whose result
-/// is a host `String`, the host's root object or another value the language does not type (`tyErrorHost`, which is
-/// not a reported error).  Such a value flows to the type its use gives it (D1155).
+/// Whether `x` is a host call or member read whose result the host metadata says is a `String` and the checker left
+/// unchecked on purpose (docs/01 section 2.11: a host string may be null, `tyErrorHost`, not a reported error).  Such a
+/// value flows to the type its use gives it (D1155).  A value of another host type (an array, a class) is not one: a
+/// `chunk.length` on a host byte array is an array read.
 func isUncheckedHostValue(env: in BuildEnv, x: in Expr): Bool {
-  match mapGet(env.ctx.tbl.exprTypes, x.nodeId) {
+  val unchecked = match mapGet(env.ctx.tbl.exprTypes, x.nodeId) {
     case Some(t) -> match t { case TyError(d) -> d.index == -1; case _ -> false }
+    case None -> false
+  }
+  if not unchecked {
+    return false
+  }
+  match openHostChainTy(env, x) {
+    case Some(t) -> tyEq(t, TNullable(inner = TPrim(kind = TPString)))
     case None -> false
   }
 }
