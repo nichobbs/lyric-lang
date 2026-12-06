@@ -4877,6 +4877,9 @@ record FnCore {
 /// `mode` 1 builds the signature half alone (symbol, type parameters, parameters, return type),
 /// leaving defaults, contracts and body unbuilt: the description of a member whose body does not
 /// build.  Mode 2 adds the parameters' defaults, each left out on its own when it does not build.
+/// Mode 3 adds the `requires:`/`ensures:` clauses (and the invariants a protected member asserts) to mode 2's
+/// signature, still without a body: the contracts a package interface carries (D1170).  A clause that does not
+/// build fails the whole declaration.
 func buildFnCore(
   env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable, wantSym: in Bool, mode: in Int
 ): Option[FnCore] {
@@ -5024,7 +5027,7 @@ func buildFnCore(
   val invs: List[TExpr] = newList()
   val invTexts: List[String] = newList()
   var barrier: Option[TExpr] = None
-  if ok and not sigOnly {
+  if ok and (not sigOnly or mode == 3) {
     // The interface's clauses name the interface method's parameters: they are bound to the member's, by
     // position, for the clauses only (the member's own names are the ones its body reads).
     val aliased: List[String] = newList()
@@ -5262,6 +5265,12 @@ pub func buildFnSigDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTab
 /// package interface carries.  A default that does not build is `None` on its own parameter.
 pub func buildFnDefaultsDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable): Option[TFnDecl] {
   buildFnDeclWith(env, fn, tbl, 2)
+}
+
+/// A function's signature, parameter defaults and contract clauses, as a body-less `TFnDecl`: what a package
+/// interface carries of a callable's contract (D1170).  `None` when a clause does not build.
+pub func buildFnContractsDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable): Option[TFnDecl] {
+  buildFnDeclWith(env, fn, tbl, 3)
 }
 
 func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable, mode: in Int): Option[TFnDecl] {

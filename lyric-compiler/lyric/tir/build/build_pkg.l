@@ -862,6 +862,99 @@ pub func buildPackageDefaults(
   acc
 }
 
+/// The contract clauses of a package's functions, members and interface methods for its
+/// interface (docs/70 §9.2, §10.1, D1170), by the declaration's DefPath key.  A declaration
+/// whose clauses do not build or are not of a kind the codec records is recorded as not carried
+/// (the consumer then cannot treat the missing clauses as none); one with no clause has no entry.
+pub func buildPackageContracts(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfContracts] {
+  val acc: Map[String, IfContracts] = newMap()
+  val counter: List[Int] = newList()
+  counter.add(firstSynthNodeId())
+  val pkgName = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> if declaresContractClauses(decl.contracts) {
+        val env = newBuildEnvSharing(ctx, counter)
+        val key = match symTableFuncSymOfIn(tbl, pkgName, decl) {
+          case Some(s) -> defPathKey(tbl, Some(value = s))
+          case None -> None
+        }
+        noteContractsOf(tbl, acc, env, buildFnContractsDecl(env, decl, tbl), key)
+      }
+      case _ -> ()
+    }
+  }
+  val sites = memberSites(ctx, tbl, file)
+  for isite in interfaceSigSites(ctx, tbl, file, true) {
+    sites.add(isite)
+  }
+  for site in sites {
+    if declaresContractClauses(site.fn.contracts) or site.inherited.count > 0 {
+      val env = newBuildEnvSharing(ctx, counter)
+      val built = buildMemberContracts(env, tbl, pkgName, site)
+      match memberSymOf(tbl, pkgName, site) {
+        case Some(s) -> noteContractsOf(tbl, acc, env, built, defPathKey(tbl, Some(value = s)))
+        case None -> ()
+      }
+    }
+  }
+  acc
+}
+
+func noteContractsOf(
+  tbl: in SymbolTable,
+  acc: in Map[String, IfContracts],
+  env: in BuildEnv,
+  built: in Option[TFnDecl],
+  key: in Option[String],
+): Unit {
+  val k = match key { case Some(x) -> x; case None -> return }
+  if acc.containsKey(k) {
+    return
+  }
+  val notCarried = IfContracts(
+    carried = false,
+    params = newList(),
+    pre = newList(),
+    post = newList(),
+    preTexts = newList(),
+    postTexts = newList(),
+    entries = newList()
+  )
+  val fd = match built { case Some(x) -> x; case None -> { acc.add(k, notCarried); return } }
+  val params: List[LocalDecl] = newList()
+  for p in fd.params {
+    params.add(p.local)
+  }
+  var ok = fd.precondTexts.count == fd.preconds.count and fd.postcondTexts.count == fd.postconds.count
+  for x in fd.preconds {
+    if not contractCarriable(x) {
+      ok = false
+    }
+  }
+  for x in fd.postconds {
+    if not contractCarriable(x) {
+      ok = false
+    }
+  }
+  if not ok {
+    acc.add(k, notCarried)
+    return
+  }
+  acc.add(
+    k,
+    IfContracts(
+      carried = true,
+      params = params,
+      pre = fd.preconds,
+      post = fd.postconds,
+      preTexts = fd.precondTexts,
+      postTexts = fd.postcondTexts,
+      entries = entriesOf(env)
+    )
+  )
+}
+
 /// The defaults of the fields of the non-generic record `decl`, built and converted to each field's type (D902).  A
 /// record with no defaults, a generic one, or one with a default that does not build or convert has no entry: a
 /// partial set would let a zero value take a field's own zero where the declaration says otherwise.

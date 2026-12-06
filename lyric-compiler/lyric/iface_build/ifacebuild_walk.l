@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
@@ -205,6 +205,7 @@ func callableDetail(
   val frames = withFrame(outer, frameOf(bc, path, gps))
   val result = match ret { case Some(te) -> resolveTy(bc, frames, selfTy, te, what); case None -> tyUnitValue() }
   IfDFunc(
+    contracts = match mapGet(bc.contracts, what) { case Some(c) -> c; case None -> noContracts() },
     typeParams = typeParamsOf(bc, frames, gps, wc, what),
     params = paramsOf(bc, frames, selfTy, ps, what),
     ret = result,
@@ -747,6 +748,7 @@ pub func buildIface(
     noteOwner(bc, it)
   }
   bc.defaults = buildPackageDefaults(newTyConvCtx(res.symbols), res.symbols, file)
+  bc.contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
   for it in file.items {
     addItem(bc, decls, it, fileLevel)
   }

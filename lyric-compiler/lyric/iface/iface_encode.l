@@ -14,6 +14,7 @@ import Std.Collections
 import Std.Hash as Hash
 import Std.String as Str
 import Std.Sort as Sort
+import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 
@@ -102,7 +103,7 @@ func putFields(w: in IfaceWriter, it: in DefPathInterner, fs: in List[IfField]) 
     match f.dflt {
       case Some(d) -> {
         putBool(w, true)
-        putExpr(w, it, d)
+        putDefault(w, it, d)
         putEntries(w, it, f.dfltEntries)
       }
       case None -> putBool(w, false)
@@ -131,10 +132,66 @@ func readFields(r: in IfaceReader, it: in DefPathInterner): List[IfField] {
   res
 }
 
+/// A default: only the kinds `defaultCarriable` accepts, so a producer that recorded another fails the
+/// write rather than shipping an expression a default reader has no meaning for.
+func putDefault(w: in IfaceWriter, it: in DefPathInterner, d: in TExpr) {
+  if not defaultCarriable(d) {
+    writeFail(w, "a default is an expression of a kind the interface cannot record")
+    putExpr(w, it, unitDefault())
+    return
+  }
+  putExpr(w, it, d)
+}
+
+func unitDefault(): TExpr {
+  TExpr(id = NodeId(id = 0), ty = TNever, span = noSourceSpan(), kind = XLit(lit = TLUnit))
+}
+
+func putContracts(w: in IfaceWriter, it: in DefPathInterner, c: in IfContracts) {
+  putBool(w, c.carried)
+  if not c.carried {
+    return
+  }
+  putBinders(w, it, c.params)
+  putExprs(w, it, c.pre)
+  putExprs(w, it, c.post)
+  putStrList(w, c.preTexts)
+  putStrList(w, c.postTexts)
+  putEntries(w, it, c.entries)
+}
+
+func readContracts(r: in IfaceReader, it: in DefPathInterner): IfContracts {
+  if not readBool(r) {
+    return IfContracts(
+      carried = false,
+      params = newList(),
+      pre = newList(),
+      post = newList(),
+      preTexts = newList(),
+      postTexts = newList(),
+      entries = newList()
+    )
+  }
+  val params = readBinders(r, it)
+  val pre = readExprs(r, it)
+  val post = readExprs(r, it)
+  val preTexts = readStrList(r)
+  val postTexts = readStrList(r)
+  IfContracts(
+    carried = true,
+    params = params,
+    pre = pre,
+    post = post,
+    preTexts = preTexts,
+    postTexts = postTexts,
+    entries = readEntries(r, it)
+  )
+}
+
 func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
   match d {
     case IfDNone -> putU(w, 0)
-    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator) -> {
+    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator, contracts) -> {
       putU(w, 1)
       putTypeParams(w, it, tps)
       putU(w, ps.count)
@@ -146,7 +203,7 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
         match p.dflt {
           case Some(d) -> {
             putBool(w, true)
-            putExpr(w, it, d)
+            putDefault(w, it, d)
             putEntries(w, it, p.dfltEntries)
           }
           case None -> putBool(w, false)
@@ -157,6 +214,7 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
       putBool(w, isAxiom)
       putBool(w, isPure)
       putBool(w, isGenerator)
+      putContracts(w, it, contracts)
     }
     case IfDRecord(tps, fs) -> {
       putU(w, 2)
@@ -232,6 +290,7 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
       val isAxiom = readBool(r)
       val isPure = readBool(r)
       val isGenerator = readBool(r)
+      val contracts = readContracts(r, it)
       IfDFunc(
         typeParams = tps,
         params = ps,
@@ -239,7 +298,8 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
         isAsync = isAsync,
         isAxiom = isAxiom,
         isPure = isPure,
-        isGenerator = isGenerator
+        isGenerator = isGenerator,
+        contracts = contracts
       )
     }
     case 2 -> {

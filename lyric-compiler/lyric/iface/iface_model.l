@@ -104,6 +104,38 @@ pub record IfDefault {
   entries: List[TSymEntry]
 }
 
+/// A function's contract clauses as typed TIR (docs/70 §10.1): what a consumer asserts at a call
+/// it lowers itself, inherits into an `impl` member, or proves against.  `pre` and `post` are
+/// written over the function's parameters as locals (`XLocal`, numbered from 1 in declaration
+/// order, the receiver first) and `XResult`; `preTexts` and `postTexts` are each clause's source
+/// text as a violation message prints it.  `entries` are the declarations the clauses name.
+/// `carried` is false when a clause could not be recorded (a kind the codec has no tag for): the
+/// lists are then empty and a consumer must not read their emptiness as "no contract".
+pub record IfContracts {
+  carried: Bool
+  /// The function's parameters as the clauses name them, the receiver first when the function
+  /// has one the declaration leaves implicit: a consumer binds its own locals to these ids.
+  params: List[LocalDecl]
+  pre: List[TExpr]
+  post: List[TExpr]
+  preTexts: List[String]
+  postTexts: List[String]
+  entries: List[TSymEntry]
+}
+
+/// A function that declares no clause.
+pub func noContracts(): IfContracts {
+  IfContracts(
+    carried = true,
+    params = newList(),
+    pre = newList(),
+    post = newList(),
+    preTexts = newList(),
+    postTexts = newList(),
+    entries = newList()
+  )
+}
+
 /// A field of a record, a protected type or a union case.
 pub record IfField {
   name: String
@@ -119,8 +151,8 @@ pub record IfField {
 /// What a declaration is, beyond its kind and visibility.
 ///
 /// - `IfDNone`: a wire, scope, config or aspect, whose content is code.
-/// - `IfDFunc`: a function, method or interface member.  A function's level is
-///   the package's unless it is `@axiom`.
+/// - `IfDFunc`: a function, method or interface member, with its contract clauses (D1170).  A
+///   function's level is the package's unless it is `@axiom`.
 /// - `IfDRecord`: a record, exposed record or protected type.
 /// - `IfDType`: a union, enum, opaque type or interface (cases and members
 ///   are declarations of their own, nested under it).
@@ -132,7 +164,7 @@ pub record IfField {
 /// - `IfDExtern`: an extern type and the host type it names.
 pub union IfDetail {
   case IfDNone
-  case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool, isGenerator: Bool)
+  case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool, isGenerator: Bool, contracts: IfContracts)
   case IfDRecord(typeParams: List[TTypeParam], fields: List[IfField])
   case IfDType(typeParams: List[TTypeParam])
   case IfDAlias(typeParams: List[TTypeParam], underlying: Ty)

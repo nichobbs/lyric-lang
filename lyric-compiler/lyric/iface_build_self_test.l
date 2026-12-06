@@ -210,3 +210,49 @@ test "a method default is recorded under the method's key" {
   )
   assertTrue(text.contains("k: in Int = {1 : Int}"), "a method default:\n" + text)
 }
+
+test "a function's requires and ensures are recorded as typed clauses with their text (D1170)" {
+  val text = dumpOf(
+    "package P\n\npub func half(n: Int): Int\n  requires: n > 0\n  ensures: result >= 0 and result <= n\n{\n  n / 2\n}\n"
+  )
+  assertTrue(text.contains("requires: n > 0 => {intrinsic"), "the precondition:\n" + text)
+  assertTrue(text.contains("ensures: result >= 0 and result <= n => "), "the postcondition:\n" + text)
+  assertTrue(text.contains("params #1 n: Int"), "the parameter local the clauses name:\n" + text)
+  assertTrue(text.contains("result"), "result is recorded:\n" + text)
+}
+
+test "an interface method's clauses and a method's clauses are recorded under their keys (D1170)" {
+  val text = dumpOf(
+    "package P\n\npub interface Shape {\n  func area(self: in Self): Int\n    ensures: result >= 0\n}\n\npub record Acc {\n  n: Int\n  func add(self: in Acc, k: Int): Int\n    requires: k >= 0\n  { self.n + k }\n}\n"
+  )
+  assertTrue(text.contains("ensures: result >= 0 => "), "an interface method:\n" + text)
+  assertTrue(text.contains("requires: k >= 0 => "), "a record method:\n" + text)
+}
+
+test "a function with no clause carries none and is not marked uncarried (D1170)" {
+  val text = dumpOf("package P\n\npub func id(n: Int): Int {\n  n\n}\n")
+  assertFalse(text.contains("requires:"), text)
+  assertFalse(text.contains("<not carried>"), text)
+}
+
+test "carried contracts survive the codec and read back from the bytes (D1170)" {
+  val res = checked("package P\n\npub func half(n: Int): Int\n  requires: n > 0\n{\n  n / 2\n}\n")
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val it = newDefPathInterner()
+      match decodeIface(b.bytes, it) {
+        case Ok(i) -> match contractsOf(i, "P::half(Int)") {
+          case Some(c) -> {
+            assertTrue(c.carried, "carried")
+            assertEqualInt(c.pre.count, 1, "one precondition")
+            assertEqual(c.preTexts[0], "n > 0", "its text")
+            assertEqualInt(c.params.count, 1, "its parameter")
+          }
+          case None -> assertTrue(false, "the contracts of P::half are readable")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}

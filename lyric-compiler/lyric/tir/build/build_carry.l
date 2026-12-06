@@ -94,3 +94,14 @@ pub func readCarriedValueTy(
   }
   None
 }
+
+/// The contract clauses of the callable declared at the DefPath key `key`, read from the interface of its
+/// package and numbered with `it` (docs/70 §10.1, D1170): the one API for "the contracts of an imported
+/// function".  `None` when no interface of the build carries the declaration; an `IfContracts` whose
+/// `carried` is false says the declaration has clauses the interface could not record.
+pub func readCarriedContracts(
+  dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner
+): Option[IfContracts] {
+  val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
+  contractsOf(i, key)
+}

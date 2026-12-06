@@ -393,6 +393,26 @@ func buildImplDecl(
 /// The interface methods of `file` that declare a default for a parameter, as body-less member sites:
 /// the defaults a call through the interface takes (D442).  A generic interface is left out.
 pub func interfaceDefaultSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): List[MemberSite] {
+  interfaceSigSites(ctx, tbl, file, false)
+}
+
+/// Whether a contract list holds a `requires:` or `ensures:` clause.
+pub func declaresContractClauses(cs: in List[ContractClause]): Bool {
+  for c in cs {
+    match c {
+      case CCRequires(_, _) -> return true
+      case CCEnsures(_, _) -> return true
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// The interface methods of `file` that declare a default or, with `withContracts`, a `requires:`/`ensures:`
+/// clause, as body-less member sites: what a package interface records for a call through the interface.
+pub func interfaceSigSites(
+  ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile, withContracts: in Bool
+): List[MemberSite] {
   val res: List[MemberSite] = newList()
   val pkg = modulePathJoin(file.packageDecl.path.segments)
   for it in file.items {
@@ -409,6 +429,9 @@ pub func interfaceDefaultSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in 
                   if isSome(p.dflt) {
                     declares = true
                   }
+                }
+                if withContracts and declaresContractClauses(sig.contracts) {
+                  declares = true
                 }
                 if declares {
                   res.add(
@@ -478,6 +501,13 @@ pub func buildMember(env: in BuildEnv, tbl: in SymbolTable, pkg: in String, site
 /// The member's signature as a body-less declaration, for a member whose body does not build.
 pub func buildMemberSig(env: in BuildEnv, tbl: in SymbolTable, pkg: in String, site: in MemberSite): Option[TFnDecl] {
   buildMemberWith(env, tbl, pkg, site, 1)
+}
+
+/// The member's signature, defaults and contract clauses, as a body-less declaration (D1170).
+pub func buildMemberContracts(
+  env: in BuildEnv, tbl: in SymbolTable, pkg: in String, site: in MemberSite
+): Option[TFnDecl] {
+  buildMemberWith(env, tbl, pkg, site, 3)
 }
 
 /// The member's signature with its parameters' defaults, as a body-less declaration.
@@ -566,6 +596,8 @@ func buildMemberInner(
     buildFnSigDecl(env, site.fn, tbl)
   } else if mode == 2 {
     buildFnDefaultsDecl(env, site.fn, tbl)
+  } else if mode == 3 {
+    buildFnContractsDecl(env, site.fn, tbl)
   } else {
     buildFnDecl(env, site.fn, tbl)
   }

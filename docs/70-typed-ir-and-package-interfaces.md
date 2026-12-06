@@ -471,7 +471,7 @@ synthesis, `checkContractSurface` and its whitelist, and
   barriers; type invariants; `pub val`s with type (and value when it is a
   constant); `pub use` re-exports as references to the original DefPath.
 - Functions: signature, parameter modes, defaults as TIR expressions (shipped for functions and methods, D460: literals, names, calls, constructions, conversions, lists and tuples; another shape is not carried and the consumer counts the call),
-  contracts as TIR expressions (§10), per-function verification level, proof
+  contracts as TIR expressions (§10; shipped in format 9, D1170: `requires:`/`ensures:` with their source texts, the parameter locals they name and the declarations they reference, `contractsOf`; a clause the codec cannot record marks the callable not carried), per-function verification level, proof
   status (§10.3), `@axiom`, `@pure`, async.
 - Bodies: as TIR, **after** contract elaboration's declaration step, for
   generic functions, `@inline_template` and B′-mode aspect templates, and
@@ -1101,6 +1101,8 @@ bare-name resolution) read each file's own or receive resolved symbols
   synthesis and `stdlibSourcesFromCompiledBundle`.
 
 Release after; republish the ecosystem.
+
+  Status of 5b: started (D1170-D1179). Slice 1 (D1170): the interface carries each callable's contract clauses (format 9) and a consumer reads them with `contractsOf`/`readCarriedContracts`. Next: the cross-file and cross-package inherited clauses of an `impl` (#9737), dependencies' declarations and carried bodies loaded from interfaces (with the old path as the counted fallback for a seed-built artifact), linkage tables, hidden exports, the wire intrinsics.
 
 ### Phase 6: contracts across packages
 

@@ -172,6 +172,43 @@ func memberText(it: in DefPathInterner, m: in HostMemberRef): String {
 }
 
 /// A default expression as text: every field the codec records, with its type.
+func shortOpText(op: in ShortOp): String {
+  match op {
+    case ShAnd -> "and"
+    case ShOr -> "or"
+    case ShImplies -> "implies"
+    case ShCoalesce -> "coalesce"
+  }
+}
+
+func indexKindText(k: in IndexKind): String {
+  match k {
+    case IkArray -> "array"
+    case IkSlice -> "slice"
+    case IkString -> "string"
+    case IkList -> "list"
+    case IkMap -> "map"
+    case IkBuffer -> "buffer"
+    case IkMethod(_) -> "method"
+    case IkHost(_) -> "host"
+  }
+}
+
+func bindersText(it: in DefPathInterner, bs: in List[LocalDecl]): String {
+  val parts: List[String] = newList()
+  for b in bs {
+    parts.add("#" + toString(b.id.id) + " " + b.name + ": " + tyText(it, b.ty))
+  }
+  joinList(parts, ", ")
+}
+
+func whereText(it: in DefPathInterner, wh: in Option[TExpr]): String {
+  match wh {
+    case Some(x) -> " where " + exprText(it, x)
+    case None -> ""
+  }
+}
+
 pub func exprText(it: in DefPathInterner, e: in TExpr): String {
   val body = match e.kind {
     case XLit(l) -> litText(l)
@@ -192,6 +229,24 @@ pub func exprText(it: in DefPathInterner, e: in TExpr): String {
     case XConvert(k, inner) -> "convert " + convText(it, k) + " (" + exprText(it, inner) + ")"
     case XListLit(elems) -> "list [" + exprsText(it, elems) + "]"
     case XTuple(elems) -> "tuple (" + exprsText(it, elems) + ")"
+    case XLocal(l) -> "local #" + toString(l.id)
+    case XField(recv, f) -> "field " + symText(it, f.owner) + "." + f.name + "#" + toString(f.index) + " (" +
+      exprText(it, recv) +
+      ")"
+    case XResult -> "result"
+    case XOld(inner) -> "old (" + exprText(it, inner) + ")"
+    case XShort(op, lhs, rhs) -> shortOpText(op) + " (" + exprText(it, lhs) + ", " + exprText(it, rhs) + ")"
+    case XIf(c, t, el) -> {
+      val tail = match el { case Some(x) -> " else " + exprText(it, x); case None -> "" }
+      "if " + exprText(it, c) + " then " + exprText(it, t) + tail
+    }
+    case XIndex(recv, idx, how) -> "index " + indexKindText(how) + " (" + exprText(it, recv) + ", " +
+      exprText(it, idx) +
+      ")"
+    case XForall(bs, wh, body) -> "forall " + bindersText(it, bs) + whereText(it, wh) + " . " +
+      exprText(it, body)
+    case XExists(bs, wh, body) -> "exists " + bindersText(it, bs) + whereText(it, wh) + " . " +
+      exprText(it, body)
     case _ -> "expr?"
   }
   "{" + body + " : " + tyText(it, e.ty) + "}"
@@ -244,10 +299,31 @@ func fieldsText(it: in DefPathInterner, fs: in List[IfField]): String {
   "(" + joinList(parts, ", ") + ")"
 }
 
+func contractsText(it: in DefPathInterner, c: in IfContracts): String {
+  if not c.carried {
+    return " contracts: <not carried>"
+  }
+  if c.pre.count == 0 and c.post.count == 0 {
+    return ""
+  }
+  val parts: List[String] = newList()
+  var i = 0
+  while i < c.pre.count {
+    parts.add("requires: " + (if i < c.preTexts.count then c.preTexts[i] else "") + " => " + exprText(it, c.pre[i]))
+    i = i + 1
+  }
+  var j = 0
+  while j < c.post.count {
+    parts.add("ensures: " + (if j < c.postTexts.count then c.postTexts[j] else "") + " => " + exprText(it, c.post[j]))
+    j = j + 1
+  }
+  " [params " + bindersText(it, c.params) + "; " + joinList(parts, "; ") + "]"
+}
+
 func detailText(it: in DefPathInterner, d: in IfDetail): String {
   match d {
     case IfDNone -> ""
-    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator) -> {
+    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator, contracts) -> {
       val parts: List[String] = newList()
       for p in ps {
         parts.add(p.name + ": " + modeName(p.mode) + " " + tyText(it, p.ty) + defaultText(it, p.hasDefault, p.dflt))
@@ -265,7 +341,7 @@ func detailText(it: in DefPathInterner, d: in IfDetail): String {
       if isPure {
         flags = flags + " @pure"
       }
-      typeParamsText(it, tps) + "(" + joinList(parts, ", ") + "): " + tyText(it, ret) + flags
+      typeParamsText(it, tps) + "(" + joinList(parts, ", ") + "): " + tyText(it, ret) + flags + contractsText(it, contracts)
     }
     case IfDRecord(tps, fs) -> typeParamsText(it, tps) + fieldsText(it, fs)
     case IfDType(tps) -> typeParamsText(it, tps)

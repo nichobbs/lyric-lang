@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 8)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 9)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -486,7 +486,8 @@ test "a function's signature, generic parameters and flags round trip" {
     isAsync = true,
     isAxiom = true,
     isPure = true,
-    isGenerator = false
+    isGenerator = false,
+    contracts = noContracts()
   )
   assertEqual(roundTrip(oneDecl(d), it), "", "function")
   val line = dumpIface(oneDecl(d), it)
@@ -507,7 +508,8 @@ test "an async generator keeps its generator flag through the codec and the dump
     isAsync = true,
     isAxiom = false,
     isPure = false,
-    isGenerator = true
+    isGenerator = true,
+    contracts = noContracts()
   )
   assertEqual(roundTrip(oneDecl(d), it), "", "generator")
   val line = dumpIface(oneDecl(d), it)
@@ -613,7 +615,8 @@ test "the golden dump shows types and detail" {
         isAsync = false,
         isAxiom = false,
         isPure = true,
-        isGenerator = false
+        isGenerator = false,
+        contracts = noContracts()
       )
     )
   )
@@ -655,7 +658,8 @@ func defaultsFn(it: in DefPathInterner, dflts: in List[Option[TExpr]]): IfDetail
     isAsync = false,
     isAxiom = false,
     isPure = false,
-    isGenerator = false
+    isGenerator = false,
+    contracts = noContracts()
   )
 }
 
@@ -707,6 +711,121 @@ test "parameter defaults of every carried kind round trip through another intern
   assertTrue(line.contains("p0: in Int = {3 : Int}"), "a literal default: " + line)
   assertTrue(line.contains("call T::make[String]({2 : Int})"), "a call default: " + line)
   assertFalse(line.contains("p9: in Int ="), "no default: " + line)
+}
+
+func localExpr(n: in Int, ty: in Ty): TExpr {
+  node(ty, XLocal(local = LocalId(id = n)))
+}
+
+func contractsFn(it: in DefPathInterner, c: in IfContracts): IfDetail {
+  val ps: List[IfParam] = newList()
+  ps.add(IfParam(name = "x", mode = TMIn, ty = TPrim(kind = TPInt), hasDefault = false))
+  IfDFunc(
+    typeParams = newList(),
+    params = ps,
+    ret = TPrim(kind = TPInt),
+    isAsync = false,
+    isAxiom = false,
+    isPure = false,
+    isGenerator = false,
+    contracts = c
+  )
+}
+
+test "contract clauses of every carried kind round trip, with their texts and parameter locals" {
+  val it = newDefPathInterner()
+  val int = TPrim(kind = TPInt)
+  val bool = TPrim(kind = TPBool)
+  val owner = internDefPath(it, typeDefPath("T", "Box"))
+  val x = localExpr(1, int)
+  val zero = intLit(0i64)
+  val intrinsicArgs: List[TArg] = newList()
+  intrinsicArgs.add(TArgIn(value = x))
+  intrinsicArgs.add(TArgIn(value = zero))
+  val gt = node(bool, XCall(callee = Intrinsic(op = IoGt), args = intrinsicArgs))
+  val resArgs: List[TArg] = newList()
+  resArgs.add(TArgIn(value = node(int, XResult)))
+  resArgs.add(TArgIn(value = node(int, XOld(inner = x))))
+  val resGe = node(bool, XCall(callee = Intrinsic(op = IoGte), args = resArgs))
+  val field = node(
+    int,
+    XField(
+      recv = localExpr(2, TNamed(sym = owner, args = newList())),
+      field = FieldRef(owner = owner, name = "n", index = 0)
+    )
+  )
+  val implies = node(
+    bool,
+    XShort(
+      op = ShImplies,
+      lhs = gt,
+      rhs = node(bool, XCall(callee = Intrinsic(op = IoGte), args = intrinsicArgs))
+    )
+  )
+  val cond = node(int, XIf(cond = gt, thenBranch = x, elseBranch = Some(value = zero)))
+  val binders: List[LocalDecl] = newList()
+  binders.add(LocalDecl(id = LocalId(id = 9), name = "i", ty = int, mutable = false))
+  val all = node(bool, XForall(binders = binders, whereExpr = Some(value = gt), body = gt))
+  val idxExpr = node(int, XIndex(recv = localExpr(3, TSlice(element = int)), idx = zero, how = IkSlice))
+  val pre: List[TExpr] = newList()
+  pre.add(gt)
+  pre.add(implies)
+  pre.add(all)
+  val post: List[TExpr] = newList()
+  post.add(resGe)
+  post.add(node(bool, XCall(callee = Intrinsic(op = IoEq), args = argsOf(field, cond))))
+  post.add(node(bool, XCall(callee = Intrinsic(op = IoEq), args = argsOf(idxExpr, x))))
+  val preTexts: List[String] = newList()
+  preTexts.add("x > 0")
+  preTexts.add("x > 0 implies x >= 0")
+  preTexts.add("forall i where x > 0 . x > 0")
+  val postTexts: List[String] = newList()
+  postTexts.add("result >= old(x)")
+  postTexts.add("self.n == (if x > 0 then x else 0)")
+  postTexts.add("xs[0] == x")
+  val params: List[LocalDecl] = newList()
+  params.add(LocalDecl(id = LocalId(id = 1), name = "x", ty = int, mutable = false))
+  val c = IfContracts(
+    carried = true,
+    params = params,
+    pre = pre,
+    post = post,
+    preTexts = preTexts,
+    postTexts = postTexts,
+    entries = newList()
+  )
+  assertEqual(roundTrip(oneDecl(contractsFn(it, c)), it), "", "contracts")
+  val line = dumpIface(oneDecl(contractsFn(it, c)), it)
+  assertTrue(line.contains("requires: x > 0 => "), "a requires clause: " + line)
+  assertTrue(line.contains("ensures: result >= old(x) => "), "an ensures clause: " + line)
+  assertTrue(line.contains("params #1 x: Int"), "the parameter locals: " + line)
+  assertTrue(contractCarriable(all), "a quantifier is carriable")
+}
+
+func argsOf(a: in TExpr, b: in TExpr): List[TArg] {
+  val r: List[TArg] = newList()
+  r.add(TArgIn(value = a))
+  r.add(TArgIn(value = b))
+  r
+}
+
+test "a function whose clauses were not carried says so, and a function with none carries an empty list" {
+  val it = newDefPathInterner()
+  val none = IfContracts(
+    carried = false,
+    params = newList(),
+    pre = newList(),
+    post = newList(),
+    preTexts = newList(),
+    postTexts = newList(),
+    entries = newList()
+  )
+  assertEqual(roundTrip(oneDecl(contractsFn(it, none)), it), "", "not carried")
+  assertTrue(dumpIface(oneDecl(contractsFn(it, none)), it).contains("contracts: <not carried>"), "marked")
+  assertEqual(roundTrip(oneDecl(contractsFn(it, noContracts())), it), "", "no clause")
+  assertFalse(dumpIface(oneDecl(contractsFn(it, noContracts())), it).contains("requires"), "no clause shown")
+  val lam = node(TPrim(kind = TPInt), XLambda(params = newList(), captures = newList(), body = intLit(1i64)))
+  assertFalse(contractCarriable(lam), "a lambda is not carried")
 }
 
 test "a default of a kind the interface cannot record fails the write rather than being dropped" {
@@ -792,7 +911,8 @@ test "the declarations a default names, and a record field's default, survive a 
     isAsync = false,
     isAxiom = false,
     isPure = false,
-    isGenerator = false
+    isGenerator = false,
+    contracts = noContracts()
   )
   val fields: List[IfField] = newList()
   fields.add(

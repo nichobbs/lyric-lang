@@ -57,6 +57,68 @@ pub func defaultCarriable(e: in TExpr): Bool {
   }
 }
 
+func clausesCarriable(xs: in List[TExpr]): Bool {
+  for x in xs {
+    if not contractCarriable(x) {
+      return false
+    }
+  }
+  true
+}
+
+func clauseArgsCarriable(args: in List[TArg]): Bool {
+  for a in args {
+    match a {
+      case TArgIn(v) -> if not contractCarriable(v) { return false }
+      case _ -> return false
+    }
+  }
+  true
+}
+
+/// Whether `e`, a contract clause, is made only of the kinds the codec records: everything a
+/// default may be, and locals, `result`, `old`, field reads, short-circuit operators, `if`,
+/// indexing and the quantifiers (docs/70 §10.1).  A clause that is not is not carried and the
+/// consumer is told so (`IfContracts.carried`).
+pub func contractCarriable(e: in TExpr): Bool {
+  match e.kind {
+    case XLit(_) -> true
+    case XGlobal(_, _) -> true
+    case XLocal(_) -> true
+    case XResult -> true
+    case XOld(inner) -> contractCarriable(inner)
+    case XField(recv, _) -> contractCarriable(recv)
+    case XShort(_, lhs, rhs) -> contractCarriable(lhs) and contractCarriable(rhs)
+    case XIf(c, t, el) -> {
+      val elseOk = match el { case Some(x) -> contractCarriable(x); case None -> true }
+      contractCarriable(c) and contractCarriable(t) and elseOk
+    }
+    case XIndex(recv, idx, _) -> contractCarriable(recv) and contractCarriable(idx)
+    case XForall(_, w, body) -> {
+      val whereOk = match w { case Some(x) -> contractCarriable(x); case None -> true }
+      whereOk and contractCarriable(body)
+    }
+    case XExists(_, w, body) -> {
+      val whereOk = match w { case Some(x) -> contractCarriable(x); case None -> true }
+      whereOk and contractCarriable(body)
+    }
+    case XCall(callee, args) -> {
+      val calleeOk = match callee {
+        case Direct(_, _) -> true
+        case Extern(_) -> true
+        case Intrinsic(_) -> true
+        case _ -> false
+      }
+      calleeOk and clauseArgsCarriable(args)
+    }
+    case XConstruct(_, fields) -> clausesCarriable(fields)
+    case XConvert(_, inner) -> contractCarriable(inner)
+    case XListLit(elems) -> clausesCarriable(elems)
+    case XTuple(elems) -> clausesCarriable(elems)
+    case _ -> false
+  }
+}
+
 // ── Pieces ───────────────────────────────────────────────────────────────────
 func putTyList(w: in IfaceWriter, it: in DefPathInterner, xs: in List[Ty]) {
   putU(w, xs.count)
@@ -382,12 +444,158 @@ pub func putExpr(w: in IfaceWriter, it: in DefPathInterner, e: in TExpr) {
       putU(w, 6)
       putExprs(w, it, elems)
     }
+    case XLocal(l) -> {
+      putU(w, 7)
+      putU(w, l.id)
+    }
+    case XField(recv, f) -> {
+      putU(w, 8)
+      putExpr(w, it, recv)
+      putSym(w, it, f.owner)
+      putStr(w, f.name)
+      putU(w, f.index)
+    }
+    case XResult -> putU(w, 9)
+    case XOld(inner) -> {
+      putU(w, 10)
+      putExpr(w, it, inner)
+    }
+    case XShort(op, lhs, rhs) -> {
+      putU(w, 11)
+      putU(w, shortOpCode(op))
+      putExpr(w, it, lhs)
+      putExpr(w, it, rhs)
+    }
+    case XIf(c, t, el) -> {
+      putU(w, 12)
+      putExpr(w, it, c)
+      putExpr(w, it, t)
+      match el {
+        case Some(x) -> {
+          putBool(w, true)
+          putExpr(w, it, x)
+        }
+        case None -> putBool(w, false)
+      }
+    }
+    case XIndex(recv, idx, how) -> {
+      putU(w, 13)
+      putExpr(w, it, recv)
+      putExpr(w, it, idx)
+      putIndexKind(w, it, how)
+    }
+    case XForall(bs, wh, body) -> {
+      putU(w, 14)
+      putQuantifier(w, it, bs, wh, body)
+    }
+    case XExists(bs, wh, body) -> {
+      putU(w, 15)
+      putQuantifier(w, it, bs, wh, body)
+    }
     case _ -> {
-      writeFail(w, "a default is an expression of a kind the interface cannot record")
+      writeFail(w, "an expression of a kind the interface cannot record")
       putU(w, 0)
       putLit(w, TLUnit)
     }
   }
+}
+
+func shortOpCode(op: in ShortOp): Int {
+  match op {
+    case ShAnd -> 0
+    case ShOr -> 1
+    case ShImplies -> 2
+    case ShCoalesce -> 3
+  }
+}
+
+func shortOpOfCode(c: in Int): Option[ShortOp] {
+  match c {
+    case 0 -> Some(value = ShAnd)
+    case 1 -> Some(value = ShOr)
+    case 2 -> Some(value = ShImplies)
+    case 3 -> Some(value = ShCoalesce)
+    case _ -> None
+  }
+}
+
+func putIndexKind(w: in IfaceWriter, it: in DefPathInterner, k: in IndexKind) {
+  match k {
+    case IkArray -> putU(w, 0)
+    case IkSlice -> putU(w, 1)
+    case IkString -> putU(w, 2)
+    case IkList -> putU(w, 3)
+    case IkMap -> putU(w, 4)
+    case IkBuffer -> putU(w, 5)
+    case IkMethod(s) -> {
+      putU(w, 6)
+      putSym(w, it, s)
+    }
+    case IkHost(m) -> {
+      putU(w, 7)
+      putMember(w, it, m)
+    }
+  }
+}
+
+func readIndexKind(r: in IfaceReader, it: in DefPathInterner): IndexKind {
+  val c = readU(r)
+  match c {
+    case 0 -> IkArray
+    case 1 -> IkSlice
+    case 2 -> IkString
+    case 3 -> IkList
+    case 4 -> IkMap
+    case 5 -> IkBuffer
+    case 6 -> IkMethod(sym = readSym(r, it))
+    case 7 -> IkHost(member = readMember(r, it))
+    case _ -> {
+      readFail(r, "unknown index kind " + toString(c))
+      IkArray
+    }
+  }
+}
+
+pub func putBinders(w: in IfaceWriter, it: in DefPathInterner, bs: in List[LocalDecl]) {
+  putU(w, bs.count)
+  for b in bs {
+    putU(w, b.id.id)
+    putStr(w, b.name)
+    putTy(w, it, b.ty)
+    putBool(w, b.mutable)
+  }
+}
+
+func putQuantifier(
+  w: in IfaceWriter,
+  it: in DefPathInterner,
+  bs: in List[LocalDecl],
+  wh: in Option[TExpr],
+  body: in TExpr,
+) {
+  putBinders(w, it, bs)
+  match wh {
+    case Some(x) -> {
+      putBool(w, true)
+      putExpr(w, it, x)
+    }
+    case None -> putBool(w, false)
+  }
+  putExpr(w, it, body)
+}
+
+pub func readBinders(r: in IfaceReader, it: in DefPathInterner): List[LocalDecl] {
+  val n = readCount(r)
+  val res: List[LocalDecl] = newList()
+  var k = 0
+  while k < n and not r.failed {
+    val id = readU(r)
+    val name = readStr(r)
+    val ty = readTy(r, it)
+    res.add(LocalDecl(id = LocalId(id = id), name = name, ty = ty, mutable = readBool(r)))
+    k = k + 1
+  }
+  res
 }
 
 func readExprs(r: in IfaceReader, it: in DefPathInterner): List[TExpr] {
@@ -476,6 +684,48 @@ func readExprBody(r: in IfaceReader, it: in DefPathInterner): TExpr {
     }
     case 5 -> mkNode(ty, XListLit(elems = readExprs(r, it)))
     case 6 -> mkNode(ty, XTuple(elems = readExprs(r, it)))
+    case 7 -> mkNode(ty, XLocal(local = LocalId(id = readU(r))))
+    case 8 -> {
+      val recv = readExpr(r, it)
+      val owner = readSym(r, it)
+      val name = readStr(r)
+      mkNode(ty, XField(recv = recv, field = FieldRef(owner = owner, name = name, index = readU(r))))
+    }
+    case 9 -> mkNode(ty, XResult)
+    case 10 -> mkNode(ty, XOld(inner = readExpr(r, it)))
+    case 11 -> {
+      val oc = readU(r)
+      val op = match shortOpOfCode(oc) {
+        case Some(x) -> x
+        case None -> {
+          readFail(r, "unknown short-circuit operator " + toString(oc))
+          ShAnd
+        }
+      }
+      val lhs = readExpr(r, it)
+      mkNode(ty, XShort(op = op, lhs = lhs, rhs = readExpr(r, it)))
+    }
+    case 12 -> {
+      val c = readExpr(r, it)
+      val t = readExpr(r, it)
+      val el = if readBool(r) then Some(value = readExpr(r, it)) else None
+      mkNode(ty, XIf(cond = c, thenBranch = t, elseBranch = el))
+    }
+    case 13 -> {
+      val recv = readExpr(r, it)
+      val idx = readExpr(r, it)
+      mkNode(ty, XIndex(recv = recv, idx = idx, how = readIndexKind(r, it)))
+    }
+    case 14 -> {
+      val bs = readBinders(r, it)
+      val wh = if readBool(r) then Some(value = readExpr(r, it)) else None
+      mkNode(ty, XForall(binders = bs, whereExpr = wh, body = readExpr(r, it)))
+    }
+    case 15 -> {
+      val bs = readBinders(r, it)
+      val wh = if readBool(r) then Some(value = readExpr(r, it)) else None
+      mkNode(ty, XExists(binders = bs, whereExpr = wh, body = readExpr(r, it)))
+    }
     case _ -> {
       readFail(r, "unknown expression tag " + toString(tag))
       unitExpr()
@@ -491,7 +741,7 @@ pub func paramDefaultOf(i: in Iface, fnKey: in String, name: in String): Option[
   for d in i.decls {
     if defPathKey(d.path) == fnKey {
       match d.detail {
-        case IfDFunc(_, ps, _, _, _, _, _) -> {
+        case IfDFunc(_, ps, _, _, _, _, _, _) -> {
           for p in ps {
             if p.name == name {
               return p.dflt
@@ -659,7 +909,7 @@ pub func paramDefaultWithEntries(i: in Iface, fnKey: in String, name: in String)
   for d in i.decls {
     if defPathKey(d.path) == fnKey {
       match d.detail {
-        case IfDFunc(_, ps, _, _, _, _, _) -> {
+        case IfDFunc(_, ps, _, _, _, _, _, _) -> {
           for p in ps {
             if p.name == name {
               match p.dflt {
@@ -669,6 +919,21 @@ pub func paramDefaultWithEntries(i: in Iface, fnKey: in String, name: in String)
             }
           }
         }
+        case _ -> ()
+      }
+    }
+  }
+  None
+}
+
+/// The contract clauses of the callable declared at the DefPath key `fnKey` in `i`, numbered with the
+/// reader's interner: what a consumer asserts at a call, inherits into an `impl` member, or proves
+/// against (docs/70 §10.1).  `None` when `i` has no such declaration or it is not a callable.
+pub func contractsOf(i: in Iface, fnKey: in String): Option[IfContracts] {
+  for d in i.decls {
+    if defPathKey(d.path) == fnKey {
+      match d.detail {
+        case IfDFunc(_, _, _, _, _, _, _, c) -> return Some(value = c)
         case _ -> ()
       }
     }

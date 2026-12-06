@@ -1,0 +1,3 @@
+# Package interfaces carry contract clauses (docs/70 phase 5b, D1170)
+
+Interface format 9. Each callable's `requires:` and `ensures:` clauses are recorded as typed TIR with their source texts, the parameter locals they name and the declarations they reference; a clause that cannot be recorded marks the callable `contracts: <not carried>` instead of reading as no contract. `contractsOf` and `readCarriedContracts` are the consumer API (shared with the verifier work of 6b). The consumers that use it (inherited clauses of an `impl` of another file's or package's interface, #9737) follow in the next slices of 5b. See D1170.

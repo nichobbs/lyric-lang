@@ -7,7 +7,8 @@
 #   - building the same library twice gives the same interface hash;
 #   - an executable's interface is embedded too on dotnet and the JVM (D615), so a package that
 #     imports one (the compiler's own `Lyric.Cli`) reads the defaults it carries;
-#   - an unannotated `pub val` is recorded at the type its package checked.
+#   - an unannotated `pub val` is recorded at the type its package checked;
+#   - a function's `requires:`/`ensures:` clauses are recorded as typed clauses (D1170).
 #
 #   bash scripts/ci/interface-embed-e2e.sh [dotnet] [jvm] [native]
 # LYRIC_BIN overrides the binary (default: the AOT build for BUILD_CONFIG).
@@ -97,6 +98,13 @@ pub func add(a: Int, b: Int): Int {
   a + b
 }
 
+pub func half(n: Int): Int
+  requires: n > 0
+  ensures: result <= n
+{
+  n / 2
+}
+
 func helper(): Int {
   41
 }
@@ -129,13 +137,15 @@ LYRIC
   }
   ok=1
   for want in \
-    "interface Lib (format 8)" \
+    "interface Lib (format 9)" \
     "pub record Lib::Point(x: Int, y: Int = <default>)" \
     "pub union case Lib::Shape::Circle(radius: Int)" \
     "pub distinct Lib::Age = Int range 0 ..= 150" \
     "pub val Lib::Limit: Int = 100" \
     "pub val Lib::Computed: Int" \
-    "pub func Lib::add(Int,Int)(a: in Int, b: in Int): Int"; do
+    "pub func Lib::add(Int,Int)(a: in Int, b: in Int): Int" \
+    "requires: n > 0 => " \
+    "ensures: result <= n => "; do
     if ! grep -qF -- "$want" <<<"$dump"; then
       echo "FAIL [$target] the dump lacks: $want"; ok=0
     fi
