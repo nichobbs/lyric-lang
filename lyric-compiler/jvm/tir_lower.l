@@ -943,7 +943,8 @@ record DistinctRep {
   underTy: Ty
 }
 
-/// The wrapper class and the underlying type of the distinct type `sym`; None for any other type.  The builder records a distinct
+/// The wrapper class and the underlying type of the distinct type `sym`; None for any other type (a distinct type declared inside another
+/// item has a nested DefPath key and so stays on the AST path).  The builder records a distinct
 /// type's underlying type on its entry (`ty`), which no other type does.
 func distinctRepOf(env: in TirLowerEnv, sym: in SymbolId): Option[DistinctRep] {
   match mapGet(env.entries, sym.id) {
@@ -8521,6 +8522,15 @@ pub func lowerTirFunctionAs(
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
+    // An `out` or `inout` parameter of an inline range type is checked as it enters and leaves, which the entry guard below does not do.
+    match p.local.ty {
+      case TRefined(_, _, _, _) -> if isRef {
+        return Err(
+          error = TirFallback(sym = fn.sym, reason = "an out or inout parameter of the inline range type " + showTy(env, p.local.ty))
+        )
+      }
+      case _ -> ()
+    }
     val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
