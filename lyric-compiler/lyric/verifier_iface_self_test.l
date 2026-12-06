@@ -15,6 +15,7 @@ import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.TypeChecker
 import Lyric.Verifier
+import Lyric.VerifierIface.{postconditionAssumed}
 
 func libSource(): String {
   "package Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n  ensures: result == a - b\n{\n  a - b\n}\n\npub func plain(a: Int): Int {\n  a\n}\n"
@@ -78,12 +79,21 @@ test "the contract of an imported function is read from its interface" {
   assertEqualInt(ic.functions.count, 2, "both functions count towards a bare name")
 }
 
-test "a call's precondition is a goal and its postcondition is assumed, for a caller that is not proof-required" {
+test "the policy: a caller that is not proof-required assumes every postcondition, a proof-required one only of a proven or axiom callee" {
+  assertTrue(postconditionAssumed(false, IfRuntimeChecked, IfPNone), "a runtime-checked caller assumes any callee's")
+  assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPProven(verifier = "v", goalHash = "h")), "proven")
+  assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPAxiom), "axiom")
+  assertTrue(postconditionAssumed(true, IfAxiom, IfPNone), "an axiom level")
+  assertFalse(postconditionAssumed(true, IfRuntimeChecked, IfPNone), "a runtime-checked callee is not assumed (Q-TIR-002)")
+  assertFalse(postconditionAssumed(true, IfProofRequired, IfPNone), "an unproven proof-required callee is not assumed")
+}
+
+test "the precondition of an imported function is a goal at the call" {
   val i = builtInterface(libSource())
-  val ok = proveWith(i, "", caller("Lib.sub(x, 2)"))
+  val ok = proveWith(i, "@proof_required\n", "func g(x: in Int): Int\n  requires: x >= 7\n{\n  Lib.sub(x, 2)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0, "goals are generated")
   assertTrue(not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
+  val bad = proveWith(i, "@proof_required\n", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails at the call")
 }
 
