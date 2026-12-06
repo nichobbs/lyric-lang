@@ -17,6 +17,7 @@ import Lyric.ContractElaborator as CE
 import Lyric.Cfg as Cfg
 import Lyric.Discovery as Disc
 import Lyric.Manifest as Mf
+import Lyric.Iface.{Iface}
 import Std.File as File
 import Std.Path as Path
 import Std.String as Str
@@ -362,6 +363,10 @@ pub record ResolvedPackage {
 /// the verifier cannot read.
 pub record ImportScope {
   pub packages: List[ResolvedPackage]
+  /// Packages known only by their interface (a restored dependency, docs/70 §10.3): the contracts of
+  /// their public functions are applied, but a package listed here is not resolved otherwise (its unions
+  /// and interfaces are not read), so it never appears in `packages` for that reason.
+  pub interfaces: List[InterfaceContracts] = newList()
 }
 
 pub func emptyScopeDecls(): ScopeDecls {
@@ -386,6 +391,27 @@ pub func emptyScopeDecls(): ScopeDecls {
 pub func emptyImportScope(): ImportScope {
   val none: List[ResolvedPackage] = newList()
   ImportScope(packages = none)
+}
+
+/// `sc` with the contracts of the package interface `i` added: a package already read from source, or
+/// from an interface, is left as it is.
+pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope {
+  for p in sc.packages {
+    if p.name == i.header.pkg {
+      return sc
+    }
+  }
+  for p in sc.interfaces {
+    if p.name == i.header.pkg {
+      return sc
+    }
+  }
+  val more: List[InterfaceContracts] = newList()
+  for p in sc.interfaces {
+    more.add(p)
+  }
+  more.add(interfaceContractsOf(i))
+  ImportScope(packages = sc.packages, interfaces = more)
 }
 
 /// The declarations of `file` a proof of another file reads.
