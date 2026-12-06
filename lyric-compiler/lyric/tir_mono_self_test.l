@@ -1050,7 +1050,9 @@ func countArrayCopies(m: in Mono): Int {
 
 func noteArrayCopy(n: in List[Int], e: in TExpr): TExpr {
   match e.kind {
-    case XArrayCopy(_) -> n[0] = n[0] + 1
+    case XArrayCopy(_) -> {
+      n[0] = n[0] + 1
+    }
     case _ -> ()
   }
   e
@@ -1062,8 +1064,13 @@ test "a value of a parameter type stored at an array instance is copied, and a s
   val m = monoOf(genericArrayStoreSrc)
   assertEqualInt(m.built, m.total, "every body builds")
   assertEqualInt(m.diagnostics, 0, "the program checks")
-  // put at array[3, Int] stores a read of `v`, and first at array[3, Int] returns a read of a field: one copy each.  put at Int adds none.
-  assertEqualInt(countArrayCopies(m), 4, "one copy for the store, one for the returned field and one for each branch of the if")
+  // main's `Cell(v = src)` is the checker's own copy site.  put at array[3, Int] stores a read of `v`, first at array[3, Int]
+  // returns a read of a field, and pick at array[3, Int] returns a read in each branch of its `if`; put at Int adds none.
+  assertEqualInt(
+    countArrayCopies(m),
+    5,
+    "the checker's site, the store, the returned field and one for each branch of the if"
+  )
   val v = verifyMonoBundle(m.r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
