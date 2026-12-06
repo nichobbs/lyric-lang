@@ -36,10 +36,13 @@ pub ref record BuildCtx {
   /// The built default of each parameter that declares one, by the function's DefPath key and then the
   /// parameter's name (`Lyric.Tir.Build.buildPackageDefaults`).
   var defaults: Map[String, Map[String, IfDefault]]
+  /// The names of the types the package declares `pub` (and its extern types): an `impl` of one of them
+  /// is recorded (the contract metadata's rule, docs/70 §9.2).
+  var pubTypes: List[String]
 }
 
 pub func newBuildCtx(tbl: in SymbolTable, pkg: in String): BuildCtx {
-  BuildCtx(tbl = tbl, pkg = pkg, errs = newList(), owners = newMap(), defaults = newMap())
+  BuildCtx(tbl = tbl, pkg = pkg, errs = newList(), owners = newMap(), defaults = newMap(), pubTypes = newList())
 }
 
 pub func buildFail(bc: in BuildCtx, msg: in String) {

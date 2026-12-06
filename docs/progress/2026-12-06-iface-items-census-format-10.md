@@ -3,3 +3,5 @@
 Format 10 adds per-declaration attributes (`IfAttrs`: source position, `ref`/`foreign`, derives, `@sendable`, `@io`, in-body methods, `@externTarget` data, extern type names, `extern func` symbols). Readers accept 8, 9 and 10; an older artifact's attributes read as not carried.
 
 `Lyric.IfaceItems` builds a package's declaration items from its interface, and `lyric interface census` compares them with the contract metadata's items per package (see D1171). The checker still reads the contract metadata path; switching a package over waits for its census to be empty.
+
+Slice 3 (D1172): the interface records `impl Iface for Target` of the package's public types (`IfKImpl`/`IfDImpl`); `Lyric.IfaceItems` rebuilds them and `lyric interface census` compares them. Census: compiler bundle 115 of 115 packages, stdlib 103 of 108 (unchanged: `Std.Time`'s two extern aliases of one host type, and four packages with carried private generics).

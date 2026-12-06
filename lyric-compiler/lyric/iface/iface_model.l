@@ -62,6 +62,7 @@ pub union IfKind {
   case IfKAspect
   case IfKUnionCase
   case IfKEnumCase
+  case IfKImpl
 }
 
 /// An interface the package was built against (§9.2): its package, version and
@@ -130,6 +131,9 @@ pub record IfField {
 /// - `IfDValue`: a `val`, `const` or `var` global; `value` is a constant's
 ///   literal.
 /// - `IfDExtern`: an extern type and the host type it names.
+/// - `IfDImpl`: an `impl Iface for Target`: the interface (a `TNamed` of the interface or of a marker, with its
+///   type arguments), the target, and the impl's own generic parameters.  Its methods that declare a
+///   default nest under its path.  A package records the impls whose target it declares `pub`.
 pub union IfDetail {
   case IfDNone
   case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool, isGenerator: Bool)
@@ -139,6 +143,7 @@ pub union IfDetail {
   case IfDCase(fields: List[IfField])
   case IfDValue(ty: Ty, mutable: Bool, value: Option[TLit])
   case IfDExtern(typeParams: List[TTypeParam], host: String)
+  case IfDImpl(typeParams: List[TTypeParam], iface: Ty, target: Ty)
 }
 
 /// What is known of a function's proof (docs/70 §10.3).
@@ -350,6 +355,7 @@ pub func ifKindCode(k: in IfKind): Int {
     case IfKAspect -> 17
     case IfKUnionCase -> 18
     case IfKEnumCase -> 19
+    case IfKImpl -> 20
   }
 }
 
@@ -375,6 +381,7 @@ pub func ifKindOfCode(c: in Int): Option[IfKind] {
     case 17 -> Some(value = IfKAspect)
     case 18 -> Some(value = IfKUnionCase)
     case 19 -> Some(value = IfKEnumCase)
+    case 20 -> Some(value = IfKImpl)
     case _ -> None
   }
 }
@@ -401,5 +408,6 @@ pub func ifKindName(k: in IfKind): String {
     case IfKAspect -> "aspect"
     case IfKUnionCase -> "union case"
     case IfKEnumCase -> "enum case"
+    case IfKImpl -> "impl"
   }
 }
