@@ -769,9 +769,54 @@ test "the release policy keeps the requires of a pub record's method and drops a
 }
 
 test "without the release policy every clause is checked (#9763)" {
-  val e = elabOfWith(
-    "package App\nfunc hidden(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n",
-    false
-  )
+  val e = elabOfWith("package App\nfunc hidden(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n", false)
   assertEqualInt(messagesOf(e, "hidden").count, 2, "both clauses")
+}
+
+test "the release policy keeps a pub protected type's requires, drops a private one's, and keeps the invariant (#9763)" {
+  val e = elabOfWith(
+    "package App\npub protected type Gate {\n  var level: Int = 0\n  invariant: level >= 0\n  entry bump(by: in Int): Unit\n    requires: by > 0\n    ensures: level > 0\n  {\n    level = level + by\n  }\n}\nprotected type Shut {\n  var level: Int = 0\n  invariant: level >= 0\n  entry bump(by: in Int): Unit\n    requires: by > 0\n  {\n    level = level + by\n  }\n}\n",
+    true
+  )
+  assertVerifies(e, "release protected")
+  val pubMs = messagesOf(e, "Gate::bump")
+  assertTrue(containsText(pubMs, "requires by > 0"), "a pub type's entry keeps its requires")
+  assertFalse(containsText(pubMs, "ensures"), "no ensures")
+  assertTrue(containsText(pubMs, "nvariant"), "the invariant stays")
+  val privMs = messagesOf(e, "Shut::bump")
+  assertFalse(containsText(privMs, "requires"), "a private type's entry drops its requires")
+  assertTrue(containsText(privMs, "nvariant"), "the invariant stays")
+}
+
+test "the release policy keeps the requires an impl member inherits from its interface (#9763)" {
+  val e = elabOfWith(
+    "package App\ninterface Dial {\n  func set(self: in Self, k: in Int): Int\n    requires: k > 0\n    ensures: result > 0\n}\nrecord Knob { n: Int }\nimpl Dial for Knob {\n  func set(self: in Knob, k: in Int): Int { k }\n}\n",
+    true
+  )
+  assertVerifies(e, "release impl")
+  var found = false
+  for f in e.pb.pkg.funcs {
+    val isImplMember = match mapGet(e.pb.names, f.sym.id) { case Some(k) -> k.contains("$impl"); case None -> false }
+    if isImplMember {
+      val acc: List[String] = newList()
+      match f.body {
+        case Some(b) -> assertMessages(b, acc)
+        case None -> ()
+      }
+      if containsText(acc, "requires k > 0") {
+        found = true
+      }
+      assertFalse(containsText(acc, "ensures"), "an impl member drops the ensures")
+    }
+  }
+  assertTrue(found, "the interface's requires stays on the impl member")
+}
+
+func containsText(xs: in List[String], needle: in String): Bool {
+  for x in xs {
+    if x.contains(needle) {
+      return true
+    }
+  }
+  false
 }
