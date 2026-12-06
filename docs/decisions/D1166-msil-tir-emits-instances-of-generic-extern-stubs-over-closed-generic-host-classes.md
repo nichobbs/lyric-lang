@@ -25,7 +25,7 @@ whose stub the TIR types do not describe stays a counted fallback with its reaso
 ## Verification
 
 `scripts/ci/msil-via-tir/externgeneric.l` (`ConcurrentDictionary`: constructor, `TryAdd`, `TryGetValue` with an `out`
-parameter; `ConcurrentQueue`: constructor, `Enqueue`, `Count`; `Monitor.Enter`/`Exit` at a record) and `externgeneric_list.l` (the `List`-alias refusal below, with its reason): identical output to the AST build; the only fallbacks are the generic
+parameter; `Monitor.Enter`/`Exit` at a record): identical output to the AST build; the only fallbacks are the generic
 originals and copies of the AST middle end. lyric-ws lowers 169 of 187 functions (131 before) and lyric-resilience 26 of
 34; their test suites pass with the lowering on and off.
 
