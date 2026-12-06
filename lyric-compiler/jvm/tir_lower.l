@@ -1144,6 +1144,12 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
   if typeDescriptor(from) == typeDescriptor(to) {
     return
   }
+  // A reference array where an `Object[]` is wanted: JVM arrays are covariant, so a `String[]` is one.  The other way round (an
+  // `Object[]` slice where a `String[]` is wanted) needs a copy into an array of that class, which stays with the host conversions.
+  match (from, to) {
+    case (JArray(JRef(_)), JArray(JRef(toCls))) -> if toCls == "java/lang/Object" { return }
+    case _ -> ()
+  }
   match to {
     case JRef(cls) -> match from {
       case JRef(_) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
@@ -1447,6 +1453,7 @@ func emitNewCell(c: in LCtx, t: in JvmType): Unit {
     case JChar -> emit(c, LNewarray(typeCode = 5))
     case JFloat -> emit(c, LNewarray(typeCode = 6))
     case JDouble -> emit(c, LNewarray(typeCode = 7))
+    case JByte -> emit(c, LNewarray(typeCode = 8))
     case JShort -> emit(c, LNewarray(typeCode = 9))
     case JInt -> emit(c, LNewarray(typeCode = 10))
     case JLong -> emit(c, LNewarray(typeCode = 11))
@@ -6580,6 +6587,52 @@ func lowerArrayCompound(
   emit(c, arrayStoreInsn(el))
 }
 
+/// `m[k] op= v` on a `Map`: the map and the boxed key wait in locals, the value is read, unboxed, combined with the right-hand side
+/// (evaluated before the read) and boxed back with `put`.
+func lowerMapCompound(
+  c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+): Unit {
+  if not isMapTy(recv.ty) {
+    fail(c, "a compound assignment to an index of " + showTy(c.env, recv.ty))
+    return
+  }
+  val el = match jvmTyOf(c.env, place.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a compound assignment to a map value of type " + showTy(c.env, place.ty))
+      return
+    }
+  }
+  match el {
+    case JVoid -> {
+      fail(c, "a compound assignment to a Unit value")
+      return
+    }
+    case _ -> ()
+  }
+  val mapTy = JRef(className = "java/util/HashMap")
+  val mapSlot = allocTemp(c, mapTy)
+  lowerExpr(c, recv)
+  emitStore(c, mapSlot, mapTy)
+  val keySlot = allocTemp(c, objectJvm())
+  lowerBoxed(c, idx)
+  emitStore(c, keySlot, objectJvm())
+  val operand = spillValue(c, match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value })
+  emitLoad(c, mapSlot, mapTy)
+  emitLoad(c, keySlot, objectJvm())
+  emitLoad(c, mapSlot, mapTy)
+  emitLoad(c, keySlot, objectJvm())
+  mapCall(c, "get", objectParams(1), objectJvm())
+  emitUnerase(c, el)
+  lowerCompoundOp(c, place.ty, op, operand)
+  match boxOf(el) {
+    case Some(b) -> emit(c, b)
+    case None -> ()
+  }
+  mapCall(c, "put", objectParams(2), objectJvm())
+  emit(c, LPop)
+}
+
 /// `xs[i] op= v` on a `List`: the list and the index wait in locals, the element is read, unboxed, combined with the value and
 /// boxed back with `set`.
 func lowerListCompound(
@@ -6773,6 +6826,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           }
         }
       }
+      case (IkMap, AkAdd) -> lowerMapCompound(c, place, recv, idx, op, value)
+      case (IkMap, AkSub) -> lowerMapCompound(c, place, recv, idx, op, value)
+      case (IkMap, AkMul) -> lowerMapCompound(c, place, recv, idx, op, value)
+      case (IkMap, AkDiv) -> lowerMapCompound(c, place, recv, idx, op, value)
+      case (IkMap, AkMod) -> lowerMapCompound(c, place, recv, idx, op, value)
       case (IkMap, AkSet) -> if isMapTy(recv.ty) {
         lowerExpr(c, recv)
         lowerBoxed(c, idx)
@@ -7098,6 +7156,26 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
       }
       emit(c, LGoto(label = onFail))
       emit(c, LLabel(name = ok))
+    }
+    // `p is T`: the scrutinee is tested against the class of `T` (nothing to test when it already is that class), cast to it and
+    // matched by the inner pattern at the narrowed type.
+    case TpTypeTest(inner, ty) -> match jvmTyOf(c.env, ty) {
+      case Some(JRef(cls)) -> {
+        val already = typeDescriptor(t) == typeDescriptor(JRef(className = cls))
+        if not already {
+          emitLoad(c, slot, t)
+          emit(c, LInstanceof(className = cls))
+          emit(c, LIfeq(label = onFail))
+        }
+        val narrowed = allocTemp(c, JRef(className = cls))
+        emitLoad(c, slot, t)
+        if not already {
+          emit(c, LCheckcast(className = cls))
+        }
+        emitStore(c, narrowed, JRef(className = cls))
+        lowerPatTest(c, inner, narrowed, JRef(className = cls), onFail)
+      }
+      case _ -> fail(c, "a type test of " + showTy(c.env, ty))
     }
     case _ -> fail(c, "a pattern of this kind")
   }
