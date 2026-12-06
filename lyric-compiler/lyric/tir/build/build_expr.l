@@ -91,6 +91,8 @@ pub record BuildEnv {
   /// Holds `true` while a member whose owner makes it part of the public boundary is built (D512): a method of a
   /// `pub` record, or an `impl` member.
   memberPublic: List[Bool] = newList()
+  /// Holds `true` while a member of a `pub` protected type is built: its `requires:` stays under the release policy.
+  memberTypePublic: List[Bool] = newList()
 }
 
 /// A value-generic parameter a body may read by name: its position among the member's type
@@ -192,7 +194,7 @@ func isIdentChar(c: in Int): Bool {
 
 /// `text` with each identifier in `from` replaced by the name at the same position in `to`, all at once: a name after
 /// a `.` is a member and a name inside a string literal is text, and neither is renamed.
-func renameIdentsInText(text: in String, from: in List[String], to: in List[String]): String {
+pub func renameIdentsInText(text: in String, from: in List[String], to: in List[String]): String {
   var acc = ""
   var i = 0
   var inStr = false
@@ -5560,6 +5562,8 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
             (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
           invariants = c.invs,
           invariantTexts = c.invTexts,
+          requiresPublic = env.memberPublic.count > 0 or env.memberTypePublic.count > 0 or
+            (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
           inheritsKnown = env.contractsOpen.count == 0
         )
       )

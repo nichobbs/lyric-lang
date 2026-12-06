@@ -980,7 +980,14 @@ test "a quantifier's binders are numbered after the parameters, in the order wri
   pre.add(IfClause(expr = outer, text = "forall i where i >= 0 { exists j { j >= 0 } }"))
   val locals: List[Int] = newList()
   locals.add(7)
-  val c = IfContracts(paramLocals = locals, pre = pre, post = newList(), complete = true, entries = newList())
+  val c = IfContracts(
+    paramLocals = locals,
+    pre = pre,
+    post = newList(),
+    complete = true,
+    postComplete = true,
+    entries = newList()
+  )
   val d = declWith("Q", "f", IfKFunc, oneParamFn()).copy(contracts = Some(value = c))
   val decls: List[IfDecl] = newList()
   decls.add(d)

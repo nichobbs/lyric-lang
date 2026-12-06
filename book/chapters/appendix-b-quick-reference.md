@@ -1115,10 +1115,14 @@ lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers every fu
 lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the functions the typed IR covers
                                        # (docs/70 phase 4c): scalars, strings, records, unions (including the
                                        # generic Option and Result and `?`), lists, impl members and more, each
-                                       # other function staying on the AST path. Off by default
-                                       # (LYRIC_MSIL_VIA_TIR=1 is the same switch); prints how many
-                                       # functions were lowered that way, with each fallback and its
-                                       # reason. --no-via-tir (LYRIC_MSIL_VIA_TIR=0) is the AST baseline
+                                       # other function staying on the AST path. Since D1167 this is the
+                                       # default, and --via-tir (LYRIC_MSIL_VIA_TIR=1) only adds the report:
+                                       # how many functions were lowered that way, with each fallback and its
+                                       # reason. --no-via-tir (LYRIC_MSIL_VIA_TIR=0) is the AST baseline.
+                                       # LYRIC_MSIL_TIR_CENSUS_FILE=<path> writes that report (with the
+                                       # per-function lines) to <path>.<millis>-<nanos>.<tag> instead of
+                                       # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
+                                       # the files of every build a job ran (D1165)
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
                                        # module-level val (docs/60). Repeatable. Substituted before
                                        # type-check as a String literal (no source re-parse). An
@@ -1885,7 +1889,7 @@ At load time a `PluginLoadIssue` carries `K0102` (a grant wider than the request
 | Code | Severity | Meaning |
 |---|---|---|
 | `V0001` | error | `@proof_required` package imports a `@runtime_checked` package (for a package known by its interface: one whose public functions it may call none of) |
-| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` / non-`@axiom` callee (decided per function from the dependency's interface) |
+| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` / non-`@axiom` callee (decided per function from the dependency's interface, at `lyric build` and `lyric prove`) |
 | `V0003` | error | `unsafe { }` block exits without an explicit `assert` |
 | `V0004` | error | `@axiom` annotation on a function that has a non-empty body |
 | `V0005` | error | `@proof_required` loop has no `invariant:` clause |

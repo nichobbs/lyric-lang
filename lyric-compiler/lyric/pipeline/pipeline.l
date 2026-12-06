@@ -60,6 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
+import Lyric.VerifierIface.{importedMetasOfBytes}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -2673,8 +2674,9 @@ pub func pipeContractsTir(
   bundle: in List[TirBuild.PackageBuild],
   enabled: in Bool,
   visible: in List[TirBuild.PackageBuild] = newList(),
+  releaseElided: in Map[String, Bool] = newMap(),
 ): List[TirBuild.PackageBuild] {
-  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible)
+  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible, releaseElided)
 }
 
 /// `bundle` with every crossing of an erased slot marked `CvErase` or `CvUnerase` (docs/70 section 7.3, D930): the JVM's
@@ -3248,7 +3250,19 @@ pub func pipeCheckFront(
   // overflow pass, which finds compound assignments by their own spans.
   val checked = insertRangeSiteChecks(overflowChecked, tcRes.symbols.rangeCheckSites, tcRes.symbols.rangeCompoundSites)
 
-  val mcRes = checkFileWithExtraItems(checked, pipeImportedModeItems(checked, importedPkgs))
+  // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
+  // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
+  val importedNames: List[String] = newList()
+  for imp in checked.imports {
+    if not imp.isExtern and imp.path.segments.count > 0 {
+      importedNames.add(Str.joinList(".", imp.path.segments))
+    }
+  }
+  val mcRes = checkFileWithImportsAndExtra(
+    checked,
+    importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
+    pipeImportedModeItems(checked, importedPkgs)
+  )
   if gateTo(sink, opts.pkgLabel, opts.filePaths, mcRes.diagnostics) {
     return None
   }

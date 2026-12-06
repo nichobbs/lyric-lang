@@ -119,11 +119,20 @@ record MsilTirBundle {
   byHome: Map[String, List[TFnDecl]]
 }
 
-/// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping`) as the bundle's units.
+/// Whether a release build's contract policy (book chapter 17, section 17.4: `ensures:` and the `requires:` of non-`pub`
+/// functions are not checked) applies to `file`.  `Tir.Contracts` knows only on and off, so the functions of such a package that
+/// have clauses stay on the AST lowering, which applies the policy (D1167; the JVM does the same, D1123).
+func releaseElides(file: in SourceFile): Bool {
+  hasReleaseElide(file.fileAnnotations) and not isProofRequired(file.fileAnnotations)
+}
+
+/// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
+/// build's contract policy applies to it in `releaseElided`) as the bundle's units.
 func msilBundleTir(
   interner: in DefPathInterner,
   builds: in List[TirBuild.PackageBuild],
   wrapping: in Map[String, Bool],
+  releaseElided: in Map[String, Bool],
   declared: in Map[String, String],
   contracts: in Bool,
   deps: in List[TirBuild.PackageBuild],
@@ -175,7 +184,7 @@ func msilBundleTir(
         names = built.names,
         census = census,
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-        contractsElaborated = true,
+        contractsElaborated = not (match mapGet(releaseElided, built.pkg.name) { case Some(r) -> r; case None -> false }),
         checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
         cases = built.cases
       )
@@ -727,9 +736,11 @@ pub func compileToMsilWithVersion(
     )
     val wrap: Map[String, Bool] = newMap()
     wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
+    val rel: Map[String, Bool] = newMap()
+    rel.add(singleFileTirOut[0].pkg.name, releaseElides(file))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
-    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, declaredNames, contractsEnabled, singleDeps)
+    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, rel, declaredNames, contractsEnabled, singleDeps)
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
         case Some(u) -> cctx.tirUnits.add(un, u)
@@ -835,7 +846,7 @@ pub func compileToMsilWithVersion(
   for ii in singleFileInstItems {
     pkg.items.add(ii)
   }
-  if TirLower.viaTirRequested() and singleFileTirOut.count > 0 {
+  if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
   if abortOnCodegenDiagnosticsMsil(cctx) {
@@ -1736,6 +1747,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // generic functions, lowered once every package's rows are reserved and before any caller is lowered.
   val projTirBuilds: List[TirBuild.PackageBuild] = newList()
   val projTirWrapping: Map[String, Bool] = newMap()
+  val projTirReleaseElided: Map[String, Bool] = newMap()
   val projTirDeclared: Map[String, String] = newMap()
   var tbi = 0
   while tbi < liftedFiles.count {
@@ -1743,6 +1755,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirBuilds.add(perPkgTir[tbi][0])
       projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(liftedFiles[tbi].packageDecl.path.segments))
       projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
+      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi]))
     }
     tbi = tbi + 1
   }
@@ -1761,9 +1774,25 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     noDeps
   }
   val projTirBundle = if projTirInterner.count > 0 {
-    msilBundleTir(projTirInterner[0], projTirBuilds, projTirWrapping, projTirDeclared, contractsEnabled, projTirDeps)
+    msilBundleTir(
+      projTirInterner[0],
+      projTirBuilds,
+      projTirWrapping,
+      projTirReleaseElided,
+      projTirDeclared,
+      contractsEnabled,
+      projTirDeps
+    )
   } else {
-    msilBundleTir(newDefPathInterner(), projTirBuilds, projTirWrapping, projTirDeclared, contractsEnabled, noDeps)
+    msilBundleTir(
+      newDefPathInterner(),
+      projTirBuilds,
+      projTirWrapping,
+      projTirReleaseElided,
+      projTirDeclared,
+      contractsEnabled,
+      noDeps
+    )
   }
   for un in mapKeys(projTirBundle.units) {
     match mapGet(projTirBundle.units, un) {
@@ -1789,7 +1818,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case None -> TirLower.newTirCensus()
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
-    if TirLower.viaTirRequested() and perPkgTir[ci].count > 0 {
+    if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
     mpkgs.add(mpkg)
