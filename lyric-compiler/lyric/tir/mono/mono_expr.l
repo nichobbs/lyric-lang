@@ -298,7 +298,9 @@ func copyStored(c: in MCtx, m: in TExpr): TExpr {
   }
   match m.kind {
     case XBlock(stmts, tail) -> match tail {
-      case Some(t) -> m.copy(kind = XBlock(stmts = stmts, tail = Some(value = copyStored(c, t))))
+      case Some(t) -> m.copy(
+        kind = XBlock(stmts = stmts, tail = Some(value = copyStored(c, t)))
+      )
       case None -> m
     }
     case XIf(cond, t, f) -> m.copy(
@@ -312,17 +314,17 @@ func copyStored(c: in MCtx, m: in TExpr): TExpr {
       )
     )
     case XMatch(scrut, arms, exh) -> {
-      val as: List[TArm] = newList()
+      val copied: List[TArm] = newList()
       for a in arms {
-        as.add(TArm(pat = a.pat, guard = a.guard, body = copyStored(c, a.body)))
+        copied.add(TArm(pat = a.pat, guard = a.guard, body = copyStored(c, a.body)))
       }
-      m.copy(kind = XMatch(scrutinee = scrut, arms = as, exhaustive = exh))
+      m.copy(kind = XMatch(scrutinee = scrut, arms = copied, exhaustive = exh))
     }
     case _ -> m
   }
 }
 
-/// `v` as the value of a store (an initialiser, an assignment, a field of a record, a returned value).  The checker marks
+/// `v` copied the value of a store (an initialiser, an assignment, a field of a record, a returned value).  The checker marks
 /// the array copy sites (D167) of a body it sees at an array type; a generic body is checked at `T`, where nothing is
 /// marked, so an instance at `T = array[N, E]` whose stored value is a read of a place copies it here, as the AST path's
 /// re-check of the specialisation does, and the stored array never shares storage with its source.
