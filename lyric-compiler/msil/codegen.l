@@ -38855,6 +38855,30 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
   }
 }
 
+/// Whether a parameter or the result of `fn` is a `List` or `Dictionary` host type.  The AST lowering holds an extern alias of such a
+/// class (`extern type ListOf[T] = "System.Collections.Generic.List`1"`) as `object`, its type arguments erased, where the TIR sees
+/// the host collection and types it as a concrete one; an instance has no AST stub to agree with (D1163), so the two are told apart
+/// by refusing the instance, whose callers stay on the AST copy (D1166).
+func externHasTypedCollectionMsil(env: in TirLower.TirLowerEnv, fn: in TFnDecl): Bool {
+  val tys: List[Ty] = newList()
+  for p in fn.params {
+    tys.add(p.local.ty)
+  }
+  tys.add(fn.ret)
+  for t in tys {
+    val inner = match t {
+      case TNullable(i) -> i
+      case _ -> t
+    }
+    match TirLower.msilTyOf(env, inner) {
+      case Some(MConcreteList(_)) -> return true
+      case Some(MConcreteMap(_, _)) -> return true
+      case _ -> ()
+    }
+  }
+  false
+}
+
 /// The signature of an instance of a generic `@externTarget` function as its callers see it: what the AST lowering declares for a
 /// stub (`stub.defParamTys`, the typed delegate of a function-typed parameter, the pointee of an `out` or `inout` one, as the AST
 /// lowering registers a by-reference parameter) and the result `stub.retTy`.  The method header makes the pointees managed pointers
@@ -39010,7 +39034,11 @@ pub func tirInstancesMsil(
                 // and its body the host call, emitted from the stub its TIR types describe (D1166).
                 match externStubOfTirMsil(cctx, env, f, k) {
                   case Err(sWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + sWhy)
-                  case Ok(stub) -> match externInstanceHeaderMsil(env, f, stub) {
+                  case Ok(stub) -> match (if externHasTypedCollectionMsil(env, f) {
+                    Err(error = "a parameter or result that is a List or Dictionary host type")
+                  } else {
+                    externInstanceHeaderMsil(env, f, stub)
+                  }) {
                     case Err(hWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + hWhy)
                     case Ok(hdr) -> cands.add(
                       TirInstCand(

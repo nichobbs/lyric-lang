@@ -35,3 +35,10 @@ A generic extern stub whose value type argument is a scalar returns `null` throu
 and the wrapper unboxes it (`NullReferenceException`): the AST path does the same, and the TIR path reproduces it; a `String`
 value (as lyric-ws uses) has a well-defined miss. Fixing the unbox of a missing `out` value is a separate change to the shared
 stub emission.
+
+An instance whose parameter or result is a `List` or `Dictionary` host type stays on the AST copy. The AST lowering holds an extern
+alias of such a class (`extern type ListOf[T] = "System.Collections.Generic.List`1"`) as `object`, its type arguments erased, and the
+TIR sees the host collection and types it as a concrete `List<string>`; an instance has no AST stub to agree with, so emitting it
+made a `List<object>` where the header promised a `List<string>` (`generic_extern_methodspec_self_test`, found by `make ilverify`
+with the default flipped, D1167). The instance is refused with its reason, and its callers keep calling the AST copy.
+

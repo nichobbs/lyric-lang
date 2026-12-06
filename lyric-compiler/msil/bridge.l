@@ -835,7 +835,7 @@ pub func compileToMsilWithVersion(
   for ii in singleFileInstItems {
     pkg.items.add(ii)
   }
-  if TirLower.viaTirRequested() and singleFileTirOut.count > 0 {
+  if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
   if abortOnCodegenDiagnosticsMsil(cctx) {
@@ -1789,7 +1789,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case None -> TirLower.newTirCensus()
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
-    if TirLower.viaTirRequested() and perPkgTir[ci].count > 0 {
+    if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
     mpkgs.add(mpkg)

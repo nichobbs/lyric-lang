@@ -1,6 +1,6 @@
 # D1165: the MSIL TIR census covers dotnet CI through a census file and an opt-in job switch (docs/70 phase 4c, part 9, step c)
 
-**Status:** accepted; implemented. The analogue of D1122 (JVM) and D898 (native).
+**Status:** accepted; implemented. The analogue of D1122 (JVM) and D898 (native). The job switch below is inverted by D1167: with the TIR lowering the default, `MSIL_VIA_TIR_CI=0` is the AST baseline.
 
 ## Context
 
