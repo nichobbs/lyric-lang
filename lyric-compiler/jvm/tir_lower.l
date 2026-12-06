@@ -309,11 +309,35 @@ func astTypeKey(ty: in String): Option[String] {
       }
       val head = lastSegment(Str.substring(ty, 0, open))
       val inner = Str.substring(ty, open + 1, ty.length - open - 2)
+      if head == "array" {
+        return astArrayKey(inner)
+      }
       match astTypeKeys(inner) {
         case None -> None
         case Some(k) -> Some(value = if head == "slice" { "Slice_" + k } else { head + "_" + k })
       }
     }
+  }
+}
+
+/// `Lyric.Mono`'s key of `array[N, T]`: `Arr` and the length as a value argument (`V2`), `_`, the element's key.  The length
+/// is a literal in the TIR key; an element this does not mangle, or a length that is not a number, gives `None`.
+func astArrayKey(inner: in String): Option[String] {
+  val parts = splitTopLevel(inner)
+  if parts.count != 2 or parts[0].length == 0 {
+    return None
+  }
+  var i = 0
+  while i < parts[0].length {
+    val ch = parts[0][i]
+    if ch < '0' or ch > '9' {
+      return None
+    }
+    i = i + 1
+  }
+  match astTypeKey(parts[1]) {
+    case Some(k) -> Some(value = "ArrV" + parts[0] + "_" + k)
+    case None -> None
   }
 }
 
