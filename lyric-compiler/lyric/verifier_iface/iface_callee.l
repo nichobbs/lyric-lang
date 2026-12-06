@@ -627,7 +627,7 @@ pub func crossPackageDiagnostics(
             case Err(msg) -> {
               diags.add(
                 warningDiagnostic(
-                  "W0040",
+                  "W0043",
                   "the interface of package '" + pkg + "' cannot be read (" + msg +
                     "), so its functions are not checked against V0002 here",
                   span
