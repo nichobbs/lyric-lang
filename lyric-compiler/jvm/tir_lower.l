@@ -3267,26 +3267,7 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
 /// The element type of a host collection a `for` loop iterates with its `Iterator`: a `Set[T]` (`HashSet`), the key view of a
 /// `Map[K, V]` (`java.util.Set`, K, or a `ConcurrentHashMap`'s `KeySetView`), its value view (`java.util.Collection`, V) and a host
 /// `java.util.List`.
-func iterableElemOf(t: in Ty, pat: in TPat): Option[Ty] {
-  match iterableElemOfKnown(t) {
-    case Some(el) -> Some(value = el)
-    // Any other host class the checker let a `for` iterate (it is an `Iterable`, D302, #7809): the loop variable has the type the
-    // checker gave it from the class's generic signature, and each element is cast to it.
-    case None -> match t {
-      case TExtern(h) -> if h.name == hostArrayName() {
-        None
-      } else {
-        match pat.kind {
-          case TpBind(decl, _) -> Some(value = decl.ty)
-          case _ -> None
-        }
-      }
-      case _ -> None
-    }
-  }
-}
-
-func iterableElemOfKnown(t: in Ty): Option[Ty] {
+func iterableElemOf(t: in Ty): Option[Ty] {
   match t {
     case TExtern(h) -> {
       val cls = hostClassOf(h.name)
@@ -8028,7 +8009,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             elem,
             body
           )
-          case None -> match iterableElemOf(iter.ty, pat) {
+          case None -> match iterableElemOf(iter.ty) {
             case Some(elem) -> lowerForIterable(
               c,
               label,

@@ -130,8 +130,8 @@ check_fixture lowerings "8 of 8" '6\n6\n2\n9\n'
 check_fixture hostmisc "8 of 8" '201\n201\n4240196\n3119\nA\n253060050\n255150\n'
 # A C function bound with `extern func`, pointers as longs, C memory and callbacks (D1131).
 check_fixture cbinding "2 of 2" '42\n'
-# `for` over any host Iterable, toString of a host object, compound assignment to a String array element and a generic field (D1132).
-check_fixture hostiter "6 of 6" 'xyz\na/b/c/\na/b\na!b?\n10000000014\n'
+# toString of a host object, compound assignment to a String array element and a generic field (D1132).
+check_fixture hostiter "4 of 4" 'a/b\na!b?\n10000000014\n'
 # A wire's generated factory: `bootstrap(provided...)` and the accessor of an exposed binding (D1132).
 check_fixture wires "3 of 3" 'LOG\nDEBUG\n'
 # A Byte captured by a closure, `m[k] op= v` on a Map, a type-test pattern and Std.Environment.args (D1128).
