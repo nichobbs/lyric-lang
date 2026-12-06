@@ -3740,6 +3740,13 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         case None -> ()
       }
       match msilTyOf(c.env, decl.ty) {
+        // The `Unit` payload of a generic case is stored as an `object`: the binding carries no value and has no slot (D1151).
+        case Some(MVoid) -> if t == MObject {
+          return
+        } else {
+          fail(c, "a binding whose type V is not the scrutinee's " + msilTypeKey(t))
+          return
+        }
         case Some(mt) -> if mt != t {
           fail(c, "a binding whose type " + msilTypeKey(mt) + " is not the scrutinee's " + msilTypeKey(t))
           return
@@ -5934,7 +5941,8 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   }
   match e.kind {
     case XLit(lit) -> lowerLit(c, e, lit)
-    case XLocal(l) -> loadLocal(c, l)
+    // A `Unit` local is the binding of a `Unit` payload (D1151): it has no slot and reads as nothing.
+    case XLocal(l) -> if hasValue(e.ty) { loadLocal(c, l) }
     case XCall(callee, args) -> lowerCall(c, e, callee, args)
     case XConvert(kind, inner) -> lowerConvert(c, e, kind, inner)
     case XShort(op, lhs, rhs) -> lowerShort(c, op, lhs, rhs)
