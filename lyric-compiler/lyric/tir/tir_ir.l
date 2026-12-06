@@ -432,6 +432,10 @@ pub record TFnDecl {
   /// `impl` member (reached through its interface).  The release contract policy (book chapter 17, section 17.4) keeps
   /// exactly these `requires:` clauses and drops every `ensures:` (#9763).
   requiresPublic: Bool = false
+  /// False for an `impl` member of an interface of another package whose contract the build could not read: the
+  /// clauses the member must assert are not all in `preconds`/`postconds`, and a backend that lowers it without
+  /// them keeps what the AST path asserts (D1170).
+  inheritsKnown: Bool = true
 }
 
 /// A callable's signature, as a call checks against it.

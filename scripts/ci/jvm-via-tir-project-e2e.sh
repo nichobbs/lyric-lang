@@ -3,7 +3,7 @@
 # jvm-via-tir-project-e2e.sh - a two-package project built with `--via-tir`
 # on the JVM (docs/70 phase 4b, D990): the TIR of every package is built over
 # one interner and monomorphised once, so a generic of one package called from
-# another is lowered from TIR in the calling package.  Requires the output of
+# another is lowered from TIR in the calling package, and a generic of the same name in each package keeps its own instance (D1153).  Requires the output of
 # the AST lowering, the output the program is specified to print, and no
 # fallback in either project package.
 #
@@ -30,7 +30,7 @@ cat "$work/census.txt"
 java -jar "$work/ast.jar" > "$work/ast.out"
 java -jar "$work/tir.jar" > "$work/tir.out"
 diff -u "$work/ast.out" "$work/tir.out"
-printf '22\n7\n5\n15\n0\n4\n11\n' | diff -u - "$work/tir.out"
+printf '8\n7\n22\n7\n5\n15\n0\n4\n11\n' | diff -u - "$work/tir.out"
 grep -q "^jvm via-TIR bundled XLib: " "$work/census.txt" || {
   echo "::error::XLib was not lowered from its own TIR"
   exit 1

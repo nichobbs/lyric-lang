@@ -82,6 +82,12 @@ pub record BuildEnv {
   /// The clauses an `impl` member inherits from its interface's method and that method's parameter names (D1032).
   inheritedClauses: List[ContractClause] = newList()
   inheritedNames: List[String] = newList()
+  /// The contract of the interface method of another package an `impl` member implements, with that method's
+  /// parameter names (empty or one entry, D1170).
+  foreignClauses: List[IfContracts] = newList()
+  foreignNames: List[String] = newList()
+  /// Holds `true` for a member whose inherited clauses are not all known (D1170).
+  contractsOpen: List[Bool] = newList()
   /// Holds `true` while a member whose owner makes it part of the public boundary is built (D512): a method of a
   /// `pub` record, or an `impl` member.
   memberPublic: List[Bool] = newList()
@@ -180,6 +186,117 @@ func clauseText(env: in BuildEnv, fn: in FunctionDecl, x: in Expr, inherited: in
     to.add(p.name)
   }
   renamedClauseText(x, env.inheritedNames, to)
+}
+
+func isIdentChar(c: in Int): Bool {
+  (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or c == 95 or (c >= 97 and c <= 122)
+}
+
+/// `text` with each identifier in `from` replaced by the name at the same position in `to`, all at once: a name after
+/// a `.` is a member and a name inside a string literal is text, and neither is renamed.
+func renameIdentsInText(text: in String, from: in List[String], to: in List[String]): String {
+  var acc = ""
+  var i = 0
+  var inStr = false
+  while i < text.length {
+    val ch = text[i]
+    val code = ch.toInt()
+    if inStr {
+      acc = acc + toString(ch)
+      if code == 92 and i + 1 < text.length {
+        acc = acc + toString(text[i + 1])
+        i = i + 2
+      } else {
+        if code == 34 {
+          inStr = false
+        }
+        i = i + 1
+      }
+    } else if code == 34 {
+      inStr = true
+      acc = acc + toString(ch)
+      i = i + 1
+    } else if isIdentChar(code) and not (code >= 48 and code <= 57) {
+      var j = i
+      while j < text.length and isIdentChar(text[j].toInt()) {
+        j = j + 1
+      }
+      val word = text.substring(i, j - i)
+      val afterDot = i > 0 and text[i - 1].toInt() == 46
+      var rep = word
+      if not afterDot {
+        var k = 0
+        while k < from.count and k < to.count {
+          if from[k] == word {
+            rep = to[k]
+          }
+          k = k + 1
+        }
+      }
+      acc = acc + rep
+      i = j
+    } else {
+      acc = acc + toString(ch)
+      i = i + 1
+    }
+  }
+  acc
+}
+
+/// The local `slot` of a carried clause: a parameter's position is the member's parameter, a higher slot is a quantifier
+/// variable and takes a local of its own.
+func foreignLocal(env: in BuildEnv, params: in List[TParamDecl], fresh: in Map[Int, LocalId], slot: in Int): LocalId {
+  if slot < params.count {
+    return params[slot].local.id
+  }
+  match mapGet(fresh, slot) {
+    case Some(id) -> id
+    case None -> {
+      val n = env.nextLocal[0] + 1
+      env.nextLocal[0] = n
+      val id = LocalId(id = n)
+      fresh.add(slot, id)
+      id
+    }
+  }
+}
+
+func foreignBinders(
+  env: in BuildEnv, params: in List[TParamDecl], fresh: in Map[Int, LocalId], bs: in List[LocalDecl]
+): List[LocalDecl] {
+  val res: List[LocalDecl] = newList()
+  for b in bs {
+    res.add(LocalDecl(id = foreignLocal(env, params, fresh, b.id.id), name = b.name, ty = b.ty, mutable = b.mutable))
+  }
+  res
+}
+
+/// A clause an interface of another package carried (D1170), placed in the member being built: the interface method's
+/// parameters (slots) become the member's, quantifier variables take locals of the member's own, and every node takes
+/// an id of its own, as an inherited clause of the same file does (D1032).
+func placeForeignClause(env: in BuildEnv, params: in List[TParamDecl], x: in TExpr): TExpr {
+  val fresh: Map[Int, LocalId] = newMap()
+  val w = newWalker(
+    { e: TExpr -> None },
+    { e: TExpr ->
+      val kind: TExprKind = match e.kind {
+        case XLocal(l) -> XLocal(local = foreignLocal(env, params, fresh, l.id))
+        case XForall(bs, wh, body) -> XForall(
+          binders = foreignBinders(env, params, fresh, bs),
+          whereExpr = wh,
+          body = body
+        )
+        case XExists(bs, wh, body) -> XExists(
+          binders = foreignBinders(env, params, fresh, bs),
+          whereExpr = wh,
+          body = body
+        )
+        case _ -> e.kind
+      }
+      TExpr(id = freshNodeId(env), ty = e.ty, span = e.span, kind = kind)
+    }
+  )
+  walkExpr(w, x)
 }
 
 /// A contract clause built in the member's scope; an inherited one is renumbered (D1032).
@@ -5093,6 +5210,30 @@ func buildFnCore(
         case _ -> ()
       }
     }
+    // The clauses of an interface method of another package come from that package's interface (D1170).
+    for fc in env.foreignClauses {
+      if fc.paramLocals.count != params.count {
+        ok = false
+      } else {
+        val mine: List[String] = newList()
+        for p in params {
+          mine.add(p.local.name)
+        }
+        for en in fc.entries {
+          if not env.syms.containsKey(en.sym.id) {
+            env.syms.add(en.sym.id, en)
+          }
+        }
+        for cl in fc.pre {
+          pre.add(placeForeignClause(env, params, cl.expr))
+          preTexts.add(renameIdentsInText(cl.text, env.foreignNames, mine))
+        }
+        for cl in fc.post {
+          post.add(placeForeignClause(env, params, cl.expr))
+          postTexts.add(renameIdentsInText(cl.text, env.foreignNames, mine))
+        }
+      }
+    }
     val top = env.scopes[env.scopes.count - 1]
     for nm in aliased {
       top.remove(nm)
@@ -5318,7 +5459,8 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           invariants = c.invs,
           invariantTexts = c.invTexts,
           requiresPublic = env.memberPublic.count > 0 or env.memberTypePublic.count > 0 or
-            (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false })
+            (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
+          inheritsKnown = env.contractsOpen.count == 0
         )
       )
     }

@@ -10,6 +10,7 @@ package Lyric.IfaceBuildSelfTest
 import Std.Core
 import Std.Collections
 import Std.Testing
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Resolve.{renumberNodeIds}
@@ -315,4 +316,46 @@ test "the bytes of a contract do not depend on the builder's local numbering" {
     case _ -> assertTrue(false, "b builds")
   }
   assertEqual(ha, hb, "an unrelated private function does not change the interface")
+}
+
+test "every method of a non-generic interface has a contract, with its clauses and whether all were recorded (D1170)" {
+  val res = checked(
+    "package P\n\npub interface Stepper {\n  func step(self: in Stepper, k: in Int): Int\n    requires: k > 0\n    ensures: result >= 0\n  func plain(self: in Stepper): Int\n}\n"
+  )
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val it = newDefPathInterner()
+      match decodeIface(b.bytes, it) {
+        case Ok(i) -> {
+          var seenStep = false
+          var seenPlain = false
+          for d in i.decls {
+            val key = defPathKey(d.path)
+            if Str.startsWith(key, "P::Stepper::step(") {
+              seenStep = true
+              match d.contracts {
+                case Some(c) -> {
+                  assertTrue(c.complete and c.postComplete, "complete")
+                  assertEqualInt(c.pre.count, 1, "one precondition")
+                  assertEqualInt(c.post.count, 1, "one postcondition")
+                  assertEqual(c.pre[0].text, "k > 0", "its text")
+                }
+                case None -> assertTrue(false, "step has a contract")
+              }
+            }
+            if Str.startsWith(key, "P::Stepper::plain(") {
+              seenPlain = true
+              match d.contracts {
+                case Some(c) -> assertTrue(c.pre.count == 0 and c.post.count == 0 and c.complete, "an empty complete contract")
+                case None -> assertTrue(false, "plain has an empty contract, not none")
+              }
+            }
+          }
+          assertTrue(seenStep and seenPlain, "both methods are in the interface")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
 }

@@ -31,12 +31,12 @@ func interfaceUsage(): Int {
 
 // The interfaces `path` holds, as (label, bytes).  `None` after reporting why
 // there are none.
-func interfacesOf(path: in String): Option[List[FoundIface]] {
+func interfacesOfAs(path: in String, quiet: in Bool): Option[List[FoundIface]] {
   val res: List[FoundIface] = newList()
   if Str.endsWith(path, ".dll") {
     match Mdr.openResourceImage(path) {
       case None -> {
-        printErr("interface dump: " + path + ": not a readable .NET assembly")
+        reportUnless(quiet, "interface dump: " + path + ": not a readable .NET assembly")
         return None
       }
       case Some(ri) -> {
@@ -48,14 +48,14 @@ func interfacesOf(path: in String): Option[List[FoundIface]] {
                 FoundIface(label = name.substring(prefix.length, name.length - prefix.length), bytes = bytes)
               )
               case None -> {
-                printErr("interface dump: " + path + ": the resource " + name + " cannot be read")
+                reportUnless(quiet, "interface dump: " + path + ": the resource " + name + " cannot be read")
                 return None
               }
             }
           }
         }
         if res.count == 0 {
-          printErr("interface dump: " + path + ": the assembly carries no Lyric.Interface.* resource")
+          reportUnless(quiet, "interface dump: " + path + ": the assembly carries no Lyric.Interface.* resource")
           return None
         }
       }
@@ -63,7 +63,7 @@ func interfacesOf(path: in String): Option[List[FoundIface]] {
   } else if Str.endsWith(path, ".jar") {
     match File.readBytes(path) {
       case Err(e) -> {
-        printErr("interface dump: cannot read " + path + ": " + e.message())
+        reportUnless(quiet, "interface dump: cannot read " + path + ": " + e.message())
         return None
       }
       case Ok(jar) -> {
@@ -75,7 +75,7 @@ func interfacesOf(path: in String): Option[List[FoundIface]] {
         )
         match Zip.readZipDirectory(jar, limits) {
           case Err(_) -> {
-            printErr("interface dump: " + path + ": not a readable JAR")
+            reportUnless(quiet, "interface dump: " + path + ": not a readable JAR")
             return None
           }
           case Ok(entries) -> {
@@ -90,14 +90,14 @@ func interfacesOf(path: in String): Option[List[FoundIface]] {
                     )
                   )
                   case Err(_) -> {
-                    printErr("interface dump: " + path + ": the entry " + e.name + " cannot be read")
+                    reportUnless(quiet, "interface dump: " + path + ": the entry " + e.name + " cannot be read")
                     return None
                   }
                 }
               }
             }
             if res.count == 0 {
-              printErr("interface dump: " + path + ": the JAR carries no META-INF/lyric/*.lyri entry")
+              reportUnless(quiet, "interface dump: " + path + ": the JAR carries no META-INF/lyric/*.lyri entry")
               return None
             }
           }
@@ -107,16 +107,26 @@ func interfacesOf(path: in String): Option[List[FoundIface]] {
   } else if Str.endsWith(path, ".lyri") {
     match File.readBytes(path) {
       case Err(e) -> {
-        printErr("interface dump: cannot read " + path + ": " + e.message())
+        reportUnless(quiet, "interface dump: cannot read " + path + ": " + e.message())
         return None
       }
       case Ok(bytes) -> res.add(FoundIface(label = "", bytes = bytes))
     }
   } else {
-    printErr("interface dump: " + path + ": expected a .lyri, .dll or .jar file")
+    reportUnless(quiet, "interface dump: " + path + ": expected a .lyri, .dll or .jar file")
     return None
   }
   Some(value = res)
+}
+
+func reportUnless(quiet: in Bool, msg: in String): Unit {
+  if not quiet {
+    printErr(msg)
+  }
+}
+
+func interfacesOf(path: in String): Option[List[FoundIface]] {
+  interfacesOfAs(path, false)
 }
 
 func cmdInterface(argv: in slice[String]): Int {

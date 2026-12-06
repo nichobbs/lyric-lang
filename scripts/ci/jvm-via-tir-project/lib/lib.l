@@ -1,5 +1,5 @@
 //! lib.l - the library package of the two-package fixture of `jvm-via-tir-project-e2e.sh` (docs/70 phase 4b, D990): a record,
-//! a function that calls a helper the package keeps to itself, and a function over the record.
+//! a function that calls a helper the package keeps to itself, a function over the record, and a private generic named as one of the entry package's (D1153).
 package XLib
 
 import Std.Core
@@ -31,4 +31,12 @@ pub func choose[T](a: in T, b: in T, first: in Bool): T {
   } else {
     b
   }
+}
+
+func twice[T](a: in T, b: in T): T {
+  b
+}
+
+pub func libTwice(n: in Int): Int {
+  twice(n, n + 1)
 }
