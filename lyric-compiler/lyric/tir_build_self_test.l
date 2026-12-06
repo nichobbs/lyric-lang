@@ -4947,3 +4947,30 @@ test "a for over an async generator's call builds, is typed by the yielded type 
   val ds = verifyPackage(c.pkg, newList())
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
 }
+
+func names(a: in String, b: in String): List[String] {
+  val r: List[String] = newList()
+  r.add(a)
+  r.add(b)
+  r
+}
+
+test "a carried clause's text is renamed to the member's parameter names, all at once (D1170)" {
+  assertEqual(renameIdentsInText("k > 0", names("k", "x"), names("by", "y")), "by > 0", "one rename")
+  assertEqual(
+    renameIdentsInText("a < b", names("a", "b"), names("b", "a")),
+    "b < a",
+    "a swap is simultaneous, not applied twice"
+  )
+  assertEqual(
+    renameIdentsInText("self.n == k", names("n", "k"), names("m", "j")),
+    "self.n == j",
+    "a name after a dot is a member and stays"
+  )
+  assertEqual(
+    renameIdentsInText("s == \"k\" and k > 0", names("k", "z"), names("by", "w")),
+    "s == \"k\" and by > 0",
+    "a string literal is text and stays"
+  )
+  assertEqual(renameIdentsInText("kk > k1", names("k", "z"), names("by", "w")), "kk > k1", "only whole identifiers")
+}

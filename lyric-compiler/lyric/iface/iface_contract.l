@@ -137,6 +137,8 @@ pub func readContracts(r: in IfaceReader, it: in DefPathInterner): IfContracts {
     readFail(r, "parameter count " + toString(paramCount) + " is out of range")
   }
   val complete = readBool(r)
+  // `postComplete` is part of format 9 itself: no format-9 artifact was written before it existed, and a
+  // format-8 file is read by `readIfacePrelude` before this point.
   val postComplete = readBool(r)
   val entries = readEntries(r, it)
   val pre = readClauses(r, it, paramCount)

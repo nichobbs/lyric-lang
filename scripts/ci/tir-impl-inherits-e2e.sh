@@ -50,4 +50,31 @@ for c in "${cases[@]}"; do
   fi
   [ "$fail" = 0 ] && echo "ok   $expr -> $want"
 done
+
+# The same project on dotnet, with the TIR path (LYRIC_MSIL_VIA_TIR=1) and without: the clauses are asserted
+# on the impl members and the messages agree.
+for c in "${cases[@]}"; do
+  expr="${c%%|*}"
+  want="${c##*|}"
+  rm -rf "$work/p"
+  cp -r scripts/ci/tir-impl-inherits-project "$work/p"
+  sed -i "s|CASE|$expr|" "$work/p/app/app.l"
+  for path in ast tir; do
+    if [ "$path" = tir ]; then export LYRIC_MSIL_VIA_TIR=1; else unset LYRIC_MSIL_VIA_TIR; fi
+    if ! (cd "$work/p" && "$lyric_bin" build --manifest lyric.toml --target dotnet -o "$work/d$path/ImplInherits.dll" >"$work/d$path.build" 2>&1); then
+      echo "FAIL ($expr) [dotnet $path]: the build failed"; tail -5 "$work/d$path.build"; fail=1; continue 2
+    fi
+    dotnet "$work/d$path/ImplInherits.dll" >"$work/d$path.out" 2>"$work/d$path.err"
+    code=$?
+    case "$want" in
+      ok:*) [ "$code" = "${want#ok:}" ] || { echo "FAIL ($expr) [dotnet $path]: exit $code, want ${want#ok:}"; fail=1; } ;;
+      panic:*)
+        if [ "$code" = 0 ] || ! grep -qF -- "${want#panic:}" "$work/d$path.err" "$work/d$path.out"; then
+          echo "FAIL ($expr) [dotnet $path]: exit $code, want a violation of '${want#panic:}'"; head -3 "$work/d$path.err"; fail=1
+        fi ;;
+    esac
+  done
+  unset LYRIC_MSIL_VIA_TIR
+  [ "$fail" = 0 ] && echo "ok   $expr -> $want [dotnet]"
+done
 exit $fail
