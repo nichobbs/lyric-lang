@@ -6634,7 +6634,18 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     // An inline range type is its underlying scalar: the unrefine moves no bits.  A named distinct type is a wrapper class
     // on the JVM (`LDistinctType`), so its wrap and unwrap stay on the AST path.
     case CvRangeCheck -> lowerRangeCheck(c, e, inner)
-    case CvUnrefine -> lowerExpr(c, inner)
+    // An unrefine moves no bits: the node and its operand must be the same JVM type, else the builder typed the node at a type the
+    // operand's value does not have (`id.toLong() == 7` over a `Long`-backed distinct type), and the AST path keeps the function.
+    case CvUnrefine -> {
+      match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
+        case (Some(have), Some(want)) -> if typeDescriptor(have) != typeDescriptor(want) {
+          fail(c, "an unrefine from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
+          return
+        }
+        case _ -> ()
+      }
+      lowerExpr(c, inner)
+    }
     case CvReinterpret -> lowerExpr(c, inner)
     case CvWrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
       case Some(d) -> {
@@ -6645,6 +6656,13 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     case CvUnwrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
       case Some(d) -> {
+        match jvmTyOf(c.env, e.ty) {
+          case Some(want) -> if typeDescriptor(want) != typeDescriptor(d.under) {
+            fail(c, "an unwrap of " + showTy(c.env, inner.ty) + " at " + showTy(c.env, e.ty))
+            return
+          }
+          case None -> ()
+        }
         lowerExpr(c, inner)
         emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
       }
