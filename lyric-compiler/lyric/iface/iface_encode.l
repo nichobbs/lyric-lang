@@ -277,7 +277,8 @@ func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
       (if a.isIo { 8 } else { 0 }) +
       (if a.inBody { 16 } else { 0 }) +
       (if a.clrQuoted { 32 } else { 0 }) +
-      (if a.arityAppended { 64 } else { 0 })
+      (if a.arityAppended { 64 } else { 0 }) +
+      (if a.isEntry { 128 } else { 0 })
   )
   putStrList(w, a.derives)
   putStr(w, a.externTarget)
@@ -306,6 +307,7 @@ func readAttrs(r: in IfaceReader): IfAttrs {
     sendable = flags.and(4) != 0,
     isIo = flags.and(8) != 0,
     inBody = flags.and(16) != 0,
+    isEntry = flags.and(128) != 0,
     externTarget = externTarget,
     externHint = externHint,
     declName = declName,

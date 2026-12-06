@@ -378,6 +378,9 @@ func attrsText(a: in IfAttrs): String {
   if a.inBody {
     s = s + " in-body"
   }
+  if a.isEntry {
+    s = s + " entry"
+  }
   if a.derives.count > 0 {
     s = s + " derive(" + joinList(a.derives, ", ") + ")"
   }

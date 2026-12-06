@@ -829,9 +829,15 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
       }
       case IExposedRec(d) -> m.add(
         defPathKey(typeDefPath(pkg, d.name)),
-        noAttrs(0).copy(derives = derivesOfAnns(it.annotations), sendable = annotationNamed(it.annotations, "sendable"))
+        noAttrs(0).copy(
+          derives = derivesOfAnns(it.annotations),
+          sendable = annotationNamed(it.annotations, "sendable")
+        )
       )
-      case IUnion(d) -> m.add(defPathKey(typeDefPath(pkg, d.name)), noAttrs(0).copy(derives = derivesOfAnns(it.annotations)))
+      case IUnion(d) -> m.add(
+        defPathKey(typeDefPath(pkg, d.name)),
+        noAttrs(0).copy(derives = derivesOfAnns(it.annotations))
+      )
       case IOpaque(d) -> m.add(
         defPathKey(typeDefPath(pkg, d.name)),
         noAttrs(0).copy(sendable = annotationNamed(it.annotations, "sendable"))
@@ -842,7 +848,10 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
         for mem in d.members {
           match mem {
             case PMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
-            case PMEntry(e) -> m.add(defPathKey(methodDefPath(path, e.name, e.params)), noAttrs(0).copy(inBody = true))
+            case PMEntry(e) -> m.add(
+              defPathKey(methodDefPath(path, e.name, e.params)),
+              noAttrs(0).copy(inBody = true, isEntry = true)
+            )
             case _ -> ()
           }
         }

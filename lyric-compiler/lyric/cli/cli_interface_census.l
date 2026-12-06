@@ -51,7 +51,9 @@ pub record CensusLine {
   notes: List[String]
 }
 
-pub func censusOf(contractShapes: in List[String], ifaceShapes: in List[String], pkg: in String, notes: in List[String]): CensusLine {
+pub func censusOf(
+  contractShapes: in List[String], ifaceShapes: in List[String], pkg: in String, notes: in List[String]
+): CensusLine {
   val a = shapeSet(contractShapes)
   val b = shapeSet(ifaceShapes)
   val onlyA: List[String] = newList()
@@ -184,7 +186,12 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
             }
             case Some(contract) -> {
               val built = itemsOfIface(iface, interner, externNames)
-              val line = censusOf(contractShapesOf(contract), ifaceShapesOf(built.items, contract.purity), iface.header.pkg, built.notes)
+              val line = censusOf(
+                contractShapesOf(contract),
+                ifaceShapesOf(built.items, contract.purity),
+                iface.header.pkg,
+                built.notes
+              )
               packages = packages + 1
               onlyContract = onlyContract + line.onlyContract.count
               onlyIface = onlyIface + line.onlyIface.count

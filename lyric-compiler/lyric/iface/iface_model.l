@@ -196,6 +196,7 @@ pub record IfContracts {
 /// - `isRef`, `isForeign`: a record declared `ref` or `foreign`.
 /// - `derives`: the names a `@derive(...)` lists, or a distinct type's `derives`.
 /// - `sendable`: `@sendable`.  `isIo`: `@io`.
+/// - `isEntry`: a protected type's `entry`, not a `func`.
 /// - `inBody`: a method declared inside its type's body (a record or protected type member, an
 ///   interface method with a default body), not as `func Type.method`.
 /// - `externTarget`, `externHint`: an `@externTarget` function's `"Type.Member"` and its `static` or
@@ -211,6 +212,7 @@ pub record IfAttrs {
   sendable: Bool
   isIo: Bool
   inBody: Bool
+  isEntry: Bool
   externTarget: String
   externHint: String
   declName: String
@@ -230,6 +232,7 @@ pub func notCarriedAttrs(): IfAttrs {
     sendable = false,
     isIo = false,
     inBody = false,
+    isEntry = false,
     externTarget = "",
     externHint = "",
     declName = "",
