@@ -39,6 +39,36 @@ test "a name with no arguments is unchanged" {
   assertEqual(astInstanceName("plain"), "plain", "no brackets")
 }
 
+test "a type argument written qualified keeps the last package segment in the alternative name" {
+  assertEqual(astInstanceName("concat[Ws::WsEndpoint]"), "concat__WsEndpoint", "bare")
+  assertEqual(astInstanceName("concat[Ws::WsEndpoint]", true), "concat__Ws_WsEndpoint", "qualified")
+  assertEqual(
+    astInstanceName("keep[Std.Core::Option[App::Point]]", true),
+    "keep__Core_Option_App_Point",
+    "package application"
+  )
+  assertEqual(astInstanceName("pick[Int]", true), "pick__Int", "a primitive has no package")
+  assertEqual(
+    astInstanceName("pairUp[Int,Std.Core::Option[Int]]", true),
+    "pairUp__Int__Core_Option_Int",
+    "two arguments"
+  )
+}
+
+test "an instance key reads both spellings" {
+  match tirTopLevelFn("Std.Iter::concat[Ws::WsEndpoint](slice[T],slice[T])") {
+    case Some(n) -> {
+      assertEqual(n.name, "concat__WsEndpoint", "bare")
+      assertEqual(n.altName, "concat__Ws_WsEndpoint", "qualified")
+    }
+    case None -> assertTrue(false, "the key is a top-level function")
+  }
+  match tirTopLevelFn("App::plain(Int)") {
+    case Some(n) -> assertEqual(n.altName, n.name, "no type argument")
+    case None -> assertTrue(false, "the key is a top-level function")
+  }
+}
+
 test "an extern type argument is read as the alias the program declares for the host (D1098)" {
   val alias: Map[String, String] = newMap()
   alias.add("java.lang.Object", "JObj")

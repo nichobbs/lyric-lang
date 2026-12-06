@@ -353,6 +353,8 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
     putU(w, ifKindCode(d.kind))
     putU(w, ifVisCode(d.vis))
     putDetail(w, it, d.detail)
+    // A version 8 image has no level, proof status or contract (deliberately: the format predates them), so an
+    // interface written at 8 reads back with their defaults.
     if w.version >= 9 {
       putFuncExtras(w, it, d)
     }

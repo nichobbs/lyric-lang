@@ -961,3 +961,43 @@ test "format version 8 is read, 10 is not" {
     case Err(_) -> ()
   }
 }
+
+test "a quantifier's binders are numbered after the parameters, in the order written" {
+  val intTy = TPrim(kind = TPInt)
+  val boolTy = TPrim(kind = TPBool)
+  val bi = LocalDecl(id = LocalId(id = 40), name = "i", ty = intTy, mutable = false)
+  val bj = LocalDecl(id = LocalId(id = 41), name = "j", ty = intTy, mutable = false)
+  val inner = node(boolTy, XExists(binders = [bj], whereExpr = None, body = geZero(41)))
+  val outer = node(boolTy, XForall(binders = [bi], whereExpr = Some(value = geZero(40)), body = inner))
+  val pre: List[IfClause] = newList()
+  pre.add(IfClause(expr = outer, text = "forall i where i >= 0 { exists j { j >= 0 } }"))
+  val locals: List[Int] = newList()
+  locals.add(7)
+  val c = IfContracts(paramLocals = locals, pre = pre, post = newList(), complete = true, entries = newList())
+  val d = declWith("Q", "f", IfKFunc, oneParamFn()).copy(contracts = Some(value = c))
+  val decls: List[IfDecl] = newList()
+  decls.add(d)
+  val i = Iface(header = header("Q"), decls = decls, reexports = newList())
+  val it = newDefPathInterner()
+  val bytes = enc(i, it)
+  val other = newDefPathInterner()
+  match decodeIface(bytes, other) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqual(dumpIface(back, other), dumpIface(i, it), "the quantified clause round trips")
+      match back.decls[0].contracts {
+        case Some(bc) -> match bc.pre[0].expr.kind {
+          case XForall(bs, wh, body) -> {
+            assertEqualInt(bs[0].id.id, 1, "the first binder follows the one parameter")
+            match body.kind {
+              case XExists(inner2, _, _) -> assertEqualInt(inner2[0].id.id, 2, "the nested binder is the next slot")
+              case _ -> assertTrue(false, "an exists")
+            }
+          }
+          case _ -> assertTrue(false, "a forall")
+        }
+        case None -> assertTrue(false, "a contract")
+      }
+    }
+  }
+}
