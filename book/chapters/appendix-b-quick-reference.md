@@ -1884,8 +1884,8 @@ At load time a `PluginLoadIssue` carries `K0102` (a grant wider than the request
 
 | Code | Severity | Meaning |
 |---|---|---|
-| `V0001` | error | `@proof_required` package imports a `@runtime_checked` package |
-| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` callee |
+| `V0001` | error | `@proof_required` package imports a `@runtime_checked` package (for a package known by its interface: one whose public functions it may call none of) |
+| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` / non-`@axiom` callee (decided per function from the dependency's interface) |
 | `V0003` | error | `unsafe { }` block exits without an explicit `assert` |
 | `V0004` | error | `@axiom` annotation on a function that has a non-empty body |
 | `V0005` | error | `@proof_required` loop has no `invariant:` clause |
