@@ -6181,7 +6181,15 @@ func buildHostMethodOnString(
         case TPrim(TPString) -> Some(value = name)
         case _ -> None
       }
-      case Err(_) -> None
+      // An unchecked host value the builder settled as a `String` (D1155).
+      case Err(_) -> match mapGet(env.settled, recv.nodeId) {
+        case Some(st) -> if tyEq(st, TPrim(kind = TPString)) {
+          Some(value = name)
+        } else {
+          None
+        }
+        case None -> None
+      }
     }
     case _ -> None
   }

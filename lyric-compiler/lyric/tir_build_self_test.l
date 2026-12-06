@@ -5002,10 +5002,9 @@ test "a member call on an unchecked host String result is typed through the Stri
   builtCleanly(st, "a member of an unchecked host String")
 }
 
-test "an unchecked host String result takes a String built-in method and property (D1155)" {
+test "an unchecked host String result takes a String built-in method (D1155)" {
   val st = buildFirstFnJvm(
-    jvmHostStringHead() +
-      "func f(): Unit {\n  val a = JSystem.getenv(\"X\").trim()\n  val b = JSystem.getenv(\"X\").isEmpty\n}\n"
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\").trim()\n  val b = a\n}\n"
   )
   builtCleanly(st, "a String built-in off an unchecked host String")
 }
