@@ -130,14 +130,18 @@ pub func putContracts(w: in IfaceWriter, it: in DefPathInterner, c: in IfContrac
 
 /// Reads what `putContracts` wrote.
 pub func readContracts(r: in IfaceReader, it: in DefPathInterner): IfContracts {
-  val paramCount = readCount(r)
+  // A parameter count is not a count of the bytes that follow, so `readCount`'s bound does not apply to it.
+  val paramCount = readU(r)
+  if paramCount > 65536 {
+    readFail(r, "parameter count " + toString(paramCount) + " is out of range")
+  }
   val complete = readBool(r)
   val entries = readEntries(r, it)
   val pre = readClauses(r, it, paramCount)
   val post = readClauses(r, it, paramCount)
   val slots: List[Int] = newList()
   var k = 0
-  while k < paramCount {
+  while k < paramCount and not r.failed {
     slots.add(k)
     k = k + 1
   }
