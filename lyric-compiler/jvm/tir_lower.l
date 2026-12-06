@@ -6407,6 +6407,76 @@ func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long
 
 /// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
 /// panic names the subject the checker recorded and the range.  An unsigned or floating range stays on the AST path.
+/// An `in` parameter of an inline range type, checked on entry.
+record RangeParam {
+  name: String
+  slot: Int
+  jt: JvmType
+  ty: Ty
+}
+
+/// The function's name as a violation message names it (`Pkg.f`, `Pkg.Type.method`): its DefPath key without the parameter list,
+/// `::` as `.`.
+func ownerOfFn(env: in TirLowerEnv, sym: in SymbolId): String {
+  val key = match keyOfSym(env, sym) { case Some(k) -> k; case None -> "" }
+  val head = match Str.indexOf(key, "(") { case Some(i) -> Str.substring(key, 0, i); case None -> key }
+  Str.replace(head, "::", ".")
+}
+
+/// The guard of a range check: the value in `slot` (of type `jt`) lies in the bounds, else the program panics with `message`.
+func emitRangeGuard(
+  c: in LCtx, slot: in Int, jt: in JvmType, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool, message: in String
+): Unit {
+  val bad = freshLabel(c)
+  val ok = freshLabel(c)
+  match lo {
+    case Some(l) -> {
+      emitLoad(c, slot, jt)
+      match jt {
+        case JLong -> {
+          emit(c, LLconst(v = l))
+          emit(c, LLcmp)
+          emit(c, LIflt(label = bad))
+        }
+        case _ -> {
+          emit(c, LIconst(v = l.toInt()))
+          emit(c, LIfIcmplt(label = bad))
+        }
+      }
+    }
+    case None -> ()
+  }
+  match hi {
+    case Some(h) -> {
+      emitLoad(c, slot, jt)
+      match jt {
+        case JLong -> {
+          emit(c, LLconst(v = h))
+          emit(c, LLcmp)
+          if inclusive {
+            emit(c, LIfgt(label = bad))
+          } else {
+            emit(c, LIfge(label = bad))
+          }
+        }
+        case _ -> {
+          emit(c, LIconst(v = h.toInt()))
+          if inclusive {
+            emit(c, LIfIcmpgt(label = bad))
+          } else {
+            emit(c, LIfIcmpge(label = bad))
+          }
+        }
+      }
+    }
+    case None -> ()
+  }
+  emit(c, LGoto(label = ok))
+  emit(c, LLabel(name = bad))
+  emitPanicMessage(c, message)
+  emit(c, LLabel(name = ok))
+}
+
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive) -> {
@@ -6421,58 +6491,16 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
       lowerExpr(c, inner)
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
-      val bad = freshLabel(c)
-      val ok = freshLabel(c)
-      match lo {
-        case Some(l) -> {
-          emitLoad(c, slot, jt)
-          match jt {
-            case JLong -> {
-              emit(c, LLconst(v = l))
-              emit(c, LLcmp)
-              emit(c, LIflt(label = bad))
-            }
-            case _ -> {
-              emit(c, LIconst(v = l.toInt()))
-              emit(c, LIfIcmplt(label = bad))
-            }
-          }
-        }
-        case None -> ()
-      }
-      match hi {
-        case Some(h) -> {
-          emitLoad(c, slot, jt)
-          match jt {
-            case JLong -> {
-              emit(c, LLconst(v = h))
-              emit(c, LLcmp)
-              if inclusive {
-                emit(c, LIfgt(label = bad))
-              } else {
-                emit(c, LIfge(label = bad))
-              }
-            }
-            case _ -> {
-              emit(c, LIconst(v = h.toInt()))
-              if inclusive {
-                emit(c, LIfIcmpgt(label = bad))
-              } else {
-                emit(c, LIfIcmpge(label = bad))
-              }
-            }
-          }
-        }
-        case None -> ()
-      }
-      emit(c, LGoto(label = ok))
-      emit(c, LLabel(name = bad))
       val subjectSpan = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
-      emitPanicMessage(
+      emitRangeGuard(
         c,
+        slot,
+        jt,
+        lo,
+        hi,
+        inclusive,
         "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
       )
-      emit(c, LLabel(name = ok))
       emitLoad(c, slot, jt)
     }
     case _ -> fail(c, "a range check to " + showTy(c.env, e.ty))
@@ -8487,17 +8515,10 @@ pub func lowerTirFunctionAs(
     c.cellIds.add(id, true)
   }
   val ptys: List[JvmType] = newList()
+  val rangeParams: List[RangeParam] = newList()
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
-    // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
-    // callee's check; the TIR checks the argument at the call (`CvRangeCheck`), which that caller does not run.
-    match p.local.ty {
-      case TRefined(_, _, _, _) -> return Err(
-        error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
-      )
-      case _ -> ()
-    }
     val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
@@ -8525,6 +8546,32 @@ pub func lowerTirFunctionAs(
       }
       val slot = allocSlot(c, p.local.id, jt)
       selfSeen = true
+      // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
+      // callee's check; the TIR also checks the argument at the call (`CvRangeCheck`), which that caller does not run.
+      match p.local.ty {
+        case TRefined(_, _, _, _) -> match jt {
+          case JInt -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
+          case JLong -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
+          case _ -> return Err(
+            error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
+          )
+        }
+        case _ -> ()
+      }
+    }
+  }
+  for rp in rangeParams {
+    match rp.ty {
+      case TRefined(u, lo, hi, inclusive) -> emitRangeGuard(
+        c,
+        rp.slot,
+        rp.jt,
+        lo,
+        hi,
+        inclusive,
+        "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
+      )
+      case _ -> ()
     }
   }
   lowerExpr(c, body)
