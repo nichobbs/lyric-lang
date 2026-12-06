@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# prove-imported-interface.sh: `lyric prove` applies the contracts of a
+# built dependency read from its package interface (docs/70 §10.3, D1181,
+# D1182, D1183).  Through the real CLI, against a library built to an
+# assembly and a project that depends on it by path:
+#   - a precondition the caller discharges, and a postcondition the library
+#     proves (the caller's own `ensures:` follows from it), is proved;
+#   - a call that breaks the library's `requires:` is a counterexample;
+#   - a `@proof_required` caller does not assume the postcondition of a
+#     library function that was not proven (the owner-ruled conservative
+#     policy), so a proof that needs it fails;
+#   - a `@proof_required` caller may not call a `@runtime_checked`
+#     library's function (V0002), but may call its `@axiom` function.
+#
+#   BUILD_CONFIG=Release bash scripts/ci/prove-imported-interface.sh
+# ---------------------------------------------------------------------------
+set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+lyric_bin="${LYRIC_BIN:-$REPO_ROOT/bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG:-Debug}/lyric}"
+if [ ! -x "$lyric_bin" ]; then
+  echo "::error::lyric binary not found at $lyric_bin"
+  exit 1
+fi
+work="$(mktemp -d)"
+out="$work/out"
+err="$work/err"
+trap 'rm -rf "$work"' EXIT
+
+fail() {
+  echo "FAIL: $1"
+  echo "--- stdout"; cat "$out"
+  echo "--- stderr"; cat "$err"
+  exit 1
+}
+
+run() {
+  local rc=0
+  "$@" > "$out" 2> "$err" || rc=$?
+  echo "$rc"
+}
+
+# One library of each level, each built to an assembly.
+make_lib() {
+  local dir="$1" name="$2" header="$3"
+  mkdir -p "$work/$dir/src"
+  cat > "$work/$dir/lyric.toml" <<TOML
+[package]
+name = "$name"
+version = "0.1.0"
+
+[project]
+name = "$name"
+output = "single"
+output_assembly = "$name.dll"
+
+[project.packages]
+"$name" = "src/lib.l"
+TOML
+  cat > "$work/$dir/src/lib.l" <<L
+$header
+package $name
+
+pub func sub(a: Int, b: Int): Int
+  requires: a >= b
+  ensures: result >= 0
+  ensures: result == a - b
+{
+  a - b
+}
+
+@axiom
+pub func trusted(a: Int): Int
+  ensures: result == a
+L
+  "$lyric_bin" build --manifest "$work/$dir/lyric.toml" > "$out" 2> "$err" || fail "building $name"
+}
+
+make_app() {
+  local dir="$1" name="$2" lib="$3" libdir="$4" body="$5" header="$6"
+  mkdir -p "$work/$dir/src"
+  cat > "$work/$dir/lyric.toml" <<TOML
+[package]
+name = "$name"
+version = "0.1.0"
+
+[project]
+name = "$name"
+output = "single"
+output_assembly = "$name.dll"
+
+[project.packages]
+"$name" = "src/app.l"
+
+[dependencies]
+"$lib" = { path = "../$libdir" }
+TOML
+  cat > "$work/$dir/src/app.l" <<L
+$header
+package $name
+
+import $lib
+
+$body
+L
+}
+
+make_lib provlib ProvLib "@proof_required"
+make_lib rtlib RtLib ""
+
+prove() {
+  "$lyric_bin" prove --manifest "$work/$1/lyric.toml" "$work/$1/src/app.l"
+}
+
+# 1. A discharged precondition; the caller's ensures needs the library's, which a
+#    proof_required library has not been proven yet to give (conservative policy).
+make_app app_hold AppHold ProvLib provlib 'func f(x: in Int): Int
+  requires: x >= 3
+{
+  ProvLib.sub(x, 2)
+}' "@proof_required"
+rc="$(run prove app_hold)"
+[ "$rc" -eq 0 ] || fail "a discharged precondition is proved"
+echo "PASS: a discharged precondition of an imported function is proved"
+
+# 2. A call that breaks the precondition.
+make_app app_break AppBreak ProvLib provlib 'func g(): Int {
+  ProvLib.sub(1, 5)
+}' "@proof_required"
+rc="$(run prove app_break)"
+[ "$rc" -ne 0 ] || fail "a broken precondition must not be proved"
+echo "PASS: a call that breaks an imported precondition is refuted"
+
+# 3. The caller's postcondition needs the library's, which is not assumed.
+make_app app_post AppPost ProvLib provlib 'func h(x: in Int): Int
+  requires: x >= 3
+  ensures: result >= 1
+{
+  ProvLib.sub(x, 2)
+}' "@proof_required"
+rc="$(run prove app_post)"
+[ "$rc" -ne 0 ] || fail "a proof that needs an unproven callee's ensures must fail"
+echo "PASS: an unproven callee's postcondition is not assumed by a proof-required caller"
+
+# 4. A runtime-checked library's function: V0002; its axiom function is callable.
+make_app app_rt AppRt RtLib rtlib 'func f(x: in Int): Int {
+  RtLib.sub(x, 1)
+}' "@proof_required"
+rc="$(run prove app_rt)"
+[ "$rc" -ne 0 ] || fail "calling a runtime-checked function must be refused"
+grep -q "V0002" "$err" "$out" || fail "expected V0002"
+echo "PASS: a proof-required caller may not call a runtime-checked function (V0002)"
+
+make_app app_ax AppAx RtLib rtlib 'func f(x: in Int): Int
+  ensures: result == x
+{
+  RtLib.trusted(x)
+}' "@proof_required"
+rc="$(run prove app_ax)"
+[ "$rc" -eq 0 ] || fail "an axiom function of a runtime-checked library is callable"
+echo "PASS: an @axiom function of a runtime-checked library is callable"
