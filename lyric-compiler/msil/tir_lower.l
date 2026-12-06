@@ -2583,7 +2583,8 @@ func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[
   if key == "Std.CollectionsHost::tryGetValue" and args.count == 3 {
     return lowerTryGetValue(c, args)
   }
-  // `dictGetKeys(m)` and `dictGetValues(m)`: the host's key and value views, `m.get_Keys()` and `m.get_Values()` (D1149).
+  // `dictGetKeys(m)` and `dictGetValues(m)`: the host's key and value views, `m.get_Keys()` and `m.get_Values()` (D1149).  The view has
+  // no MSIL type (`msilTyOf` of the host's `KeyCollection` is `None`), so any consumer but the `for` of `lowerForHost` fails on it.
   if (key == "Std.CollectionsHost::dictGetKeys" or key == "Std.CollectionsHost::dictGetValues") and args.count == 1 {
     match args[0] {
       case TArgIn(m) -> match mapTys(c.env, m.ty) {
@@ -2948,13 +2949,13 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
   }
 }
 
-/// The `object` on the stack as a value of MSIL type `t`.
 /// Whether `fqn` is the head of a delegate type: `Func`N`, `Action`N` and the delegate base classes.
 func isDelegateHead(fqn: in String): Bool {
   Str.startsWith(fqn, "System.Func`") or Str.startsWith(fqn, "System.Action") or fqn == "System.Delegate" or
     fqn == "System.MulticastDelegate"
 }
 
+/// The `object` on the stack as a value of MSIL type `t`.
 func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
   match t {
     case MInt -> emit(c, MUnboxAny(typeToken = c.env.tokens.elemInt))
