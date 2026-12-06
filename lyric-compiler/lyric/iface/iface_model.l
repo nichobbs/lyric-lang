@@ -186,6 +186,67 @@ pub record IfContracts {
   entries: List[TSymEntry]
 }
 
+/// What a consumer's checker reads off a declaration beyond its signature (format version 10, docs/70
+/// §13 phase 5b): the flags and annotation data of the AST the contract metadata's `repr` text
+/// carried (or lost).  `carried` is false for an artifact of format 8 or 9: its attributes are not
+/// known, never defaulted to "absent".
+///
+/// - `position`: the declaration's place in its package's source order (the canonical image sorts
+///   by path); a union's or enum's cases are numbered by it.
+/// - `isRef`, `isForeign`: a record declared `ref` or `foreign`.
+/// - `derives`: the names a `@derive(...)` lists, or a distinct type's `derives`.
+/// - `sendable`: `@sendable`.  `isIo`: `@io`.
+/// - `isEntry`: a protected type's `entry`, not a `func`.
+/// - `inBody`: a method declared inside its type's body (a record or protected type member, an
+///   interface method with a default body), not as `func Type.method`.
+/// - `externTarget`, `externHint`: an `@externTarget` function's `"Type.Member"` and its `static` or
+///   `instance` hint (D1095, D1097).
+/// - `declName`, `clrQuoted`, `arityAppended`: an extern type's declared name and spelling; `symbol` an
+///   `extern func`'s C symbol.
+pub record IfAttrs {
+  carried: Bool
+  position: Int
+  isRef: Bool
+  isForeign: Bool
+  derives: List[String]
+  sendable: Bool
+  isIo: Bool
+  inBody: Bool
+  isEntry: Bool
+  externTarget: String
+  externHint: String
+  declName: String
+  clrQuoted: Bool
+  arityAppended: Bool
+  symbol: String
+}
+
+/// The attributes of a declaration read from an artifact that does not carry them.
+pub func notCarriedAttrs(): IfAttrs {
+  IfAttrs(
+    carried = false,
+    position = 0,
+    isRef = false,
+    isForeign = false,
+    derives = newList(),
+    sendable = false,
+    isIo = false,
+    inBody = false,
+    isEntry = false,
+    externTarget = "",
+    externHint = "",
+    declName = "",
+    clrQuoted = false,
+    arityAppended = false,
+    symbol = ""
+  )
+}
+
+/// Attributes a producer fills in: carried, everything absent.
+pub func noAttrs(position: in Int): IfAttrs {
+  notCarriedAttrs().copy(carried = true, position = position)
+}
+
 /// One declaration of the package's interface.
 ///
 /// A function (`IfDFunc`) also carries its own verification level, proof status and contract (docs/70
@@ -199,6 +260,7 @@ pub record IfDecl {
   level: IfVerif = IfRuntimeChecked
   proof: IfProof = IfPNone
   contracts: Option[IfContracts] = None
+  attrs: IfAttrs = notCarriedAttrs()
 }
 
 /// A package interface.  `reexports` lists the packages the package re-exports

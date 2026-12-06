@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 9)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 10)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -276,10 +276,15 @@ test "the dump is canonical text" {
     "  Std.Core 0.1.0 aa11\n" +
     "declarations (5):\n" +
     "  internal distinct Shapes::Id\n" +
+    "      attrs #0\n" +
     "  pub union Shapes::Shape\n" +
+    "      attrs #0\n" +
     "  pub union case Shapes::Shape::Circle\n" +
+    "      attrs #0\n" +
     "  pub func Shapes::area\n" +
-    "  private func Shapes::helper\n"
+    "      attrs #0\n" +
+    "  private func Shapes::helper\n" +
+    "      attrs #0\n"
   assertEqual(dumpIface(sample(), newDefPathInterner()), expected, "golden dump")
 }
 
@@ -950,7 +955,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format version 8 is read, 10 is not" {
+test "format versions 8 to 10 are read, 11 is not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -962,11 +967,69 @@ test "format version 8 is read, 10 is not" {
     }
     case Err(e) -> assertTrue(false, e)
   }
-  val v10 = Iface(header = i.header.copy(formatVersion = 10), decls = i.decls, reexports = newList())
-  match encodeIface(v10, it) {
-    case Ok(_) -> assertTrue(false, "version 10 is not written")
+  val v11 = Iface(header = i.header.copy(formatVersion = 11), decls = i.decls, reexports = newList())
+  match encodeIface(v11, it) {
+    case Ok(_) -> assertTrue(false, "version 11 is not written")
     case Err(_) -> ()
   }
+}
+
+test "attributes round trip at format 10 and read as not carried from format 9 (D1171)" {
+  val a = noAttrs(3).copy(
+    isRef = true,
+    sendable = true,
+    isIo = true,
+    inBody = true,
+    isEntry = true,
+    derives = ["Equatable", "Hashable"],
+    externTarget = "Math.Max",
+    externHint = "static",
+    declName = "Dictionary",
+    clrQuoted = true,
+    arityAppended = true,
+    symbol = "c_sym"
+  )
+  val d = declWith("Q", "f", IfKFunc, oneParamFn()).copy(attrs = a)
+  val decls: List[IfDecl] = newList()
+  decls.add(d)
+  val i10 = Iface(header = header("Q"), decls = decls, reexports = newList())
+  val it = newDefPathInterner()
+  match decodeIface(enc(i10, it), newDefPathInterner()) {
+    case Ok(back) -> {
+      val b = back.decls[0].attrs
+      assertTrue(b.carried, "carried")
+      assertEqual(toString(b.position), "3", "position")
+      assertTrue(
+        b.isRef and b.sendable and b.isIo and b.inBody and b.isEntry and b.clrQuoted and b.arityAppended and not b.isForeign,
+        "flags"
+      )
+      assertEqual(joinStrings(b.derives), "Equatable,Hashable", "derives")
+      assertEqual(
+        b.externTarget + "/" + b.externHint + "/" + b.declName + "/" + b.symbol,
+        "Math.Max/static/Dictionary/c_sym",
+        "strings"
+      )
+    }
+    case Err(e) -> assertTrue(false, e)
+  }
+  val i9 = Iface(header = i10.header.copy(formatVersion = 9), decls = decls, reexports = newList())
+  match decodeIface(enc(i9, it), newDefPathInterner()) {
+    case Ok(back) -> assertFalse(back.decls[0].attrs.carried, "format 9 attributes are not carried")
+    case Err(e) -> assertTrue(false, e)
+  }
+}
+
+func joinStrings(xs: in List[String]): String {
+  var s = ""
+  var k = 0
+  while k < xs.count {
+    if k > 0 {
+      s = s + ","
+    }
+    s = s + xs[k]
+    k = k + 1
+  }
+  s
 }
 
 test "a quantifier's binders are numbered after the parameters, in the order written" {
