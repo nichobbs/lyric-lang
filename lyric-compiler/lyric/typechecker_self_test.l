@@ -16339,14 +16339,20 @@ test "propagate inside a defer block is T0234 (#9725)" {
   val cr = parseCheck(src)
   assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the defer block")
   assertTrue(diagMessageFor(cr, "T0234").contains("`?`"), "T0234 names the operator: " + diagMessageFor(cr, "T0234"))
-  assertTrue(diagMessageFor(cr, "T0234").contains("defer"), "T0234 names the defer block: " + diagMessageFor(cr, "T0234"))
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("defer"),
+    "T0234 names the defer block: " + diagMessageFor(cr, "T0234")
+  )
 }
 
 test "propagate inside a finally block is T0234 (#9725)" {
   val src = "package P\nfunc g(): Option[Int] { Some(value = 1) }\nfunc f(n: Int): Option[Int] {\n  try {\n    Some(value = n)\n  } finally {\n    val m = g()?\n    println(m)\n  }\n}\n"
   val cr = parseCheck(src)
   assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the finally block")
-  assertTrue(diagMessageFor(cr, "T0234").contains("finally"), "T0234 names the finally block: " + diagMessageFor(cr, "T0234"))
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("finally"),
+    "T0234 names the finally block: " + diagMessageFor(cr, "T0234")
+  )
 }
 
 test "propagate nested in an if, match or loop inside a defer or finally is T0234 (#9725)" {
