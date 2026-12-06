@@ -394,6 +394,20 @@ pub func emptyImportScope(): ImportScope {
   ImportScope(packages = none)
 }
 
+/// What the mode checker needs of the packages known by their interface: each package's level and each
+/// public function's own level and purity, so V0001 and V0002 are decided per function (D1182).
+pub func importedMetas(sc: in ImportScope): List[ImportedMeta] {
+  val metas: List[ImportedMeta] = newList()
+  for ip in sc.interfaces {
+    val fns: List[ImportedFnMeta] = newList()
+    for f in ip.fnLevels {
+      fns.add(ImportedFnMeta(name = f.name, level = f.level, pure = f.pure))
+    }
+    metas.add(ImportedMeta(name = ip.name, level = ip.level, functions = fns, perFunction = true, selected = newList()))
+  }
+  metas
+}
+
 /// `sc` with the contracts of the package interface `i` added: a package already read from source, or
 /// from an interface, is left as it is.
 pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope {
@@ -419,7 +433,16 @@ pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope 
       case None -> ()
     }
   }
-  more.add(InterfaceContracts(name = raw.name, callees = admitted, functions = raw.functions, trusted = raw.trusted))
+  more.add(
+    InterfaceContracts(
+      name = raw.name,
+      callees = admitted,
+      functions = raw.functions,
+      trusted = raw.trusted,
+      level = raw.level,
+      fnLevels = raw.fnLevels
+    )
+  )
   ImportScope(packages = sc.packages, interfaces = more)
 }
 
@@ -1421,7 +1444,7 @@ pub func proveSourceForBuild(
 
   // 2. Mode-check (against the erased file — annotations and aspect decls
   //    still visible).
-  val modeResult = checkFile(file)
+  val modeResult = checkFileWithImports(file, importedMetas(pkgScope.imports))
   val level = modeResult.level
   val modeDiags = modeResult.diagnostics
 

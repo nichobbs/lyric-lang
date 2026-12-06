@@ -33,6 +33,28 @@ pub record InterfaceContracts {
   pub callees: List[FunctionDecl]
   pub functions: List[IfaceFnArity]
   pub trusted: List[String]
+  /// The package's verification level, as `levelStringToMode` spells it.
+  pub level: String = "runtime_checked"
+  /// Every public function with its own level and purity: what V0002 is decided from (D1182).
+  pub fnLevels: List[IfaceFnLevel] = newList()
+}
+
+/// A public function's own verification level (the package's, or `axiom`) and whether it is `@pure`.
+pub record IfaceFnLevel {
+  pub name: String
+  pub level: String
+  pub pure: Bool
+}
+
+/// The level of `v` as the mode checker spells it.
+pub func ifVerifString(v: in IfVerif): String {
+  match v {
+    case IfRuntimeChecked -> "runtime_checked"
+    case IfProofRequired -> "proof_required"
+    case IfProofRequiredUnsafe -> "proof_required_unsafe"
+    case IfProofRequiredChecked -> "proof_required_checked"
+    case IfAxiom -> "axiom"
+  }
 }
 
 pub func emptyInterfaceContracts(name: in String): InterfaceContracts {
@@ -395,7 +417,14 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
 /// package share (overloads) is left out: which one a call reaches is the checker's to say, and the
 /// verifier would pick one.
 pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
-  val res = emptyInterfaceContracts(i.header.pkg)
+  val res = InterfaceContracts(
+    name = i.header.pkg,
+    callees = newList(),
+    functions = newList(),
+    trusted = newList(),
+    level = ifVerifString(i.header.verification),
+    fnLevels = newList()
+  )
   val counts: Map[String, Int] = newMap()
   for d in i.decls {
     match d.detail {
@@ -403,7 +432,10 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
         val n = declName(d)
         counts.add(n, (match mapGet(counts, n) { case Some(c) -> c; case None -> 0 }) + 1)
         match d.detail {
-          case IfDFunc(_, ps, _, _, _, _, _) -> res.functions.add(IfaceFnArity(name = n, paramCount = ps.count))
+          case IfDFunc(_, ps, _, _, _, isPure, _) -> {
+            res.functions.add(IfaceFnArity(name = n, paramCount = ps.count))
+            res.fnLevels.add(IfaceFnLevel(name = n, level = ifVerifString(d.level), pure = isPure))
+          }
           case _ -> ()
         }
       }

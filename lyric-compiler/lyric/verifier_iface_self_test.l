@@ -18,7 +18,7 @@ import Lyric.Verifier
 import Lyric.VerifierIface.{postconditionAssumed}
 
 func libSource(): String {
-  "package Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n  ensures: result == a - b\n{\n  a - b\n}\n\npub func plain(a: Int): Int {\n  a\n}\n"
+  "@proof_required\npackage Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n  ensures: result == a - b\n{\n  a - b\n}\n\npub func plain(a: Int): Int {\n  a\n}\n"
 }
 
 func builtInterface(src: in String): Iface {
@@ -135,4 +135,56 @@ test "an interface whose contract is incomplete applies nothing" {
   }
   val broken = Iface(header = i.header, decls = ds, reexports = i.reexports)
   assertEqualInt(importScopeWithInterface(emptyImportScope(), broken).interfaces[0].callees.count, 0, "an unknown precondition is never absent")
+}
+
+func rtLibSource(): String {
+  "package Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n{\n  a - b\n}\n\n@pure\npub func twice(a: Int): Int {\n  a + a\n}\n\n@axiom\npub func trusted(a: Int): Int\n  ensures: result == a\n"
+}
+
+func v0002Count(s: in ProofSummary): Int {
+  var n = 0
+  for d in s.diagnostics.toArray() {
+    if d.code == "V0002" {
+      n = n + 1
+    }
+  }
+  n
+}
+
+func proveCaller(i: in Iface, imp: in String, body: in String): ProofSummary {
+  proveSourceInScope("@proof_required\npackage U\n" + imp + "\n" + body, false, scopeOf(i))
+}
+
+test "a proof-required caller may not call a runtime-checked function of an imported package (V0002)" {
+  val i = builtInterface(rtLibSource())
+  val s = proveCaller(i, "import Lib", "func f(x: in Int): Int {\n  Lib.sub(x, 1)\n}\n")
+  assertEqualInt(v0002Count(s), 1, "the call is refused")
+  assertTrue(summaryHasErrorCode(s, "V0002"), "as V0002")
+}
+
+test "the rule is per function: an axiom and a pure function of the same runtime-checked package are callable" {
+  val i = builtInterface(rtLibSource())
+  val ax = proveCaller(i, "import Lib", "func f(x: in Int): Int\n  ensures: result == x\n{\n  Lib.trusted(x)\n}\n")
+  assertEqualInt(v0002Count(ax), 0, "an axiom function is admitted")
+  val pure = proveCaller(i, "import Lib", "func f(x: in Int): Int {\n  Lib.twice(x)\n}\n")
+  assertEqualInt(v0002Count(pure), 0, "a pure function is admitted")
+  assertFalse(summaryHasErrorCode(ax, "V0001"), "the import offers something callable")
+}
+
+test "an alias and a selector name the same callee" {
+  val i = builtInterface(rtLibSource())
+  val aliased = proveCaller(i, "import Lib as L", "func f(x: in Int): Int {\n  L.sub(x, 1)\n}\n")
+  assertEqualInt(v0002Count(aliased), 1, "through an alias")
+  val bare = proveCaller(i, "import Lib.{sub}", "func f(x: in Int): Int {\n  sub(x, 1)\n}\n")
+  assertEqualInt(v0002Count(bare), 1, "through a selector")
+  val renamed = proveCaller(i, "import Lib.{sub as minus}", "func f(x: in Int): Int {\n  minus(x, 1)\n}\n")
+  assertEqualInt(v0002Count(renamed), 1, "through a renamed selector")
+}
+
+test "V0001: a proof-required package imports nothing that offers it a callable function" {
+  val onlyRuntime = builtInterface("package Lib\n\npub func a(x: Int): Int {\n  x\n}\n")
+  val s = proveCaller(onlyRuntime, "import Lib", "func f(x: in Int): Int {\n  x\n}\n")
+  assertTrue(summaryHasErrorCode(s, "V0001"), "no callable function")
+  val offers = builtInterface(rtLibSource())
+  assertFalse(summaryHasErrorCode(proveCaller(offers, "import Lib", "func f(x: in Int): Int {\n  x\n}\n"), "V0001"), "an axiom function is offered")
 }
