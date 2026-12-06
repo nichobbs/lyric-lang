@@ -17,6 +17,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir as TirT
 import Lyric.Iface
+import Lyric.ModeChecker.{ImportedMeta, ImportedFnMeta}
 
 /// A function's name and how many parameters it declares.
 pub record IfaceFnArity {
@@ -456,4 +457,49 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
     }
   }
   res
+}
+
+/// What the mode checker needs of the package whose interface is `i`: the package's level and each public
+/// function's own level and purity, so V0001 and V0002 are decided per function (docs/70 §10.3, D1182).
+pub func importedMetaOf(i: in Iface): ImportedMeta {
+  val fns: List[ImportedFnMeta] = newList()
+  for d in i.decls {
+    if d.kind == IfKFunc and d.vis == IfPublic {
+      match d.detail {
+        case IfDFunc(_, _, _, _, _, isPure, _) -> fns.add(
+          ImportedFnMeta(name = declName(d), level = ifVerifString(d.level), pure = isPure)
+        )
+        case _ -> ()
+      }
+    }
+  }
+  ImportedMeta(
+    name = i.header.pkg,
+    level = ifVerifString(i.header.verification),
+    functions = fns,
+    perFunction = true,
+    selected = newList()
+  )
+}
+
+/// `importedMetaOf` for each of the packages `names` that has an encoded interface in `ifaces` (the
+/// interfaces a build holds, by package name).  A package with none, or whose interface cannot be read,
+/// is left out: it is then checked by its package level, as before.
+pub func importedMetasOfBytes(names: in List[String], ifaces: in Map[String, slice[Byte]]): List[ImportedMeta] {
+  val metas: List[ImportedMeta] = newList()
+  val seen: Map[String, Bool] = newMap()
+  for n in names {
+    if seen.containsKey(n) {
+      continue
+    }
+    seen.add(n, true)
+    match mapGet(ifaces, n) {
+      case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+        case Ok(i) -> metas.add(importedMetaOf(i))
+        case Err(_) -> ()
+      }
+      case None -> ()
+    }
+  }
+  metas
 }
