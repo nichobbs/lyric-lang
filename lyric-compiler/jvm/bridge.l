@@ -741,7 +741,7 @@ impl ExternIterResolver for JvmHostIterIndex {
               ps.add(jvmElemOfDesc(pd))
             }
             val ret = match jvmMemberTypeOfDesc(d.ret) { case Some(m) -> m; case None -> EMTType(elem = jvmElemOfDesc(d.ret)) }
-            sigs.add(ExternMemberSig(isStatic = d.isStatic, params = ps, ret = ret, isField = d.isField))
+            sigs.add(ExternMemberSig(isStatic = d.isStatic, params = ps, ret = ret))
           }
           self.memberSigs.add(key, sigs)
         }

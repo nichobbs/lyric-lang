@@ -1041,7 +1041,6 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Mono slice 2 (D513): the monomorphiser instantiates generic interfaces (a call through one names the interface's instance and its method entry, no interface argument is left), keeps the impls of non-generic targets with their interface mapped, and instantiates each `impl[T]` block at every instance of its target, over `TPackage.impls`.
   - Mono (D514): an `impl[T]` member with type parameters of its own is instantiated at its call and is no longer counted as unresolved; only a generic impl whose target is not a named generic type remains.
   - JVM instances at qualified types (D1151): `TirFnName.altName` is the instance name with each type of another package keyed as `<last package segment>_<type>`, the way the AST path names an instance at a type the source writes qualified; the lowering looks up both.
-  - JVM host fields (D1154): the JVM host resolver marks a public field (`isField`), so the builder builds a host field write on the JVM as it does on .NET, instead of I0002.
   - Mono (D516): an upcast to an instance of a generic interface names the instance, as `Callee.Interface` does.
   - Equality (D515): `==`/`!=` on a tuple or union holding an array, in a record leaf or directly, is a match over its parts and cases on TIR; only a leaf path through a generic record keeps the single `IoEq`.
   - Verifier (D517): `CvUpcast` must name the interface its node's type is, before and after monomorphisation.
