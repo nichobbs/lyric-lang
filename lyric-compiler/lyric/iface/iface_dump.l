@@ -167,7 +167,10 @@ func exprTextIn(it: in DefPathInterner, names: in Map[Int, String], e: in TExpr)
     }
     case XResult -> "result"
     case XOld(inner) -> "old (" + exprTextIn(it, names, inner) + ")"
-    case XField(recv, f) -> "field " + f.name + "#" + toString(f.index) + " of " + symText(it, f.owner) + " (" + exprTextIn(it, names, recv) + ")"
+    case XField(recv, f) -> "field " + f.name + "#" + toString(f.index) + " of " + symText(it, f.owner) +
+      " (" +
+      exprTextIn(it, names, recv) +
+      ")"
     case XIf(c, t, el) -> {
       val e2 = match el { case Some(x) -> " else " + exprTextIn(it, names, x); case None -> "" }
       "if " + exprTextIn(it, names, c) + " then " + exprTextIn(it, names, t) + e2
@@ -177,7 +180,14 @@ func exprTextIn(it: in DefPathInterner, names: in Map[Int, String], e: in TExpr)
       "(" + exprTextIn(it, names, lhs) + " " + o + " " + exprTextIn(it, names, rhs) + ")"
     }
     case XIndex(recv, idx, how) -> {
-      val h = match how { case IkArray -> "array"; case IkSlice -> "slice"; case IkString -> "string"; case IkList -> "list"; case IkMap -> "map"; case _ -> "?" }
+      val h = match how {
+        case IkArray -> "array"
+        case IkSlice -> "slice"
+        case IkString -> "string"
+        case IkList -> "list"
+        case IkMap -> "map"
+        case _ -> "?"
+      }
       "index " + h + " (" + exprTextIn(it, names, recv) + ")[" + exprTextIn(it, names, idx) + "]"
     }
     case XForall(binders, wh, bd) -> quantifierText(it, names, "forall", binders, wh, bd)
@@ -242,7 +252,11 @@ func argsTextIn(it: in DefPathInterner, names: in Map[Int, String], args: in Lis
 }
 
 func clausesText(
-  it: in DefPathInterner, paramNames: in List[String], c: in IfContracts, cs: in List[IfClause], word: in String
+  it: in DefPathInterner,
+  paramNames: in List[String],
+  c: in IfContracts,
+  cs: in List[IfClause],
+  word: in String,
 ): List[String] {
   val lines: List[String] = newList()
   for cl in cs {

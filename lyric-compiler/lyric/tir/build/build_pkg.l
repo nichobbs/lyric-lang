@@ -910,10 +910,7 @@ func noteContracts(
   sym: in Option[SymbolId],
 ): Unit {
   val declared = requiresDeclared(fn, inherited)
-  val key = match fd {
-    case Some(d) -> defPathKey(tbl, Some(value = d.sym))
-    case None -> defPathKey(tbl, sym)
-  }
+  val key = match fd { case Some(d) -> defPathKey(tbl, Some(value = d.sym)); case None -> defPathKey(tbl, sym) }
   val k = match key { case Some(x) -> x; case None -> return }
   if acc.containsKey(k) {
     return

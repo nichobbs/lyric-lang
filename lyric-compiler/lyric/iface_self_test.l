@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 8)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 9)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -712,8 +712,8 @@ test "parameter defaults of every carried kind round trip through another intern
 test "a default of a kind the interface cannot record fails the write rather than being dropped" {
   val it = newDefPathInterner()
   val x = intLit(1i64)
-  val lam = node(TPrim(kind = TPInt), XIf(cond = x, thenBranch = x, elseBranch = Some(value = x)))
-  assertFalse(defaultCarriable(lam), "an if is not carried")
+  val lam = node(TPrim(kind = TPInt), XAwait(inner = x))
+  assertFalse(defaultCarriable(lam), "an await is not carried")
   assertTrue(defaultCarriable(x), "a literal is")
   val dflts: List[Option[TExpr]] = newList()
   dflts.add(Some(value = lam))
