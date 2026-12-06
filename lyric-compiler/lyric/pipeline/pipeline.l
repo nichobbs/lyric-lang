@@ -3056,14 +3056,7 @@ pub func pipeCheckFront(
           case _ -> ()
         }
       }
-      for dg in crossPackageDiagnostics(
-        pb.pkg.funcs,
-        modulePathJoin(file0.packageDecl.path.segments),
-        tirSrc.check.symbols.interner,
-        opts.depDefaults.ifaces,
-        callerLevels,
-        fileLevel0
-      ) {
+      for dg in crossPackageDiagnostics(pb.pkg.funcs, modulePathJoin(file0.packageDecl.path.segments), tirSrc.check.symbols.interner, opts.depDefaults.ifaces, callerLevels, fileLevel0) {
         tirCallDiags.add(dg)
       }
     }

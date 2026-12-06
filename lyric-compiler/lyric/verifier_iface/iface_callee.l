@@ -640,10 +640,7 @@ pub func crossPackageDiagnostics(
         }
         decoded.add(pkg, parsed)
       }
-      val known: Option[Iface] = match mapGet(decoded, pkg) {
-        case Some(o) -> o
-        case None -> None
-      }
+      val known: Option[Iface] = match mapGet(decoded, pkg) { case Some(o) -> o; case None -> None }
       match known {
         case Some(iface) -> {
           for d in iface.decls {
@@ -655,8 +652,7 @@ pub func crossPackageDiagnostics(
                     diags.add(
                       errorDiagnostic(
                         "V0002",
-                        "proof-required function '" + callerName + "' may not call '" + pkg + "." + keyDisplayName(calleeKey) +
-                          "' (" +
+                        "proof-required function '" + callerName + "' may not call '" + pkg + "." + keyDisplayName(calleeKey) + "' (" +
                           vlDisplay(level) +
                           "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
                         span
