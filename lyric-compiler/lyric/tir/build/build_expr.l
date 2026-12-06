@@ -1914,7 +1914,16 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
       case BGte -> return Some(value = tyBool())
       // An arithmetic operator on operands of one primitive type is that type; the left operand's own type
       // is what the checker could not give (`answer + 1` where `answer` is a `val` of another package).
-      case BAdd -> return arithOperandTy(env, e)
+      case BAdd -> {
+        match arithOperandTy(env, e) {
+          case Some(t) -> return Some(value = t)
+          case None -> return uncheckedConcatTy(env, e)
+        }
+      }
+      case BCoalesce -> match uncheckedCoalesceTy(env, e) {
+        case Some(t) -> return Some(value = t)
+        case None -> ()
+      }
       case BSub -> return arithOperandTy(env, e)
       case BMul -> return arithOperandTy(env, e)
       case BDiv -> return arithOperandTy(env, e)
@@ -1924,6 +1933,10 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
     case _ -> ()
   }
   match openLocalTy(env, e) {
+    case Some(t) -> return Some(value = t)
+    case None -> ()
+  }
+  match uncheckedStringMemberTy(env, e) {
     case Some(t) -> return Some(value = t)
     case None -> ()
   }
@@ -1968,6 +1981,97 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
     case None -> ()
   }
   openHoistedTy(env, e)
+}
+
+/// Whether the checker left `x` unchecked on purpose (docs/01 section 2.11): a host call or member read whose result
+/// is a host `String`, the host's root object or another value the language does not type (`tyErrorHost`, which is
+/// not a reported error).  Such a value flows to the type its use gives it (D1155).
+func isUncheckedHostValue(env: in BuildEnv, x: in Expr): Bool {
+  match mapGet(env.ctx.tbl.exprTypes, x.nodeId) {
+    case Some(t) -> match t { case TyError(d) -> d.index == -1; case _ -> false }
+    case None -> false
+  }
+}
+
+/// `host() ?? d`: the left operand is the nullable of the default's type and the coalesce has the default's type.
+/// The left operand takes `T?` (`CvLiftNullable` over the host call, as for a host string the checker types `String?`).
+func uncheckedCoalesceTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  match e.kind {
+    case EBinop(BCoalesce, lhs, rhs) -> if isUncheckedHostValue(env, lhs) {
+      match exprOrOpenTy(env, rhs) {
+        case Some(rt) -> {
+          settleHole(env, lhs, TNullable(inner = rt))
+          Some(value = rt)
+        }
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// `host() + "y"` and `"x" + host()`: an unchecked operand next to a `String` is a `String`, and so is the sum.
+func uncheckedConcatTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  match e.kind {
+    case EBinop(BAdd, lhs, rhs) -> {
+      val strTy = TPrim(kind = TPString)
+      if isUncheckedHostValue(env, lhs) {
+        match exprOrOpenTy(env, rhs) {
+          case Some(rt) -> if tyEq(rt, strTy) { settleHole(env, lhs, strTy); return Some(value = strTy) }
+          case None -> ()
+        }
+      }
+      if isUncheckedHostValue(env, rhs) {
+        match exprOrOpenTy(env, lhs) {
+          case Some(lt) -> if tyEq(lt, strTy) { settleHole(env, rhs, strTy); return Some(value = strTy) }
+          case None -> ()
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// `host().length`, `host().trim()`: a member of the `String` built-ins read off an unchecked value takes the value as a
+/// `String`, and has the type the checker gives that member (`stringBuiltinMemberType`).
+func uncheckedStringMemberTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  var recv: Option[Expr] = None
+  var name = ""
+  var isCall = false
+  match e.kind {
+    case EMember(r, n) -> {
+      recv = Some(value = r)
+      name = n
+    }
+    case ECall(fn, _) -> match fn.kind {
+      case EMember(r, n) -> {
+        recv = Some(value = r)
+        name = n
+        isCall = true
+      }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
+  val r = match recv { case Some(x) -> x; case None -> return None }
+  if not isUncheckedHostValue(env, r) {
+    return None
+  }
+  val member = match stringBuiltinMemberType(name) { case Some(t) -> t; case None -> return None }
+  val result = match member {
+    case TyFunction(_, ret, _) -> if isCall { ret } else { return None }
+    case t -> if isCall { return None } else { t }
+  }
+  match tyOfType(env.ctx, result) {
+    case Ok(t) -> {
+      settleHole(env, r, TPrim(kind = TPString))
+      Some(value = t)
+    }
+    case Err(_) -> None
+  }
 }
 
 /// Whether the host type is a value type (a .NET struct or enum): `System.ValueType` is among its bases.
