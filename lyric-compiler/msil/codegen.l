@@ -31201,7 +31201,7 @@ func emitExternTargetBody(
         retTy = retTy,
         ffiRetTy = ffiRetTy
       )
-      emitExternStubResolved(cctx, fctx, insns, stub, r)
+      emitExternStubResolved(cctx, fctx, insns, externStubViaTirMsil(cctx, decl, pkgName, stub), r)
     }
   }
 }
@@ -31220,6 +31220,111 @@ record ExternStub {
   paramTypes: List[MsilType]
   retTy: MsilType
   ffiRetTy: MsilType
+}
+
+/// The stub of the `@externTarget` function `fn` read from its TIR types and its `externTarget`/`externHint` (D1095,
+/// D1097), named `name` in messages, or why those do not describe it.  The TIR front half of `ExternStub` (D1163): a
+/// parameter of function type, a generic stub, a type with no MSIL type, and a nullable scalar stay on the AST front half.
+func externStubOfTirMsil(env: in TirLower.TirLowerEnv, fn: in TFnDecl, name: in String): Result[ExternStub, String] {
+  if fn.externTarget == "" {
+    return Err(error = "not an @externTarget function")
+  }
+  if fn.typeParams.count > 0 {
+    return Err(error = "a generic extern stub")
+  }
+  val hint = if fn.externHint == "static" {
+    RHStaticOnly
+  } else if fn.externHint == "instance" {
+    RHInstanceOnly
+  } else {
+    RHEither
+  }
+  val byref: List[Bool] = newList()
+  val defParamTys: List[MsilType] = newList()
+  val paramTypes: List[MsilType] = newList()
+  for p in fn.params {
+    val isRef = match p.mode { case TMIn -> false; case _ -> true }
+    match p.local.ty {
+      case TFunc(_, _, _) -> return Err(error = "a function-typed parameter")
+      case _ -> ()
+    }
+    val mt = match TirLower.msilTyOf(env, p.local.ty) {
+      case Some(t) -> t
+      case None -> return Err(error = "a parameter type with no MSIL type")
+    }
+    byref.add(isRef)
+    defParamTys.add(if isRef { MVoid } else { mt })
+    paramTypes.add(if isRef { MByRef(inner = mt) } else { mt })
+  }
+  val retTy = match TirLower.msilTyOf(env, fn.ret) {
+    case Some(t) -> t
+    case None -> return Err(error = "a result type with no MSIL type")
+  }
+  val ffiRetTy = match fn.ret {
+    case TNullable(inner) -> match TirLower.msilTyOf(env, inner) {
+      case Some(t) -> t
+      case None -> return Err(error = "a nullable result with no MSIL type")
+    }
+    case _ -> retTy
+  }
+  Ok(
+    value = ExternStub(
+      name = name,
+      span = fn.span,
+      isAsync = fn.isAsync,
+      target = fn.externTarget,
+      hint = hint,
+      byref = byref,
+      defParamTys = defParamTys,
+      paramTypes = paramTypes,
+      retTy = retTy,
+      ffiRetTy = ffiRetTy
+    )
+  )
+}
+
+/// Whether two stubs emit the same body: everything but the name and span, which only messages read.
+func externStubsAgree(a: in ExternStub, b: in ExternStub): Bool {
+  a.isAsync == b.isAsync and a.target == b.target and a.hint == b.hint and a.byref == b.byref and
+    a.defParamTys == b.defParamTys and
+    a.paramTypes == b.paramTypes and
+    a.retTy == b.retTy and
+    a.ffiRetTy == b.ffiRetTy
+}
+
+/// The stub to emit for `decl`: with the TIR lowering requested, the one read from the function's `TFnDecl` when it agrees
+/// with `astStub`, the AST front half's (counted with its reason) otherwise.  Counts the function in its unit's census.
+func externStubViaTirMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astStub: in ExternStub
+): ExternStub {
+  if not TirLower.viaTirRequested() {
+    return astStub
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astStub
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      match TirLower.tirFindFunction(unit, env, decl.name, decl.params.count) {
+        case Err(why) -> {
+          TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
+          astStub
+        }
+        case Ok(fn) -> match externStubOfTirMsil(env, fn, decl.name) {
+          case Err(why) -> {
+            TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
+            astStub
+          }
+          case Ok(tirStub) -> if externStubsAgree(tirStub, astStub) {
+            TirLower.tirCountStubLowered(unit, decl.name)
+            tirStub
+          } else {
+            TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub whose TIR types differ from the AST lowering's")
+            astStub
+          }
+        }
+      }
+    }
+  }
 }
 
 /// Emits the body of the stub `stub` over the resolved host member `r`.
@@ -38500,6 +38605,11 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
   // The lifted body of a lambda the AST lowering made is not a function of the TIR: a TIR-lowered function builds its own
   // lambdas (D1104), and one that stays on the AST path is counted for its own reason.
   if String.startsWith(decl.name, "__lambda_") {
+    return astFn
+  }
+  // An `@externTarget` stub has its body emitted from the host member, not lowered from a TIR body: it is counted where its
+  // stub is built (`externStubViaTirMsil`, D1163).
+  if hasExternTargetMsil(decl.annotations) {
     return astFn
   }
   match mapGet(cctx.tirUnits, pkgName) {

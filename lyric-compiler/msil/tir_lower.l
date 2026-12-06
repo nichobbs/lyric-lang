@@ -6750,6 +6750,16 @@ pub func tirCountAsyncLowered(unit: in TirUnitInput, declName: in String): Unit 
   unit.census.lowered.add(declName)
 }
 
+/// Counts an `@externTarget` stub the code generator emitted from the AST types after the TIR could not describe it, with its reason.
+pub func tirNoteStubFallback(unit: in TirUnitInput, declName: in String, reason: in String): Unit {
+  unit.census.fallbacks.add(declName + ": " + reason)
+}
+
+/// Counts an `@externTarget` stub emitted from its TIR types (D1163).
+pub func tirCountStubLowered(unit: in TirUnitInput, declName: in String): Unit {
+  unit.census.lowered.add(declName)
+}
+
 func fallbackAsync(unit: in TirUnitInput, name: in String, reason: in String): Option[TirAsyncBody] {
   unit.census.fallbacks.add(name + ": " + reason)
   None
@@ -6760,12 +6770,11 @@ func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Opti
   None
 }
 
-/// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR with the signature
-/// `sig` the AST lowering gave it, or `None` (counted with its reason) when the TIR has no body for it or the lowering
-/// does not cover it.
-pub func tirTryFunction(
-  unit: in TirUnitInput, env: in TirLowerEnv, declName: in String, arity: in Int, sig: in TirSig
-): Option[TirBody] {
+/// The declaration of the top-level function `declName` with `arity` parameters in the unit's TIR, or why there is none
+/// (`"no TIR body"`, `"an overloaded function"`).
+pub func tirFindFunction(
+  unit: in TirUnitInput, env: in TirLowerEnv, declName: in String, arity: in Int
+): Result[TFnDecl, String] {
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -6779,16 +6788,28 @@ pub func tirTryFunction(
     }
   }
   if found.count == 0 {
-    return fallbackOf(unit, declName, "no TIR body")
+    return Err(error = "no TIR body")
   }
   if found.count > 1 {
-    return fallbackOf(unit, declName, "an overloaded function")
+    return Err(error = "an overloaded function")
   }
-  match lowerTirFunction(env, found[0], sig) {
-    case Err(fb) -> fallbackOf(unit, declName, fb.reason)
-    case Ok(body) -> {
-      unit.census.lowered.add(declName)
-      Some(value = body)
+  Ok(value = found[0])
+}
+
+/// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR with the signature
+/// `sig` the AST lowering gave it, or `None` (counted with its reason) when the TIR has no body for it or the lowering
+/// does not cover it.
+pub func tirTryFunction(
+  unit: in TirUnitInput, env: in TirLowerEnv, declName: in String, arity: in Int, sig: in TirSig
+): Option[TirBody] {
+  match tirFindFunction(unit, env, declName, arity) {
+    case Err(why) -> fallbackOf(unit, declName, why)
+    case Ok(fn) -> match lowerTirFunction(env, fn, sig) {
+      case Err(fb) -> fallbackOf(unit, declName, fb.reason)
+      case Ok(body) -> {
+        unit.census.lowered.add(declName)
+        Some(value = body)
+      }
     }
   }
 }

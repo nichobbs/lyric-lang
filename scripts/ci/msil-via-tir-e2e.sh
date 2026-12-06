@@ -172,8 +172,12 @@ check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2
 check_fallbacks asyncifaces 'msaved\nm4,m5\nexit 0\n' 'an async function'
 # operators on Byte (D1143).
 check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
-# `for` over a host collection (the IEnumerable protocol with disposal), with break, continue and return (D1146); the `@externTarget` stubs are the AST path's own.
-check_fallbacks hostiter '12\n4\nalpha\nnone\nexit 0\n' 'no body'
+# `for` over a host collection (the IEnumerable protocol with disposal), with break, continue and return (D1146); the `@externTarget` stubs lower from their TIR types (D1163).
+check_fixture hostiter "7 of 7" '12\n4\nalpha\nnone\nexit 0\n'
+# `@externTarget` stubs emitted from their TIR types: static, instance and constructor targets, a `Unit` result, an overloaded member (D1163).
+check_fixture externstubs "8 of 8" '9\n1024\nabcd\ntrue\nfalse\n2\nexit 0\n'
+# A stub with a nullable reference result stays on the AST front half and is counted with its reason (D1163).
+check_fallbacks externstubs_nullable 'a/b\nnone\nexit 0\n' 'an extern stub whose TIR types differ from the AST lowering'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).

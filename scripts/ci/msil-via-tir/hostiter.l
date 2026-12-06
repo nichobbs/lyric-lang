@@ -1,6 +1,6 @@
 //! hostiter.l - `for` over a host collection that is neither a `List` nor a slice, lowered from TIR on dotnet (docs/70 phase 4c, D1146):
 //! the untyped `IEnumerable` protocol in a `try` that disposes the enumerator, with `break`, `continue` and an early `return`
-//! out of the loop; `msil-via-tir-e2e.sh` runs it both ways.  The `@externTarget` stubs are the AST path's own and stay counted.
+//! out of the loop; `msil-via-tir-e2e.sh` runs it both ways.  The `@externTarget` stubs lower from their TIR types (D1163).
 package HostIterViaTirMsil
 
 import Std.Core
