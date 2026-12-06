@@ -8565,9 +8565,13 @@ pub func tirTryMethod(
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
-  // The TIR has no contracts for an interface's methods, so what an `impl` inherits from one is only the AST's to know.
+  // An interface of this file keeps its clauses on the AST path (`inheritsContracts`); one of another package is
+  // read from that package's interface by the builder, which marks a member whose clauses it could not read.
   if isImpl and inheritsContracts {
     return fallbackOf(unit, label, "an impl method of an interface method with contracts")
+  }
+  if isImpl and not found[0].inheritsKnown {
+    return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
   match lowerTirFunctionAs(env, found[0], astName, true) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
