@@ -1010,6 +1010,8 @@ union ExprProbe {
   case ProbeQuantifier
   /// A `return` statement (not inside a nested lambda, whose `return` is its own).
   case ProbeReturn
+  /// A postfix `?` (not inside a nested lambda, whose `?` returns from the lambda).
+  case ProbePropagate
 }
 
 // Return true if any expression in the block/statement/expr tree is what
@@ -1022,12 +1024,14 @@ func exprContains(e: in Expr, probe: in ExprProbe): Bool {
       case ProbeYield -> true
       case ProbeQuantifier -> exprContains(inner, probe)
       case ProbeReturn -> exprContains(inner, probe)
+      case ProbePropagate -> exprContains(inner, probe)
     }
     // yield inside a lambda is not a generator yield
     case ELambda(_, body) -> match probe {
       case ProbeYield -> false
       case ProbeQuantifier -> blockContains(body, probe)
       case ProbeReturn -> false
+      case ProbePropagate -> false
     }
     case ELiteral(_) -> false
     case EPath(_) -> false
@@ -1038,7 +1042,12 @@ func exprContains(e: in Expr, probe: in ExprProbe): Bool {
     case EAwait(inner) -> exprContains(inner, probe)
     case ESpawn(inner) -> exprContains(inner, probe)
     case EOld(inner) -> exprContains(inner, probe)
-    case EPropagate(inner) -> exprContains(inner, probe)
+    case EPropagate(inner) -> match probe {
+      case ProbePropagate -> true
+      case ProbeYield -> exprContains(inner, probe)
+      case ProbeQuantifier -> exprContains(inner, probe)
+      case ProbeReturn -> exprContains(inner, probe)
+    }
     case ETry(inner) -> exprContains(inner, probe)
     case EPrefix(_, inner) -> exprContains(inner, probe)
     case ETuple(elems) -> listAnyExprContains(elems, probe)
@@ -1214,6 +1223,7 @@ func isQuantifierProbe(probe: in ExprProbe): Bool {
     case ProbeQuantifier -> true
     case ProbeYield -> false
     case ProbeReturn -> false
+    case ProbePropagate -> false
   }
 }
 
@@ -1222,12 +1232,18 @@ func isReturnProbe(probe: in ExprProbe): Bool {
     case ProbeReturn -> true
     case ProbeYield -> false
     case ProbeQuantifier -> false
+    case ProbePropagate -> false
   }
 }
 
 /// Whether the block holds a `return` statement that returns from the enclosing function: not one inside a nested lambda.
 func blockContainsReturn(blk: in Block): Bool {
   blockContains(blk, ProbeReturn)
+}
+
+/// Whether the block holds a postfix `?` that would return from the enclosing function: not one inside a nested lambda.
+func blockContainsPropagate(blk: in Block): Bool {
+  blockContains(blk, ProbePropagate)
 }
 
 func exprContainsYield(e: in Expr): Bool {

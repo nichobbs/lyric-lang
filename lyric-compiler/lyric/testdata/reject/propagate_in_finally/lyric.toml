@@ -1,0 +1,7 @@
+[package]
+name = "reject-propagate-in-finally"
+version = "0.1.0"
+[project]
+name = "RejectPropagateInFinally"
+[project.packages]
+"App" = "app"

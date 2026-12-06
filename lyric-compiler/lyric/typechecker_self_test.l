@@ -16332,3 +16332,41 @@ test "return in a lambda inside a defer or finally, and in a try or catch body, 
   val body = "package P\nfunc f(n: Int): Int {\n  try {\n    return n\n  } catch e {\n    return 0\n  } finally {\n    println(\"x\")\n  }\n}\n"
   assertEqualInt(countDiagCode(parseCheck(body), "T0234"), 0, "returns in try and catch bodies are fine")
 }
+
+// T0234 (D1190, #9725): `e?` inside a `defer` or `finally` body is an early return in operator form and is rejected like `return`.
+test "propagate inside a defer block is T0234 (#9725)" {
+  val src = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(): Result[Int, String] {\n  defer {\n    val n = g()?\n    println(n)\n  }\n  Ok(value = 2)\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the defer block")
+  assertTrue(diagMessageFor(cr, "T0234").contains("`?`"), "T0234 names the operator: " + diagMessageFor(cr, "T0234"))
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("defer"),
+    "T0234 names the defer block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "propagate inside a finally block is T0234 (#9725)" {
+  val src = "package P\nfunc g(): Option[Int] { Some(value = 1) }\nfunc f(n: Int): Option[Int] {\n  try {\n    Some(value = n)\n  } finally {\n    val m = g()?\n    println(m)\n  }\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the finally block")
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("finally"),
+    "T0234 names the finally block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "propagate nested in an if, match or loop inside a defer or finally is T0234 (#9725)" {
+  val d = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  defer {\n    if n > 0 {\n      val v = g()?\n      println(v)\n    }\n  }\n  Ok(value = n)\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(d), "T0234"), 1, "? in an if inside a defer")
+  val m = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  try {\n    Ok(value = n)\n  } finally {\n    match n {\n      case 0 -> println(\"z\")\n      case _ -> println(g()?)\n    }\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(m), "T0234"), 1, "? in a match arm inside a finally")
+  val l = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  defer {\n    var i = 0\n    while i < n {\n      println(g()?)\n      i = i + 1\n    }\n  }\n  Ok(value = n)\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(l), "T0234"), 1, "? in a loop inside a defer")
+}
+
+test "propagate in a lambda inside a defer or finally, and in a try or catch body, is accepted (#9725)" {
+  val lam = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(): Int {\n  defer {\n    val h = { x: Int -> g()? }\n    println(\"d\")\n  }\n  1\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(lam), "T0234"), 0, "a lambda's ? is its own")
+  val body = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  try {\n    val a = g()?\n    Ok(value = a)\n  } catch e {\n    Ok(value = 0)\n  } finally {\n    println(\"x\")\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(body), "T0234"), 0, "? in try bodies is fine")
+}

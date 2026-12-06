@@ -1381,7 +1381,11 @@ func tirEnvOfPackage(
         case Some(sig) -> Some(
           value = TirLower.TirCallee(
             owner = sig.owner,
-            name = if sig.jvmMethodName != "" { sig.jvmMethodName } else { jvmDotMethodNameFromDeclName(key) },
+            name = if sig.jvmMethodName != "" {
+              sig.jvmMethodName
+            } else {
+              jvmDotMethodNameFromDeclName(key)
+            },
             params = sig.params,
             ret = sig.ret
           )
@@ -1448,12 +1452,16 @@ func tirOrAstMethod(
   env: in TirLower.TirLowerEnv,
   recordName: in String,
   m: in LFunc,
+  closureAcc: in List[LClosure],
 ): LFunc {
   if tir.count == 0 {
     return m
   }
   match TirLower.tirTryMethod(tir[0], env, recordName, m.name, m.name, m.params, m.ret, false) {
-    case Some(f) -> f
+    case Some(f) -> {
+      dropReplacedClosures(closureAcc, m, f)
+      f
+    }
     case None -> m
   }
 }
@@ -1469,13 +1477,17 @@ func tirOrAstImplMethod(
   isExternIface: in Bool,
   inheritsContracts: in Bool,
   m: in LFunc,
+  closureAcc: in List[LClosure],
 ): LFunc {
   if tir.count == 0 or isExternIface or not startsWith(targetClass, pkgName + "/") {
     return m
   }
   val owner = substring(targetClass, pkgName.length + 1)
   match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true, inheritsContracts) {
-    case Some(f) -> f
+    case Some(f) -> {
+      dropReplacedClosures(closureAcc, m, f)
+      f
+    }
     case None -> m
   }
 }
@@ -1543,6 +1555,54 @@ func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] 
   res
 }
 
+/// The lambda classes the instructions create with `new`: the place-reference (`$Ref$`) and SAM adapter (`$Sam$`)
+/// classes are shared by every function of the package that needs their shape, so no one function owns them.
+func newClassNamesOf(insns: in List[LInsn]): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for i in insns.toArray() {
+    match i {
+      case LNew(cn) -> if contains(cn, "$Lambda$") { res.add(cn, true) }
+      case _ -> ()
+    }
+  }
+  res
+}
+
+/// A function lowered from TIR replaces the AST lowering's, which has already registered its lambdas in `closureAcc`: the
+/// closure classes only the replaced function created, and the ones only they created, are dropped, so a jar carries each
+/// lambda once (`closure-zero-overhead-jvm` counts the boxing calls of every class in it).
+func dropReplacedClosures(closureAcc: in List[LClosure], ast: in LFunc, chosen: in LFunc): Unit {
+  val keep = newClassNamesOf(chosen.insns)
+  val dead = newClassNamesOf(ast.insns)
+  for k in mapKeys(keep) {
+    val gone = dead.remove(k)
+  }
+  if dead.count == 0 {
+    return
+  }
+  var changed = true
+  while changed {
+    changed = false
+    for cl in closureAcc.toArray() {
+      if dead.containsKey(cl.closureClass) {
+        for n in mapKeys(newClassNamesOf(cl.bodyInsns)) {
+          if not dead.containsKey(n) and not keep.containsKey(n) {
+            dead.add(n, true)
+            changed = true
+          }
+        }
+      }
+    }
+  }
+  var i = closureAcc.count - 1
+  while i >= 0 {
+    if dead.containsKey(closureAcc[i].closureClass) {
+      closureAcc.removeAt(i)
+    }
+    i = i - 1
+  }
+}
+
 /// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
 /// descriptor, the AST lowering's `astLowered` otherwise; every function is counted in the unit's census.
 func tirOrAstFunc(
@@ -1550,6 +1610,7 @@ func tirOrAstFunc(
   env: in TirLower.TirLowerEnv,
   decl: in FunctionDecl,
   astLowered: in LFunc,
+  closureAcc: in List[LClosure],
 ): LFunc {
   if tir.count == 0 {
     return astLowered
@@ -1563,7 +1624,10 @@ func tirOrAstFunc(
     case None -> ()
   }
   match TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, astLowered.name, astLowered.params, astLowered.ret) {
-    case Some(f) -> f
+    case Some(f) -> {
+      dropReplacedClosures(closureAcc, astLowered, f)
+      f
+    }
     case None -> astLowered
   }
 }
@@ -10412,7 +10476,8 @@ pub func codegenPackageWithSigsSeeded(
                 targetClass,
                 isExternIfaceHere,
                 ifaceMayHaveContracts(file, pkgName, ifaceClass),
-                loweredImpl
+                loweredImpl,
+                closureAcc
               )
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
@@ -10537,7 +10602,7 @@ pub func codegenPackageWithSigsSeeded(
             importsStdString,
             aliasTargets
           )
-          fns.add(tirOrAstFunc(tir, tirEnv, decl, astLowered))
+          fns.add(tirOrAstFunc(tir, tirEnv, decl, astLowered, closureAcc))
           drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
           if isMainFunc(decl) {
             hasMain = true
@@ -10586,7 +10651,7 @@ pub func codegenPackageWithSigsSeeded(
         )
         val mergedMethods: List[LFunc] = newList()
         for fn in baseRec.methods.toArray() {
-          mergedMethods.add(tirOrAstMethod(tir, tirEnv, decl.name, fn))
+          mergedMethods.add(tirOrAstMethod(tir, tirEnv, decl.name, fn, closureAcc))
         }
         drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
         for fn in implFuncs.toArray() {
