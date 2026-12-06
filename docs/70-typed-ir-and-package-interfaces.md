@@ -1046,6 +1046,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - JVM instances at qualified types (D1151): `TirFnName.altName` is the instance name with each type of another package keyed as `<last package segment>_<type>`, the way the AST path names an instance at a type the source writes qualified; the lowering looks up both.
   - JVM generics of one name in two packages (D1153): a function of the unit's package outranks another package's instance of the same AST name, in the seam and in the callee table, so each package lowers its own.
   - Unchecked host values (D1155): the builder gives an operand or receiver the checker left unchecked (a host `String` result) the type its use demands (`??`: `T?` with the default's type; `+`: `String`; a `String` built-in member: `String`), with the conversions a checker-typed host call has.
+  - Mono copies array elements of tuple and list literals (D1157): a literal's elements of a parameter type that is an array at the instance take the D1152 copy.
   - Mono (D516): an upcast to an instance of a generic interface names the instance, as `Callee.Interface` does.
   - Equality (D515): `==`/`!=` on a tuple or union holding an array, in a record leaf or directly, is a match over its parts and cases on TIR; only a leaf path through a generic record keeps the single `IoEq`.
   - Verifier (D517): `CvUpcast` must name the interface its node's type is, before and after monomorphisation.
