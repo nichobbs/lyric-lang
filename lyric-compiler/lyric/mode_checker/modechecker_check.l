@@ -28,9 +28,24 @@ pub record CalleeInfo {
   // for the self-hosted pipeline; only the name and level string are needed).
 }
 
+/// A public function of an imported package as its interface records it (docs/70 §10.3): its own
+/// verification level (the package's, or `axiom`) and whether it is `@pure`.
+pub record ImportedFnMeta {
+  name: String
+  level: String
+  pure: Bool
+}
+
 pub record ImportedMeta {
   name: String
   level: String
+  /// The package's public functions, when its interface is known (`perFunction`): V0002 is then decided
+  /// per callee, not by the package's level (docs/70 §10.3, D1182).
+  functions: List[ImportedFnMeta] = newList()
+  perFunction: Bool = false
+  /// The functions a selector imports (`import P.{f, g as h}`), as `"local\treal"`, so a bare call names
+  /// its callee.
+  selected: List[String] = newList()
   // Result returned by the public entry points.
 }
 
@@ -126,8 +141,9 @@ record WalkCtx {
 func checkCallee(ctx: in WalkCtx, calleeName: in String, args: in List[CallArg], span: in Span): Unit {
   match mapGet(ctx.callees, calleeName) {
     case None -> {
+      checkSelectedImport(ctx, calleeName, span)
     }
-    // unknown — skip conservatively (M4.1 deferral)
+    // not a function of the file: one a selector imported from a package known by its interface
     case Some(infos) -> {
       // Every declaration the call may reach must be admissible; a call no
       // declaration takes is the type checker's to report.
@@ -179,10 +195,14 @@ func extractQualifiedName(e: in Expr): String {
 // the V0002 rule.  Uses the imported package's level as a proxy for the callee
 // since we don't carry per-function metadata from the import.
 // If the package level doesn't dominate the caller's level, V0002 fires.
-func checkCrossPackageCallee(ctx: in WalkCtx, pkgName: in String, span: in Span): Unit {
+func checkCrossPackageCallee(ctx: in WalkCtx, pkgName: in String, fnName: in String, span: in Span): Unit {
   var ji = 0
   while ji < ctx.imports.count {
     if ctx.imports[ji].name == pkgName {
+      if ctx.imports[ji].perFunction {
+        checkImportedFunction(ctx, ctx.imports[ji], pkgName, fnName, span)
+        return
+      }
       val pkgLevel = levelStringToMode(ctx.imports[ji].level)
       val admissible = vlDominates(pkgLevel, ctx.fnLevel)
       if not admissible {
@@ -199,6 +219,57 @@ func checkCrossPackageCallee(ctx: in WalkCtx, pkgName: in String, span: in Span)
       // stop after first matching import (imports are unique after parsing)
     }
     ji = ji + 1
+  }
+}
+
+// A call of the public function `fnName` of a package known by its interface: every function of that name
+// (an overload set) must be admissible for the caller, as a local callee is (`vlDominates` or `@pure`).  A
+// name the interface does not list is the type checker's to report.
+func checkImportedFunction(
+  ctx: in WalkCtx, meta: in ImportedMeta, shownPkg: in String, fnName: in String, span: in Span
+): Unit {
+  for f in meta.functions {
+    if f.name == fnName {
+      val level = levelStringToMode(f.level)
+      if not (vlDominates(level, ctx.fnLevel) or f.pure) {
+        ctx.diag.add(
+          errorDiagnostic(
+            "V0002",
+            "proof-required function '" + ctx.fnName + "' may not call '" + shownPkg + "." + fnName + "' (" + vlDisplay(level) +
+              "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
+            span
+          )
+        )
+        return
+      }
+    }
+  }
+}
+
+func tabIndex(s: in String): Int {
+  var i = 0
+  while i < s.length {
+    if s.substring(i, 1) == "\t" {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+// A bare call of a function a selector imported from a package known by its interface.
+func checkSelectedImport(ctx: in WalkCtx, calleeName: in String, span: in Span): Unit {
+  for meta in ctx.imports {
+    if meta.perFunction {
+      for sel in meta.selected {
+        val tab = tabIndex(sel)
+        val local = if tab >= 0 { sel.substring(0, tab) } else { sel }
+        if local == calleeName {
+          val real = if tab >= 0 { sel.substring(tab + 1, sel.length - tab - 1) } else { sel }
+          checkImportedFunction(ctx, meta, meta.name, real, span)
+        }
+      }
+    }
   }
 }
 
@@ -231,12 +302,13 @@ func walkExprCalls(ctx: in WalkCtx, e: in Expr): Unit {
             checkCallee(ctx, path.segments[0], args, e.span)
           }
         }
-        case EMember(recv, _) -> {
+        case EMember(recv, memberName) -> {
           // Qualified call like Pkg.someFunc() or Ext.Lib.someFunc() —
-          // extract receiver package name and check package-level dominance.
+          // extract receiver package name; a package known by its interface is checked per callee,
+          // any other by its package level.
           val pkgName = extractQualifiedName(recv)
           if pkgName != "" {
-            checkCrossPackageCallee(ctx, pkgName, e.span)
+            checkCrossPackageCallee(ctx, pkgName, memberName, e.span)
           }
         }
         case _ -> {
@@ -1118,6 +1190,73 @@ func levelStringToMode(s: in String): VerificationLevel {
   VLRuntimeChecked
 }
 
+// The imports a file's checks read: each import of a package known by its interface as a view carrying
+// what that import names (the package's own name, an `as` alias, the functions a selector imports), then
+// every other entry as given.  A package known only by its level keeps the package-level check.
+func importViews(file: in SourceFile, imports: in List[ImportedMeta]): List[ImportedMeta] {
+  val views: List[ImportedMeta] = newList()
+  for imp in file.imports {
+    if imp.isExtern {
+      continue
+    }
+    val pkgName = joinSegments(imp.path.segments)
+    for meta in imports {
+      if meta.name == pkgName and meta.perFunction {
+        val sels: List[String] = newList()
+        match imp.selector {
+          case Some(ISSingle(item)) -> sels.add(selectedEntry(item))
+          case Some(ISGroup(items)) -> {
+            for item in items {
+              sels.add(selectedEntry(item))
+            }
+          }
+          case None -> ()
+        }
+        views.add(meta.copy(selected = sels))
+        match imp.asAlias {
+          case Some(alias) -> views.add(meta.copy(name = alias, selected = newList()))
+          case None -> ()
+        }
+      }
+    }
+  }
+  for meta in imports {
+    if not meta.perFunction {
+      views.add(meta)
+    }
+  }
+  views
+}
+
+func selectedEntry(item: in ImportItem): String {
+  val local = match item.asAlias { case Some(a) -> a; case None -> item.name }
+  local + "\t" + item.name
+}
+
+func joinSegments(segs: in List[String]): String {
+  var nm = ""
+  var i = 0
+  while i < segs.count {
+    nm = if i == 0 { segs[i] } else { nm + "." + segs[i] }
+    i = i + 1
+  }
+  nm
+}
+
+// A package known by its interface that lists functions but none a caller at `callerLevel` may call.  A
+// package that lists no function (types only) offers nothing to reject.
+func importOffersCallable(meta: in ImportedMeta, callerLevel: in VerificationLevel): Bool {
+  if meta.functions.count == 0 {
+    return true
+  }
+  for f in meta.functions {
+    if f.pure or vlDominates(levelStringToMode(f.level), callerLevel) {
+      return true
+    }
+  }
+  false
+}
+
 func checkImportLevels(
   fileLevel: in VerificationLevel,
   file: in SourceFile,
@@ -1145,7 +1284,20 @@ func checkImportLevels(
     if pkgName != "" {
       var ji = 0
       while ji < imports.count {
-        if imports[ji].name == pkgName {
+        if imports[ji].name == pkgName and imports[ji].perFunction {
+          // A package known by its interface is checked per function (V0002 at each call); V0001 is for an
+          // import that gives a proof-required package nothing it may call.
+          if not importOffersCallable(imports[ji], fileLevel) {
+            diag.add(
+              errorDiagnostic(
+                "V0001",
+                "proof-required package may not import '" + pkgName +
+                  "': none of its public functions is @axiom, @pure or proof-required; mark callees @axiom or shift to @runtime_checked",
+                imp.span
+              )
+            )
+          }
+        } else if imports[ji].name == pkgName {
           val calleeLevel = levelStringToMode(imports[ji].level)
           match calleeLevel {
             case VLRuntimeChecked -> {
@@ -5158,10 +5310,11 @@ pub func checkFileWithImportsAndExtra(
     return ModeCheckResult(level = fileLevel, diagnostics = diag)
   }
   val callees = calleeTableOfFile(fileLevel, file)
+  val views = importViews(file, imports)
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
-      case IFunc(fn) -> checkFunctionCalls(fileLevel, callees, imports, diag, fn)
+      case IFunc(fn) -> checkFunctionCalls(fileLevel, callees, views, diag, fn)
       case _ -> {
       }
     }
