@@ -52,9 +52,94 @@ pub record CensusLine {
   notes: List[String]
 }
 
+func isIdentChar(ch: in String): Bool {
+  (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"
+}
+
+// One host type may be declared under several names in a package (`extern type Instant =
+// System.DateTime` and `extern type FileTime = System.DateTime`); a type of the interface says only
+// the host, so the item builder picks one of the names.  Every name denotes the same type, so the
+// comparison renames each alias of a host to the smallest of them.
+func externAliases(shapes: in List[String]): Map[String, String] {
+  val byHost: Map[String, String] = newMap()
+  val named: List[List[String]] = newList()
+  for s in shapes {
+    if Str.startsWith(s, "extern type ") {
+      val rest = s.substring(12, s.length - 12)
+      match Str.indexOf(rest, " = ") {
+        case Some(eq) -> {
+          var name = rest.substring(0, eq)
+          match Str.indexOf(name, "[") {
+            case Some(b) -> {
+              name = name.substring(0, b)
+            }
+            case None -> ()
+          }
+          val host = rest.substring(eq + 3, rest.length - eq - 3)
+          val pair: List[String] = newList()
+          pair.add(name)
+          pair.add(host)
+          named.add(pair)
+          match mapGet(byHost, host) {
+            case Some(cur) -> if name < cur { byHost.add(host, name) }
+            case None -> byHost.add(host, name)
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  val res: Map[String, String] = newMap()
+  for p in named {
+    match mapGet(byHost, p[1]) {
+      case Some(canon) -> if canon != p[0] { res.add(p[0], canon) }
+      case None -> ()
+    }
+  }
+  res
+}
+
+func renameAliases(shape: in String, aliases: in Map[String, String]): String {
+  var res = ""
+  var run = ""
+  var i = 0
+  while i < shape.length {
+    val ch = shape.substring(i, 1)
+    if isIdentChar(ch) {
+      run = run + ch
+    } else {
+      res = res + (match mapGet(aliases, run) { case Some(a) -> a; case None -> run }) + ch
+      run = ""
+    }
+    i = i + 1
+  }
+  res + (match mapGet(aliases, run) { case Some(a) -> a; case None -> run })
+}
+
+func canonShapes(shapes: in List[String], aliases: in Map[String, String]): List[String] {
+  val res: List[String] = newList()
+  for s in shapes {
+    res.add(renameAliases(s, aliases))
+  }
+  res
+}
+
 pub func censusOf(
-  contractShapes: in List[String], ifaceShapes: in List[String], pkg: in String, notes: in List[String]
+  contractShapes0: in List[String],
+  ifaceShapes0: in List[String],
+  pkg: in String,
+  notes: in List[String],
 ): CensusLine {
+  val all: List[String] = newList()
+  for s in contractShapes0 {
+    all.add(s)
+  }
+  for s in ifaceShapes0 {
+    all.add(s)
+  }
+  val aliases = externAliases(all)
+  val contractShapes = canonShapes(contractShapes0, aliases)
+  val ifaceShapes = canonShapes(ifaceShapes0, aliases)
   val a = shapeSet(contractShapes)
   val b = shapeSet(ifaceShapes)
   val onlyA: List[String] = newList()

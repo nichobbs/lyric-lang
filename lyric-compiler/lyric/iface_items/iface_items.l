@@ -694,7 +694,11 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
           IfPublic,
           IExternType(
             decl = ExternTypeDecl(
-              name = declaredExternName(c, host),
+              name = if d.attrs.declName.length > 0 {
+                d.attrs.declName
+              } else {
+                declaredExternName(c, host)
+              },
               generics = gen,
               clrName = host,
               clrNameQuoted = true,
