@@ -4163,6 +4163,26 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   }
   match convBuiltin(name) {
     case None -> {
+      // The method's result has the type its name says; a node typed otherwise (`id.toLong()` over a `Long`-backed distinct type, which the
+      // builder types from its context) would leave a value of another JVM type than the node claims.
+      val wanted: Option[JvmType] = if Str.endsWith(name, ".toLong") {
+        Some(value = JLong)
+      } else if Str.endsWith(name, ".toDouble") {
+        Some(value = JDouble)
+      } else if Str.endsWith(name, ".toFloat") {
+        Some(value = JFloat)
+      } else if Str.endsWith(name, ".toInt") {
+        Some(value = JInt)
+      } else {
+        None
+      }
+      match (wanted, jvmTyOf(c.env, resTy)) {
+        case (Some(w), Some(have)) -> if typeDescriptor(w) != typeDescriptor(have) {
+          fail(c, "builtin " + name + " typed " + showTy(c.env, resTy))
+          return
+        }
+        case _ -> ()
+      }
       if vals.count == 1 and lowerNumericConversion(c, name, vals[0]) {
         return
       }
@@ -4313,12 +4333,39 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     case _ -> ()
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
+  // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
+  // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
+  for v in vals {
+    if not stackMatchesNode(c, v) {
+      fail(c, "an operand whose type " + showTy(c.env, v.ty) + " is not the value it yields")
+      return
+    }
+  }
   lowerExpr(c, vals[0])
   lowerExpr(c, vals[1])
   if compare {
     lowerCompare(c, k, op)
   } else {
     lowerArithOp(c, k, op)
+  }
+}
+
+/// Whether the value `e` leaves on the stack has the JVM type its node says: an unwrap of a distinct type yields the wrapper's `$value()`,
+/// the type of its underlying value, and an unrefine moves no bits.
+func stackMatchesNode(c: in LCtx, e: in TExpr): Bool {
+  match e.kind {
+    case XConvert(CvUnwrapDistinct(sym), _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> match jvmTyOf(c.env, e.ty) {
+        case Some(want) -> typeDescriptor(want) == typeDescriptor(d.under)
+        case None -> true
+      }
+      case None -> true
+    }
+    case XConvert(CvUnrefine, inner) -> match (jvmTyOf(c.env, e.ty), jvmTyOf(c.env, inner.ty)) {
+      case (Some(want), Some(have)) -> typeDescriptor(want) == typeDescriptor(have) and stackMatchesNode(c, inner)
+      case _ -> true
+    }
+    case _ -> true
   }
 }
 
