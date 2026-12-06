@@ -922,7 +922,9 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(el) -> Some(value = MConcreteList(elemTy = el))
       case None -> match mapTys(env, t) {
         case Some(kv) -> Some(value = MConcreteMap(keyTy = kv[0], valTy = kv[1]))
-        case None -> if host.name == hostArrayName() and host.args.count == 1 {
+        case None -> if host.name == "lyric.native.NativePtr`1" and host.args.count == 1 {
+          Some(value = MNativeInt)
+        } else if host.name == hostArrayName() and host.args.count == 1 {
           // A host array of a scalar or `String` element is the CLR array a slice of that element is (D1147).
           match msilTyOf(env, host.args[0]) {
             case Some(el) -> if sliceElemHasArrayTokenMsil(el) { Some(value = MArray(elemTy = el)) } else { None }
@@ -1737,6 +1739,22 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case _ -> ()
     }
   }
+  // C pointers compare by address (D1152).
+  if compare and (op == IoEq or op == IoNeq) {
+    match (msilTyOf(c.env, vals[0].ty), msilTyOf(c.env, vals[1].ty)) {
+      case (Some(MNativeInt), Some(MNativeInt)) -> {
+        lowerExpr(c, vals[0])
+        lowerExprAhead(c, vals[1], 1)
+        emit(c, MCeq)
+        if op == IoNeq {
+          emit(c, MLdcI4(v = 1))
+          emit(c, MXor)
+        }
+        return
+      }
+      case _ -> ()
+    }
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   // `s + x` with a scalar `x` is the concatenation of `s` and `x.toString()`, as the AST lowering's `+` on a `String` does (D1145).
   if not compare and k == TPString and op == IoAdd and not tyEq(vals[0].ty, vals[1].ty) {
@@ -2104,6 +2122,12 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // `indexOf` is the raw search (`-1` when absent) only where the node is an `Int`; the `Option[Int]` spelling of `Std.String` is
   // another function.
+  // C memory (D158): a `NativePtr[T]` is a `native int` on .NET and the null pointer is zero (D1152).
+  if name == "nativeNullPtr" and vals.count == 0 {
+    emit(c, MLdcI4(v = 0))
+    emit(c, MConvI)
+    return
+  }
   // `default()`: the zero value of the node's type, a number or `null` (the AST lowering's, D1121).
   if name == "default" and vals.count == 0 {
     match msilTyOf(c.env, resTy) {
