@@ -300,6 +300,16 @@ func walkExprCalls(ctx: in WalkCtx, e: in Expr): Unit {
         case EPath(path) -> {
           if path.segments.count == 1 {
             checkCallee(ctx, path.segments[0], args, e.span)
+          } else if path.segments.count > 1 {
+            // A qualified name (`Pkg.f`, as the passes before the mode check leave a resolved call): the package is
+            // every segment but the last.
+            val pkgSegs: List[String] = newList()
+            var pi = 0
+            while pi < path.segments.count - 1 {
+              pkgSegs.add(path.segments[pi])
+              pi = pi + 1
+            }
+            checkCrossPackageCallee(ctx, joinSegments(pkgSegs), path.segments[path.segments.count - 1], e.span)
           }
         }
         case EMember(recv, memberName) -> {
