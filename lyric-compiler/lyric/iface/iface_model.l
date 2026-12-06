@@ -179,6 +179,10 @@ pub record IfContracts {
   pre: List[IfClause]
   post: List[IfClause]
   complete: Bool
+  /// Whether every `ensures:` clause was recorded too.  A caller may ignore an omitted postcondition (it only
+  /// weakens what the caller assumes), but an `impl` that inherits the clauses must assert every one, so it
+  /// uses a contract only when `complete` and `postComplete` both hold.
+  postComplete: Bool
   entries: List[TSymEntry]
 }
 

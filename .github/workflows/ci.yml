@@ -332,6 +332,9 @@ jobs:
           # A proof is of the build's `@cfg`-erased items (#8325), fails
           # closed on an unmodelled match (#8230) and verifies methods (#8231).
           LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-items.sh
+          # A proof applies the contracts of a built dependency read from its
+          # package interface, and V0002 is decided per function (D1181-D1183).
+          LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-imported-interface.sh
 
       # Band 5 invariant guardrail (#3067): assert that no stage-1 DLL carries
       # an AssemblyRef entry for Lyric.Emitter or FSharp.Core.  These were

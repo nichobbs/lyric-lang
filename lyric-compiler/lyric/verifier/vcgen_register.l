@@ -8,6 +8,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ModeChecker
 import Lyric.SelfFields as SelfFields
+import Lyric.VerifierIface.{InterfaceContracts, calleeForCaller}
 
 // Register each non-generic type alias whose right-hand side is a scalar —
 // a primitive, an inline range (`alias Pct = Int range 0 ..= 100`), a
@@ -627,6 +628,7 @@ func registerImportedFunctions(
   imports: in ImportScope,
   siblingFunctions: in List[FunctionArity],
   bufferBuiltin: in Bool,
+  callerProofRequired: in Bool,
   callees: in Map[String, FunctionDecl],
 ): Unit {
   val bare: Map[String, Int] = newMap()
@@ -678,6 +680,59 @@ func registerImportedFunctions(
         addCalleeIfAbsent(callees, fn.name, fn)
       }
     }
+  }
+  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, callees)
+}
+
+// The functions of the imported packages known by their interface only: reachable like the others, with
+// the postcondition withheld where the caller may not assume it (`postconditionAssumed`).  A package
+// read from source is not read twice.
+func registerInterfaceFunctions(
+  file: in SourceFile,
+  imports: in ImportScope,
+  bufferBuiltin: in Bool,
+  callerProofRequired: in Bool,
+  bare: in Map[String, Int],
+  callees: in Map[String, FunctionDecl],
+): Unit {
+  val fromInterface: List[InterfaceContracts] = newList()
+  val aliases: List[Option[String]] = newList()
+  for imp in file.imports {
+    if imp.isExtern {
+      continue
+    }
+    val pkgName = joinPathSegments(imp.path.segments)
+    if importResolved(imports, pkgName) {
+      continue
+    }
+    for ip in imports.interfaces {
+      if ip.name == pkgName and pkgName != "Std.Core" {
+        fromInterface.add(ip)
+        aliases.add(imp.asAlias)
+        for sf in ip.functions {
+          bumpCount(bare, sf.name)
+        }
+      }
+    }
+  }
+  var k = 0
+  while k < fromInterface.count {
+    val ip = fromInterface[k]
+    for fn0 in ip.callees {
+      if not bufferBuiltin and signatureNamesBuffer(fn0) {
+        continue
+      }
+      val fn = calleeForCaller(fn0, not callerProofRequired or ip.trusted.contains(fn0.name))
+      addCalleeIfAbsent(callees, ip.name + "." + fn.name, fn)
+      match aliases[k] {
+        case Some(alias) -> addCalleeIfAbsent(callees, alias + "." + fn.name, fn)
+        case None -> ()
+      }
+      if countOf(bare, fn.name) == 1 {
+        addCalleeIfAbsent(callees, fn.name, fn)
+      }
+    }
+    k = k + 1
   }
 }
 

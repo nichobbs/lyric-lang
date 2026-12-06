@@ -872,7 +872,14 @@ func contractIface(builderId: in Int): Iface {
   post.add(IfClause(expr = node(TPrim(kind = TPBool), XLit(lit = TLBool(value = true))), text = "true"))
   val locals: List[Int] = newList()
   locals.add(builderId)
-  val c = IfContracts(paramLocals = locals, pre = pre, post = post, complete = true, entries = newList())
+  val c = IfContracts(
+    paramLocals = locals,
+    pre = pre,
+    post = post,
+    complete = true,
+    postComplete = true,
+    entries = newList()
+  )
   val d = declWith("Contracts", "f", IfKFunc, oneParamFn()).copy(
     level = IfProofRequired,
     proof = IfPProven(verifier = "v1", goalHash = "ab12"),

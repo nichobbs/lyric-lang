@@ -1492,8 +1492,9 @@ func tirOrAstImplMethod(
   }
 }
 
-/// Whether the interface `ifaceClass` may have a method with contracts an `impl` inherits: true unless it is declared in
-/// `file` with none (an interface of another package is not known here).
+/// Whether the interface `ifaceClass` of this file may have a method with contracts an `impl` inherits: false unless it
+/// is declared in `file` with a clause.  An interface of another package is not decided here: the TIR builder reads its
+/// contract from that package's interface and marks a member whose clauses it could not read (`inheritsKnown`).
 func ifaceMayHaveContracts(file: in SourceFile, pkgName: in String, ifaceClass: in String): Bool {
   for it in file.items {
     match it.kind {
@@ -1512,7 +1513,7 @@ func ifaceMayHaveContracts(file: in SourceFile, pkgName: in String, ifaceClass: 
       case _ -> ()
     }
   }
-  true
+  false
 }
 
 func lastSegOfRegistryKey(key: in String): String {

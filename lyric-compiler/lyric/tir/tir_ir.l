@@ -428,6 +428,10 @@ pub record TFnDecl {
   /// postconditions at every way out of it (docs/08 §7.1, D509).
   invariants: List[TExpr] = newList()
   invariantTexts: List[String] = newList()
+  /// False for an `impl` member of an interface of another package whose contract the build could not read: the
+  /// clauses the member must assert are not all in `preconds`/`postconds`, and a backend that lowers it without
+  /// them keeps what the AST path asserts (D1170).
+  inheritsKnown: Bool = true
 }
 
 /// A callable's signature, as a call checks against it.
