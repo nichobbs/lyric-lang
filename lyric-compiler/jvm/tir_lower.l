@@ -6407,8 +6407,6 @@ func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long
   showTy(c.env, u) + " range " + loText + op + hiText
 }
 
-/// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
-/// panic names the subject the checker recorded and the range.  An unsigned or floating range stays on the AST path.
 /// An `in` parameter of an inline range type, checked on entry.
 record RangeParam {
   name: String
@@ -6479,6 +6477,8 @@ func emitRangeGuard(
   emit(c, LLabel(name = ok))
 }
 
+/// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
+/// panic names the subject the checker recorded and the range.  An unsigned or floating range stays on the AST path.
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive) -> {
@@ -8551,9 +8551,11 @@ pub func lowerTirFunctionAs(
       // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
       // callee's check; the TIR also checks the argument at the call (`CvRangeCheck`), which that caller does not run.
       match p.local.ty {
-        case TRefined(_, _, _, _) -> match jt {
-          case JInt -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
-          case JLong -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
+        // Only a signed `Int` or `Long` range is guarded here: `UInt` and `ULong` share the `int` and `long` of the signed types but
+        // compare unsigned, which `emitRangeGuard` does not.
+        case TRefined(u, _, _, _) -> match u {
+          case TPrim(TPInt) -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
+          case TPrim(TPLong) -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
           case _ -> return Err(
             error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
           )
