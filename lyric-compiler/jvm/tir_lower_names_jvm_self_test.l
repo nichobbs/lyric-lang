@@ -25,6 +25,9 @@ test "an applied, tupled or nullable argument is mangled like Mono's typeExprKey
   assertEqual(astInstanceName("keep[(Int,Int)]"), "keep__Tup_Int_Int", "a tuple")
   assertEqual(astInstanceName("keep[Int?]"), "keep__Nullable_Int", "a nullable")
   assertEqual(astInstanceName("keep[slice[Byte]]"), "keep__Slice_Byte", "a slice")
+  assertEqual(astInstanceName("keep[array[2,Int]]"), "keep__ArrV2_Int", "an array")
+  assertEqual(astInstanceName("keep[List[array[3,String]]]"), "keep__List_ArrV3_String", "an array in an application")
+  assertEqual(astInstanceName("keep[array[N,Int]]"), "keep[array[N,Int]]", "a named length stays on the AST path")
   assertEqual(astInstanceName("pairUp[Msg[Int],String]"), "pairUp__Msg_Int__String", "two arguments, one applied")
 }
 
