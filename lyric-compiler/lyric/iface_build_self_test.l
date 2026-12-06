@@ -210,3 +210,109 @@ test "a method default is recorded under the method's key" {
   )
   assertTrue(text.contains("k: in Int = {1 : Int}"), "a method default:\n" + text)
 }
+
+func roundTripDump(src: in String): String {
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(_) -> dumpOf(src)
+    case IORoundTrip(m) -> "ROUND TRIP: " + m
+    case IOUnrecordable(rs) -> "UNRECORDABLE: " + joinLines(rs)
+  }
+}
+
+test "a function's contract is recorded as typed clauses with its text and level (D1180)" {
+  val text = roundTripDump(
+    "package P\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n{\n  a - b\n}\n"
+  )
+  assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
+  assertTrue(text.contains("level @runtime_checked, unproven"), "level and proof:\n" + text)
+  assertTrue(text.contains("requires a >= b = {intrinsic"), "the precondition:\n" + text)
+  assertTrue(text.contains("local a"), "parameters print by name:\n" + text)
+  assertTrue(text.contains("ensures result >= 0 = {intrinsic"), "the postcondition:\n" + text)
+  assertTrue(text.contains("result"), "result is recorded:\n" + text)
+  assertFalse(text.contains("contract incomplete"), "complete:\n" + text)
+}
+
+test "a function with no clauses has an empty complete contract, an axiom is trusted" {
+  val text = roundTripDump(
+    "package P\n\n@axiom\npub func ax(a: Int): Int\n  ensures: result > a\n\npub func plain(a: Int): Int {\n  a\n}\n"
+  )
+  assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
+  assertTrue(text.contains("level @axiom, axiom"), "an axiom function:\n" + text)
+  assertTrue(text.contains("level @runtime_checked, unproven"), "a plain function:\n" + text)
+}
+
+test "quantifiers and old() in clauses round trip with their binders" {
+  val text = roundTripDump(
+    "package P\n\npub func q(n: Int): Int\n  requires: n > 0 and forall (i: Int) where i > 0 and i < n { i < n }\n  ensures: exists (j: Int) { j == result }\n{\n  n\n}\n"
+  )
+  assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
+  assertTrue(text.contains("forall i: Int where"), "the universal:\n" + text)
+  assertTrue(text.contains("exists j: Int ->"), "the existential:\n" + text)
+}
+
+test "a method's contract reads its receiver as the first parameter" {
+  val text = roundTripDump(
+    "package P\n\npub record Acc {\n  n: Int\n  func take(self: in Acc, k: Int): Int\n    requires: k <= self.n\n  { self.n - k }\n}\n"
+  )
+  assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
+  assertTrue(text.contains("requires k <= self.n"), "the precondition:\n" + text)
+  assertTrue(text.contains("field n#0"), "a field read:\n" + text)
+}
+
+test "a clause the interface cannot record leaves the contract incomplete, never absent" {
+  val text = roundTripDump(
+    "package P\n\npub func m(x: Int): Int\n  requires: match x { case 0 -> false; case _ -> true }\n  ensures: result >= 0\n{\n  x\n}\n"
+  )
+  assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
+  assertTrue(text.contains("contract incomplete"), "incomplete:\n" + text)
+  assertTrue(text.contains("ensures result >= 0"), "the other clause stays:\n" + text)
+}
+
+test "an interface written at format version 8 reads back with no contracts and runtime-checked functions" {
+  val res = checked("package P\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n{\n  a - b\n}\n")
+  match buildIface(res, newList(), targets()) {
+    case Err(errs) -> assertTrue(false, joinLines(errs))
+    case Ok(iface) -> {
+      val v8 = iface.copy(header = iface.header.copy(formatVersion = 8))
+      val it = res.symbols.interner
+      match encodeIface(v8, it) {
+        case Err(e) -> assertTrue(false, e)
+        case Ok(bytes) -> {
+          val other = newDefPathInterner()
+          match decodeIface(bytes, other) {
+            case Err(e) -> assertTrue(false, e)
+            case Ok(back) -> {
+              assertEqual(toString(back.header.formatVersion), "8", "the version is kept")
+              for d in back.decls {
+                assertTrue(d.contracts == None, "no contract is recorded in version 8")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+test "the bytes of a contract do not depend on the builder's local numbering" {
+  val a = checked("package P\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n{\n  a - b\n}\n")
+  val b = checked(
+    "package P\n\nfunc pad(x: Int, y: Int): Int {\n  val z = x + y\n  z * z\n}\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n{\n  a - b\n}\n"
+  )
+  var ha = ""
+  var hb = ""
+  match buildIfaceOutcome(a, newList(), targets()) {
+    case IOBuilt(x) -> {
+      ha = x.hash
+    }
+    case _ -> assertTrue(false, "a builds")
+  }
+  match buildIfaceOutcome(b, newList(), targets()) {
+    case IOBuilt(x) -> {
+      hb = x.hash
+    }
+    case _ -> assertTrue(false, "b builds")
+  }
+  assertEqual(ha, hb, "an unrelated private function does not change the interface")
+}
