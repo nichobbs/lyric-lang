@@ -25,7 +25,7 @@ fi
 work="$(mktemp -d)"
 out="$work/out"
 err="$work/err"
-trap 'rm -rf "$work"' EXIT
+[ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "FAIL: $1"
