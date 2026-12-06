@@ -28886,7 +28886,7 @@ func emitGenericExternMember(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
   insns: in List[MInsn],
-  decl: in FunctionDecl,
+  stub: in ExternStub,
   r: in FfiResolved,
   resolvedFqn: in String,
   paramTypes: in List[MsilType],
@@ -28973,7 +28973,7 @@ func emitGenericExternMember(
             path,
             cleanFqn,
             r.memberName,
-            decl.params.count
+            stub.paramTypes.count
           )
         }
       }
@@ -28981,7 +28981,7 @@ func emitGenericExternMember(
         case Some(_) -> ()
         case None -> {
           val getter = "get_" + r.memberName
-          match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, cleanFqn, getter, decl.params.count) {
+          match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, cleanFqn, getter, stub.paramTypes.count) {
             case Some(gsig) -> {
               sigOpt = Some(value = gsig)
               emitMemberName = getter
@@ -29022,7 +29022,7 @@ func emitGenericExternMember(
       // Lyric wrapper's declared parameter count, or our positional mapping
       // would be wrong.
       val expectedDeclParams = if isInstance { memberParams.count + 1 } else { memberParams.count }
-      if not convOk or expectedDeclParams != decl.params.count {
+      if not convOk or expectedDeclParams != stub.paramTypes.count {
         return false
       }
       // Instance calls on a value-type declaring generic are unsupported:
@@ -29038,7 +29038,7 @@ func emitGenericExternMember(
       // compiles clean and faults at runtime/verification (#5809).
       if isValType and isInstance {
         panic(
-          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + decl.name +
+          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
             "' is an INSTANCE call on a value-type generic-declaring type — unsupported (the receiver " +
             "arrives object-boxed with no marshaling path to the managed pointer an instance call on a " +
             "struct requires). Only constructor calls and static members are currently supported for " +
@@ -29065,7 +29065,7 @@ func emitGenericExternMember(
       // family of declined-rather-than-silently-broken shapes.
       if sig.isGeneric {
         panic(
-          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + decl.name +
+          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
             "' is a member of a generic-declaring type that ALSO has its own method-level generic " +
             "parameters (e.g. List<T>.ConvertAll<TOutput>) — unsupported (no MethodSpec-emission path " +
             "exists for this combination; the declaring-type TypeSpec alone cannot instantiate the " +
@@ -29351,7 +29351,7 @@ func emitGenericExternMember(
               // follow-up once a genuine repro exists.
               case MValueTypeGenericInst(_, headFqn, _) -> {
                 panic(
-                  "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + decl.name +
+                  "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
                     "' has a parameter that is a value-type-shaped closed generic instantiation ('" +
                     headFqn +
                     "') over the declaring type's own generic parameter — unsupported (no `unbox.any` path is " +
@@ -30506,7 +30506,7 @@ func emitGenericMethodExternCall(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
   insns: in List[MInsn],
-  decl: in FunctionDecl,
+  stub: in ExternStub,
   r: in FfiResolved,
   parentRow: in Int,
   emitMember: in String,
@@ -30538,7 +30538,7 @@ func emitGenericMethodExternCall(
   }
   val isInstance = msig.hasThis and not r.isCtor
   val expectedDeclParams = if isInstance { mParams.count + 1 } else { mParams.count }
-  if expectedDeclParams != decl.params.count {
+  if expectedDeclParams != stub.paramTypes.count {
     return false
   }
   if isInstance and paramTypes.count > 0 and isValueTypeReceiverMsil(paramTypes[0]) {
@@ -30607,9 +30607,9 @@ func emitGenericMethodExternCall(
     msig.genParamCount,
     witnessOpens,
     witnessLyrics,
-    externTargetStringMsil(decl.annotations),
-    decl.name,
-    decl.span
+    stub.target,
+    stub.name,
+    stub.span
   )
   var specKey = openKey + "_spec"
   var ski = 0
@@ -30620,14 +30620,12 @@ func emitGenericMethodExternCall(
   val specBlob = buildMethodSpecBlob(specArgs)
   val specRow = ctxAddMethodSpec(cctx.lctx, mdorMemberRef(mrRow), specKey, specBlob)
   val tok = 0x2B000000 + specRow
-  val pkgNameG = fctx.pkgName
-  val declGenericsG = genericNamesOf(decl.generics)
   var li = 0
-  while li < decl.params.count {
+  while li < stub.paramTypes.count {
     insns.add(MLdarg(slot = li))
     // The wrapper's `object`-erased extern-alias argument narrowed to the
     // instantiated BCL parameter type (the receiver to the declaring type).
-    val defArgTy = externWrapperDefParamTyMsil(cctx, decl, li, pkgNameG, declGenericsG)
+    val defArgTy = stub.defParamTys[li]
     if isInstance and li == 0 {
       // A generic declaring type's open TypeRef is no cast target.
       if not String.contains(r.typeName, "`") {
@@ -30856,7 +30854,7 @@ func emitGenericAsyncMethodExternCall(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
   insns: in List[MInsn],
-  decl: in FunctionDecl,
+  stub: in ExternStub,
   r: in FfiResolved,
   parentRow: in Int,
   emitMember: in String,
@@ -30888,7 +30886,7 @@ func emitGenericAsyncMethodExternCall(
   }
   val isInstance = msig.hasThis and not r.isCtor
   val expectedDeclParams = if isInstance { mParams.count + 1 } else { mParams.count }
-  if expectedDeclParams != decl.params.count {
+  if expectedDeclParams != stub.paramTypes.count {
     return false
   }
   if isInstance and paramTypes.count > 0 and isValueTypeReceiverMsil(paramTypes[0]) {
@@ -30968,7 +30966,7 @@ func emitGenericAsyncMethodExternCall(
   val specRow = ctxAddMethodSpec(cctx.lctx, mdorMemberRef(mrRow), openKey + "_spec", specBlob)
   val tok = 0x2B000000 + specRow
   var li = 0
-  while li < decl.params.count {
+  while li < stub.paramTypes.count {
     insns.add(MLdarg(slot = li))
     val mpIdx = if isInstance { li - 1 } else { li }
     if mpIdx >= 0 and mpIdx < mParams.count {
@@ -30985,7 +30983,7 @@ func emitGenericAsyncMethodExternCall(
     insns.add(MCall(methodToken = tok))
   }
   // Task/Task<T>-unwrap, mirroring `emitExternTargetBody`'s plain-extern
-  // async unwrap (the non-generic `decl.isAsync` branch below) — appended
+  // async unwrap (the non-generic `stub.isAsync` branch below) — appended
   // here rather than left to the caller because the CLOSED (post-witness)
   // inner type is only knowable here, where the OPEN `msig` and its
   // Object-witnessing are in scope.
@@ -31183,696 +31181,749 @@ func emitExternTargetBody(
         case None -> MVoid
       }
 
-      // `Option[T]` return convention (#null-free FFI): the BCL method returns a
-      // nullable reference `T`; bind the MemberRef to `T` and coerce to
-      // `Option[T]` after the call.  Disabled for async/ctor (separate paths).
-      val optCoerceInner = if decl.isAsync { MVoid } else { externOptionCoerceInner(retTy) }
-      val optCoerces = externOptionCoerces(optCoerceInner)
+      val defParamTys: List[MsilType] = newList()
+      val byref: List[Bool] = newList()
+      var dpi = 0
+      while dpi < decl.params.count {
+        defParamTys.add(externWrapperDefParamTyMsil(cctx, decl, dpi, pkgName, declGenerics))
+        byref.add(isByrefMode(decl.params[dpi].mode))
+        dpi = dpi + 1
+      }
+      val stub = ExternStub(
+        name = decl.name,
+        span = decl.span,
+        isAsync = decl.isAsync,
+        target = target,
+        hint = hint,
+        byref = byref,
+        defParamTys = defParamTys,
+        paramTypes = paramTypes,
+        retTy = retTy,
+        ffiRetTy = ffiRetTy
+      )
+      emitExternStubResolved(cctx, fctx, insns, stub, r)
+    }
+  }
+}
 
-      // Phase 4: prefer the metadata type index over the prefix-based guard so
-      // types from NuGet-restored assemblies (not `System.*` / `Lyric.*`) are
-      // accepted when their DLL is in the index (added by ensureMetadataIndex).
-      val resolvedFqn = if r.namespaceStr == "" { r.typeName } else { r.namespaceStr + "." + r.typeName }
-      ensureMetadataIndex(cctx)
-      val isKnownFqn = match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
-        case Some(_) -> true
-        case None -> clrAssemblyResolvable(resolvedFqn)
-      }
-      // Generic declaring type (e.g. `ConcurrentDictionary`2`): a member of a
-      // generic type cannot be referenced through a plain open-generic TypeRef
-      // with a concrete-typed signature — ECMA-335 §II.22.25 requires a closed
-      // GENERICINST TypeSpec parent and a `!0`/`!1`-encoded member signature.
-      // Route these through the dedicated emitter, which erases the type
-      // arguments to `<object,…>` (matching how `typeExprToMsilCtx` already
-      // erases the Lyric `ConcurrentDict[K,V]` value to `MObject`) and marshals
-      // `out`/value-type arguments across the erasure boundary (#3392).
-      if isKnownFqn and String.contains(r.typeName, "`") {
-        if emitGenericExternMember(cctx, fctx, insns, decl, r, resolvedFqn, paramTypes, retTy) {
-          insns.add(MRet)
-          return true
-        }
-      }
-      if not isKnownFqn {
-        panic(
-          "Msil.Codegen: FFI extern '" + target + "' on '" + decl.name + "' references type '" + resolvedFqn +
-            "', which cannot be resolved to any indexed reference assembly or Lyric host " +
-            "assembly; check the @externTarget annotation for a typo or an unsupported type."
-        )
-      }
+/// The record both front halves of an `@externTarget` stub fill (D1163): the Lyric function's name, span, async-ness and
+/// target, the MemberRef-side parameter and result types, and the types its own MethodDef declares per parameter.  The
+/// resolved-target emission reads this alone, so the AST (`FunctionDecl`) and the TIR (`TFnDecl`) front halves share it.
+record ExternStub {
+  name: String
+  span: Span
+  isAsync: Bool
+  target: String
+  hint: ResolveHint
+  byref: List[Bool]
+  defParamTys: List[MsilType]
+  paramTypes: List[MsilType]
+  retTy: MsilType
+  ffiRetTy: MsilType
+}
 
-      val asmName = assemblyForTypeMsil(cctx, resolvedFqn)
-      // A nested declaring type (`@externTarget("JsonElement+ArrayEnumerator.
-      // MoveNext")`) needs a nested TypeRef (ResolutionScope = the enclosing
-      // type), not a flat one whose "+"-bearing name faults at load (#3943).
-      val tRefRow = if String.contains(resolvedFqn, "+") {
-        internFfiTypeRefNested(cctx, resolvedFqn)
+/// Emits the body of the stub `stub` over the resolved host member `r`.
+func emitExternStubResolved(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  stub: in ExternStub,
+  r: in FfiResolved,
+): Bool {
+  val target = stub.target
+  val hint = stub.hint
+  val paramTypes = stub.paramTypes
+  val retTy = stub.retTy
+  val ffiRetTy = stub.ffiRetTy
+
+  // `Option[T]` return convention (#null-free FFI): the BCL method returns a
+  // nullable reference `T`; bind the MemberRef to `T` and coerce to
+  // `Option[T]` after the call.  Disabled for async/ctor (separate paths).
+  val optCoerceInner = if stub.isAsync { MVoid } else { externOptionCoerceInner(retTy) }
+  val optCoerces = externOptionCoerces(optCoerceInner)
+
+  // Phase 4: prefer the metadata type index over the prefix-based guard so
+  // types from NuGet-restored assemblies (not `System.*` / `Lyric.*`) are
+  // accepted when their DLL is in the index (added by ensureMetadataIndex).
+  val resolvedFqn = if r.namespaceStr == "" { r.typeName } else { r.namespaceStr + "." + r.typeName }
+  ensureMetadataIndex(cctx)
+  val isKnownFqn = match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
+    case Some(_) -> true
+    case None -> clrAssemblyResolvable(resolvedFqn)
+  }
+  // Generic declaring type (e.g. `ConcurrentDictionary`2`): a member of a
+  // generic type cannot be referenced through a plain open-generic TypeRef
+  // with a concrete-typed signature — ECMA-335 §II.22.25 requires a closed
+  // GENERICINST TypeSpec parent and a `!0`/`!1`-encoded member signature.
+  // Route these through the dedicated emitter, which erases the type
+  // arguments to `<object,…>` (matching how `typeExprToMsilCtx` already
+  // erases the Lyric `ConcurrentDict[K,V]` value to `MObject`) and marshals
+  // `out`/value-type arguments across the erasure boundary (#3392).
+  if isKnownFqn and String.contains(r.typeName, "`") {
+    if emitGenericExternMember(cctx, fctx, insns, stub, r, resolvedFqn, paramTypes, retTy) {
+      insns.add(MRet)
+      return true
+    }
+  }
+  if not isKnownFqn {
+    panic(
+      "Msil.Codegen: FFI extern '" + target + "' on '" + stub.name + "' references type '" + resolvedFqn +
+        "', which cannot be resolved to any indexed reference assembly or Lyric host " +
+        "assembly; check the @externTarget annotation for a typo or an unsupported type."
+    )
+  }
+
+  val asmName = assemblyForTypeMsil(cctx, resolvedFqn)
+  // A nested declaring type (`@externTarget("JsonElement+ArrayEnumerator.
+  // MoveNext")`) needs a nested TypeRef (ResolutionScope = the enclosing
+  // type), not a flat one whose "+"-bearing name faults at load (#3943).
+  val tRefRow = if String.contains(resolvedFqn, "+") {
+    internFfiTypeRefNested(cctx, resolvedFqn)
+  } else {
+    internFfiTypeRef(cctx, asmName, r.namespaceStr, r.typeName)
+  }
+
+  // Phase 4 (F0015): verify the declared @externTarget signature against
+  // reference-assembly metadata so a mis-transcribed Lyric signature is
+  // caught at build time rather than surfacing as a MissingMethodException.
+  // Skipped when: (a) any declared param is MByRef (out/inout, complex to
+  // resolve via overload scoring), (b) any param type maps to None in
+  // argTyToSig (generic or unsupported shapes), (c) the type is absent
+  // from the metadata index (Lyric host types in Lyric.Emitter.dll), or
+  // (d) the caller did not supply @externStatic — without an explicit
+  // static annotation the codegen defaults to static but the BCL method
+  // may be instance, producing a false positive; verification is only
+  // reliable when the caller's intent is unambiguous.
+  val isExplicitStatic = match hint { case RHStaticOnly -> true; case _ -> false }
+  if not r.isCtor and isExplicitStatic {
+    val verifyStart = if r.isStatic { 0 } else { 1 }
+    val verifySigs: List[Mdr.SigType] = newList()
+    var vpi = verifyStart
+    var canVerify = true
+    while vpi < paramTypes.count and canVerify {
+      val pTy = paramTypes[vpi]
+      val isByRef = match pTy { case MByRef(_) -> true; case _ -> false }
+      if isByRef {
+        canVerify = false
       } else {
-        internFfiTypeRef(cctx, asmName, r.namespaceStr, r.typeName)
-      }
-
-      // Phase 4 (F0015): verify the declared @externTarget signature against
-      // reference-assembly metadata so a mis-transcribed Lyric signature is
-      // caught at build time rather than surfacing as a MissingMethodException.
-      // Skipped when: (a) any declared param is MByRef (out/inout, complex to
-      // resolve via overload scoring), (b) any param type maps to None in
-      // argTyToSig (generic or unsupported shapes), (c) the type is absent
-      // from the metadata index (Lyric host types in Lyric.Emitter.dll), or
-      // (d) the caller did not supply @externStatic — without an explicit
-      // static annotation the codegen defaults to static but the BCL method
-      // may be instance, producing a false positive; verification is only
-      // reliable when the caller's intent is unambiguous.
-      val isExplicitStatic = match hint { case RHStaticOnly -> true; case _ -> false }
-      if not r.isCtor and isExplicitStatic {
-        val verifyStart = if r.isStatic { 0 } else { 1 }
-        val verifySigs: List[Mdr.SigType] = newList()
-        var vpi = verifyStart
-        var canVerify = true
-        while vpi < paramTypes.count and canVerify {
-          val pTy = paramTypes[vpi]
-          val isByRef = match pTy { case MByRef(_) -> true; case _ -> false }
-          if isByRef {
-            canVerify = false
-          } else {
-            match argTyToSig(pTy) {
-              case None -> {
-                canVerify = false
-              }
-              case Some(s) -> verifySigs.add(s)
-            }
-          }
-          vpi = vpi + 1
-        }
-        if canVerify {
-          match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
-            case None -> {
-            }
-            case Some(_) -> {
-              // A property-typed `@externTarget` (e.g. "System.DateTime.UtcNow")
-              // has no method named `UtcNow` in metadata — only the getter
-              // `get_UtcNow` — so retry against the getter name before
-              // panicking (#4293).  This mirrors the getter fallback the
-              // actual call-emission path below already performs; without it,
-              // any property target that also reaches this explicit-static
-              // verification pre-check (an `@externTarget` with an explicit
-              // static hint) spuriously fails with F0015 even though codegen
-              // would have resolved and emitted the call correctly.
-              val strictVerified = match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, r.memberName, verifySigs) {
-                case Some(_) -> true
-                case None -> match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, verifySigs) {
-                  case Some(_) -> true
-                  case None -> false
-                }
-              }
-              // The strict resolver is the auto-FFI scorer: it rejects an
-              // erased `object` argument (an array or closed-generic extern
-              // alias, `typeExprToMsilCtx`'s `MObject` erasure) for a named
-              // reference parameter such as `System.Array`.  The call itself
-              // is emitted through the metadata-direct pass below, which
-              // scores with `scoreSigTypeLenient` and binds that upcast, so
-              // a declared `@externStatic` wrapper over `Array.Copy(String[],
-              // …)` was rejected here although the unhinted spelling of the
-              // same wrapper binds and runs (#7610).  Accept whatever that
-              // pass would bind, provided it is a static method: a
-              // lenient-only match that resolves to an instance method is
-              // still a wrong declaration.
-              val verified = strictVerified or externTargetResolvesStaticLenient(cctx, resolvedFqn, r.memberName, verifySigs)
-              match verified {
-                case true -> {
-                }
-                case false -> {
-                  var declSigStr = "("
-                  var dsi = 0
-                  while dsi < verifySigs.count {
-                    if dsi > 0 {
-                      declSigStr = declSigStr + ", "
-                    }
-                    declSigStr = declSigStr + msilTypeKeyStr(paramTypes[verifyStart + dsi])
-                    dsi = dsi + 1
-                  }
-                  declSigStr = declSigStr + ") -> " + msilTypeKeyStr(retTy)
-                  // Pure verification pre-check — no instructions emitted in
-                  // this branch to replace, so recording the diagnostic and
-                  // falling through to the best-effort call-emission path
-                  // below is enough; `diagReportAndAbort` (run by the
-                  // bridge once codegen finishes) aborts before whatever
-                  // that path emits is ever written or run (#6727).
-                  cctx.diagnostics.add(
-                    errorDiagnostic(
-                      "F0015",
-                      "@externTarget '" + target + "' on '" + decl.name + "': " + "declared signature " + declSigStr +
-                        " does not match any overload of '" +
-                        resolvedFqn +
-                        "." +
-                        r.memberName +
-                        "' in reference-assembly metadata. " +
-                        "Verify the Lyric parameter/return types match the BCL method.",
-                      decl.span
-                    )
-                  )
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Property access: an `@externTarget("Type.Member")` names a CLR property
-      // when the declaring type exposes a `get_<Member>` accessor rather than a
-      // plain method of that name.  Emit a call to the getter, with the getter's
-      // own static/instance calling convention (`System.DateTime.UtcNow` →
-      // `get_UtcNow()` static; `System.TimeSpan.TotalMilliseconds` →
-      // `get_TotalMilliseconds()` HASTHIS).  The F# bootstrap emitter resolved
-      // this via reflection; the metadata-direct reader does the same.  Falls
-      // back to the literal member (real method, or reference pack absent).
-      // Property getters take no value args, so the probe passes an empty list.
-      var emitMember = r.memberName
-      var emitIsStatic = r.isStatic
-      // A property getter resolved here encodes its ACTUAL return type into the
-      // MemberRef signature (captured below).  A property returning an enum —
-      // `JsonElement.ValueKind` -> `System.Text.Json.JsonValueKind` — must encode
-      // the enum valuetype, not the declared Lyric `Int`; otherwise the CLR can't
-      // bind `get_ValueKind` and the call faults with MissingMethodException at
-      // run time.  The metadata-direct *method* path below only runs for plain
-      // methods (`emitMember == r.memberName`), so the getter return type is
-      // resolved here instead.
-      var propGetterRet: Option[MsilType] = None
-      // Parent row for the emitted MemberRef: the declared target type, unless
-      // the getter probe resolves the property on a base type via the Extends
-      // walk (#5562) — then parent on the resolved declaring type, matching
-      // the auto-FFI paths (runtime base-class search tolerates the declared
-      // parent per ECMA-335 §II.22.25, but C# encodes the declaring type).
-      var memberParentRow = tRefRow
-      if not r.isCtor {
-        val noArgs: List[Mdr.SigType] = newList()
-        match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, noArgs) {
-          case Some(gp) -> {
-            emitMember = "get_" + r.memberName
-            emitIsStatic = gp.sig.isStatic
-            if gp.declaringFqn != resolvedFqn {
-              memberParentRow = internExternTypeRefMsil(cctx, gp.assemblyName, gp.declaringFqn)
-            }
-            match resolvedSigToMsil(cctx, gp.sig.returnType) {
-              case Some(rm) -> {
-                propGetterRet = Some(value = rm)
-              }
-              case None -> ()
-            }
-          }
-          case None -> ()
-        }
-      }
-
-      // Static-field extern: an `@externTarget("Type.Field")` that names a static
-      // FIELD (e.g. `System.Diagnostics.Stopwatch.Frequency`, `System.Guid.Empty`)
-      // rather than a method or property.  Without this the codegen falls through
-      // to the method path and emits `call <ret> Type::Field()`, which binds to no
-      // method (`MissingMethod` at run time).  Probe only a zero-arg, non-void
-      // wrapper that did not resolve as a property; emit `ldsfld` through a
-      // FieldRef when the metadata confirms a static field of that name. (#3943)
-      if not r.isCtor and not decl.isAsync and decl.params.count == 0 and emitMember == r.memberName {
-        val isVoidFieldRet = match ffiRetTy { case MVoid -> true; case _ -> false }
-        if not isVoidFieldRet {
-          match mapGet(cctx.metadataPathIndex, asmName) {
-            case Some(asmPath) -> {
-              match Mdr.getLiteralFieldConst(asmPath, resolvedFqn, r.memberName) {
-                case Some(litCv) -> {
-                  emitExternTargetConstMsil(cctx, insns, litCv, ffiRetTy, target, decl.name, decl.span)
-                  insns.add(MRet)
-                  return true
-                }
-                case None -> {
-                  if Mdr.isStaticFieldExternCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName) {
-                    val fldSig = buildFieldSigWithCtx(ffiRetTy, cctx.lctx)
-                    val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, r.memberName, "ffifld_" + target, fldSig)
-                    insns.add(MLdsfld(fieldToken = 0x0A000000 + frRow))
-                    insns.add(MRet)
-                    return true
-                  }
-                }
-              }
-            }
-            case None -> ()
-          }
-        }
-      }
-
-      // Metadata-direct method resolution (docs/42): for a plain method extern
-      // (not a ctor, not resolved as a property above) decode the BCL
-      // method's true signature so
-      // (a) the instance/static calling convention comes from the metadata
-      // `hasThis` rather than the @externInstance-or-default-static guess in
-      // `resolveExternTarget`, and (b) each MemberRef param/return encodes the
-      // BCL method's ACTUAL type.  Without this, `System.Double.ToString(string,
-      // IFormatProvider)` declared with a Lyric `CultureInfo` wrapper param
-      // encodes `CultureInfo` into the MemberRef and fails to bind at run time
-      // (MissingMethodException), and instance methods without an explicit
-      // `@externInstance` are emitted static.  Reference upcasts (a CultureInfo
-      // argument flowing into an IFormatProvider parameter) are implicit in IL,
-      // so only the signature encoding needs the BCL type.  Falls back to the
-      // Lyric-declared types when the reference pack is absent or the method is
-      // not found.
-      var resolvedMethodParams: Option[List[MsilType]] = None
-      var resolvedMethodRet: Option[MsilType] = None
-      // The BCL member's own `ValueTask`/`ValueTask`1<T>` return when the
-      // wrapper is `async` (#7148): encoded in the MemberRef as declared, and
-      // unwrapped through a scratch local rather than `Task`'s methods.
-      var asyncValueTaskRet: Option[MsilType] = None
-      // Lyric-declared argument SigTypes, used to disambiguate same-arity
-      // overloads.  If any param can't be described as a SigType (a generic or
-      // shape the metadata path can't express), skip metadata-direct resolution
-      // and fall back to the Lyric-declared signature.
-      val argSigs: List[Mdr.SigType] = newList()
-      var argSigsOk = true
-      var asi = 0
-      while asi < paramTypes.count {
-        match argTyToSig(paramTypes[asi]) {
-          case Some(s) -> argSigs.add(s)
+        match argTyToSig(pTy) {
           case None -> {
-            argSigsOk = false
+            canVerify = false
           }
+          case Some(s) -> verifySigs.add(s)
         }
-        asi = asi + 1
       }
-      if emitMember == r.memberName and argSigsOk {
-        match mapGet(cctx.metadataPathIndex, assemblyForTypeMsil(cctx, resolvedFqn)) {
-          case None -> ()
-          case Some(asmPath) -> {
-            match Mdr.resolveExternMethodScoredCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName, argSigs) {
-              case None -> ()
-              case Some(msig) -> {
-                if msig.isGeneric and not decl.isAsync {
-                  // A BCL method declared with its own generics (e.g.
-                  // `CallInvoker.BlockingUnaryCall<TRequest,TResponse>`) needs a
-                  // MethodSpec-instantiated OPEN MemberRef, not the plain
-                  // MemberRef the rest of this arm builds — that would
-                  // encode a raw, calling-convention-less `!!n` and produce a
-                  // malformed signature. On failure, leave
-                  // resolvedMethodParams/resolvedMethodRet unset (as if
-                  // metadata resolution found nothing) rather than falling
-                  // into the plain-method path below with an `msig` it can't
-                  // safely consume (#6581 Gap 2).
-                  if emitGenericMethodExternCall(cctx, fctx, insns, decl, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
-                    return true
-                  }
-                } else if msig.isGeneric and decl.isAsync {
-                  // An `async`-declared @externTarget wrapper over a BCL
-                  // method that is ALSO generic in its own right (e.g.
-                  // `Task.FromResult<TResult>`, or the heavier real-world
-                  // `HttpContentJsonExtensions.ReadFromJsonAsync<T>`) needs
-                  // BOTH the MethodSpec instantiation `emitGenericMethodExternCall`
-                  // builds AND the Task<T>-unwrap machinery the plain
-                  // (non-generic) `decl.isAsync` branch below relies on —
-                  // neither path alone is correct here, and simply leaving
-                  // resolvedMethodParams/resolvedMethodRet unset does NOT
-                  // decline cleanly the way it does for other unscored
-                  // shapes: falling through would let the plain-method
-                  // branch below build a syntactically valid but
-                  // UNINSTANTIATED MemberRef for the generic method (no
-                  // MethodSpec witness) — the build succeeds, but the CLR
-                  // can't resolve the real method at that signature,
-                  // faulting with a confusing `MissingMethodException` at
-                  // RUNTIME instead of a clear build-time diagnostic
-                  // (confirmed empirically pre-fix: a `Task.FromResult<T>`-
-                  // wrapping async extern compiled and then threw exactly
-                  // this at execution). `emitGenericAsyncMethodExternCall`
-                  // (above) builds the correct MethodSpec-instantiated OPEN
-                  // call plus the Task/Task`1<T>`-unwrap sequence for the
-                  // shape this scope covers (#7023); it returns `false` —
-                  // having emitted nothing — for anything outside that scope
-                  // (a value-type receiver, or a return that is neither a
-                  // `Task` nor a `ValueTask`, see the function's own doc
-                  // comment), and a `false` here
-                  // still raises the same clear build-time panic the whole
-                  // combination used to raise unconditionally — mirroring
-                  // the `#5809`/`#6995` "decline loudly, never silently
-                  // fall back to a shape that compiles clean and faults
-                  // later" precedent for whatever remains out of scope.
-                  if emitGenericAsyncMethodExternCall(cctx, fctx, insns, decl, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
-                    return true
-                  }
-                  panic(
-                    "Msil.Codegen: @externTarget '" + target + "' on '" + decl.name +
-                      "' is an async wrapper over a BCL method that is itself declared with its own generics, but this " +
-                      "specific shape is unsupported (e.g. a value-type receiver, a return that is not a Task or ValueTask, " +
-                      "or a param/return shape the metadata-direct signature encoder cannot express) — see #7023."
-                  )
-                } else {
-                  val mParams: List[MsilType] = newList()
-                  var convOk = true
-                  var mk = 0
-                  while mk < msig.paramTypes.count {
-                    match resolvedSigToMsil(cctx, msig.paramTypes[mk]) {
-                      case Some(m) -> mParams.add(m)
-                      case None -> {
-                        convOk = false
-                      }
-                    }
-                    mk = mk + 1
-                  }
-                  if decl.isAsync {
-                    // Async externs keep the Task/Task<T> MemberRef return built
-                    // below (bclRetTy) — only the calling convention and the
-                    // param encodings come from metadata here.  Before this, the
-                    // whole metadata-direct pass was gated on `not decl.isAsync`,
-                    // so an async INSTANCE extern declared without
-                    // `@externInstance` fell back to the default-static guess
-                    // and emitted `call` with the receiver as arg0 of a static
-                    // signature — MissingMethodException at run time (#5560).
-                    if convOk and not r.isCtor {
-                      emitIsStatic = not msig.hasThis
-                      resolvedMethodParams = Some(value = mParams)
-                      match resolvedSigToMsil(cctx, msig.returnType) {
-                        case Some(rm) -> if isValueTaskMsilType(rm) { asyncValueTaskRet = Some(value = rm) }
-                        case None -> ()
-                      }
-                    }
-                  } else {
-                    match resolvedSigToMsil(cctx, msig.returnType) {
-                      case Some(rm) -> {
-                        if convOk {
-                          // Do not overwrite emitIsStatic for constructors: ctors
-                          // always use newobj (emitIsStatic=true from FfiResolved)
-                          // regardless of the CLR hasThis convention bit.
-                          if not r.isCtor {
-                            emitIsStatic = not msig.hasThis
-                          }
-                          resolvedMethodParams = Some(value = mParams)
-                          resolvedMethodRet = Some(value = rm)
-                        }
-                      }
-                      case None -> ()
-                    }
-                  }
-                }
-              }
+      vpi = vpi + 1
+    }
+    if canVerify {
+      match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
+        case None -> {
+        }
+        case Some(_) -> {
+          // A property-typed `@externTarget` (e.g. "System.DateTime.UtcNow")
+          // has no method named `UtcNow` in metadata — only the getter
+          // `get_UtcNow` — so retry against the getter name before
+          // panicking (#4293).  This mirrors the getter fallback the
+          // actual call-emission path below already performs; without it,
+          // any property target that also reaches this explicit-static
+          // verification pre-check (an `@externTarget` with an explicit
+          // static hint) spuriously fails with F0015 even though codegen
+          // would have resolved and emitted the call correctly.
+          val strictVerified = match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, r.memberName, verifySigs) {
+            case Some(_) -> true
+            case None -> match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, verifySigs) {
+              case Some(_) -> true
+              case None -> false
             }
           }
-        }
-      }
-
-      // F0027 (build-gating error, #5704 enforcement): a hint-less
-      // `@externTarget` (no `@externInstance` / `@externStatic`) whose calling
-      // convention the metadata reader could NOT confirm falls back to the
-      // default STATIC guess — the D-progress-667 landmine that throws
-      // MissingMethodException at runtime if the member is actually an
-      // instance method.  "Confirmed" means either the property-getter probe
-      // fired (it rewrote `emitMember` to `get_<M>`) or metadata method
-      // resolution succeeded (it populated `resolvedMethodParams`).  Fire only
-      // when the declaring type IS present in the reference-assembly index: a
-      // type absent from the index is either a non-BCL Lyric host
-      // (legitimately hint-less-static) or an SDK-less build (the `None` arm
-      // below refuses the instance-shaped ones, #7387). Ctors always use
-      // `newobj` regardless of hint, so they are exempt.  Originally shipped as a warning (D-progress-671) so the
-      // ecosystem could be annotated incrementally; that audit is now
-      // complete (#7169 found and fixed the only two remaining hint-less
-      // patterns ecosystem-wide), so this is promoted to a hard error
-      // (D-progress-981, #5704) — mirroring the `errorDiagnostic` +
-      // `cctx.diagnostics` convention `F0015` already uses for the same
-      // "silently keep an unverifiable calling-convention guess" hazard.
-      val f0027HintLess = match hint { case RHEither -> true; case _ -> false }
-      if f0027HintLess and not r.isCtor {
-        val f0027Verified = emitMember != r.memberName or
-          (match resolvedMethodParams { case Some(_) -> true; case None -> false })
-        if not f0027Verified {
-          match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
-            case Some(_) -> {
+          // The strict resolver is the auto-FFI scorer: it rejects an
+          // erased `object` argument (an array or closed-generic extern
+          // alias, `typeExprToMsilCtx`'s `MObject` erasure) for a named
+          // reference parameter such as `System.Array`.  The call itself
+          // is emitted through the metadata-direct pass below, which
+          // scores with `scoreSigTypeLenient` and binds that upcast, so
+          // a declared `@externStatic` wrapper over `Array.Copy(String[],
+          // …)` was rejected here although the unhinted spelling of the
+          // same wrapper binds and runs (#7610).  Accept whatever that
+          // pass would bind, provided it is a static method: a
+          // lenient-only match that resolves to an instance method is
+          // still a wrong declaration.
+          val verified = strictVerified or externTargetResolvesStaticLenient(cctx, resolvedFqn, r.memberName, verifySigs)
+          match verified {
+            case true -> {
+            }
+            case false -> {
+              var declSigStr = "("
+              var dsi = 0
+              while dsi < verifySigs.count {
+                if dsi > 0 {
+                  declSigStr = declSigStr + ", "
+                }
+                declSigStr = declSigStr + msilTypeKeyStr(paramTypes[verifyStart + dsi])
+                dsi = dsi + 1
+              }
+              declSigStr = declSigStr + ") -> " + msilTypeKeyStr(retTy)
+              // Pure verification pre-check — no instructions emitted in
+              // this branch to replace, so recording the diagnostic and
+              // falling through to the best-effort call-emission path
+              // below is enough; `diagReportAndAbort` (run by the
+              // bridge once codegen finishes) aborts before whatever
+              // that path emits is ever written or run (#6727).
               cctx.diagnostics.add(
                 errorDiagnostic(
-                  "F0027",
-                  "@externTarget '" + target + "' on '" + decl.name + "' is hint-less (no @externInstance / " +
-                    "@externStatic) and its calling convention could not be verified against .NET reference-" +
-                    "assembly metadata, so it would default to a STATIC call.  If the member is actually an " +
-                    "instance method this would fault at run time with MissingMethodException.  Add " +
-                    "@externInstance or @externStatic to make the convention explicit.",
-                  decl.span
+                  "F0015",
+                  "@externTarget '" + target + "' on '" + stub.name + "': " + "declared signature " + declSigStr +
+                    " does not match any overload of '" +
+                    resolvedFqn +
+                    "." +
+                    r.memberName +
+                    "' in reference-assembly metadata. " +
+                    "Verify the Lyric parameter/return types match the BCL method.",
+                  stub.span
                 )
               )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Property access: an `@externTarget("Type.Member")` names a CLR property
+  // when the declaring type exposes a `get_<Member>` accessor rather than a
+  // plain method of that name.  Emit a call to the getter, with the getter's
+  // own static/instance calling convention (`System.DateTime.UtcNow` →
+  // `get_UtcNow()` static; `System.TimeSpan.TotalMilliseconds` →
+  // `get_TotalMilliseconds()` HASTHIS).  The F# bootstrap emitter resolved
+  // this via reflection; the metadata-direct reader does the same.  Falls
+  // back to the literal member (real method, or reference pack absent).
+  // Property getters take no value args, so the probe passes an empty list.
+  var emitMember = r.memberName
+  var emitIsStatic = r.isStatic
+  // A property getter resolved here encodes its ACTUAL return type into the
+  // MemberRef signature (captured below).  A property returning an enum —
+  // `JsonElement.ValueKind` -> `System.Text.Json.JsonValueKind` — must encode
+  // the enum valuetype, not the declared Lyric `Int`; otherwise the CLR can't
+  // bind `get_ValueKind` and the call faults with MissingMethodException at
+  // run time.  The metadata-direct *method* path below only runs for plain
+  // methods (`emitMember == r.memberName`), so the getter return type is
+  // resolved here instead.
+  var propGetterRet: Option[MsilType] = None
+  // Parent row for the emitted MemberRef: the declared target type, unless
+  // the getter probe resolves the property on a base type via the Extends
+  // walk (#5562) — then parent on the resolved declaring type, matching
+  // the auto-FFI paths (runtime base-class search tolerates the declared
+  // parent per ECMA-335 §II.22.25, but C# encodes the declaring type).
+  var memberParentRow = tRefRow
+  if not r.isCtor {
+    val noArgs: List[Mdr.SigType] = newList()
+    match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, noArgs) {
+      case Some(gp) -> {
+        emitMember = "get_" + r.memberName
+        emitIsStatic = gp.sig.isStatic
+        if gp.declaringFqn != resolvedFqn {
+          memberParentRow = internExternTypeRefMsil(cctx, gp.assemblyName, gp.declaringFqn)
+        }
+        match resolvedSigToMsil(cctx, gp.sig.returnType) {
+          case Some(rm) -> {
+            propGetterRet = Some(value = rm)
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+
+  // Static-field extern: an `@externTarget("Type.Field")` that names a static
+  // FIELD (e.g. `System.Diagnostics.Stopwatch.Frequency`, `System.Guid.Empty`)
+  // rather than a method or property.  Without this the codegen falls through
+  // to the method path and emits `call <ret> Type::Field()`, which binds to no
+  // method (`MissingMethod` at run time).  Probe only a zero-arg, non-void
+  // wrapper that did not resolve as a property; emit `ldsfld` through a
+  // FieldRef when the metadata confirms a static field of that name. (#3943)
+  if not r.isCtor and not stub.isAsync and stub.paramTypes.count == 0 and emitMember == r.memberName {
+    val isVoidFieldRet = match ffiRetTy { case MVoid -> true; case _ -> false }
+    if not isVoidFieldRet {
+      match mapGet(cctx.metadataPathIndex, asmName) {
+        case Some(asmPath) -> {
+          match Mdr.getLiteralFieldConst(asmPath, resolvedFqn, r.memberName) {
+            case Some(litCv) -> {
+              emitExternTargetConstMsil(cctx, insns, litCv, ffiRetTy, target, stub.name, stub.span)
+              insns.add(MRet)
+              return true
             }
             case None -> {
-              // No reference pack at all (an SDK-less build, W0007) cannot
-              // verify anything, so a hint-less member whose first parameter
-              // is its own declaring type (instance-shaped: `StringBuilder.
-              // Append(sb, x)`) is the very guess F0027 exists to stop.  A
-              // hint-less extern of a type the index merely lacks (a Lyric
-              // host type) stays a legitimate static (#7387).
-              val sdkLess = match Mdr.assemblyForType(cctx.metadataTypeIndex, "System.Object") {
-                case Some(_) -> false
-                case None -> true
-              }
-              if sdkLess and paramTypes.count > 0 and externRefFqn(paramTypes[0]) == resolvedFqn {
-                cctx.diagnostics.add(
-                  errorDiagnostic(
-                    "F0027",
-                    "@externTarget '" + target + "' on '" + decl.name + "' is hint-less (no @externInstance / " +
-                      "@externStatic) and takes its declaring type first, but no .NET reference pack was found " +
-                      "(W0007), so its calling convention cannot be verified and it would default to a STATIC call.  " +
-                      "Install the .NET SDK, point LYRIC_REF_PACK_DIR at a reference directory, or add " +
-                      "@externInstance or @externStatic to make the convention explicit.",
-                    decl.span
-                  )
-                )
+              if Mdr.isStaticFieldExternCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName) {
+                val fldSig = buildFieldSigWithCtx(ffiRetTy, cctx.lctx)
+                val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, r.memberName, "ffifld_" + target, fldSig)
+                insns.add(MLdsfld(fieldToken = 0x0A000000 + frRow))
+                insns.add(MRet)
+                return true
               }
             }
-          }
-        }
-      }
-
-      // Build the method signature blob, encoding class-typed params/return
-      // against their resolved TypeRefs.
-      //
-      // For async externs the BCL method returns Task (void) or Task<T> (non-void T).
-      // Encode the actual BCL return type in the MemberRef so the CLR can resolve the
-      // method at JIT time.  retTy (the Lyric-declared T) is used only for the unwrap
-      // callvirt appended below.  Ctors are never async in the BCL; skip them.
-      val bclRetTy = if decl.isAsync and not r.isCtor {
-        val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
-        if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
-          match asyncValueTaskRet {
-            case Some(vt) -> vt
-            case None -> ffiRetTy
-          }
-        } else if isVoidRet {
-          MClassRef(typeRefCode = tdrTypeRef(cctx.trTask), clrFqn = "System.Threading.Tasks.Task")
-        } else {
-          val taskArgs: List[MsilType] = newList()
-          taskArgs.add(retTy)
-          MGenericInst(typeRefCode = tdrTypeRef(cctx.trTask1), headFqn = "System.Threading.Tasks.Task", typeArgs = taskArgs)
-        }
-      } else {
-        ffiRetTy
-      }
-      // BCL param list for the MemberRef: the metadata-resolved types when
-      // available (already receiver-excluded for instance methods), else the
-      // Lyric-declared types — all params for a static call or ctor, the
-      // receiver-skipped tail for an instance call.
-      val sigParams = match resolvedMethodParams {
-        case Some(mp) -> mp
-        case None -> {
-          if (emitIsStatic and not r.isCtor) or r.isCtor {
-            paramTypes
-          } else {
-            // Instance call without metadata: drop the receiver (param 0).  Built
-            // here (not unconditionally) so the metadata-resolved and ctor paths
-            // allocate nothing.
-            val instArgsLegacy: List[MsilType] = newList()
-            var iiLegacy = 1
-            while iiLegacy < paramTypes.count {
-              instArgsLegacy.add(paramTypes[iiLegacy])
-              iiLegacy = iiLegacy + 1
-            }
-            instArgsLegacy
-          }
-        }
-      }
-      // Under the Option[T] coercion convention the MemberRef must bind to the
-      // BCL's real (nullable reference) return `T` (= optCoerceInner), not the
-      // Lyric `Option[T]`; the coercion to `Option[T]` is emitted after the call.
-      val sigRet = if optCoerces {
-        optCoerceInner
-      } else {
-        match resolvedMethodRet {
-          case Some(rm) -> rm
-          case None -> match propGetterRet { case Some(rm) -> rm; case None -> bclRetTy }
-        }
-      }
-      val sig = if emitIsStatic and not r.isCtor {
-        buildFfiMethodSigCtx(cctx, sigParams, sigRet, false)
-      } else if r.isCtor {
-        // .ctor: HASTHIS, void return, all params explicit.
-        // Prefer metadata-resolved param types so the MemberRef encodes the
-        // BCL-declared types (e.g. Stream instead of MemoryStream) and the
-        // CLR can resolve the overload at JIT time.
-        val ctorParams = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
-        buildFfiMethodSigCtx(cctx, ctorParams, MVoid, true)
-      } else {
-        // Instance method: the receiver is implicit via HASTHIS; sigParams holds
-        // only the non-receiver params.
-        buildFfiMethodSigCtx(cctx, sigParams, sigRet, true)
-      }
-      // The #Blob intern key must vary with the signature *contents*: two
-      // wrappers can target the same `Type.Member` but bind different overloads
-      // (e.g. `Directory.Delete(string)` vs `Directory.Delete(string, bool)`).
-      // `internBlob` dedups by key and discards the colliding blob, so a bare
-      // `"ffi_" + target` key made the second wrapper reuse the first's sig blob
-      // — the call popped the wrong arity and left a value on the stack (#3943).
-      val ffiSigKey = ffiMemberRefSigKey(target, r.isCtor, emitIsStatic, paramTypes, sigParams, sigRet)
-      val mrRow = ctxAddMemberRef(cctx.lctx, memberParentRow, emitMember, ffiSigKey, sig)
-      val tok = 0x0A000000 + mrRow
-
-      // A value-type instance member (e.g. `System.TimeSpan.TotalMilliseconds`)
-      // must be reached through the receiver's ADDRESS and a non-virtual `call`:
-      // the receiver is param 0, and when its declared type is a struct the
-      // verifier (and the JIT, fatally) requires `ldarga` + `call`, not `ldarg`
-      // + `callvirt`.  Reference-type receivers keep `ldarg` + `callvirt`.
-      val valueTypeReceiver = not r.isCtor and not emitIsStatic and decl.params.count > 0 and
-        isValueTypeReceiverMsil(paramTypes[0])
-
-      // Load every Lyric param in order.  For instance calls the
-      // receiver is param 0 and lands on the stack first; for static
-      // calls every param is explicit.  An `out`/`inout` parameter is ALREADY a
-      // managed pointer (`T&`) in the wrapper's own signature, so forwarding it
-      // to the BCL method's by-ref parameter is a plain `ldarg` (load the
-      // pointer value) — NOT `ldarga`, which would load the address of the
-      // pointer slot (`T&&`) and fault the verifier with ByrefOfByref (#3943).
-      var li = 0
-      while li < decl.params.count {
-        if isByrefMode(decl.params[li].mode) {
-          insns.add(MLdarg(slot = li))
-        } else if li == 0 and valueTypeReceiver {
-          insns.add(MLdarga(slot = li))
-        } else {
-          insns.add(MLdarg(slot = li))
-          // An extern-alias argument (or receiver) the wrapper's MethodDef
-          // erases to `object`, narrowed to the MemberRef's declared type.
-          val defArgTy = externWrapperDefParamTyMsil(cctx, decl, li, pkgName, declGenerics)
-          if r.isCtor {
-            val ctorPs = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
-            if li < ctorPs.count {
-              castErasedExternArgMsil(cctx, insns, defArgTy, ctorPs[li])
-            }
-          } else if emitIsStatic {
-            if li < sigParams.count {
-              castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li])
-            }
-          } else if li == 0 {
-            // A generic declaring type's open TypeRef is no cast target.
-            if not String.contains(resolvedFqn, "`") {
-              castErasedExternArgMsil(
-                cctx,
-                insns,
-                defArgTy,
-                MClassRef(typeRefCode = tdrTypeRef(memberParentRow), clrFqn = resolvedFqn)
-              )
-            }
-          } else if li - 1 < sigParams.count {
-            castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li - 1])
-          }
-        }
-        li = li + 1
-      }
-      // Fill any trailing optional BCL params the Lyric wrapper does not supply.
-      // Metadata-direct resolution can match a longer overload whose trailing
-      // params are optional (e.g. `JsonEncodedText.Encode(string)` resolving to
-      // `Encode(string, JavaScriptEncoder = null)`); `sigParams` then holds more
-      // (non-receiver) params than the Lyric signature provided.  Push each
-      // unfilled param's type default so the stack matches the MemberRef sig.
-      // (Non-default optional constants — a rare `= 5` — are not yet honoured;
-      // the type default is used, matching the common `= null` / `= 0` cases.)
-      match resolvedMethodParams {
-        case Some(mp) -> {
-          val providedNonReceiver = if emitIsStatic { decl.params.count } else { decl.params.count - 1 }
-          var fk = providedNonReceiver
-          while fk < mp.count {
-            emitExternOptionalDefault(cctx, fctx, insns, mp[fk], target, decl.name)
-            fk = fk + 1
           }
         }
         case None -> ()
       }
-      if r.isCtor {
-        insns.add(MNewobj(ctorToken = tok))
-      } else if emitIsStatic {
-        insns.add(MCall(methodToken = tok))
-      } else if valueTypeReceiver {
-        insns.add(MCall(methodToken = tok))
-      } else {
-        insns.add(MCallvirt(methodToken = tok))
-      }
-      // A BCL `object` return (`Array.GetValue`) the wrapper declares as a
-      // `String` or Lyric class is narrowed to that type (#7783).
-      if not r.isCtor and not decl.isAsync and not optCoerces {
-        match sigRet {
-          case MObject -> narrowObjectToDeclaredTypeMsil(cctx, insns, MObject, retTy)
-          case _ -> ()
-        }
-      }
-      // For `@externTarget async func`, the BCL method returns Task / Task<T>.
-      // Synchronously unwrap to T so the Lyric caller sees the declared return
-      // type directly — callers use `await` which is a no-op for synchronous
-      // results, so the stack type is always T after this point (Phase A).
-      if decl.isAsync {
-        val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
-        if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
-          match asyncValueTaskRet {
-            case Some(vt) -> emitUnwrapValueTaskMsil(cctx, fctx, insns, vt)
-            case None -> ()
-          }
-        } else if isVoidRet {
-          // BCL method returned Task (void). Call Task::Wait() to block.
-          insns.add(MCallvirt(methodToken = cctx.tokTaskWait))
-        } else {
-          // BCL method returned Task<T>. Call Task<T>.get_Result() to unwrap to T.
-          val tsArgs: List[MsilType] = newList()
-          tsArgs.add(retTy)
-          val tsKey = "ts_task1_result_" + msilTypeKeyStr(retTy)
-          val tsRow = ctxAddGenericInstTypeSpec(cctx.lctx, tsKey, tdrTypeRef(cctx.trTask1), tsArgs, false)
-          val mrSig = buildInstanceMethodSig(newList(), MTypeVar(0))
-          val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, "get_Result", "mr_task_getresult_" + tsKey, mrSig)
-          insns.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
-        }
-      }
-      // Option[T] coercion: the BCL call left a (possibly null) `inner` reference
-      // on the stack; wrap it into `Option[inner]` — null -> None, else Some(v).
-      if optCoerces {
-        val inner = optCoerceInner
-        val noneL = freshLabelMsil(fctx)
-        val doneL = freshLabelMsil(fctx)
-        insns.add(MDup)
-        insns.add(MBrFalse(label = noneL))
-        // non-null: Some(value) — the inner reference is on the stack.
-        val someArgTys: List[MsilType] = newList()
-        someArgTys.add(inner)
-        val someCtx: List[MsilType] = newList()
-        someCtx.add(inner)
-        val someParent: List[MsilType] = newList()
-        val someOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_Some", someArgTys, someCtx, someParent, insns)
-        if someOk == 0 {
-          panic(
-            "Msil.Codegen: @externTarget '" + target + "' on '" + decl.name +
-              "' declares an Option[T] return but Std.Core.Option is not in scope — import Std.Core in the module."
-          )
-        }
-        insns.add(MBr(label = doneL))
-        // null: drop it and build None.
-        insns.add(MLabel(id = noneL))
-        insns.add(MPop)
-        val noneArgTys: List[MsilType] = newList()
-        val noneCtx: List[MsilType] = newList()
-        noneCtx.add(inner)
-        val noneParent: List[MsilType] = newList()
-        val noneOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_None", noneArgTys, noneCtx, noneParent, insns)
-        if noneOk == 0 {
-          panic(
-            "Msil.Codegen: @externTarget '" + target + "' on '" + decl.name +
-              "' declares an Option[T] return but Std.Core.Option_None is not resolvable."
-          )
-        }
-        insns.add(MLabel(id = doneL))
-      }
-      insns.add(MRet)
-      true
     }
   }
+
+  // Metadata-direct method resolution (docs/42): for a plain method extern
+  // (not a ctor, not resolved as a property above) decode the BCL
+  // method's true signature so
+  // (a) the instance/static calling convention comes from the metadata
+  // `hasThis` rather than the @externInstance-or-default-static guess in
+  // `resolveExternTarget`, and (b) each MemberRef param/return encodes the
+  // BCL method's ACTUAL type.  Without this, `System.Double.ToString(string,
+  // IFormatProvider)` declared with a Lyric `CultureInfo` wrapper param
+  // encodes `CultureInfo` into the MemberRef and fails to bind at run time
+  // (MissingMethodException), and instance methods without an explicit
+  // `@externInstance` are emitted static.  Reference upcasts (a CultureInfo
+  // argument flowing into an IFormatProvider parameter) are implicit in IL,
+  // so only the signature encoding needs the BCL type.  Falls back to the
+  // Lyric-declared types when the reference pack is absent or the method is
+  // not found.
+  var resolvedMethodParams: Option[List[MsilType]] = None
+  var resolvedMethodRet: Option[MsilType] = None
+  // The BCL member's own `ValueTask`/`ValueTask`1<T>` return when the
+  // wrapper is `async` (#7148): encoded in the MemberRef as declared, and
+  // unwrapped through a scratch local rather than `Task`'s methods.
+  var asyncValueTaskRet: Option[MsilType] = None
+  // Lyric-declared argument SigTypes, used to disambiguate same-arity
+  // overloads.  If any param can't be described as a SigType (a generic or
+  // shape the metadata path can't express), skip metadata-direct resolution
+  // and fall back to the Lyric-declared signature.
+  val argSigs: List[Mdr.SigType] = newList()
+  var argSigsOk = true
+  var asi = 0
+  while asi < paramTypes.count {
+    match argTyToSig(paramTypes[asi]) {
+      case Some(s) -> argSigs.add(s)
+      case None -> {
+        argSigsOk = false
+      }
+    }
+    asi = asi + 1
+  }
+  if emitMember == r.memberName and argSigsOk {
+    match mapGet(cctx.metadataPathIndex, assemblyForTypeMsil(cctx, resolvedFqn)) {
+      case None -> ()
+      case Some(asmPath) -> {
+        match Mdr.resolveExternMethodScoredCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName, argSigs) {
+          case None -> ()
+          case Some(msig) -> {
+            if msig.isGeneric and not stub.isAsync {
+              // A BCL method declared with its own generics (e.g.
+              // `CallInvoker.BlockingUnaryCall<TRequest,TResponse>`) needs a
+              // MethodSpec-instantiated OPEN MemberRef, not the plain
+              // MemberRef the rest of this arm builds — that would
+              // encode a raw, calling-convention-less `!!n` and produce a
+              // malformed signature. On failure, leave
+              // resolvedMethodParams/resolvedMethodRet unset (as if
+              // metadata resolution found nothing) rather than falling
+              // into the plain-method path below with an `msig` it can't
+              // safely consume (#6581 Gap 2).
+              if emitGenericMethodExternCall(cctx, fctx, insns, stub, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
+                return true
+              }
+            } else if msig.isGeneric and stub.isAsync {
+              // An `async`-declared @externTarget wrapper over a BCL
+              // method that is ALSO generic in its own right (e.g.
+              // `Task.FromResult<TResult>`, or the heavier real-world
+              // `HttpContentJsonExtensions.ReadFromJsonAsync<T>`) needs
+              // BOTH the MethodSpec instantiation `emitGenericMethodExternCall`
+              // builds AND the Task<T>-unwrap machinery the plain
+              // (non-generic) `stub.isAsync` branch below relies on —
+              // neither path alone is correct here, and simply leaving
+              // resolvedMethodParams/resolvedMethodRet unset does NOT
+              // decline cleanly the way it does for other unscored
+              // shapes: falling through would let the plain-method
+              // branch below build a syntactically valid but
+              // UNINSTANTIATED MemberRef for the generic method (no
+              // MethodSpec witness) — the build succeeds, but the CLR
+              // can't resolve the real method at that signature,
+              // faulting with a confusing `MissingMethodException` at
+              // RUNTIME instead of a clear build-time diagnostic
+              // (confirmed empirically pre-fix: a `Task.FromResult<T>`-
+              // wrapping async extern compiled and then threw exactly
+              // this at execution). `emitGenericAsyncMethodExternCall`
+              // (above) builds the correct MethodSpec-instantiated OPEN
+              // call plus the Task/Task`1<T>`-unwrap sequence for the
+              // shape this scope covers (#7023); it returns `false` —
+              // having emitted nothing — for anything outside that scope
+              // (a value-type receiver, or a return that is neither a
+              // `Task` nor a `ValueTask`, see the function's own doc
+              // comment), and a `false` here
+              // still raises the same clear build-time panic the whole
+              // combination used to raise unconditionally — mirroring
+              // the `#5809`/`#6995` "decline loudly, never silently
+              // fall back to a shape that compiles clean and faults
+              // later" precedent for whatever remains out of scope.
+              if emitGenericAsyncMethodExternCall(cctx, fctx, insns, stub, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
+                return true
+              }
+              panic(
+                "Msil.Codegen: @externTarget '" + target + "' on '" + stub.name +
+                  "' is an async wrapper over a BCL method that is itself declared with its own generics, but this " +
+                  "specific shape is unsupported (e.g. a value-type receiver, a return that is not a Task or ValueTask, " +
+                  "or a param/return shape the metadata-direct signature encoder cannot express) — see #7023."
+              )
+            } else {
+              val mParams: List[MsilType] = newList()
+              var convOk = true
+              var mk = 0
+              while mk < msig.paramTypes.count {
+                match resolvedSigToMsil(cctx, msig.paramTypes[mk]) {
+                  case Some(m) -> mParams.add(m)
+                  case None -> {
+                    convOk = false
+                  }
+                }
+                mk = mk + 1
+              }
+              if stub.isAsync {
+                // Async externs keep the Task/Task<T> MemberRef return built
+                // below (bclRetTy) — only the calling convention and the
+                // param encodings come from metadata here.  Before this, the
+                // whole metadata-direct pass was gated on `not stub.isAsync`,
+                // so an async INSTANCE extern declared without
+                // `@externInstance` fell back to the default-static guess
+                // and emitted `call` with the receiver as arg0 of a static
+                // signature — MissingMethodException at run time (#5560).
+                if convOk and not r.isCtor {
+                  emitIsStatic = not msig.hasThis
+                  resolvedMethodParams = Some(value = mParams)
+                  match resolvedSigToMsil(cctx, msig.returnType) {
+                    case Some(rm) -> if isValueTaskMsilType(rm) { asyncValueTaskRet = Some(value = rm) }
+                    case None -> ()
+                  }
+                }
+              } else {
+                match resolvedSigToMsil(cctx, msig.returnType) {
+                  case Some(rm) -> {
+                    if convOk {
+                      // Do not overwrite emitIsStatic for constructors: ctors
+                      // always use newobj (emitIsStatic=true from FfiResolved)
+                      // regardless of the CLR hasThis convention bit.
+                      if not r.isCtor {
+                        emitIsStatic = not msig.hasThis
+                      }
+                      resolvedMethodParams = Some(value = mParams)
+                      resolvedMethodRet = Some(value = rm)
+                    }
+                  }
+                  case None -> ()
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // F0027 (build-gating error, #5704 enforcement): a hint-less
+  // `@externTarget` (no `@externInstance` / `@externStatic`) whose calling
+  // convention the metadata reader could NOT confirm falls back to the
+  // default STATIC guess — the D-progress-667 landmine that throws
+  // MissingMethodException at runtime if the member is actually an
+  // instance method.  "Confirmed" means either the property-getter probe
+  // fired (it rewrote `emitMember` to `get_<M>`) or metadata method
+  // resolution succeeded (it populated `resolvedMethodParams`).  Fire only
+  // when the declaring type IS present in the reference-assembly index: a
+  // type absent from the index is either a non-BCL Lyric host
+  // (legitimately hint-less-static) or an SDK-less build (the `None` arm
+  // below refuses the instance-shaped ones, #7387). Ctors always use
+  // `newobj` regardless of hint, so they are exempt.  Originally shipped as a warning (D-progress-671) so the
+  // ecosystem could be annotated incrementally; that audit is now
+  // complete (#7169 found and fixed the only two remaining hint-less
+  // patterns ecosystem-wide), so this is promoted to a hard error
+  // (D-progress-981, #5704) — mirroring the `errorDiagnostic` +
+  // `cctx.diagnostics` convention `F0015` already uses for the same
+  // "silently keep an unverifiable calling-convention guess" hazard.
+  val f0027HintLess = match hint { case RHEither -> true; case _ -> false }
+  if f0027HintLess and not r.isCtor {
+    val f0027Verified = emitMember != r.memberName or
+      (match resolvedMethodParams { case Some(_) -> true; case None -> false })
+    if not f0027Verified {
+      match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
+        case Some(_) -> {
+          cctx.diagnostics.add(
+            errorDiagnostic(
+              "F0027",
+              "@externTarget '" + target + "' on '" + stub.name + "' is hint-less (no @externInstance / " +
+                "@externStatic) and its calling convention could not be verified against .NET reference-" +
+                "assembly metadata, so it would default to a STATIC call.  If the member is actually an " +
+                "instance method this would fault at run time with MissingMethodException.  Add " +
+                "@externInstance or @externStatic to make the convention explicit.",
+              stub.span
+            )
+          )
+        }
+        case None -> {
+          // No reference pack at all (an SDK-less build, W0007) cannot
+          // verify anything, so a hint-less member whose first parameter
+          // is its own declaring type (instance-shaped: `StringBuilder.
+          // Append(sb, x)`) is the very guess F0027 exists to stop.  A
+          // hint-less extern of a type the index merely lacks (a Lyric
+          // host type) stays a legitimate static (#7387).
+          val sdkLess = match Mdr.assemblyForType(cctx.metadataTypeIndex, "System.Object") {
+            case Some(_) -> false
+            case None -> true
+          }
+          if sdkLess and paramTypes.count > 0 and externRefFqn(paramTypes[0]) == resolvedFqn {
+            cctx.diagnostics.add(
+              errorDiagnostic(
+                "F0027",
+                "@externTarget '" + target + "' on '" + stub.name + "' is hint-less (no @externInstance / " +
+                  "@externStatic) and takes its declaring type first, but no .NET reference pack was found " +
+                  "(W0007), so its calling convention cannot be verified and it would default to a STATIC call.  " +
+                  "Install the .NET SDK, point LYRIC_REF_PACK_DIR at a reference directory, or add " +
+                  "@externInstance or @externStatic to make the convention explicit.",
+                stub.span
+              )
+            )
+          }
+        }
+      }
+    }
+  }
+
+  // Build the method signature blob, encoding class-typed params/return
+  // against their resolved TypeRefs.
+  //
+  // For async externs the BCL method returns Task (void) or Task<T> (non-void T).
+  // Encode the actual BCL return type in the MemberRef so the CLR can resolve the
+  // method at JIT time.  retTy (the Lyric-declared T) is used only for the unwrap
+  // callvirt appended below.  Ctors are never async in the BCL; skip them.
+  val bclRetTy = if stub.isAsync and not r.isCtor {
+    val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
+    if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
+      match asyncValueTaskRet {
+        case Some(vt) -> vt
+        case None -> ffiRetTy
+      }
+    } else if isVoidRet {
+      MClassRef(typeRefCode = tdrTypeRef(cctx.trTask), clrFqn = "System.Threading.Tasks.Task")
+    } else {
+      val taskArgs: List[MsilType] = newList()
+      taskArgs.add(retTy)
+      MGenericInst(typeRefCode = tdrTypeRef(cctx.trTask1), headFqn = "System.Threading.Tasks.Task", typeArgs = taskArgs)
+    }
+  } else {
+    ffiRetTy
+  }
+  // BCL param list for the MemberRef: the metadata-resolved types when
+  // available (already receiver-excluded for instance methods), else the
+  // Lyric-declared types — all params for a static call or ctor, the
+  // receiver-skipped tail for an instance call.
+  val sigParams = match resolvedMethodParams {
+    case Some(mp) -> mp
+    case None -> {
+      if (emitIsStatic and not r.isCtor) or r.isCtor {
+        paramTypes
+      } else {
+        // Instance call without metadata: drop the receiver (param 0).  Built
+        // here (not unconditionally) so the metadata-resolved and ctor paths
+        // allocate nothing.
+        val instArgsLegacy: List[MsilType] = newList()
+        var iiLegacy = 1
+        while iiLegacy < paramTypes.count {
+          instArgsLegacy.add(paramTypes[iiLegacy])
+          iiLegacy = iiLegacy + 1
+        }
+        instArgsLegacy
+      }
+    }
+  }
+  // Under the Option[T] coercion convention the MemberRef must bind to the
+  // BCL's real (nullable reference) return `T` (= optCoerceInner), not the
+  // Lyric `Option[T]`; the coercion to `Option[T]` is emitted after the call.
+  val sigRet = if optCoerces {
+    optCoerceInner
+  } else {
+    match resolvedMethodRet {
+      case Some(rm) -> rm
+      case None -> match propGetterRet { case Some(rm) -> rm; case None -> bclRetTy }
+    }
+  }
+  val sig = if emitIsStatic and not r.isCtor {
+    buildFfiMethodSigCtx(cctx, sigParams, sigRet, false)
+  } else if r.isCtor {
+    // .ctor: HASTHIS, void return, all params explicit.
+    // Prefer metadata-resolved param types so the MemberRef encodes the
+    // BCL-declared types (e.g. Stream instead of MemoryStream) and the
+    // CLR can resolve the overload at JIT time.
+    val ctorParams = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
+    buildFfiMethodSigCtx(cctx, ctorParams, MVoid, true)
+  } else {
+    // Instance method: the receiver is implicit via HASTHIS; sigParams holds
+    // only the non-receiver params.
+    buildFfiMethodSigCtx(cctx, sigParams, sigRet, true)
+  }
+  // The #Blob intern key must vary with the signature *contents*: two
+  // wrappers can target the same `Type.Member` but bind different overloads
+  // (e.g. `Directory.Delete(string)` vs `Directory.Delete(string, bool)`).
+  // `internBlob` dedups by key and discards the colliding blob, so a bare
+  // `"ffi_" + target` key made the second wrapper reuse the first's sig blob
+  // — the call popped the wrong arity and left a value on the stack (#3943).
+  val ffiSigKey = ffiMemberRefSigKey(target, r.isCtor, emitIsStatic, paramTypes, sigParams, sigRet)
+  val mrRow = ctxAddMemberRef(cctx.lctx, memberParentRow, emitMember, ffiSigKey, sig)
+  val tok = 0x0A000000 + mrRow
+
+  // A value-type instance member (e.g. `System.TimeSpan.TotalMilliseconds`)
+  // must be reached through the receiver's ADDRESS and a non-virtual `call`:
+  // the receiver is param 0, and when its declared type is a struct the
+  // verifier (and the JIT, fatally) requires `ldarga` + `call`, not `ldarg`
+  // + `callvirt`.  Reference-type receivers keep `ldarg` + `callvirt`.
+  val valueTypeReceiver = not r.isCtor and not emitIsStatic and stub.paramTypes.count > 0 and
+    isValueTypeReceiverMsil(paramTypes[0])
+
+  // Load every Lyric param in order.  For instance calls the
+  // receiver is param 0 and lands on the stack first; for static
+  // calls every param is explicit.  An `out`/`inout` parameter is ALREADY a
+  // managed pointer (`T&`) in the wrapper's own signature, so forwarding it
+  // to the BCL method's by-ref parameter is a plain `ldarg` (load the
+  // pointer value) — NOT `ldarga`, which would load the address of the
+  // pointer slot (`T&&`) and fault the verifier with ByrefOfByref (#3943).
+  var li = 0
+  while li < stub.paramTypes.count {
+    if stub.byref[li] {
+      insns.add(MLdarg(slot = li))
+    } else if li == 0 and valueTypeReceiver {
+      insns.add(MLdarga(slot = li))
+    } else {
+      insns.add(MLdarg(slot = li))
+      // An extern-alias argument (or receiver) the wrapper's MethodDef
+      // erases to `object`, narrowed to the MemberRef's declared type.
+      val defArgTy = stub.defParamTys[li]
+      if r.isCtor {
+        val ctorPs = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
+        if li < ctorPs.count {
+          castErasedExternArgMsil(cctx, insns, defArgTy, ctorPs[li])
+        }
+      } else if emitIsStatic {
+        if li < sigParams.count {
+          castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li])
+        }
+      } else if li == 0 {
+        // A generic declaring type's open TypeRef is no cast target.
+        if not String.contains(resolvedFqn, "`") {
+          castErasedExternArgMsil(
+            cctx,
+            insns,
+            defArgTy,
+            MClassRef(typeRefCode = tdrTypeRef(memberParentRow), clrFqn = resolvedFqn)
+          )
+        }
+      } else if li - 1 < sigParams.count {
+        castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li - 1])
+      }
+    }
+    li = li + 1
+  }
+  // Fill any trailing optional BCL params the Lyric wrapper does not supply.
+  // Metadata-direct resolution can match a longer overload whose trailing
+  // params are optional (e.g. `JsonEncodedText.Encode(string)` resolving to
+  // `Encode(string, JavaScriptEncoder = null)`); `sigParams` then holds more
+  // (non-receiver) params than the Lyric signature provided.  Push each
+  // unfilled param's type default so the stack matches the MemberRef sig.
+  // (Non-default optional constants — a rare `= 5` — are not yet honoured;
+  // the type default is used, matching the common `= null` / `= 0` cases.)
+  match resolvedMethodParams {
+    case Some(mp) -> {
+      val providedNonReceiver = if emitIsStatic { stub.paramTypes.count } else { stub.paramTypes.count - 1 }
+      var fk = providedNonReceiver
+      while fk < mp.count {
+        emitExternOptionalDefault(cctx, fctx, insns, mp[fk], target, stub.name)
+        fk = fk + 1
+      }
+    }
+    case None -> ()
+  }
+  if r.isCtor {
+    insns.add(MNewobj(ctorToken = tok))
+  } else if emitIsStatic {
+    insns.add(MCall(methodToken = tok))
+  } else if valueTypeReceiver {
+    insns.add(MCall(methodToken = tok))
+  } else {
+    insns.add(MCallvirt(methodToken = tok))
+  }
+  // A BCL `object` return (`Array.GetValue`) the wrapper declares as a
+  // `String` or Lyric class is narrowed to that type (#7783).
+  if not r.isCtor and not stub.isAsync and not optCoerces {
+    match sigRet {
+      case MObject -> narrowObjectToDeclaredTypeMsil(cctx, insns, MObject, retTy)
+      case _ -> ()
+    }
+  }
+  // For `@externTarget async func`, the BCL method returns Task / Task<T>.
+  // Synchronously unwrap to T so the Lyric caller sees the declared return
+  // type directly — callers use `await` which is a no-op for synchronous
+  // results, so the stack type is always T after this point (Phase A).
+  if stub.isAsync {
+    val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
+    if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
+      match asyncValueTaskRet {
+        case Some(vt) -> emitUnwrapValueTaskMsil(cctx, fctx, insns, vt)
+        case None -> ()
+      }
+    } else if isVoidRet {
+      // BCL method returned Task (void). Call Task::Wait() to block.
+      insns.add(MCallvirt(methodToken = cctx.tokTaskWait))
+    } else {
+      // BCL method returned Task<T>. Call Task<T>.get_Result() to unwrap to T.
+      val tsArgs: List[MsilType] = newList()
+      tsArgs.add(retTy)
+      val tsKey = "ts_task1_result_" + msilTypeKeyStr(retTy)
+      val tsRow = ctxAddGenericInstTypeSpec(cctx.lctx, tsKey, tdrTypeRef(cctx.trTask1), tsArgs, false)
+      val mrSig = buildInstanceMethodSig(newList(), MTypeVar(0))
+      val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, "get_Result", "mr_task_getresult_" + tsKey, mrSig)
+      insns.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
+    }
+  }
+  // Option[T] coercion: the BCL call left a (possibly null) `inner` reference
+  // on the stack; wrap it into `Option[inner]` — null -> None, else Some(v).
+  if optCoerces {
+    val inner = optCoerceInner
+    val noneL = freshLabelMsil(fctx)
+    val doneL = freshLabelMsil(fctx)
+    insns.add(MDup)
+    insns.add(MBrFalse(label = noneL))
+    // non-null: Some(value) — the inner reference is on the stack.
+    val someArgTys: List[MsilType] = newList()
+    someArgTys.add(inner)
+    val someCtx: List[MsilType] = newList()
+    someCtx.add(inner)
+    val someParent: List[MsilType] = newList()
+    val someOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_Some", someArgTys, someCtx, someParent, insns)
+    if someOk == 0 {
+      panic(
+        "Msil.Codegen: @externTarget '" + target + "' on '" + stub.name +
+          "' declares an Option[T] return but Std.Core.Option is not in scope — import Std.Core in the module."
+      )
+    }
+    insns.add(MBr(label = doneL))
+    // null: drop it and build None.
+    insns.add(MLabel(id = noneL))
+    insns.add(MPop)
+    val noneArgTys: List[MsilType] = newList()
+    val noneCtx: List[MsilType] = newList()
+    noneCtx.add(inner)
+    val noneParent: List[MsilType] = newList()
+    val noneOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_None", noneArgTys, noneCtx, noneParent, insns)
+    if noneOk == 0 {
+      panic(
+        "Msil.Codegen: @externTarget '" + target + "' on '" + stub.name +
+          "' declares an Option[T] return but Std.Core.Option_None is not resolvable."
+      )
+    }
+    insns.add(MLabel(id = doneL))
+  }
+  insns.add(MRet)
+  true
 }
 
 // True when a function body (or expression) contains at least one EYield node.
