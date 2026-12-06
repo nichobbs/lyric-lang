@@ -1938,6 +1938,13 @@ record BundledMid {
   reachable: Bool
 }
 
+/// Whether a release build's contract policy (book chapter 17, section 17.4: `ensures:` and the `requires:` of non-`pub`
+/// functions are not checked) applies to `file`: `Tir.Contracts` knows only on and off, so the functions of such a package that
+/// have clauses stay on the AST lowering, which applies the policy.
+func releaseElides(file: in SourceFile): Bool {
+  hasReleaseElide(file.fileAnnotations) and not isProofRequired(file.fileAnnotations)
+}
+
 /// The TIR every package of the bundle is lowered from (docs/70 phase 4b, D930, D990), by package name: the built TIR of
 /// all packages passed once through the passes of docs/70 section 7.2 that do not depend on the target, in the order native
 /// runs them (`?` becomes a match, the `ULong` conversions become blocks over a reinterpret, loop invariants become
@@ -1953,6 +1960,7 @@ func jvmBundleTirUnits(
   ownContracts: in Bool,
   rangeSubjects: in Map[String, Map[String, String]] = newMap(),
   externAliases: in Map[String, String] = newMap(),
+  releaseElided: in Map[String, Bool] = newMap(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -2019,7 +2027,7 @@ func jvmBundleTirUnits(
         names = unitNames,
         census = census,
         cases = unit.cases,
-        contractsElaborated = true,
+        contractsElaborated = not (match mapGet(releaseElided, erased[i].pkg.name) { case Some(b) -> b; case None -> false }),
         checkedArith = match mapGet(checkedArith, erased[i].pkg.name) { case Some(b) -> b; case None -> false },
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
         rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() }
@@ -4830,11 +4838,13 @@ pub func compileProjectToJarBundledWithRestored(
   val tirCensuses: Map[String, TirLower.TirCensus] = newMap()
   val tirRangeSubjects: Map[String, Map[String, String]] = newMap()
   val tirArith: Map[String, Bool] = newMap()
+  val tirReleaseElided: Map[String, Bool] = newMap()
   for pb in userTirOut {
     tirBuilds.add(pb)
     tirCensuses.add(pb.pkg.name, userTirCensus)
     tirRangeSubjects.add(pb.pkg.name, userRangeSubjects)
     tirArith.add(pb.pkg.name, not hasWrappingArith(userFile))
+    tirReleaseElided.add(pb.pkg.name, releaseElides(userFile))
   }
 
   // For every bundled package, a codegen failure is **fatal** when the package
@@ -4932,6 +4942,7 @@ pub func compileProjectToJarBundledWithRestored(
             tirRangeSubjects.add(pb.pkg.name, siblingRangeSubjects)
             if isProjectPkg {
               tirArith.add(pb.pkg.name, not hasWrappingArith(f))
+              tirReleaseElided.add(pb.pkg.name, releaseElides(f))
             }
           }
           mids.add(
@@ -5026,7 +5037,8 @@ pub func compileProjectToJarBundledWithRestored(
       tirArith,
       contractsEnabled,
       tirRangeSubjects,
-      externAliases
+      externAliases,
+      tirReleaseElided
     )
   } else {
     newMap()
