@@ -311,31 +311,7 @@ jobs:
       - name: Prove proof-only examples (with z3)
         if: steps.changes.outputs.has_code_changes == 'true'
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::warning::AOT binary not found; skipping example proves"
-            exit 0
-          fi
-          for ex in pagination prove_demo token_bucket_proof unsigned_proof buffer_proof; do
-            echo "=== prove examples/$ex.l ==="
-            "$lyric_bin" prove "examples/$ex.l" > /tmp/"$ex".prove.log 2>&1 \
-              && echo "PASS" || { echo "FAIL"; tail -20 /tmp/"$ex".prove.log; exit 1; }
-          done
-          # A sibling file's `Result`/`Option` is not the standard
-          # library's, in both modes (#8108).
-          LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-package-scope.sh
-          # A program the type checker rejects is not proved (#8227), and a
-          # quantifier's body keeps its side conditions (#8223).
-          LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-type-check.sh
-          # A proof is of the build's `@cfg`-erased items (#8325), fails
-          # closed on an unmodelled match (#8230) and verifies methods (#8231).
-          LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-items.sh
-          # A proof applies the contracts of a built dependency read from its
-          # package interface, and V0002 is decided per function (D1181-D1183).
-          LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-imported-interface.sh
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/prove-proof-only-examples-with-z3.sh"
       # Band 5 invariant guardrail (#3067): assert that no stage-1 DLL carries
       # an AssemblyRef entry for Lyric.Emitter or FSharp.Core.  These were
       # removed in #3062; a future kernel module accidentally reintroducing an
@@ -1186,49 +1162,7 @@ jobs:
         if: ${{ !cancelled() }}
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          if [ ! -d .bootstrap/stage1 ] || [ ! -f .bootstrap/stage1/Lyric.Lyric.Cli.dll ]; then
-            echo "::error::stage 1 bundle missing; skipping BuildInfo --define runtime test"
-            exit 1
-          fi
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping BuildInfo --define runtime test"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          fixture="$work/bi_define_fixture.l"
-          cat > "$fixture" <<'LYR'
-          package BiDefineFixture
-
-          import Std.Console
-          import Std.BuildInfo
-
-          func fmtOpt(o: in Option[String]): String {
-            match o {
-              case Some(s) -> s
-              case None -> "<none>"
-            }
-          }
-
-          func main(): Int {
-            val bi = buildInfo()
-            println("V=" + bi.version)
-            println("P=" + bi.profile)
-            println("G=" + fmtOpt(bi.gitHash))
-            0
-          }
-          LYR
-          out="$work/bi_define_fixture.dll"
-          "$lyric_bin" build --define version=7.7.7 --define build_profile=release --define git_hash=abcdef "$fixture" -o "$out" --force
-          result="$(dotnet "$out")"
-          echo "$result"
-          grep -qx "V=7.7.7" <<< "$result"  || { echo "::error::version define not injected into BuildInfo"; exit 1; }
-          grep -qx "P=release" <<< "$result" || { echo "::error::build_profile define not injected into BuildInfo"; exit 1; }
-          grep -qx "G=abcdef" <<< "$result" || { echo "::error::git_hash define not wrapped into BuildInfo.gitHash"; exit 1; }
-          echo "BuildInfo --define runtime path OK (V=7.7.7 P=release G=abcdef)" >> "$GITHUB_STEP_SUMMARY"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/buildinfo-define-runtime-path-native-lyric-build-define.sh"
       # Distinct/range-subtype static-factory self-test, dotnet leg (#1501)
       # — this file's own header calls the dotnet leg "load-bearing," but no
       # bare (default-target) `lyric test` invocation of it previously
@@ -3035,37 +2969,7 @@ jobs:
         if: ${{ !cancelled() }}
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          if [ ! -d .bootstrap/stage1 ] || [ ! -f .bootstrap/stage1/Lyric.Lyric.Cli.dll ]; then
-            echo "::error::stage 1 bundle missing; skipping MSIL backend self-tests"
-            exit 1
-          fi
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping MSIL backend self-tests"
-            exit 1
-          fi
-          ran=""
-          for t in \
-            lyric-compiler/msil/msil_self_test_m2a.l \
-            lyric-compiler/msil/msil_self_test_m2b.l \
-            lyric-compiler/msil/msil_self_test_m2c.l \
-            lyric-compiler/msil/msil_self_test_m2d.l \
-            lyric-compiler/msil/msil_self_test_m88.l \
-            lyric-compiler/msil/msil_bracket_arg_self_test.l \
-            lyric-compiler/msil/msil_operand_guard_self_test.l \
-            lyric-compiler/msil/msil_bare_enum_case_guard_self_test.l \
-            lyric-compiler/msil/lowering_token_self_test.l \
-            lyric-compiler/msil/metadata_reader_self_test.l ; do
-            echo "=== $t ==="
-            bash scripts/ci-retry-on-signal.sh "$lyric_bin" test --target dotnet "$t"
-            ran="$ran $t"
-          done
-          # Param-row and value-type-audit oracle (#7445): a program, not a @test_module.
-          LYRIC_LOAD_COMPILER=1 bash scripts/ci-retry-on-signal.sh "$lyric_bin" run lyric-stdlib/tests/metadata_reader_tests.l
-          echo "MSIL backend self-tests ran:$ran" >> "$GITHUB_STEP_SUMMARY"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/msil-backend-self-tests-m2a-m2d-native-lyric-test.sh"
       # Out/inout-parameter self-test — pins the self-hosted MSIL byref calling
       # convention (#1761): `out`/`inout` parameters are passed by managed
       # pointer so a callee's write reaches the caller.  MSIL target only; JVM
@@ -5199,40 +5103,7 @@ jobs:
         if: ${{ !cancelled() }}
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          if [ ! -d .bootstrap/stage1 ] || [ ! -f .bootstrap/stage1/Lyric.Lyric.Cli.dll ]; then
-            echo "::error::stage 1 bundle missing; skipping ambiguous-overload JVM negative test"
-            exit 1
-          fi
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping ambiguous-overload JVM negative test"
-            exit 1
-          fi
-          dir="$(mktemp -d)"
-          neg="$dir/ambig.l"
-          cat > "$neg" <<'LYRIC'
-          package Ambig
-          import Std.Core
-          extern type JString = "java.lang.String"
-          func main(): Int {
-            val a: slice[Char] = ['h', 'i']
-            val b: slice[Char] = ['b', 'y']
-            val cond = true
-            val chosen = if cond { a } else { b }
-            val s = JString.new(chosen)
-            println(s.toString())
-            0
-          }
-          LYRIC
-          if "$lyric_bin" build --target jvm "$neg" -o "$dir/ambig.jar" > "$dir/ambig.out" 2>&1; then
-            echo "::error::ambiguous slice[Char] overload (String(char[]) vs String(byte[])) compiled — checkPrimitiveArraySliceAmbiguity did not fire"; cat "$dir/ambig.out"; exit 1
-          fi
-          if ! grep -qi "ambiguous overload" "$dir/ambig.out"; then
-            echo "::error::ambiguous slice[Char] overload failed without the expected diagnostic"; cat "$dir/ambig.out"; exit 1
-          fi
-          echo "OK: ambiguous primitive-array overload (String(char[]) vs String(byte[])) for an if/else-sourced slice[Char] argument fails loud."
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/ambiguous-primitive-array-overload-fails-loud-on-jvm-native-.sh"
       # Negative test (#6745): a GENUINE primitive-array argument (a real
       # `int[]`, not a `slice[T]` narrowed for scoring purposes only) must
       # never resolve against an `Object[]`-only overload.  `Arrays.copyOf`'s
@@ -5256,39 +5127,7 @@ jobs:
         if: ${{ !cancelled() }}
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          if [ ! -d .bootstrap/stage1 ] || [ ! -f .bootstrap/stage1/Lyric.Lyric.Cli.dll ]; then
-            echo "::error::stage 1 bundle missing; skipping genuine-primitive-array JVM negative test"
-            exit 1
-          fi
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping genuine-primitive-array JVM negative test"
-            exit 1
-          fi
-          dir="$(mktemp -d)"
-          neg="$dir/genuine_prim_array.l"
-          cat > "$neg" <<'LYRIC'
-          package GenuinePrimArray
-          import Std.Core
-          import Std.Collections
-          extern type JArrays = "java.util.Arrays"
-          func main(): Int {
-            val src: slice[Int] = [1, 2, 3]
-            val grown = JArrays.copyOf(src, 5)
-            val xs = JArrays.asList(grown)
-            println("size=" + xs.size().toString())
-            0
-          }
-          LYRIC
-          if "$lyric_bin" build --target jvm "$neg" -o "$dir/genuine_prim_array.jar" > "$dir/genuine_prim_array.out" 2>&1; then
-            echo "::error::a genuine int[] argument (Arrays.copyOf's real return type) compiled against Arrays.asList's Object[]-only overload with no coercion — scoreParamMatch's reverse-compatibility arm fired for a non-narrowed argument"; cat "$dir/genuine_prim_array.out"; exit 1
-          fi
-          if ! grep -qi "no matching static overload" "$dir/genuine_prim_array.out"; then
-            echo "::error::genuine int[] argument against an Object[]-only overload failed without the expected diagnostic"; cat "$dir/genuine_prim_array.out"; exit 1
-          fi
-          echo "OK: a genuine primitive-array argument correctly fails loud against an Object[]-only overload instead of silently miscompiling."
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/genuine-primitive-array-argument-rejected-for-an-object-only.sh"
       # Hash self-test on JVM — proves the target-aware kernel source loader
       # (docs/44 J6 M-10) loads `lyric-stdlib/std/_kernel_jvm/hash_host.l` and
       # the JVM SHA-512 host (M-9, java.security.MessageDigest + HexFormat via
@@ -5777,46 +5616,7 @@ jobs:
         if: ${{ !cancelled() }}
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping lyric run --target jvm smoke"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          cat > "$work/runjvm.l" <<'LYR'
-          package RunJvm
-
-          import Std.Core
-
-          func main(): Int {
-            println("hello from lyric run --target jvm")
-            println(1500.0)
-            println(0.5)
-            0
-          }
-          LYR
-          out="$("$lyric_bin" run --target jvm "$work/runjvm.l")"
-          echo "lyric run --target jvm output:"
-          echo "$out"
-          if ! grep -qx "hello from lyric run --target jvm" <<< "$out"; then
-            echo "::error::lyric run --target jvm produced unexpected output"
-            exit 1
-          fi
-          # #5661: println Double normalization (normalizeDoublePrintArg,
-          # jvm/codegen/04_calls.l) — whole doubles render "1500" not "1500.0"
-          # (matching .NET Double.ToString()) and fractional values keep their
-          # digits. (`print` shares the same codegen path but only accepts
-          # String at the checker level, so println is the reachable surface.)
-          if ! grep -qx "1500" <<< "$out"; then
-            echo "::error::println(1500.0) on jvm did not normalize to 1500 (#5661)"
-            exit 1
-          fi
-          if ! grep -qx "0.5" <<< "$out"; then
-            echo "::error::println(0.5) on jvm did not print 0.5 (#5661)"
-            exit 1
-          fi
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/lyric-run-target-jvm-end-to-end-smoke-674.sh"
       # `lyric bench --target dotnet` end-to-end smoke (#680 companion) — the
       # synthesised `@bench` harness imports `Std.Time` (now / since /
       # totalMillis), so `Lyric.Stdlib.Time.dll` and siblings must be
@@ -5828,43 +5628,7 @@ jobs:
         if: ${{ !cancelled() }}
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping lyric bench smoke"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          cat > "$work/benchsmoke.l" <<'LYR'
-          @bench_module
-          package BenchSmoke
-
-          import Std.Core
-
-          @bench
-          func addLoop(): Unit {
-            var acc = 0
-            var i = 0
-            while i < 100 {
-              acc = acc + i
-              i = i + 1
-            }
-            ()
-          }
-          LYR
-          out="$("$lyric_bin" bench --target dotnet --runs 3 --warmup 1 "$work/benchsmoke.l")"
-          echo "lyric bench --target dotnet output:"
-          echo "$out"
-          # A herestring (not a pipe) avoids a SIGPIPE/pipefail race: `grep -q`
-          # exits as soon as it matches the first line, and with a live pipe
-          # that can kill the upstream `printf` before it finishes writing —
-          # `pipefail` then reports the whole pipeline as failed even though
-          # grep found the match.
-          if ! grep -q "1 benchmark(s)" <<< "$out"; then
-            echo "::error::lyric bench --target dotnet did not report its benchmark count"
-            exit 1
-          fi
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/lyric-bench-target-dotnet-end-to-end-smoke.sh"
       # Match-literal + compound-assignment self-test — pins two self-hosted
       # MSIL backend correctness fixes from #1481 (epic #1470, Band 2): Float
       # literal *match* patterns now emit a real `ldc.r8; ceq` compare instead
@@ -7332,36 +7096,7 @@ jobs:
       # failure or runtime fault.
       - name: Stdlib runtime suites on dotnet (kernels + core stdlib)
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping stdlib runtime suites"
-            exit 1
-          fi
-          for suite in \
-            core_tests iter_tests encoding_tests regex_safe_tests rest_tests parse_tests \
-            process_capture_tests process_tests process_piped_bytes_tests \
-            format_tests json_tests \
-            json_generate_tests \
-            collections_tests char_tests math_tests hash_tests ed25519_tests zip_tests random_tests \
-            errors_tests environment_tests string_tests string_methods_tests \
-            regex_tests yaml_tests testing_tests testing_property_tests \
-            mocking_tests xml_tests \
-            set_tests sort_tests collections_persistent_tests \
-            collections_persistent_map_tests \
-            book_ch01_tests book_ch02_tests book_ch03_tests book_ch04_tests \
-            book_ch05_tests book_ch07_tests book_ch12_tests book_ch13_ffi_tests \
-            kernel_bcl_tests xml_viability_tests; do
-            echo "--- lyric run lyric-stdlib/tests/$suite.l"
-            "$lyric_bin" run "lyric-stdlib/tests/$suite.l"
-          done
-          bash scripts/ci/console-stdin-test.sh "$lyric_bin"
-          bash scripts/ci/console-readline-test.sh "$lyric_bin"
-          bash scripts/ci/console-stdout-bytes-test.sh "$lyric_bin"
-          bash scripts/ci/console-locale-c-test.sh "$lyric_bin"
-          bash scripts/ci/jsonrpc-content-length-locale-c-test.sh "$lyric_bin"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/stdlib-runtime-suites-on-dotnet-kernels-core-stdlib.sh"
       # Std.Collections.Persistent (List ops + PersistentMap ops) on JVM
       # (#684, #6577 review follow-up; #6708 for the map suite): the module
       # is pure Lyric with no BCL/JDK extern boundary, so unlike most of the
@@ -7716,47 +7451,7 @@ jobs:
       - name: Single-bundle stdlib (self-hosted Std.Sort)
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          mkdir -p "$work/out"
-          cat > "$work/prog.l" <<'LYR'
-          package SortProg
-          import Std.Core
-          import Std.Sort
-          import Std.Console as Console
-          func main(): Unit {
-            val s = sortInts([3, 1, 2, 5, 4])
-            var i = 0
-            while i < s.length {
-              Console.println(toString(s[i]))
-              i = i + 1
-            }
-          }
-          LYR
-          # Post-collapse (D111): stdlib is the single Lyric.Stdlib.dll bundle, so a
-          # program importing Std.Sort links that one assembly — not a per-package
-          # Lyric.Stdlib.Sort.dll.  Build the bundle beside the program and run it.
-          "$lyric_bin" build --manifest lyric-stdlib/lyric.full.toml \
-            -o "$work/out/Lyric.Stdlib.dll" --target dotnet --no-restore
-          if [ ! -f "$work/out/Lyric.Stdlib.dll" ]; then
-            echo "::error::single stdlib bundle not produced"
-            exit 1
-          fi
-          "$lyric_bin" build "$work/prog.l" -o "$work/out/prog.dll"
-          got="$(cd "$work/out" && dotnet prog.dll | tr '\n' ' ' | sed 's/ *$//')"
-          echo "sort output: '$got'"
-          if [ "$got" != "1 2 3 4 5" ]; then
-            echo "::error::self-hosted Std.Sort returned '$got', expected '1 2 3 4 5'"
-            exit 1
-          fi
-          echo "self-hosted Std.Sort returns sorted output (single bundle)"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/single-bundle-stdlib-self-hosted-std-sort.sh"
       # Cross-package compile-time constant inlining (#2592 slice 1).  A
       # module-level `pub val` / `pub const` with an integer-literal
       # initializer is part of a package's ABI: consumers inline its value
@@ -7774,58 +7469,7 @@ jobs:
       - name: Cross-package const inlining (#2592 restored-dep consts)
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          mkdir -p "$work/constdep/src" "$work/app/src"
-          cat > "$work/constdep/lyric.toml" <<'TOML'
-          [package]
-          name = "constdep"
-          version = "0.1.0"
-          [project]
-          name = "ConstDep"
-          output_assembly = "Lyric.ConstDep.dll"
-          [project.packages]
-          "ConstDep" = "src"
-          TOML
-          cat > "$work/constdep/src/constdep.l" <<'LYR'
-          package ConstDep
-          pub val ANSWER: Int = 0x002A
-          LYR
-          cat > "$work/app/lyric.toml" <<'TOML'
-          [package]
-          name = "app"
-          version = "0.1.0"
-          [project]
-          name = "App"
-          [project.packages]
-          "App" = "src"
-          [dependencies]
-          constdep = { path = "../constdep" }
-          TOML
-          cat > "$work/app/src/app.l" <<'LYR'
-          package App
-          import ConstDep
-          import Std.Console as Console
-          func main(): Unit {
-            Console.println(toString(ANSWER))
-          }
-          LYR
-          "$lyric_bin" build --manifest "$work/constdep/lyric.toml"
-          "$lyric_bin" build --manifest "$work/app/lyric.toml"
-          got="$(cd "$work/app/bin" && dotnet App.dll | tr -d '\r\n')"
-          echo "consumer printed: '$got'"
-          if [ "$got" != "42" ]; then
-            echo "::error::cross-package const inlining returned '$got', expected '42'"
-            exit 1
-          fi
-          echo "cross-package pub val inlines through restored-dep contract metadata"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/cross-package-const-inlining-2592-restored-dep-consts.sh"
       # Per-package compiler emit (#2592 slice 2, #3199 positive pass gate).
       # emitPerPackageClosure emits the COMPILER-package closure (Lyric.* /
       # Msil.* / Jvm.*) as separate Lyric.<Pkg>.dll assemblies, threading each
@@ -7844,34 +7488,7 @@ jobs:
       - name: Per-package compiler emit (#2592 self-hosted compiler DLLs)
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          st="lyric-compiler/lyric/typechecker_self_test.l"
-          "$lyric_bin" --internal-perpackage-build "$st" "$work/out"
-          for dll in Lyric.Lyric.Lexer.dll Lyric.Lyric.Parser.dll Lyric.Lyric.TypeChecker.dll; do
-            if [ ! -f "$work/out/$dll" ]; then
-              echo "::error::expected per-package compiler DLL missing: $dll"
-              exit 1
-            fi
-          done
-          # Bundle marker so findCompiledLibDir honours LYRIC_STDLIB_BIN (#3199).
-          cp .bootstrap/stage1/Lyric.Stdlib.dll "$work/out/"
-          rc=0
-          out="$(LYRIC_STDLIB_BIN="$work/out" "$lyric_bin" test "$st" --target dotnet 2>&1)" || rc=$?
-          printf '%s\n' "$out" | tail -20
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::typechecker self-test FAILED against per-package emit output (docs/43 naming gap re-opened, or LYRIC_STDLIB_BIN silently fell back to the F#-linked path)"
-            exit 1
-          fi
-          echo "per-package compiler closure emits and runs correctly (docs/43 naming gap fixed, positive pass gate #3199)"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/per-package-compiler-emit-2592-self-hosted-compiler-dlls.sh"
       # Full self-hosted stdlib (#2592 slice 3).  Every Std.* package — including
       # ones the F# stage-0 emitter cannot compile (e.g. Std.Sort, whose
       # typed-lambda generics defeat F# codegen) — now self-host-compiles via
@@ -7929,42 +7546,7 @@ jobs:
       - name: Shipped Std.Sort via default toolchain (#2592)
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          # Post-collapse (D111): Std.Sort ships inside the single Lyric.Stdlib.dll
-          # bundle, not a per-package Lyric.Stdlib.Sort.dll.
-          if [ ! -f "$(dirname "$lyric_bin")/Lyric.Stdlib.dll" ]; then
-            echo "::error::Lyric.Stdlib.dll bundle not staged in the toolchain lib dir"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          cat > "$work/s.l" <<'LYR'
-          package S
-          import Std.Console as Console
-          import Std.Sort as Sort
-          func main(): Unit {
-            val r = Sort.sortInts([5, 3, 1, 4, 2])
-            var acc = ""
-            var i = 0
-            while i < r.length {
-              acc = acc + toString(r[i])
-              if i < r.length - 1 { acc = acc + " " }
-              i = i + 1
-            }
-            Console.println(acc)
-          }
-          LYR
-          # `lyric run` prints a "built <path>" progress line before the
-          # program's stdout, so take the last line (the program output).
-          got="$("$lyric_bin" run "$work/s.l" | tail -1 | tr -d '\r\n')"
-          echo "shipped Std.Sort printed: '$got'"
-          if [ "$got" != "1 2 3 4 5" ]; then
-            echo "::error::shipped Std.Sort returned '$got', expected '1 2 3 4 5'"
-            exit 1
-          fi
-          echo "Std.Sort resolves and sorts through the default shipped toolchain"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/shipped-std-sort-via-default-toolchain-2592.sh"
       # Cross-package non-generic record field encoding (D-progress-477 / facet 1).
       # The self-hosted PRODUCER (lowerRecordMsil/lowerUnionMsil) erased a
       # non-generic record's `List`/`Map`/`Option` field to `object`, while the
@@ -8108,44 +7690,7 @@ jobs:
       - name: Union/record concrete-collection construct+match (D-progress-480)
         background: true
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin"
-            exit 1
-          fi
-          work="$(mktemp -d)"
-          cat > "$work/uc.l" <<'LYR'
-          package UC
-          import Std.Collections
-          import Std.Console as Console
-          record Box { tags: List[Int] }
-          union Shape {
-            case Circle(tags: List[Int])
-            case Empty
-          }
-          func boxCount(b: in Box): Int { b.tags.count }
-          func shapeCount(s: in Shape): Int {
-            match s {
-              case Circle(tags) -> tags.count
-              case Empty -> 0
-            }
-          }
-          func main(): Unit {
-            val b = Box(tags = [1, 2, 3])
-            val c = Circle(tags = [4, 5])
-            Console.println(toString(boxCount(b)) + " " + toString(shapeCount(c)))
-          }
-          LYR
-          out="$("$lyric_bin" run "$work/uc.l" 2>&1 | tail -1)"
-          echo "union/record program printed: '$out'"
-          if [ "$out" != "3 2" ]; then
-            echo "::error::union/record concrete-collection construct+match returned '$out' (expected '3 2'); #2592 slice-1 regressed"
-            exit 1
-          fi
-          echo "non-generic union/record concrete-collection field construct+match works"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/union-record-concrete-collection-construct-match-d-progress-.sh"
       # Cross-package record construct-in-consumer (#2592 slice 2, D-progress-481).
       # A CONSUMER constructing a restored dependency's record from a list literal
       # — `Box(tags = [1,2,3], ...)` where `Box` lives in a path dependency —
@@ -8276,43 +7821,7 @@ jobs:
       # `LYRIC_LOAD_COMPILER=1` recompile.  Part of #1975.
       - name: Release Native AOT e2e (lyric build --release --aot)
         working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
-          if [ ! -x "$lyric_bin" ]; then
-            echo "::error::AOT binary not found at $lyric_bin; skipping release e2e"
-            exit 1
-          fi
-          bin_abs="$(pwd)/$lyric_bin"
-          work="$(mktemp -d)"
-          cat > "$work/hello.l" <<'LYR'
-          package Hello
-          import Std.Core
-          import Std.Console as Console
-          import Std.Collections
-          pub func main(): Int {
-            val xs: List[Int] = newList()
-            xs.add(40); xs.add(2)
-            Console.println("native release: " + toString(xs[0] + xs[1]))
-            0
-          }
-          LYR
-          "$bin_abs" build --release --aot "$work/hello.l"
-          test -x "$work/hello" || { echo "expected native binary $work/hello"; exit 1; }
-          out="$("$work/hello")"
-          echo "binary output: $out"
-          [ "$out" = "native release: 42" ] || { echo "unexpected output: $out"; exit 1; }
-          # A --rid naming a platform other than the host is rejected up front
-          # on the JVM target (native-image cannot cross-compile) -- asserted
-          # here because it needs no GraalVM install.
-          if "$bin_abs" build --release --aot --target jvm "$work/hello.l" --rid osx-arm64 \
-               >"$work/xcompile.out" 2>&1; then
-            echo "expected non-zero exit for --release --aot --target jvm --rid osx-arm64"; exit 1
-          fi
-          grep -q "cannot cross-compile" "$work/xcompile.out" || {
-            echo "expected a cross-compile diagnostic"; cat "$work/xcompile.out"; exit 1; }
-          echo "Release Native AOT e2e passed"
-
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/steps/release-native-aot-e2e-lyric-build-release-aot.sh"
       # D182 (#8339): `--aot <file>` stages its build with the file's features.
       - name: Single-file features under --aot e2e (D182)
         working-directory: ${{ github.workspace }}
