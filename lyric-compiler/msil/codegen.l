@@ -38866,10 +38866,7 @@ func externHasTypedCollectionMsil(env: in TirLower.TirLowerEnv, fn: in TFnDecl):
   }
   tys.add(fn.ret)
   for t in tys {
-    val inner = match t {
-      case TNullable(i) -> i
-      case _ -> t
-    }
+    val inner = match t { case TNullable(i) -> i; case _ -> t }
     match TirLower.msilTyOf(env, inner) {
       case Some(MConcreteList(_)) -> return true
       case Some(MConcreteMap(_, _)) -> return true
@@ -39034,11 +39031,7 @@ pub func tirInstancesMsil(
                 // and its body the host call, emitted from the stub its TIR types describe (D1166).
                 match externStubOfTirMsil(cctx, env, f, k) {
                   case Err(sWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + sWhy)
-                  case Ok(stub) -> match (if externHasTypedCollectionMsil(env, f) {
-                    Err(error = "a parameter or result that is a List or Dictionary host type")
-                  } else {
-                    externInstanceHeaderMsil(env, f, stub)
-                  }) {
+                  case Ok(stub) -> match (if externHasTypedCollectionMsil(env, f) { Err(error = "a parameter or result that is a List or Dictionary host type") } else { externInstanceHeaderMsil(env, f, stub) }) {
                     case Err(hWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + hWhy)
                     case Ok(hdr) -> cands.add(
                       TirInstCand(

@@ -304,7 +304,9 @@ pub func viaTirRequested(): Bool {
 /// (`LYRIC_MSIL_VIA_TIR_VERBOSE=1`) or a census file (`LYRIC_MSIL_TIR_CENSUS_FILE`) ask for it.  A default build prints none, so its
 /// stderr is the AST path's.
 pub func censusRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") == "1" or Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" or Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
+  Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" or
+    Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
