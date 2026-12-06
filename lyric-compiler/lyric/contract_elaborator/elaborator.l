@@ -3632,6 +3632,10 @@ pub func hasReleaseElide(anns: in List[Annotation]): Bool {
   false
 }
 
+/// Whether a build's contracts follow the release policy for `anns`' file: marked by `Lyric.Pipeline`, and not a
+/// `@proof_required` package (whose contracts are always checked).
+pub func releaseElides(anns: in List[Annotation]): Bool = hasReleaseElide(anns) and not isProofRequired(anns)
+
 // The clauses of a function, method or protected-type member that the release
 // policy still checks: every `ensures:` goes, and `requires:` goes unless the
 // member is `pub` (a caller outside the package can always pass bad

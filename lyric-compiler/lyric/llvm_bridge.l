@@ -1780,9 +1780,11 @@ pub func compileToNativeWithFeatures(
     }
     val arith: Map[String, Bool] = newMap()
     arith.add(optsTirOut[0].pkg.name, not hasWrappingArith(userFile))
+    val releaseElided: Map[String, Bool] = newMap()
+    releaseElided.add(optsTirOut[0].pkg.name, releaseElides(userFile.fileAnnotations))
     val subjects: Map[String, Map[String, String]] = newMap()
     subjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
-    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, subjects, contractsEnabled)
+    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, subjects, contractsEnabled, releaseElided)
     tirInputs = match mapGet(monoInputs, optsTirOut[0].pkg.name) { case Some(t) -> t; case None -> newList() }
     for pb in stdBuilds {
       match mapGet(monoInputs, pb.pkg.name) {
@@ -2044,6 +2046,7 @@ pub func compileProjectToNativeWithShape(
   val ownBuilds: List[TirBuild.PackageBuild] = newList()
   val ownBuildIdx: List[Int] = newList()
   val ownArith: Map[String, Bool] = newMap()
+  val ownReleaseElided: Map[String, Bool] = newMap()
   val ownRangeSubjects: Map[String, Map[String, String]] = newMap()
   val stdBuilds: List[TirBuild.PackageBuild] = newList()
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
@@ -2127,6 +2130,7 @@ pub func compileProjectToNativeWithShape(
       ownBuilds.add(optsTirOut[0])
       ownBuildIdx.add(ownTir.count)
       ownArith.add(optsTirOut[0].pkg.name, not hasWrappingArith(checked))
+      ownReleaseElided.add(optsTirOut[0].pkg.name, releaseElides(checked.fileAnnotations))
       ownRangeSubjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
     }
     ownTir.add(ownTirInputs)
@@ -2344,7 +2348,14 @@ pub func compileProjectToNativeWithShape(
     for pb in stdBuilds {
       builds.add(pb)
     }
-    val monoInputs = monoTirInputs(projInterner[0], builds, ownArith, ownRangeSubjects, contractsEnabled)
+    val monoInputs = monoTirInputs(
+      projInterner[0],
+      builds,
+      ownArith,
+      ownRangeSubjects,
+      contractsEnabled,
+      ownReleaseElided
+    )
     var obi = 0
     while obi < ownBuilds.count {
       match mapGet(monoInputs, ownBuilds[obi].pkg.name) {
@@ -3320,6 +3331,7 @@ func monoTirInputs(
   checkedArith: in Map[String, Bool],
   rangeSubjects: in Map[String, Map[String, String]],
   ownContracts: in Bool,
+  releaseElided: in Map[String, Bool],
 ): Map[String, List[LlvmTir.TirUnitInput]] {
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
@@ -3338,7 +3350,7 @@ func monoTirInputs(
       stdPkgs.add(pb)
     }
   }
-  val ownDone = pipeContractsTir(interner, ownPkgs, ownContracts, stdPkgs)
+  val ownDone = pipeContractsTir(interner, ownPkgs, ownContracts, stdPkgs, releaseElided)
   val stdDone = pipeContractsTir(interner, stdPkgs, true, ownPkgs)
   if ownDone.count != ownPkgs.count or stdDone.count != stdPkgs.count {
     panic("Lyric.LlvmBridge: the contract pass changed the number of packages of the bundle")
