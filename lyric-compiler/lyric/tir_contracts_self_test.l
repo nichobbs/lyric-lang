@@ -748,11 +748,11 @@ test "an impl member's message names the target type and the member, as the AST 
 
 test "the release policy drops every ensures and the requires of a non-pub function (#9763)" {
   val e = elabOfWith(
-    "package App\nfunc internal(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\npub func external(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n",
+    "package App\nfunc hidden(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\npub func external(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n",
     true
   )
   assertVerifies(e, "release")
-  assertEqualInt(messagesOf(e, "internal").count, 0, "a non-pub function checks nothing")
+  assertEqualInt(messagesOf(e, "hidden").count, 0, "a non-pub function checks nothing")
   val ms = messagesOf(e, "external")
   assertEqualInt(ms.count, 1, "a pub function keeps its requires only")
   assertTrue(ms[0] == "PreconditionViolated: App.external requires x > 0", "the message: " + ms[0])
@@ -770,8 +770,8 @@ test "the release policy keeps the requires of a pub record's method and drops a
 
 test "without the release policy every clause is checked (#9763)" {
   val e = elabOfWith(
-    "package App\nfunc internal(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n",
+    "package App\nfunc hidden(x: Int): Int\n  requires: x > 0\n  ensures: result > 0\n{ x }\n",
     false
   )
-  assertEqualInt(messagesOf(e, "internal").count, 2, "both clauses")
+  assertEqualInt(messagesOf(e, "hidden").count, 2, "both clauses")
 }
