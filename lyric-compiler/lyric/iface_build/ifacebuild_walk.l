@@ -481,6 +481,37 @@ func addImplDefaults(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, f
   }
 }
 
+// The simple name of an impl's target type, or "" for a target that is not a named type.
+func implTargetName(decl: in ImplDecl): String {
+  match decl.target.kind {
+    case TRef(path) -> path.segments[path.segments.count - 1]
+    case TGenericApp(h, _) -> h.segments[h.segments.count - 1]
+    case _ -> ""
+  }
+}
+
+// An `impl Iface for Target` of a type the package declares `pub`.  The impl has no visibility of its own.
+func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
+  if not bc.pubTypes.contains(implTargetName(decl)) {
+    return
+  }
+  val path = implDefPath(bc.pkg, decl)
+  val frames = withFrame(newList(), frameOf(bc, path, decl.generics))
+  val what = defPathKey(path)
+  val ifaceTy = boundTy(bc, modulePathJoin(decl.iface.head.segments), constraintTypeArgs(bc, frames, decl.iface, what))
+  emit(
+    acc,
+    path,
+    IfKImpl,
+    IfPublic,
+    IfDImpl(
+      typeParams = typeParamsOf(bc, frames, decl.generics, decl.whereClause, what),
+      iface = ifaceTy,
+      target = resolveTy(bc, frames, None, decl.target, what)
+    )
+  )
+}
+
 func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in VerificationLevel) {
   val vis = visOf(it.visibility)
   val pkg = bc.pkg
@@ -496,7 +527,10 @@ func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in V
         IfDExtern(typeParams = typeParamsOf(bc, frames, decl.generics, None, defPathKey(path)), host = decl.clrName)
       )
     }
-    case IImpl(decl) -> addImplDefaults(bc, acc, decl, fileLevel)
+    case IImpl(decl) -> {
+      addImpl(bc, acc, decl)
+      addImplDefaults(bc, acc, decl, fileLevel)
+    }
     case _ -> if isVisible(vis) { addVisibleItem(bc, acc, it, vis, fileLevel) }
   }
 }
@@ -701,6 +735,23 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
     case IScopeKind(decl) -> emit(acc, topDefPath(pkg, decl.name), IfKScope, vis, IfDNone)
     case IConfig(decl) -> emit(acc, topDefPath(pkg, decl.name), IfKConfig, vis, IfDNone)
     case IAspect(decl) -> emit(acc, topDefPath(pkg, decl.name), IfKAspect, vis, IfDNone)
+    case _ -> ()
+  }
+}
+
+// The name of a `pub` type, or of an extern type, the package declares.
+func notePubType(bc: in BuildCtx, it: in Item) {
+  val isPub = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+  match it.kind {
+    case IRecord(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IExposedRec(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IUnion(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IEnum(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IInterface(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IDistinctType(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IOpaque(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IProtected(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IExternType(d) -> bc.pubTypes.add(d.name)
     case _ -> ()
   }
 }
@@ -913,6 +964,7 @@ pub func buildIface(
   val decls: List[IfDecl] = newList()
   for it in file.items {
     noteOwner(bc, it)
+    notePubType(bc, it)
   }
   bc.defaults = buildPackageDefaults(newTyConvCtx(res.symbols), res.symbols, file)
   for it in file.items {

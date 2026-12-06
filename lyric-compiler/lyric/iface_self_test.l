@@ -1032,6 +1032,33 @@ func joinStrings(xs: in List[String]): String {
   s
 }
 
+test "an impl declaration round trips with its interface and target (D1171)" {
+  val it = newDefPathInterner()
+  val showSym = internDefPath(it, path("Q", "Show"))
+  val pointSym = internDefPath(it, path("Q", "Point"))
+  val d = declWith(
+    "Q",
+    "Point",
+    IfKImpl,
+    IfDImpl(
+      typeParams = newList(),
+      iface = TNamed(sym = showSym, args = newList()),
+      target = TNamed(sym = pointSym, args = newList())
+    )
+  )
+  val decls: List[IfDecl] = newList()
+  decls.add(d)
+  val i = Iface(header = header("Q"), decls = decls, reexports = newList())
+  val other = newDefPathInterner()
+  match decodeIface(enc(i, it), other) {
+    case Ok(back) -> {
+      assertTrue(ifKindCode(back.decls[0].kind) == ifKindCode(IfKImpl), "kind")
+      assertTrue(dumpIface(back, other).contains("impl Q::Point"), "dump")
+    }
+    case Err(e) -> assertTrue(false, e)
+  }
+}
+
 test "a quantifier's binders are numbered after the parameters, in the order written" {
   val intTy = TPrim(kind = TPInt)
   val boolTy = TPrim(kind = TPBool)

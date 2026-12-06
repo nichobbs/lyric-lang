@@ -475,6 +475,7 @@ func typeParamsOfDecl(d: in IfDecl): List[TTypeParam] {
     case IfDType(tps) -> tps
     case IfDAlias(tps, _) -> tps
     case IfDExtern(tps, _) -> tps
+    case IfDImpl(tps, _, _) -> tps
     case IfDFunc(tps, _, _, _, _, _, _) -> tps
     case _ -> newList()
   }
@@ -499,7 +500,31 @@ func outsideMethodItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Op
   None
 }
 
+func implItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
+  match d.detail {
+    case IfDImpl(tps, iface, target) -> Some(
+      value = mkItem(
+        IfPrivate,
+        IImpl(
+          decl = ImplDecl(
+            generics = genericsOf(tps, c),
+            iface = constraintOf(c, iface),
+            target = tyExpr(c, target),
+            whereClause = whereOf(tps, c),
+            members = newList(),
+            span = sp()
+          )
+        )
+      )
+    )
+    case _ -> None
+  }
+}
+
 func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
+  if ifKindCode(d.kind) == ifKindCode(IfKImpl) {
+    return implItem(c, d)
+  }
   if segCount(d) == 2 {
     return outsideMethodItem(c, decls, d)
   }
@@ -989,6 +1014,15 @@ func sorted(xs: in List[String]): List[String] {
   res
 }
 
+/// The name a type expression is headed by: `Box` for `Box[T]`.
+func shapeHead(t: in TypeExpr): String {
+  match t.kind {
+    case TRef(p) -> lastName(p)
+    case TGenericApp(h, _) -> lastName(h)
+    case _ -> shapeTy(t)
+  }
+}
+
 /// One declaration of `it` as a line of normal-form text: `<kind> <name>` then the signature.
 /// `None` for an item kind the comparison does not cover.
 pub func itemShape(it: in Item): Option[String] {
@@ -1097,6 +1131,7 @@ pub func itemShape(it: in Item): Option[String] {
           " }"
       )
     }
+    case IImpl(im) -> Some(value = "impl " + lastName(im.iface.head) + " for " + shapeHead(im.target))
     case IExternType(e) -> Some(value = "extern type " + e.name + shapeGenerics(e.generics, None) + " = " + e.clrName)
     case IConst(c) -> Some(value = vis + "const " + c.name + ": " + shapeTy(c.ty))
     case IVal(v) -> match v.pattern.kind {
@@ -1121,7 +1156,7 @@ pub func itemShapes(items: in List[Item]): List[String] {
   val res: List[String] = newList()
   for it in items {
     val visible = match it.visibility { case Some(_) -> true; case None -> false }
-    val isExt = match it.kind { case IExternType(_) -> true; case _ -> false }
+    val isExt = match it.kind { case IExternType(_) -> true; case IImpl(_) -> true; case _ -> false }
     val isFn = match it.kind {
       case IFunc(fd) -> match fd.visibility { case Some(_) -> true; case None -> false }
       case _ -> false
