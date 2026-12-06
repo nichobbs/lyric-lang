@@ -313,10 +313,14 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
 
 func declName(d: in IfDecl): String {
   val seg = d.path.segments[d.path.segments.count - 1]
-  match seg.indexOf("(") {
-    case Some(i) -> seg.substring(0, i)
-    case None -> seg
+  var i = 0
+  while i < seg.length {
+    if seg.substring(i, 1) == "(" {
+      return seg.substring(0, i)
+    }
+    i = i + 1
   }
+  seg
 }
 
 /// A declaration as the function the verifier applies, or `None` when it is not a plain public function
