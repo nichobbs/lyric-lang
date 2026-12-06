@@ -1,6 +1,6 @@
 # D1165: the MSIL TIR census covers dotnet CI through a census file and an opt-in job switch (docs/70 phase 4c, part 9, step c)
 
-**Status:** accepted; implemented. The analogue of D1122 (JVM) and D898 (native). The job switch below is inverted by D1167: with the TIR lowering the default, `MSIL_VIA_TIR_CI=0` is the AST baseline.
+**Status:** accepted; implemented. The analogue of D1122 (JVM) and D898 (native). The job switch below existed for the diagnostic run and for the flip (D1167); it is not a toggle for the owner, and D1167 removes it: the jobs run the default.
 
 ## Context
 
@@ -21,12 +21,12 @@ summary and `$MSIL_FALLBACK_CENSUS_OUT`; `--strict` fails when any function stay
 the `msil-tir-census-<job>` artifact. `scripts/ci/run-ci-job-steps.py <job> on <dir> --target msil` replays a job's steps outside
 Actions with the switch and the census file set, so a local run uses the jobs' own steps as the corpus.
 
-`compiler-self-tests-dotnet-a`, `compiler-self-tests-dotnet-b` and `crosspackage-and-codegen-tests` carry the census step and
-`env: LYRIC_MSIL_VIA_TIR` taken from the repository variable `MSIL_VIA_TIR_CI`: unset (the default), the jobs build on the AST path
-as before and the census step finds nothing; set to `1`, every dotnet build of the three jobs lowers through TIR and reports. The
-switch is a variable and not a constant because dotnet CI has not run on the TIR path end to end, and a TIR defect in a required
-job must not block unrelated work: the owner turns the variable on, reads the artifacts and the per-step results, and the
-variable goes (the jobs set the switch unconditionally) when the corpus is green, as the JVM jobs did under D1122.
+`compiler-self-tests-dotnet-a`, `compiler-self-tests-dotnet-b` and `crosspackage-and-codegen-tests` carry the census step and set
+`LYRIC_MSIL_TIR_CENSUS_FILE`. As first merged they also took `LYRIC_MSIL_VIA_TIR` from the repository variable `MSIL_VIA_TIR_CI`
+(unset, the default: AST path), a switch for the diagnostic run that reads the `msil-tir-census-*` artifacts and for the flip,
+not a toggle for the owner: a variable that changes every pull request's dotnet jobs at once is an early flip for unrelated
+work. The diagnostic run is a draft pull request that forces the switch on, read and closed. D1167 flips the default and removes
+the variable.
 
 ## Verification
 

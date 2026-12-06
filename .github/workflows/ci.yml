@@ -949,7 +949,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    env: {LYRIC_MSIL_VIA_TIR: "${{ vars.MSIL_VIA_TIR_CI == '0' && '0' || '' }}", LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/msil-tir-census.tsv}
+    env: {LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/c.tsv}
     if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true'
     steps:
       # Point TMPDIR at `runner.temp` before the concurrent `background: true`
@@ -2975,7 +2975,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    env: {LYRIC_MSIL_VIA_TIR: "${{ vars.MSIL_VIA_TIR_CI == '0' && '0' || '' }}", LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/msil-tir-census.tsv}
+    env: {LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/c.tsv}
     if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true'
     steps:
       # Point TMPDIR at `runner.temp` before the concurrent `background: true`
@@ -7692,7 +7692,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    env: {LYRIC_MSIL_VIA_TIR: "${{ vars.MSIL_VIA_TIR_CI == '0' && '0' || '' }}", LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/msil-tir-census.tsv}
+    env: {LYRIC_MSIL_TIR_CENSUS_FILE: /tmp/c.tsv}
     if: needs.build.outputs.has_code_changes == 'true' && needs.build.outputs.has_core_changes == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

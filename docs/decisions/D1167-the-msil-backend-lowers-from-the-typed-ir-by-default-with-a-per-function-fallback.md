@@ -13,8 +13,9 @@ functions were lowered from TIR, each fallback and its reason); the report is al
 
 The AST middle end (the monomorphiser and the lambda lifting) still runs and its output is what a fallback function and its
 callers use; both paths interoperate under the rules of D932. The deletion of the AST monomorphiser and of the AST lowering is
-step (g), once the report is empty. The repository variable `MSIL_VIA_TIR_CI` (D1165) is now the escape hatch: set to `0`, the
-three census jobs build on the AST baseline.
+step (g), once the report is empty. The three census jobs of D1165 set only `LYRIC_MSIL_TIR_CENSUS_FILE` (the repository variable
+that switched them is gone, and `ci.yml` is under its size ceiling: the file path is short for that reason); a dotnet job gives the
+AST baseline with `LYRIC_MSIL_VIA_TIR=0` in its `env:`.
 
 ## Why the flip does not wait for an empty report
 
