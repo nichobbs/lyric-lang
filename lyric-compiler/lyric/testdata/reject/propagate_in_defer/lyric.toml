@@ -1,0 +1,7 @@
+[package]
+name = "reject-propagate-in-defer"
+version = "0.1.0"
+[project]
+name = "RejectPropagateInDefer"
+[project.packages]
+"App" = "app"
