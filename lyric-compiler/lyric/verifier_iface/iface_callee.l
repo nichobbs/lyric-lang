@@ -467,7 +467,11 @@ pub func importedMetaOf(i: in Iface): ImportedMeta {
     if d.kind == IfKFunc and d.vis == IfPublic {
       match d.detail {
         case IfDFunc(_, _, _, _, _, isPure, _) -> fns.add(
-          ImportedFnMeta(name = declName(d), level = ifVerifString(d.level), pure = isPure)
+          ImportedFnMeta(
+            name = declName(d),
+            level = ifVerifString(d.level),
+            pure = isPure
+          )
         )
         case _ -> ()
       }
