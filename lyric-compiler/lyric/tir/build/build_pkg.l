@@ -902,8 +902,8 @@ func noteContracts(
   if acc.containsKey(k) {
     return
   }
-  val requires: List[IfClause] = newList()
-  val ensures: List[IfClause] = newList()
+  val preClauses: List[IfClause] = newList()
+  val postClauses: List[IfClause] = newList()
   val locals: List[Int] = newList()
   match fd {
     case Some(d) -> {
@@ -913,14 +913,14 @@ func noteContracts(
       var i = 0
       while i < d.preconds.count {
         if contractCarriable(d.preconds[i]) {
-          requires.add(IfClause(expr = d.preconds[i], text = d.precondTexts[i]))
+          preClauses.add(IfClause(expr = d.preconds[i], text = d.precondTexts[i]))
         }
         i = i + 1
       }
       var j = 0
       while j < d.postconds.count {
         if contractCarriable(d.postconds[j]) {
-          ensures.add(IfClause(expr = d.postconds[j], text = d.postcondTexts[j]))
+          postClauses.add(IfClause(expr = d.postconds[j], text = d.postcondTexts[j]))
         }
         j = j + 1
       }
@@ -933,9 +933,9 @@ func noteContracts(
     k,
     IfContracts(
       paramLocals = locals,
-      pre = requires,
-      post = ensures,
-      complete = requires.count == declared,
+      pre = preClauses,
+      post = postClauses,
+      complete = preClauses.count == declared,
       entries = entriesOf(env)
     )
   )
