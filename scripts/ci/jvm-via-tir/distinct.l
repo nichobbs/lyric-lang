@@ -34,7 +34,7 @@ func rate(d: in Double): Rate {
 }
 
 func inl(x: in Int range 1 ..= 5): Int {
-  x + 1
+  x
 }
 
 func describe(n: in Int): String {

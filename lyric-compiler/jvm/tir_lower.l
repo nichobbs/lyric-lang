@@ -1691,8 +1691,6 @@ func emitReturn(c: in LCtx, t: in JvmType): Unit {
 /// The primitive kind of a type the slice computes with, or `None` (and a failure).
 func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
   match t {
-    // An inline range type is its underlying scalar; the check sits in the `CvRangeCheck` nodes.
-    case TRefined(u, _, _, _) -> primOf(c, u, what)
     case TPrim(k) -> match k {
       case TPInt -> Some(value = k)
       case TPLong -> Some(value = k)
