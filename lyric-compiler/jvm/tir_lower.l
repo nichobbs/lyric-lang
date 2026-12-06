@@ -6046,7 +6046,8 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         // primitive array differs from what the slot holds.
         case JArray(el) -> match el {
           case JRef(_) -> ()
-          case _ -> {
+          // A typed primitive array read from the `Object` slot of a generic record's field: the slot holds the array itself.
+          case _ -> if not isObjectJvm(layoutTy) {
             fail(c, "an array field of a generic record read at another layout")
             return
           }
@@ -6063,6 +6064,15 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     maskIfByte(c, layoutTy)
   } else {
     emitGetfieldMasked(c, info.cls, f.name, layoutTy)
+    match exprJvmTy(c, e) {
+      case Some(JArray(el)) -> match el {
+        case JRef(_) -> ()
+        case _ -> if isObjectJvm(layoutTy) {
+          emit(c, LCheckcast(className = typeDescriptor(JArray(elem = el))))
+        }
+      }
+      case _ -> ()
+    }
   }
 }
 
