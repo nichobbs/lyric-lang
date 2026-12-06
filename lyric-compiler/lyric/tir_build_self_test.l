@@ -24,6 +24,8 @@ import Lyric.Tir.Build
 import Lyric.Tir.Verify
 import Lyric.Tir.Walk
 import Msil.Bridge as Mb
+import Jvm.Bridge as Jb
+import Jvm.AutoFfi as Jaf
 
 func checkNumbered(src: in String): CheckResult {
   check(renumberNodeIds(parse(src).file).file)
@@ -4948,6 +4950,65 @@ test "a for over an async generator's call builds, is typed by the yielded type 
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
 }
 
+func buildFirstFnJvm(src: in String): FnBuilt {
+  val file = renumberNodeIds(parse(src).file).file
+  val noPkgs: List[ImportedPackage] = newList()
+  val iter: Map[String, ExternIterInfo] = newMap()
+  val rs = Jb.jvmIterResolver(Jb.newJvmHostIterIndex(Jaf.buildAutoFfiCtx()))
+  val cr = checkWithImportedPackagesExternIter(file, noPkgs, false, iter, rs)
+  val env = newBuildEnv(newTyConvCtx(cr.symbols))
+  var body: Option[TExpr] = None
+  var found = false
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> if not found { found = true; body = buildFnBody(env, decl, cr.symbols) }
+      case _ -> ()
+    }
+  }
+  FnBuilt(env = env, body = body, diagnostics = cr.diagnostics.count, symbols = cr.symbols)
+}
+
+func jvmHostStringHead(): String {
+  "package App\nextern type JSystem = \"java.lang.System\"\n"
+}
+
+func builtCleanly(st: in FnBuilt, what: in String): Unit {
+  assertEqualInt(st.diagnostics, 0, what + ": checks clean")
+  assertTrue(
+    st.env.errors.count == 0,
+    what + ": " + (if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  )
+  assertTrue(st.body.isSome(), what + ": the body builds")
+}
+
+test "an unchecked host String result is the nullable the coalesce wants, and the coalesce has its default's type (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\") ?? \"d\"\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a coalesce of an unchecked host String")
+}
+
+test "an unchecked host String result is a String where an operator wants one (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\") + \"y\"\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a concatenation with an unchecked host String")
+}
+
+test "a member call on an unchecked host String result is typed through the String (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\").length\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a member of an unchecked host String")
+}
+
+test "an unchecked host String result takes a String built-in method (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\").trim()\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a String built-in off an unchecked host String")
+}
+
 func names(a: in String, b: in String): List[String] {
   val r: List[String] = newList()
   r.add(a)
@@ -4973,4 +5034,10 @@ test "a carried clause's text is renamed to the member's parameter names, all at
     "a string literal is text and stays"
   )
   assertEqual(renameIdentsInText("kk > k1", names("k", "z"), names("by", "w")), "kk > k1", "only whole identifiers")
+}
+
+test "a length read off a host byte array local stays an array read, not a String's (D1155)" {
+  val src = "package App\nextern type JBais = \"java.io.ByteArrayInputStream\"\nfunc f(b: in slice[Byte]): Int {\n  val fis = JBais.new(b)\n  var chunk = fis.readNBytes(8)\n  while chunk.length > 0 {\n    chunk = fis.readNBytes(8)\n  }\n  0\n}\n"
+  val st = buildFirstFnJvm(src)
+  builtCleanly(st, "a host byte array's length")
 }
