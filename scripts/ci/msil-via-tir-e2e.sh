@@ -172,6 +172,23 @@ check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2
 check_fallbacks asyncifaces 'msaved\nm4,m5\nexit 0\n' 'an async function'
 # operators on Byte (D1143).
 check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
+# `for` over a host collection (the IEnumerable protocol with disposal), with break, continue and return (D1146); the `@externTarget` stubs are the AST path's own.
+check_fallbacks hostiter '12\n4\nalpha\nnone\nexit 0\n' 'no body'
+# `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
+check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
+# host `byte[]` results and arguments as `slice[Byte]` (D1147).
+check_fixture hostconv "4 of 4" 'aGVsbG8=\n131\nexit 0\n'
+# `requires:` and `ensures:` on async functions (D1148): the last call violates a precondition.
+check_fixture asynccontracts "3 of 3" '5\n10\n0\nexit 134\n'
+# `mapKeys` and `mapValues` (the instances over the host's key and value views, D1149).
+check_fallbacks mapviews '3\n321\na;b;c;\nexit 0\n' 'no TIR body'
+# `a ?? b` over a nullable host string, and the slice builtins with operands on the evaluation stack (D1160).
+check_fixture coalesce "2 of 2" 'none\ntrue\nexit 0\n'
+check_fixture slicepending "4 of 4" '326\n1013\n26\nexit 0\n'
+# the `Unit` payload of a generic case bound by a pattern (D1161).
+check_fixture unitpayload "4 of 4" 'ok\nbad!\nexit 0\n'
+# `NativePtr[T]` is a `native int` (D1162).
+check_fixture nativeptr "5 of 5" 'true\nexit 0\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'
