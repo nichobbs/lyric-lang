@@ -3257,12 +3257,6 @@ pub func pipeCheckFront(
       importedNames.add(Str.joinList(".", imp.path.segments))
     }
   }
-  if Environment.getVarOrDefault("LYRIC_DEBUG_V0002", "") == "1" {
-    Console.error(
-      "V0002 debug: imports=" + toString(importedNames.count) + " ifaces=" + Str.joinList(",", mapKeys(opts.depDefaults.ifaces)) +
-        " metas=" + toString(importedMetasOfBytes(importedNames, opts.depDefaults.ifaces).count)
-    )
-  }
   val mcRes = checkFileWithImportsAndExtra(
     checked,
     importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
