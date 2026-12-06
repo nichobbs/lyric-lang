@@ -933,7 +933,12 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         } else if host.args.count == 0 {
           env.hostTy(host.name)
         } else {
-          None
+          // A generic host class (`ConcurrentDictionary`2` over its arguments) is `object` where the AST lowering holds a value
+          // of it, its type arguments erased (D1166); a host struct keeps its own type and has none here.
+          match env.hostTy(host.name) {
+            case Some(MClassRef(_, _)) -> Some(value = MObject)
+            case _ -> None
+          }
         }
       }
     }

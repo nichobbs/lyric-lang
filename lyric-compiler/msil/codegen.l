@@ -31518,6 +31518,23 @@ func externStubViaTirMsil(
   }
 }
 
+/// Emits the body of the stub `stub`: the call of the host member its target names, or, when the target resolves to no member
+/// of any loaded reference assembly, a body that throws on call (the AST front half does the same, so a program that declares
+/// and never calls the stub still builds, #1041).
+func emitExternStubBody(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn], stub: in ExternStub): Bool {
+  match resolveExternTarget(stub.target, stub.hint) {
+    case None -> {
+      val msg = "FFI extern '" + stub.target + "' on '" + stub.name +
+        "' could not be resolved to a method on any loaded reference assembly; check the @externTarget annotation."
+      insns.add(MLdStr(token = ctxInternUs(cctx.lctx, msg)))
+      insns.add(MNewobj(ctorToken = cctx.tokExceptionCtor))
+      insns.add(MThrow)
+      true
+    }
+    case Some(r) -> emitExternStubResolved(cctx, fctx, insns, stub, r)
+  }
+}
+
 /// Emits the body of the stub `stub` over the resolved host member `r`.
 func emitExternStubResolved(
   cctx: in CodegenCtx,
@@ -38838,6 +38855,45 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
   }
 }
 
+/// The signature of an instance of a generic `@externTarget` function as its callers see it: what the AST lowering declares for a
+/// stub (`stub.defParamTys`, the typed delegate of a function-typed parameter, the pointee of an `out` or `inout` one, as the AST
+/// lowering registers a by-reference parameter) and the result `stub.retTy`.  The method header makes the pointees managed pointers
+/// (`instHeaderParamsMsil`).
+func externInstanceHeaderMsil(
+  env: in TirLower.TirLowerEnv, fn: in TFnDecl, stub: in ExternStub
+): Result[TirLower.TirSig, String] {
+  val ps: List[MsilType] = newList()
+  var i = 0
+  for p in fn.params {
+    if stub.byref[i] {
+      match TirLower.msilTyOf(env, p.local.ty) {
+        case Some(t) -> ps.add(t)
+        case None -> return Err(error = "an out or inout parameter with no MSIL type")
+      }
+    } else {
+      match p.local.ty {
+        case TFunc(_, _, _) -> ps.add(stub.paramTypes[i])
+        case _ -> ps.add(stub.defParamTys[i])
+      }
+    }
+    i = i + 1
+  }
+  Ok(value = TirLower.TirSig(params = ps, ret = stub.retTy))
+}
+
+/// The body of the instance `c`, an `@externTarget` stub (D1166): the host call `emitExternStubBody` emits.
+func externInstanceBodyMsil(
+  cctx: in CodegenCtx, c: in TirInstCand, stub: in ExternStub
+): Result[TirLower.TirBody, TirLower.TirFallback] {
+  val fctx = makeFuncCtxMsil(c.home, c.home + ".__TirInstances", c.name, c.fn.params.count, stub.retTy)
+  val insns: List[MInsn] = newList()
+  if emitExternStubBody(cctx, fctx, insns, stub) {
+    Ok(value = TirLower.TirBody(insns = insns, locals = fctx.locals))
+  } else {
+    Err(error = TirLower.TirFallback(sym = c.fn.sym, reason = "an extern stub that emitted no body"))
+  }
+}
+
 /// A `Tir.Mono` instance of a generic function that may be emitted from TIR alone (docs/70 phase 4c, D975): its home
 /// package, its method name and the signature the TIR types give it.
 record TirInstCand {
@@ -38846,6 +38902,24 @@ record TirInstCand {
   key: String
   name: String
   sig: TirLower.TirSig
+  stub: Option[ExternStub]
+}
+
+/// The parameter types of the method header of the instance `c`: its signature's, with a managed pointer for each by-reference
+/// parameter of a stub.
+func instHeaderParamsMsil(c: in TirInstCand): List[MsilType] {
+  match c.stub {
+    case None -> c.sig.params
+    case Some(stub) -> {
+      val ps: List[MsilType] = newList()
+      var i = 0
+      while i < c.sig.params.count {
+        ps.add(if stub.byref[i] { MByRef(inner = c.sig.params[i]) } else { c.sig.params[i] })
+        i = i + 1
+      }
+      ps
+    }
+  }
 }
 
 /// `s` with every character that is not a letter, digit or `_` replaced by `_`.
@@ -38931,6 +39005,28 @@ pub func tirInstancesMsil(
           match mapGet(keyed, k) {
             case None -> ()
             case Some(f) -> {
+              if f.externTarget != "" {
+                // An instance of a generic `@externTarget` function: its header is the one the AST lowering gives a wrapper
+                // and its body the host call, emitted from the stub its TIR types describe (D1166).
+                match externStubOfTirMsil(cctx, env, f, k) {
+                  case Err(sWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + sWhy)
+                  case Ok(stub) -> match externInstanceHeaderMsil(env, f, stub) {
+                    case Err(hWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + hWhy)
+                    case Ok(hdr) -> cands.add(
+                      TirInstCand(
+                        fn = f,
+                        home = home,
+                        key = k,
+                        name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
+                        sig = hdr,
+                        stub = Some(value = stub)
+                      )
+                    )
+                  }
+                }
+                ord = ord + 1
+                continue
+              }
               val why = TirLower.tirInstanceHeaderProblem(env, f)
               if why != "" {
                 census.fallbacks.add("instance " + k + ": " + why)
@@ -38949,7 +39045,8 @@ pub func tirInstancesMsil(
                     home = home,
                     key = k,
                     name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
-                    sig = TirLower.TirSig(params = ps, ret = ret)
+                    sig = TirLower.TirSig(params = ps, ret = ret),
+                    stub = None
                   )
                 )
               }
@@ -38992,7 +39089,7 @@ pub func tirInstancesMsil(
     for c in alive {
       match mapGet(envs, c.home) {
         case None -> ()
-        case Some(env) -> match TirLower.lowerTirFunctionAs(env, c.fn, c.sig, false) {
+        case Some(env) -> match (match c.stub { case Some(stub) -> externInstanceBodyMsil(cctx, c, stub); case None -> TirLower.lowerTirFunctionAs(env, c.fn, c.sig, false) }) {
           case Ok(b) -> {
             next.add(c)
             bodies.add(b)
@@ -39049,7 +39146,7 @@ pub func tirInstancesMsil(
         MFunc(
           flags = 0x0016,
           name = c.name,
-          params = c.sig.params,
+          params = instHeaderParamsMsil(c),
           ret = c.sig.ret,
           insns = b.insns,
           maxStack = computeMaxStackMsil(b.insns),
