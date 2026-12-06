@@ -119,13 +119,6 @@ record MsilTirBundle {
   byHome: Map[String, List[TFnDecl]]
 }
 
-/// Whether a release build's contract policy (book chapter 17, section 17.4: `ensures:` and the `requires:` of non-`pub`
-/// functions are not checked) applies to `file`.  `Tir.Contracts` knows only on and off, so the functions of such a package that
-/// have clauses stay on the AST lowering, which applies the policy (D1167; the JVM does the same, D1123).
-func releaseElides(file: in SourceFile): Bool {
-  hasReleaseElide(file.fileAnnotations) and not isProofRequired(file.fileAnnotations)
-}
-
 /// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
 /// build's contract policy applies to it in `releaseElided`) as the bundle's units.
 func msilBundleTir(
@@ -737,7 +730,7 @@ pub func compileToMsilWithVersion(
     val wrap: Map[String, Bool] = newMap()
     wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
     val rel: Map[String, Bool] = newMap()
-    rel.add(singleFileTirOut[0].pkg.name, releaseElides(file))
+    rel.add(singleFileTirOut[0].pkg.name, releaseElides(file.fileAnnotations))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
     val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, rel, declaredNames, contractsEnabled, singleDeps)
@@ -1755,7 +1748,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirBuilds.add(perPkgTir[tbi][0])
       projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(liftedFiles[tbi].packageDecl.path.segments))
       projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
-      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi]))
+      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
     }
     tbi = tbi + 1
   }

@@ -29409,9 +29409,16 @@ func emitGenericExternMember(
         var mk = 0
         while mk < marshalBclIdx.count {
           val lyIdx = if isInstance { marshalBclIdx[mk] + 1 } else { marshalBclIdx[mk] }
+          val pointee = marshalPointee[mk]
+          // A BCL `out` of an erased value type writes `default(object)`, null, for a miss (a missing key of
+          // `TryGetValue`): there is no boxed value to unbox, so the caller's slot keeps its value (#9789).
+          val writtenL = if isValueType(pointee) { freshLabelMsil(fctx) } else { 0 - 1 }
+          if writtenL >= 0 {
+            insns.add(MLdloc(slot = marshalTmp[mk]))
+            insns.add(MBrFalse(label = writtenL))
+          }
           insns.add(MLdarg(slot = lyIdx))         // the byref pointer
           insns.add(MLdloc(slot = marshalTmp[mk]))  // the object the BCL wrote
-          val pointee = marshalPointee[mk]
           if isValueType(pointee) {
             insns.add(MUnboxAny(typeToken = boxTypeRef(cctx, pointee)))
           } else {
@@ -29421,6 +29428,9 @@ func emitGenericExternMember(
             }
           }
           insns.add(MStind(ty = pointee))
+          if writtenL >= 0 {
+            insns.add(MLabel(id = writtenL))
+          }
           mk = mk + 1
         }
         if resIdx >= 0 {
