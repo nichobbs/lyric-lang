@@ -30,6 +30,9 @@ record HCtx {
   /// Whether an `await` needs an empty stack (the state machines of the MSIL and native backends); a backend that awaits
   /// in place (the JVM) only needs a `try` expression to start on an empty stack.
   awaits: Bool
+  /// Whether a `return` inside an operand needs an empty stack (the MSIL backend: a `ret` or a branch to the epilogue
+  /// with operands of the enclosing expression on the stack is invalid IL).
+  returns: Bool
 }
 
 func firstHoistNodeId(): Int {
@@ -58,7 +61,8 @@ func hasAwait(c: in HCtx, e: in TExpr): Bool {
   val found: List[Bool] = newList()
   found.add(false)
   val awaits = c.awaits
-  val w = newWalker(pre = { x: TExpr -> awaitPre(x) }, post = { x: TExpr -> awaitPost(awaits, found, x) })
+  val returns = c.returns
+  val w = newWalker(pre = { x: TExpr -> awaitPre(x) }, post = { x: TExpr -> awaitPost(awaits, returns, found, x) })
   walkExpr(w, e)
   found[0]
 }
@@ -73,7 +77,7 @@ func awaitPre(x: in TExpr): Option[TExpr] {
   }
 }
 
-func awaitPost(awaits: in Bool, found: in List[Bool], x: in TExpr): TExpr {
+func awaitPost(awaits: in Bool, returns: in Bool, found: in List[Bool], x: in TExpr): TExpr {
   match x.kind {
     case XAwait(_) -> {
       if awaits {
@@ -87,6 +91,11 @@ func awaitPost(awaits: in Bool, found: in List[Bool], x: in TExpr): TExpr {
         match st.kind {
           case TsTry(_, _, _) -> {
             found[0] = true
+          }
+          case TsReturn(_) -> {
+            if returns {
+              found[0] = true
+            }
           }
           case _ -> ()
         }
@@ -433,42 +442,57 @@ func normStmt(c: in HCtx, acc: in List[TStmt], st: in TStmt): Unit {
 
 /// `d` with its body's awaits (and `try` expressions) on an empty stack, or only its `try` expressions when `awaits` is
 /// false.  A function with none is returned as it is.
-pub func hoistFn(d: in TFnDecl, nextNode: in List[Int], awaits: in Bool): TFnDecl {
+pub func hoistFn(d: in TFnDecl, nextNode: in List[Int], awaits: in Bool, returns: in Bool): TFnDecl {
   val body = match d.body { case Some(b) -> b; case None -> return d }
   val nl: List[Int] = newList()
   nl.add(firstHoistLocalId())
-  val c = HCtx(nextNode = nextNode, nextLocal = nl, awaits = awaits)
+  val c = HCtx(nextNode = nextNode, nextLocal = nl, awaits = awaits, returns = returns)
   if not hasAwait(c, body) {
     return d
   }
-  d.copy(body = Some(value = inBlock(c, body)))
+  // A body that is a block is normalised in place: wrapping it in a block of its own would add a level to every function
+  // that merely has an early `return`.
+  val nb = match body.kind {
+    case XBlock(_, _) -> {
+      val none: List[TStmt] = newList()
+      norm(c, none, body)
+    }
+    case _ -> inBlock(c, body)
+  }
+  d.copy(body = Some(value = nb))
 }
 
 /// `d` with its body's awaits on an empty stack.
 pub func hoistAwaitsFn(d: in TFnDecl, nextNode: in List[Int]): TFnDecl {
-  hoistFn(d, nextNode, true)
+  hoistFn(d, nextNode, true, false)
 }
 
 /// `bundle` with `hoistAwaitsFn` applied to every function of every package.
 pub func hoistAwaitsBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
-  hoistBundle(bundle, true)
+  hoistBundle(bundle, true, false)
+}
+
+/// `bundle` with every `await`, `try` expression and `return` evaluating on an empty stack: the MSIL backend, whose `ret` and
+/// branch to the epilogue are invalid IL with operands of the enclosing expression on the stack.
+pub func hoistAwaitsReturnsBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
+  hoistBundle(bundle, true, true)
 }
 
 /// `bundle` with only its `try` expressions on an empty stack: the JVM awaits in place.
 pub func hoistTriesBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
-  hoistBundle(bundle, false)
+  hoistBundle(bundle, false, false)
 }
 
-func hoistBundle(bundle: in List[PackageBuild], awaits: in Bool): List[PackageBuild] {
+func hoistBundle(bundle: in List[PackageBuild], awaits: in Bool, returns: in Bool): List[PackageBuild] {
   val res: List[PackageBuild] = newList()
   for pb in bundle {
     val nn: List[Int] = newList()
     nn.add(firstHoistNodeId())
     val fns: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
-      fns.add(hoistFn(f, nn, awaits))
+      fns.add(hoistFn(f, nn, awaits, returns))
     }
-    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> hoistAwaitsFn(f, nn) })
+    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> hoistFn(f, nn, true, returns) })
     res.add(
       PackageBuild(
         pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals),

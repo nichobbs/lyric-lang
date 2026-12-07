@@ -157,7 +157,7 @@ func msilBundleTir(
   val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
   val mono = pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
-  val pkgs = pipeHoistAwaitsTir(mono.pkgs)
+  val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
   val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
   var i = 0
