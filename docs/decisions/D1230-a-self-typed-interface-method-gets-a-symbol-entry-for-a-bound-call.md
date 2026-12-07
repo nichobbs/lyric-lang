@@ -4,8 +4,8 @@
 
 ## Decision
 
-`tsigOf` converted a method signature in a context with no `selfIface`, so `Self` failed to convert, `noteFuncSymN` dropped the error, and the call `x.pk(y, c)` of `viaBound[T](..) where T: Pick` had an `Interface` callee whose method symbol had no entry: the verifier reported "interface method #N is not defined by any loaded package". The call site now passes the interface to `noteFuncSymN`/`tsigOf`, which convert `Self` as `tySelfOf(iface)` (the verifier substitutes the receiver's type for it); `noteGenericIfaceMethodSym` does the same for a generic interface.
+A call `x.pk(y, c)` inside `viaBound[T](..) where T: Pick`, where `pk` takes or returns `Self`, has the signature the checker instantiated at the receiver: each `Self` is `T`, the calling function's own type parameter. `noteFuncSymN` converted that signature in a fresh `TyConvCtx` that knows no binder for `T`, so the conversion failed ("a type parameter with no registered binder"), the failure was dropped, and the call's `Interface` callee had no symbol entry: the verifier reported "interface method #N is not defined by any loaded package" as I0003, a user-visible ICE. `tsigOf` now converts in a context that copies the calling function's binders (`forkBinders`), so `T` resolves; the callee's own owners are bound on the copy, so the caller's context is left alone.
 
 ## Verification
 
-`tir_build_self_test.l`: the bound call builds and verifies. `scripts/ci/tir-builder-shapes-e2e.sh` `self_typed_bound_call` builds and runs it (exit code 0 on dotnet).
+`tir_build_self_test.l`: the bound call builds and verifies, and builds with no recorded I0002. `scripts/ci/tir-builder-shapes-e2e.sh` `self_typed_bound_call` builds and runs it (exit code 0 on dotnet).

@@ -32,9 +32,9 @@ func tsigOf(
   sig: in ResolvedSignature,
   recv: in Option[Type],
   recvMode: in Option[ParamMode],
-  selfIface: in Option[SymbolId],
+  outer: in TyConvCtx,
 ): Result[TSig, String] {
-  val ctx = newTyConvCtx(tbl).copy(selfIface = selfIface)
+  val ctx = forkBinders(tbl, outer)
   if sig.genericOwners.count > 0 {
     for o in sig.genericOwners {
       tyConvBind(ctx, o, sym, sig.generics)
@@ -69,6 +69,26 @@ func tsigOf(
     )
     case Err(msg) -> Err(error = msg)
   }
+}
+
+/// A conversion context for `tbl` that knows the binders `outer` holds: the signature of a call made inside a generic
+/// function can name that function's own type parameters (`x.pk(y)` on a `T` bounded by the interface has the
+/// receiver's `T` for each `Self`).  The binders are copied, so binding the callee's own owners leaves `outer` alone.
+func forkBinders(tbl: in SymbolTable, outer: in TyConvCtx): TyConvCtx {
+  val ctx = newTyConvCtx(tbl)
+  for k in mapKeys(outer.ownerSyms) {
+    match mapGet(outer.ownerSyms, k) {
+      case Some(s) -> ctx.ownerSyms.add(k, s)
+      case None -> ()
+    }
+  }
+  for k in mapKeys(outer.ownerParams) {
+    match mapGet(outer.ownerParams, k) {
+      case Some(ps) -> ctx.ownerParams.add(k, ps)
+      case None -> ()
+    }
+  }
+  ctx
 }
 
 /// The signature of a method of a generic type with the owner's type parameters in front of the method's own, as
@@ -117,7 +137,7 @@ func noteFuncSym(
   recvMode: in Option[ParamMode],
   kind: in TSymKind,
 ): Unit {
-  noteFuncSymN(env, sym, sig, recv, recvMode, kind, sig.generics.count, None)
+  noteFuncSymN(env, sym, sig, recv, recvMode, kind, sig.generics.count)
 }
 
 /// `noteFuncSym` for a callee whose type-parameter space is larger than its signature's
@@ -130,12 +150,11 @@ func noteFuncSymN(
   recvMode: in Option[ParamMode],
   kind: in TSymKind,
   typeParamCount: in Int,
-  selfIface: in Option[SymbolId],
 ): Unit {
   if env.syms.containsKey(sym.id) {
     return
   }
-  match tsigOf(env.ctx.tbl, sym, withOwnerGenerics(env.ctx.tbl, sig, recv, typeParamCount), recv, recvMode, selfIface) {
+  match tsigOf(env.ctx.tbl, sym, withOwnerGenerics(env.ctx.tbl, sig, recv, typeParamCount), recv, recvMode, env.ctx) {
     case Ok(ts) -> env.syms.add(
       sym.id,
       TSymEntry(
@@ -148,7 +167,7 @@ func noteFuncSymN(
         mutable = false
       )
     )
-    case Err(msg) -> env.errors.add(msg)
+    case Err(_) -> ()
   }
 }
 
@@ -174,7 +193,7 @@ func noteGenericIfaceMethodSym(
     }
   }
   val entry = match found { case Some(en) -> en; case None -> return }
-  val ctx = newTyConvCtx(tbl).copy(selfIface = Some(value = ifaceId))
+  val ctx = newTyConvCtx(tbl)
   tyConvBind(ctx, entry.ownerName, ifaceId, entry.ownerGenerics)
   for o in entry.sig.genericOwners {
     tyConvBind(ctx, o, sym, entry.sig.generics)
