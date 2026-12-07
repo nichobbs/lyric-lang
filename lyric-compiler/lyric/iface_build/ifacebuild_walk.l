@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
@@ -34,6 +34,7 @@ func visOf(v: in Option[Visibility]): IfVis {
 func isVisible(v: in IfVis): Bool {
   match v {
     case IfPrivate -> false
+    case IfHidden -> false
     case _ -> true
   }
 }
@@ -968,6 +969,91 @@ func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): M
   res
 }
 
+// ── Hidden exports (docs/70 §9.4) ────────────────────────────────────────────
+// The private functions a carried body reaches, transitively through the bodies that are carried: each is
+// a declaration of the interface with hidden visibility, and a generic one carries its own body (a consumer
+// specialises it like a `pub` generic).  A non-generic one has its signature only: the library's binary
+// has it.  Returns the bodies of the generic ones, by DefPath key.
+func addHiddenExports(
+  bc: in BuildCtx,
+  res: in CheckResult,
+  file: in SourceFile,
+  decls: in List[IfDecl],
+  bodies: in Map[String, IfBody],
+  fileLevel: in VerificationLevel,
+): Map[String, IfBody] {
+  val pkg = bc.pkg
+  val tbl = res.symbols
+  val priv: Map[String, Item] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IFunc(fd) -> if not isSome(it.visibility) and not isSome(fd.visibility) and indexOfDot(fd.name) < 0 and isSome(fd.body) {
+        if not annotationNamed(fd.annotations, "externTarget") {
+          priv.add(defPathKey(funcDefPath(pkg, fd.name, fd.params)), it)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  val hidden: Map[String, Bool] = newMap()
+  val made: Map[String, IfBody] = newMap()
+  var frontier: List[String] = newList()
+  for bk in mapKeys(bodies) {
+    match mapGet(bodies, bk) {
+      case Some(b) -> {
+        for ck in calleeKeysOfBody(tbl, b.body) {
+          frontier.add(ck)
+        }
+      }
+      case None -> ()
+    }
+  }
+  var rounds = 0
+  while frontier.count > 0 and rounds < 64 {
+    rounds = rounds + 1
+    val fresh: Map[String, Bool] = newMap()
+    for k in frontier {
+      if priv.containsKey(k) and not hidden.containsKey(k) and not fresh.containsKey(k) {
+        fresh.add(k, true)
+      }
+    }
+    val next: List[String] = newList()
+    if fresh.count > 0 {
+      for k in mapKeys(fresh) {
+        hidden.add(k, true)
+      }
+      val built = recordableBodies(tbl.interner, buildHiddenBodies(newTyConvCtx(tbl), tbl, file, fresh))
+      for bk in mapKeys(built) {
+        match mapGet(built, bk) {
+          case Some(b) -> {
+            made.add(bk, b)
+            for ck in calleeKeysOfBody(tbl, b.body) {
+              next.add(ck)
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+    frontier = next
+  }
+  for k in mapKeys(hidden) {
+    match mapGet(priv, k) {
+      case Some(it) -> addVisibleItem(bc, decls, it, IfHidden, fileLevel)
+      case None -> ()
+    }
+  }
+  // A private protected type is named by public signatures (the one kind a `pub` signature may name
+  // without being `pub`): it is a hidden declaration, so its name resolves for a consumer.
+  for it in file.items {
+    match it.kind {
+      case IProtected(_) -> if not isSome(it.visibility) { addVisibleItem(bc, decls, it, IfHidden, fileLevel) }
+      case _ -> ()
+    }
+  }
+  made
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 /// The interface of the checked package `res`: its declarations, re-exports
 /// and header.  `builtAgainst` and `targets` are what the build knows (the
@@ -998,6 +1084,13 @@ pub func buildIface(
     res.symbols.interner,
     buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
   )
+  val hidden = addHiddenExports(bc, res, file, decls, bodies, fileLevel)
+  for hk in mapKeys(hidden) {
+    match mapGet(hidden, hk) {
+      case Some(hb) -> bodies.add(hk, hb)
+      case None -> ()
+    }
+  }
   val withExtras: List[IfDecl] = newList()
   val attrs = attrsByKey(pkg, file)
   var position = 0

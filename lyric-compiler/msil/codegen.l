@@ -38255,6 +38255,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           boxInt = boxTypeRef(cctx, MInt),
           boxLong = boxTypeRef(cctx, MLong),
           boxChar = boxTypeRef(cctx, MChar),
+          boxUInt = boxTypeRefUnsignedMsil(cctx, MInt),
+          boxULong = boxTypeRefUnsignedMsil(cctx, MLong),
           invariantCulture = cctx.tokInvariantCulture,
           doubleToStringInv = cctx.tokDoubleToStringInv,
           singleToStringInv = cctx.tokSingleToStringInv,
