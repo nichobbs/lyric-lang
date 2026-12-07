@@ -104,6 +104,10 @@ pub record TirTokens {
   stringGetChars: Int = 0
   indexOorCtor: Int = 0
   surrogateIndexMsg: String = ""
+  /// The constructor of `OverflowException(string)` and the message of a `toChar` outside the BMP scalar range, which the
+  /// checked narrowing to `Char` throws (D-progress-1006).
+  overflowCtor: Int = 0
+  toCharRangeMsg: String = ""
   /// The TypeSpec tokens of `T[]` for the element types of a slice array, in the order of `arraySpecIndex`.
   arraySpecs: List[Int]
   /// The enumerator protocol of a `for` over a host collection (D1146): `castclass IEnumerable`, `IEnumerable.GetEnumerator`,
@@ -2068,6 +2072,69 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   false
 }
 
+/// `.toChar()` on a numeric receiver, as the AST lowering does it (`emitCheckedToCharMsil`): a `Byte` or `Char` is always a valid
+/// BMP scalar; an `Int`, `Long` or `Double` (a `Float` is widened to a `Double` first) is range-checked (a `Double` truncated toward
+/// zero, NaN failing) and then surrogate-checked, throwing `OverflowException`.  The receiver is on the stack.
+func lowerToChar(c: in LCtx, recv: in String): Unit {
+  if recv == "Byte" or recv == "Char" {
+    emit(c, MConvU2)
+    return
+  }
+  if c.env.tokens.overflowCtor == 0 {
+    fail(c, "the builtin " + recv + ".toChar")
+    return
+  }
+  val msg = c.env.internString(c.env.tokens.toCharRangeMsg)
+  val ok = freshLabel(c)
+  val failWide = freshLabel(c)
+  val failInt = freshLabel(c)
+  val wide = recv == "Long" or recv == "Double" or recv == "Float"
+  if recv == "Float" {
+    emit(c, MConvR8)
+  }
+  if recv == "Long" {
+    emit(c, MDup)
+    emit(c, MLdcI8(v = 65535i64))
+    emit(c, MCgt_Un)
+    emit(c, MBrTrue(label = failWide))
+    emit(c, MConvI4)
+  } else if recv == "Double" or recv == "Float" {
+    emit(c, MDup)
+    emit(c, MLdcR8(v = 0.0 - 1.0))
+    emit(c, MCgt)
+    emit(c, MBrFalse(label = failWide))
+    emit(c, MDup)
+    emit(c, MLdcR8(v = 65536.0))
+    emit(c, MClt)
+    emit(c, MBrFalse(label = failWide))
+    emit(c, MConvI4)
+  } else {
+    emit(c, MDup)
+    emit(c, MLdcI4(v = 65535))
+    emit(c, MCgt_Un)
+    emit(c, MBrTrue(label = failInt))
+  }
+  emit(c, MDup)
+  emit(c, MLdcI4(v = 55296))
+  emit(c, MSub)
+  emit(c, MLdcI4(v = 2048))
+  emit(c, MClt_Un)
+  emit(c, MBrTrue(label = failInt))
+  emit(c, MConvU2)
+  emit(c, MBr(label = ok))
+  if wide {
+    emit(c, MLabel(id = failWide))
+    emit(c, MLdStr(token = msg))
+    emit(c, MNewobj(ctorToken = c.env.tokens.overflowCtor))
+    emit(c, MThrow)
+  }
+  emit(c, MLabel(id = failInt))
+  emit(c, MLdStr(token = msg))
+  emit(c, MNewobj(ctorToken = c.env.tokens.overflowCtor))
+  emit(c, MThrow)
+  emit(c, MLabel(id = ok))
+}
+
 func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
   if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) or lowerSliceBuiltin(c, name, vals) {
     return
@@ -2088,6 +2155,11 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   // A `Byte` is the unsigned value in an `int32` on the stack, so widening to `Int` is the value as it is.
   if name == "Byte.toInt" and vals.count == 1 {
     lowerExpr(c, vals[0])
+    return
+  }
+  if vals.count == 1 and Str.endsWith(name, ".toChar") {
+    lowerExpr(c, vals[0])
+    lowerToChar(c, Str.substring(name, 0, name.length - 7))
     return
   }
   if name == "slice.length" and vals.count == 1 {
