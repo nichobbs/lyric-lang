@@ -224,6 +224,8 @@ check_fixture tuples "8 of 8" 'zero:a\n7b\n42\n7\n-1\ntrue\nfalse\ntrue\nnone\nt
 check_fixture hostmembers "8 of 8" 'true\nfalse\nA\n2147483647\n3.141592653589793\n100\n200\n200\n'
 # An interface and an enum of another package (D993): `HttpClient` and `HttpMethod` as parameters and results.
 check_fixture kinds "3 of 3" 'get\n'
+# An `impl` method whose interface signature mentions `Self` has the AST lowering's erased descriptor (D1221).
+check_fixture selfimpl "3 of 3" '3\n1\n4\n'
 # Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.

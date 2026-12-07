@@ -56,6 +56,7 @@ family() {
     -e 's/^(toString of|an operator on|an argument of|a receiver of|a field value of|a collection element of|a binding of|an operator on) .*$/\1 <T>/' \
     -e 's/^(a literal of type|a result of type|a local of type|a parameter of type) .*$/\1 <T>/' \
     -e 's/^(an interface method with the key) .*$/\1 <K>/' \
+    -e 's/^(its descriptor differs from the AST lowering.s) \(.*$/\1/' \
     -e 's/^(a call through a generic interface).*$/\1/'
 }
 
