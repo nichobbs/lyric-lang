@@ -307,6 +307,9 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
   }
+  if isDigits(ty) {
+    return Some(value = "V" + ty)
+  }
   if Str.endsWith(ty, "?") {
     return match astTypeKey(Str.substring(ty, 0, ty.length - 1), qualified) {
       case Some(k) -> Some(value = "Nullable_" + k)
@@ -340,6 +343,22 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
       }
     }
   }
+}
+
+/// `s` is a non-empty run of decimal digits: a value type argument (`first[3, Int]`).
+func isDigits(s: in String): Bool {
+  if s.length == 0 {
+    return false
+  }
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if ch < '0' or ch > '9' {
+      return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 /// `Lyric.Mono`'s key of `array[N, T]`: `Arr` and the length as a value argument (`V2`), `_`, the element's key.  The length
@@ -1252,6 +1271,58 @@ func isObjectJvm(t: in JvmType): Bool {
   }
 }
 
+func isArrayListJvmTy(t: in JvmType): Bool {
+  match t {
+    case JRef(cls) -> cls == "java/util/ArrayList"
+    case _ -> false
+  }
+}
+
+/// An element type the package's `__lyricArrToList_*` / `__lyricListToArr_*` helpers exist for (`primitiveArrayHelperElems`).
+func isPrimArrayElem(el: in JvmType): Bool {
+  match el {
+    case JInt -> true
+    case JLong -> true
+    case JFloat -> true
+    case JDouble -> true
+    case JBoolean -> true
+    case JByte -> true
+    case JChar -> true
+    case JShort -> true
+    case _ -> false
+  }
+}
+
+/// The primitive array of element `el` on the stack as a fresh `ArrayList` of its boxed elements, through the package's helper.
+func emitPrimArrayToList(c: in LCtx, el: in JvmType): Unit {
+  val name = "__lyricArrToList_" + typeDescriptor(el)
+  markHelper(c, name)
+  emit(
+    c,
+    LInvokestatic(
+      owner = dottedToPath(c.env.pkg),
+      name = name,
+      params = [JArray(elem = el)],
+      ret = JRef(className = "java/util/ArrayList")
+    )
+  )
+}
+
+/// The `ArrayList` of boxed elements on the stack as a fresh primitive array of element `el`, through the package's helper.
+func emitListToPrimArray(c: in LCtx, el: in JvmType): Unit {
+  val name = "__lyricListToArr_" + typeDescriptor(el)
+  markHelper(c, name)
+  emit(
+    c,
+    LInvokestatic(
+      owner = dottedToPath(c.env.pkg),
+      name = name,
+      params = [JRef(className = "java/util/ArrayList")],
+      ret = JArray(elem = el)
+    )
+  )
+}
+
 /// A value of JVM type `from` where `to` is wanted: a reference passed where a class is wanted is cast to it (the
 /// types the nodes carry say the cast holds), a primitive must already be the same primitive.
 func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
@@ -1269,6 +1340,19 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
   }
   if typeDescriptor(from) == typeDescriptor(to) {
     return
+  }
+  // A typed primitive array crossing into or out of the `ArrayList` of a generic record's `array[N, T]` field is converted, as the AST
+  // lowering's `emitPrimArrayToListJvm` / `emitListToPrimArrayJvm` have it (#8041).
+  match (from, to) {
+    case (JArray(el), JRef(cls)) -> if cls == "java/util/ArrayList" and isPrimArrayElem(el) {
+      emitPrimArrayToList(c, el)
+      return
+    }
+    case (JRef(cls), JArray(el)) -> if cls == "java/util/ArrayList" and isPrimArrayElem(el) {
+      emitListToPrimArray(c, el)
+      return
+    }
+    case _ -> ()
   }
   // A reference array where an `Object[]` is wanted: JVM arrays are covariant, so a `String[]` is one.  The other way round (an
   // `Object[]` slice where a `String[]` is wanted) needs a copy into an array of that class, which stays with the host conversions.
@@ -6250,7 +6334,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         case JArray(el) -> match el {
           case JRef(_) -> ()
           // A typed primitive array read from the `Object` slot of a generic record's field: the slot holds the array itself.
-          case _ -> if not isObjectJvm(layoutTy) {
+          case _ -> if not isObjectJvm(layoutTy) and not (isArrayListJvmTy(layoutTy) and isPrimArrayElem(el)) {
             fail(c, "an array field of a generic record read at another layout")
             return
           }
@@ -6272,6 +6356,10 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         case JRef(_) -> ()
         case _ -> if isObjectJvm(layoutTy) {
           emit(c, LCheckcast(className = typeDescriptor(JArray(elem = el))))
+        } else if isArrayListJvmTy(layoutTy) and isPrimArrayElem(el) {
+          // A generic record's `array[N, T]` field is an `ArrayList`; read at a primitive element it is a fresh typed array, as the
+          // AST lowering's `emitListToPrimArrayJvm` has it (#8041).
+          emitListToPrimArray(c, el)
         }
       }
       case _ -> ()
