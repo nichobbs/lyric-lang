@@ -316,9 +316,6 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
   }
-  if isDigits(ty) {
-    return Some(value = "V" + ty)
-  }
   if Str.endsWith(ty, "?") {
     return match astTypeKey(Str.substring(ty, 0, ty.length - 1), qualified) {
       case Some(k) -> Some(value = "Nullable_" + k)
@@ -352,22 +349,6 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
       }
     }
   }
-}
-
-/// `s` is a non-empty run of decimal digits: a value type argument (`first[3, Int]`).
-func isDigits(s: in String): Bool {
-  if s.length == 0 {
-    return false
-  }
-  var i = 0
-  while i < s.length {
-    val ch = s[i]
-    if ch < '0' or ch > '9' {
-      return false
-    }
-    i = i + 1
-  }
-  true
 }
 
 /// `Lyric.Mono`'s key of `array[N, T]`: `Arr` and the length as a value argument (`V2`), `_`, the element's key.  The length
@@ -4970,6 +4951,10 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
         fail(c, "an array index of type " + showTy(c.env, idx.ty))
         return
       }
+      if isListLayoutArrayField(c, recv) {
+        fail(c, "an element of a generic record's array field passed by reference")
+        return
+      }
       val form: Option[(JvmType, Bool)] = match (how, primArrayElemOf(recv.ty)) {
         case (IkArray, Some(el)) -> if typeDescriptor(el) == typeDescriptor(placeTy) {
           Some(value = (JArray(elem = el), false))
@@ -6367,6 +6352,38 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
 }
 
 func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
+  lowerFieldWith(c, e, recv, f, false)
+}
+
+/// A field read whose type is a typed primitive array but whose class layout is the `ArrayList` of a generic record's `array[N, T]`
+/// (D1199): reading it yields a fresh array, so an element written through the read is not seen by the record.
+func isListLayoutArrayField(c: in LCtx, e: in TExpr): Bool {
+  match e.kind {
+    case XField(recv, f) -> match primArrayElemOf(e.ty) {
+      case None -> false
+      case Some(_) -> match recv.ty {
+        case TNamed(sym, _) -> match recordClassOf(c.env, sym) {
+          case None -> false
+          case Some(cls) -> match c.env.lookups.layout(cls) {
+            case None -> false
+            case Some(fields) -> f.index >=
+              0 and
+              f.index <
+                fields.count and
+              isArrayListJvmTy(
+                fields[f.index].ty
+              )
+          }
+        }
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
+/// `lowerField`; with `rawList` an `ArrayList` layout field is left as the list it is, for an element write to go through.
+func lowerFieldWith(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef, rawList: in Bool): Unit {
   val opq = opaqueOf(c, recv.ty)
   val isOpq = match opq { case Some(_) -> true; case None -> false }
   val info = match opq {
@@ -6408,7 +6425,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         case JRef(_) -> ()
         case _ -> if isObjectJvm(layoutTy) {
           emit(c, LCheckcast(className = typeDescriptor(JArray(elem = el))))
-        } else if isArrayListJvmTy(layoutTy) and isPrimArrayElem(el) {
+        } else if isArrayListJvmTy(layoutTy) and isPrimArrayElem(el) and not rawList {
           // A generic record's `array[N, T]` field is an `ArrayList`; read at a primitive element it is a fresh typed array, as the
           // AST lowering's `emitListToPrimArrayJvm` has it (#8041).
           emitListToPrimArray(c, el)
@@ -7211,6 +7228,10 @@ func spillValue(c: in LCtx, v: in TExpr): TExpr {
 func lowerArrayCompound(
   c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
 ): Unit {
+  if isListLayoutArrayField(c, recv) {
+    fail(c, "a compound assignment to an element of a generic record's array field")
+    return
+  }
   if not isArrayIndexTy(idx.ty) {
     fail(c, "an array index of type " + showTy(c.env, idx.ty))
     return
@@ -7456,6 +7477,18 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
           if not isArrayIndexTy(idx.ty) {
             fail(c, "an array index of type " + showTy(c.env, idx.ty))
+            return
+          }
+          if isListLayoutArrayField(c, recv) {
+            // The record's field is an `ArrayList` of boxed elements: the element is set in the list, which the record holds.
+            match recv.kind {
+              case XField(fr, ff) -> lowerFieldWith(c, recv, fr, ff, true)
+              case _ -> fail(c, "an element write through an array field")
+            }
+            lowerArrayIndex(c, recv.ty, idx)
+            lowerBoxed(c, value)
+            listCall(c, "set", [JInt, objectJvm()], objectJvm())
+            emit(c, LPop)
             return
           }
           lowerExpr(c, recv)
