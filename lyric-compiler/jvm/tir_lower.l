@@ -4403,6 +4403,21 @@ func isScalarStringOperand(t: in Ty): Bool {
   }
 }
 
+/// A named type whose values are class instances compared by their `equals` (a record, union or option), not a distinct or range
+/// wrapper and not an enum (compared by identity above).
+func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(_) -> false
+      case None -> match jvmTyOf(c.env, t) {
+        case Some(JRef(_)) -> not isEnumTy(c, t)
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
@@ -4456,6 +4471,16 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       return
     }
     case (TExtern(_), TExtern(_), IoNeq) -> {
+      lowerHostEquality(c, vals, true)
+      return
+    }
+    // A record, union or option is compared by value through the same helper (Lyric `==` is value equality on every reference
+    // type, as the AST lowering has it); a distinct or range type is a wrapper this does not compare.
+    case (TNamed(_, _), TNamed(_, _), IoEq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
+      lowerHostEquality(c, vals, false)
+      return
+    }
+    case (TNamed(_, _), TNamed(_, _), IoNeq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
       lowerHostEquality(c, vals, true)
       return
     }
@@ -6915,7 +6940,37 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
-    case _ -> fail(c, "a conversion")
+    // The JVM erases type arguments, so a value used at the same generic type with other type arguments is the same value (docs/01
+    // 2.11); a function value that never returns is one at any result type.
+    case CvCovariant -> lowerExpr(c, inner)
+    case CvNeverFn -> lowerExpr(c, inner)
+    case _ -> fail(c, "a conversion of kind " + convKindName(kind))
+  }
+}
+
+func convKindName(k: in ConvKind): String {
+  match k {
+    case CvWiden(_) -> "CvWiden"
+    case CvWrapDistinct(_) -> "CvWrapDistinct"
+    case CvUnwrapDistinct(_) -> "CvUnwrapDistinct"
+    case CvRangeCheck -> "CvRangeCheck"
+    case CvUnrefine -> "CvUnrefine"
+    case CvUpcast(_) -> "CvUpcast"
+    case CvBoxToHost(_) -> "CvBoxToHost"
+    case CvFromHost -> "CvFromHost"
+    case CvToSlice -> "CvToSlice"
+    case CvToList -> "CvToList"
+    case CvLiftNullable -> "CvLiftNullable"
+    case CvFromNever -> "CvFromNever"
+    case CvCovariant -> "CvCovariant"
+    case CvCallback -> "CvCallback"
+    case CvClosureAsPointer -> "CvClosureAsPointer"
+    case CvLongToNat -> "CvLongToNat"
+    case CvNeverFn -> "CvNeverFn"
+    case CvUserdataSlot -> "CvUserdataSlot"
+    case CvReinterpret -> "CvReinterpret"
+    case CvErase -> "CvErase"
+    case CvUnerase -> "CvUnerase"
   }
 }
 

@@ -230,6 +230,8 @@ check_fixture kinds "3 of 3" 'get\n'
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
 check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
+# `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
+check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
 check_fixture generics_nested "4 of 4" '7\nx\n'
 # A call on the concrete type of an `impl` member whose defaults differ from its interface's, across packages (D1040): the
@@ -243,6 +245,8 @@ diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
+# The covariant and Never-function conversions are the same value on the JVM (D1198).
+check_fixture convs "8 of 8" 'hello 3\nhello 4\nerr bad\nnot called\n'
 # An instance of a generic function at an array type is found under the AST lowering's `ArrV2_Int` spelling (D1150).
 check_fixture arrayinst "3 of 3" '1\n'
 # A pattern binding of type `Never` (`Err(..)?` or `None?` as a statement, a tuple element) reads nothing (D1196).
