@@ -175,6 +175,8 @@ check_fixture propagate_operand_nested "5 of 5" 'sum=7/7\nbad x\n11\nbad x\nexit
 check_fixture tochar "7 of 7" 'A\nB\nC\nD\n55295\nE\n233\nexit 134\n'
 # `UInt` and `ULong`: literals past the sign bit, the unsigned orderings and division, the checked `+`, `-` and `*`; the last call carries (docs/70 phase 4c part 10).
 check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3000000000\n18000000000000000000\na=3000000000\nexit 134\n'
+# Distinct and range subtypes: `from` (a range violation throws), the unwrap and `tryFrom` (docs/70 phase 4c part 10); the last call violates the range.
+check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [0, 150]\n10\nexit 134\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
@@ -305,3 +307,6 @@ check_fallbacks generators '6\n1\n2\n3\n4\n0\n20\n40\n60\na\nbb\nccc\n1\n2\nguar
 check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
 # Loop `invariant:` clauses (D1212): `Tir.Loops` lowers them to asserts, so a function with one no longer falls back; the last call violates one.
 check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215); the fixed arrays stay on the AST path
+# until the MSIL lowering covers them, so the check is the AST path's output.
+check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'a parameter of type'
