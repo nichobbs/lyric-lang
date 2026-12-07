@@ -17,6 +17,7 @@ import Lyric.Resolve.{renumberNodeIds}
 import Lyric.Symbols
 import Lyric.Iface
 import Lyric.IfaceBuild
+import Lyric.Tir
 import Lyric.Tir.Build as TirBuild
 import Lyric.TypeChecker
 
@@ -673,4 +674,86 @@ test "a carried body's entries close over the types it names, their fields and t
   assertTrue(shapeKeys.contains("P::Shape"), "the union the body names")
   assertTrue(shapeKeys.contains("P::Shape::Circle"), "its payload case")
   assertTrue(shapeKeys.contains("P::Shape::Dot"), "its nullary case")
+}
+
+test "a generic member of a non-generic impl is not carried: the interface declares no method for it (D1227)" {
+  val src = "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Plain {\n  n: Int\n}\n\nimpl Sized for Plain {\n  func size(self: in Plain): Int {\n    self.n\n  }\n}\n"
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(i) -> {
+        for d in i.decls {
+          if ifKindCode(d.kind) == ifKindCode(IfKMethod) and Str.contains(defPathKey(d.path), "Sized") and not Str.startsWith(defPathKey(d.path), "P::Sized::") {
+            assertFalse(isSome(d.body), "a member of a non-generic impl carries no body")
+          }
+        }
+      }
+      case Err(e) -> assertTrue(false, "decode: " + e)
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+test "a member's signature is renumbered to its own symbol: owner parameters first, then its own (D1226)" {
+  val src = "package P\n\npub record Box[T] {\n  value: T\n  func pairWith[U](self: in Box[T], other: in U): (T, U) {\n    (self.value, other)\n  }\n}\n\npub union Opt[T] {\n  case Some(v: T)\n  case Nope\n  func orElse(self: in Opt[T], d: in T): T {\n    d\n  }\n}\n"
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          var seen = 0
+          for d in i.decls {
+            val key = defPathKey(d.path)
+            if Str.startsWith(key, "P::Box::pairWith(") or Str.startsWith(key, "P::Opt::orElse(") {
+              seen = seen + 1
+              match TirBuild.readCarriedBody(dep, cache, key, it) {
+                case Some(cb) -> {
+                  // every type parameter in the signature is owned by the member's own symbol
+                  for p in cb.fn.params {
+                    assertFalse(tyMentionsOtherOwner(p.local.ty, cb.fn.sym), key + " parameter " + p.local.name + " is renumbered")
+                  }
+                  assertFalse(tyMentionsOtherOwner(cb.fn.ret, cb.fn.sym), key + " result is renumbered")
+                  if Str.startsWith(key, "P::Box::pairWith(") {
+                    match cb.fn.params[1].local.ty {
+                      case TParam(o, idx) -> assertEqualInt(idx, 1, "the member's own parameter follows the owner's")
+                      case _ -> assertTrue(false, "other is a type parameter")
+                    }
+                  }
+                }
+                case None -> assertTrue(false, key + " is readable")
+              }
+            }
+          }
+          assertEqualInt(seen, 2, "both members are declared")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+func tyMentionsOtherOwner(t: in Ty, owner: in SymbolId): Bool {
+  match t {
+    case TParam(o, _) -> o.id != owner.id
+    case TNamed(_, args) -> {
+      for a in args {
+        if tyMentionsOtherOwner(a, owner) {
+          return true
+        }
+      }
+      false
+    }
+    case TTuple(xs) -> {
+      for x in xs {
+        if tyMentionsOtherOwner(x, owner) {
+          return true
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
 }

@@ -131,9 +131,13 @@ func entryNamedSyms(en: in TSymEntry, acc: in List[SymbolId]): Unit {
 /// match a union without the declaring package.  A symbol the builder already noted keeps its entry.  The
 /// entries go into `env.syms`, which `recordBody` reads.
 func closeBodyEntries(
-  env: in BuildEnv, tbl: in SymbolTable, typeIdx: in List[TypeIndex], body: in TExpr
+  env: in BuildEnv, tbl: in SymbolTable, typeIdx: in List[TypeIndex], fd: in TFnDecl, body: in TExpr
 ): Unit {
   val pending: List[SymbolId] = newList()
+  for p in fd.params {
+    tyNamedSyms(p.local.ty, pending)
+  }
+  tyNamedSyms(fd.ret, pending)
   val w = newWalker(
     { e: TExpr ->
       tyNamedSyms(e.ty, pending)
@@ -243,7 +247,7 @@ func recordBody(
   match fd.body {
     case Some(b) -> match defPathKeyOf(tbl.interner, fd.sym) {
       case Some(key) -> {
-        closeBodyEntries(env, tbl, typeIdx, b)
+        closeBodyEntries(env, tbl, typeIdx, fd, b)
         val locals: List[Int] = newList()
         for p in fd.params {
           locals.add(p.local.id.id)
@@ -267,9 +271,9 @@ func recordBody(
 
 /// The body of every member with a body of a generic type, and every generic member of any type, of `file`
 /// (methods of a generic record, union or protected type, and members of a generic `impl`, docs/70 §9.4; a
-/// generic member of a non-generic `impl` is not here, the interface declares no method for it).  Keyed by the member's DefPath, which
-/// is the key of its method declaration in the interface; a member the interface does not declare is
-/// ignored by the caller.
+/// generic member of a non-generic `impl` is not here, the interface declares no method for it).  Keyed by
+/// the member's DefPath, which is the key of its method declaration in the interface; a member the
+/// interface does not declare is ignored by the caller.
 pub func buildMemberBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfBody] {
   val acc: Map[String, IfBody] = newMap()
   val typeIdx: List[TypeIndex] = newList()

@@ -221,6 +221,10 @@ pub func readCarriedBody(
             val ownerPath = parentPath(d.path)
             val owner: Option[OwnerInfo] = if isMember { ownerInfoOf(i, ownerPath) } else { None }
             val ownerTps: List[TTypeParam] = match owner { case Some(o) -> o.tps; case None -> newList() }
+            // A member whose owner the interface does not declare cannot be numbered or given a receiver.
+            if isMember and not isSome(owner) {
+              return None
+            }
             val implicitRecv = isMember and b.paramLocals.count == ps.count + 1
             if b.paramLocals.count != ps.count and not implicitRecv {
               return None

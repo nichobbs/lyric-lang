@@ -1104,6 +1104,7 @@ pub func buildIface(
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
   val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
   val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
+  // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
   for mk in mapKeys(memberBodies) {
     match mapGet(memberBodies, mk) {
       case Some(mb) -> if not allBodies.containsKey(mk) { allBodies.add(mk, mb) }
