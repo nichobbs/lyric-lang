@@ -1096,11 +1096,15 @@ record LibApp {
 }
 
 func libAndApp(appSrc: in String): LibApp {
+  libAndAppOf("package Lib\npub func ident[T](x: T): T = x\npub func twice[T](x: T): (T, T) = (ident(x), x)\n", appSrc)
+}
+
+func libAndAppOf(libSrc: in String, appSrc: in String): LibApp {
   val interner = newDefPathInterner()
   val noIter: Map[String, ExternIterInfo] = newMap()
   val noResolvers: List[ExternIterResolver] = newList()
   val noPkgs: List[ImportedPackage] = newList()
-  val libFile = renumberNodeIds(parse("package Lib\npub func ident[T](x: T): T = x\npub func twice[T](x: T): (T, T) = (ident(x), x)\n").file).file
+  val libFile = renumberNodeIds(parse(libSrc).file).file
   val libCr = checkWithImportedPackagesForTargetIterShared(
     libFile,
     noPkgs,
@@ -1181,4 +1185,25 @@ test "a provider is asked once for a generic it has no body for" {
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), provide)
   assertEqualInt(r.instances.count, 0, "no instance")
   assertEqualInt(asked.count, 1, "asked once for ident")
+}
+
+test "a member of a generic record of a restored package is specialised from its carried body, the record from its entries (D1230)" {
+  val both = libAndAppOf(
+    "package Lib\npub record Box[T] {\n  v: T\n  func get(self: in Box[T]): T { self.v }\n}\n",
+    "package App\nimport Lib\nfunc fetch(b: in Box[Int]): Int { b.get() }\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val plain = monoBundle(both.interner, appOnly)
+  assertTrue(plain.unresolved.count > 0, "without a provider the call stays generic")
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), providerFrom(both.pbs[0]))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  var member = false
+  for i in r.instances {
+    if (match defPathKeyOf(both.interner, i.inst) { case Some(k) -> k; case None -> "?" }).startsWith("Lib::Box::get[Int]") {
+      member = true
+    }
+  }
+  assertTrue(member, "the method instance")
+  assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
 }
