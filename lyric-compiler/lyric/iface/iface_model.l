@@ -252,6 +252,17 @@ pub func noAttrs(position: in Int): IfAttrs {
   notCarriedAttrs().copy(carried = true, position = position)
 }
 
+/// A function's body as typed TIR (format version 10, docs/70 §9.2, §9.4): what a consumer specialises a
+/// generic from.  The body reads each parameter as `XLocal` of the parameter's position
+/// (`paramLocals`, as `IfContracts` does) and every other local it declares as the next number in the
+/// order the writer met it.  `entries` are the declarations the body names, so the consumer finds them
+/// without the declaring package's source.  A decoded body has `paramLocals` `0, 1, 2, ...`.
+pub record IfBody {
+  paramLocals: List[Int]
+  body: TExpr
+  entries: List[TSymEntry]
+}
+
 /// One declaration of the package's interface.
 ///
 /// A function (`IfDFunc`) also carries its own verification level, proof status and contract (docs/70
@@ -266,6 +277,9 @@ pub record IfDecl {
   proof: IfProof = IfPNone
   contracts: Option[IfContracts] = None
   attrs: IfAttrs = notCarriedAttrs()
+  /// A carried body (format 10): a generic function the package exports.  None when the declaration has
+  /// none or the producer could not record it.
+  body: Option[IfBody] = None
 }
 
 /// A package interface.  `reexports` lists the packages the package re-exports

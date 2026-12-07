@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildPackageContracts, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
@@ -948,6 +948,26 @@ func withAttrs(d: in IfDecl, attrs: in Map[String, IfAttrs], position: in Int): 
   d.copy(attrs = a.copy(position = position))
 }
 
+// The bodies the codec can write: a body that names a symbol with no DefPath, or reads a local no
+// declaration introduces, is left out (the interface then carries none for the function) rather than
+// failing the write of the whole interface.
+func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): Map[String, IfBody] {
+  val res: Map[String, IfBody] = newMap()
+  for k in mapKeys(bodies) {
+    match mapGet(bodies, k) {
+      case Some(b) -> {
+        val w = newIfaceWriter()
+        putBody(w, it, b)
+        if w.err.length == 0 {
+          res.add(k, b)
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 /// The interface of the checked package `res`: its declarations, re-exports
 /// and header.  `builtAgainst` and `targets` are what the build knows (the
@@ -974,11 +994,16 @@ pub func buildIface(
     return Err(error = bc.errs)
   }
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
+  val bodies = recordableBodies(
+    res.symbols.interner,
+    buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  )
   val withExtras: List[IfDecl] = newList()
   val attrs = attrsByKey(pkg, file)
   var position = 0
   for d in decls {
-    withExtras.add(withAttrs(withFuncExtras(d, contracts, ifVerifOf(fileLevel)), attrs, position))
+    val full = withAttrs(withFuncExtras(d, contracts, ifVerifOf(fileLevel)), attrs, position)
+    withExtras.add(full.copy(body = mapGet(bodies, defPathKey(d.path))))
     position = position + 1
   }
   val anns: List[String] = newList()

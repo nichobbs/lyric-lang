@@ -287,6 +287,8 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
       var packages = 0
       var matching = 0
       var onlyContract = 0
+      var genericFns = 0
+      var carriedBodies = 0
       var onlyIface = 0
       for entry in found {
         val interner = newDefPathInterner()
@@ -302,6 +304,20 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
             }
             case Some(contract) -> {
               val built = itemsOfIface(iface, interner, externNames)
+              for d in iface.decls {
+                match d.detail {
+                  case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count > 0 and ifKindCode(d.kind) == ifKindCode(IfKFunc) {
+                    genericFns = genericFns + 1
+                    match d.body {
+                      case Some(_) -> {
+                        carriedBodies = carriedBodies + 1
+                      }
+                      case None -> if verbose { Console.println("  ? no body: " + defPathKey(d.path)) }
+                    }
+                  }
+                  case _ -> ()
+                }
+              }
               val line = censusOf(
                 contractShapesOf(contract),
                 ifaceShapesOf(built.items),
@@ -348,7 +364,11 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
         }
       }
       Console.println(
-        "census: " + toString(matching) + " of " + toString(packages) + " packages match (" + toString(onlyContract) +
+        "census: " + toString(matching) + " of " + toString(packages) + " packages match, " + toString(carriedBodies) +
+          " of " +
+          toString(genericFns) +
+          " exported generic functions carry a body (" +
+          toString(onlyContract) +
           " declarations only in the contract, " +
           toString(onlyIface) +
           " only in the interface)"
