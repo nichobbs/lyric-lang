@@ -138,13 +138,7 @@ func closeBodyEntries(
     tyNamedSyms(p.local.ty, pending)
   }
   tyNamedSyms(fd.ret, pending)
-  val w = newWalker(
-    { e: TExpr ->
-      tyNamedSyms(e.ty, pending)
-      None
-    },
-    { e: TExpr -> e }
-  )
+  val w = newWalker({ e: TExpr -> tyNamedSyms(e.ty, pending); None }, { e: TExpr -> e })
   val _ = walkExpr(w, body)
   for k in mapKeys(env.syms) {
     match mapGet(env.syms, k) {

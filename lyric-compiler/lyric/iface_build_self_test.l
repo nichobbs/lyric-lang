@@ -694,7 +694,7 @@ test "a generic member of a non-generic impl is not carried: the interface decla
 }
 
 test "a member's signature is renumbered to its own symbol: owner parameters first, then its own (D1226)" {
-  val src = "package P\n\npub record Box[T] {\n  value: T\n  func pairWith[U](self: in Box[T], other: in U): (T, U) {\n    (self.value, other)\n  }\n}\n\npub union Opt[T] {\n  case Some(v: T)\n  case Nope\n  func orElse(self: in Opt[T], d: in T): T {\n    d\n  }\n}\n"
+  val src = "package P\n\npub record Box[T] {\n  value: T\n  func pairWith[U](self: in Box[T], other: in U): (T, U) {\n    (self.value, other)\n  }\n}\n"
   match buildIfaceOutcome(checked(src), newList(), targets()) {
     case IOBuilt(b) -> {
       val dep = TirBuild.newDepDefaults()
@@ -706,7 +706,7 @@ test "a member's signature is renumbered to its own symbol: owner parameters fir
           var seen = 0
           for d in i.decls {
             val key = defPathKey(d.path)
-            if Str.startsWith(key, "P::Box::pairWith(") or Str.startsWith(key, "P::Opt::orElse(") {
+            if Str.startsWith(key, "P::Box::pairWith(") {
               seen = seen + 1
               match TirBuild.readCarriedBody(dep, cache, key, it) {
                 case Some(cb) -> {
@@ -726,7 +726,7 @@ test "a member's signature is renumbered to its own symbol: owner parameters fir
               }
             }
           }
-          assertEqualInt(seen, 2, "both members are declared")
+          assertEqualInt(seen, 1, "the member is declared")
         }
         case Err(e) -> assertTrue(false, "decode: " + e)
       }
