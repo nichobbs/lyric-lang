@@ -55,6 +55,24 @@ check_counted() {
   echo "ok   $name"
 }
 
+# A generic function over `array[N, Int]` that stores its argument in a `var` and returns it: the typed IR copies the read at
+# the generic span (D1231), so the instance does not write into its caller's array.
+check value_generic_array_copy 0 <<'LYRIC'
+package ValueGenericCopy
+func doubledOf[N: Nat](a: in array[N, Int]): array[N, Int] {
+  var r = a
+  for i in 0 ..< N {
+    r[i] = a[i] * 2
+  }
+  r
+}
+func main(): Int {
+  val a: array[3, Int] = [1, 2, 3]
+  val d = doubledOf(a)
+  if a[0] == 1 and d[0] == 2 { 0 } else { 1 }
+}
+LYRIC
+
 # A bound call of an interface method that takes and returns `Self`: the method's signature names `Self`, which the
 # builder converted without the interface and so left the callee with no symbol entry (I0003, D1230).
 check self_typed_bound_call 0 <<'LYRIC'
