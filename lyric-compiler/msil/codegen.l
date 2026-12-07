@@ -49176,6 +49176,46 @@ func emitAutoFfiCallMsil(
 // §12. Package codegen — main entry point.
 // ─────────────────────────────────────────────────────────────────────────────
 // Determine whether a function is the program entry point.
+/// A top-level function that is not `pub` and that a carried body may call from another assembly: every function is emitted
+/// `Public | Static` under its normal name already, so the marker is all a hidden export adds (docs/70 section 9.4).  Not marked:
+/// `main`, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
+func markHiddenExportMsil(decl: in FunctionDecl, f: in MFunc): MFunc {
+  val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
+  if isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 {
+    return f
+  }
+  MFunc(
+    flags = f.flags,
+    name = f.name,
+    params = f.params,
+    ret = f.ret,
+    insns = f.insns,
+    maxStack = f.maxStack,
+    locals = f.locals,
+    paramNames = f.paramNames,
+    isHidden = true
+  )
+}
+
+/// `<package>.LyricHiddenAttribute`: a public class deriving `System.Attribute` with a no-argument constructor, the marker of the
+/// hidden exports of the package.
+func lyricHiddenAttributeMsil(cctx: in CodegenCtx, pkgName: in String): MRecord {
+  val tr = ffiTypeRefInMsil(cctx, "System", "Attribute", "System.Runtime")
+  val noPs: List[MsilType] = newList()
+  val ctorRow = ctxAddMemberRef(cctx.lctx, tr, ".ctor", "attribute_ctor", buildInstanceMethodSig(noPs, MVoid))
+  MRecord(
+    className = pkgName + ".LyricHiddenAttribute",
+    namespace = pkgName,
+    baseClass = "System.Attribute",
+    fields = newList(),
+    methods = newList(),
+    useDefaultCtor = true,
+    generics = newList(),
+    extendsToken = tdrTypeRef(tr),
+    baseCtorToken = 0x0A000000 + ctorRow
+  )
+}
+
 func isMainFuncMsil(decl: in FunctionDecl): Bool {
   decl.name == "main" and decl.params.count == 0
 }
@@ -50810,7 +50850,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             )
           }
         } else {
-          fns.add(tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName)))
+          fns.add(markHiddenExportMsil(decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))))
         }
         if isMainFuncMsil(decl) {
           hasMain = true
@@ -51279,6 +51319,17 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
       }
     }
     i = i + 1
+  }
+
+  // The `[LyricHidden]` attribute class precedes the functions it marks (D1205).
+  var anyHidden = false
+  for hf in fns {
+    if hf.isHidden {
+      anyHidden = true
+    }
+  }
+  if anyHidden {
+    items.add(MPRecord(lyricHiddenAttributeMsil(cctx, pkgName)))
   }
 
   // Emit the host class: functions + static fields (IConst/IVal).
