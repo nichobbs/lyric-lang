@@ -8,6 +8,8 @@ interface Svc {
   func viaBareArg(s: in String): String
   func viaTwo(a: in Int, b: in Int): Int
   func pair(a: in Int, b: in Int): Int
+  func base(): Int
+  func viaZero(): Int
 }
 
 record Impl {
@@ -27,6 +29,12 @@ impl Svc for Impl {
   func pair(a: in Int, b: in Int): Int {
     return a * 10 + b
   }
+  func base(): Int {
+    return 100
+  }
+  func viaZero(): Int {
+    base() + 1
+  }
 }
 
 func main(): Unit {
@@ -34,4 +42,5 @@ func main(): Unit {
   val s: Svc = i
   println(s.viaBareArg("ab"))
   println(s.viaTwo(2, 3))
+  println(s.viaZero())
 }
