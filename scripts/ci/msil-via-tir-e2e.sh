@@ -143,6 +143,8 @@ check_fixture xunions "5 of 5" 'abc is not digits\n300 outside 0..255\n1\n2\n0\n
 check_fixture options "11 of 11" '5\n0\n3\n0\nn3\nnone\nok 3\nerr bad x\nerr bad y\nunit ok\nno\n2\n9\nexit 0\n'
 # A `?` after another operand returns with that operand on the stack: the hoist pass binds the operands ahead of it, so the function lowers (D972, D1169).
 check_fixture propagate_operand "4 of 4" '14\nbad x\nexit 0\n'
+# A `return` in an `if` branch or `match` arm operand, a `?` in an interpolation part and in an element assignment (D1169).
+check_fixture propagate_operand_nested "8 of 8" '3\n100\n14\nbad x\nbad x\nsum=7/7\nbad x\n11\nbad x\nexit 0\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
