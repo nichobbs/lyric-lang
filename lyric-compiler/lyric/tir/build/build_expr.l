@@ -10310,7 +10310,8 @@ func buildMethodCall(
         site.sig.recvMode
       },
       if isEntry { TSkEntry } else if isSome(ifaceSym) { TSkInterfaceMethod } else { TSkFunc },
-      inst.tyArgs.count
+      inst.tyArgs.count,
+      ifaceSym
     )
   }
   Some(value = withPrelude(env, e, stmts, mkExpr(e, ty, XCall(callee = callee, args = all))))

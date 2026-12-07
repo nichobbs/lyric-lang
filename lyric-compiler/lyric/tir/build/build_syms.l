@@ -32,8 +32,9 @@ func tsigOf(
   sig: in ResolvedSignature,
   recv: in Option[Type],
   recvMode: in Option[ParamMode],
+  selfIface: in Option[SymbolId],
 ): Result[TSig, String] {
-  val ctx = newTyConvCtx(tbl)
+  val ctx = newTyConvCtx(tbl).copy(selfIface = selfIface)
   if sig.genericOwners.count > 0 {
     for o in sig.genericOwners {
       tyConvBind(ctx, o, sym, sig.generics)
@@ -116,7 +117,7 @@ func noteFuncSym(
   recvMode: in Option[ParamMode],
   kind: in TSymKind,
 ): Unit {
-  noteFuncSymN(env, sym, sig, recv, recvMode, kind, sig.generics.count)
+  noteFuncSymN(env, sym, sig, recv, recvMode, kind, sig.generics.count, None)
 }
 
 /// `noteFuncSym` for a callee whose type-parameter space is larger than its signature's
@@ -129,11 +130,12 @@ func noteFuncSymN(
   recvMode: in Option[ParamMode],
   kind: in TSymKind,
   typeParamCount: in Int,
+  selfIface: in Option[SymbolId],
 ): Unit {
   if env.syms.containsKey(sym.id) {
     return
   }
-  match tsigOf(env.ctx.tbl, sym, withOwnerGenerics(env.ctx.tbl, sig, recv, typeParamCount), recv, recvMode) {
+  match tsigOf(env.ctx.tbl, sym, withOwnerGenerics(env.ctx.tbl, sig, recv, typeParamCount), recv, recvMode, selfIface) {
     case Ok(ts) -> env.syms.add(
       sym.id,
       TSymEntry(
@@ -172,7 +174,7 @@ func noteGenericIfaceMethodSym(
     }
   }
   val entry = match found { case Some(en) -> en; case None -> return }
-  val ctx = newTyConvCtx(tbl)
+  val ctx = newTyConvCtx(tbl).copy(selfIface = Some(value = ifaceId))
   tyConvBind(ctx, entry.ownerName, ifaceId, entry.ownerGenerics)
   for o in entry.sig.genericOwners {
     tyConvBind(ctx, o, sym, entry.sig.generics)
