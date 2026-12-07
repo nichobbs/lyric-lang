@@ -32,11 +32,14 @@ pub union IfVerif {
 }
 
 /// How far a declaration is visible: `pub` and `internal` cross a package
-/// boundary, an undecorated one does not.
+/// boundary, an undecorated one does not.  A hidden export (docs/70 §9.4) is a private declaration a
+/// carried body reaches: it is in the interface with its DefPath, and the resolver never binds a name in
+/// consumer source to it.
 pub union IfVis {
   case IfPrivate
   case IfInternal
   case IfPublic
+  case IfHidden
 }
 
 /// What a declaration is.  A member of a type (a union or enum case, a
@@ -327,6 +330,7 @@ pub func ifVisCode(v: in IfVis): Int {
     case IfPrivate -> 0
     case IfInternal -> 1
     case IfPublic -> 2
+    case IfHidden -> 3
   }
 }
 
@@ -335,6 +339,7 @@ pub func ifVisOfCode(c: in Int): Option[IfVis] {
     case 0 -> Some(value = IfPrivate)
     case 1 -> Some(value = IfInternal)
     case 2 -> Some(value = IfPublic)
+    case 3 -> Some(value = IfHidden)
     case _ -> None
   }
 }
@@ -344,6 +349,7 @@ pub func ifVisName(v: in IfVis): String {
     case IfPrivate -> "private"
     case IfInternal -> "internal"
     case IfPublic -> "pub"
+    case IfHidden -> "hidden"
   }
 }
 
