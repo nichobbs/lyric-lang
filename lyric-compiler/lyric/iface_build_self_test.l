@@ -555,3 +555,42 @@ test "a chain of private callees deeper than the cap is T0223, never a silent tr
     case _ -> assertTrue(false, "the chain is refused")
   }
 }
+
+test "a method of a generic record carries its body, read with its receiver and owner parameters (D1226)" {
+  val src = "package P\n\npub record Box[T] {\n  value: T\n  func get(self: in Box[T]): T {\n    self.value\n  }\n  func pairWith[U](self: in Box[T], other: in U): (T, U) {\n    (self.value, other)\n  }\n}\n\npub protected type Cell[T] {\n  var item: T\n  func peek(): T {\n    item\n  }\n}\n"
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          var seen = 0
+          for d in i.decls {
+            val key = defPathKey(d.path)
+            val isMethod = Str.startsWith(key, "P::Box::get(") or Str.startsWith(key, "P::Box::pairWith(") or Str.startsWith(key, "P::Cell::peek(")
+            if isMethod {
+              seen = seen + 1
+              match TirBuild.readCarriedBody(dep, cache, key, it) {
+                case Some(cb) -> {
+                  assertTrue(isSome(cb.fn.body), key + " has a body")
+                  val own = if Str.startsWith(key, "P::Box::pairWith(") then 1 else 0
+                  assertEqualInt(cb.fn.ownerParamCount, 1, key + " owner parameters")
+                  assertEqualInt(cb.fn.typeParams.count, 1 + own, key + " type parameters")
+                  assertTrue(cb.fn.params.count >= 1, key + " has its receiver")
+                  assertEqual(cb.fn.params[0].local.name, "self", key + " receiver name")
+                }
+                case None -> assertTrue(false, key + " has a readable body")
+              }
+            }
+          }
+          assertEqualInt(seen, 3, "the three methods are declared")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}

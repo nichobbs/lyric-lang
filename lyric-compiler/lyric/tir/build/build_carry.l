@@ -164,9 +164,41 @@ pub record CarriedBody {
   entries: List[TSymEntry]
 }
 
+/// The type parameters of the type declared at `path`, or None when the interface declares no type there.
+func ownerTypeParams(i: in Iface, path: in DefPath): Option[List[TTypeParam]] {
+  val key = defPathKey(path)
+  for d in i.decls {
+    if defPathKey(d.path) == key {
+      match d.detail {
+        case IfDRecord(tps, _) -> return Some(value = tps)
+        case IfDType(tps) -> return Some(value = tps)
+        case _ -> ()
+      }
+    }
+  }
+  None
+}
+
+/// The DefPath of the declaration that nests `p`.
+func parentPath(p: in DefPath): DefPath {
+  val segs: List[String] = newList()
+  var k = 0
+  while k + 1 < p.segments.count {
+    segs.add(p.segments[k])
+    k = k + 1
+  }
+  DefPath(pkg = p.pkg, segments = segs)
+}
+
 /// The carried body of the function declared at the DefPath `key`, numbered with `it`, the consumer's
-/// interner.  None when no interface of the build carries one: the function has no body there, or is
-/// not a plain function (a method's implicit receiver is not recorded as a parameter).
+/// interner.  None when no interface of the build carries one: the function has no body there, or the body
+/// does not fit the declaration.
+///
+/// A member of a generic type is read as the builder makes it (D1226): the owner's type parameters first,
+/// then the member's own, all owned by the member's symbol with continuing indices (`ownerParamCount` marks
+/// the split), and a receiver the member does not declare is its first parameter, `self: in Owner[..]`.
+/// The interface's signature names the owner's parameters as the owner's own (`TParam(owner, i)`) and the
+/// member's from 0, so they are renumbered to the body's.
 pub func readCarriedBody(
   dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner
 ): Option[CarriedBody] {
@@ -176,31 +208,86 @@ pub func readCarriedBody(
       match d.detail {
         case IfDFunc(tps, ps, ret, isAsync, _, _, isGenerator) -> match d.body {
           case Some(b) -> {
-            if b.paramLocals.count != ps.count {
+            val isMember = match d.kind { case IfKMethod -> true; case _ -> false }
+            val ownerPath = parentPath(d.path)
+            val ownerTps: List[TTypeParam] = if isMember {
+              match ownerTypeParams(i, ownerPath) { case Some(x) -> x; case None -> newList() }
+            } else {
+              newList()
+            }
+            val implicitRecv = isMember and b.paramLocals.count == ps.count + 1
+            if b.paramLocals.count != ps.count and not implicitRecv {
               return None
             }
+            val sym = internDefPath(it, d.path)
+            val ownerSym = internDefPath(it, ownerPath)
+            val n = ownerTps.count
+            val ownerArgs: List[Ty] = newList()
+            val ownArgs: List[Ty] = newList()
+            var q = 0
+            while q < n {
+              ownerArgs.add(TParam(owner = sym, index = q))
+              q = q + 1
+            }
+            q = 0
+            while q < tps.count {
+              ownArgs.add(TParam(owner = sym, index = n + q))
+              q = q + 1
+            }
+            val renumber = { t: Ty ->
+              if n == 0 { t } else { substOwnerArgs(substOwnerArgs(t, sym, ownArgs), ownerSym, ownerArgs) }
+            }
             val params: List[TParamDecl] = newList()
+            var first = 0
+            if implicitRecv {
+              params.add(
+                TParamDecl(
+                  local = LocalDecl(
+                    id = LocalId(id = b.paramLocals[0]),
+                    name = "self",
+                    ty = TNamed(sym = ownerSym, args = ownerArgs),
+                    mutable = false
+                  ),
+                  mode = TMIn,
+                  dflt = None
+                )
+              )
+              first = 1
+            }
             var k = 0
             while k < ps.count {
               params.add(
                 TParamDecl(
-                  local = LocalDecl(id = LocalId(id = b.paramLocals[k]), name = ps[k].name, ty = ps[k].ty, mutable = false),
+                  local = LocalDecl(
+                    id = LocalId(id = b.paramLocals[first + k]),
+                    name = ps[k].name,
+                    ty = renumber(ps[k].ty),
+                    mutable = false
+                  ),
                   mode = ps[k].mode,
                   dflt = None
                 )
               )
               k = k + 1
             }
+            val allTps: List[TTypeParam] = newList()
+            for t in ownerTps {
+              allTps.add(t)
+            }
+            for t in tps {
+              allTps.add(t)
+            }
             val fn = TFnDecl(
-              sym = internDefPath(it, d.path),
-              typeParams = tps,
+              sym = sym,
+              typeParams = allTps,
               params = params,
-              ret = ret,
+              ret = renumber(ret),
               isAsync = isAsync,
               preconds = newList(),
               postconds = newList(),
               body = Some(value = b.body),
               span = noSourceSpan(),
+              ownerParamCount = n,
               isGenerator = isGenerator
             )
             return Some(value = CarriedBody(fn = fn, entries = b.entries))

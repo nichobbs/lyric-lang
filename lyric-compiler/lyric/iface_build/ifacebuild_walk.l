@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
@@ -1091,10 +1091,15 @@ pub func buildIface(
     return Err(error = bc.errs)
   }
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
-  val bodies = recordableBodies(
-    res.symbols.interner,
-    buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
-  )
+  val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
+  for mk in mapKeys(memberBodies) {
+    match mapGet(memberBodies, mk) {
+      case Some(mb) -> if not allBodies.containsKey(mk) { allBodies.add(mk, mb) }
+      case None -> ()
+    }
+  }
+  val bodies = recordableBodies(res.symbols.interner, allBodies)
   val hidden = addHiddenExports(bc, res, file, decls, bodies, fileLevel)
   if bc.errs.count > 0 {
     return Err(error = bc.errs)

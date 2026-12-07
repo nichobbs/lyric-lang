@@ -66,6 +66,59 @@ pub func calleeKeysOfBody(tbl: in SymbolTable, b: in TExpr): List[String] {
   acc
 }
 
+/// `fd`'s body as an `IfBody` under its DefPath key, when it has one and the key is not taken.  A member's
+/// implicit receiver is its first parameter, so its `paramLocals` has one more local than the interface's
+/// `IfDFunc.params` (which lists the parameters as written).
+func recordBody(acc: in Map[String, IfBody], env: in BuildEnv, tbl: in SymbolTable, fd: in TFnDecl): Unit {
+  match fd.body {
+    case Some(b) -> match defPathKeyOf(tbl.interner, fd.sym) {
+      case Some(key) -> {
+        val locals: List[Int] = newList()
+        for p in fd.params {
+          locals.add(p.local.id.id)
+        }
+        val entries: List[TSymEntry] = newList()
+        for sk in mapKeys(env.syms) {
+          match mapGet(env.syms, sk) {
+            case Some(en) -> entries.add(en)
+            case None -> ()
+          }
+        }
+        if not acc.containsKey(key) {
+          acc.add(key, IfBody(paramLocals = locals, body = b, entries = entries))
+        }
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+}
+
+/// The body of every member with a body of a generic type, and every generic member of any type, of `file`
+/// (methods of a generic record, union or protected type, docs/70 §9.4).  An `impl` member is not here: the
+/// interface declares no method for it yet.  Keyed by the member's DefPath, which
+/// is the key of its method declaration in the interface; a member the interface does not declare is
+/// ignored by the caller.
+pub func buildMemberBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfBody] {
+  val acc: Map[String, IfBody] = newMap()
+  val counter: List[Int] = newList()
+  counter.add(firstSynthNodeId())
+  val pkg = modulePathJoin(file.packageDecl.path.segments)
+  ctx.curPkg.clear()
+  ctx.curPkg.add(pkg)
+  for site in memberSites(ctx, tbl, file) {
+    if isSome(site.fn.body) and not isSome(site.implTarget) and not hasExternTargetAnnotation(site.fn.annotations) and
+      (site.owner.names.count > 0 or isSome(site.fn.generics)) {
+      val env = newBuildEnvSharing(ctx, counter)
+      match buildMember(env, tbl, pkg, site) {
+        case Some(fd) -> recordBody(acc, env, tbl, fd)
+        case None -> ()
+      }
+    }
+  }
+  acc
+}
+
 func buildBodiesWhere(
   ctx: in TyConvCtx,
   tbl: in SymbolTable,
@@ -89,28 +142,7 @@ func buildBodiesWhere(
           exported = exported + 1
           val env = newBuildEnvSharing(ctx, counter)
           match buildFnDecl(env, decl, tbl) {
-            case Some(fd) -> match fd.body {
-              case Some(b) -> match defPathKeyOf(tbl.interner, fd.sym) {
-                case Some(key) -> {
-                  val locals: List[Int] = newList()
-                  for p in fd.params {
-                    locals.add(p.local.id.id)
-                  }
-                  val entries: List[TSymEntry] = newList()
-                  for sk in mapKeys(env.syms) {
-                    match mapGet(env.syms, sk) {
-                      case Some(en) -> entries.add(en)
-                      case None -> ()
-                    }
-                  }
-                  if not acc.containsKey(key) {
-                    acc.add(key, IfBody(paramLocals = locals, body = b, entries = entries))
-                  }
-                }
-                case None -> ()
-              }
-              case None -> ()
-            }
+            case Some(fd) -> recordBody(acc, env, tbl, fd)
             case None -> ()
           }
         }
