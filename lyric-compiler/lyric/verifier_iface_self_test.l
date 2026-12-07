@@ -8,6 +8,7 @@ package Lyric.VerifierIfaceSelfTest
 import Std.Core
 import Std.Collections
 import Std.Testing
+import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Resolve.{renumberNodeIds}
 import Lyric.Symbols
@@ -15,7 +16,9 @@ import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.TypeChecker
 import Lyric.Verifier
-import Lyric.VerifierIface.{postconditionAssumed}
+import Lyric.VerifierIface.{postconditionAssumed, crossPackageDiagnostics, mergeCallDiagnostics, callerKeyOf}
+import Lyric.Tir
+import Lyric.ModeChecker.{VerificationLevel, VLProofRequired, VLRuntimeChecked}
 
 func libSource(): String {
   "@proof_required\npackage Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n  ensures: result == a - b\n{\n  a - b\n}\n\npub func plain(a: Int): Int {\n  a\n}\n"
@@ -223,4 +226,153 @@ test "V0001: a proof-required package imports nothing that offers it a callable 
     summaryHasErrorCode(proveCaller(offers, "import Lib", "func f(x: in Int): Int {\n  x\n}\n"), "V0001"),
     "an axiom function is offered"
   )
+}
+
+// ── Calls through the typed IR (D1185, D1178) ────────────────────────────────
+func builtBytes(src: in String): slice[Byte] {
+  val res = check(renumberNodeIds(parse(src).file).file)
+  val targets: List[String] = newList()
+  targets.add("dotnet")
+  match buildIface(res, newList(), targets) {
+    case Err(_) -> {
+      assertTrue(false, "the library builds an interface")
+      newList().toSlice()
+    }
+    case Ok(i) -> match encodeIface(i, res.symbols.interner) {
+      case Ok(bytes) -> bytes
+      case Err(e) -> {
+        assertTrue(false, e)
+        newList().toSlice()
+      }
+    }
+  }
+}
+
+func ifaceMap(bytes: in slice[Byte]): Map[String, slice[Byte]] {
+  val m: Map[String, slice[Byte]] = newMap()
+  m.add("Lib", bytes)
+  m
+}
+
+func keyWithPrefix(bytes: in slice[Byte], prefix: in String): String {
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(i) -> {
+      for d in i.decls {
+        val k = defPathKey(d.path)
+        if k.startsWith(prefix) {
+          return k
+        }
+      }
+      ""
+    }
+    case Err(_) -> ""
+  }
+}
+
+func atPos(file: in Int, line: in Int, col: in Int): Span {
+  val p = Position(offset = line * 100 + col, line = line, column = col, fileId = file)
+  Span(startPos = p, endPos = p)
+}
+
+/// A caller function `U::<name>` whose body is one call of the callee declared at `calleeKey` of package Lib.
+func callerOf(it: in DefPathInterner, name: in String, callee: Callee, at: in Span): TFnDecl {
+  val call = TExpr(id = NodeId(id = 1), ty = tyUnit(), span = at, kind = XCall(callee = callee, args = newList()))
+  TFnDecl(
+    sym = internDefPathKey(it, "U::" + name),
+    typeParams = newList(),
+    params = newList(),
+    ret = tyUnit(),
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = call),
+    span = at
+  )
+}
+
+func countCode(ds: in List[Diagnostic], code: in String): Int {
+  var n = 0
+  for d in ds {
+    if d.code == code {
+      n = n + 1
+    }
+  }
+  n
+}
+
+func levelsOf(keys: in List[String]): Map[String, VerificationLevel] {
+  val m: Map[String, VerificationLevel] = newMap()
+  for k in keys {
+    m.add(k, VLProofRequired)
+  }
+  m
+}
+
+test "a call through an interface method of a runtime-checked package is refused (V0002)" {
+  val bytes = builtBytes("package Lib\n\npub interface Shape {\n  func area(self: in Self): Int\n}\n")
+  val method = keyWithPrefix(bytes, "Lib::Shape::area(")
+  assertTrue(method != "", "the interface method is declared")
+  val it = newDefPathInterner()
+  val iface = internDefPathKey(it, "Lib::Shape")
+  val callee = Interface(iface = iface, ifaceArgs = newList(), method = internDefPathKey(it, method), typeArgs = newList())
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", callee, atPos(0, 4, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 1, "the dispatch is refused")
+  assertTrue(diags[0].message.contains("area"), "it names the method")
+}
+
+test "an interface that cannot be read is W0043 and its callee is not checked" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n")
+  val key = keyWithPrefix(bytes, "Lib::sub(")
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", Direct(sym = internDefPathKey(it, key), typeArgs = newList()), atPos(0, 4, 3)))
+  val broken = ifaceMap(bytes.slice(0, 3))
+  val diags = crossPackageDiagnostics(funcs, "U", it, broken, levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "W0043"), 1, "the unreadable interface is a warning")
+  assertEqualInt(countCode(diags, "V0002"), 0, "and nothing is judged against it")
+}
+
+test "the caller's level is its own: two overloads of one name are keyed apart (D1178)" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n")
+  val key = keyWithPrefix(bytes, "Lib::sub(")
+  val it = newDefPathInterner()
+  val callee = Direct(sym = internDefPathKey(it, key), typeArgs = newList())
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", callee, atPos(0, 4, 3)))
+  funcs.add(callerOf(it, "f(String)", callee, atPos(0, 9, 3)))
+  val only: List[String] = newList()
+  only.add("U::f(Int)")
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(only), VLRuntimeChecked)
+  assertEqualInt(countCode(diags, "V0002"), 1, "only the proof-required overload is judged")
+  assertEqualInt(diags[0].span.startPos.line, 4, "the one at line 4")
+}
+
+test "callerKeyOf names a function and a method of a type as the resolver does" {
+  val pr = parse("package U\n\nfunc f(x: in Int): Int {\n  x\n}\n\nfunc f(x: in String): String {\n  x\n}\n")
+  var keys: List[String] = newList()
+  for it in pr.file.items {
+    match it.kind {
+      case IFunc(fn) -> keys.add(callerKeyOf("U", fn))
+      case _ -> ()
+    }
+  }
+  assertEqualInt(keys.count, 2, "two functions")
+  assertTrue(keys[0] != keys[1], "the overloads have their own keys")
+  assertTrue(keys[0].startsWith("U::f("), "a package function")
+}
+
+test "a typed-IR refusal at the position of a mode-check refusal is dropped only in the same file (D1178)" {
+  val modeDiags: List[Diagnostic] = newList()
+  modeDiags.add(errorDiagnostic("V0002", "name-based", atPos(0, 4, 3)))
+  val tirDiags: List[Diagnostic] = newList()
+  tirDiags.add(errorDiagnostic("V0002", "same file", atPos(0, 4, 3)))
+  tirDiags.add(errorDiagnostic("V0002", "other file, same line and column", atPos(1, 4, 3)))
+  tirDiags.add(errorDiagnostic("V0002", "elsewhere", atPos(0, 9, 3)))
+  val merged = mergeCallDiagnostics(modeDiags, tirDiags)
+  assertEqualInt(merged.count, 3, "the duplicate in the same file is dropped")
+  assertEqual(merged[0].message, "name-based", "the mode check's first")
+  assertEqual(merged[1].message, "other file, same line and column", "a position in another file is a different call")
+  assertEqual(merged[2].message, "elsewhere", "and another position")
 }

@@ -11,6 +11,7 @@ package Lyric.VerifierIface
 import Std.Core
 import Std.Collections
 import Lyric.Lexer
+import Lyric.Resolve.{funcDefPath, methodDefPath}
 import Lyric.Parser
 import Lyric.Parser as Px
 import Lyric.Symbols
@@ -594,11 +595,70 @@ func crossCallsOf(fn: in TFnDecl, ownPkg: in String, it: in DefPathInterner): Li
   found
 }
 
+/// An interface with its declarations by DefPath key, built once per interface.
+record IfaceIndex {
+  iface: Iface
+  byKey: Map[String, IfDecl]
+}
+
+func indexIface(i: in Iface): IfaceIndex {
+  val byKey: Map[String, IfDecl] = newMap()
+  for d in i.decls {
+    val k = defPathKey(d.path)
+    if not byKey.containsKey(k) {
+      byKey.add(k, d)
+    }
+  }
+  IfaceIndex(iface = i, byKey = byKey)
+}
+
+/// The DefPath key of the function `fn` declared in package `pkg`, as `Lyric.Resolve` names it: a function
+/// `Type.member` is a method of `Type`.
+pub func callerKeyOf(pkg: in String, fn: in FunctionDecl): String {
+  var dot = -1
+  var i = 0
+  while i < fn.name.length and dot < 0 {
+    if fn.name.substring(i, 1) == "." {
+      dot = i
+    }
+    i = i + 1
+  }
+  if dot > 0 {
+    defPathKey(methodDefPath(typeDefPath(pkg, fn.name.substring(0, dot)), fn.name.substring(dot + 1), fn.params))
+  } else {
+    defPathKey(funcDefPath(pkg, fn.name, fn.params))
+  }
+}
+
+/// The diagnostics of the mode check followed by those of the typed-IR call check, leaving out a typed-IR
+/// diagnostic for a call the mode check's name-based pass already refused: the same line and column of the same
+/// file (two files of a package can share a position).
+pub func mergeCallDiagnostics(modeDiags: in List[Diagnostic], tirDiags: in List[Diagnostic]): List[Diagnostic] {
+  val res: List[Diagnostic] = newList()
+  val refusedAt: Map[String, Bool] = newMap()
+  for d in modeDiags {
+    res.add(d)
+    if d.code == "V0002" {
+      refusedAt.add(positionKey(d.span), true)
+    }
+  }
+  for d in tirDiags {
+    if not refusedAt.containsKey(positionKey(d.span)) {
+      res.add(d)
+    }
+  }
+  res
+}
+
+func positionKey(sp: in Span): String =
+  toString(sp.startPos.fileId) + ":" + toString(sp.startPos.line) + ":" + toString(sp.startPos.column)
+
 /// V0002 for the calls a `@proof_required` function of the package `ownPkg` makes, in its built bodies `funcs`, to a
 /// function of another package whose interface is in `ifaces` (the interfaces a build holds, by package name): the callee
 /// the checker resolved, so a method call through a value and a function reached any other way are found as well as a
 /// qualified name.  A callee that is not `@axiom`, `@pure` or at a level that dominates the caller's is refused.
-/// `callerLevels` names the level of each function of the file by name; a function it does not name has `fileLevel`.
+/// `callerLevels` names the level of each function of the file by its DefPath key (`callerKeyOf`), so two overloads
+/// of one name keep their own; a function it does not name has `fileLevel`.
 pub func crossPackageDiagnostics(
   funcs: in List[TFnDecl],
   ownPkg: in String,
@@ -608,11 +668,11 @@ pub func crossPackageDiagnostics(
   fileLevel: in VerificationLevel,
 ): List[Diagnostic] {
   val diags: List[Diagnostic] = newList()
-  val decoded: Map[String, Option[Iface]] = newMap()
+  val decoded: Map[String, Option[IfaceIndex]] = newMap()
   for fn in funcs {
     val callerKey = match defPathKeyOf(it, fn.sym) { case Some(k) -> k; case None -> "" }
     val callerName = keyDisplayName(callerKey)
-    val callerLevel = match mapGet(callerLevels, callerName) { case Some(l) -> l; case None -> fileLevel }
+    val callerLevel = match mapGet(callerLevels, callerKey) { case Some(l) -> l; case None -> fileLevel }
     if not vlIsProofRequired(callerLevel) {
       continue
     }
@@ -621,9 +681,9 @@ pub func crossPackageDiagnostics(
       val span = cc.span
       val pkg = keyPackageOf(calleeKey)
       if not decoded.containsKey(pkg) {
-        val parsed: Option[Iface] = match mapGet(ifaces, pkg) {
+        val parsed: Option[IfaceIndex] = match mapGet(ifaces, pkg) {
           case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
-            case Ok(i) -> Some(value = i)
+            case Ok(i) -> Some(value = indexIface(i))
             case Err(msg) -> {
               diags.add(
                 warningDiagnostic(
@@ -640,29 +700,28 @@ pub func crossPackageDiagnostics(
         }
         decoded.add(pkg, parsed)
       }
-      val known: Option[Iface] = match mapGet(decoded, pkg) { case Some(o) -> o; case None -> None }
+      val known: Option[IfaceIndex] = match mapGet(decoded, pkg) { case Some(o) -> o; case None -> None }
       match known {
-        case Some(iface) -> {
-          for d in iface.decls {
-            if defPathKey(d.path) == calleeKey {
-              match d.detail {
-                case IfDFunc(_, _, _, _, _, isPure, _) -> {
-                  val level = levelOfIfVerif(d.level)
-                  if not (isPure or vlDominates(level, callerLevel)) {
-                    diags.add(
-                      errorDiagnostic(
-                        "V0002",
-                        "proof-required function '" + callerName + "' may not call '" + pkg + "." + keyDisplayName(calleeKey) + "' (" +
-                          vlDisplay(level) +
-                          "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
-                        span
-                      )
+        case Some(index) -> {
+          match mapGet(index.byKey, calleeKey) {
+            case Some(d) -> match d.detail {
+              case IfDFunc(_, _, _, _, _, isPure, _) -> {
+                val level = levelOfIfVerif(d.level)
+                if not (isPure or vlDominates(level, callerLevel)) {
+                  diags.add(
+                    errorDiagnostic(
+                      "V0002",
+                      "proof-required function '" + callerName + "' may not call '" + pkg + "." + keyDisplayName(calleeKey) + "' (" +
+                        vlDisplay(level) +
+                        "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
+                      span
                     )
-                  }
+                  )
                 }
-                case _ -> ()
               }
+              case _ -> ()
             }
+            case None -> ()
           }
         }
         case _ -> ()

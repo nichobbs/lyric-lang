@@ -60,7 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
-import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics}
+import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerKeyOf, mergeCallDiagnostics}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -3059,7 +3059,10 @@ pub func pipeCheckFront(
       val callerLevels: Map[String, VerificationLevel] = newMap()
       for item in file0.items {
         match item.kind {
-          case IFunc(fn) -> callerLevels.add(fn.name, levelOfFunction(fileLevel0, fn))
+          case IFunc(fn) -> callerLevels.add(
+            callerKeyOf(modulePathJoin(file0.packageDecl.path.segments), fn),
+            levelOfFunction(fileLevel0, fn)
+          )
           case _ -> ()
         }
       }
@@ -3286,19 +3289,7 @@ pub func pipeCheckFront(
     pipeImportedModeItems(checked, importedPkgs)
   )
   // A call the mode check's name-based pass already refused is not reported twice.
-  val modeDiags: List[Diagnostic] = newList()
-  val refusedAt: Map[String, Bool] = newMap()
-  for d in mcRes.diagnostics {
-    modeDiags.add(d)
-    if d.code == "V0002" {
-      refusedAt.add(toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column), true)
-    }
-  }
-  for d in tirCallDiags {
-    if not refusedAt.containsKey(toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column)) {
-      modeDiags.add(d)
-    }
-  }
+  val modeDiags = mergeCallDiagnostics(mcRes.diagnostics, tirCallDiags)
   if gateTo(sink, opts.pkgLabel, opts.filePaths, modeDiags) {
     return None
   }
