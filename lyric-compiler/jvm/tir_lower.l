@@ -4898,6 +4898,12 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         return
       }
     }
+    // A `Unit` parameter has a slot (an `Object` holding null) but is a value-less local to the body that reads it: a closure that
+    // captures one keeps the AST path, as one that captures a `Unit` local, which has no slot, does.
+    if c.unitLocals.containsKey(id.id) {
+      fail(c, "a captured Unit local")
+      return
+    }
     if c.refParams.containsKey(id.id) {
       fail(c, "a captured out or inout parameter")
       return
