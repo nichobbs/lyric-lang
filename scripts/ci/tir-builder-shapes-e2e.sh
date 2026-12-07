@@ -2428,4 +2428,55 @@ else
   echo "FAIL (generator_for_other_package)"; grep -E "first error|I0003" "$WORK/genproj.log" | head -3; fail=1
 fi
 
+# A generic of a restored package is taken from its interface's carried body unless the body reaches a private helper nothing
+# emits yet (docs/70 section 9.4, D1232): `ident` is specialised, `viaHidden` is held back.
+mkdir -p "$WORK/carriedproj/src/lib" "$WORK/carriedproj/src/app"
+cat > "$WORK/carriedproj/lyric.toml" <<'TOML'
+[package]
+name = "CarriedShapes"
+version = "0.1.0"
+
+[project]
+name = "CarriedShapes"
+output = "single"
+output_assembly = "CarriedShapes.dll"
+
+[project.packages]
+"CarriedShapes.Lib" = "src/lib"
+"CarriedShapes.App" = "src/app"
+TOML
+cat > "$WORK/carriedproj/src/lib/lib.l" <<'LYRIC'
+package CarriedShapes.Lib
+
+func hidden(n: in Int): Int {
+  n + 1
+}
+
+pub func ident[T](x: in T): T {
+  x
+}
+
+pub func viaHidden[T](x: in T): T {
+  val k = hidden(1)
+  x
+}
+LYRIC
+cat > "$WORK/carriedproj/src/app/app.l" <<'LYRIC'
+package CarriedShapes.App
+
+import CarriedShapes.Lib
+
+func main(): Int {
+  val a = ident(3)
+  val b = viaHidden(4)
+  a + b - 7
+}
+LYRIC
+(cd "$WORK/carriedproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/carriedproj.log" 2>&1)
+if grep -q "mono carried census \[.*src/app/app.l\]: 1 generic(s) specialised from a carried body, 1 held back, 0 verifier diagnostic" "$WORK/carriedproj.log"; then
+  echo "ok   carried_generic_census"
+else
+  echo "FAIL (carried_generic_census)"; grep -E "carried census|held back" "$WORK/carriedproj.log" | head -3; fail=1
+fi
+
 exit $fail
