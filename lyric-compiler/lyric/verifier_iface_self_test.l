@@ -386,3 +386,53 @@ test "a typed-IR refusal at the position of a mode-check refusal is dropped only
   assertEqual(merged[1].message, "other file, same line and column", "a position in another file is a different call")
   assertEqual(merged[2].message, "elsewhere", "and another position")
 }
+
+func globalOf(it: in DefPathInterner, name: in String, key: in String, at: in Span): TFnDecl {
+  val ref = TExpr(
+    id = NodeId(id = 1),
+    ty = tyUnit(),
+    span = at,
+    kind = XGlobal(sym = internDefPathKey(it, key), typeArgs = newList())
+  )
+  TFnDecl(
+    sym = internDefPathKey(it, "U::" + name),
+    typeParams = newList(),
+    params = newList(),
+    ret = tyUnit(),
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = ref),
+    span = at
+  )
+}
+
+test "a function of a runtime-checked package used as a value is refused like a call of it (D1179)" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n\npub val limit: Int = 3\n")
+  val fnKey = keyWithPrefix(bytes, "Lib::sub(")
+  val valKey = keyWithPrefix(bytes, "Lib::limit")
+  assertTrue(fnKey != "" and valKey != "", "both are declared")
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(globalOf(it, "f(Int)", fnKey, atPos(0, 4, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 1, "the value is refused")
+  assertTrue(diags[0].message.contains("through a function value"), "and says why")
+  val values: List[TFnDecl] = newList()
+  values.add(globalOf(it, "g(Int)", valKey, atPos(0, 6, 3)))
+  assertEqualInt(
+    crossPackageDiagnostics(values, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired).count,
+    0,
+    "a val of the package is not a function"
+  )
+}
+
+test "an axiom or pure function of another package may be used as a value (D1179)" {
+  val bytes = builtBytes("package Lib\n\n@axiom\npub func trusted(a: Int): Int {\n  a\n}\n\n@pure\npub func twice(a: Int): Int {\n  a + a\n}\n")
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(globalOf(it, "f(Int)", keyWithPrefix(bytes, "Lib::trusted("), atPos(0, 4, 3)))
+  funcs.add(globalOf(it, "g(Int)", keyWithPrefix(bytes, "Lib::twice("), atPos(0, 8, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 0, "both are callable from a proof-required function")
+}
