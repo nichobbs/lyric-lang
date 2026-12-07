@@ -112,8 +112,9 @@ check_fixture listcap "3 of 3" '4\n4\n0\n0\n'
 check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
-# What stays on the AST path (D949, D981).
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n1\n1\n' "its descriptor differs"
+# Once the fixture of what stays on the AST path (D949, D981): its last fallback, the `Twin.dup` impl method with `Self` in its descriptor,
+# lowers since D1221, so all of it lowers from TIR now.
+check_fixture collfallbacks "17 of 17" '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n1\n1\n'
 # An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215).
 check_fixture arrayagg "9 of 9" '1\n1\n1\n1\n'
 # Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
@@ -149,10 +150,10 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: collfallbacks still has some, `Twin.dup` among them.
-LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/collfallbacks.l -o "$work/collfallbacks.trace.jar" 2> "$work/collfallbacks.trace.txt" >/dev/null
-grep -q '^    fallback fn Twin.dup: its descriptor differs' "$work/collfallbacks.trace.txt" || {
-  echo "::error::collfallbacks: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitcapture's `viaLambda` stays on the AST path.
+LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitcapture.l -o "$work/unitcapture.trace.jar" 2> "$work/unitcapture.trace.txt" >/dev/null
+grep -q '^    fallback fn viaLambda: a captured local with no slot' "$work/unitcapture.trace.txt" || {
+  echo "::error::unitcapture: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
