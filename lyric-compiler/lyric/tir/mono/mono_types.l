@@ -88,6 +88,9 @@ pub record MonoResult {
   /// (D1093): the type and its key, in the order met.  The pipeline writes each one's renderer and runs the pass again
   /// with `showFns`.
   showRequests: List[ShowRequest] = newList()
+  /// The package whose function first called each generic that came from a carried body, by the generic's symbol id: the
+  /// package its instances live in (docs/70 §9.4), the consumer's, as no package of the bundle declares the generic.
+  carriedHome: Map[Int, String] = newMap()
 }
 
 /// A builtin `toString` of a value whose type, in an instance, is `ty`: its `tyKey` is the name a renderer is found by.
@@ -160,6 +163,12 @@ record MCtx {
   /// The provider of a generic function's carried body (docs/70 §9.4): asked for a generic callee the bundle has no
   /// declaration of, it answers with the body its package's interface carries.  At most one.
   carried: List[(SymbolId) -> Option[CarriedBody]] = newList()
+  /// The generics the provider has no body for, by symbol id: it is asked once.
+  carriedMissing: Map[Int, Bool] = newMap()
+  /// The package of each function of the bundle, by symbol id.
+  fnPkg: Map[Int, String] = newMap()
+  /// The package of the first caller of each generic taken from a carried body, by the generic's symbol id.
+  carriedHome: Map[Int, String] = newMap()
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
@@ -688,10 +697,17 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
   if c.carried.count == 0 {
     return None
   }
+  if c.carriedMissing.containsKey(sym.id) {
+    return None
+  }
   val provide = c.carried[0]
   match provide(sym) {
     case Some(b) -> {
       c.decls.add(sym.id, b.fn)
+      match mapGet(c.fnPkg, c.cur[0]) {
+        case Some(home) -> c.carriedHome.add(sym.id, home)
+        case None -> ()
+      }
       for en in b.entries {
         if not c.entries.containsKey(en.sym.id) {
           c.entries.add(en.sym.id, en)
@@ -699,7 +715,10 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
       }
       Some(value = b.fn)
     }
-    case None -> None
+    case None -> {
+      c.carriedMissing.add(sym.id, true)
+      None
+    }
   }
 }
 
