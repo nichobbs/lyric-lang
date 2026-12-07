@@ -346,6 +346,26 @@ pub func censusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207; the analogue of native's D909 and D1073): a function that has a TIR body and that the lowering
+/// refuses fails the build, naming the function and the construct, instead of staying on the AST path.  Off by default, so a program
+/// the lowering cannot yet cover still builds.
+pub func strictRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") == "1"
+}
+
+/// The fallbacks of the census that strict mode refuses: every one but the functions the TIR has no body for (the instances the AST
+/// path monomorphises and the stubs of those, which `Tir.Mono` will name when the code generator is driven from its instances).
+pub func strictFailures(c: in TirCensus): List[String] {
+  val out: List[String] = newList()
+  for f in c.fallbacks {
+    val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
+    if reason != "no TIR body" and not Str.startsWith(reason, "an extern stub: no TIR body") {
+      out.add(f)
+    }
+  }
+  out
+}
+
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
 /// most frequent first; with `LYRIC_MSIL_VIA_TIR_VERBOSE=1` (or `LYRIC_MSIL_TIR_CENSUS_FILE`), then each function that fell back with its reason.
 pub func tirCensusLines(c: in TirCensus): List[String] {

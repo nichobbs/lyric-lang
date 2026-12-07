@@ -199,6 +199,23 @@ for mode in ast tir; do
 done
 # Generic records of the build: the closed instance as a type, construction and a field read at `Int`, `String` and `UInt` (D1206).
 check_fixture generic_records "5 of 5" '4\nx\n1\n3000000000\nexit 0\n'
+# Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): a program whose functions all lower builds, and one the lowering refuses fails with
+# `I0004` naming the function and the construct instead of falling back.
+LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_ok.dll" > /dev/null 2> "$work/strict_ok.err" || {
+  cat "$work/strict_ok.err"
+  echo "::error::strict mode refused a program whose functions all lower"
+  exit 1
+}
+if LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/fallbacks.l -o "$work/strict_bad.dll" > /dev/null 2> "$work/strict_bad.err"; then
+  echo "::error::strict mode built a program with a function the lowering refuses"
+  exit 1
+fi
+grep -q "I0004" "$work/strict_bad.err" && grep -q "firstOf" "$work/strict_bad.err" || {
+  cat "$work/strict_bad.err"
+  echo "::error::strict mode did not report I0004 for firstOf"
+  exit 1
+}
+echo "strict: builds a fully lowered program and refuses a fallback with I0004"
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
