@@ -113,7 +113,7 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 # A bare call a sibling method shadows (#9577, D959): the checker records the method, so it lowers from TIR.
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981).
-check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n5\n1\n1\n' "its descriptor differs" "an impl method of an interface method with contracts"
+check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n1\n1\n' "its descriptor differs"
 # Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
 check_fixture listops "9 of 9" '36\n2\n-1\n2\nab!c\n2.5\n5000000017\n223\n'
 # Host calls taking and returning a `byte[]` (D1116).
@@ -202,6 +202,10 @@ check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fallbacks unitcapture '1\n' 'a captured local with no slot'
+# A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
+check_fallbacks unitgeneric '5\n7\n5\n' 'no TIR body'
+# A `for` over the call of an async generator, closing the iterator on every exit (D1194).
+check_fixture generators "4 of 4" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
 # An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
 check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
@@ -275,4 +279,22 @@ tir_msg="$(grep -m1 -E 'Exception|Error' "$work/c.tir.err" | grep -v 'Picked up'
 [ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated precondition"; exit 1; }
 [ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
 echo "contracts: outputs identical and the violation panics alike"
+# The clauses an `impl` member inherits from an interface of its own file (D1032, D1159): the member lowers from TIR
+# and asserts them; a violated inherited `ensures:` panics with the AST path's message.
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/ifacecontracts.l -o "$work/i.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/ifacecontracts.l -o "$work/i.tir.jar" 2> "$work/i.census.txt" >/dev/null
+cat "$work/i.census.txt"
+grep -qE '^jvm via-TIR: ([0-9]+) of \1 functions lowered from TIR' "$work/i.census.txt" || {
+  echo "::error::expected every function of ifacecontracts.l to be lowered from TIR"
+  exit 1
+}
+java -jar "$work/i.ast.jar" > "$work/i.ast.out" 2> "$work/i.ast.err" || true
+java -jar "$work/i.tir.jar" > "$work/i.tir.out" 2> "$work/i.tir.err" || true
+diff -u "$work/i.ast.out" "$work/i.tir.out"
+printf '5\n3\n' | diff -u - "$work/i.tir.out"
+ast_msg="$(grep -m1 -E 'Exception|Error' "$work/i.ast.err" | grep -v 'Picked up' || true)"
+tir_msg="$(grep -m1 -E 'Exception|Error' "$work/i.tir.err" | grep -v 'Picked up' || true)"
+[ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated inherited clause"; exit 1; }
+[ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
+echo "ifacecontracts: outputs identical and the inherited violation panics alike"
 echo "jvm via-TIR e2e: ok"
