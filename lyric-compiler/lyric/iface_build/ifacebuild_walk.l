@@ -517,9 +517,7 @@ func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel
     val selfTy = Some(value = resolveTy(bc, frames, None, decl.target, what))
     for m in decl.members {
       match m {
-        case IMplFunc(fn) -> if isSome(fn.body) {
-          addMethod(bc, acc, frames, selfTy, path, fn, IfPublic, fileLevel)
-        }
+        case IMplFunc(fn) -> if isSome(fn.body) { addMethod(bc, acc, frames, selfTy, path, fn, IfPublic, fileLevel) }
         case IMplAssoc(_) -> ()
       }
     }

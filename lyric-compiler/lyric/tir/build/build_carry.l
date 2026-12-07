@@ -220,10 +220,7 @@ pub func readCarriedBody(
             val isMember = match d.kind { case IfKMethod -> true; case _ -> false }
             val ownerPath = parentPath(d.path)
             val owner: Option[OwnerInfo] = if isMember { ownerInfoOf(i, ownerPath) } else { None }
-            val ownerTps: List[TTypeParam] = match owner {
-              case Some(o) -> o.tps
-              case None -> newList()
-            }
+            val ownerTps: List[TTypeParam] = match owner { case Some(o) -> o.tps; case None -> newList() }
             val implicitRecv = isMember and b.paramLocals.count == ps.count + 1
             if b.paramLocals.count != ps.count and not implicitRecv {
               return None
