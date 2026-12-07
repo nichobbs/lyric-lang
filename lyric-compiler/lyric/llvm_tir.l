@@ -7723,17 +7723,11 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
       case Some(lay) -> lay.valueBoxTy
       case None -> return unsupported(c, "an upcast of a by-value record with no box")
     }
-    val boxSt = match boxTy {
-      case NPtr(pointee) -> pointee
-      case _ -> return unsupported(c, "an upcast of a by-value record with no box")
+    val hb = match byValueHeldBox(c, v, boxTy) {
+      case Some(x) -> x
+      case None -> return unsupported(c, "an upcast of a by-value record with no box")
     }
-    val held = allocObject(c, boxTy, boxSt, "")
-    val payload = tmp(c)
-    val gi: List[NArg] = newList()
-    gi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
-    gi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
-    c.insns.add(NGEP(dest = payload, ty = boxSt, ptr = held, indices = gi))
-    c.insns.add(NStore(ty = v.ty, value = v.value, ptr = NLocal(name = payload)))
+    val held = hb.value
     c.insns.add(NBitcast(dest = objI8, fromTy = boxTy, value = held, toTy = i8ptr()))
   }
   val box = allocObject(c, il.boxTy, il.structTy, il.dtor)
@@ -7752,9 +7746,28 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
   Val(ty = il.boxTy, value = box, owned = true)
 }
 
+/// A by-value record copied into a fresh `__box<R>` (`boxTy`, the pointer to it) the caller owns one reference to
+/// (#8010), as an upcast to an interface does.  None when `boxTy` is not a pointer to the box struct.
+func byValueHeldBox(c: in LCtx, v: in Val, boxTy: in NType): Option[Val] {
+  val boxSt = match boxTy {
+    case NPtr(pointee) -> pointee
+    case _ -> return None
+  }
+  val held = allocObject(c, boxTy, boxSt, "")
+  val payload = tmp(c)
+  val gi: List[NArg] = newList()
+  gi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  gi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
+  c.insns.add(NGEP(dest = payload, ty = boxSt, ptr = held, indices = gi))
+  c.insns.add(NStore(ty = v.ty, value = v.value, ptr = NLocal(name = payload)))
+  Some(value = Val(ty = boxTy, value = held, owned = true))
+}
+
 /// The erased argument of a bare `Self` parameter: the object pointer out of the interface box the argument is
-/// (the call expression's `Self` is the interface, T0113), or the reference itself when it is a plain reference.
-func selfSlotArg(c: in LCtx, av: in Val): Option[NArg] {
+/// (the call expression's `Self` is the interface, T0113), or the reference itself when it is a plain reference,
+/// or, for a by-value record, a box holding a copy of it (the object a by-value implementer's thunk reads the record
+/// back out of, D1177), which the call holds in `held` until it returns.
+func selfSlotArg(c: in LCtx, av: in Val, held: in List[Val]): Option[NArg] {
   val want = nTypeToIrString(av.ty)
   for il in mapValues(c.env.ifaces) {
     if nTypeToIrString(il.boxTy) == want {
@@ -7772,6 +7785,19 @@ func selfSlotArg(c: in LCtx, av: in Val): Option[NArg] {
     val cast = tmp(c)
     c.insns.add(NBitcast(dest = cast, fromTy = av.ty, value = av.value, toTy = i8ptr()))
     return Some(value = NArg(ty = i8ptr(), value = NLocal(name = cast)))
+  }
+  for lay in mapValues(c.env.recs) {
+    if lay.byValue and nTypeToIrString(lay.ty) == want and nTypeToIrString(lay.valueBoxTy) != nTypeToIrString(NVoid) {
+      match byValueHeldBox(c, av, lay.valueBoxTy) {
+        case Some(hb) -> {
+          held.add(hb)
+          val cast = tmp(c)
+          c.insns.add(NBitcast(dest = cast, fromTy = hb.ty, value = hb.value, toTy = i8ptr()))
+          return Some(value = NArg(ty = i8ptr(), value = NLocal(name = cast)))
+        }
+        case None -> ()
+      }
+    }
   }
   None
 }
@@ -8066,7 +8092,7 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
           held.add(av)
         }
         if argIdx > 0 and argIdx <= m.selfParams.count and m.selfParams[argIdx - 1] {
-          match selfSlotArg(c, av) {
+          match selfSlotArg(c, av, held) {
             case Some(na) -> vals.add(na)
             case None -> return unsupported(c, "a Self argument of the interface method " + m.name + " that is not an interface value")
           }
