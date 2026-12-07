@@ -114,6 +114,8 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981).
 check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n1\n1\n' "its descriptor differs"
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215).
+check_fixture arrayagg "9 of 9" '1\n1\n1\n1\n'
 # Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
 check_fixture listops "9 of 9" '36\n2\n-1\n2\nab!c\n2.5\n5000000017\n223\n'
 # Host calls taking and returning a `byte[]` (D1116).
@@ -243,6 +245,8 @@ check_fixture thunks "5 of 5" 'x!\n6\n'
 check_fixture arrayinst "3 of 3" '1\n'
 # An instance of a generic function at extern types is found under the alias the program declares (D1098).
 check_fixture externinst "3 of 3" '0\n'
+# A copy of a record with an `array[N, String]` field copies the array and shares a `List` field (D1197).
+check_fixture recordcopyarray "3 of 3" 'zb|ay|22|1\n'
 # `String + <scalar>` renders the operand as `toString` renders it (D1195).
 check_fixture strconcat "8 of 8" 'n=-42\nl=9000000000\nb=true\ny=200\nu=3000000000 v=18446744073709551615\nd=1500\na1b2c\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
