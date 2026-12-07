@@ -8808,7 +8808,6 @@ pub func tirTryMethod(
   astParams: in List[JvmType],
   astRet: in JvmType,
   isImpl: in Bool,
-  inheritsContracts: in Bool = false,
 ): Option[LFunc] {
   val label = owner + "." + declName
   if skippedByEnv(env.pkg, label) {
@@ -8832,11 +8831,8 @@ pub func tirTryMethod(
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
-  // An interface of this file keeps its clauses on the AST path (`inheritsContracts`); one of another package is
-  // read from that package's interface by the builder, which marks a member whose clauses it could not read.
-  if isImpl and inheritsContracts {
-    return fallbackOf(unit, label, "an impl method of an interface method with contracts")
-  }
+  // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package
+  // interface of another package) and marks a member whose clauses it could not read.
   if isImpl and not found[0].inheritsKnown {
     return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
