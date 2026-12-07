@@ -243,6 +243,20 @@ printf '12\n8\n' | diff -u - "$work/id_tir.out"
 check_fixture thunks "5 of 5" 'x!\n6\n'
 # An instance of a generic function at an array type is found under the AST lowering's `ArrV2_Int` spelling (D1150).
 check_fixture arrayinst "3 of 3" '1\n'
+# A function without `pub` is `public static` and `ACC_SYNTHETIC`, a `pub` one and `main` are not, on both lowerings (D1222).
+check_fixture hidden "3 of 3" '2\n'
+for kind in ast tir; do
+  javap -p -v -cp "$work/hidden.$kind.jar" Fixtures.HiddenViaTir > "$work/hidden.$kind.javap" 2>/dev/null || javap -p -v -cp "$work/hidden.$kind.jar" HiddenViaTir > "$work/hidden.$kind.javap"
+  grep -A2 ' helper(int);' "$work/hidden.$kind.javap" | grep -q 'ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC' || {
+    echo "::error::hidden ($kind): the private helper is not public static synthetic"; grep -A2 ' helper(int);' "$work/hidden.$kind.javap"; exit 1
+  }
+  if grep -A2 ' api(int);' "$work/hidden.$kind.javap" | grep -q ACC_SYNTHETIC; then
+    echo "::error::hidden ($kind): the pub function is synthetic"; exit 1
+  fi
+  if grep -A2 ' main();' "$work/hidden.$kind.javap" | grep -q ACC_SYNTHETIC; then
+    echo "::error::hidden ($kind): main is synthetic"; exit 1
+  fi
+done
 # An instance of a generic function at extern types is found under the alias the program declares (D1098).
 check_fixture externinst "3 of 3" '0\n'
 # A copy of a record with an `array[N, String]` field copies the array and shares a `List` field (D1197).
