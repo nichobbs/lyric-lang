@@ -1,0 +1,11 @@
+# D1194 - JVM TIR lowers a `for` over the call of an async generator, closing the iterator on every exit
+
+**Status:** shipped
+
+A `for` whose iterable is the direct call of an `isGenerator` function of the unit (D1038: the call is typed as the type of the values it yields, so it reads as an `Int` or a `String`) is the largest remaining JVM fallback group ("a for loop over Int": 65 of the 98 `for` fallbacks of the corpus census, all in the `generator_*` and `async_generator_*` self-tests). `Jvm.TirLower` lowers it as the AST lowering does: the call is the generator's static factory (`calleeFor`, called with its own descriptor, the result left an `Iterable`), the loop is the `Iterator` protocol of `lowerForIterable` (`iterator()`, `hasNext()`, `next()` unerased to the loop variable's type), and every way out of the loop closes the iterator when it is `AutoCloseable`, which unwinds a producer suspended at a `yield` and runs its pending `finally` and `defer` blocks (D142, D143).
+
+The close is a new kind of region of the TIR lowering's finalizer machinery (`Fin.iterSlot`, `beginIterFin`; D994): exhaustion and `break` reach the loop's `done` label inside the region, where the region's fall-off closes once; `return` and a jump to an outer loop replay the open finalizers, so they close too; an exception reaches the catch-all handler, which closes the iterator and rethrows. The exception already propagating wins over one the close raises, which is attached to it with `addSuppressed` as `try`-with-resources does (the close has its own protected range). A `break` or `continue` of the generator loop itself records the loop after the region opens, so it does not replay the close.
+
+The generator functions themselves keep the AST path (`lowerAsyncGenerator` builds the producer class, which a lowering from TIR does not replace yet), and a generator of another package, or a call with a type argument, a named or defaulted argument or an `out` or `inout` argument, keeps the fallback.
+
+Pinned by `scripts/ci/jvm-via-tir/generators.l` in `jvm-via-tir-e2e.sh` (the consumers lower from TIR, output identical to the AST path: exhaustion, `break`, `return`, and the producer's `finally` running on each exit) and by the seven `generator_*`/`async_*` self-tests run on the JVM.
