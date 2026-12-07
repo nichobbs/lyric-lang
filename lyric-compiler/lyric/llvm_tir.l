@@ -6717,6 +6717,10 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Val {
     case NArray(_, _) -> return v
     case _ -> ()
   }
+  // A `buffer[T]` is reference counted and copied on write: sharing it is the copy.
+  if isBufferTy(inner.ty) {
+    return v
+  }
   match inner.ty {
     case TArray(_, _) -> ()
     case _ -> return unsupported(c, "a copy of " + renderTy(inner.ty))

@@ -3486,6 +3486,11 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
       if env.ctx.tbl.arrayCopySites.containsKey(recordCopySiteKey(e.span)) {
         match t.ty {
           case TArray(_, _) -> return Some(value = TExpr(id = freshNodeId(env), ty = t.ty, span = t.span, kind = XArrayCopy(inner = t)))
+          // A `buffer[T]` is shared by a copy (copy on write): a backend whose buffer is a handle needs the site (D1246), native's is
+          // reference counted and takes the node as the value itself.
+          case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 {
+            return Some(value = TExpr(id = freshNodeId(env), ty = t.ty, span = t.span, kind = XArrayCopy(inner = t)))
+          }
           case _ -> ()
         }
       }

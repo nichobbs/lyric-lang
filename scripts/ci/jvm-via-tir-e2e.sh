@@ -213,6 +213,8 @@ check_fallbacks unitcapture '1\n' 'a captured local with no slot'
 check_fallbacks unitgeneric '5\n7\n5\n' 'no TIR body'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
 check_fixture generators "4 of 4" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
+# `buffer[T]`: the copy-on-write handle, reads and writes, copies at stores, `for` over the value the loop started with (D1246).
+check_fixture buffers "14 of 14" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
 # An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
 check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).

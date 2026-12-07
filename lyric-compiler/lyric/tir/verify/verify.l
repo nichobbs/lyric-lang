@@ -869,7 +869,15 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
       expectTy(c, e.id, e.ty, inner.ty, "array-copy", "array copy")
       match e.ty {
         case TArray(_, _) -> ()
-        case _ -> report(c, e.id, "array-copy", "an array copy of " + renderTy(e.ty) + ", which is not an array type")
+        case TNamed(sym, args) -> if not (sym.id == -2 and args.count == 1) {
+          report(c, e.id, "array-copy", "an array copy of " + renderTy(e.ty) + ", which is not an array or buffer type")
+        }
+        case _ -> report(
+          c,
+          e.id,
+          "array-copy",
+          "an array copy of " + renderTy(e.ty) + ", which is not an array or buffer type"
+        )
       }
     }
     case XZeroValue(zt) -> {
