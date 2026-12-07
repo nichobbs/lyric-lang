@@ -38576,9 +38576,6 @@ func classPackageMsil(fqn: in String): String {
   }
 }
 
-/// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
-/// by name, registered in `genericTypeArity`), or of the standard library (a generic type of another assembly reached
-/// through its TypeRef, registered with `caseTypeParamCount` on its cases).
 /// A generic record declared in the build as the lowering needs it: the record's arity and the declared field names and open field
 /// types the AST lowering registered (its constructor parameters).  A record of another assembly has no registered constructor
 /// parameters here and is not one.
@@ -38597,6 +38594,9 @@ func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[
   Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
 }
 
+/// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
+/// by name, registered in `genericTypeArity`), or of the standard library (a generic type of another assembly reached
+/// through its TypeRef, registered with `caseTypeParamCount` on its cases).
 func genericUnionLayoutMsil(cctx: in CodegenCtx, unionFqn: in String): Option[TirLower.TirGenericUnion] {
   match mapGet(unionCaseIndexMsil(cctx), unionFqn) {
     case None -> None
@@ -49201,7 +49201,6 @@ func emitAutoFfiCallMsil(
 // ─────────────────────────────────────────────────────────────────────────────
 // §12. Package codegen — main entry point.
 // ─────────────────────────────────────────────────────────────────────────────
-// Determine whether a function is the program entry point.
 /// A top-level function that is not `pub` and that a carried body may call from another assembly: every function is emitted
 /// `Public | Static` under its normal name already, so the marker is all a hidden export adds (docs/70 section 9.4).  Not marked:
 /// `main`, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
@@ -49261,6 +49260,7 @@ func lyricHiddenAttributeMsil(cctx: in CodegenCtx, pkgName: in String): MRecord 
   )
 }
 
+// Determine whether a function is the program entry point.
 func isMainFuncMsil(decl: in FunctionDecl): Bool {
   decl.name == "main" and decl.params.count == 0
 }

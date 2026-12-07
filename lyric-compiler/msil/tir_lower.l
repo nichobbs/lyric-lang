@@ -2923,8 +2923,6 @@ func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: i
   }
 }
 
-/// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
-/// unchecked), each of the callee's parameter type, then the call.
 /// A call of a wire's generated factory: `App.bootstrap(provided...)` or the accessor of an exposed binding, the static the code
 /// generator emitted for the wire (docs/01 wire blocks, #5021).  `owner` is the wire's `Pkg::Name` key.
 func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, args: in List[TArg]): Unit {
@@ -2942,6 +2940,8 @@ func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, arg
   }
 }
 
+/// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
+/// unchecked), each of the callee's parameter type, then the call.
 func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
   lowerKnownCallWith(c, e, cl, args, true)
 }

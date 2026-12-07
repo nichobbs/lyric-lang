@@ -376,10 +376,6 @@ func declaresGenericFunction(f: in SourceFile): Bool {
   false
 }
 
-/// Prints a package's census to stderr, or, when `LYRIC_MSIL_TIR_CENSUS_FILE` names a path, writes it to
-/// `<path>.<millis>-<nanos>.<tag>` as `<label><TAB><line>` lines instead (D1165): builds run concurrently in a CI job, so each
-/// writes a file of its own, and stderr stays as it was for a test that compares a build's stderr.
-/// `scripts/ci/msil-fallback-census.sh` aggregates the files; the per-function lines are on in this mode.
 /// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): each function the TIR lowering refused, other than the ones the TIR has no body for, is the
 /// error `I0004` naming the function and the construct, and fails the build.
 func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCensus): Unit {
@@ -398,6 +394,10 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCen
   }
 }
 
+/// Prints a package's census to stderr, or, when `LYRIC_MSIL_TIR_CENSUS_FILE` names a path, writes it to
+/// `<path>.<millis>-<nanos>.<tag>` as `<label><TAB><line>` lines instead (D1165): builds run concurrently in a CI job, so each
+/// writes a file of its own, and stderr stays as it was for a test that compares a build's stderr.
+/// `scripts/ci/msil-fallback-census.sh` aggregates the files; the per-function lines are on in this mode.
 func printTirCensusMsil(label: in String, census: in TirLower.TirCensus): Unit {
   val lines = TirLower.tirCensusLines(census)
   val base = TirEnv.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "")
