@@ -245,6 +245,8 @@ check_fixture arrayinst "3 of 3" '1\n'
 check_fixture externinst "3 of 3" '0\n'
 # A pattern binding of type `Never` (`Err(..)?` or `None?` as a statement, a tuple element) reads nothing (D1196).
 check_fixture neverbind "7 of 7" 'err stopped\nok 1\nerr discarded\nok 2\nerr tuple\nok 5\nnone\nsome 3\n'
+# `String + <scalar>` renders the operand as `toString` renders it (D1195).
+check_fixture strconcat "8 of 8" 'n=-42\nl=9000000000\nb=true\ny=200\nu=3000000000 v=18446744073709551615\nd=1500\na1b2c\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
