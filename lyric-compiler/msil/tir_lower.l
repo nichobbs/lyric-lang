@@ -2414,8 +2414,10 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // A `Byte` is the unsigned value in an `int32` on the stack, so widening to `Int` is the value as it is.
   // `UInt.toInt` keeps the 32 bits; `Byte.toUInt` is already zero-extended; `toUInt` on a `UInt` and `toULong` on a `ULong` are the
-  // markers the middle end writes on an unsigned operand: the value as it is (#7812).
-  if (name == "UInt.toInt" or name == "Byte.toUInt" or name == "UInt.toUInt" or name == "ULong.toULong") and vals.count == 1 {
+  // markers the middle end writes on an unsigned operand: the value as it is (#7812).  `ULong.toLong` reaches here only on the unwrap of a
+  // distinct type over `ULong` (a plain `ULong` is the checked block of `Tir.Unsigned`, D278): the 64-bit pattern, as the AST lowering has it.
+  if (name == "UInt.toInt" or name == "Byte.toUInt" or name == "UInt.toUInt" or name == "ULong.toULong" or name == "ULong.toLong") and
+    vals.count == 1 {
     lowerExpr(c, vals[0])
     return
   }
