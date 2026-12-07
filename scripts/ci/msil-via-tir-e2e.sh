@@ -187,6 +187,8 @@ check_fixture unsigned_ranges "4 of 4" '1\n2\n3\n3\n1\n2\n3\n200\n255\nexit 0\n'
 check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [0, 150]\n10\nexit 134\n'
 # Operators, derived arithmetic (re-wrapped through `from`), compound assignment, `toString` and `println` of distinct and range subtypes; the last call leaves the range (D1203).
 check_fixture distinct_ops "7 of 7" 'true\nfalse\n1000\n3\n42\n100\n2.5\ntotal=3\nexit 134\n'
+# A wire's generated `bootstrap` and exposed accessor are static calls from TIR (D1204).
+check_fixture wire "2 of 2" 'svc/3\nexit 0\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
