@@ -10254,9 +10254,19 @@ func buildMethodCall(
   }
   // The defaults come from the member the call resolved to (`sym0`, an `impl` member's own defaults), not from the
   // interface method the call is dispatched through (`sym`).
-  val rest = match buildCallArgs(env, e, sym0, inst.sig, openPtys, args, pre) {
+  val rest0 = match buildCallArgs(env, e, sym0, inst.sig, openPtys, args, pre) {
     case Some(a) -> a
     case None -> return None
+  }
+  // A call through a type parameter's bound passes the receiver as the interface (above), and so every argument the
+  // method declares as `Self`: a backend that dispatches through the interface takes each `Self` as an interface value.
+  val rest = match ifaceSym {
+    case Some(bound) -> if isParamTy(rt.ty) and not isSome(recvPlace) and inst.sig.generics.count == 0 {
+      upcastSelfArgs(env, rest0, inst.sig.params, declared, bound)
+    } else {
+      rest0
+    }
+    case None -> rest0
   }
   val all: List[TArg] = newList()
   // The receiver is evaluated before any argument: when arguments were hoisted ahead of
@@ -10314,6 +10324,48 @@ func buildMethodCall(
     )
   }
   Some(value = withPrelude(env, e, stmts, mkExpr(e, ty, XCall(callee = callee, args = all))))
+}
+
+/// The arguments of a call through a type parameter's interface bound with those of the receiver's own type (the
+/// method's `Self` parameters, `recvTy` being the parameter) used as the interface `iface`, as the receiver is.
+func upcastSelfArgs(
+  env: in BuildEnv,
+  args: in List[TArg],
+  params: in List[ResolvedParam],
+  recvTy: in Ty,
+  iface: in SymbolId,
+): List[TArg] {
+  val res: List[TArg] = newList()
+  var i = 0
+  for a in args {
+    var done = false
+    if i < params.count {
+      match a {
+        case TArgIn(v) -> match tyOfType(env.ctx, params[i].ty) {
+          case Ok(pt) -> if tyEq(pt, recvTy) and tyEq(v.ty, recvTy) {
+            res.add(
+              TArgIn(
+                value = TExpr(
+                  id = freshNodeId(env),
+                  ty = recvTy,
+                  span = v.span,
+                  kind = XConvert(kind = CvUpcast(iface = iface), inner = v)
+                )
+              )
+            )
+            done = true
+          }
+          case Err(_) -> ()
+        }
+        case _ -> ()
+      }
+    }
+    if not done {
+      res.add(a)
+    }
+    i = i + 1
+  }
+  res
 }
 
 /// `forall` and `exists`: the binders are locals of the quantifier's own scope, typed by their
