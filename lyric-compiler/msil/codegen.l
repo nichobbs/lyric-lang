@@ -38260,6 +38260,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringGetChars = cctx.tokStringGetChars,
           indexOorCtor = systemExcCtorTokenMsil(cctx, "IndexOutOfRangeException"),
           surrogateIndexMsg = stringIndexSurrogateMessage(),
+          overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
+          toCharRangeMsg = toCharRangeMessage(),
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
           actionInvoke = actionInvokeTokensMsil(cctx),

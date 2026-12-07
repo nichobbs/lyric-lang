@@ -104,6 +104,32 @@ check_tir_only() {
   echo "$name: built only via TIR, output as specified"
 }
 
+# check_tir_correct <name> <expected census> <expected output (printf format, including the exit line)>
+# For a program the AST lowering compiles to invalid IL: the AST build's program faults with an InvalidProgramException (a
+# pre-existing defect of the lowering the TIR replaces), the via-TIR build lowers every function and prints what the program is
+# specified to print.
+check_tir_correct() {
+  local name="$1" census="$2" expected="$3"
+  build_and_run "$name" ast
+  grep -q "InvalidProgramException" "$work/$name.ast.err" || {
+    echo "::error::$name: the AST build was expected to fault with an InvalidProgramException"
+    cat "$work/$name.ast.err"
+    exit 1
+  }
+  build_and_run "$name" tir
+  cat "$work/$name.tir.census.txt"
+  grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.tir.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: AST build faults, built via TIR, output as specified"
+}
+
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
@@ -143,6 +169,10 @@ check_fixture xunions "5 of 5" 'abc is not digits\n300 outside 0..255\n1\n2\n0\n
 check_fixture options "11 of 11" '5\n0\n3\n0\nn3\nnone\nok 3\nerr bad x\nerr bad y\nunit ok\nno\n2\n9\nexit 0\n'
 # A `?` after another operand returns with that operand on the stack: the hoist pass binds the operands ahead of it, so the function lowers (D972, D1169).
 check_fixture propagate_operand "4 of 4" '14\nbad x\nexit 0\n'
+# A `?` in an interpolation part and in an element assignment behind other operands (D1169).
+check_fixture propagate_operand_nested "5 of 5" 'sum=7/7\nbad x\n11\nbad x\nexit 0\n'
+# The checked narrowing `.toChar()` on `Int`, `Long`, `Double` and `Byte`; the surrogate faults (D-progress-1006).
+check_fixture tochar "5 of 5" 'A\nB\nC\nD\n55295\nexit 134\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
@@ -262,6 +292,8 @@ check_fixture asyncs "11 of 11" '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchec
 check_fixture asyncs_region "10 of 10" '5\n0\nfinally ran\n3\nafter first await\ndeferred once\n5\ninner deferred\nouter deferred\n5\ncleanup\n6\ncleanup\n3\n205\n7\nexit 0\n'
 # A `defer` whose block awaits (D1089, #9502): the block runs after the region; return, break, continue and a panic continue after it.
 check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 8\n0\nfell off\n30\nsecond declared\nfirst declared\n4\n204\ninner 1\ninner 2\nouter\n2000\ncleanup after panic\ncaught the panic\nexit 0\n'
+# A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
+check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
 check_fixture spawns "12 of 12" '14\n11\nhey!\nspawned\n42\n22\n18\nblocking\n16\nmain!\nexit 0\n'
 # Async generators (D1091): the MoveNext body of the generator class is lowered from TIR (yield in loops, `try`/`finally`, after a `defer`,
