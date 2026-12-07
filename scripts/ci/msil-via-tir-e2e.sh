@@ -141,8 +141,8 @@ check_fixture impls "9 of 9" 'square 4 has area 16, scaled 48\nrect 2x5 has area
 check_fixture xunions "5 of 5" 'abc is not digits\n300 outside 0..255\n1\n2\n0\nexit 0\n'
 # The standard library's generic `Option` and `Result` and an in-bundle generic union: construction, patterns, `?` (D972).
 check_fixture options "11 of 11" '5\n0\n3\n0\nn3\nnone\nok 3\nerr bad x\nerr bad y\nunit ok\nno\n2\n9\nexit 0\n'
-# A `?` after another operand returns with that operand on the stack: that function stays on the AST path (D972).
-check_fallbacks propagate_operand '14\nbad x\nexit 0\n' 'a return while operands are on the evaluation stack'
+# A `?` after another operand returns with that operand on the stack: the hoist pass binds the operands ahead of it, so the function lowers (D972, D1169).
+check_fixture propagate_operand "4 of 4" '14\nbad x\nexit 0\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
