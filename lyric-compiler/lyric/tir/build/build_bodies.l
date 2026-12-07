@@ -66,13 +66,184 @@ pub func calleeKeysOfBody(tbl: in SymbolTable, b: in TExpr): List[String] {
   acc
 }
 
+/// The declared types `t` names, appended to `acc` (built-in types have no declaration and are left out).
+func tyNamedSyms(t: in Ty, acc: in List[SymbolId]): Unit {
+  match t {
+    case TPrim(_) -> ()
+    case TTuple(xs) -> {
+      for x in xs {
+        tyNamedSyms(x, acc)
+      }
+    }
+    case TNullable(i) -> tyNamedSyms(i, acc)
+    case TFunc(ps, r, _) -> {
+      for p in ps {
+        tyNamedSyms(p.ty, acc)
+      }
+      tyNamedSyms(r, acc)
+    }
+    case TArray(_, e) -> tyNamedSyms(e, acc)
+    case TSlice(e) -> tyNamedSyms(e, acc)
+    case TNamed(sym, args) -> {
+      if not isBuiltinSymbol(sym) {
+        acc.add(sym)
+      }
+      for a in args {
+        tyNamedSyms(a, acc)
+      }
+    }
+    case TParam(_, _) -> ()
+    case TRefined(u, _, _, _) -> tyNamedSyms(u, acc)
+    case TLen(_) -> ()
+    case TNever -> ()
+    case TException -> ()
+    case TExtern(h) -> {
+      for a in h.args {
+        tyNamedSyms(a, acc)
+      }
+    }
+  }
+}
+
+/// The types an entry's signature, fields and value type name.
+func entryNamedSyms(en: in TSymEntry, acc: in List[SymbolId]): Unit {
+  match en.sig {
+    case Some(sg) -> {
+      for p in sg.params {
+        tyNamedSyms(p.ty, acc)
+      }
+      tyNamedSyms(sg.ret, acc)
+    }
+    case None -> ()
+  }
+  for f in en.fields {
+    tyNamedSyms(f.ty, acc)
+  }
+  match en.ty {
+    case Some(t) -> tyNamedSyms(t, acc)
+    case None -> ()
+  }
+}
+
+/// Close the declarations a carried body names (docs/70 §9.4, D1228): every type any node of the body has,
+/// with the types its fields, signature and value type name, and every case of a union or enum among them,
+/// transitively, so a consumer that instantiates the body can read a field of an instantiated record and
+/// match a union without the declaring package.  A symbol the builder already noted keeps its entry.  The
+/// entries go into `env.syms`, which `recordBody` reads.
+func closeBodyEntries(
+  env: in BuildEnv, tbl: in SymbolTable, typeIdx: in List[TypeIndex], body: in TExpr
+): Unit {
+  val pending: List[SymbolId] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      tyNamedSyms(e.ty, pending)
+      None
+    },
+    { e: TExpr -> e }
+  )
+  val _ = walkExpr(w, body)
+  for k in mapKeys(env.syms) {
+    match mapGet(env.syms, k) {
+      case Some(en) -> entryNamedSyms(en, pending)
+      case None -> ()
+    }
+  }
+  if pending.count == 0 {
+    return
+  }
+  if typeIdx.count == 0 {
+    typeIdx.add(newTypeIndex(tbl))
+  }
+  val index = typeIdx[0].types
+  val visited: Map[Int, Bool] = newMap()
+  var i = 0
+  while i < pending.count {
+    val s = pending[i]
+    i = i + 1
+    if not visited.containsKey(s.id) {
+      visited.add(s.id, true)
+      if not env.syms.containsKey(s.id) {
+        match mapGet(index, s.id) {
+          case Some(te) -> {
+            env.syms.add(s.id, te)
+            entryNamedSyms(te, pending)
+          }
+          case None -> ()
+        }
+      }
+      for c in casesOf(typeIdx[0], s) {
+        noteCaseSym(env, c)
+        match mapGet(env.syms, c.id) {
+          case Some(ce) -> entryNamedSyms(ce, pending)
+          case None -> ()
+        }
+      }
+    }
+  }
+}
+
+/// The declarations of a package's types by symbol, and the cases of its unions and enums, built once for
+/// the bodies of a package.
+record TypeIndex {
+  types: Map[Int, TSymEntry]
+  cases: Map[Int, List[SymbolId]]
+}
+
+func newTypeIndex(tbl: in SymbolTable): TypeIndex {
+  val types: Map[Int, TSymEntry] = newMap()
+  for te in typeEntries(tbl) {
+    types.add(te.sym.id, te)
+  }
+  val cases: Map[Int, List[SymbolId]] = newMap()
+  for s in tbl.symbols {
+    match s.kind {
+      case DKUnionCase(pid, uc) -> match caseSymbolId(tbl, s, pid, uc.name) {
+        case Some(c) -> addCase(cases, pid, c)
+        case None -> ()
+      }
+      case DKEnumCase(pid, ec) -> match caseSymbolId(tbl, s, pid, ec.name) {
+        case Some(c) -> addCase(cases, pid, c)
+        case None -> ()
+      }
+      case _ -> ()
+    }
+  }
+  TypeIndex(types = types, cases = cases)
+}
+
+func addCase(cases: in Map[Int, List[SymbolId]], parent: in SymbolId, c: in SymbolId): Unit {
+  match mapGet(cases, parent.id) {
+    case Some(xs) -> xs.add(c)
+    case None -> {
+      val xs: List[SymbolId] = newList()
+      xs.add(c)
+      cases.add(parent.id, xs)
+    }
+  }
+}
+
+/// The case symbols of the union or enum `parent`.
+func casesOf(idx: in TypeIndex, parent: in SymbolId): List[SymbolId] {
+  match mapGet(idx.cases, parent.id) {
+    case Some(xs) -> xs
+    case None -> newList()
+  }
+}
+
 /// `fd`'s body as an `IfBody` under its DefPath key, when it has one and the key is not taken.  A member's
 /// implicit receiver is its first parameter, so its `paramLocals` has one more local than the interface's
 /// `IfDFunc.params` (which lists the parameters as written).
-func recordBody(acc: in Map[String, IfBody], env: in BuildEnv, tbl: in SymbolTable, fd: in TFnDecl): Unit {
+func recordBody(
+  acc: in Map[String, IfBody],
+  env: in BuildEnv,
+  tbl: in SymbolTable,
+  typeIdx: in List[TypeIndex],
+  fd: in TFnDecl,
+): Unit {
   match fd.body {
     case Some(b) -> match defPathKeyOf(tbl.interner, fd.sym) {
       case Some(key) -> {
+        closeBodyEntries(env, tbl, typeIdx, b)
         val locals: List[Int] = newList()
         for p in fd.params {
           locals.add(p.local.id.id)
@@ -101,6 +272,7 @@ func recordBody(acc: in Map[String, IfBody], env: in BuildEnv, tbl: in SymbolTab
 /// ignored by the caller.
 pub func buildMemberBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfBody] {
   val acc: Map[String, IfBody] = newMap()
+  val typeIdx: List[TypeIndex] = newList()
   val counter: List[Int] = newList()
   counter.add(firstSynthNodeId())
   val pkg = modulePathJoin(file.packageDecl.path.segments)
@@ -110,7 +282,7 @@ pub func buildMemberBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in Sour
     if isSome(site.fn.body) and not hasExternTargetAnnotation(site.fn.annotations) and (site.owner.names.count > 0 or (isSome(site.fn.generics) and not isSome(site.implTarget))) {
       val env = newBuildEnvSharing(ctx, counter)
       match buildMember(env, tbl, pkg, site) {
-        case Some(fd) -> recordBody(acc, env, tbl, fd)
+        case Some(fd) -> recordBody(acc, env, tbl, typeIdx, fd)
         case None -> ()
       }
     }
@@ -125,6 +297,7 @@ func buildBodiesWhere(
   want: in (FunctionDecl, Item, String) -> Bool,
 ): PackageBodies {
   val acc: Map[String, IfBody] = newMap()
+  val typeIdx: List[TypeIndex] = newList()
   val counter: List[Int] = newList()
   counter.add(firstSynthNodeId())
   ctx.curPkg.clear()
@@ -141,7 +314,7 @@ func buildBodiesWhere(
           exported = exported + 1
           val env = newBuildEnvSharing(ctx, counter)
           match buildFnDecl(env, decl, tbl) {
-            case Some(fd) -> recordBody(acc, env, tbl, fd)
+            case Some(fd) -> recordBody(acc, env, tbl, typeIdx, fd)
             case None -> ()
           }
         }

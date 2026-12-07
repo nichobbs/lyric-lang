@@ -632,3 +632,45 @@ test "a member of a generic impl carries its body, with the impl's target as its
     case _ -> assertTrue(false, "the interface builds")
   }
 }
+
+func entryKeysOf(src: in String, fnPrefix: in String): List[String] {
+  val keys: List[String] = newList()
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> {
+      val it = newDefPathInterner()
+      match decodeIface(b.bytes, it) {
+        case Ok(i) -> {
+          for d in i.decls {
+            if Str.startsWith(defPathKey(d.path), fnPrefix) {
+              match d.body {
+                case Some(body) -> {
+                  for en in body.entries {
+                    match defPathKeyOf(it, en.sym) {
+                      case Some(k) -> keys.add(k)
+                      case None -> ()
+                    }
+                  }
+                }
+                case None -> ()
+              }
+            }
+          }
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+  keys
+}
+
+test "a carried body's entries close over the types it names, their fields and the cases of their unions (D1228)" {
+  val src = "package P\n\npub record Leaf {\n  n: Int\n}\n\npub record Node {\n  leaf: Leaf\n}\n\npub union Shape {\n  case Circle(r: Int)\n  case Dot\n}\n\npub func total[T](a: in T, n: in Node): T {\n  a\n}\n\npub func shapes[T](a: in T, s: in Shape): T {\n  a\n}\n"
+  val totalKeys = entryKeysOf(src, "P::total(")
+  assertTrue(totalKeys.contains("P::Node"), "the record the body names")
+  assertTrue(totalKeys.contains("P::Leaf"), "the record its field names")
+  val shapeKeys = entryKeysOf(src, "P::shapes(")
+  assertTrue(shapeKeys.contains("P::Shape"), "the union the body names")
+  assertTrue(shapeKeys.contains("P::Shape::Circle"), "its payload case")
+  assertTrue(shapeKeys.contains("P::Shape::Dot"), "its nullary case")
+}
