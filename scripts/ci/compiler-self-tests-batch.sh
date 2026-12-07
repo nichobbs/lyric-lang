@@ -510,6 +510,13 @@ if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/interface-embed-e2e.sh dotnet jvm
   ran="$ran interface-embed-e2e"
 fi
+# docs/70 phase 5b, D1171: the dependency-items census over the staged compiler bundle stays at parity.
+idx=$((idx + 1))
+if (( (idx - 1) % SHARD_N == SHARD_K - 1 )); then
+  echo "=== scripts/ci/iface-census.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/iface-census.sh
+  ran="$ran iface-census"
+fi
 # #8279: an indexed callee beside `?` and `await` named from another package
 # (a `pub val` list of functions, and a generic function under explicit type
 # arguments), both targets (Java 21, as above).
