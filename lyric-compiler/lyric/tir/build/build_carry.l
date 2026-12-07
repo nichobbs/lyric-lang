@@ -164,14 +164,22 @@ pub record CarriedBody {
   entries: List[TSymEntry]
 }
 
-/// The type parameters of the type declared at `path`, or None when the interface declares no type there.
-func ownerTypeParams(i: in Iface, path: in DefPath): Option[List[TTypeParam]] {
+/// What a member's owner declares: its type parameters and, for an `impl`, the type it targets (the
+/// receiver of a member that does not write `self`).
+record OwnerInfo {
+  tps: List[TTypeParam]
+  target: Option[Ty]
+}
+
+/// The owner declared at `path`: a type, or an `impl` (D1227).  None when the interface declares neither.
+func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
   val key = defPathKey(path)
   for d in i.decls {
     if defPathKey(d.path) == key {
       match d.detail {
-        case IfDRecord(tps, _) -> return Some(value = tps)
-        case IfDType(tps) -> return Some(value = tps)
+        case IfDRecord(tps, _) -> return Some(value = OwnerInfo(tps = tps, target = None))
+        case IfDType(tps) -> return Some(value = OwnerInfo(tps = tps, target = None))
+        case IfDImpl(tps, _, target) -> return Some(value = OwnerInfo(tps = tps, target = Some(value = target)))
         case _ -> ()
       }
     }
@@ -196,7 +204,8 @@ func parentPath(p: in DefPath): DefPath {
 ///
 /// A member of a generic type is read as the builder makes it (D1226): the owner's type parameters first,
 /// then the member's own, all owned by the member's symbol with continuing indices (`ownerParamCount` marks
-/// the split), and a receiver the member does not declare is its first parameter, `self: in Owner[..]`.
+/// the split), and a receiver the member does not declare is its first parameter, `self: in Owner[..]` (an
+/// `impl` member's is the impl's target type, D1227).
 /// The interface's signature names the owner's parameters as the owner's own (`TParam(owner, i)`) and the
 /// member's from 0, so they are renumbered to the body's.
 pub func readCarriedBody(
@@ -252,7 +261,13 @@ pub func readCarriedBody(
                   local = LocalDecl(
                     id = LocalId(id = b.paramLocals[0]),
                     name = "self",
-                    ty = TNamed(sym = ownerSym, args = ownerArgs),
+                    ty = match owner {
+                      case Some(o) -> match o.target {
+                        case Some(t) -> renumber(t)
+                        case None -> TNamed(sym = ownerSym, args = ownerArgs)
+                      }
+                      case None -> TNamed(sym = ownerSym, args = ownerArgs)
+                    },
                     mutable = false
                   ),
                   mode = TMIn,

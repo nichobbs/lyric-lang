@@ -492,7 +492,7 @@ func implTargetName(decl: in ImplDecl): String {
 }
 
 // An `impl Iface for Target` of a type the package declares `pub`.  The impl has no visibility of its own.
-func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
+func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel: in VerificationLevel) {
   if not bc.pubTypes.contains(implTargetName(decl)) {
     return
   }
@@ -511,6 +511,19 @@ func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
       target = resolveTy(bc, frames, None, decl.target, what)
     )
   )
+  // The members of a generic `impl` that have a body are method declarations under the impl, so a consumer
+  // can find the body each carries (D1227).  A non-generic `impl` declares one only for a default.
+  if isSome(decl.generics) {
+    val selfTy = Some(value = resolveTy(bc, frames, None, decl.target, what))
+    for m in decl.members {
+      match m {
+        case IMplFunc(fn) -> if isSome(fn.body) {
+          addMethod(bc, acc, frames, selfTy, path, fn, IfPublic, fileLevel)
+        }
+        case IMplAssoc(_) -> ()
+      }
+    }
+  }
 }
 
 func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in VerificationLevel) {
@@ -529,7 +542,7 @@ func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in V
       )
     }
     case IImpl(decl) -> {
-      addImpl(bc, acc, decl)
+      addImpl(bc, acc, decl, fileLevel)
       addImplDefaults(bc, acc, decl, fileLevel)
     }
     case _ -> if isVisible(vis) { addVisibleItem(bc, acc, it, vis, fileLevel) }

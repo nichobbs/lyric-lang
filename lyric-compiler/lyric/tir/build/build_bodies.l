@@ -95,8 +95,8 @@ func recordBody(acc: in Map[String, IfBody], env: in BuildEnv, tbl: in SymbolTab
 }
 
 /// The body of every member with a body of a generic type, and every generic member of any type, of `file`
-/// (methods of a generic record, union or protected type, docs/70 §9.4).  An `impl` member is not here: the
-/// interface declares no method for it yet.  Keyed by the member's DefPath, which
+/// (methods of a generic record, union or protected type, and members of a generic `impl`, docs/70 §9.4; a
+/// generic member of a non-generic `impl` is not here, the interface declares no method for it).  Keyed by the member's DefPath, which
 /// is the key of its method declaration in the interface; a member the interface does not declare is
 /// ignored by the caller.
 pub func buildMemberBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfBody] {
@@ -107,7 +107,7 @@ pub func buildMemberBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in Sour
   ctx.curPkg.clear()
   ctx.curPkg.add(pkg)
   for site in memberSites(ctx, tbl, file) {
-    if isSome(site.fn.body) and not isSome(site.implTarget) and not hasExternTargetAnnotation(site.fn.annotations) and (site.owner.names.count > 0 or isSome(site.fn.generics)) {
+    if isSome(site.fn.body) and not hasExternTargetAnnotation(site.fn.annotations) and (site.owner.names.count > 0 or (isSome(site.fn.generics) and not isSome(site.implTarget))) {
       val env = newBuildEnvSharing(ctx, counter)
       match buildMember(env, tbl, pkg, site) {
         case Some(fd) -> recordBody(acc, env, tbl, fd)

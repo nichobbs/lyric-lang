@@ -596,3 +596,39 @@ test "a method of a generic record carries its body, read with its receiver and 
     case _ -> assertTrue(false, "the interface builds")
   }
 }
+
+test "a member of a generic impl carries its body, with the impl's target as its receiver (D1227)" {
+  val src = "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Box[T] {\n  value: T\n}\n\nimpl[T] Sized for Box[T] {\n  func size(self: in Box[T]): Int {\n    1\n  }\n}\n"
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          var seen = 0
+          for d in i.decls {
+            val key = defPathKey(d.path)
+            if ifKindCode(d.kind) == ifKindCode(IfKMethod) and Str.contains(key, "::size(") and Str.contains(key, "Sized") and not Str.startsWith(key, "P::Sized::") {
+              seen = seen + 1
+              match TirBuild.readCarriedBody(dep, cache, key, it) {
+                case Some(cb) -> {
+                  assertEqualInt(cb.fn.ownerParamCount, 1, "the impl's type parameter")
+                  assertEqualInt(cb.fn.typeParams.count, 1, "no parameters of its own")
+                  assertEqualInt(cb.fn.params.count, 1, "the receiver")
+                  assertEqual(cb.fn.params[0].local.name, "self", "receiver name")
+                }
+                case None -> assertTrue(false, key + " has a readable body")
+              }
+            }
+          }
+          assertEqualInt(seen, 1, "the impl member is declared")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
