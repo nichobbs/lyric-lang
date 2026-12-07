@@ -358,6 +358,7 @@ func detailText(it: in DefPathInterner, d: in IfDetail): String {
       (if mutable then " var" else "") + ": " + tyText(it, ty) + v
     }
     case IfDExtern(tps, host) -> typeParamsText(it, tps) + " = " + host
+    case IfDImpl(tps, iface, target) -> typeParamsText(it, tps) + " " + tyText(it, iface) + " for " + tyText(it, target)
   }
 }
 
