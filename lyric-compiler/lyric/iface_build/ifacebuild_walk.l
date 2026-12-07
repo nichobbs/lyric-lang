@@ -491,6 +491,17 @@ func implTargetName(decl: in ImplDecl): String {
   }
 }
 
+// Whether `t` is a type the package itself declares: its DefPath is under the package's.
+func declaredByPackage(bc: in BuildCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match defPathKeyOf(bc.tbl.interner, sym) {
+      case Some(k) -> k.startsWith(bc.pkg + "::")
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
 // An `impl Iface for Target` of a type the package declares `pub`.  The impl has no visibility of its own.
 func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel: in VerificationLevel) {
   if not bc.pubTypes.contains(implTargetName(decl)) {
@@ -499,6 +510,12 @@ func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel
   val path = implDefPath(bc.pkg, decl)
   val frames = withFrame(newList(), frameOf(bc, path, decl.generics))
   val what = defPathKey(path)
+  // The name matched a `pub` type of this package; the resolved target must be that type, not a type of
+  // another package that shares its simple name.
+  val target = resolveTy(bc, frames, None, decl.target, what)
+  if not declaredByPackage(bc, target) {
+    return
+  }
   val ifaceTy = boundTy(bc, modulePathJoin(decl.iface.head.segments), constraintTypeArgs(bc, frames, decl.iface, what))
   emit(
     acc,
@@ -508,13 +525,13 @@ func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel
     IfDImpl(
       typeParams = typeParamsOf(bc, frames, decl.generics, decl.whereClause, what),
       iface = ifaceTy,
-      target = resolveTy(bc, frames, None, decl.target, what)
+      target = target
     )
   )
   // The members of a generic `impl` that have a body are method declarations under the impl, so a consumer
   // can find the body each carries (D1227).  A non-generic `impl` declares one only for a default.
   if isSome(decl.generics) {
-    val selfTy = Some(value = resolveTy(bc, frames, None, decl.target, what))
+    val selfTy = Some(value = target)
     for m in decl.members {
       match m {
         case IMplFunc(fn) -> if isSome(fn.body) { addMethod(bc, acc, frames, selfTy, path, fn, IfPublic, fileLevel) }
