@@ -1043,6 +1043,14 @@ func addHiddenExports(
       case None -> ()
     }
   }
+  // A private protected type is named by public signatures (the one kind a `pub` signature may name
+  // without being `pub`): it is a hidden declaration, so its name resolves for a consumer.
+  for it in file.items {
+    match it.kind {
+      case IProtected(_) -> if not isSome(it.visibility) { addVisibleItem(bc, decls, it, IfHidden, fileLevel) }
+      case _ -> ()
+    }
+  }
   made
 }
 
