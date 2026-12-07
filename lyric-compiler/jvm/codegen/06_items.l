@@ -1579,8 +1579,6 @@ func dropReplacedClosures(closureAcc: in List[LClosure], ast: in LFunc, chosen: 
   }
 }
 
-/// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
-/// descriptor, the AST lowering's `astLowered` otherwise; every function is counted in the unit's census.
 /// A top-level function without `pub` is a hidden export (docs/70 section 9.4, D1222): it stays `public static` so a consumer's
 /// specialisation of a carried generic body can call it by its normal name, and carries `ACC_SYNTHETIC` (0x1000) so Java source never
 /// binds to it (javac refuses a synthetic member).  The entry point, the synthesised helpers (`__`), and an annotated function (one
@@ -1601,6 +1599,8 @@ func markHiddenExport(decl: in FunctionDecl, lf: in LFunc): LFunc {
   )
 }
 
+/// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
+/// descriptor, the AST lowering's `astLowered` otherwise; every function is counted in the unit's census.
 func tirOrAstFunc(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,

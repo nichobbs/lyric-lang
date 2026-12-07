@@ -7398,7 +7398,8 @@ func lowerTuplePattern(c: in LCtx, elems: in List[TPat], slot: in Int, t: in Jvm
   for ep in elems {
     match ep.kind {
       case TpWild -> ()
-      case _ -> {
+      // An element that binds a `Unit` or `Never` value has nothing to read.
+      case _ -> if not isUnitBinding(c, ep) {
         match jvmTyOf(c.env, ep.ty) {
           case None -> {
             fail(c, "a pattern over a tuple element of type " + showTy(c.env, ep.ty))
@@ -7695,13 +7696,19 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
   }
 }
 
-/// A pattern that binds a `Unit` value: `Ok(u)` over a `Result[Unit, E]`.  A `Unit` has no slot (`LCtx.unitLocals`), so the
+/// A pattern that binds a `Unit` or `Never` value: `Ok(u)` over a `Result[Unit, E]`.  A `Unit` has no slot (`LCtx.unitLocals`), so the
 /// binding is recorded and the field is not read.
 func isUnitBinding(c: in LCtx, p: in TPat): Bool {
   match p.kind {
     case TpBind(decl, inner) -> match inner {
       case None -> match decl.ty {
         case TPrim(TPUnit) -> {
+          c.unitLocals.add(decl.id.id, true)
+          true
+        }
+        // A `Never` payload (`Err(..)?` as a statement binds the `Ok` field of a `Result[Never, E]`) has no value either: its arm
+        // never runs, and a read of it is as empty as a `Unit`'s.
+        case TNever -> {
           c.unitLocals.add(decl.id.id, true)
           true
         }

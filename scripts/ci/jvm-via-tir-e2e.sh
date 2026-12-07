@@ -246,7 +246,7 @@ check_fixture arrayinst "3 of 3" '1\n'
 # A function without `pub` is `public static` and `ACC_SYNTHETIC`, a `pub` one and `main` are not, on both lowerings (D1222).
 check_fixture hidden "3 of 3" '2\n'
 for kind in ast tir; do
-  javap -p -v -cp "$work/hidden.$kind.jar" Fixtures.HiddenViaTir > "$work/hidden.$kind.javap" 2>/dev/null || javap -p -v -cp "$work/hidden.$kind.jar" HiddenViaTir > "$work/hidden.$kind.javap"
+  javap -p -v -cp "$work/hidden.$kind.jar" Fixtures.HiddenViaTir > "$work/hidden.$kind.javap"
   grep -A2 ' helper(int);' "$work/hidden.$kind.javap" | grep -q 'ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC' || {
     echo "::error::hidden ($kind): the private helper is not public static synthetic"; grep -A2 ' helper(int);' "$work/hidden.$kind.javap"; exit 1
   }
@@ -257,6 +257,8 @@ for kind in ast tir; do
     echo "::error::hidden ($kind): main is synthetic"; exit 1
   fi
 done
+# A pattern binding of type `Never` (`Err(..)?` or `None?` as a statement, a tuple element) reads nothing (D1196).
+check_fixture neverbind "7 of 7" 'err stopped\nok 1\nerr discarded\nok 2\nerr tuple\nok 5\nnone\nsome 3\n'
 # An instance of a generic function at extern types is found under the alias the program declares (D1098).
 check_fixture externinst "3 of 3" '0\n'
 # A copy of a record with an `array[N, String]` field copies the array and shares a `List` field (D1197).
