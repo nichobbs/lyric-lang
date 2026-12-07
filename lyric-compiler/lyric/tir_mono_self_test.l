@@ -20,6 +20,8 @@ import Lyric.Tir.Verify
 import Lyric.Tir.Mono
 import Lyric.Tir.Contracts
 import Lyric.Tir.Walk
+import Lyric.Iface
+import Lyric.IfaceBuild
 
 record Mono {
   r: MonoResult
@@ -1093,6 +1095,7 @@ test "a tuple or list literal built from values of a parameter type that is an a
 record LibApp {
   pbs: List[PackageBuild]
   interner: DefPathInterner
+  libCr: CheckResult
 }
 
 func libAndApp(appSrc: in String): LibApp {
@@ -1131,7 +1134,7 @@ func libAndAppOf(libSrc: in String, appSrc: in String): LibApp {
   val pbs: List[PackageBuild] = newList()
   pbs.add(libPb)
   pbs.add(appPb)
-  LibApp(pbs = pbs, interner = interner)
+  LibApp(pbs = pbs, interner = interner, libCr = libCr)
 }
 
 func providerFrom(lib: in PackageBuild): (SymbolId) -> Option[CarriedBody] {
@@ -1205,5 +1208,69 @@ test "a member of a generic record of a restored package is specialised from its
     }
   }
   assertTrue(member, "the method instance")
+  assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
+}
+
+func carriedFromInterface(both: in LibApp): (SymbolId) -> Option[CarriedBody] {
+  val dep = newDepDefaults()
+  val targets: List[String] = newList()
+  targets.add("dotnet")
+  match buildIfaceOutcome(both.libCr, newList(), targets) {
+    case IOBuilt(b) -> registerInterface(dep, "Lib", b.bytes)
+    case IOUnrecordable(rs) -> assertTrue(
+      false,
+      "the library's interface builds: " + (if rs.count > 0 { rs[0] } else { "?" })
+    )
+    case _ -> assertTrue(false, "the library's interface builds")
+  }
+  val cache = newIfaceCache()
+  val interner = both.interner
+  { sym: SymbolId ->
+    val none: Option[CarriedBody] = None
+    match defPathKeyOf(interner, sym) {
+      case Some(k) -> readCarriedBody(dep, cache, k, interner)
+      case None -> none
+    }
+  }
+}
+
+func memberInstanceCount(both: in LibApp, r: in MonoResult, prefix: in String): Int {
+  var n = 0
+  for i in r.instances {
+    match defPathKeyOf(both.interner, i.inst) {
+      case Some(k) -> if k.startsWith(prefix) { n = n + 1 }
+      case None -> ()
+    }
+  }
+  n
+}
+
+test "a member of a generic record is specialised from the body its package's interface carries, with the record from the entries (D1232)" {
+  val both = libAndAppOf(
+    "package Lib\npub record Box[T] {\n  v: T\n  func get(self: in Box[T]): T { self.v }\n}\n",
+    "package App\nimport Lib\nfunc fetch(b: in Box[Int]): Int { b.get() }\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  assertEqualInt(memberInstanceCount(both, r, "Lib::Box::get[Int]"), 1, "the method instance")
+  assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
+}
+
+test "a member of a generic record with parameters of its own is specialised from the interface (D1232)" {
+  val both = libAndAppOf(
+    "package Lib\npub record Pair[A] {\n  a: A\n  func pairWith[B](self: in Pair[A], b: in B): (A, B) { (self.a, b) }\n}\n",
+    "package App\nimport Lib\nfunc g(p: in Pair[Int]): (Int, String) { p.pairWith(\"x\") }\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  assertEqualInt(
+    memberInstanceCount(both, r, "Lib::Pair::pairWith[Int,String]"),
+    1,
+    "the member with its own parameter"
+  )
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
 }
