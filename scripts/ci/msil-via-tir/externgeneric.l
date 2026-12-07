@@ -57,6 +57,15 @@ func recall(d: in ConcurrentDict[String, String], k: in String): String {
   }
 }
 
+func recallInt(d: in ConcurrentDict[String, Int], k: in String): Int {
+  var found = 0
+  if dictTryGetValue(d, k, found) {
+    found
+  } else {
+    -1
+  }
+}
+
 func guarded(g: in Gate): Int {
   monitorEnter(g)
   g.hits = g.hits + 1
@@ -70,6 +79,10 @@ func main(): Int {
   println(remember(d, "a", "two"))
   println(recall(d, "a"))
   println(recall(d, "b"))
+  val n: ConcurrentDict[String, Int] = newDict()
+  dictTryAdd(n, "a", 7)
+  println(recallInt(n, "a"))
+  println(recallInt(n, "zz"))
   val g = Gate(hits = 0)
   println(guarded(g))
   println(guarded(g))
