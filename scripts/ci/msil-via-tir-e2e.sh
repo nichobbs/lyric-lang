@@ -173,6 +173,8 @@ check_fixture propagate_operand "4 of 4" '14\nbad x\nexit 0\n'
 check_fixture propagate_operand_nested "5 of 5" 'sum=7/7\nbad x\n11\nbad x\nexit 0\n'
 # The checked narrowing `.toChar()` on `Int`, `Long`, `Double` and `Byte`; the surrogate faults (D-progress-1006).
 check_fixture tochar "5 of 5" 'A\nB\nC\nD\n55295\nexit 134\n'
+# Distinct and range subtypes: `from` (a range violation throws), the unwrap and `tryFrom` (docs/70 phase 4c part 10); the last call violates the range.
+check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [0, 150]\n10\nexit 134\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
