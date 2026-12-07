@@ -283,16 +283,27 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
 // The bits of the attribute flags byte (docs/70 section 5): all eight are taken, so a ninth attribute needs a
 // second byte and a format version.
 val attrFlagRef: Int = 1
+
 val attrFlagForeign: Int = 2
+
 val attrFlagSendable: Int = 4
+
 val attrFlagIo: Int = 8
+
 val attrFlagInBody: Int = 16
+
 val attrFlagClrQuoted: Int = 32
+
 val attrFlagArityAppended: Int = 64
+
 val attrFlagEntry: Int = 128
 
 func flagBit(on: in Bool, bit: in Int): Int {
-  if on { bit } else { 0 }
+  if on {
+    bit
+  } else {
+    0
+  }
 }
 
 func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
