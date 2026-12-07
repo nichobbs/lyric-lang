@@ -1,7 +1,7 @@
 //! structtostring_generic.l - structural `toString` of a generic function's instance on TIR (docs/70 phase 3c, D1093):
-//! `showIt[T]` at a record and an `Int`.  The record instance takes the checker's renderer, so every function lowers from
-//! TIR and prints what the AST path prints; `jvm-via-tir-e2e.sh` compares both.  (`List`, `Option` and tuple instances are
-//! in the native fixture of the same name: the JVM's instance naming and tuples are not lowered from TIR yet.)
+//! `showIt[T]` stringifies a `T`, instantiated at a record, an `Option[Int]`, a `List[Int]`, a tuple and a scalar.  The
+//! instances take the checker's `__lyric_str_*` renderers like a concrete site does, so every function lowers from TIR and
+//! prints what the AST path prints; `native-via-tir-e2e.sh` and `jvm-via-tir-e2e.sh` compare both (on the JVM the `List` and tuple instances lower since D1214).
 package StructToStringGenericViaTir
 
 import Std.Core
@@ -22,7 +22,13 @@ func twice[T](v: in T): String {
 }
 
 func main(): Unit {
+  val xs: List[Int] = newList()
+  xs.add(1)
+  xs.add(2)
   println(showIt(P(x = 1, y = 2)))
+  println(showIt(xs))
+  println(showIt(Some(value = 1)))
   println(showIt(5))
+  println(showIt((1, "a")))
   println(twice(P(x = 3, y = 4)))
 }
