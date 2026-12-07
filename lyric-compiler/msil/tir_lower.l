@@ -2725,7 +2725,11 @@ func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TAr
 func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg], checkResult: in Bool): Unit {
   val skip = if cl.isInstance { 1 } else { 0 }
   if cl.params.count + skip != args.count {
-    fail(c, "a call with defaulted or omitted arguments")
+    fail(
+      c,
+      "a call with defaulted or omitted arguments: " + toString(args.count) + " arguments for " + toString(cl.params.count) +
+        " parameters" + if cl.isInstance { " of an instance method" } else { "" }
+    )
     return
   }
   var ai = 0
