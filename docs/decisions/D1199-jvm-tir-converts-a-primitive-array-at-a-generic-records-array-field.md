@@ -1,0 +1,9 @@
+# D1199 - JVM TIR converts a primitive array at a generic record's `array[N, T]` field and names value-argument instances `V<n>`
+
+**Status:** shipped
+
+The class of a generic record keeps its `array[N, T]` field as a `java.util.ArrayList` (the element is a type parameter, so it is erased), while an `array[3, Int]` value is a typed `int[]` wherever its type is known. The AST lowering converts at the boundary (#8041: `__lyricArrToList_<d>` copies a primitive array into an `ArrayList` of boxed elements, `__lyricListToArr_<d>` back), so a record built in one function and read in another agree. `Jvm.TirLower` lacked the conversion and kept every function that read such a field ("an array field of a generic record read at another layout") or built a `Ring[3, Int]` on the AST path; lowering only one side from TIR would have been a `ClassCastException` (`[I` to `ArrayList`) at runtime, which is why 3c part 11 could not ship the `V<n>` instance name alone (#9707).
+
+`adaptTo` now converts a typed primitive array stored where an `ArrayList` is wanted, and an `ArrayList` read where a typed primitive array is wanted, through the same package helpers (`markHelper`, which the code generator already emits on demand; only the eight primitive element kinds of `primitiveArrayHelperElems`); `lowerField` converts a field read at a primitive element the same way, and the read yields a fresh array, as the AST lowering's does (so, as there, an element write through such a field is not seen by the record). And `astTypeKey` names a numeric type argument as `Lyric.Mono` does (`V3`), so `first[3, Int]` finds the AST path's `first__V3__Int` and a `Box[array[2, Int]]` instance its `Arr`-keyed name.
+
+Pinned by `scripts/ci/jvm-via-tir/valuegeneric.l` in `jvm-via-tir-e2e.sh` (5 of 5 functions lowered from TIR, output identical to the AST path: the instance call, a loop over the field, a `Box[array[2, Int]]` element read).
