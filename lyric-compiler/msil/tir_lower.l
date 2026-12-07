@@ -123,6 +123,9 @@ pub record TirTokens {
   arrayCopy: Int = 0
   /// `ICollection.CopyTo(Array, int)`, the loop-free copy of a `List`-backed slice into an array (D1160).
   icollCopyTo: Int = 0
+  /// The TypeRefs of `System.UInt32` and `System.UInt64`, which an unsigned value is boxed as to render it (`toString`, `println`).
+  boxUInt: Int = 0
+  boxULong: Int = 0
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -1952,7 +1955,7 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
   }
   val v = vals[0]
   val k = match primOf(c, v.ty, name) { case Some(k) -> k; case None -> return }
-  if name == "println" and (k == TPDouble or k == TPFloat) {
+  if name == "println" and (k == TPDouble or k == TPFloat or k == TPUInt or k == TPULong) {
     lowerToString(c, v)
     emit(c, MCall(methodToken = c.env.tokens.writeLineStr))
   } else if name == "println" {
@@ -2044,6 +2047,23 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
     }
     case TPLong -> {
       emit(c, MBox(typeToken = c.env.tokens.boxLong))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    // An unsigned value is boxed as `UInt32` or `UInt64` so that `Object.ToString()` reads it unsigned (D-progress-1006).
+    case TPUInt -> {
+      if c.env.tokens.boxUInt == 0 {
+        fail(c, "toString of UInt")
+        return
+      }
+      emit(c, MBox(typeToken = c.env.tokens.boxUInt))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPULong -> {
+      if c.env.tokens.boxULong == 0 {
+        fail(c, "toString of ULong")
+        return
+      }
+      emit(c, MBox(typeToken = c.env.tokens.boxULong))
       emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
     }
     case TPChar -> {

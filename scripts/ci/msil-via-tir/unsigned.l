@@ -1,7 +1,7 @@
 //! unsigned.l - `UInt` and `ULong` lowered from TIR on dotnet (docs/70 phase 4c part 10): literals past the sign bit, the unsigned
 //! orderings, unsigned `/` and `%` and the checked `+`, `-` and `*` (a carry, a borrow and a product
-//! past the maximum panic with D163's message).  Values are observed through comparisons, as `println` of an unsigned value is
-//! not lowered yet; `msil-via-tir-e2e.sh` runs it both ways and the last call overflows.
+//! past the maximum panic with D163's message).  Values are observed through comparisons and through `println` and
+//! string concatenation of an unsigned value, rendered unsigned; `msil-via-tir-e2e.sh` runs it both ways and the last call overflows.
 package UnsignedViaTirMsil
 
 func greater(x: in UInt, y: in UInt): Bool {
@@ -50,6 +50,9 @@ func main(): Int {
   println(sum(a, b) == 4000000000u32)
   println(diff(big, 1u64) == 17999999999999999999u64)
   println(product(3000000000u64, 6u64) == 18000000000u64)
+  println(a)
+  println(big)
+  println("a=" + toString(a))
   println(sum(a, 1500000000u32) == 0u32)
   0
 }

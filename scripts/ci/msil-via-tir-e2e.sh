@@ -174,7 +174,7 @@ check_fixture propagate_operand_nested "5 of 5" 'sum=7/7\nbad x\n11\nbad x\nexit
 # The checked narrowing `.toChar()` on `Int`, `Long`, `Double` and `Byte`; the surrogate faults (D-progress-1006).
 check_fixture tochar "5 of 5" 'A\nB\nC\nD\n55295\nexit 134\n'
 # `UInt` and `ULong`: literals past the sign bit, the unsigned orderings and division, the checked `+`, `-` and `*`; the last call carries (docs/70 phase 4c part 10).
-check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 134\n'
+check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3000000000\n18000000000000000000\na=3000000000\nexit 134\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
