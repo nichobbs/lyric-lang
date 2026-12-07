@@ -5124,6 +5124,10 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // Pass 2: MPFuncs — optional .cctor then IFunc items (in source order).
   // Note: SM and generator class MethodDef rows are now counted inline in
   // Pass 1 above (source order), so no separate post-pass bulk advance is needed.
+  // The `LyricHiddenAttribute` constructor of a package with a hidden export precedes the package's functions (D1205).
+  if packageHasHiddenExportMsil(file) {
+    methodDefRow = methodDefRow + 1
+  }
   if hasValCctor {
     methodDefRow = methodDefRow + 1
   }
@@ -49179,9 +49183,28 @@ func emitAutoFfiCallMsil(
 /// A top-level function that is not `pub` and that a carried body may call from another assembly: every function is emitted
 /// `Public | Static` under its normal name already, so the marker is all a hidden export adds (docs/70 section 9.4).  Not marked:
 /// `main`, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
-func markHiddenExportMsil(decl: in FunctionDecl, f: in MFunc): MFunc {
+func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
   val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
-  if isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 {
+  not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or
+    isPinvokeFuncMsil(decl))
+}
+
+/// Whether `file` has a hidden export: the package then carries `LyricHiddenAttribute`, a class and a constructor row the token
+/// pre-pass counts ahead of the package's functions.
+func packageHasHiddenExportMsil(file: in SourceFile): Bool {
+  for item in file.items {
+    match item.kind {
+      case IFunc(decl) -> if hiddenExportDeclMsil(decl) {
+        return true
+      }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func markHiddenExportMsil(decl: in FunctionDecl, f: in MFunc): MFunc {
+  if not hiddenExportDeclMsil(decl) {
     return f
   }
   MFunc(
@@ -51322,13 +51345,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   }
 
   // The `[LyricHidden]` attribute class precedes the functions it marks (D1205).
-  var anyHidden = false
-  for hf in fns {
-    if hf.isHidden {
-      anyHidden = true
-    }
-  }
-  if anyHidden {
+  if packageHasHiddenExportMsil(file) {
     items.add(MPRecord(lyricHiddenAttributeMsil(cctx, pkgName)))
   }
 
