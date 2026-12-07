@@ -1,5 +1,5 @@
 //! collfallbacks.l - the collection operations the TIR lowering leaves to the AST lowering (docs/70 phase 4b, D949, D981; the list compound assignment and `indexOf` lower since D1115, `bump` and `position` stay as the parity check):
-//! an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result), an `impl` method of an interface method with `ensures:`.  (A `Unit` in a collection lowers from TIR since D1129; the function stays here as its case.)  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
+//! an `impl` method returning `Self`, whose descriptor differs (the call to it casts the result).  (A `Unit` in a collection lowers from TIR since D1129; the function stays here as its case.)  `jvm-via-tir-e2e.sh` builds it both ways and requires the same
 //! output and a counted fallback with its reason for each, next to a function that does lower.
 package CollFallbacksViaTirJvm
 
@@ -84,25 +84,6 @@ func size32(x: in UInt): String {
   }
 }
 
-interface Floorer {
-  func floorAt(self: in Self, v: in Int): Int
-    ensures: result >= 0
-}
-
-impl Floorer for Twin {
-  func floorAt(self: in Self, v: in Int): Int {
-    if v < 0 {
-      0
-    } else {
-      v
-    }
-  }
-}
-
-func floored(t: in Twin, v: in Int): Int {
-  t.floorAt(v)
-}
-
 func unitList(): Int {
   val xs: List[Unit] = newList()
   xs.add(())
@@ -153,7 +134,6 @@ func main(): Unit {
   Console.println(toString(byteBack()))
   Console.println(size32(3500000000u32))
   Console.println(toString(heldTotal()))
-  Console.println(toString(floored(Twin(n = 1), 5)))
   Console.println(toString(unitList()))
   Console.println(toString(runThread()))
 }

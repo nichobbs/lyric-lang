@@ -1475,7 +1475,6 @@ func tirOrAstImplMethod(
   pkgName: in String,
   targetClass: in String,
   isExternIface: in Bool,
-  inheritsContracts: in Bool,
   m: in LFunc,
   closureAcc: in List[LClosure],
 ): LFunc {
@@ -1483,37 +1482,13 @@ func tirOrAstImplMethod(
     return m
   }
   val owner = substring(targetClass, pkgName.length + 1)
-  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true, inheritsContracts) {
+  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true) {
     case Some(f) -> {
       dropReplacedClosures(closureAcc, m, f)
       f
     }
     case None -> m
   }
-}
-
-/// Whether the interface `ifaceClass` of this file may have a method with contracts an `impl` inherits: false unless it
-/// is declared in `file` with a clause.  An interface of another package is not decided here: the TIR builder reads its
-/// contract from that package's interface and marks a member whose clauses it could not read (`inheritsKnown`).
-func ifaceMayHaveContracts(file: in SourceFile, pkgName: in String, ifaceClass: in String): Bool {
-  for it in file.items {
-    match it.kind {
-      case IInterface(decl) -> {
-        if pkgName + "/" + decl.name == ifaceClass {
-          for mem in decl.members {
-            match mem {
-              case IMFunc(fn) -> if fn.contracts.count > 0 { return true }
-              case IMSig(sig) -> if sig.contracts.count > 0 { return true }
-              case _ -> ()
-            }
-          }
-          return false
-        }
-      }
-      case _ -> ()
-    }
-  }
-  false
 }
 
 func lastSegOfRegistryKey(key: in String): String {
@@ -10470,16 +10445,7 @@ pub func codegenPackageWithSigsSeeded(
                 isExternIfaceHere,
                 genericParamNames(decl.generics)
               )
-              val tirImpl = tirOrAstImplMethod(
-                tir,
-                tirEnv,
-                pkgName,
-                targetClass,
-                isExternIfaceHere,
-                ifaceMayHaveContracts(file, pkgName, ifaceClass),
-                loweredImpl,
-                closureAcc
-              )
+              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl, closureAcc)
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
               if not isExternIfaceHere {
