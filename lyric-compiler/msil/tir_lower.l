@@ -1240,6 +1240,10 @@ pub func msilOfTy(t: in Ty): Option[MsilType] {
       case TPBool -> Some(value = MBool)
       case TPInt -> Some(value = MInt)
       case TPLong -> Some(value = MLong)
+      // `UInt` and `ULong` erase to the signed slots, as the AST lowering has them (#6756); the unsigned operations are chosen
+      // from the TIR type.
+      case TPUInt -> Some(value = MInt)
+      case TPULong -> Some(value = MLong)
       case TPDouble -> Some(value = MDouble)
       case TPFloat -> Some(value = MFloat)
       case TPChar -> Some(value = MChar)
@@ -1278,6 +1282,8 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
       case TPBool -> Some(value = k)
       case TPInt -> Some(value = k)
       case TPLong -> Some(value = k)
+      case TPUInt -> Some(value = k)
+      case TPULong -> Some(value = k)
       case TPDouble -> Some(value = k)
       case TPFloat -> Some(value = k)
       case TPChar -> Some(value = k)
@@ -1381,6 +1387,8 @@ func lowerLit(c: in LCtx, e: in TExpr, lit: in TLit): Unit {
     case TLInt(v) -> match e.ty {
       case TPrim(TPInt) -> emit(c, MLdcI4(v = v.toInt()))
       case TPrim(TPLong) -> emit(c, MLdcI8(v = v))
+      case TPrim(TPUInt) -> emit(c, MLdcI4(v = v.toInt()))
+      case TPrim(TPULong) -> emit(c, MLdcI8(v = v))
       // The checker has rejected a `Byte` literal outside 0..255 (D976).
       case TPrim(TPByte) -> emit(c, MLdcI4(v = v.toInt()))
       case _ -> fail(c, "an integer literal of type " + showTy(c, e.ty))
@@ -1401,6 +1409,8 @@ func isCheckedKind(k: in TPrimKind): Bool {
   match k {
     case TPInt -> true
     case TPLong -> true
+    case TPUInt -> true
+    case TPULong -> true
     case _ -> false
   }
 }
@@ -1417,6 +1427,7 @@ func isCheckedOp(op: in IntrinsicOp): Bool {
 func zeroOf(k: in TPrimKind): MInsn {
   match k {
     case TPLong -> MLdcI8(v = 0i64)
+    case TPULong -> MLdcI8(v = 0i64)
     case _ -> MLdcI4(v = 0)
   }
 }
@@ -1432,6 +1443,8 @@ func opWord(op: in IntrinsicOp): String {
 func typeName(k: in TPrimKind): String {
   match k {
     case TPLong -> "Long"
+    case TPUInt -> "UInt"
+    case TPULong -> "ULong"
     case _ -> "Int"
   }
 }
@@ -1543,6 +1556,102 @@ func lowerCheckedArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
   }
 }
 
+func isUnsignedKind(k: in TPrimKind): Bool {
+  match k {
+    case TPUInt -> true
+    case TPULong -> true
+    case _ -> false
+  }
+}
+
+func isUnsignedTy(t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> isUnsignedKind(k)
+    case _ -> false
+  }
+}
+
+/// `a + b`, `a - b` and `a * b` on `UInt` or `ULong` with D163's overflow panic, tested as the AST path's rewrite tests it: a
+/// carry (the sum is below an operand), a borrow (the minuend is below the subtrahend), and for a product the 64-bit product of
+/// two `UInt`s above `UInt.MAX`, or a `ULong` quotient that does not give the other factor back.  Both operands are on the stack.
+func lowerCheckedUnsignedArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
+  val long = match k { case TPULong -> true; case _ -> false }
+  val ty = if long { MLong } else { MInt }
+  val msg = "arithmetic overflow: " + typeName(k) + " " + opWord(op)
+  val b = newLocal(c, ty)
+  val a = newLocal(c, ty)
+  emit(c, MStloc(slot = b))
+  emit(c, MStloc(slot = a))
+  val ok = freshLabel(c)
+  match op {
+    case IoMul -> if long {
+      val r = newLocal(c, MLong)
+      val failL = freshLabel(c)
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdloc(slot = b))
+      emit(c, MMul)
+      emit(c, MStloc(slot = r))
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdcI8(v = 0i64))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = ok))
+      emit(c, MLdloc(slot = r))
+      emit(c, MLdloc(slot = a))
+      emit(c, MDivUn)
+      emit(c, MLdloc(slot = b))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = ok))
+      emit(c, MLabel(id = failL))
+      emitPanicMessage(c, msg)
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = r))
+    } else {
+      val w = newLocal(c, MLong)
+      emit(c, MLdloc(slot = a))
+      emit(c, MConvU8)
+      emit(c, MLdloc(slot = b))
+      emit(c, MConvU8)
+      emit(c, MMul)
+      emit(c, MStloc(slot = w))
+      emit(c, MLdloc(slot = w))
+      emit(c, MLdcI8(v = 4294967295i64))
+      emit(c, MCgt_Un)
+      emit(c, MBrFalse(label = ok))
+      emitPanicMessage(c, msg)
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = w))
+      emit(c, MConvI4)
+    }
+    case _ -> {
+      val r = newLocal(c, ty)
+      emit(c, MLdloc(slot = a))
+      emit(c, MLdloc(slot = b))
+      match op {
+        case IoAdd -> emit(c, MAdd)
+        case _ -> emit(c, MSub)
+      }
+      emit(c, MStloc(slot = r))
+      match op {
+        case IoAdd -> {
+          // A carry: the wrapped sum is below an operand.
+          emit(c, MLdloc(slot = r))
+          emit(c, MLdloc(slot = a))
+        }
+        case _ -> {
+          // A borrow: the minuend is below the subtrahend.
+          emit(c, MLdloc(slot = a))
+          emit(c, MLdloc(slot = b))
+        }
+      }
+      emit(c, MClt_Un)
+      emit(c, MBrFalse(label = ok))
+      emitPanicMessage(c, msg)
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = r))
+    }
+  }
+}
+
 func lowerCheckedNeg(c: in LCtx, k: in TPrimKind): Unit {
   val ty = match k { case TPLong -> MLong; case _ -> MInt }
   val a = newLocal(c, ty)
@@ -1571,9 +1680,9 @@ func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
     case _ -> ()
   }
   val floating = match k { case TPDouble -> true; case TPFloat -> true; case _ -> false }
-  val integer = match k { case TPInt -> true; case TPLong -> true; case _ -> false }
+  val integer = match k { case TPInt -> true; case TPLong -> true; case TPUInt -> true; case TPULong -> true; case _ -> false }
   if integer and c.env.checkedArith and isCheckedOp(op) {
-    lowerCheckedArith(c, k, op)
+    if isUnsignedKind(k) { lowerCheckedUnsignedArith(c, k, op) } else { lowerCheckedArith(c, k, op) }
     return
   }
   match op {
@@ -1588,8 +1697,8 @@ func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
     } else {
       fail(c, "multiplication on " + renderTy(TPrim(kind = k)))
     }
-    case IoDiv -> if floating or integer { emit(c, MDiv) } else { fail(c, "division on " + renderTy(TPrim(kind = k))) }
-    case IoMod -> if floating or integer { emit(c, MRem) } else { fail(c, "remainder on " + renderTy(TPrim(kind = k))) }
+    case IoDiv -> if isUnsignedKind(k) { emit(c, MDivUn) } else if floating or integer { emit(c, MDiv) } else { fail(c, "division on " + renderTy(TPrim(kind = k))) }
+    case IoMod -> if isUnsignedKind(k) { emit(c, MRemUn) } else if floating or integer { emit(c, MRem) } else { fail(c, "remainder on " + renderTy(TPrim(kind = k))) }
     case IoBitAnd -> if integer { emit(c, MAnd) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
     case IoBitOr -> if integer { emit(c, MOr) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
     case IoBitXor -> if integer { emit(c, MXor) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
@@ -1684,11 +1793,12 @@ func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
         emit(c, MLdcI4(v = 1))
         emit(c, MXor)
       }
-      case IoLt -> emit(c, MClt)
-      case IoGt -> emit(c, MCgt)
+      // `UInt` and `ULong` order unsigned (`clt.un`, `cgt.un`), as the AST lowering's `spellsUnsigned` operands do.
+      case IoLt -> if isUnsignedKind(k) { emit(c, MClt_Un) } else { emit(c, MClt) }
+      case IoGt -> if isUnsignedKind(k) { emit(c, MCgt_Un) } else { emit(c, MCgt) }
       // `a <= b` is `!(a > b)`; on floating point `cgt.un` is "greater or unordered", so NaN compares false.
       case IoLte -> {
-        if floating {
+        if floating or isUnsignedKind(k) {
           emit(c, MCgt_Un)
         } else {
           emit(c, MCgt)
@@ -1697,7 +1807,7 @@ func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
         emit(c, MXor)
       }
       case IoGte -> {
-        if floating {
+        if floating or isUnsignedKind(k) {
           emit(c, MClt_Un)
         } else {
           emit(c, MClt)
@@ -3898,6 +4008,10 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
     }
     case TpRange(lo, hi, inclusive) -> {
+      if isUnsignedTy(pat.ty) {
+        fail(c, "a range pattern on " + renderTy(pat.ty))
+        return
+      }
       match t {
         case MInt -> ()
         case MLong -> ()
@@ -4178,6 +4292,10 @@ func lowerForRange(
   body: in TExpr,
 ): Unit {
   val ty = match exprMsil(c, lo) { case Some(t) -> t; case None -> return }
+  if isUnsignedTy(lo.ty) {
+    fail(c, "a for loop over a range of " + renderTy(lo.ty))
+    return
+  }
   match ty {
     case MInt -> ()
     case MLong -> ()
