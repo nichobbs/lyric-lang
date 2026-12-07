@@ -38435,7 +38435,11 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         pos = pos + 1
                       }
                       if complete and fields.count > 0 {
-                        TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                        // A generic record of the build is instantiated by name, not built by its `.ctor` token (docs/43).
+                        match genericRecordLayoutMsil(cctx, className) {
+                          case Some(g) -> TirLower.ExGenericRecord(layout = g)
+                          case None -> TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                        }
                       } else {
                         TirLower.ExNone
                       }
@@ -38445,9 +38449,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                     } else {
                       match genericUnionLayoutMsil(cctx, className) {
                         case Some(g) -> TirLower.ExGenericUnion(layout = g)
-                        case None -> match genericRecordLayoutMsil(cctx, className) {
-                          case Some(g) -> TirLower.ExGenericRecord(layout = g)
-                          case None -> if isExternUnionMsil(cctx, className) {
+                        case None -> if isExternUnionMsil(cctx, className) {
                           TirLower.ExUnion(className = className)
                         } else {
                           // A module-level `val`: an inlined literal, or a static field of the package's class.
@@ -38477,7 +38479,6 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                               }
                             }
                           }
-                        }
                         }
                       }
                     }
