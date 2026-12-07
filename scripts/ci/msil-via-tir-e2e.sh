@@ -189,6 +189,14 @@ check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [
 check_fixture distinct_ops "7 of 7" 'true\nfalse\n1000\n3\n42\n100\n2.5\ntotal=3\nexit 134\n'
 # A wire's generated `bootstrap` and exposed accessor are static calls from TIR (D1204).
 check_fixture wire "2 of 2" 'svc/3\nexit 0\n'
+# A function without `pub` is a hidden export: the package carries `LyricHiddenAttribute` (D1205) in both builds.
+check_fixture hidden "3 of 3" '4\nexit 0\n'
+for mode in ast tir; do
+  [ -f "$work/$mode/hidden.dll" ] && grep -aq "LyricHiddenAttribute" "$work/$mode/hidden.dll" || {
+    echo "::error::hidden ($mode build): LyricHiddenAttribute is missing"
+    exit 1
+  }
+done
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
