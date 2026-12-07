@@ -168,3 +168,29 @@ pub func contractsOf(i: in Iface, fnKey: in String): Option[IfContracts] {
   }
   None
 }
+
+/// Writes a function's carried body (format version 10).
+pub func putBody(w: in IfaceWriter, it: in DefPathInterner, b: in IfBody) {
+  putU(w, b.paramLocals.count)
+  putEntries(w, it, b.entries)
+  beginClauseWrite(w, b.paramLocals)
+  putExpr(w, it, b.body)
+}
+
+/// Reads what `putBody` wrote.
+pub func readBody(r: in IfaceReader, it: in DefPathInterner): IfBody {
+  val paramCount = readU(r)
+  if paramCount > 65536 {
+    readFail(r, "parameter count " + toString(paramCount) + " is out of range")
+  }
+  val entries = readEntries(r, it)
+  r.nextSlot = paramCount
+  val body = readExpr(r, it)
+  val slots: List[Int] = newList()
+  var k = 0
+  while k < paramCount and not r.failed {
+    slots.add(k)
+    k = k + 1
+  }
+  IfBody(paramLocals = slots, body = body, entries = entries)
+}

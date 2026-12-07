@@ -359,3 +359,51 @@ test "every method of a non-generic interface has a contract, with its clauses a
     case _ -> assertTrue(false, "the interface builds")
   }
 }
+
+func bodyOf(src: in String, fnPrefix: in String): Option[IfBody] {
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(i) -> {
+        for d in i.decls {
+          if Str.startsWith(defPathKey(d.path), fnPrefix) {
+            return d.body
+          }
+        }
+        None
+      }
+      case Err(e) -> {
+        assertTrue(false, "decode: " + e)
+        None
+      }
+    }
+    case IOUnrecordable(rs) -> {
+      assertTrue(false, "unrecordable: " + joinLines(rs))
+      None
+    }
+    case IORoundTrip(m) -> {
+      assertTrue(false, "round trip: " + m)
+      None
+    }
+  }
+}
+
+test "a generic function's body is carried and survives the codec (docs/70 section 9.4)" {
+  val src = "package P\n\npub func firstOr[T](xs: in List[T], d: in T): T {\n  if xs.count > 0 {\n    xs[0]\n  } else {\n    d\n  }\n}\n\npub func plain(a: in Int): Int {\n  a\n}\n"
+  match bodyOf(src, "P::firstOr(") {
+    case Some(b) -> assertEqualInt(b.paramLocals.count, 2, "two parameters")
+    case None -> assertTrue(false, "the generic function has a body")
+  }
+  match bodyOf(src, "P::plain(") {
+    case Some(_) -> assertTrue(false, "a non-generic function carries none")
+    case None -> ()
+  }
+}
+
+test "a body with loops, locals, match, lambdas and assignments round trips" {
+  val src = "package P\n\npub func total[T](xs: in List[T], f: in (T) -> Int): Int {\n  var sum = 0\n  var i = 0\n  while i < xs.count {\n    val v = f(xs[i])\n    match v {\n      case 0 -> {\n      }\n      case n -> {\n        sum = sum + n\n      }\n    }\n    i = i + 1\n  }\n  val g = { y: Int -> y + sum }\n  g(1)\n}\n"
+  match bodyOf(src, "P::total(") {
+    case Some(b) -> assertTrue(b.entries.count > 0, "the declarations it names are carried")
+    case None -> assertTrue(false, "the body was recorded")
+  }
+}

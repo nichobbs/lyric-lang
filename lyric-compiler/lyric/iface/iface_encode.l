@@ -419,6 +419,13 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
     }
     if w.version >= 10 {
       putAttrs(w, d.attrs)
+      match d.body {
+        case Some(b) -> {
+          putBool(w, true)
+          putBody(w, it, b)
+        }
+        case None -> putBool(w, false)
+      }
     }
   }
   if w.err.length > 0 {
@@ -486,7 +493,9 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     val visCode = readU(r)
     val detail = readDetail(r, it)
     val extras0 = readFuncExtras(r, it, detail)
-    val extras = extras0.copy(attrs = readAttrs(r))
+    val attrs = readAttrs(r)
+    val body = if r.version >= 10 and readBool(r) then Some(value = readBody(r, it)) else None
+    val extras = extras0.copy(attrs = attrs, body = body)
     if not r.failed {
       match ifKindOfCode(kindCode) {
         case None -> readFail(r, "unknown declaration kind " + toString(kindCode))
