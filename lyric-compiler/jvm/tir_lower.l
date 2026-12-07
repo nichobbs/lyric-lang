@@ -1279,6 +1279,58 @@ func isObjectJvm(t: in JvmType): Bool {
   }
 }
 
+func isArrayListJvmTy(t: in JvmType): Bool {
+  match t {
+    case JRef(cls) -> cls == "java/util/ArrayList"
+    case _ -> false
+  }
+}
+
+/// An element type the package's `__lyricArrToList_*` / `__lyricListToArr_*` helpers exist for (`primitiveArrayHelperElems`).
+func isPrimArrayElem(el: in JvmType): Bool {
+  match el {
+    case JInt -> true
+    case JLong -> true
+    case JFloat -> true
+    case JDouble -> true
+    case JBoolean -> true
+    case JByte -> true
+    case JChar -> true
+    case JShort -> true
+    case _ -> false
+  }
+}
+
+/// The primitive array of element `el` on the stack as a fresh `ArrayList` of its boxed elements, through the package's helper.
+func emitPrimArrayToList(c: in LCtx, el: in JvmType): Unit {
+  val name = "__lyricArrToList_" + typeDescriptor(el)
+  markHelper(c, name)
+  emit(
+    c,
+    LInvokestatic(
+      owner = dottedToPath(c.env.pkg),
+      name = name,
+      params = [JArray(elem = el)],
+      ret = JRef(className = "java/util/ArrayList")
+    )
+  )
+}
+
+/// The `ArrayList` of boxed elements on the stack as a fresh primitive array of element `el`, through the package's helper.
+func emitListToPrimArray(c: in LCtx, el: in JvmType): Unit {
+  val name = "__lyricListToArr_" + typeDescriptor(el)
+  markHelper(c, name)
+  emit(
+    c,
+    LInvokestatic(
+      owner = dottedToPath(c.env.pkg),
+      name = name,
+      params = [JRef(className = "java/util/ArrayList")],
+      ret = JArray(elem = el)
+    )
+  )
+}
+
 /// A value of JVM type `from` where `to` is wanted: a reference passed where a class is wanted is cast to it (the
 /// types the nodes carry say the cast holds), a primitive must already be the same primitive.
 func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
@@ -1296,6 +1348,19 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
   }
   if typeDescriptor(from) == typeDescriptor(to) {
     return
+  }
+  // A typed primitive array crossing into or out of the `ArrayList` of a generic record's `array[N, T]` field is converted, as the AST
+  // lowering's `emitPrimArrayToListJvm` / `emitListToPrimArrayJvm` have it (#8041).
+  match (from, to) {
+    case (JArray(el), JRef(cls)) -> if cls == "java/util/ArrayList" and isPrimArrayElem(el) {
+      emitPrimArrayToList(c, el)
+      return
+    }
+    case (JRef(cls), JArray(el)) -> if cls == "java/util/ArrayList" and isPrimArrayElem(el) {
+      emitListToPrimArray(c, el)
+      return
+    }
+    case _ -> ()
   }
   // A reference array where an `Object[]` is wanted: JVM arrays are covariant, so a `String[]` is one.  The other way round (an
   // `Object[]` slice where a `String[]` is wanted) needs a copy into an array of that class, which stays with the host conversions.
@@ -4855,6 +4920,10 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
         fail(c, "an array index of type " + showTy(c.env, idx.ty))
         return
       }
+      if isListLayoutArrayField(c, recv) {
+        fail(c, "an element of a generic record's array field passed by reference")
+        return
+      }
       val form: Option[(JvmType, Bool)] = match (how, primArrayElemOf(recv.ty)) {
         case (IkArray, Some(el)) -> if typeDescriptor(el) == typeDescriptor(placeTy) {
           Some(value = (JArray(elem = el), false))
@@ -6252,6 +6321,38 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
 }
 
 func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
+  lowerFieldWith(c, e, recv, f, false)
+}
+
+/// A field read whose type is a typed primitive array but whose class layout is the `ArrayList` of a generic record's `array[N, T]`
+/// (D1199): reading it yields a fresh array, so an element written through the read is not seen by the record.
+func isListLayoutArrayField(c: in LCtx, e: in TExpr): Bool {
+  match e.kind {
+    case XField(recv, f) -> match primArrayElemOf(e.ty) {
+      case None -> false
+      case Some(_) -> match recv.ty {
+        case TNamed(sym, _) -> match recordClassOf(c.env, sym) {
+          case None -> false
+          case Some(cls) -> match c.env.lookups.layout(cls) {
+            case None -> false
+            case Some(fields) -> f.index >=
+              0 and
+              f.index <
+                fields.count and
+              isArrayListJvmTy(
+                fields[f.index].ty
+              )
+          }
+        }
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
+/// `lowerField`; with `rawList` an `ArrayList` layout field is left as the list it is, for an element write to go through.
+func lowerFieldWith(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef, rawList: in Bool): Unit {
   val opq = opaqueOf(c, recv.ty)
   val isOpq = match opq { case Some(_) -> true; case None -> false }
   val info = match opq {
@@ -6271,7 +6372,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         case JArray(el) -> match el {
           case JRef(_) -> ()
           // A typed primitive array read from the `Object` slot of a generic record's field: the slot holds the array itself.
-          case _ -> if not isObjectJvm(layoutTy) {
+          case _ -> if not isObjectJvm(layoutTy) and not (isArrayListJvmTy(layoutTy) and isPrimArrayElem(el)) {
             fail(c, "an array field of a generic record read at another layout")
             return
           }
@@ -6293,6 +6394,10 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         case JRef(_) -> ()
         case _ -> if isObjectJvm(layoutTy) {
           emit(c, LCheckcast(className = typeDescriptor(JArray(elem = el))))
+        } else if isArrayListJvmTy(layoutTy) and isPrimArrayElem(el) and not rawList {
+          // A generic record's `array[N, T]` field is an `ArrayList`; read at a primitive element it is a fresh typed array, as the
+          // AST lowering's `emitListToPrimArrayJvm` has it (#8041).
+          emitListToPrimArray(c, el)
         }
       }
       case _ -> ()
@@ -7092,6 +7197,10 @@ func spillValue(c: in LCtx, v: in TExpr): TExpr {
 func lowerArrayCompound(
   c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
 ): Unit {
+  if isListLayoutArrayField(c, recv) {
+    fail(c, "a compound assignment to an element of a generic record's array field")
+    return
+  }
   if not isArrayIndexTy(idx.ty) {
     fail(c, "an array index of type " + showTy(c.env, idx.ty))
     return
@@ -7337,6 +7446,18 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
           if not isArrayIndexTy(idx.ty) {
             fail(c, "an array index of type " + showTy(c.env, idx.ty))
+            return
+          }
+          if isListLayoutArrayField(c, recv) {
+            // The record's field is an `ArrayList` of boxed elements: the element is set in the list, which the record holds.
+            match recv.kind {
+              case XField(fr, ff) -> lowerFieldWith(c, recv, fr, ff, true)
+              case _ -> fail(c, "an element write through an array field")
+            }
+            lowerArrayIndex(c, recv.ty, idx)
+            lowerBoxed(c, value)
+            listCall(c, "set", [JInt, objectJvm()], objectJvm())
+            emit(c, LPop)
             return
           }
           lowerExpr(c, recv)
