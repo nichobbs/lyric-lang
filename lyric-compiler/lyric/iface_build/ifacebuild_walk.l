@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
@@ -491,14 +491,31 @@ func implTargetName(decl: in ImplDecl): String {
   }
 }
 
+// Whether `t` is a type the package itself declares: its DefPath is under the package's.
+func declaredByPackage(bc: in BuildCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match defPathKeyOf(bc.tbl.interner, sym) {
+      case Some(k) -> k.startsWith(bc.pkg + "::")
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
 // An `impl Iface for Target` of a type the package declares `pub`.  The impl has no visibility of its own.
-func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
+func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel: in VerificationLevel) {
   if not bc.pubTypes.contains(implTargetName(decl)) {
     return
   }
   val path = implDefPath(bc.pkg, decl)
   val frames = withFrame(newList(), frameOf(bc, path, decl.generics))
   val what = defPathKey(path)
+  // The name matched a `pub` type of this package; the resolved target must be that type, not a type of
+  // another package that shares its simple name.
+  val target = resolveTy(bc, frames, None, decl.target, what)
+  if not declaredByPackage(bc, target) {
+    return
+  }
   val ifaceTy = boundTy(bc, modulePathJoin(decl.iface.head.segments), constraintTypeArgs(bc, frames, decl.iface, what))
   emit(
     acc,
@@ -508,9 +525,20 @@ func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
     IfDImpl(
       typeParams = typeParamsOf(bc, frames, decl.generics, decl.whereClause, what),
       iface = ifaceTy,
-      target = resolveTy(bc, frames, None, decl.target, what)
+      target = target
     )
   )
+  // The members of a generic `impl` that have a body are method declarations under the impl, so a consumer
+  // can find the body each carries (D1227).  A non-generic `impl` declares one only for a default.
+  if isSome(decl.generics) {
+    val selfTy = Some(value = target)
+    for m in decl.members {
+      match m {
+        case IMplFunc(fn) -> if isSome(fn.body) { addMethod(bc, acc, frames, selfTy, path, fn, IfPublic, fileLevel) }
+        case IMplAssoc(_) -> ()
+      }
+    }
+  }
 }
 
 func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in VerificationLevel) {
@@ -529,7 +557,7 @@ func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in V
       )
     }
     case IImpl(decl) -> {
-      addImpl(bc, acc, decl)
+      addImpl(bc, acc, decl, fileLevel)
       addImplDefaults(bc, acc, decl, fileLevel)
     }
     case _ -> if isVisible(vis) { addVisibleItem(bc, acc, it, vis, fileLevel) }
@@ -1091,10 +1119,16 @@ pub func buildIface(
     return Err(error = bc.errs)
   }
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
-  val bodies = recordableBodies(
-    res.symbols.interner,
-    buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
-  )
+  val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
+  // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
+  for mk in mapKeys(memberBodies) {
+    match mapGet(memberBodies, mk) {
+      case Some(mb) -> if not allBodies.containsKey(mk) { allBodies.add(mk, mb) }
+      case None -> ()
+    }
+  }
+  val bodies = recordableBodies(res.symbols.interner, allBodies)
   val hidden = addHiddenExports(bc, res, file, decls, bodies, fileLevel)
   if bc.errs.count > 0 {
     return Err(error = bc.errs)

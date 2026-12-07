@@ -1279,6 +1279,58 @@ func isObjectJvm(t: in JvmType): Bool {
   }
 }
 
+func isArrayListJvmTy(t: in JvmType): Bool {
+  match t {
+    case JRef(cls) -> cls == "java/util/ArrayList"
+    case _ -> false
+  }
+}
+
+/// An element type the package's `__lyricArrToList_*` / `__lyricListToArr_*` helpers exist for (`primitiveArrayHelperElems`).
+func isPrimArrayElem(el: in JvmType): Bool {
+  match el {
+    case JInt -> true
+    case JLong -> true
+    case JFloat -> true
+    case JDouble -> true
+    case JBoolean -> true
+    case JByte -> true
+    case JChar -> true
+    case JShort -> true
+    case _ -> false
+  }
+}
+
+/// The primitive array of element `el` on the stack as a fresh `ArrayList` of its boxed elements, through the package's helper.
+func emitPrimArrayToList(c: in LCtx, el: in JvmType): Unit {
+  val name = "__lyricArrToList_" + typeDescriptor(el)
+  markHelper(c, name)
+  emit(
+    c,
+    LInvokestatic(
+      owner = dottedToPath(c.env.pkg),
+      name = name,
+      params = [JArray(elem = el)],
+      ret = JRef(className = "java/util/ArrayList")
+    )
+  )
+}
+
+/// The `ArrayList` of boxed elements on the stack as a fresh primitive array of element `el`, through the package's helper.
+func emitListToPrimArray(c: in LCtx, el: in JvmType): Unit {
+  val name = "__lyricListToArr_" + typeDescriptor(el)
+  markHelper(c, name)
+  emit(
+    c,
+    LInvokestatic(
+      owner = dottedToPath(c.env.pkg),
+      name = name,
+      params = [JRef(className = "java/util/ArrayList")],
+      ret = JArray(elem = el)
+    )
+  )
+}
+
 /// A value of JVM type `from` where `to` is wanted: a reference passed where a class is wanted is cast to it (the
 /// types the nodes carry say the cast holds), a primitive must already be the same primitive.
 func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Unit {
@@ -1296,6 +1348,19 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
   }
   if typeDescriptor(from) == typeDescriptor(to) {
     return
+  }
+  // A typed primitive array crossing into or out of the `ArrayList` of a generic record's `array[N, T]` field is converted, as the AST
+  // lowering's `emitPrimArrayToListJvm` / `emitListToPrimArrayJvm` have it (#8041).
+  match (from, to) {
+    case (JArray(el), JRef(cls)) -> if cls == "java/util/ArrayList" and isPrimArrayElem(el) {
+      emitPrimArrayToList(c, el)
+      return
+    }
+    case (JRef(cls), JArray(el)) -> if cls == "java/util/ArrayList" and isPrimArrayElem(el) {
+      emitListToPrimArray(c, el)
+      return
+    }
+    case _ -> ()
   }
   // A reference array where an `Object[]` is wanted: JVM arrays are covariant, so a `String[]` is one.  The other way round (an
   // `Object[]` slice where a `String[]` is wanted) needs a copy into an array of that class, which stays with the host conversions.
@@ -3452,6 +3517,35 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
   }
 }
 
+/// The slot a `for` loop's element is stored in: the loop variable's own for a plain binding, a temporary for a wildcard or a pattern
+/// that destructures the element (`for (a, b) in pairs`), which `loopBindPattern` then binds.
+func loopDeclSlot(c: in LCtx, pat: in TPat, jt: in JvmType): Int {
+  match pat.kind {
+    case TpBind(decl, inner) -> match inner { case None -> allocSlot(c, decl.id, jt); case Some(_) -> allocTemp(c, jt) }
+    case _ -> allocTemp(c, jt)
+  }
+}
+
+/// Binds the names of a destructuring loop pattern from the element in `slot`: the pattern is irrefutable (the checker accepts only
+/// those), so its mismatch label leads to a trap, as a destructuring `val`'s does.
+func loopBindPattern(c: in LCtx, pat: in TPat, slot: in Int, jt: in JvmType): Unit {
+  match pat.kind {
+    case TpWild -> ()
+    case TpBind(_, inner) -> match inner { case None -> (); case Some(_) -> bindLoopPattern(c, pat, slot, jt) }
+    case _ -> bindLoopPattern(c, pat, slot, jt)
+  }
+}
+
+func bindLoopPattern(c: in LCtx, pat: in TPat, slot: in Int, jt: in JvmType): Unit {
+  val failL = freshLabel(c)
+  val okL = freshLabel(c)
+  lowerPatTest(c, pat, slot, jt, failL)
+  emit(c, LGoto(label = okL))
+  emit(c, LLabel(name = failL))
+  emitUnreachable(c)
+  emit(c, LLabel(name = okL))
+}
+
 /// `for x in list { body }` over a `List`: by index, reading the size at each step, each element unerased to the loop
 /// variable's type.
 func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr): Unit {
@@ -3462,20 +3556,7 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val listSlot = allocTemp(c, listJvm())
   val idx = allocTemp(c, JInt)
   lowerExpr(c, iter)
@@ -3498,6 +3579,7 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   listCall(c, "get", ps, objectJvm())
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   emit(c, LLabel(name = step))
@@ -3555,20 +3637,7 @@ func lowerForGenerator(c: in LCtx, label: in Option[String], pat: in TPat, iter:
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val (sym, args) = match iter.kind {
     case XCall(Direct(s, _), a) -> (s, a)
     case _ -> {
@@ -3628,6 +3697,7 @@ func lowerForGenerator(c: in LCtx, label: in Option[String], pat: in TPat, iter:
   )
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   jumpTo(c, head)
@@ -3646,20 +3716,7 @@ func lowerForIterable(
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val itTy = JRef(className = "java/util/Iterator")
   val itSlot = allocTemp(c, itTy)
   lowerExpr(c, iter)
@@ -3685,6 +3742,7 @@ func lowerForIterable(
   )
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   jumpTo(c, head)
@@ -3797,20 +3855,7 @@ func lowerForPrimArray(
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, el)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, el)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, el)
   val arr = JArray(elem = el)
   val arrSlot = allocTemp(c, arr)
   val idx = allocTemp(c, JInt)
@@ -3835,6 +3880,7 @@ func lowerForPrimArray(
     case _ -> ()
   }
   emitStore(c, declSlot, el)
+  loopBindPattern(c, pat, declSlot, el)
   lowerExpr(c, body)
   popValue(c, body.ty)
   emit(c, LLabel(name = step))
@@ -3863,20 +3909,7 @@ func lowerForSlice(
     fail(c, "a for loop over " + showTy(c.env, iter.ty))
     return
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val arr = objectArrayJvm()
   val arrSlot = allocTemp(c, arr)
   val idx = allocTemp(c, JInt)
@@ -3898,6 +3931,7 @@ func lowerForSlice(
   emit(c, LAaload)
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   emit(c, LLabel(name = step))
@@ -4884,6 +4918,10 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
     case PlIndex(recv, idx, how) -> {
       if not isIntTy(idx.ty) {
         fail(c, "an array index of type " + showTy(c.env, idx.ty))
+        return
+      }
+      if isListLayoutArrayField(c, recv) {
+        fail(c, "an element of a generic record's array field passed by reference")
         return
       }
       val form: Option[(JvmType, Bool)] = match (how, primArrayElemOf(recv.ty)) {
@@ -6283,6 +6321,38 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
 }
 
 func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
+  lowerFieldWith(c, e, recv, f, false)
+}
+
+/// A field read whose type is a typed primitive array but whose class layout is the `ArrayList` of a generic record's `array[N, T]`
+/// (D1199): reading it yields a fresh array, so an element written through the read is not seen by the record.
+func isListLayoutArrayField(c: in LCtx, e: in TExpr): Bool {
+  match e.kind {
+    case XField(recv, f) -> match primArrayElemOf(e.ty) {
+      case None -> false
+      case Some(_) -> match recv.ty {
+        case TNamed(sym, _) -> match recordClassOf(c.env, sym) {
+          case None -> false
+          case Some(cls) -> match c.env.lookups.layout(cls) {
+            case None -> false
+            case Some(fields) -> f.index >=
+              0 and
+              f.index <
+                fields.count and
+              isArrayListJvmTy(
+                fields[f.index].ty
+              )
+          }
+        }
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
+/// `lowerField`; with `rawList` an `ArrayList` layout field is left as the list it is, for an element write to go through.
+func lowerFieldWith(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef, rawList: in Bool): Unit {
   val opq = opaqueOf(c, recv.ty)
   val isOpq = match opq { case Some(_) -> true; case None -> false }
   val info = match opq {
@@ -6302,7 +6372,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         case JArray(el) -> match el {
           case JRef(_) -> ()
           // A typed primitive array read from the `Object` slot of a generic record's field: the slot holds the array itself.
-          case _ -> if not isObjectJvm(layoutTy) {
+          case _ -> if not isObjectJvm(layoutTy) and not (isArrayListJvmTy(layoutTy) and isPrimArrayElem(el)) {
             fail(c, "an array field of a generic record read at another layout")
             return
           }
@@ -6324,6 +6394,10 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
         case JRef(_) -> ()
         case _ -> if isObjectJvm(layoutTy) {
           emit(c, LCheckcast(className = typeDescriptor(JArray(elem = el))))
+        } else if isArrayListJvmTy(layoutTy) and isPrimArrayElem(el) and not rawList {
+          // A generic record's `array[N, T]` field is an `ArrayList`; read at a primitive element it is a fresh typed array, as the
+          // AST lowering's `emitListToPrimArrayJvm` has it (#8041).
+          emitListToPrimArray(c, el)
         }
       }
       case _ -> ()
@@ -7123,6 +7197,10 @@ func spillValue(c: in LCtx, v: in TExpr): TExpr {
 func lowerArrayCompound(
   c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
 ): Unit {
+  if isListLayoutArrayField(c, recv) {
+    fail(c, "a compound assignment to an element of a generic record's array field")
+    return
+  }
   if not isArrayIndexTy(idx.ty) {
     fail(c, "an array index of type " + showTy(c.env, idx.ty))
     return
@@ -7368,6 +7446,18 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           requireSameTy(c, value.ty, place.ty, "an array element assignment")
           if not isArrayIndexTy(idx.ty) {
             fail(c, "an array index of type " + showTy(c.env, idx.ty))
+            return
+          }
+          if isListLayoutArrayField(c, recv) {
+            // The record's field is an `ArrayList` of boxed elements: the element is set in the list, which the record holds.
+            match recv.kind {
+              case XField(fr, ff) -> lowerFieldWith(c, recv, fr, ff, true)
+              case _ -> fail(c, "an element write through an array field")
+            }
+            lowerArrayIndex(c, recv.ty, idx)
+            lowerBoxed(c, value)
+            listCall(c, "set", [JInt, objectJvm()], objectJvm())
+            emit(c, LPop)
             return
           }
           lowerExpr(c, recv)
@@ -8857,6 +8947,21 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
 pub func lowerTirFunctionAs(
   env: in TirLowerEnv, fn: in TFnDecl, name: in String, isMethod: in Bool
 ): Result[LFunc, TirFallback] {
+  lowerTirFunctionWith(env, fn, name, isMethod, newList(), None)
+}
+
+/// `lowerTirFunctionAs` for a function the AST lowering also knows the descriptor of (`astParams`: the non-receiver parameters,
+/// `astRet`): a parameter the AST erased to `Object` where the TIR has a class (the `Self` of an interface method, D1221) is declared
+/// `Object` and narrowed with a `checkcast` on entry, and a class result the AST erased to `Object` is declared `Object`, so the method
+/// overrides the interface's erased signature as the AST lowering's does.
+pub func lowerTirFunctionWith(
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  name: in String,
+  isMethod: in Bool,
+  astParams: in List[JvmType],
+  astRet: in Option[JvmType],
+): Result[LFunc, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
@@ -8900,6 +9005,8 @@ pub func lowerTirFunctionAs(
   }
   val ptys: List[JvmType] = newList()
   val rangeParams: List[RangeParam] = newList()
+  val narrowParams: List[TParamDecl] = newList()
+  val narrowSlots: List[Int] = newList()
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
@@ -8938,11 +9045,19 @@ pub func lowerTirFunctionAs(
       val refSlot = allocSlot(c, p.local.id, refTy)
       c.refParams.add(p.local.id.id, jt)
     } else {
-      val slotTy = if isUnitParam { objectJvm() } else { jt }
-      if not (isMethod and ptys.count == 0 and not selfSeen) {
+      val isReceiver = isMethod and ptys.count == 0 and not selfSeen
+      val astIdx = ptys.count
+      val erasedSelf = not isReceiver and not isUnitParam and astIdx < astParams.count and isObjectJvm(astParams[astIdx]) and
+        isClassJvm(jt)
+      val slotTy = if isUnitParam or erasedSelf { objectJvm() } else { jt }
+      if not isReceiver {
         ptys.add(slotTy)
       }
       val slot = allocSlot(c, p.local.id, slotTy)
+      if erasedSelf {
+        narrowParams.add(p)
+        narrowSlots.add(slot)
+      }
       if isUnitParam {
         c.unitLocals.add(p.local.id.id, true)
       }
@@ -8977,6 +9092,19 @@ pub func lowerTirFunctionAs(
       }
     }
   }
+  // A parameter declared `Object` where the TIR has a class is read through a slot of that class, narrowed once on entry.
+  var ni = 0
+  while ni < narrowParams.count {
+    val np = narrowParams[ni]
+    val narrowTy = match jvmTyOf(env, np.local.ty) { case Some(t) -> t; case None -> objectJvm() }
+    val dropSlot = c.slots.remove(np.local.id.id)
+    val dropTy = c.slotTys.remove(np.local.id.id)
+    emitLoad(c, narrowSlots[ni], objectJvm())
+    emit(c, LCheckcast(className = typeDescriptorClass(narrowTy)))
+    val narrowSlot = allocSlot(c, np.local.id, narrowTy)
+    emitStore(c, narrowSlot, narrowTy)
+    ni = ni + 1
+  }
   for rp in rangeParams {
     match rp.ty {
       case TRefined(u, lo, hi, inclusive) -> emitRangeGuard(
@@ -9009,17 +9137,37 @@ pub func lowerTirFunctionAs(
       emit(c, LReturn)
     }
   }
+  val declaredRet = match astRet {
+    case Some(a) -> if isObjectJvm(a) and isClassJvm(retTy) { a } else { retTy }
+    case None -> retTy
+  }
   Ok(
     value = LFunc(
       flags = if isMethod { 0x0001 } else { 0x0009 },
       name = name,
       params = ptys,
-      ret = retTy,
+      ret = declaredRet,
       insns = c.insns,
       maxStack = 16,
       maxLocals = c.nextSlot[0]
     )
   )
+}
+
+/// A JVM reference type that is a class other than `Object` (not an array, a `String` is one).
+func isClassJvm(t: in JvmType): Bool {
+  match t {
+    case JRef(cls) -> cls != "java/lang/Object"
+    case _ -> false
+  }
+}
+
+/// The internal name of a class type, for `checkcast`.
+func typeDescriptorClass(t: in JvmType): String {
+  match t {
+    case JRef(cls) -> cls
+    case _ -> "java/lang/Object"
+  }
 }
 
 /// A function the checker or the contract elaborator synthesises into the AST after the TIR is built (D1006).
@@ -9102,12 +9250,21 @@ pub func tirTryFunction(
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
-        return fallbackOf(unit, declName, "its descriptor differs from the AST lowering's")
+        return fallbackOf(unit, declName, descriptorDiffers(lf.params, lf.ret, astParams, astRet))
       }
       unit.census.lowered.add(declName)
       Some(value = lf)
     }
   }
+}
+
+/// The fallback reason of a function whose TIR descriptor is not the AST lowering's: both descriptors, so the census can say why.
+func descriptorDiffers(
+  tirParams: in List[JvmType], tirRet: in JvmType, astParams: in List[JvmType], astRet: in JvmType
+): String {
+  "its descriptor differs from the AST lowering's (TIR " + buildDescriptor(tirParams, tirRet) + ", AST " +
+    buildDescriptor(astParams, astRet) +
+    ")"
 }
 
 /// The seam for a record's instance methods: `declName` of the record `owner`, lowered from the unit's TIR as `astName`
@@ -9149,11 +9306,11 @@ pub func tirTryMethod(
   if isImpl and not found[0].inheritsKnown {
     return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
-  match lowerTirFunctionAs(env, found[0], astName, true) {
+  match lowerTirFunctionWith(env, found[0], astName, true, astParams, Some(value = astRet)) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
-        return fallbackOf(unit, label, "its descriptor differs from the AST lowering's")
+        return fallbackOf(unit, label, descriptorDiffers(lf.params, lf.ret, astParams, astRet))
       }
       unit.census.lowered.add(label)
       Some(value = lf)

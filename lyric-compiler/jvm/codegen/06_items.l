@@ -1579,6 +1579,26 @@ func dropReplacedClosures(closureAcc: in List[LClosure], ast: in LFunc, chosen: 
   }
 }
 
+/// A top-level function without `pub` is a hidden export (docs/70 section 9.4, D1222): it stays `public static` so a consumer's
+/// specialisation of a carried generic body can call it by its normal name, and carries `ACC_SYNTHETIC` (0x1000) so Java source never
+/// binds to it (javac refuses a synthetic member).  The entry point, the synthesised helpers (`__`), and an annotated function (one
+/// the runtime or a host may look up by name) keep their flags.
+func markHiddenExport(decl: in FunctionDecl, lf: in LFunc): LFunc {
+  val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
+  if isPub or isMainFunc(decl) or decl.name.startsWith("__") or decl.annotations.count > 0 or (lf.flags / 4096) % 2 == 1 {
+    return lf
+  }
+  LFunc(
+    flags = lf.flags + 4096,
+    name = lf.name,
+    params = lf.params,
+    ret = lf.ret,
+    insns = lf.insns,
+    maxStack = lf.maxStack,
+    maxLocals = lf.maxLocals
+  )
+}
+
 /// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
 /// descriptor, the AST lowering's `astLowered` otherwise; every function is counted in the unit's census.
 func tirOrAstFunc(
@@ -10569,7 +10589,7 @@ pub func codegenPackageWithSigsSeeded(
             importsStdString,
             aliasTargets
           )
-          fns.add(tirOrAstFunc(tir, tirEnv, decl, astLowered, closureAcc))
+          fns.add(markHiddenExport(decl, tirOrAstFunc(tir, tirEnv, decl, astLowered, closureAcc)))
           drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
           if isMainFunc(decl) {
             hasMain = true
