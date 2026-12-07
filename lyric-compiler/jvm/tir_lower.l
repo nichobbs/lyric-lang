@@ -4434,6 +4434,21 @@ func isScalarStringOperand(t: in Ty): Bool {
   }
 }
 
+/// A named type whose values are class instances compared by their `equals` (a record, union or option), not a distinct or range
+/// wrapper and not an enum (compared by identity above).
+func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(_) -> false
+      case None -> match jvmTyOf(c.env, t) {
+        case Some(JRef(_)) -> not isEnumTy(c, t)
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
@@ -4487,6 +4502,16 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       return
     }
     case (TExtern(_), TExtern(_), IoNeq) -> {
+      lowerHostEquality(c, vals, true)
+      return
+    }
+    // A record, union or option is compared by value through the same helper (Lyric `==` is value equality on every reference
+    // type, as the AST lowering has it); a distinct or range type is a wrapper this does not compare.
+    case (TNamed(_, _), TNamed(_, _), IoEq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
+      lowerHostEquality(c, vals, false)
+      return
+    }
+    case (TNamed(_, _), TNamed(_, _), IoNeq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
       lowerHostEquality(c, vals, true)
       return
     }
