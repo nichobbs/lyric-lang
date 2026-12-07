@@ -52,9 +52,98 @@ pub record CensusLine {
   notes: List[String]
 }
 
+func isIdentChar(ch: in String): Bool {
+  (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"
+}
+
+// One host type may be declared under several names in a package (`extern type Instant =
+// System.DateTime` and `extern type FileTime = System.DateTime`); a type of the interface says only
+// the host, so the item builder picks one of the names.  Every name denotes the same type, so the
+// comparison renames each alias of a host to the smallest of them.
+func externAliases(shapes: in List[String]): Map[String, String] {
+  val byHost: Map[String, String] = newMap()
+  val named: List[List[String]] = newList()
+  for s in shapes {
+    if Str.startsWith(s, "extern type ") {
+      val rest = s.substring(12, s.length - 12)
+      match Str.indexOf(rest, " = ") {
+        case Some(eq) -> {
+          var name = rest.substring(0, eq)
+          match Str.indexOf(name, "[") {
+            case Some(b) -> {
+              name = name.substring(0, b)
+            }
+            case None -> ()
+          }
+          val host = rest.substring(eq + 3, rest.length - eq - 3)
+          val pair: List[String] = newList()
+          pair.add(name)
+          pair.add(host)
+          named.add(pair)
+          match mapGet(byHost, host) {
+            case Some(cur) -> if name < cur { byHost.add(host, name) }
+            case None -> byHost.add(host, name)
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  val res: Map[String, String] = newMap()
+  for p in named {
+    match mapGet(byHost, p[1]) {
+      case Some(canon) -> if canon != p[0] { res.add(p[0], canon) }
+      case None -> ()
+    }
+  }
+  res
+}
+
+func renameAliases(shape: in String, aliases: in Map[String, String]): String {
+  var res = ""
+  var run = ""
+  var i = 0
+  while i < shape.length {
+    val ch = shape.substring(i, 1)
+    if isIdentChar(ch) {
+      run = run + ch
+    } else {
+      res = res + (match mapGet(aliases, run) { case Some(a) -> a; case None -> run }) + ch
+      run = ""
+    }
+    i = i + 1
+  }
+  res + (match mapGet(aliases, run) { case Some(a) -> a; case None -> run })
+}
+
+func canonShapes(shapes: in List[String], aliases: in Map[String, String]): List[String] {
+  val res: List[String] = newList()
+  for s in shapes {
+    res.add(renameAliases(s, aliases))
+  }
+  res
+}
+
 pub func censusOf(
-  contractShapes: in List[String], ifaceShapes: in List[String], pkg: in String, notes: in List[String]
+  contractShapes0: in List[String],
+  ifaceShapes0: in List[String],
+  externLines: in List[String],
+  pkg: in String,
+  notes: in List[String],
 ): CensusLine {
+  val all: List[String] = newList()
+  for s in externLines {
+    all.add(s)
+  }
+  for s in contractShapes0 {
+    all.add(s)
+  }
+  for s in ifaceShapes0 {
+    all.add(s)
+  }
+  val aliases = externAliases(all)
+  val contractShapes = canonShapes(contractShapes0, aliases)
+  val ifaceShapes = canonShapes(ifaceShapes0, aliases)
   val a = shapeSet(contractShapes)
   val b = shapeSet(ifaceShapes)
   val onlyA: List[String] = newList()
@@ -96,12 +185,12 @@ func isDefaultThunk(shape: in String): Bool {
   Str.contains(shape, "func __lyric_default__")
 }
 
-// `@pure` is left out of the comparison on both sides.  A package declared `@pure` has every
+// `@pure` and `@io` are left out of the comparison on both sides.  A package declared `@pure` has every
 // function pure (the contract records that once on the package, the interface on each function),
-// and the contract of a function that also carries `@stable` lost its `@pure`; the interface
+// and the contract of a function that also carries `@stable` lost its `@pure` or `@io`; the interface
 // has it, which is the more accurate answer, so it is never a difference.
 func withoutPure(shape: in String): String {
-  Str.replace(shape, "@pure ", "")
+  Str.replace(Str.replace(shape, "@pure ", ""), "@io ", "")
 }
 
 // A public value or constant, or an `internal` function, only the interface lists: the contract
@@ -156,6 +245,7 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
     case Some(found) -> {
       // The extern types the library may name are declared by it or by a library it builds on.
       val externNames: Map[String, String] = newMap()
+      val externLines: List[String] = newList()
       val named: List[FoundIface] = newList()
       for f0 in found {
         named.add(f0)
@@ -172,7 +262,17 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
       }
       for entry in named {
         match decodeIface(entry.bytes, newDefPathInterner()) {
-          case Ok(iface) -> externNamesOf(iface, externNames)
+          case Ok(iface) -> {
+            externNamesOf(iface, externNames)
+            for d in iface.decls {
+              match d.detail {
+                case IfDExtern(_, host) -> if d.attrs.declName.length > 0 {
+                  externLines.add("extern type " + d.attrs.declName + " = " + host)
+                }
+                case _ -> ()
+              }
+            }
+          }
           case Err(_) -> ()
         }
       }
@@ -202,7 +302,13 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
             }
             case Some(contract) -> {
               val built = itemsOfIface(iface, interner, externNames)
-              val line = censusOf(contractShapesOf(contract), ifaceShapesOf(built.items), iface.header.pkg, built.notes)
+              val line = censusOf(
+                contractShapesOf(contract),
+                ifaceShapesOf(built.items),
+                externLines,
+                iface.header.pkg,
+                built.notes
+              )
               packages = packages + 1
               onlyContract = onlyContract + line.onlyContract.count
               onlyIface = onlyIface + line.onlyIface.count
