@@ -189,6 +189,9 @@ pub record TirLowerEnv {
   /// The distinct and range subtypes of the build and of the restored packages by class name (`Package.Name`); `None` for a
   /// class that is not one (a closure value, put behind a function for the stage-0 seed, #9682).
   distinct: (String) -> Option[TirDistinct] = { n: String -> None }
+  /// A wire's generated static (`bootstrap` or an exposed binding's accessor) by `<package>.<Wire>.<member>/<arity>`, as the code
+  /// generator registered it (a closure value, put behind a function for the stage-0 seed, #9682).
+  wireMember: (String) -> Option[TirCallee] = { k: String -> None }
 }
 
 /// How the lowering handles tasks outside a state machine: a blocking `await` in a plain function and `spawn` (D1090).
@@ -2790,6 +2793,7 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     case IoGte -> lowerBinary(c, vals, op, true)
     case IoBuiltin(name) -> lowerBuiltin(c, e.ty, name, vals)
     case IoTryFrom -> lowerTryFrom(c, e, vals)
+    case IoWire(owner, member) -> lowerWire(c, e, owner, member, args)
     case _ -> fail(c, "an intrinsic operator")
   }
 }
@@ -2866,6 +2870,23 @@ func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: i
 
 /// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
 /// unchecked), each of the callee's parameter type, then the call.
+/// A call of a wire's generated factory: `App.bootstrap(provided...)` or the accessor of an exposed binding, the static the code
+/// generator emitted for the wire (docs/01 wire blocks, #5021).  `owner` is the wire's `Pkg::Name` key.
+func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, args: in List[TArg]): Unit {
+  val split = match Str.lastIndexOf(owner, "::") {
+    case Some(i) -> i
+    case None -> {
+      fail(c, "a wire call on the owner " + owner)
+      return
+    }
+  }
+  val key = Str.substring(owner, 0, split) + "." + Str.substring(owner, split + 2) + "." + member + "/" + toString(args.count)
+  match c.env.wireMember(key) {
+    case Some(cl) -> lowerKnownCall(c, e, cl, args)
+    case None -> fail(c, "a call of the wire member " + key + " the code generator does not know")
+  }
+}
+
 func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
   lowerKnownCallWith(c, e, cl, args, true)
 }

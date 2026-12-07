@@ -37648,6 +37648,19 @@ func distinctLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLo
   )
 }
 
+/// The static a wire block emitted (`bootstrap` or an exposed accessor) under `<package>.<Wire>.<member>/<arity>`
+/// (`registerWireStaticMsil`), as a function of its own for the stage-0 seed (#9682).
+func wireMemberResolverMsil(cctx: in CodegenCtx): (String) -> Option[TirLower.TirCallee] {
+  { k: String -> wireMemberMsil(cctx, k) }
+}
+
+func wireMemberMsil(cctx: in CodegenCtx, key: in String): Option[TirLower.TirCallee] {
+  val tok = match mapGet(cctx.funcTokens, key) { case Some(t) -> t; case None -> return None }
+  val ps = match mapGet(cctx.funcParamTypes, key) { case Some(p) -> p; case None -> return None }
+  val rt = match mapGet(cctx.funcRetTypes, key) { case Some(r) -> r; case None -> return None }
+  Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+}
+
 /// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
 func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[HostCallPlan] {
   { q: HostCallQuery -> hostCallPlanMsil(cctx, q) }
@@ -38351,6 +38364,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
         distinct = distinctResolverMsil(cctx),
+        wireMember = wireMemberResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externOf = { id: Int ->
           match unit.keyOf(id) {
