@@ -55,6 +55,24 @@ check_counted() {
   echo "ok   $name"
 }
 
+# A generic function over `array[N, Int]` that stores its argument in a `var` and returns it: the typed IR copies the read at
+# the generic span (D1231), so the instance does not write into its caller's array.
+check value_generic_array_copy 0 <<'LYRIC'
+package ValueGenericCopy
+func doubledOf[N: Nat](a: in array[N, Int]): array[N, Int] {
+  var r = a
+  for i in 0 ..< N {
+    r[i] = a[i] * 2
+  }
+  r
+}
+func main(): Int {
+  val a: array[3, Int] = [1, 2, 3]
+  val d = doubledOf(a)
+  if a[0] == 1 and d[0] == 2 { 0 } else { 1 }
+}
+LYRIC
+
 # A function with a doc comment, passed by name as a value before its declaration: the item's span
 # starts at the doc comment, the signature's at `func`, and the reference must still resolve to the
 # function (the builder counted it "a name that is not a local", #8613).
