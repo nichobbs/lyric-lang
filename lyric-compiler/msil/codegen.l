@@ -38199,18 +38199,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirImplMethodKey(key) {
-            case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 and recordClasses.containsKey(pkgName + "." + mn.owner) {
+            case Some(mn) -> if mn.pkg == pkgName and recordClasses.containsKey(pkgName + "." + mn.owner) {
               val reg = pkgName + "." + mn.owner + "/" + mn.name
               val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
-              val clash = match mapGet(methodCounts, reg + "/" + toString(mn.arity - 1)) { case Some(c) -> c; case None -> 0 }
-              if own == 1 and clash == 0 {
+              // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
+              // the parameters besides the receiver are the `#<i>` entries the AST lowering registered.
+              var np = 0
+              while cctx.methodParamTypes.containsKey(reg + "#" + toString(np)) {
+                np = np + 1
+              }
+              val clash = match mapGet(methodCounts, reg + "/" + toString(np)) { case Some(c) -> c; case None -> 0 }
+              if own == 1 and clash == 0 and (np == mn.arity - 1 or np == mn.arity) {
                 match mapGet(cctx.methodTokens, reg) {
                   case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
                     case Some(rt) -> {
                       val mps: List[MsilType] = newList()
                       var mi = 0
                       var mok = true
-                      while mi < mn.arity - 1 {
+                      while mi < np {
                         match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
                           case Some(pt) -> mps.add(pt)
                           case None -> {
@@ -38897,6 +38903,31 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
   }
 }
 
+/// Whether the instance keyed `key` (`Std.CollectionsHost::newList[Int]()`) is one of the collection helpers the TIR lowering inlines
+/// at its call sites instead of calling.
+func inlinedCollectionHelperMsil(key: in String): Bool {
+  startsWithAnyMsil(
+    key,
+    [
+      "Std.CollectionsHost::newList[",
+      "Std.CollectionsHost::newListWithCapacity[",
+      "Std.CollectionsHost::newMap[",
+      "Std.CollectionsHost::tryGetValue[",
+      "Std.CollectionsHost::dictGetKeys[",
+      "Std.CollectionsHost::dictGetValues["
+    ]
+  )
+}
+
+func startsWithAnyMsil(s: in String, prefixes: in List[String]): Bool {
+  for p in prefixes {
+    if String.startsWith(s, p) {
+      return true
+    }
+  }
+  false
+}
+
 /// Whether a parameter or the result of `fn` is a `List` or `Dictionary` host type.  The AST lowering holds an extern alias of such a
 /// class (`extern type ListOf[T] = "System.Collections.Generic.List`1"`) as `object`, its type arguments erased, where the TIR sees
 /// the host collection and types it as a concrete one; an instance has no AST stub to agree with (D1163), so the two are told apart
@@ -39068,6 +39099,14 @@ pub func tirInstancesMsil(
           match mapGet(keyed, k) {
             case None -> ()
             case Some(f) -> {
+              // The collection helpers the lowering inlines at every call site (`newList`, `newMap`, `tryGetValue`, ...,
+              // `lowerCall` and `lowerStdGeneric`) are never called as functions: their instances are not emitted and are not
+              // fallbacks.  A call site the lowering cannot inline fails by itself, with `a call of a function the code
+              // generator does not know`.
+              if inlinedCollectionHelperMsil(k) {
+                ord = ord + 1
+                continue
+              }
               if f.externTarget != "" {
                 // An instance of a generic `@externTarget` function: its header is the one the AST lowering gives a wrapper
                 // and its body the host call, emitted from the stub its TIR types describe (D1166).

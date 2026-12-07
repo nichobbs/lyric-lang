@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.ModeChecker
@@ -492,7 +492,7 @@ func implTargetName(decl: in ImplDecl): String {
 }
 
 // An `impl Iface for Target` of a type the package declares `pub`.  The impl has no visibility of its own.
-func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
+func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel: in VerificationLevel) {
   if not bc.pubTypes.contains(implTargetName(decl)) {
     return
   }
@@ -511,6 +511,17 @@ func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
       target = resolveTy(bc, frames, None, decl.target, what)
     )
   )
+  // The members of a generic `impl` that have a body are method declarations under the impl, so a consumer
+  // can find the body each carries (D1227).  A non-generic `impl` declares one only for a default.
+  if isSome(decl.generics) {
+    val selfTy = Some(value = resolveTy(bc, frames, None, decl.target, what))
+    for m in decl.members {
+      match m {
+        case IMplFunc(fn) -> if isSome(fn.body) { addMethod(bc, acc, frames, selfTy, path, fn, IfPublic, fileLevel) }
+        case IMplAssoc(_) -> ()
+      }
+    }
+  }
 }
 
 func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in VerificationLevel) {
@@ -529,7 +540,7 @@ func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in V
       )
     }
     case IImpl(decl) -> {
-      addImpl(bc, acc, decl)
+      addImpl(bc, acc, decl, fileLevel)
       addImplDefaults(bc, acc, decl, fileLevel)
     }
     case _ -> if isVisible(vis) { addVisibleItem(bc, acc, it, vis, fileLevel) }
@@ -970,6 +981,10 @@ func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): M
 }
 
 // ── Hidden exports (docs/70 §9.4) ────────────────────────────────────────────
+/// The deepest chain of private callees (a carried body reaches a private function whose body reaches
+/// another) the closure follows before it reports T0223 rather than truncate silently.
+pub val hiddenExportRounds: Int = 64
+
 // The private functions a carried body reaches, transitively through the bodies that are carried: each is
 // a declaration of the interface with hidden visibility, and a generic one carries its own body (a consumer
 // specialises it like a `pub` generic).  A non-generic one has its signature only: the library's binary
@@ -1009,7 +1024,7 @@ func addHiddenExports(
     }
   }
   var rounds = 0
-  while frontier.count > 0 and rounds < 64 {
+  while frontier.count > 0 and rounds < hiddenExportRounds {
     rounds = rounds + 1
     val fresh: Map[String, Bool] = newMap()
     for k in frontier {
@@ -1036,6 +1051,13 @@ func addHiddenExports(
       }
     }
     frontier = next
+  }
+  if frontier.count > 0 {
+    buildFail(
+      bc,
+      pkg + ": the private functions carried bodies reach chain deeper than " + toString(hiddenExportRounds) +
+        " levels, so their hidden exports cannot all be recorded"
+    )
   }
   for k in mapKeys(hidden) {
     match mapGet(priv, k) {
@@ -1080,11 +1102,20 @@ pub func buildIface(
     return Err(error = bc.errs)
   }
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
-  val bodies = recordableBodies(
-    res.symbols.interner,
-    buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
-  )
+  val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
+  // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
+  for mk in mapKeys(memberBodies) {
+    match mapGet(memberBodies, mk) {
+      case Some(mb) -> if not allBodies.containsKey(mk) { allBodies.add(mk, mb) }
+      case None -> ()
+    }
+  }
+  val bodies = recordableBodies(res.symbols.interner, allBodies)
   val hidden = addHiddenExports(bc, res, file, decls, bodies, fileLevel)
+  if bc.errs.count > 0 {
+    return Err(error = bc.errs)
+  }
   for hk in mapKeys(hidden) {
     match mapGet(hidden, hk) {
       case Some(hb) -> bodies.add(hk, hb)

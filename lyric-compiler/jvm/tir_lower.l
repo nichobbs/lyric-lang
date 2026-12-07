@@ -4434,6 +4434,21 @@ func isScalarStringOperand(t: in Ty): Bool {
   }
 }
 
+/// A named type whose values are class instances compared by their `equals` (a record, union or option), not a distinct or range
+/// wrapper and not an enum (compared by identity above).
+func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(_) -> false
+      case None -> match jvmTyOf(c.env, t) {
+        case Some(JRef(_)) -> not isEnumTy(c, t)
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
@@ -4487,6 +4502,16 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       return
     }
     case (TExtern(_), TExtern(_), IoNeq) -> {
+      lowerHostEquality(c, vals, true)
+      return
+    }
+    // A record, union or option is compared by value through the same helper (Lyric `==` is value equality on every reference
+    // type, as the AST lowering has it); a distinct or range type is a wrapper this does not compare.
+    case (TNamed(_, _), TNamed(_, _), IoEq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
+      lowerHostEquality(c, vals, false)
+      return
+    }
+    case (TNamed(_, _), TNamed(_, _), IoNeq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
       lowerHostEquality(c, vals, true)
       return
     }
@@ -6946,7 +6971,37 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
-    case _ -> fail(c, "a conversion")
+    // The JVM erases type arguments, so a value used at the same generic type with other type arguments is the same value (docs/01
+    // 2.11); a function value that never returns is one at any result type.
+    case CvCovariant -> lowerExpr(c, inner)
+    case CvNeverFn -> lowerExpr(c, inner)
+    case _ -> fail(c, "a conversion of kind " + convKindName(kind))
+  }
+}
+
+func convKindName(k: in ConvKind): String {
+  match k {
+    case CvWiden(_) -> "CvWiden"
+    case CvWrapDistinct(_) -> "CvWrapDistinct"
+    case CvUnwrapDistinct(_) -> "CvUnwrapDistinct"
+    case CvRangeCheck -> "CvRangeCheck"
+    case CvUnrefine -> "CvUnrefine"
+    case CvUpcast(_) -> "CvUpcast"
+    case CvBoxToHost(_) -> "CvBoxToHost"
+    case CvFromHost -> "CvFromHost"
+    case CvToSlice -> "CvToSlice"
+    case CvToList -> "CvToList"
+    case CvLiftNullable -> "CvLiftNullable"
+    case CvFromNever -> "CvFromNever"
+    case CvCovariant -> "CvCovariant"
+    case CvCallback -> "CvCallback"
+    case CvClosureAsPointer -> "CvClosureAsPointer"
+    case CvLongToNat -> "CvLongToNat"
+    case CvNeverFn -> "CvNeverFn"
+    case CvUserdataSlot -> "CvUserdataSlot"
+    case CvReinterpret -> "CvReinterpret"
+    case CvErase -> "CvErase"
+    case CvUnerase -> "CvUnerase"
   }
 }
 
@@ -7398,7 +7453,8 @@ func lowerTuplePattern(c: in LCtx, elems: in List[TPat], slot: in Int, t: in Jvm
   for ep in elems {
     match ep.kind {
       case TpWild -> ()
-      case _ -> {
+      // An element that binds a `Unit` or `Never` value has nothing to read.
+      case _ -> if not isUnitBinding(c, ep) {
         match jvmTyOf(c.env, ep.ty) {
           case None -> {
             fail(c, "a pattern over a tuple element of type " + showTy(c.env, ep.ty))
@@ -7695,13 +7751,19 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
   }
 }
 
-/// A pattern that binds a `Unit` value: `Ok(u)` over a `Result[Unit, E]`.  A `Unit` has no slot (`LCtx.unitLocals`), so the
+/// A pattern that binds a `Unit` or `Never` value: `Ok(u)` over a `Result[Unit, E]`.  A `Unit` has no slot (`LCtx.unitLocals`), so the
 /// binding is recorded and the field is not read.
 func isUnitBinding(c: in LCtx, p: in TPat): Bool {
   match p.kind {
     case TpBind(decl, inner) -> match inner {
       case None -> match decl.ty {
         case TPrim(TPUnit) -> {
+          c.unitLocals.add(decl.id.id, true)
+          true
+        }
+        // A `Never` payload (`Err(..)?` as a statement binds the `Ok` field of a `Result[Never, E]`) has no value either: its arm
+        // never runs, and a read of it is as empty as a `Unit`'s.
+        case TNever -> {
           c.unitLocals.add(decl.id.id, true)
           true
         }
@@ -8795,6 +8857,21 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
 pub func lowerTirFunctionAs(
   env: in TirLowerEnv, fn: in TFnDecl, name: in String, isMethod: in Bool
 ): Result[LFunc, TirFallback] {
+  lowerTirFunctionWith(env, fn, name, isMethod, newList(), None)
+}
+
+/// `lowerTirFunctionAs` for a function the AST lowering also knows the descriptor of (`astParams`: the non-receiver parameters,
+/// `astRet`): a parameter the AST erased to `Object` where the TIR has a class (the `Self` of an interface method, D1221) is declared
+/// `Object` and narrowed with a `checkcast` on entry, and a class result the AST erased to `Object` is declared `Object`, so the method
+/// overrides the interface's erased signature as the AST lowering's does.
+pub func lowerTirFunctionWith(
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  name: in String,
+  isMethod: in Bool,
+  astParams: in List[JvmType],
+  astRet: in Option[JvmType],
+): Result[LFunc, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
@@ -8838,6 +8915,8 @@ pub func lowerTirFunctionAs(
   }
   val ptys: List[JvmType] = newList()
   val rangeParams: List[RangeParam] = newList()
+  val narrowParams: List[TParamDecl] = newList()
+  val narrowSlots: List[Int] = newList()
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
@@ -8876,11 +8955,19 @@ pub func lowerTirFunctionAs(
       val refSlot = allocSlot(c, p.local.id, refTy)
       c.refParams.add(p.local.id.id, jt)
     } else {
-      val slotTy = if isUnitParam { objectJvm() } else { jt }
-      if not (isMethod and ptys.count == 0 and not selfSeen) {
+      val isReceiver = isMethod and ptys.count == 0 and not selfSeen
+      val astIdx = ptys.count
+      val erasedSelf = not isReceiver and not isUnitParam and astIdx < astParams.count and isObjectJvm(astParams[astIdx]) and
+        isClassJvm(jt)
+      val slotTy = if isUnitParam or erasedSelf { objectJvm() } else { jt }
+      if not isReceiver {
         ptys.add(slotTy)
       }
       val slot = allocSlot(c, p.local.id, slotTy)
+      if erasedSelf {
+        narrowParams.add(p)
+        narrowSlots.add(slot)
+      }
       if isUnitParam {
         c.unitLocals.add(p.local.id.id, true)
       }
@@ -8915,6 +9002,19 @@ pub func lowerTirFunctionAs(
       }
     }
   }
+  // A parameter declared `Object` where the TIR has a class is read through a slot of that class, narrowed once on entry.
+  var ni = 0
+  while ni < narrowParams.count {
+    val np = narrowParams[ni]
+    val narrowTy = match jvmTyOf(env, np.local.ty) { case Some(t) -> t; case None -> objectJvm() }
+    val dropSlot = c.slots.remove(np.local.id.id)
+    val dropTy = c.slotTys.remove(np.local.id.id)
+    emitLoad(c, narrowSlots[ni], objectJvm())
+    emit(c, LCheckcast(className = typeDescriptorClass(narrowTy)))
+    val narrowSlot = allocSlot(c, np.local.id, narrowTy)
+    emitStore(c, narrowSlot, narrowTy)
+    ni = ni + 1
+  }
   for rp in rangeParams {
     match rp.ty {
       case TRefined(u, lo, hi, inclusive) -> emitRangeGuard(
@@ -8947,17 +9047,37 @@ pub func lowerTirFunctionAs(
       emit(c, LReturn)
     }
   }
+  val declaredRet = match astRet {
+    case Some(a) -> if isObjectJvm(a) and isClassJvm(retTy) { a } else { retTy }
+    case None -> retTy
+  }
   Ok(
     value = LFunc(
       flags = if isMethod { 0x0001 } else { 0x0009 },
       name = name,
       params = ptys,
-      ret = retTy,
+      ret = declaredRet,
       insns = c.insns,
       maxStack = 16,
       maxLocals = c.nextSlot[0]
     )
   )
+}
+
+/// A JVM reference type that is a class other than `Object` (not an array, a `String` is one).
+func isClassJvm(t: in JvmType): Bool {
+  match t {
+    case JRef(cls) -> cls != "java/lang/Object"
+    case _ -> false
+  }
+}
+
+/// The internal name of a class type, for `checkcast`.
+func typeDescriptorClass(t: in JvmType): String {
+  match t {
+    case JRef(cls) -> cls
+    case _ -> "java/lang/Object"
+  }
 }
 
 /// A function the checker or the contract elaborator synthesises into the AST after the TIR is built (D1006).
@@ -9040,12 +9160,21 @@ pub func tirTryFunction(
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
-        return fallbackOf(unit, declName, "its descriptor differs from the AST lowering's")
+        return fallbackOf(unit, declName, descriptorDiffers(lf.params, lf.ret, astParams, astRet))
       }
       unit.census.lowered.add(declName)
       Some(value = lf)
     }
   }
+}
+
+/// The fallback reason of a function whose TIR descriptor is not the AST lowering's: both descriptors, so the census can say why.
+func descriptorDiffers(
+  tirParams: in List[JvmType], tirRet: in JvmType, astParams: in List[JvmType], astRet: in JvmType
+): String {
+  "its descriptor differs from the AST lowering's (TIR " + buildDescriptor(tirParams, tirRet) + ", AST " +
+    buildDescriptor(astParams, astRet) +
+    ")"
 }
 
 /// The seam for a record's instance methods: `declName` of the record `owner`, lowered from the unit's TIR as `astName`
@@ -9087,11 +9216,11 @@ pub func tirTryMethod(
   if isImpl and not found[0].inheritsKnown {
     return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
-  match lowerTirFunctionAs(env, found[0], astName, true) {
+  match lowerTirFunctionWith(env, found[0], astName, true, astParams, Some(value = astRet)) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
-        return fallbackOf(unit, label, "its descriptor differs from the AST lowering's")
+        return fallbackOf(unit, label, descriptorDiffers(lf.params, lf.ret, astParams, astRet))
       }
       unit.census.lowered.add(label)
       Some(value = lf)
