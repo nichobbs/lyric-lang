@@ -1048,6 +1048,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Unchecked host values (D1155): the builder gives an operand or receiver the checker left unchecked (a host `String` result) the type its use demands (`??`: `T?` with the default's type; `+`: `String`; a `String` built-in member: `String`), with the conversions a checker-typed host call has.
   - Mono copies array elements of tuple and list literals (D1157): a literal's elements of a parameter type that is an array at the instance take the D1152 copy.
   - String `isEmpty` (D1156): `s.isEmpty` builds as `String.length == 0`, from nodes every backend already lowers.
+  - Equality operands (D1158): an operand of `==`/`!=` that is a numeric conversion method call is not settled from the other side, so its node keeps the type of the value it produces.
   - Mono (D516): an upcast to an instance of a generic interface names the instance, as `Callee.Interface` does.
   - Equality (D515): `==`/`!=` on a tuple or union holding an array, in a record leaf or directly, is a match over its parts and cases on TIR; only a leaf path through a generic record keeps the single `IoEq`.
   - Verifier (D517): `CvUpcast` must name the interface its node's type is, before and after monomorphisation.

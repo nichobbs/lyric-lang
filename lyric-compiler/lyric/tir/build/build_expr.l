@@ -2754,11 +2754,20 @@ func ctorListJoinTy(env: in BuildEnv, xs: in List[Expr]): Option[Ty] {
   None
 }
 
-/// An operand `lhs` of `==` or `!=` the checker left untyped takes the type of `rhs` when that is typed.
+/// An operand `lhs` of `==` or `!=` the checker left untyped takes the type of `rhs` when that is typed, unless it is a numeric
+/// conversion method, whose type the builder works out itself (`id.toLong() == 7`: the `Long` the conversion names, not the
+/// literal's `Int`).  A host value's own open type is not kept: the host boundary widens it by sign to the type the other
+/// side has (`UInt32T.MaxValue == 4294967295i64`).
 func settleLeftFromRight(env: in BuildEnv, lhs: in Expr, rhs: in Expr): Unit {
   match exprTy(env.ctx, lhs.nodeId) {
     case Ok(_) -> ()
-    case Err(_) -> match exprOrOpenTy(env, rhs) { case Some(rt) -> settleHole(env, lhs, rt); case None -> () }
+    case Err(_) -> match openConvMethodTy(env, lhs) {
+      case Some(_) -> ()
+      case None -> match exprOrOpenTy(env, rhs) {
+        case Some(rt) -> settleHole(env, lhs, rt)
+        case None -> ()
+      }
+    }
   }
 }
 
