@@ -12,6 +12,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Iface
+import Lyric.Tir.Walk
 
 /// The encoded interfaces of the packages a build was checked against, by package name: those
 /// built earlier in the same build (registered as each is built) and those of restored
@@ -319,4 +320,118 @@ pub func readCarriedBody(
     }
   }
   None
+}
+
+/// An empty cache of the interfaces a consumer has read, by package.
+pub func newIfaceCache(): Map[String, Iface] {
+  newMap()
+}
+
+/// What a consumer is given for a generic callee of a restored package (docs/70 §9.4).  `CarriedHeldBack`: the
+/// interface carries the body, but it reaches a non-generic function the declaring package keeps private and
+/// the build does not yet emit for consumers (a hidden export), so specialising it here would call something
+/// that does not exist; `callee` is its DefPath key.  `CarriedAbsent`: no interface of the build carries a body.
+pub union CarriedAnswer {
+  case CarriedFound(body: CarriedBody)
+  case CarriedHeldBack(callee: String)
+  case CarriedAbsent
+}
+
+/// The symbols a body calls or takes as values.
+func reachedSymbols(body: in TExpr): List[SymbolId] {
+  val syms: List[SymbolId] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      match e.kind {
+        case XCall(Direct(sym, _), _) -> syms.add(sym)
+        case XGlobal(sym, _) -> syms.add(sym)
+        case _ -> ()
+      }
+      e
+    },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, body)
+  syms
+}
+
+/// Whether the declaration at `key` is a hidden export with no body: a private non-generic function of a
+/// dependency that only the declaring package's own emission can provide.
+func isBodilessHidden(dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner): Bool {
+  val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return false }
+  for d in i.decls {
+    if defPathKey(d.path) == key {
+      return ifVisCode(d.vis) == ifVisCode(IfHidden) and not isSome(d.body)
+    }
+  }
+  false
+}
+
+/// The first function a carried body reaches, directly or through the carried bodies of the generics it calls, that is a
+/// hidden export with no body: the key of the callee, None when the body is complete.  `seen` keeps a generic from being
+/// read twice (and a recursive one from looping).
+func firstBodilessHidden(
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  body: in TExpr,
+  seen: in Map[String, Bool],
+  it: in DefPathInterner,
+): Option[String] {
+  for s in reachedSymbols(body) {
+    match defPathKeyOf(it, s) {
+      case Some(k) -> {
+        if isBodilessHidden(dep, cache, k, it) {
+          return Some(value = k)
+        }
+        if not seen.containsKey(k) {
+          seen.add(k, true)
+          match readCarriedBody(dep, cache, k, it) {
+            case Some(inner) -> match inner.fn.body {
+              case Some(b) -> match firstBodilessHidden(dep, cache, b, seen, it) {
+                case Some(found) -> return Some(value = found)
+                case None -> ()
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  None
+}
+
+/// `readCarriedBody` for a consumer.  `hiddenEmitted`: the declaring packages emit their hidden exports, so any
+/// carried body is complete; otherwise a body that reaches a hidden function without a body, itself or through the
+/// carried bodies of the generics it calls, is held back.
+pub func readCarriedBodyForConsumer(
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  key: in String,
+  hiddenEmitted: in Bool,
+  it: in DefPathInterner,
+): CarriedAnswer {
+  match readCarriedBody(dep, cache, key, it) {
+    case None -> CarriedAbsent
+    case Some(cb) -> {
+      if hiddenEmitted {
+        return CarriedFound(body = cb)
+      }
+      match cb.fn.body {
+        case Some(b) -> {
+          val seen: Map[String, Bool] = newMap()
+          seen.add(key, true)
+          match firstBodilessHidden(dep, cache, b, seen, it) {
+            case Some(callee) -> return CarriedHeldBack(callee = callee)
+            case None -> ()
+          }
+        }
+        case None -> ()
+      }
+      CarriedFound(body = cb)
+    }
+  }
 }
