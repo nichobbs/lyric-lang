@@ -2010,16 +2010,19 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
 /// The instruction of a numeric conversion method (`x.toLong()`), as the AST lowering emits it.
 /// The instruction of an `Int` or `Long` bitwise method (`and`, `or`, `xor`, `shl`, `shr`).
 func bitwiseBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.and" or name == "Long.and" {
+  if name == "Int.and" or name == "Long.and" or name == "UInt.and" or name == "ULong.and" {
     Some(value = MAnd)
-  } else if name == "Int.or" or name == "Long.or" {
+  } else if name == "Int.or" or name == "Long.or" or name == "UInt.or" or name == "ULong.or" {
     Some(value = MOr)
-  } else if name == "Int.xor" or name == "Long.xor" {
+  } else if name == "Int.xor" or name == "Long.xor" or name == "UInt.xor" or name == "ULong.xor" {
     Some(value = MXor)
-  } else if name == "Int.shl" or name == "Long.shl" {
+  } else if name == "Int.shl" or name == "Long.shl" or name == "UInt.shl" or name == "ULong.shl" {
     Some(value = MShl)
   } else if name == "Int.shr" or name == "Long.shr" {
     Some(value = MShr)
+  } else if name == "UInt.shr" or name == "ULong.shr" {
+    // An unsigned receiver shifts logically (docs/01 section 5).
+    Some(value = MShrUn)
   } else {
     None
   }
@@ -2037,6 +2040,9 @@ func convBuiltin(name: in String): Option[MInsn] {
   } else if name == "Int.toByte" or name == "Long.toByte" {
     // Wraps modulo 256, as the AST lowering's `conv.u1` does.
     Some(value = MConvU1)
+  } else if name == "UInt.toULong" or name == "Byte.toULong" {
+    // The zero-extending widening of the unsigned chain (#7805).
+    Some(value = MConvU8)
   } else {
     None
   }
@@ -2298,6 +2304,12 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     }
   }
   // A `Byte` is the unsigned value in an `int32` on the stack, so widening to `Int` is the value as it is.
+  // `UInt.toInt` keeps the 32 bits; `Byte.toUInt` is already zero-extended; `toUInt` on a `UInt` and `toULong` on a `ULong` are the
+  // markers the middle end writes on an unsigned operand: the value as it is (#7812).
+  if (name == "UInt.toInt" or name == "Byte.toUInt" or name == "UInt.toUInt" or name == "ULong.toULong") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    return
+  }
   if name == "Byte.toInt" and vals.count == 1 {
     lowerExpr(c, vals[0])
     return
@@ -3593,6 +3605,19 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Float")
         }
         case TPInt -> match from { case TPChar -> (); case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int") }
+        // The zero-extending widenings of the unsigned chain `Byte < UInt < ULong` (#7805, #7812): a `UInt` shares `int32` with
+        // `Int`, so `conv.i8` would sign-extend it; a `Byte` is already zero-extended in its `int32` slot.
+        case TPULong -> match from {
+          case TPUInt -> emit(c, MConvU8)
+          case TPByte -> emit(c, MConvU8)
+          case TPULong -> ()
+          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to ULong")
+        }
+        case TPUInt -> match from {
+          case TPByte -> ()
+          case TPUInt -> ()
+          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to UInt")
+        }
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
       }
     }

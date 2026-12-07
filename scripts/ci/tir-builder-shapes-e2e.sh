@@ -73,6 +73,24 @@ func main(): Int {
 }
 LYRIC
 
+# A bound call of an interface method that takes and returns `Self`: the method's signature names `Self`, which the
+# builder converted without the interface and so left the callee with no symbol entry (I0003, D1230).
+check self_typed_bound_call 0 <<'LYRIC'
+package SelfBound
+interface Pick { func pk(self: in Self, other: in Self, c: in Bool): Self }
+record Acc { n: Int }
+impl Pick for Acc {
+  func pk(self: in Self, other: in Self, c: in Bool): Self {
+    if c { self } else { Acc(n = other.n + self.n) }
+  }
+}
+func viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)
+func main(): Int {
+  val r = viaBound(Acc(n = 5), Acc(n = 6), false)
+  if r.n == 11 { 0 } else { 1 }
+}
+LYRIC
+
 # A function with a doc comment, passed by name as a value before its declaration: the item's span
 # starts at the doc comment, the signature's at `func`, and the reference must still resolve to the
 # function (the builder counted it "a name that is not a local", #8613).

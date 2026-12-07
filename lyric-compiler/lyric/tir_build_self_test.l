@@ -5155,3 +5155,21 @@ test "a value-generic array read that is only indexed is not a copy (D1231)" {
     case None -> assertTrue(false, "the body builds")
   }
 }
+
+test "a bound call of an interface method that takes and returns Self builds and verifies (D1230)" {
+  val c = censusOf(
+    "package App\ninterface Pick {\n  func pk(self: in Self, other: in Self, c: in Bool): Self\n}\nrecord Acc {\n  n: Int\n}\nimpl Pick for Acc {\n  func pk(self: in Self, other: in Self, c: in Bool): Self {\n    if c { self } else { Acc(n = other.n + self.n) }\n  }\n}\nfunc viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)\n"
+  )
+  assertTrue(c.total > 0, "the program has bodies")
+  assertEqualInt(c.built, c.total, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
+test "a bound call of a Self-typed interface method records no conversion error (D1230)" {
+  val r = buildFirstFn(
+    "package App\nfunc viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)\ninterface Pick {\n  func pk(self: in Self, other: in Self, c: in Bool): Self\n}\nrecord Acc {\n  n: Int\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+}
