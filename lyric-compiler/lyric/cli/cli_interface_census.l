@@ -127,10 +127,14 @@ func canonShapes(shapes: in List[String], aliases: in Map[String, String]): List
 pub func censusOf(
   contractShapes0: in List[String],
   ifaceShapes0: in List[String],
+  externLines: in List[String],
   pkg: in String,
   notes: in List[String],
 ): CensusLine {
   val all: List[String] = newList()
+  for s in externLines {
+    all.add(s)
+  }
   for s in contractShapes0 {
     all.add(s)
   }
@@ -181,12 +185,12 @@ func isDefaultThunk(shape: in String): Bool {
   Str.contains(shape, "func __lyric_default__")
 }
 
-// `@pure` is left out of the comparison on both sides.  A package declared `@pure` has every
+// `@pure` and `@io` are left out of the comparison on both sides.  A package declared `@pure` has every
 // function pure (the contract records that once on the package, the interface on each function),
-// and the contract of a function that also carries `@stable` lost its `@pure`; the interface
+// and the contract of a function that also carries `@stable` lost its `@pure` or `@io`; the interface
 // has it, which is the more accurate answer, so it is never a difference.
 func withoutPure(shape: in String): String {
-  Str.replace(shape, "@pure ", "")
+  Str.replace(Str.replace(shape, "@pure ", ""), "@io ", "")
 }
 
 // A public value or constant, or an `internal` function, only the interface lists: the contract
@@ -241,6 +245,7 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
     case Some(found) -> {
       // The extern types the library may name are declared by it or by a library it builds on.
       val externNames: Map[String, String] = newMap()
+      val externLines: List[String] = newList()
       val named: List[FoundIface] = newList()
       for f0 in found {
         named.add(f0)
@@ -257,7 +262,17 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
       }
       for entry in named {
         match decodeIface(entry.bytes, newDefPathInterner()) {
-          case Ok(iface) -> externNamesOf(iface, externNames)
+          case Ok(iface) -> {
+            externNamesOf(iface, externNames)
+            for d in iface.decls {
+              match d.detail {
+                case IfDExtern(_, host) -> if d.attrs.declName.length > 0 {
+                  externLines.add("extern type " + d.attrs.declName + " = " + host)
+                }
+                case _ -> ()
+              }
+            }
+          }
           case Err(_) -> ()
         }
       }
@@ -287,7 +302,13 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
             }
             case Some(contract) -> {
               val built = itemsOfIface(iface, interner, externNames)
-              val line = censusOf(contractShapesOf(contract), ifaceShapesOf(built.items), iface.header.pkg, built.notes)
+              val line = censusOf(
+                contractShapesOf(contract),
+                ifaceShapesOf(built.items),
+                externLines,
+                iface.header.pkg,
+                built.notes
+              )
               packages = packages + 1
               onlyContract = onlyContract + line.onlyContract.count
               onlyIface = onlyIface + line.onlyIface.count
