@@ -157,6 +157,9 @@ record MCtx {
   showFns: Map[String, SymbolId] = newMap()
   showSeen: Map[String, Bool] = newMap()
   showRequests: List[ShowRequest] = newList()
+  /// The provider of a generic function's carried body (docs/70 §9.4): asked for a generic callee the bundle has no
+  /// declaration of, it answers with the body its package's interface carries.  At most one.
+  carried: List[(SymbolId) -> Option[CarriedBody]] = newList()
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
@@ -675,6 +678,31 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   Some(value = inst)
 }
 
+/// The declaration of the generic function `sym`: the bundle's, else the body its package's interface carries (docs/70
+/// §9.4), registered with the declarations that body names so the instance is made like one of a function of the bundle.
+func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
+  match mapGet(c.decls, sym.id) {
+    case Some(d) -> return Some(value = d)
+    case None -> ()
+  }
+  if c.carried.count == 0 {
+    return None
+  }
+  val provide = c.carried[0]
+  match provide(sym) {
+    case Some(b) -> {
+      c.decls.add(sym.id, b.fn)
+      for en in b.entries {
+        if not c.entries.containsKey(en.sym.id) {
+          c.entries.add(en.sym.id, en)
+        }
+      }
+      Some(value = b.fn)
+    }
+    case None -> None
+  }
+}
+
 /// The instance a call of `sym` at `args` names, or `None` when the call stays as written: no type
 /// arguments, a function the bundle has no declaration of (its body did not build), or arguments
 /// that are not closed.
@@ -682,7 +710,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
   if args.count == 0 {
     return None
   }
-  match mapGet(c.decls, sym.id) {
+  match declOfGeneric(c, sym) {
     case Some(d) -> {
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).

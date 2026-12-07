@@ -4566,6 +4566,12 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
           // An overloaded function is registered once per arity (`Std/String/substring@3`) besides the plain key the
           // first overload won.
           val prefix = dottedToPath(n.pkg) + "/"
+          // The AST lowering emits the specialisation of another package's generic in the package of the call, where
+          // `Tir.Mono` placed the instance in the package that declares the generic (D1001): the AST copy is the one linked.
+          val ownCopy = if n.isInstance { calleeByName(c, dottedToPath(c.env.pkg) + "/", n, argCount) } else { None }
+          if isSome(ownCopy) {
+            return ownCopy
+          }
           val byName = calleeByNameAt(c, prefix + n.name, argCount)
           match byName {
             case Some(cl) -> Some(value = cl)

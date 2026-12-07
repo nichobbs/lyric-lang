@@ -1089,3 +1089,71 @@ test "a tuple or list literal built from values of a parameter type that is an a
   val v = verifyMonoBundle(m.r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
+
+record LibApp {
+  pbs: List[PackageBuild]
+  interner: DefPathInterner
+}
+
+func libAndApp(appSrc: in String): LibApp {
+  val interner = newDefPathInterner()
+  val noIter: Map[String, ExternIterInfo] = newMap()
+  val noResolvers: List[ExternIterResolver] = newList()
+  val noPkgs: List[ImportedPackage] = newList()
+  val libFile = renumberNodeIds(parse("package Lib\npub func ident[T](x: T): T = x\npub func twice[T](x: T): (T, T) = (ident(x), x)\n").file).file
+  val libCr = checkWithImportedPackagesForTargetIterShared(
+    libFile,
+    noPkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val libPb = buildPackage(newTyConvCtx(libCr.symbols), libCr.symbols, libFile, "Lib")
+  val pkgs: List[ImportedPackage] = newList()
+  pkgs.add(ImportedPackage(name = "Lib", items = libFile.items, imports = newList(), wholeImports = newList()))
+  val appFile = renumberNodeIds(parse(appSrc).file).file
+  val appCr = checkWithImportedPackagesForTargetIterShared(
+    appFile,
+    pkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val appPb = buildPackage(newTyConvCtx(appCr.symbols), appCr.symbols, appFile, "App")
+  val pbs: List[PackageBuild] = newList()
+  pbs.add(libPb)
+  pbs.add(appPb)
+  LibApp(pbs = pbs, interner = interner)
+}
+
+test "a generic of a package the bundle does not hold is specialised from its carried body (docs/70 section 9.4)" {
+  val both = libAndApp("package App\nimport Lib\nfunc main(): Int = ident(1)\n")
+  val lib = both.pbs[0]
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val interner = both.interner
+  // Without a provider the call stays generic and is counted.
+  val plain = monoBundle(interner, appOnly)
+  assertEqualInt(plain.instances.count, 0, "no instance without the declaration")
+  assertTrue(plain.unresolved.containsKey("generic callee without a declaration"), "the call is counted unresolved")
+  // With one that answers from the dependency's own build, the instance is made, and its body is the carried one.
+  val provide = { sym: SymbolId ->
+    val none: Option[CarriedBody] = None
+    var found: Option[CarriedBody] = none
+    for f in lib.pkg.funcs {
+      if symbolIdEq(f.sym, sym) {
+        found = Some(value = CarriedBody(fn = f, entries = lib.pkg.symbols))
+      }
+    }
+    found
+  }
+  val r = monoBundleCarried(interner, appOnly, false, newMap(), provide)
+  assertEqualInt(r.instances.count, 1, "ident at Int")
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, "the output verifies")
+}
