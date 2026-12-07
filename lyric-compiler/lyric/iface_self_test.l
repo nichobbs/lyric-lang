@@ -714,7 +714,7 @@ test "parameter defaults of every carried kind round trip through another intern
   assertFalse(line.contains("p9: in Int ="), "no default: " + line)
 }
 
-test "a default of a kind the interface cannot record fails the write rather than being dropped" {
+test "a default outside the carried kinds is not offered to the producer, though the codec records every kind (D1175)" {
   val it = newDefPathInterner()
   val x = intLit(1i64)
   val lam = node(TPrim(kind = TPInt), XAwait(inner = x))
@@ -723,8 +723,11 @@ test "a default of a kind the interface cannot record fails the write rather tha
   val dflts: List[Option[TExpr]] = newList()
   dflts.add(Some(value = lam))
   match encodeIface(oneDecl(defaultsFn(it, dflts)), it) {
-    case Err(e) -> assertTrue(e.contains("cannot record"), e)
-    case Ok(_) -> assertTrue(false, "the write must fail")
+    case Err(e) -> assertTrue(false, "the codec records an await: " + e)
+    case Ok(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+      case Ok(_) -> ()
+      case Err(e2) -> assertTrue(false, "it reads back: " + e2)
+    }
   }
 }
 

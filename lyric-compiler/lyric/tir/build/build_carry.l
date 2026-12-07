@@ -8,6 +8,7 @@ package Lyric.Tir.Build
 
 import Std.Core
 import Std.Collections
+import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Iface
@@ -153,4 +154,62 @@ pub func readCarriedMethodContracts(
     }
   }
   FcUnknown
+}
+
+/// A generic function of a dependency with the body its interface carries (docs/70 §9.4): the function
+/// as a `TFnDecl` over the consumer's symbols, and the declarations its body names.  Its contracts are
+/// not in it: they come from the interface's contract (`IfContracts`) and are applied at instantiation.
+pub record CarriedBody {
+  fn: TFnDecl
+  entries: List[TSymEntry]
+}
+
+/// The carried body of the function declared at the DefPath `key`, numbered with `it`, the consumer's
+/// interner.  None when no interface of the build carries one: the function has no body there, or is
+/// not a plain function (a method's implicit receiver is not recorded as a parameter).
+pub func readCarriedBody(
+  dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner
+): Option[CarriedBody] {
+  val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
+  for d in i.decls {
+    if defPathKey(d.path) == key {
+      match d.detail {
+        case IfDFunc(tps, ps, ret, isAsync, _, _, isGenerator) -> match d.body {
+          case Some(b) -> {
+            if b.paramLocals.count != ps.count {
+              return None
+            }
+            val params: List[TParamDecl] = newList()
+            var k = 0
+            while k < ps.count {
+              params.add(
+                TParamDecl(
+                  local = LocalDecl(id = LocalId(id = b.paramLocals[k]), name = ps[k].name, ty = ps[k].ty, mutable = false),
+                  mode = ps[k].mode,
+                  dflt = None
+                )
+              )
+              k = k + 1
+            }
+            val fn = TFnDecl(
+              sym = internDefPath(it, d.path),
+              typeParams = tps,
+              params = params,
+              ret = ret,
+              isAsync = isAsync,
+              preconds = newList(),
+              postconds = newList(),
+              body = Some(value = b.body),
+              span = noSourceSpan(),
+              isGenerator = isGenerator
+            )
+            return Some(value = CarriedBody(fn = fn, entries = b.entries))
+          }
+          case None -> return None
+        }
+        case _ -> ()
+      }
+    }
+  }
+  None
 }

@@ -17,6 +17,7 @@ import Lyric.Resolve.{renumberNodeIds}
 import Lyric.Symbols
 import Lyric.Iface
 import Lyric.IfaceBuild
+import Lyric.Tir.Build as TirBuild
 import Lyric.TypeChecker
 
 func joinLines(xs: in List[String]): String {
@@ -354,6 +355,92 @@ test "every method of a non-generic interface has a contract, with its clauses a
           assertTrue(seenStep and seenPlain, "both methods are in the interface")
         }
         case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+func bodyOf(src: in String, fnPrefix: in String): Option[IfBody] {
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(i) -> {
+        for d in i.decls {
+          if Str.startsWith(defPathKey(d.path), fnPrefix) {
+            return d.body
+          }
+        }
+        None
+      }
+      case Err(e) -> {
+        assertTrue(false, "decode: " + e)
+        None
+      }
+    }
+    case IOUnrecordable(rs) -> {
+      assertTrue(false, "unrecordable: " + joinLines(rs))
+      None
+    }
+    case IORoundTrip(m) -> {
+      assertTrue(false, "round trip: " + m)
+      None
+    }
+  }
+}
+
+test "a generic function's body is carried and survives the codec (docs/70 section 9.4)" {
+  val src = "package P\n\npub func pick[T](a: in T, b: in T, first: in Bool): T {\n  if first {\n    a\n  } else {\n    b\n  }\n}\n\npub func plain(a: in Int): Int {\n  a\n}\n"
+  match bodyOf(src, "P::pick(") {
+    case Some(b) -> assertEqualInt(b.paramLocals.count, 3, "three parameters")
+    case None -> assertTrue(false, "the generic function has a body")
+  }
+  match bodyOf(src, "P::plain(") {
+    case Some(_) -> assertTrue(false, "a non-generic function carries none")
+    case None -> ()
+  }
+}
+
+test "a body with loops, locals, match, lambdas and assignments round trips" {
+  val src = "package P\n\npub func total[T](x: in T, f: in (T) -> Int, n: in Int): Int {\n  var sum = 0\n  var i = 0\n  while i < n {\n    val v = f(x)\n    match v {\n      case 0 -> {\n      }\n      case k -> {\n        sum = sum + k\n      }\n    }\n    i = i + 1\n  }\n  val g = { y: Int -> y + sum }\n  g(1)\n}\n"
+  match bodyOf(src, "P::total(") {
+    case Some(b) -> assertTrue(b.entries.count >= 0, "the body was recorded")
+    case None -> assertTrue(false, "the body was recorded")
+  }
+}
+
+test "a consumer reads a carried body as a function over its own symbols (readCarriedBody)" {
+  val res = checked(
+    "package P\n\npub func pick[T](a: in T, b: in T, first: in Bool): T {\n  if first {\n    a\n  } else {\n    b\n  }\n}\n"
+  )
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      var key = ""
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          for d in i.decls {
+            if Str.startsWith(defPathKey(d.path), "P::pick(") {
+              key = defPathKey(d.path)
+            }
+          }
+        }
+        case Err(e) -> assertTrue(false, e)
+      }
+      match TirBuild.readCarriedBody(dep, cache, key, it) {
+        case Some(cb) -> {
+          assertEqualInt(cb.fn.params.count, 3, "its parameters")
+          assertEqualInt(cb.fn.typeParams.count, 1, "its type parameter")
+          assertTrue(isSome(cb.fn.body), "its body")
+        }
+        case None -> assertTrue(false, "the body is read")
+      }
+      match TirBuild.readCarriedBody(dep, cache, "P::absent()", it) {
+        case Some(_) -> assertTrue(false, "an unknown function has none")
+        case None -> ()
       }
     }
     case _ -> assertTrue(false, "the interface builds")

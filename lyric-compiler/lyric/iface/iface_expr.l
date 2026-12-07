@@ -419,7 +419,9 @@ pub func putExpr(w: in IfaceWriter, it: in DefPathInterner, e: in TExpr) {
       putSym(w, it, s)
       putTyList(w, it, targs)
     }
-    case XCall(callee, args) -> {
+    case XCall(callee, args) -> if not callIsSimple(callee, args) {
+      putExprMore(w, it, e)
+    } else {
       putU(w, 2)
       match callee {
         case Direct(s, targs) -> {
@@ -524,17 +526,15 @@ pub func putExpr(w: in IfaceWriter, it: in DefPathInterner, e: in TExpr) {
       putExpr(w, it, lhs)
       putExpr(w, it, rhs)
     }
-    case XIndex(recv, idx, how) -> {
+    case XIndex(recv, idx, how) -> if indexKindCode(how) < 0 {
+      putExprMore(w, it, e)
+    } else {
       putU(w, 15)
       putU(w, indexKindCode(how))
       putExpr(w, it, recv)
       putExpr(w, it, idx)
     }
-    case _ -> {
-      writeFail(w, "a default or contract clause is an expression of a kind the interface cannot record")
-      putU(w, 0)
-      putLit(w, TLUnit)
-    }
+    case _ -> putExprMore(w, it, e)
   }
 }
 
@@ -672,10 +672,7 @@ func readExprBody(r: in IfaceReader, it: in DefPathInterner): TExpr {
         }
       }
     }
-    case _ -> {
-      readFail(r, "unknown expression tag " + toString(tag))
-      unitExpr()
-    }
+    case _ -> readExprMore(r, it, ty, tag)
   }
 }
 
