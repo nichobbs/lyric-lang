@@ -37620,6 +37620,33 @@ func hostTypeResolverMsil(cctx: in CodegenCtx): (String) -> Option[MsilType] {
   { n: String -> hostTypeMsil(cctx, n) }
 }
 
+/// The distinct and range subtypes of the build and of the restored packages by class name, as `lowerMDistinctType` laid them
+/// out (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func distinctResolverMsil(cctx: in CodegenCtx): (String) -> Option[TirLower.TirDistinct] {
+  { n: String -> distinctLayoutMsil(cctx, n) }
+}
+
+func distinctLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLower.TirDistinct] {
+  if not cctx.distinctClasses.containsKey(className) {
+    return None
+  }
+  val from = match mapGet(cctx.distinctFromTokens, className) { case Some(t) -> t; case None -> return None }
+  val valueTok = match mapGet(cctx.fieldTokens, className + "/value") { case Some(t) -> t; case None -> return None }
+  val inner = match mapGet(cctx.fieldMsilTypes, className + "/value") { case Some(t) -> t; case None -> return None }
+  val tryTok = match mapGet(cctx.distinctTryFromTokens, className) { case Some(t) -> t; case None -> 0 }
+  val tryRet = match mapGet(cctx.distinctTryFromRetTypes, className) { case Some(t) -> t; case None -> MObject }
+  Some(
+    value = TirLower.TirDistinct(
+      className = className,
+      inner = inner,
+      fromTok = from,
+      tryFromTok = tryTok,
+      tryFromRet = tryRet,
+      valueTok = valueTok
+    )
+  )
+}
+
 /// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
 func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[HostCallPlan] {
   { q: HostCallQuery -> hostCallPlanMsil(cctx, q) }
@@ -38314,6 +38341,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         closures = cctx.tirClosures,
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
+        distinct = distinctResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externOf = { id: Int ->
           match unit.keyOf(id) {
