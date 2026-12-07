@@ -95,3 +95,10 @@ test "private declarations are not items of the interface" {
   val both = shapesOf("package P\n\nfunc hidden(): Int {\n  1\n}\n\npub func shown(): Int {\n  1\n}\n")
   assertEqual(joinLines(both[1]), joinLines(both[0]), "private")
 }
+
+test "a reader that does not use bodies ignores the method declarations under a generic impl (D1227)" {
+  same(
+    "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Box[T] {\n  value: T\n}\n\nimpl[T] Sized for Box[T] {\n  func size(self: in Box[T]): Int {\n    1\n  }\n}\n",
+    "generic impls"
+  )
+}
