@@ -356,14 +356,14 @@ pub func strictRequested(): Bool {
 /// The fallbacks of the census that strict mode refuses: every one but the functions the TIR has no body for (the instances the AST
 /// path monomorphises and the stubs of those, which `Tir.Mono` will name when the code generator is driven from its instances).
 pub func strictFailures(c: in TirCensus): List[String] {
-  val out: List[String] = newList()
+  val refused: List[String] = newList()
   for f in c.fallbacks {
     val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
     if reason != "no TIR body" and not Str.startsWith(reason, "an extern stub: no TIR body") {
-      out.add(f)
+      refused.add(f)
     }
   }
-  out
+  refused
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
