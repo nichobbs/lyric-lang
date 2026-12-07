@@ -211,7 +211,10 @@ pub func readCarriedBody(
             val isMember = match d.kind { case IfKMethod -> true; case _ -> false }
             val ownerPath = parentPath(d.path)
             val ownerTps: List[TTypeParam] = if isMember {
-              match ownerTypeParams(i, ownerPath) { case Some(x) -> x; case None -> newList() }
+              match ownerTypeParams(i, ownerPath) {
+                case Some(x) -> x
+                case None -> newList()
+              }
             } else {
               newList()
             }
@@ -235,7 +238,11 @@ pub func readCarriedBody(
               q = q + 1
             }
             val renumber = { t: Ty ->
-              if n == 0 { t } else { substOwnerArgs(substOwnerArgs(t, sym, ownArgs), ownerSym, ownerArgs) }
+              if n == 0 {
+                t
+              } else {
+                substOwnerArgs(substOwnerArgs(t, sym, ownArgs), ownerSym, ownerArgs)
+              }
             }
             val params: List[TParamDecl] = newList()
             var first = 0

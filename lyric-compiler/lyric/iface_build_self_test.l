@@ -544,6 +544,7 @@ test "a chain of private callees deeper than the cap is T0223, never a silent tr
   val sb: List[String] = newList()
   sb.add("package P\n\n")
   var i = 0
+  // deeper than hiddenExportRounds (64), the closure's cap, with margin
   while i < 70 {
     val callee = if i == 69 then "a" else "h" + toString(i + 1) + "(a)"
     sb.add("func h" + toString(i) + "[T](a: in T): T {\n  " + callee + "\n}\n\n")
@@ -570,7 +571,8 @@ test "a method of a generic record carries its body, read with its receiver and 
           var seen = 0
           for d in i.decls {
             val key = defPathKey(d.path)
-            val isMethod = Str.startsWith(key, "P::Box::get(") or Str.startsWith(key, "P::Box::pairWith(") or Str.startsWith(key, "P::Cell::peek(")
+            val isMethod = Str.startsWith(key, "P::Box::get(") or Str.startsWith(key, "P::Box::pairWith(") or
+              Str.startsWith(key, "P::Cell::peek(")
             if isMethod {
               seen = seen + 1
               match TirBuild.readCarriedBody(dep, cache, key, it) {

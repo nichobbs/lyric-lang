@@ -107,8 +107,7 @@ pub func buildMemberBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in Sour
   ctx.curPkg.clear()
   ctx.curPkg.add(pkg)
   for site in memberSites(ctx, tbl, file) {
-    if isSome(site.fn.body) and not isSome(site.implTarget) and not hasExternTargetAnnotation(site.fn.annotations) and
-      (site.owner.names.count > 0 or isSome(site.fn.generics)) {
+    if isSome(site.fn.body) and not isSome(site.implTarget) and not hasExternTargetAnnotation(site.fn.annotations) and (site.owner.names.count > 0 or isSome(site.fn.generics)) {
       val env = newBuildEnvSharing(ctx, counter)
       match buildMember(env, tbl, pkg, site) {
         case Some(fd) -> recordBody(acc, env, tbl, fd)
