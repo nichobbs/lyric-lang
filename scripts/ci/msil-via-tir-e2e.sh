@@ -303,3 +303,6 @@ check_fallbacks generators '6\n1\n2\n3\n4\n0\n20\n40\n60\na\nbb\nccc\n1\n2\nguar
 check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
 # Loop `invariant:` clauses (D1212): `Tir.Loops` lowers them to asserts, so a function with one no longer falls back; the last call violates one.
 check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215); the fixed arrays stay on the AST path
+# until the MSIL lowering covers them, so the check is the AST path's output.
+check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'a parameter of type'

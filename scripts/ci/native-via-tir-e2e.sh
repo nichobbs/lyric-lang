@@ -1244,6 +1244,17 @@ grep -q '^native via-TIR: 3 of 3 functions lowered from TIR' "$work/vg_census.tx
   exit 1
 }
 
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1152, D1157, D1215):
+# mutating the caller's source array afterwards never reaches it, on `Option`, a tuple, a record field and a list.
+"$lyric_bin" build --target native --via-tir scripts/ci/native-via-tir/arrayagg.l -o "$work/aa_tir" 2> "$work/aa_census.txt" >/dev/null
+cat "$work/aa_census.txt"
+"$work/aa_tir" > "$work/aa_tir.out"
+printf '1\n1\n1\n1\n' | diff -u - "$work/aa_tir.out"
+grep -q '^native via-TIR: 9 of 9 functions lowered from TIR' "$work/aa_census.txt" || {
+  echo "::error::expected every function of arrayagg.l to be lowered from TIR"
+  exit 1
+}
+
 # Integer overflow (D163): the checks the elaborator would have rewritten into the AST.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-overflow-e2e.sh
 
