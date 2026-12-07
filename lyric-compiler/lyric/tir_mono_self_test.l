@@ -1274,3 +1274,20 @@ test "a member of a generic record with parameters of its own is specialised fro
   )
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
 }
+
+test "a member of a generic impl of a restored package is specialised from the interface's carried body (D1232)" {
+  val both = libAndAppOf(
+    "package Lib\npub record Box[T] {\n  value: T\n  n: Int\n}\npub interface Shows {\n  func first(self: in Self): Int\n}\nimpl[T] Shows for Box[T] {\n  func first(self: in Box[T]): Int { self.n * 2 }\n}\n",
+    "package App\nimport Lib\nfunc f(b: in Box[String]): Int { b.first() }\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  var insts = ""
+  for i in r.instances {
+    insts = insts + (match defPathKeyOf(both.interner, i.inst) { case Some(k) -> k; case None -> "?" }) + ";"
+  }
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved: " + insts)
+  assertTrue(r.instances.count > 0, "an instance of the impl member: " + insts)
+  assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
+}
