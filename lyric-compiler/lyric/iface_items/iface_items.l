@@ -226,6 +226,7 @@ func visOf(v: in IfVis): Option[Visibility] {
     case IfPublic -> Some(value = VisPub(span = sp()))
     case IfInternal -> Some(value = VisInternal(span = sp()))
     case IfPrivate -> None
+    case IfHidden -> None
   }
 }
 
@@ -521,7 +522,28 @@ func implItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
   }
 }
 
+/// A hidden generic function as the contract metadata carries it: an `internal` function under a
+/// package-unique name (`__priv_<Pkg>_<name>`), which a consumer's specialisation of a carried body calls.
+/// A hidden function that is not generic is called in place and has no item.
+func hiddenItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
+  match d.detail {
+    case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count > 0 and segCount(d) == 1 {
+      val name = "__priv_" + Str.replace(d.path.pkg, ".", "_") + "_" + nameOfSegment(lastOf(d.path))
+      match funcOf(c, name, IfInternal, d) {
+        case Some(fn) -> Some(value = mkItem(IfInternal, IFunc(decl = fn)))
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
 func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
+  if ifVisCode(d.vis) == ifVisCode(IfHidden) {
+    return hiddenItem(c, d)
+  }
   if ifKindCode(d.kind) == ifKindCode(IfKImpl) {
     return implItem(c, d)
   }

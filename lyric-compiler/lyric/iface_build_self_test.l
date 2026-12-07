@@ -446,3 +446,35 @@ test "a consumer reads a carried body as a function over its own symbols (readCa
     case _ -> assertTrue(false, "the interface builds")
   }
 }
+
+test "the private functions a carried body reaches are hidden exports (docs/70 section 9.4)" {
+  val src = "package P\n\nfunc helper[T](a: in T): T {\n  a\n}\n\nfunc plainHelper(n: in Int): Int {\n  n + 1\n}\n\nfunc unreached(n: in Int): Int {\n  n\n}\n\npub func viaHelper[T](a: in T): T {\n  val k = plainHelper(1)\n  helper(a)\n}\n"
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(i) -> {
+        var hiddenGeneric = false
+        var hiddenPlain = false
+        var hiddenUnreached = false
+        for d in i.decls {
+          val key = defPathKey(d.path)
+          val isHidden = ifVisCode(d.vis) == ifVisCode(IfHidden)
+          if Str.startsWith(key, "P::helper(") {
+            hiddenGeneric = isHidden and isSome(d.body)
+          }
+          if Str.startsWith(key, "P::plainHelper(") {
+            hiddenPlain = isHidden and not isSome(d.body)
+          }
+          if Str.startsWith(key, "P::unreached(") {
+            hiddenUnreached = true
+          }
+        }
+        assertTrue(hiddenGeneric, "the private generic helper is hidden and carries its body")
+        assertTrue(hiddenPlain, "the private plain helper is hidden with its signature only")
+        assertFalse(hiddenUnreached, "a private function no body reaches is not in the interface")
+      }
+      case Err(e) -> assertTrue(false, "decode: " + e)
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
