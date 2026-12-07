@@ -3452,6 +3452,35 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
   }
 }
 
+/// The slot a `for` loop's element is stored in: the loop variable's own for a plain binding, a temporary for a wildcard or a pattern
+/// that destructures the element (`for (a, b) in pairs`), which `loopBindPattern` then binds.
+func loopDeclSlot(c: in LCtx, pat: in TPat, jt: in JvmType): Int {
+  match pat.kind {
+    case TpBind(decl, inner) -> match inner { case None -> allocSlot(c, decl.id, jt); case Some(_) -> allocTemp(c, jt) }
+    case _ -> allocTemp(c, jt)
+  }
+}
+
+/// Binds the names of a destructuring loop pattern from the element in `slot`: the pattern is irrefutable (the checker accepts only
+/// those), so its mismatch label leads to a trap, as a destructuring `val`'s does.
+func loopBindPattern(c: in LCtx, pat: in TPat, slot: in Int, jt: in JvmType): Unit {
+  match pat.kind {
+    case TpWild -> ()
+    case TpBind(_, inner) -> match inner { case None -> (); case Some(_) -> bindLoopPattern(c, pat, slot, jt) }
+    case _ -> bindLoopPattern(c, pat, slot, jt)
+  }
+}
+
+func bindLoopPattern(c: in LCtx, pat: in TPat, slot: in Int, jt: in JvmType): Unit {
+  val failL = freshLabel(c)
+  val okL = freshLabel(c)
+  lowerPatTest(c, pat, slot, jt, failL)
+  emit(c, LGoto(label = okL))
+  emit(c, LLabel(name = failL))
+  emitUnreachable(c)
+  emit(c, LLabel(name = okL))
+}
+
 /// `for x in list { body }` over a `List`: by index, reading the size at each step, each element unerased to the loop
 /// variable's type.
 func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr): Unit {
@@ -3462,20 +3491,7 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val listSlot = allocTemp(c, listJvm())
   val idx = allocTemp(c, JInt)
   lowerExpr(c, iter)
@@ -3498,6 +3514,7 @@ func lowerForList(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
   listCall(c, "get", ps, objectJvm())
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   emit(c, LLabel(name = step))
@@ -3555,20 +3572,7 @@ func lowerForGenerator(c: in LCtx, label: in Option[String], pat: in TPat, iter:
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val (sym, args) = match iter.kind {
     case XCall(Direct(s, _), a) -> (s, a)
     case _ -> {
@@ -3628,6 +3632,7 @@ func lowerForGenerator(c: in LCtx, label: in Option[String], pat: in TPat, iter:
   )
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   jumpTo(c, head)
@@ -3646,20 +3651,7 @@ func lowerForIterable(
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val itTy = JRef(className = "java/util/Iterator")
   val itSlot = allocTemp(c, itTy)
   lowerExpr(c, iter)
@@ -3685,6 +3677,7 @@ func lowerForIterable(
   )
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   jumpTo(c, head)
@@ -3797,20 +3790,7 @@ func lowerForPrimArray(
       return
     }
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, el)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, el)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, el)
   val arr = JArray(elem = el)
   val arrSlot = allocTemp(c, arr)
   val idx = allocTemp(c, JInt)
@@ -3835,6 +3815,7 @@ func lowerForPrimArray(
     case _ -> ()
   }
   emitStore(c, declSlot, el)
+  loopBindPattern(c, pat, declSlot, el)
   lowerExpr(c, body)
   popValue(c, body.ty)
   emit(c, LLabel(name = step))
@@ -3863,20 +3844,7 @@ func lowerForSlice(
     fail(c, "a for loop over " + showTy(c.env, iter.ty))
     return
   }
-  val declSlot = match pat.kind {
-    case TpBind(decl, inner) -> match inner {
-      case None -> allocSlot(c, decl.id, jt)
-      case Some(_) -> {
-        fail(c, "a for loop pattern")
-        return
-      }
-    }
-    case TpWild -> allocTemp(c, jt)
-    case _ -> {
-      fail(c, "a for loop pattern")
-      return
-    }
-  }
+  val declSlot = loopDeclSlot(c, pat, jt)
   val arr = objectArrayJvm()
   val arrSlot = allocTemp(c, arr)
   val idx = allocTemp(c, JInt)
@@ -3898,6 +3866,7 @@ func lowerForSlice(
   emit(c, LAaload)
   emitUnerase(c, jt)
   emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
   popValue(c, body.ty)
   emit(c, LLabel(name = step))

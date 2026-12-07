@@ -106,6 +106,8 @@ check_fixture generics "6 of 6" '3\n4\nb\n7\ndone\n'
 check_fixture builtins "7 of 7" 'HELLO|hello  |  Hello\nononana\ncse\n108748\n23\n44\n200\n'
 # `List` values (D949): `newList`, `add`, `set`, `removeAt`, `contains`, `count`, indexing, assignment to an index, `for`.
 check_fixture lists "9 of 9" '5\n20\n0\n99\n20\na,bc,\nx\n12\n'
+# A `for` with a destructuring pattern: the element is stored once and the pattern binds its names from it (D1223).
+check_fixture forpattern "5 of 5" '14\n21\na1b2\n3\n'
 # A `List` with a reserved capacity and `clear` (D1052).
 check_fixture listcap "3 of 3" '4\n4\n0\n0\n'
 # `Map` values (D981): `newMap`, `add`, `containsKey`, `remove`, `count`, indexing and assignment to an index.
