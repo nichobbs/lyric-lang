@@ -154,9 +154,9 @@ check_fixture globals "4 of 4" '100\n7\nhi there\n5\n5000000001\nexit 0\n'
 check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 # Records and unions nested in records and unions, with nested constructor patterns (D962).
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
-# What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a generic
-# function and its caller, and a function-typed parameter (D961).
-check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of type' 'no TIR body'
+# What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a fixed-size
+# array parameter and its caller (D961; was a generic record until D1206).
+check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a parameter of type array' 'a local of type array'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
