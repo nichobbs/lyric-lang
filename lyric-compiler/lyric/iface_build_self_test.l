@@ -528,8 +528,8 @@ test "a hidden generic reached only through another hidden generic carries its b
   }
 }
 
-test "a private protected type named by a public signature is a hidden declaration (D1225)" {
-  val src = "package P\n\nprotected type Gate {\n  var n: Int = 0\n  func bump() {\n    n = n + 1\n  }\n}\n\npub func use(g: in Gate): Int {\n  1\n}\n"
+test "a private protected type is a hidden declaration, not absent (D1225)" {
+  val src = "package P\n\nprotected type Gate {\n  var n: Int = 0\n  entry bump() {\n    n = n + 1\n  }\n}\n\npub func peek[T](a: in T): T {\n  a\n}\n"
   val seen = hiddenKinds(src)
   var found = false
   for k in mapKeys(seen) {
