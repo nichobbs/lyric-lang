@@ -196,6 +196,13 @@ check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n'
 # Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
 # The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
 check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TIR body'
+# Each of those copies has a `Tir.Mono` instance of its generic (the census line, D1234): they are redundant once every caller
+# is lowered from TIR, which is what strict mode relies on.
+grep -Eq '^  no TIR body, AST specialisation copies: ([0-9]+) of \1 have a Tir.Mono instance of the same generic$' "$work/generics.tir.census.txt" || {
+  echo "::error::generics: every AST specialisation copy should have a Tir.Mono instance"
+  cat "$work/generics.tir.census.txt"
+  exit 1
+}
 # `slice[T]` as a CLI array for scalar and `String` elements: literals, index reads, `length`, `for`, `append`, `concat`, `slice`
 # and slices across function and record boundaries (D976, D1103).
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
