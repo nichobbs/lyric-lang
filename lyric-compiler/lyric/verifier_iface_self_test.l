@@ -229,6 +229,11 @@ test "V0001: a proof-required package imports nothing that offers it a callable 
 }
 
 // ── Calls through the typed IR (D1185, D1178) ────────────────────────────────
+func emptyBytes(): slice[Byte] {
+  val none: List[Byte] = newList()
+  none.toArray()
+}
+
 func builtBytes(src: in String): slice[Byte] {
   val res = check(renumberNodeIds(parse(src).file).file)
   val targets: List[String] = newList()
@@ -236,13 +241,13 @@ func builtBytes(src: in String): slice[Byte] {
   match buildIface(res, newList(), targets) {
     case Err(_) -> {
       assertTrue(false, "the library builds an interface")
-      newList().toSlice()
+      emptyBytes()
     }
     case Ok(i) -> match encodeIface(i, res.symbols.interner) {
       case Ok(bytes) -> bytes
       case Err(e) -> {
         assertTrue(false, e)
-        newList().toSlice()
+        emptyBytes()
       }
     }
   }
@@ -314,7 +319,12 @@ test "a call through an interface method of a runtime-checked package is refused
   assertTrue(method != "", "the interface method is declared")
   val it = newDefPathInterner()
   val iface = internDefPathKey(it, "Lib::Shape")
-  val callee = Interface(iface = iface, ifaceArgs = newList(), method = internDefPathKey(it, method), typeArgs = newList())
+  val callee = Interface(
+    iface = iface,
+    ifaceArgs = newList(),
+    method = internDefPathKey(it, method),
+    typeArgs = newList()
+  )
   val funcs: List[TFnDecl] = newList()
   funcs.add(callerOf(it, "f(Int)", callee, atPos(0, 4, 3)))
   val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)

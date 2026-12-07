@@ -650,8 +650,7 @@ pub func mergeCallDiagnostics(modeDiags: in List[Diagnostic], tirDiags: in List[
   res
 }
 
-func positionKey(sp: in Span): String =
-  toString(sp.startPos.fileId) + ":" + toString(sp.startPos.line) + ":" + toString(sp.startPos.column)
+func positionKey(sp: in Span): String = toString(sp.startPos.fileId) + ":" + toString(sp.startPos.line) + ":" + toString(sp.startPos.column)
 
 /// V0002 for the calls a `@proof_required` function of the package `ownPkg` makes, in its built bodies `funcs`, to a
 /// function of another package whose interface is in `ifaces` (the interfaces a build holds, by package name): the callee
