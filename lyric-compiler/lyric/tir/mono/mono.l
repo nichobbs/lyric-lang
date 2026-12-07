@@ -573,13 +573,41 @@ pub func monoBundleFunctionsOnlyShown(
   monoBundleWith(interner, bundle, true, showFns)
 }
 
+/// `monoBundle` (`functionsOnly` as `monoBundleFunctionsOnly`) given `carried`, which answers for a generic function the
+/// bundle has no declaration of with the body its package's interface carries (docs/70 §9.4): the consumer of a restored
+/// package specialises the dependency's generics without its source.  `carried` is asked at each call of such a callee, and
+/// a `None` leaves the call generic and counted as unresolved.
+pub func monoBundleCarried(
+  interner: in DefPathInterner,
+  bundle: in List[PackageBuild],
+  functionsOnly: in Bool,
+  showFns: in Map[String, SymbolId],
+  carried: in (SymbolId) -> Option[CarriedBody],
+): MonoResult {
+  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried))
+}
+
 func monoBundleWith(
   interner: in DefPathInterner,
   bundle: in List[PackageBuild],
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
 ): MonoResult {
+  monoBundleCore(interner, bundle, functionsOnly, showFns, None)
+}
+
+func monoBundleCore(
+  interner: in DefPathInterner,
+  bundle: in List[PackageBuild],
+  functionsOnly: in Bool,
+  showFns: in Map[String, SymbolId],
+  carried: in Option[(SymbolId) -> Option[CarriedBody]],
+): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
+  match carried {
+    case Some(p) -> c.carried.add(p)
+    case None -> ()
+  }
   for sk in mapKeys(showFns) {
     match mapGet(showFns, sk) {
       case Some(h) -> c.showFns.add(sk, h)
