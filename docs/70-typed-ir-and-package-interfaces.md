@@ -1047,7 +1047,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - JVM generics of one name in two packages (D1153): a function of the unit's package outranks another package's instance of the same AST name, in the seam and in the callee table, so each package lowers its own.
   - Unchecked host values (D1155): the builder gives an operand or receiver the checker left unchecked (a host `String` result) the type its use demands (`??`: `T?` with the default's type; `+`: `String`; a `String` built-in member: `String`), with the conversions a checker-typed host call has.
   - String `isEmpty` (D1156): `s.isEmpty` builds as `String.length == 0`, from nodes every backend already lowers.
-  - Equality operands (D1158): an operand of `==`/`!=` with a type of its own (a conversion method's result) is not settled from the other side, so its node keeps the type of the value it produces.
+  - Equality operands (D1158): an operand of `==`/`!=` that is a numeric conversion method call is not settled from the other side, so its node keeps the type of the value it produces.
   - Mono (D516): an upcast to an instance of a generic interface names the instance, as `Callee.Interface` does.
   - Equality (D515): `==`/`!=` on a tuple or union holding an array, in a record leaf or directly, is a match over its parts and cases on TIR; only a leaf path through a generic record keeps the single `IoEq`.
   - Verifier (D517): `CvUpcast` must name the interface its node's type is, before and after monomorphisation.
