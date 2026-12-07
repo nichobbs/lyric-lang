@@ -2660,6 +2660,7 @@ pub func pipeCarriedProvider(
 /// The census of generics of restored packages (docs/70 §12.2, D1232): the package alone is the bundle and every
 /// dependency's interface in `dep` is a provider of carried bodies, so `used` counts the generics specialised from one and
 /// `held back` those whose body reaches a private function nothing emits yet, which stay on the AST specialisation.
+/// Runs `monoBundleCarried` a second time beside `pipeReportMonoCensus`, which has no provider: the census is under `--verify-ir` only.
 func pipeReportCarriedCensus(
   label: in String,
   interner: in DefPathInterner,

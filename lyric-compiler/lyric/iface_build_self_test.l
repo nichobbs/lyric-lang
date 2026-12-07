@@ -815,3 +815,18 @@ test "a carried body that reaches only a generic helper with a body, or nothing 
     case _ -> assertTrue(false, "a non-generic function carries no body")
   }
 }
+
+test "a carried body is held back when a generic helper it calls reaches a hidden function with no body (D1232)" {
+  val src = "package P\n\nfunc plainHelper(n: in Int): Int {\n  n + 1\n}\n\nfunc helper[T](a: in T): T {\n  val k = plainHelper(1)\n  a\n}\n\npub func outer[T](a: in T): T {\n  helper(a)\n}\n"
+  match carriedAnswerOf(src, "P::outer(", false) {
+    case TirBuild.CarriedHeldBack(callee) -> assertTrue(
+      Str.startsWith(callee, "P::plainHelper("),
+      "it names the private helper: " + callee
+    )
+    case _ -> assertTrue(false, "held back through the generic helper")
+  }
+  match carriedAnswerOf(src, "P::outer(", true) {
+    case TirBuild.CarriedFound(_) -> ()
+    case _ -> assertTrue(false, "found once hidden exports are emitted")
+  }
+}

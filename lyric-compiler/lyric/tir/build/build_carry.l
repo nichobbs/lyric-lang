@@ -368,8 +368,45 @@ func isBodilessHidden(dep: in DepDefaults, cache: in Map[String, Iface], key: in
   false
 }
 
+/// The first function a carried body reaches, directly or through the carried bodies of the generics it calls, that is a
+/// hidden export with no body: the key of the callee, None when the body is complete.  `seen` keeps a generic from being
+/// read twice (and a recursive one from looping).
+func firstBodilessHidden(
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  body: in TExpr,
+  seen: in Map[String, Bool],
+  it: in DefPathInterner,
+): Option[String] {
+  for s in reachedSymbols(body) {
+    match defPathKeyOf(it, s) {
+      case Some(k) -> {
+        if isBodilessHidden(dep, cache, k, it) {
+          return Some(value = k)
+        }
+        if not seen.containsKey(k) {
+          seen.add(k, true)
+          match readCarriedBody(dep, cache, k, it) {
+            case Some(inner) -> match inner.fn.body {
+              case Some(b) -> match firstBodilessHidden(dep, cache, b, seen, it) {
+                case Some(found) -> return Some(value = found)
+                case None -> ()
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  None
+}
+
 /// `readCarriedBody` for a consumer.  `hiddenEmitted`: the declaring packages emit their hidden exports, so any
-/// carried body is complete; otherwise a body that reaches a hidden function without a body is held back.
+/// carried body is complete; otherwise a body that reaches a hidden function without a body, itself or through the
+/// carried bodies of the generics it calls, is held back.
 pub func readCarriedBodyForConsumer(
   dep: in DepDefaults,
   cache: in Map[String, Iface],
@@ -385,11 +422,11 @@ pub func readCarriedBodyForConsumer(
       }
       match cb.fn.body {
         case Some(b) -> {
-          for s in reachedSymbols(b) {
-            match defPathKeyOf(it, s) {
-              case Some(k) -> if isBodilessHidden(dep, cache, k, it) { return CarriedHeldBack(callee = k) }
-              case None -> ()
-            }
+          val seen: Map[String, Bool] = newMap()
+          seen.add(key, true)
+          match firstBodilessHidden(dep, cache, b, seen, it) {
+            case Some(callee) -> return CarriedHeldBack(callee = callee)
+            case None -> ()
           }
         }
         case None -> ()
