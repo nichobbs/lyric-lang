@@ -129,6 +129,7 @@ func msilBundleTir(
   declared: in Map[String, String],
   contracts: in Bool,
   deps: in List[TirBuild.PackageBuild],
+  depDefaults: in TirBuild.DepDefaults,
 ): MsilTirBundle {
   val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
   if builds.count == 0 {
@@ -159,7 +160,14 @@ func msilBundleTir(
   // them; `contracts` is the build's policy (a release profile turns the clauses off).
   val elaborated = pipeContractsTir(interner, propagated0, contracts)
   val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
-  val mono = pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
+  // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
+  // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
+  val carriedHeldBack: List[String] = newList()
+  val mono = if depDefaults.ifaces.count > 0 {
+    pipeMonoTirFunctionsOnlyCarried(interner, propagated, shown.fns, depDefaults, true, carriedHeldBack)
+  } else {
+    pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
+  }
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
@@ -737,7 +745,7 @@ pub func compileToMsilWithVersion(
     rel.add(singleFileTirOut[0].pkg.name, releaseElides(file.fileAnnotations))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
-    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, rel, declaredNames, contractsEnabled, singleDeps)
+    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, rel, declaredNames, contractsEnabled, singleDeps, pipeNewDepDefaults())
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
         case Some(u) -> cctx.tirUnits.add(un, u)
@@ -1778,7 +1786,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirReleaseElided,
       projTirDeclared,
       contractsEnabled,
-      projTirDeps
+      projTirDeps,
+      projDepDefaults
     )
   } else {
     msilBundleTir(
@@ -1788,7 +1797,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirReleaseElided,
       projTirDeclared,
       contractsEnabled,
-      noDeps
+      noDeps,
+      projDepDefaults
     )
   }
   for un in mapKeys(projTirBundle.units) {
@@ -2224,7 +2234,8 @@ func checkOptions(
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
-    arraysAsLists = true
+    arraysAsLists = true,
+    hiddenEmitted = true
   )
 }
 

@@ -145,6 +145,9 @@ pub record MiddleEndOptions {
   /// registers its restored dependencies' too.  A build shares one store among the options of its
   /// packages.
   depDefaults: TirBuild.DepDefaults = TirBuild.newDepDefaults()
+  /// Whether the backend emits every private function a carried generic body may reach, callable from another assembly
+  /// (docs/70 section 9.4, D1205): the carried-body census then counts a body that reaches one as specialised, not held back.
+  hiddenEmitted: Bool = false
   tcFatal: Bool
   tcReport: Bool
   pkgLabel: String
@@ -2391,6 +2394,21 @@ pub func pipeMonoTirFunctionsOnlyShown(
   TirMono.monoBundleFunctionsOnlyShown(interner, bundle, showFns)
 }
 
+/// `pipeMonoTirFunctionsOnlyShown` that also specialises a generic of a restored package from the body its interface carries
+/// (docs/70 section 9.4, D1232): the instance lives in the consumer's `__TirInstances` and reaches the declaring package's private
+/// helpers by the names the backend emits them under (`hiddenEmitted`, D1205 on dotnet).  `heldBack` collects each body the
+/// provider refuses, whose generic then stays on the AST specialisation.
+pub func pipeMonoTirFunctionsOnlyCarried(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  dep: in TirBuild.DepDefaults,
+  hiddenEmitted: in Bool,
+  heldBack: in List[String],
+): TirMono.MonoResult {
+  TirMono.monoBundleCarried(interner, bundle, true, showFns, pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack))
+}
+
 /// The bundle with the structural renderers its instances ask for, and where they are (D1093).  `fns` is by the type's
 /// `tyKey`, the input of `pipeMonoTirShown`.
 pub record ShowHelpers {
@@ -2665,6 +2683,7 @@ func pipeReportCarriedCensus(
   label: in String,
   interner: in DefPathInterner,
   dep: in TirBuild.DepDefaults,
+  hiddenEmitted: in Bool,
   pb: in TirBuild.PackageBuild,
 ): Unit {
   if dep.ifaces.count == 0 {
@@ -2678,7 +2697,7 @@ func pipeReportCarriedCensus(
     bundle,
     false,
     newMap(),
-    pipeCarriedProvider(dep, interner, false, heldBack)
+    pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack)
   )
   val bad = TirMono.verifyMonoBundle(r).failures
   Console.error(
@@ -3140,7 +3159,7 @@ pub func pipeCheckFront(
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
-      pipeReportCarriedCensus(opts.pkgLabel, tirSrc.check.symbols.interner, opts.depDefaults, pb)
+      pipeReportCarriedCensus(opts.pkgLabel, tirSrc.check.symbols.interner, opts.depDefaults, opts.hiddenEmitted, pb)
       pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
       pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
