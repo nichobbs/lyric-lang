@@ -8264,9 +8264,48 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
     emit(c, LLabel(name = handlerL))
     val ex = allocTemp(c, throwable)
     emitStore(c, ex, throwable)
-    emitFinBody(c, f, true)
-    emitLoad(c, ex, throwable)
-    emit(c, LAthrow)
+    if f.iterSlot >= 0 {
+      // The exception already propagating wins over one the close raises, which is attached to it with `addSuppressed` as
+      // `try`-with-resources does (D143); the close is its own protected range, so it is not caught by this handler.
+      val closeStart = freshLabel(c)
+      val closeEnd = freshLabel(c)
+      val suppressL = freshLabel(c)
+      val rethrowL = freshLabel(c)
+      emit(
+        c,
+        LTryCatch(
+          startLabel = closeStart,
+          endLabel = closeEnd,
+          handlerLabel = suppressL,
+          catchClass = "java/lang/Throwable"
+        )
+      )
+      markLive(c, closeStart)
+      emit(c, LLabel(name = closeStart))
+      emitFinBody(c, f, true)
+      markLive(c, closeEnd)
+      emit(c, LLabel(name = closeEnd))
+      emit(c, LGoto(label = rethrowL))
+      markLive(c, suppressL)
+      emit(c, LLabel(name = suppressL))
+      val sup = allocTemp(c, throwable)
+      emitStore(c, sup, throwable)
+      // `addSuppressed` rejects the exception itself.
+      emitLoad(c, ex, throwable)
+      emitLoad(c, sup, throwable)
+      emit(c, LIfAcmpeq(label = rethrowL))
+      emitLoad(c, ex, throwable)
+      emitLoad(c, sup, throwable)
+      emit(c, LInvokevirtual(owner = "java/lang/Throwable", name = "addSuppressed", params = [throwable], ret = JVoid))
+      markLive(c, rethrowL)
+      emit(c, LLabel(name = rethrowL))
+      emitLoad(c, ex, throwable)
+      emit(c, LAthrow)
+    } else {
+      emitFinBody(c, f, true)
+      emitLoad(c, ex, throwable)
+      emit(c, LAthrow)
+    }
   }
   emit(c, LLabel(name = afterL))
 }

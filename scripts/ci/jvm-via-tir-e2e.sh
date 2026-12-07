@@ -202,6 +202,8 @@ check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fallbacks unitcapture '1\n' 'a captured local with no slot'
+# A `for` over the call of an async generator, closing the iterator on every exit (D1194).
+check_fixture generators "4 of 4" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
 # An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
 check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
