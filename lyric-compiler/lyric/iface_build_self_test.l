@@ -757,3 +757,61 @@ func tyMentionsOtherOwner(t: in Ty, owner: in SymbolId): Bool {
     case _ -> false
   }
 }
+
+func carriedAnswerOf(src: in String, prefix: in String, hiddenEmitted: in Bool): TirBuild.CarriedAnswer {
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      var key = ""
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          for d in i.decls {
+            if Str.startsWith(defPathKey(d.path), prefix) {
+              key = defPathKey(d.path)
+            }
+          }
+        }
+        case Err(e) -> assertTrue(false, e)
+      }
+      TirBuild.readCarriedBodyForConsumer(dep, TirBuild.newIfaceCache(), key, hiddenEmitted, it)
+    }
+    case _ -> {
+      assertTrue(false, "the interface builds")
+      TirBuild.CarriedAbsent
+    }
+  }
+}
+
+test "a carried body that reaches a hidden function with no body is held back until hidden exports are emitted (D1232)" {
+  val src = "package P\n\nfunc plainHelper(n: in Int): Int {\n  n + 1\n}\n\npub func viaHelper[T](a: in T): T {\n  val k = plainHelper(1)\n  a\n}\n"
+  match carriedAnswerOf(src, "P::viaHelper(", false) {
+    case TirBuild.CarriedHeldBack(callee) -> assertTrue(
+      Str.startsWith(callee, "P::plainHelper("),
+      "it names the helper: " + callee
+    )
+    case _ -> assertTrue(false, "held back")
+  }
+  match carriedAnswerOf(src, "P::viaHelper(", true) {
+    case TirBuild.CarriedFound(_) -> ()
+    case _ -> assertTrue(false, "found once the declaring package emits its hidden exports")
+  }
+}
+
+test "a carried body that reaches only a generic helper with a body, or nothing private, is complete (D1232)" {
+  val withGeneric = "package P\n\nfunc helper[T](a: in T): T {\n  a\n}\n\npub func viaHelper[T](a: in T): T {\n  helper(a)\n}\n"
+  match carriedAnswerOf(withGeneric, "P::viaHelper(", false) {
+    case TirBuild.CarriedFound(_) -> ()
+    case _ -> assertTrue(false, "a generic helper is carried with its body")
+  }
+  match carriedAnswerOf("package P\n\npub func ident[T](a: in T): T {\n  a\n}\n", "P::ident(", false) {
+    case TirBuild.CarriedFound(_) -> ()
+    case _ -> assertTrue(false, "a body that names nothing private")
+  }
+  match carriedAnswerOf("package P\n\npub func plain(a: in Int): Int {\n  a\n}\n", "P::plain(", false) {
+    case TirBuild.CarriedAbsent -> ()
+    case _ -> assertTrue(false, "a non-generic function carries no body")
+  }
+}

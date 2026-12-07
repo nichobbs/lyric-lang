@@ -2630,6 +2630,73 @@ func pipeReportMonoCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild
   }
 }
 
+/// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
+/// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
+/// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
+/// key added to `heldBack`, so the call stays on `generic_carry.l`'s path.
+pub func pipeCarriedProvider(
+  dep: in TirBuild.DepDefaults,
+  interner: in DefPathInterner,
+  hiddenEmitted: in Bool,
+  heldBack: in List[String],
+): (SymbolId) -> Option[TirBuild.CarriedBody] {
+  val cache = TirBuild.newIfaceCache()
+  { sym: SymbolId ->
+    val none: Option[TirBuild.CarriedBody] = None
+    match defPathKeyOf(interner, sym) {
+      case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
+        case TirBuild.CarriedFound(b) -> Some(value = b)
+        case TirBuild.CarriedHeldBack(callee) -> {
+          heldBack.add(key + " reaches " + callee)
+          none
+        }
+        case TirBuild.CarriedAbsent -> none
+      }
+      case None -> none
+    }
+  }
+}
+
+/// The census of generics of restored packages (docs/70 §12.2, D1232): the package alone is the bundle and every
+/// dependency's interface in `dep` is a provider of carried bodies, so `used` counts the generics specialised from one and
+/// `held back` those whose body reaches a private function nothing emits yet, which stay on the AST specialisation.
+func pipeReportCarriedCensus(
+  label: in String,
+  interner: in DefPathInterner,
+  dep: in TirBuild.DepDefaults,
+  pb: in TirBuild.PackageBuild,
+): Unit {
+  if dep.ifaces.count == 0 {
+    return
+  }
+  val bundle: List[TirBuild.PackageBuild] = newList()
+  bundle.add(pb)
+  val heldBack: List[String] = newList()
+  val r = TirMono.monoBundleCarried(
+    interner,
+    bundle,
+    false,
+    newMap(),
+    pipeCarriedProvider(dep, interner, false, heldBack)
+  )
+  val bad = TirMono.verifyMonoBundle(r).failures
+  Console.error(
+    "mono carried census [" + label + "]: " + toString(r.carriedHome.count) +
+      " generic(s) specialised from a carried body, " +
+      toString(heldBack.count) +
+      " held back, " +
+      toString(bad.count) +
+      " verifier diagnostic(s)"
+  )
+  var shown = 0
+  for h in heldBack {
+    if shown < 3 {
+      Console.error("    held back: " + h)
+      shown = shown + 1
+    }
+  }
+}
+
 /// `bundle` with every `?` lowered into a match and an early return (docs/70 §7.2, D503): the TIR counterpart of
 /// `Lyric.Propagate`, run before `pipeMonoTir`.
 pub func pipePropagateTir(interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]): TirPropagate.PropResult {
@@ -3069,6 +3136,7 @@ pub func pipeCheckFront(
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
+      pipeReportCarriedCensus(opts.pkgLabel, tirSrc.check.symbols.interner, opts.depDefaults, pb)
       pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
       pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
