@@ -4392,6 +4392,21 @@ func lowerHostEquality(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit 
   }
 }
 
+/// A scalar `lowerToStringValue` renders: the operand of `String + n`.
+func isScalarStringOperand(t: in Ty): Bool {
+  match scalarRepresentation(t) {
+    case TPrim(TPInt) -> true
+    case TPrim(TPLong) -> true
+    case TPrim(TPBool) -> true
+    case TPrim(TPUInt) -> true
+    case TPrim(TPULong) -> true
+    case TPrim(TPByte) -> true
+    case TPrim(TPDouble) -> true
+    case TPrim(TPFloat) -> true
+    case _ -> false
+  }
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
@@ -4405,6 +4420,13 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
           lowerExpr(c, vals[0])
           lowerExpr(c, vals[1])
           emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JChar], ret = stringJvm()))
+          concatStrings(c)
+          return
+        }
+        // `s + n` appends the operand as `toString` renders it (an `Int`, `Long`, `Bool`, unsigned value, `Byte` or floating value).
+        case (_, IoAdd) -> if isScalarStringOperand(vals[1].ty) {
+          lowerExpr(c, vals[0])
+          lowerToStringValue(c, vals[1])
           concatStrings(c)
           return
         }
