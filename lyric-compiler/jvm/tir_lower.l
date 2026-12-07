@@ -304,6 +304,15 @@ func qualifiedSegment(path: in String): String {
 /// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
 /// for a shape this does not mangle (a function type, a type with a space or an array length).
 func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
+  // The TIR spells `List[T]` and `Map[K, V]` by their JVM classes; the AST lowering's instance names use the Lyric names.
+  val listHead = "extern java.util.ArrayList`1["
+  val mapHead = "extern java.util.HashMap`2["
+  if Str.startsWith(ty, listHead) and Str.endsWith(ty, "]") {
+    return astTypeKey("List[" + Str.substring(ty, listHead.length), qualified)
+  }
+  if Str.startsWith(ty, mapHead) and Str.endsWith(ty, "]") {
+    return astTypeKey("Map[" + Str.substring(ty, mapHead.length), qualified)
+  }
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
   }
@@ -453,6 +462,24 @@ pub func aliasExternArgs(key: in String, alias: in Map[String, String]): String 
   res
 }
 
+/// The index of the first `(` of `s` that is not inside `[...]`: a type argument written as a tuple (`name[(Int,String)](T)`) holds one.
+func parenOutsideBrackets(s: in String): Option[Int] {
+  var depth = 0
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if ch == '[' {
+      depth = depth + 1
+    } else if ch == ']' {
+      depth = depth - 1
+    } else if ch == '(' and depth == 0 {
+      return Some(value = i)
+    }
+    i = i + 1
+  }
+  None
+}
+
 /// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
 /// type's body (an instance method of its class, lowered by a different path of the AST lowering), an `impl` member or
 /// anything else.
@@ -461,7 +488,7 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
     case None -> None
     case Some(sep) -> {
       val rest = Str.substring(key, sep + 2)
-      match Str.indexOf(rest, "(") {
+      match parenOutsideBrackets(rest) {
         case None -> None
         case Some(open) -> {
           val head = Str.substring(rest, 0, open)
@@ -6279,6 +6306,22 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   }
 }
 
+/// The declared type of field `i` of the record type `t`, from its entry: what the JVM layout cannot say (an `array[N, T]` of a
+/// reference element and a `List` are both an `ArrayList`).
+func declaredFieldTy(c: in LCtx, t: in Ty, i: in Int): Option[Ty] {
+  match t {
+    case TNamed(sym, _) -> match mapGet(c.env.entries, sym.id) {
+      case Some(en) -> if i >= 0 and i < en.fields.count {
+        Some(value = en.fields[i].ty)
+      } else {
+        None
+      }
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
   val info = match recordOf(c, e.ty, "a copy") { case Some(i) -> i; case None -> return }
   lowerRecordRecv(c, base, info)
@@ -6304,14 +6347,21 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
     match mapGet(updated, i) {
       case Some(sl) -> slots.add(sl)
       case None -> {
-        // An `array[N, T]` of a non-primitive element is an `ArrayList`, which the layout cannot tell from a `List`: a copy of
-        // such a field stays on the AST path.  A typed primitive array is copied below.
-        match fld.ty {
-          case JRef(cls) -> if cls == "java/util/ArrayList" { fail(c, "a copy of a record with an array field") }
-          case _ -> ()
-        }
+        // An `array[N, T]` of a non-primitive element is an `ArrayList`, which the layout cannot tell from a `List` (shared by a
+        // copy): the declared field type says which, and the array is copied shallowly as `XArrayCopy` does.  A typed primitive
+        // array is copied below.
         emitLoad(c, baseSlot, baseTy)
         emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        match fld.ty {
+          case JRef(cls) -> if cls == "java/util/ArrayList" {
+            match declaredFieldTy(c, e.ty, i) {
+              case Some(TArray(len, el)) -> emitArrayCopyOnStack(c, TArray(len = len, element = el))
+              case Some(_) -> ()
+              case None -> fail(c, "a copy of a record with an array field")
+            }
+          }
+          case _ -> ()
+        }
         // A fixed array has value semantics: the copy holds its own array, not the original's.
         match fld.ty {
           case JArray(el) -> match el {
