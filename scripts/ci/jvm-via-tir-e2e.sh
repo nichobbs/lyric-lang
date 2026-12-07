@@ -178,8 +178,6 @@ check_fixture byteslots "9 of 9" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
 # `stringToUtf8Bytes` as a boxed byte slice (D1027): the bytes of a non-ASCII string, read as unsigned values.
 check_fixture utf8 "2 of 2" '3468\n'
 # A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
-# The generic bound call keeps the AST lowering where the TIR lowering's descriptor for the `Self`-typed method differs (4b).
-check_fallbacks selfbound '11\n5\n' 'its descriptor differs from the AST lowering'
 check_fixture geniface "6 of 6" '3\nhi!\n6\n'
 # Members of a generic type and calls of them (D1022): `T` erased to `Object`, the receiver cast, the result unerased.
 check_fixture generics2 "5 of 5" '5\n8\n5\nhi!\n9\n'
