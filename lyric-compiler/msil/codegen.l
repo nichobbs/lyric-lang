@@ -38175,15 +38175,21 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
             case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 and recordClasses.containsKey(pkgName + "." + mn.owner) {
               val reg = pkgName + "." + mn.owner + "/" + mn.name
               val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
-              val clash = match mapGet(methodCounts, reg + "/" + toString(mn.arity - 1)) { case Some(c) -> c; case None -> 0 }
-              if own == 1 and clash == 0 {
+              // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
+              // the parameters besides the receiver are the `#<i>` entries the AST lowering registered.
+              var np = 0
+              while cctx.methodParamTypes.containsKey(reg + "#" + toString(np)) {
+                np = np + 1
+              }
+              val clash = match mapGet(methodCounts, reg + "/" + toString(np)) { case Some(c) -> c; case None -> 0 }
+              if own == 1 and clash == 0 and (np == mn.arity - 1 or np == mn.arity) {
                 match mapGet(cctx.methodTokens, reg) {
                   case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
                     case Some(rt) -> {
                       val mps: List[MsilType] = newList()
                       var mi = 0
                       var mok = true
-                      while mi < mn.arity - 1 {
+                      while mi < np {
                         match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
                           case Some(pt) -> mps.add(pt)
                           case None -> {
