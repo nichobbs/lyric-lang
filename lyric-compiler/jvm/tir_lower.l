@@ -6946,7 +6946,37 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
-    case _ -> fail(c, "a conversion")
+    // The JVM erases type arguments, so a value used at the same generic type with other type arguments is the same value (docs/01
+    // 2.11); a function value that never returns is one at any result type.
+    case CvCovariant -> lowerExpr(c, inner)
+    case CvNeverFn -> lowerExpr(c, inner)
+    case _ -> fail(c, "a conversion of kind " + convKindName(kind))
+  }
+}
+
+func convKindName(k: in ConvKind): String {
+  match k {
+    case CvWiden(_) -> "CvWiden"
+    case CvWrapDistinct(_) -> "CvWrapDistinct"
+    case CvUnwrapDistinct(_) -> "CvUnwrapDistinct"
+    case CvRangeCheck -> "CvRangeCheck"
+    case CvUnrefine -> "CvUnrefine"
+    case CvUpcast(_) -> "CvUpcast"
+    case CvBoxToHost(_) -> "CvBoxToHost"
+    case CvFromHost -> "CvFromHost"
+    case CvToSlice -> "CvToSlice"
+    case CvToList -> "CvToList"
+    case CvLiftNullable -> "CvLiftNullable"
+    case CvFromNever -> "CvFromNever"
+    case CvCovariant -> "CvCovariant"
+    case CvCallback -> "CvCallback"
+    case CvClosureAsPointer -> "CvClosureAsPointer"
+    case CvLongToNat -> "CvLongToNat"
+    case CvNeverFn -> "CvNeverFn"
+    case CvUserdataSlot -> "CvUserdataSlot"
+    case CvReinterpret -> "CvReinterpret"
+    case CvErase -> "CvErase"
+    case CvUnerase -> "CvUnerase"
   }
 }
 
@@ -7398,7 +7428,8 @@ func lowerTuplePattern(c: in LCtx, elems: in List[TPat], slot: in Int, t: in Jvm
   for ep in elems {
     match ep.kind {
       case TpWild -> ()
-      case _ -> {
+      // An element that binds a `Unit` or `Never` value has nothing to read.
+      case _ -> if not isUnitBinding(c, ep) {
         match jvmTyOf(c.env, ep.ty) {
           case None -> {
             fail(c, "a pattern over a tuple element of type " + showTy(c.env, ep.ty))
@@ -7695,13 +7726,19 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
   }
 }
 
-/// A pattern that binds a `Unit` value: `Ok(u)` over a `Result[Unit, E]`.  A `Unit` has no slot (`LCtx.unitLocals`), so the
+/// A pattern that binds a `Unit` or `Never` value: `Ok(u)` over a `Result[Unit, E]`.  A `Unit` has no slot (`LCtx.unitLocals`), so the
 /// binding is recorded and the field is not read.
 func isUnitBinding(c: in LCtx, p: in TPat): Bool {
   match p.kind {
     case TpBind(decl, inner) -> match inner {
       case None -> match decl.ty {
         case TPrim(TPUnit) -> {
+          c.unitLocals.add(decl.id.id, true)
+          true
+        }
+        // A `Never` payload (`Err(..)?` as a statement binds the `Ok` field of a `Result[Never, E]`) has no value either: its arm
+        // never runs, and a read of it is as empty as a `Unit`'s.
+        case TNever -> {
           c.unitLocals.add(decl.id.id, true)
           true
         }
