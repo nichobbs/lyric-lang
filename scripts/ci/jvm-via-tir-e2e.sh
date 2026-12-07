@@ -114,6 +114,8 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981).
 check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n1\n1\n' "its descriptor differs"
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215).
+check_fixture arrayagg "9 of 9" '1\n1\n1\n1\n'
 # Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
 check_fixture listops "9 of 9" '36\n2\n-1\n2\nab!c\n2.5\n5000000017\n223\n'
 # Host calls taking and returning a `byte[]` (D1116).
