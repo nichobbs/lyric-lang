@@ -7,8 +7,8 @@ import Std.Core
 import Std.Collections
 import Std.Console as Console
 
-record Holder {
-  var names: array[2, String]
+ref record Holder {
+  var names: array[2, String] = ["", ""]
   var tags: List[String]
   var count: Int
 }
