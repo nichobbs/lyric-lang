@@ -128,6 +128,18 @@ pub record TirTokens {
   boxULong: Int = 0
 }
 
+/// A distinct or range subtype as the code generator laid it out (`lowerMDistinctType`): a sealed class wrapping one `value`
+/// field, with the static `from(x)` factory (a range subtype's bounds check throws there), the static `tryFrom(x)` returning
+/// `Result[Self, String]` (token 0 when `Std.Core.Result` is not imported) and the field read by an unwrap.
+pub record TirDistinct {
+  className: String
+  inner: MsilType
+  fromTok: Int
+  tryFromTok: Int
+  tryFromRet: MsilType
+  valueTok: Int
+}
+
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
 /// runtime tokens, the user-string heap and the DefPath key of each symbol.
 pub record TirLowerEnv {
@@ -172,6 +184,9 @@ pub record TirLowerEnv {
   hostCall: (HostCallQuery) -> Option[HostCallPlan] = { q: HostCallQuery -> None }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
+  /// The distinct and range subtypes of the build and of the restored packages by class name (`Package.Name`); `None` for a
+  /// class that is not one (a closure value, put behind a function for the stage-0 seed, #9682).
+  distinct: (String) -> Option[TirDistinct] = { n: String -> None }
 }
 
 /// How the lowering handles tasks outside a state machine: a blocking `await` in a plain function and `spawn` (D1090).
@@ -2641,6 +2656,7 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     case IoGt -> lowerBinary(c, vals, op, true)
     case IoGte -> lowerBinary(c, vals, op, true)
     case IoBuiltin(name) -> lowerBuiltin(c, e.ty, name, vals)
+    case IoTryFrom -> lowerTryFrom(c, e, vals)
     case _ -> fail(c, "an intrinsic operator")
   }
 }
@@ -3502,6 +3518,54 @@ func convKindName(kind: in ConvKind): String {
   }
 }
 
+/// The distinct or range subtype `sym` as the code generator laid it out.
+func distinctOfSym(c: in LCtx, sym: in SymbolId, what: in String): Option[TirDistinct] {
+  match nominalClassOf(c.env, sym) {
+    case Some(MClass(cls)) -> match c.env.distinct(cls) {
+      case Some(d) -> Some(value = d)
+      case None -> {
+        fail(c, what + " of a type the code generator does not know as a distinct type")
+        None
+      }
+    }
+    case _ -> {
+      fail(c, what + " of a type with no class")
+      None
+    }
+  }
+}
+
+/// `T.tryFrom(x)` on a distinct or range type `T`: the argument checked into `T`, as `Result[T, String]` (the synthesised
+/// static `tryFrom` of the type, as the AST lowering calls it).
+func lowerTryFrom(c: in LCtx, e: in TExpr, vals: in List[TExpr]): Unit {
+  if vals.count != 1 {
+    fail(c, "a malformed tryFrom")
+    return
+  }
+  val target = match e.ty {
+    case TNamed(_, args) -> if args.count == 2 { args[0] } else { e.ty }
+    case _ -> e.ty
+  }
+  val sym = match target { case TNamed(s, _) -> s; case _ -> { fail(c, "a tryFrom of " + showTy(c, target)); return } }
+  val d = match distinctOfSym(c, sym, "a tryFrom") { case Some(d) -> d; case None -> return }
+  if d.tryFromTok == 0 {
+    fail(c, "a tryFrom of a type with no tryFrom factory")
+    return
+  }
+  match (msilTyOf(c.env, vals[0].ty), msilTyOf(c.env, e.ty)) {
+    case (Some(a), Some(r)) -> if a != d.inner or r != d.tryFromRet {
+      fail(c, "a tryFrom whose types are not the factory's")
+      return
+    }
+    case _ -> {
+      fail(c, "a tryFrom of " + showTy(c, vals[0].ty))
+      return
+    }
+  }
+  lowerExpr(c, vals[0])
+  emit(c, MCall(methodToken = d.tryFromTok))
+}
+
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
   match kind {
     case CvWiden(to) -> {
@@ -3527,6 +3591,28 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case TPInt -> match from { case TPChar -> (); case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int") }
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
       }
+    }
+    // `T.from(x)`: the static factory of the distinct or range type (a range violation throws there).
+    case CvWrapDistinct(sym) -> {
+      val d = match distinctOfSym(c, sym, "a wrap") { case Some(d) -> d; case None -> return }
+      match msilTyOf(c.env, inner.ty) {
+        case Some(a) -> if a != d.inner {
+          fail(c, "a wrap of " + showTy(c, inner.ty) + " that is not the underlying type")
+          return
+        }
+        case None -> {
+          fail(c, "a wrap of " + showTy(c, inner.ty))
+          return
+        }
+      }
+      lowerExpr(c, inner)
+      emit(c, MCall(methodToken = d.fromTok))
+    }
+    // The underlying value of a distinct or range type: a read of its `value` field.
+    case CvUnwrapDistinct(sym) -> {
+      val d = match distinctOfSym(c, sym, "an unwrap") { case Some(d) -> d; case None -> return }
+      lowerExpr(c, inner)
+      emit(c, MLdfld(fieldToken = d.valueTok))
     }
     // A reference is its own nullable form (D1160).
     case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
