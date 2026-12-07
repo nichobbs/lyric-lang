@@ -6896,7 +6896,37 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
-    case _ -> fail(c, "a conversion")
+    // The JVM erases type arguments, so a value used at the same generic type with other type arguments is the same value (docs/01
+    // 2.11); a function value that never returns is one at any result type.
+    case CvCovariant -> lowerExpr(c, inner)
+    case CvNeverFn -> lowerExpr(c, inner)
+    case _ -> fail(c, "a conversion of kind " + convKindName(kind))
+  }
+}
+
+func convKindName(k: in ConvKind): String {
+  match k {
+    case CvWiden(_) -> "CvWiden"
+    case CvWrapDistinct(_) -> "CvWrapDistinct"
+    case CvUnwrapDistinct(_) -> "CvUnwrapDistinct"
+    case CvRangeCheck -> "CvRangeCheck"
+    case CvUnrefine -> "CvUnrefine"
+    case CvUpcast(_) -> "CvUpcast"
+    case CvBoxToHost(_) -> "CvBoxToHost"
+    case CvFromHost -> "CvFromHost"
+    case CvToSlice -> "CvToSlice"
+    case CvToList -> "CvToList"
+    case CvLiftNullable -> "CvLiftNullable"
+    case CvFromNever -> "CvFromNever"
+    case CvCovariant -> "CvCovariant"
+    case CvCallback -> "CvCallback"
+    case CvClosureAsPointer -> "CvClosureAsPointer"
+    case CvLongToNat -> "CvLongToNat"
+    case CvNeverFn -> "CvNeverFn"
+    case CvUserdataSlot -> "CvUserdataSlot"
+    case CvReinterpret -> "CvReinterpret"
+    case CvErase -> "CvErase"
+    case CvUnerase -> "CvUnerase"
   }
 }
 

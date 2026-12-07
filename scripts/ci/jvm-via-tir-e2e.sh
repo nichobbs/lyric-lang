@@ -243,6 +243,8 @@ check_fixture thunks "5 of 5" 'x!\n6\n'
 check_fixture arrayinst "3 of 3" '1\n'
 # An instance of a generic function at extern types is found under the alias the program declares (D1098).
 check_fixture externinst "3 of 3" '0\n'
+# The covariant and Never-function conversions are the same value on the JVM (D1198).
+check_fixture convs "8 of 8" 'hello 3\nhello 4\nerr bad\nnot called\n'
 # `String + <scalar>` renders the operand as `toString` renders it (D1195).
 check_fixture strconcat "8 of 8" 'n=-42\nl=9000000000\nb=true\ny=200\nu=3000000000 v=18446744073709551615\nd=1500\na1b2c\n'
 # Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
