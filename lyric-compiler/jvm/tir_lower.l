@@ -6331,6 +6331,22 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   }
 }
 
+/// The declared type of field `i` of the record type `t`, from its entry: what the JVM layout cannot say (an `array[N, T]` of a
+/// reference element and a `List` are both an `ArrayList`).
+func declaredFieldTy(c: in LCtx, t: in Ty, i: in Int): Option[Ty] {
+  match t {
+    case TNamed(sym, _) -> match mapGet(c.env.entries, sym.id) {
+      case Some(en) -> if i >= 0 and i < en.fields.count {
+        Some(value = en.fields[i].ty)
+      } else {
+        None
+      }
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
   val info = match recordOf(c, e.ty, "a copy") { case Some(i) -> i; case None -> return }
   lowerRecordRecv(c, base, info)
@@ -6356,14 +6372,21 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
     match mapGet(updated, i) {
       case Some(sl) -> slots.add(sl)
       case None -> {
-        // An `array[N, T]` of a non-primitive element is an `ArrayList`, which the layout cannot tell from a `List`: a copy of
-        // such a field stays on the AST path.  A typed primitive array is copied below.
-        match fld.ty {
-          case JRef(cls) -> if cls == "java/util/ArrayList" { fail(c, "a copy of a record with an array field") }
-          case _ -> ()
-        }
+        // An `array[N, T]` of a non-primitive element is an `ArrayList`, which the layout cannot tell from a `List` (shared by a
+        // copy): the declared field type says which, and the array is copied shallowly as `XArrayCopy` does.  A typed primitive
+        // array is copied below.
         emitLoad(c, baseSlot, baseTy)
         emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+        match fld.ty {
+          case JRef(cls) -> if cls == "java/util/ArrayList" {
+            match declaredFieldTy(c, e.ty, i) {
+              case Some(TArray(len, el)) -> emitArrayCopyOnStack(c, TArray(len = len, element = el))
+              case Some(_) -> ()
+              case None -> fail(c, "a copy of a record with an array field")
+            }
+          }
+          case _ -> ()
+        }
         // A fixed array has value semantics: the copy holds its own array, not the original's.
         match fld.ty {
           case JArray(el) -> match el {
