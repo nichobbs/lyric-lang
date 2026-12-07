@@ -45,13 +45,17 @@ pub func buildHiddenBodies(
   buildBodiesWhere(ctx, tbl, file, { decl: FunctionDecl, it: Item, key: String -> isSome(decl.generics) and keys.containsKey(key) }).bodies
 }
 
-/// The DefPath keys of the functions `b` calls directly.
+/// The DefPath keys of the functions `b` names: the callee of a direct call, and a function used as a
+/// value (`XGlobal`, whether passed, stored or called through a function value).  An interface call
+/// names an interface method, never a private function, so it adds none; a key that is not a private
+/// function of the package is filtered by the caller.
 pub func calleeKeysOfBody(tbl: in SymbolTable, b: in TExpr): List[String] {
   val acc: List[String] = newList()
   val w = newWalker(
     { e: TExpr ->
       match e.kind {
         case XCall(Direct(s, _), _) -> match defPathKeyOf(tbl.interner, s) { case Some(k) -> acc.add(k); case None -> () }
+        case XGlobal(s, _) -> match defPathKeyOf(tbl.interner, s) { case Some(k) -> acc.add(k); case None -> () }
         case _ -> ()
       }
       None
