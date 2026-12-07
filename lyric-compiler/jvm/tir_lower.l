@@ -935,6 +935,53 @@ func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
+/// A named distinct or range type (`type Age = Int range 0 ..= 150`, `type Cents = Long`): a wrapper class with a private `$value`
+/// field behind a `$value()` accessor and the static `from` and `tryFrom` that check the range (`Jvm.Lowering.lowerDistinctType`).
+record DistinctRep {
+  cls: String
+  under: JvmType
+  underTy: Ty
+}
+
+/// The wrapper class and the underlying type of the distinct type `sym`; None for any other type (a distinct type declared inside another
+/// item has a nested DefPath key and so stays on the AST path).  The builder records a distinct
+/// type's underlying type on its entry (`ty`), which no other type does.
+func distinctRepOf(env: in TirLowerEnv, sym: in SymbolId): Option[DistinctRep] {
+  match mapGet(env.entries, sym.id) {
+    case None -> None
+    case Some(en) -> {
+      val isType = match en.kind { case TSkType -> true; case _ -> false }
+      if not isType or en.isRecord {
+        return None
+      }
+      val underTy = match en.ty { case Some(u) -> u; case None -> return None }
+      // A `UInt` or `ULong`-backed type keeps the AST path: its conversion methods project the bit pattern, where the builder spells them as the
+      // checked builtins of the unsigned type (`unsigned_literal_max_self_test.l`), and its bounds compare unsigned.
+      match scalarRepresentation(underTy) {
+        case TPrim(TPUInt) -> return None
+        case TPrim(TPULong) -> return None
+        case _ -> ()
+      }
+      val under = match jvmTyOf(env, underTy) { case Some(t) -> t; case None -> return None }
+      match keyOfSym(env, sym) {
+        case None -> None
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> None
+          case Some(sep) -> {
+            val name = Str.substring(key, sep + 2)
+            if Str.contains(name, "::") {
+              return None
+            }
+            Some(
+              value = DistinctRep(cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + name, under = under, underTy = underTy)
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
 /// The JVM class of an opaque type, `Pkg/Name`, when the code generator emits one.  An opaque type is a value of its class
 /// wherever it appears (a local, a parameter, a result); its fields are private behind `$name` accessors, so a construction
 /// or a field access still falls back (`recordClassOf` does not name it).
@@ -1108,7 +1155,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
             case None -> if args.count == 0 {
               match opaqueClassOf(env, sym) {
                 case Some(cls) -> Some(value = JRef(className = cls))
-                case None -> None
+                case None -> match distinctRepOf(env, sym) {
+                  case Some(d) -> Some(value = JRef(className = d.cls))
+                  case None -> None
+                }
               }
             } else {
               None
@@ -2083,6 +2133,35 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     return
   }
   match op {
+    // `T.tryFrom(x)` on a distinct or range type `T`: the wrapper class's static `tryFrom`, which answers `Ok(T)` or `Err(message)`.
+    case IoTryFrom -> {
+      val target = match e.ty {
+        case TNamed(_, rargs) -> if rargs.count == 2 { rargs[0] } else { fail(c, "a malformed tryFrom"); return }
+        case _ -> {
+          fail(c, "a malformed tryFrom")
+          return
+        }
+      }
+      val rep = match target {
+        case TNamed(dsym, _) -> match distinctRepOf(c.env, dsym) {
+          case Some(d) -> d
+          case None -> {
+            fail(c, "tryFrom of " + showTy(c.env, target))
+            return
+          }
+        }
+        case _ -> {
+          fail(c, "tryFrom of " + showTy(c.env, target))
+          return
+        }
+      }
+      if vals.count != 1 {
+        fail(c, "a malformed tryFrom")
+        return
+      }
+      lowerExpr(c, vals[0])
+      emit(c, LInvokestatic(owner = rep.cls, name = "tryFrom", params = [rep.under], ret = JRef(className = "Std/Core/Result")))
+    }
     case IoNot -> {
       if vals.count != 1 {
         fail(c, "a malformed not")
@@ -2253,7 +2332,15 @@ func scalarRepresentation(t: in Ty): Ty {
 
 /// `toString(v)` of a scalar or a `String`: the unsigned, `Byte` and floating forms the language prints, else
 /// `String.valueOf`.
-func lowerToStringValue(c: in LCtx, v: in TExpr): Unit {
+func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
+  // A distinct value renders as its underlying value (docs/01 section 2.3): unwrapped, then as that scalar or string.
+  val v = match v0.ty {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> TExpr(id = v0.id, ty = d.underTy, span = v0.span, kind = XConvert(kind = CvUnwrapDistinct(sym = sym), inner = v0))
+      case None -> v0
+    }
+    case _ -> v0
+  }
   val ut = scalarRepresentation(v.ty)
   if isStringTy(ut) {
     lowerExpr(c, v)
@@ -4083,6 +4170,26 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   }
   match convBuiltin(name) {
     case None -> {
+      // The method's result has the type its name says; a node typed otherwise (`id.toLong()` over a `Long`-backed distinct type, which the
+      // builder types from its context) would leave a value of another JVM type than the node claims.
+      val wanted: Option[JvmType] = if Str.endsWith(name, ".toLong") {
+        Some(value = JLong)
+      } else if Str.endsWith(name, ".toDouble") {
+        Some(value = JDouble)
+      } else if Str.endsWith(name, ".toFloat") {
+        Some(value = JFloat)
+      } else if Str.endsWith(name, ".toInt") {
+        Some(value = JInt)
+      } else {
+        None
+      }
+      match (wanted, jvmTyOf(c.env, resTy)) {
+        case (Some(w), Some(have)) -> if typeDescriptor(w) != typeDescriptor(have) {
+          fail(c, "builtin " + name + " typed " + showTy(c.env, resTy))
+          return
+        }
+        case _ -> ()
+      }
       if vals.count == 1 and lowerNumericConversion(c, name, vals[0]) {
         return
       }
@@ -4233,12 +4340,39 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     case _ -> ()
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
+  // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
+  // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
+  for v in vals {
+    if not stackMatchesNode(c, v) {
+      fail(c, "an operand whose type " + showTy(c.env, v.ty) + " is not the value it yields")
+      return
+    }
+  }
   lowerExpr(c, vals[0])
   lowerExpr(c, vals[1])
   if compare {
     lowerCompare(c, k, op)
   } else {
     lowerArithOp(c, k, op)
+  }
+}
+
+/// Whether the value `e` leaves on the stack has the JVM type its node says: an unwrap of a distinct type yields the wrapper's `$value()`,
+/// the type of its underlying value, and an unrefine moves no bits.
+func stackMatchesNode(c: in LCtx, e: in TExpr): Bool {
+  match e.kind {
+    case XConvert(CvUnwrapDistinct(sym), _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> match jvmTyOf(c.env, e.ty) {
+        case Some(want) -> typeDescriptor(want) == typeDescriptor(d.under)
+        case None -> true
+      }
+      case None -> true
+    }
+    case XConvert(CvUnrefine, inner) -> match (jvmTyOf(c.env, e.ty), jvmTyOf(c.env, inner.ty)) {
+      case (Some(want), Some(have)) -> typeDescriptor(want) == typeDescriptor(have) and stackMatchesNode(c, inner)
+      case _ -> true
+    }
+    case _ -> true
   }
 }
 
@@ -6326,6 +6460,76 @@ func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long
   showTy(c.env, u) + " range " + loText + op + hiText
 }
 
+/// An `in` parameter of an inline range type, checked on entry.
+record RangeParam {
+  name: String
+  slot: Int
+  jt: JvmType
+  ty: Ty
+}
+
+/// The function's name as a violation message names it (`Pkg.f`, `Pkg.Type.method`): its DefPath key without the parameter list,
+/// `::` as `.`.
+func ownerOfFn(env: in TirLowerEnv, sym: in SymbolId): String {
+  val key = match keyOfSym(env, sym) { case Some(k) -> k; case None -> "" }
+  val head = match Str.indexOf(key, "(") { case Some(i) -> Str.substring(key, 0, i); case None -> key }
+  Str.replace(head, "::", ".")
+}
+
+/// The guard of a range check: the value in `slot` (of type `jt`) lies in the bounds, else the program panics with `message`.
+func emitRangeGuard(
+  c: in LCtx, slot: in Int, jt: in JvmType, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool, message: in String
+): Unit {
+  val bad = freshLabel(c)
+  val ok = freshLabel(c)
+  match lo {
+    case Some(l) -> {
+      emitLoad(c, slot, jt)
+      match jt {
+        case JLong -> {
+          emit(c, LLconst(v = l))
+          emit(c, LLcmp)
+          emit(c, LIflt(label = bad))
+        }
+        case _ -> {
+          emit(c, LIconst(v = l.toInt()))
+          emit(c, LIfIcmplt(label = bad))
+        }
+      }
+    }
+    case None -> ()
+  }
+  match hi {
+    case Some(h) -> {
+      emitLoad(c, slot, jt)
+      match jt {
+        case JLong -> {
+          emit(c, LLconst(v = h))
+          emit(c, LLcmp)
+          if inclusive {
+            emit(c, LIfgt(label = bad))
+          } else {
+            emit(c, LIfge(label = bad))
+          }
+        }
+        case _ -> {
+          emit(c, LIconst(v = h.toInt()))
+          if inclusive {
+            emit(c, LIfIcmpgt(label = bad))
+          } else {
+            emit(c, LIfIcmpge(label = bad))
+          }
+        }
+      }
+    }
+    case None -> ()
+  }
+  emit(c, LGoto(label = ok))
+  emit(c, LLabel(name = bad))
+  emitPanicMessage(c, message)
+  emit(c, LLabel(name = ok))
+}
+
 /// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
 /// panic names the subject the checker recorded and the range.  An unsigned or floating range stays on the AST path.
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
@@ -6342,58 +6546,16 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
       lowerExpr(c, inner)
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
-      val bad = freshLabel(c)
-      val ok = freshLabel(c)
-      match lo {
-        case Some(l) -> {
-          emitLoad(c, slot, jt)
-          match jt {
-            case JLong -> {
-              emit(c, LLconst(v = l))
-              emit(c, LLcmp)
-              emit(c, LIflt(label = bad))
-            }
-            case _ -> {
-              emit(c, LIconst(v = l.toInt()))
-              emit(c, LIfIcmplt(label = bad))
-            }
-          }
-        }
-        case None -> ()
-      }
-      match hi {
-        case Some(h) -> {
-          emitLoad(c, slot, jt)
-          match jt {
-            case JLong -> {
-              emit(c, LLconst(v = h))
-              emit(c, LLcmp)
-              if inclusive {
-                emit(c, LIfgt(label = bad))
-              } else {
-                emit(c, LIfge(label = bad))
-              }
-            }
-            case _ -> {
-              emit(c, LIconst(v = h.toInt()))
-              if inclusive {
-                emit(c, LIfIcmpgt(label = bad))
-              } else {
-                emit(c, LIfIcmpge(label = bad))
-              }
-            }
-          }
-        }
-        case None -> ()
-      }
-      emit(c, LGoto(label = ok))
-      emit(c, LLabel(name = bad))
       val subjectSpan = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
-      emitPanicMessage(
+      emitRangeGuard(
         c,
+        slot,
+        jt,
+        lo,
+        hi,
+        inclusive,
         "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
       )
-      emit(c, LLabel(name = ok))
       emitLoad(c, slot, jt)
     }
     case _ -> fail(c, "a range check to " + showTy(c.env, e.ty))
@@ -6526,8 +6688,40 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     // An inline range type is its underlying scalar: the unrefine moves no bits.  A named distinct type is a wrapper class
     // on the JVM (`LDistinctType`), so its wrap and unwrap stay on the AST path.
     case CvRangeCheck -> lowerRangeCheck(c, e, inner)
-    case CvUnrefine -> lowerExpr(c, inner)
+    // An unrefine moves no bits: the node and its operand must be the same JVM type, else the builder typed the node at a type the
+    // operand's value does not have (`id.toLong() == 7` over a `Long`-backed distinct type), and the AST path keeps the function.
+    case CvUnrefine -> {
+      match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
+        case (Some(have), Some(want)) -> if typeDescriptor(have) != typeDescriptor(want) {
+          fail(c, "an unrefine from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
+          return
+        }
+        case _ -> ()
+      }
+      lowerExpr(c, inner)
+    }
     case CvReinterpret -> lowerExpr(c, inner)
+    case CvWrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> {
+        lowerExpr(c, inner)
+        emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+      }
+      case None -> fail(c, "a conversion to the distinct type " + showTy(c.env, e.ty))
+    }
+    case CvUnwrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> {
+        match jvmTyOf(c.env, e.ty) {
+          case Some(want) -> if typeDescriptor(want) != typeDescriptor(d.under) {
+            fail(c, "an unwrap of " + showTy(c.env, inner.ty) + " at " + showTy(c.env, e.ty))
+            return
+          }
+          case None -> ()
+        }
+        lowerExpr(c, inner)
+        emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      }
+      case None -> fail(c, "a conversion from the distinct type " + showTy(c.env, inner.ty))
+    }
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
     case CvUnerase -> lowerErasure(c, e, false, inner)
@@ -8394,15 +8588,17 @@ pub func lowerTirFunctionAs(
     c.cellIds.add(id, true)
   }
   val ptys: List[JvmType] = newList()
+  val rangeParams: List[RangeParam] = newList()
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
-    // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
-    // callee's check; the TIR checks the argument at the call (`CvRangeCheck`), which that caller does not run.
+    // An `out` or `inout` parameter of an inline range type is checked as it enters and leaves, which the entry guard below does not do.
     match p.local.ty {
-      case TRefined(_, _, _, _) -> return Err(
-        error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
-      )
+      case TRefined(_, _, _, _) -> if isRef {
+        return Err(
+          error = TirFallback(sym = fn.sym, reason = "an out or inout parameter of the inline range type " + showTy(env, p.local.ty))
+        )
+      }
       case _ -> ()
     }
     val jt = match jvmTyOf(env, p.local.ty) {
@@ -8432,6 +8628,34 @@ pub func lowerTirFunctionAs(
       }
       val slot = allocSlot(c, p.local.id, jt)
       selfSeen = true
+      // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
+      // callee's check; the TIR also checks the argument at the call (`CvRangeCheck`), which that caller does not run.
+      match p.local.ty {
+        // Only a signed `Int` or `Long` range is guarded here: `UInt` and `ULong` share the `int` and `long` of the signed types but
+        // compare unsigned, which `emitRangeGuard` does not.
+        case TRefined(u, _, _, _) -> match u {
+          case TPrim(TPInt) -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
+          case TPrim(TPLong) -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
+          case _ -> return Err(
+            error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
+          )
+        }
+        case _ -> ()
+      }
+    }
+  }
+  for rp in rangeParams {
+    match rp.ty {
+      case TRefined(u, lo, hi, inclusive) -> emitRangeGuard(
+        c,
+        rp.slot,
+        rp.jt,
+        lo,
+        hi,
+        inclusive,
+        "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
+      )
+      case _ -> ()
     }
   }
   lowerExpr(c, body)
