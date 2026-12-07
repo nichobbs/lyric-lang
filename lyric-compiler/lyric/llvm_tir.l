@@ -7746,6 +7746,53 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
   Val(ty = il.boxTy, value = box, owned = true)
 }
 
+/// Whether `t` is an interface type the program declares, so a `Self` result is held as an interface value.
+func resultIsInterface(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> c.env.ifaces.containsKey(sym.id)
+    case _ -> false
+  }
+}
+
+/// The erased `Self` result of a call through the vtable when the call's own type is the implementing record (a
+/// bound call through a type parameter, after monomorphisation), D1177: a heap record is the reference the thunk
+/// returned, owned by the caller; a by-value record is read back out of the `__box<R>` the thunk returned, which
+/// is then released.
+func unboxSelfResult(c: in LCtx, t: in Ty, d: in NValue): Val {
+  val nt = match tyToN(c.env, t) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a Self result of " + renderTy(t))
+  }
+  if isRefN(nt) {
+    val cast = tmp(c)
+    c.insns.add(NBitcast(dest = cast, fromTy = i8ptr(), value = d, toTy = nt))
+    return Val(ty = nt, value = NLocal(name = cast), owned = true)
+  }
+  val recId = match t {
+    case TNamed(sym, _) -> sym.id
+    case _ -> return unsupported(c, "a Self result of " + renderTy(t))
+  }
+  val boxTy = match mapGet(c.env.recs, recId) {
+    case Some(lay) -> lay.valueBoxTy
+    case None -> return unsupported(c, "a Self result of " + renderTy(t))
+  }
+  val boxSt = match boxTy {
+    case NPtr(pointee) -> pointee
+    case _ -> return unsupported(c, "a Self result of the by-value record " + renderTy(t) + " with no box")
+  }
+  val bx = tmp(c)
+  c.insns.add(NBitcast(dest = bx, fromTy = i8ptr(), value = d, toTy = boxTy))
+  val payload = tmp(c)
+  val gi: List[NArg] = newList()
+  gi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  gi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
+  c.insns.add(NGEP(dest = payload, ty = boxSt, ptr = NLocal(name = bx), indices = gi))
+  val loaded = tmp(c)
+  c.insns.add(NLoad(dest = loaded, ty = nt, ptr = NLocal(name = payload)))
+  releaseRef(c, boxTy, NLocal(name = bx))
+  Val(ty = nt, value = NLocal(name = loaded))
+}
+
 /// A by-value record copied into a fresh `__box<R>` (`boxTy`, the pointer to it) the caller owns one reference to
 /// (#8010), as an upcast to an interface does.  None when `boxTy` is not a pointer to the box struct.
 func byValueHeldBox(c: in LCtx, v: in Val, boxTy: in NType): Option[Val] {
@@ -8236,7 +8283,9 @@ func lowerIfaceCall(c: in LCtx, e: in TExpr, method: in SymbolId, targs: in List
       val d = tmp(c)
       c.insns.add(NCall(dest = d, retTy = rt, fn = NLocal(name = fnTyped), args = callArgs))
       finishSelfCells(c, il, NLocal(name = vtbl), selfCells)
-      if m.retIsSelf {
+      if m.retIsSelf and not resultIsInterface(c, e.ty) {
+        unboxSelfResult(c, e.ty, NLocal(name = d))
+      } else if m.retIsSelf {
         // The erased `Self` result is the same implementer as the receiver, so it is reboxed with the
         // receiver's vtable into a fresh interface value the caller owns.
         val nb = allocObject(c, il.boxTy, il.structTy, il.dtor)
