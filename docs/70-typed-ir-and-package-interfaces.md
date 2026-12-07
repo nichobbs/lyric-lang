@@ -1047,6 +1047,9 @@ bare-name resolution) read each file's own or receive resolved symbols
   - JVM generics of one name in two packages (D1153): a function of the unit's package outranks another package's instance of the same AST name, in the seam and in the callee table, so each package lowers its own.
   - Unchecked host values (D1155): the builder gives an operand or receiver the checker left unchecked (a host `String` result) the type its use demands (`??`: `T?` with the default's type; `+`: `String`; a `String` built-in member: `String`), with the conversions a checker-typed host call has.
   - Mono copies array elements of tuple and list literals (D1157): a literal's elements of a parameter type that is an array at the instance take the D1152 copy.
+  - JVM calls of another package's generic (D1210): a TIR call of an instance looks the AST specialisation up in the calling package first (the AST emits it there; D1001 places the TIR instance in the declaring package). The JVM impl of an interface of its own file lowers from TIR with the inherited clauses (D1159).
+  - Carried generic bodies (D1211, D1213): `Tir.Mono.monoBundleCarried` takes a provider of a generic function's carried body (docs/70 section 9.4, D1175) for a callee the bundle does not declare, asked once per generic; the instance lives in the package that first calls it. The pipeline wiring and the deletion of `generic_carry.l` wait for the backends' hidden exports.
+  - MSIL loop invariants (D1212): `Msil.Bridge` runs `Tir.Loops`, so the "a loop invariant" fallback is gone.
   - String `isEmpty` (D1156): `s.isEmpty` builds as `String.length == 0`, from nodes every backend already lowers.
   - Equality operands (D1158): an operand of `==`/`!=` that is a numeric conversion method call is not settled from the other side, so its node keeps the type of the value it produces.
   - Mono (D516): an upcast to an instance of a generic interface names the instance, as `Callee.Interface` does.
