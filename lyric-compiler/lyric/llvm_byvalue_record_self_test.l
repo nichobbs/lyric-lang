@@ -236,6 +236,28 @@ test "a record that implements an interface stays a value and is boxed at the up
   assertEqualInt(r.exitCode, 36, "interface dispatch over the boxed value")
 }
 
+// A bound call of an interface method taking and returning `Self` on a by-value implementer (D1177): the `Self`
+// argument is a value, which the call boxes for the vtable thunk and releases afterwards.
+test "a bound call passes a by-value record as a Self argument and takes one back (D1177, ASan)" {
+  val src = "package T\n" + "interface Pick {\n  func pk(self: in Self, other: in Self, c: in Bool): Self\n}\n" +
+    "record Acc {\n  n: Int\n}\n" +
+    "impl Pick for Acc {\n  func pk(self: in Self, other: in Self, c: in Bool): Self {\n    if c { self } else { Acc(n = other.n + self.n) }\n  }\n}\n" +
+    "func viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)\n" +
+    "func main(): Int {\n  viaBound(Acc(n = 5), Acc(n = 6), false).n * 10 + viaBound(Acc(n = 5), Acc(n = 6), true).n\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 115, "11 and 5 through the bound call, leak-free under ASan")
+}
+
+test "a bound call passes a heap record as a Self argument and takes one back (D1177, ASan)" {
+  val src = "package T\n" + "interface Pick {\n  func pk(self: in Self, other: in Self, c: in Bool): Self\n}\n" +
+    "record Acc {\n  var n: Int\n}\n" +
+    "impl Pick for Acc {\n  func pk(self: in Self, other: in Self, c: in Bool): Self {\n    if c { self } else { Acc(n = other.n + self.n) }\n  }\n}\n" +
+    "func viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)\n" +
+    "func main(): Int {\n  viaBound(Acc(n = 5), Acc(n = 6), false).n * 10 + viaBound(Acc(n = 5), Acc(n = 6), true).n\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 115, "11 and 5 through the bound call, leak-free under ASan")
+}
+
 test "an opaque type keeps the heap form" {
   val src = "package T\n" + "opaque type Handle {\n  id: Int\n}\n" +
     "func main(): Int {\n  val h = Handle(id = 4)\n  h.id\n}\n"
