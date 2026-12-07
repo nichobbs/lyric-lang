@@ -38869,6 +38869,31 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
   }
 }
 
+/// Whether the instance keyed `key` (`Std.CollectionsHost::newList[Int]()`) is one of the collection helpers the TIR lowering inlines
+/// at its call sites instead of calling.
+func inlinedCollectionHelperMsil(key: in String): Bool {
+  startsWithAnyMsil(
+    key,
+    [
+      "Std.CollectionsHost::newList[",
+      "Std.CollectionsHost::newListWithCapacity[",
+      "Std.CollectionsHost::newMap[",
+      "Std.CollectionsHost::tryGetValue[",
+      "Std.CollectionsHost::dictGetKeys[",
+      "Std.CollectionsHost::dictGetValues["
+    ]
+  )
+}
+
+func startsWithAnyMsil(s: in String, prefixes: in List[String]): Bool {
+  for p in prefixes {
+    if String.startsWith(s, p) {
+      return true
+    }
+  }
+  false
+}
+
 /// Whether a parameter or the result of `fn` is a `List` or `Dictionary` host type.  The AST lowering holds an extern alias of such a
 /// class (`extern type ListOf[T] = "System.Collections.Generic.List`1"`) as `object`, its type arguments erased, where the TIR sees
 /// the host collection and types it as a concrete one; an instance has no AST stub to agree with (D1163), so the two are told apart
@@ -39040,6 +39065,14 @@ pub func tirInstancesMsil(
           match mapGet(keyed, k) {
             case None -> ()
             case Some(f) -> {
+              // The collection helpers the lowering inlines at every call site (`newList`, `newMap`, `tryGetValue`, ...,
+              // `lowerCall` and `lowerStdGeneric`) are never called as functions: their instances are not emitted and are not
+              // fallbacks.  A call site the lowering cannot inline fails by itself, with `a call of a function the code
+              // generator does not know`.
+              if inlinedCollectionHelperMsil(k) {
+                ord = ord + 1
+                continue
+              }
               if f.externTarget != "" {
                 // An instance of a generic `@externTarget` function: its header is the one the AST lowering gives a wrapper
                 // and its body the host call, emitted from the stub its TIR types describe (D1166).
