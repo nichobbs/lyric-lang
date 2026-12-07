@@ -301,3 +301,5 @@ check_fixture spawns "12 of 12" '14\n11\nhey!\nspawned\n42\n22\n18\nblocking\n16
 check_fallbacks generators '6\n1\n2\n3\n4\n0\n20\n40\n60\na\nbb\nccc\n1\n2\nguarded finally\n3\n10\n20\ndeferred ran\n1\nguarded finally\n10\ndeferred ran\n0\n1\n2\n3\nexit 0\n' 'a for loop over Int'
 # Loops wholly inside `finally` and `defer` bodies keep their `break`/`continue` as branches inside the handler (D1080).
 check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
+# Loop `invariant:` clauses (D1212): `Tir.Loops` lowers them to asserts, so a function with one no longer falls back; the last call violates one.
+check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
