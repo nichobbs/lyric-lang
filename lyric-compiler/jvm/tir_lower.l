@@ -1342,9 +1342,11 @@ record LCtx {
 /// finalizer splits the range, so the replay itself is not protected by its own handler), `segStarts` and `segEnds`
 /// the closed segments.
 record Fin {
-  /// The finalizer's code, or `None` for a `scope`'s: closing the executor in `execSlot`.
+  /// The finalizer's code, or `None` for a `scope`'s (closing the executor in `execSlot`) or a `for` over a generator's (closing
+  /// the iterator in `iterSlot` when it is `AutoCloseable`, D143).
   body: Option[TExpr]
   execSlot: Int
+  iterSlot: Int
   cur: List[String]
   segStarts: List[String]
   segEnds: List[String]
@@ -2136,7 +2138,12 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     // `T.tryFrom(x)` on a distinct or range type `T`: the wrapper class's static `tryFrom`, which answers `Ok(T)` or `Err(message)`.
     case IoTryFrom -> {
       val target = match e.ty {
-        case TNamed(_, rargs) -> if rargs.count == 2 { rargs[0] } else { fail(c, "a malformed tryFrom"); return }
+        case TNamed(_, rargs) -> if rargs.count == 2 {
+          rargs[0]
+        } else {
+          fail(c, "a malformed tryFrom")
+          return
+        }
         case _ -> {
           fail(c, "a malformed tryFrom")
           return
@@ -2160,7 +2167,10 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
         return
       }
       lowerExpr(c, vals[0])
-      emit(c, LInvokestatic(owner = rep.cls, name = "tryFrom", params = [rep.under], ret = JRef(className = "Std/Core/Result")))
+      emit(
+        c,
+        LInvokestatic(owner = rep.cls, name = "tryFrom", params = [rep.under], ret = JRef(className = "Std/Core/Result"))
+      )
     }
     case IoNot -> {
       if vals.count != 1 {
@@ -2336,7 +2346,12 @@ func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
   // A distinct value renders as its underlying value (docs/01 section 2.3): unwrapped, then as that scalar or string.
   val v = match v0.ty {
     case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
-      case Some(d) -> TExpr(id = v0.id, ty = d.underTy, span = v0.span, kind = XConvert(kind = CvUnwrapDistinct(sym = sym), inner = v0))
+      case Some(d) -> TExpr(
+        id = v0.id,
+        ty = d.underTy,
+        span = v0.span,
+        kind = XConvert(kind = CvUnwrapDistinct(sym = sym), inner = v0)
+      )
       case None -> v0
     }
     case _ -> v0
@@ -3489,6 +3504,106 @@ func iterableElemOf(t: in Ty): Option[Ty] {
 }
 
 /// `for x in set { body }` over a host collection: its `Iterator`, each element unerased to the loop variable's type.
+/// Whether `iter` is the direct call of an async generator of the unit: what a `for` over a generator iterates (D1038).
+func isGeneratorCall(c: in LCtx, iter: in TExpr): Bool {
+  match iter.kind {
+    case XCall(Direct(sym, typeArgs), _) -> typeArgs.count == 0 and c.env.generators.containsKey(sym.id)
+    case _ -> false
+  }
+}
+
+/// `for x in gen(args) { body }` over the call of an async generator (D1038): the call is the generator's static factory, which
+/// answers an `Iterable`; the loop is the `Iterator` protocol of `lowerForIterable`, and every way out of it (exhaustion,
+/// `break`, `return`, a jump to an outer loop, an exception) closes the iterator, which unwinds a producer suspended at a `yield`.
+func lowerForGenerator(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, body: in TExpr): Unit {
+  val jt = match jvmTyOf(c.env, iter.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a for loop over a generator of " + showTy(c.env, iter.ty))
+      return
+    }
+  }
+  val declSlot = match pat.kind {
+    case TpBind(decl, inner) -> match inner {
+      case None -> allocSlot(c, decl.id, jt)
+      case Some(_) -> {
+        fail(c, "a for loop pattern")
+        return
+      }
+    }
+    case TpWild -> allocTemp(c, jt)
+    case _ -> {
+      fail(c, "a for loop pattern")
+      return
+    }
+  }
+  val (sym, args) = match iter.kind {
+    case XCall(Direct(s, _), a) -> (s, a)
+    case _ -> {
+      fail(c, "a malformed generator loop")
+      return
+    }
+  }
+  val cl = match calleeFor(c, sym, args.count) {
+    case Some(cl) -> cl
+    case None -> {
+      fail(c, "a generator the code generator does not know")
+      return
+    }
+  }
+  if cl.isInstance or cl.params.count != args.count {
+    fail(c, "a generator call with defaulted or omitted arguments")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExpr(c, v)
+        match exprJvmTy(c, v) {
+          case Some(vt) -> adaptTo(c, vt, cl.params[ai], "an argument")
+          case None -> fail(c, "an argument of type " + showTy(c.env, v.ty))
+        }
+      }
+      case _ -> fail(c, "an out or inout argument of a generator")
+    }
+    ai = ai + 1
+  }
+  emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+  val itTy = JRef(className = "java/util/Iterator")
+  val itSlot = allocTemp(c, itTy)
+  emit(
+    c,
+    LInvokeinterface(owner = "java/lang/Iterable", name = "iterator", params = newList(), ret = itTy, argCount = 1)
+  )
+  emitStore(c, itSlot, itTy)
+  // The region closes the iterator when it ends; `break` and `continue` of this loop do not leave it, so they are recorded after.
+  beginIterFin(c, itSlot)
+  val head = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, finDepth = c.fins.count))
+  emit(c, LLabel(name = head))
+  emitLoad(c, itSlot, itTy)
+  emit(
+    c,
+    LInvokeinterface(owner = "java/util/Iterator", name = "hasNext", params = newList(), ret = JBoolean, argCount = 1)
+  )
+  emit(c, LIfeq(label = done))
+  emitLoad(c, itSlot, itTy)
+  emit(
+    c,
+    LInvokeinterface(owner = "java/util/Iterator", name = "next", params = newList(), ret = objectJvm(), argCount = 1)
+  )
+  emitUnerase(c, jt)
+  emitStore(c, declSlot, jt)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  jumpTo(c, head)
+  emit(c, LLabel(name = done))
+  c.loops.removeAt(c.loops.count - 1)
+  endFin(c, None)
+}
+
 func lowerForIterable(
   c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr
 ): Unit {
@@ -4363,13 +4478,15 @@ func stackMatchesNode(c: in LCtx, e: in TExpr): Bool {
   match e.kind {
     case XConvert(CvUnwrapDistinct(sym), _) -> match distinctRepOf(c.env, sym) {
       case Some(d) -> match jvmTyOf(c.env, e.ty) {
-        case Some(want) -> typeDescriptor(want) == typeDescriptor(d.under)
+        case Some(want) -> typeDescriptor(want) ==
+          typeDescriptor(d.under)
         case None -> true
       }
       case None -> true
     }
     case XConvert(CvUnrefine, inner) -> match (jvmTyOf(c.env, e.ty), jvmTyOf(c.env, inner.ty)) {
-      case (Some(want), Some(have)) -> typeDescriptor(want) == typeDescriptor(have) and stackMatchesNode(c, inner)
+      case (Some(want), Some(have)) -> typeDescriptor(want) == typeDescriptor(have) and
+        stackMatchesNode(c, inner)
       case _ -> true
     }
     case _ -> true
@@ -6478,7 +6595,13 @@ func ownerOfFn(env: in TirLowerEnv, sym: in SymbolId): String {
 
 /// The guard of a range check: the value in `slot` (of type `jt`) lies in the bounds, else the program panics with `message`.
 func emitRangeGuard(
-  c: in LCtx, slot: in Int, jt: in JvmType, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool, message: in String
+  c: in LCtx,
+  slot: in Int,
+  jt: in JvmType,
+  lo: in Option[Long],
+  hi: in Option[Long],
+  inclusive: in Bool,
+  message: in String,
 ): Unit {
   val bad = freshLabel(c)
   val ok = freshLabel(c)
@@ -6720,7 +6843,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         lowerExpr(c, inner)
         emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
       }
-      case None -> fail(c, "a conversion from the distinct type " + showTy(c.env, inner.ty))
+      case None -> fail(
+        c,
+        "a conversion from the distinct type " + showTy(c.env, inner.ty)
+      )
     }
     case CvUpcast(_) -> lowerExpr(c, inner)
     case CvErase -> lowerErasure(c, e, true, inner)
@@ -7946,20 +8072,27 @@ func lowerScope(c: in LCtx, body: in TExpr): Unit {
 
 /// Opens a region protected by the finalizer `body` (a `finally` or a `defer`): D994.
 func beginFin(c: in LCtx, body: in TExpr): Unit {
-  openFin(c, Some(value = body), -1)
+  openFin(c, Some(value = body), -1, -1)
+}
+
+/// A region that closes the generator iterator in `iterSlot` when it ends: the `for` over a generator's exits all run it.
+func beginIterFin(c: in LCtx, iterSlot: in Int): Unit {
+  openFin(c, None, -1, iterSlot)
 }
 
 /// A region that closes the executor in `execSlot` when it ends (a `scope` block, D995): `close` waits for the tasks.
 func beginExecFin(c: in LCtx, execSlot: in Int): Unit {
-  openFin(c, None, execSlot)
+  openFin(c, None, execSlot, -1)
 }
 
-func openFin(c: in LCtx, body: in Option[TExpr], execSlot: in Int): Unit {
+func openFin(c: in LCtx, body: in Option[TExpr], execSlot: in Int, iterSlot: in Int): Unit {
   val s = freshLabel(c)
   markLive(c, s)
   emit(c, LLabel(name = s))
   emit(c, LNop)
-  c.fins.add(Fin(body = body, execSlot = execSlot, cur = [s], segStarts = newList(), segEnds = newList()))
+  c.fins.add(
+    Fin(body = body, execSlot = execSlot, iterSlot = iterSlot, cur = [s], segStarts = newList(), segEnds = newList())
+  )
 }
 
 func executorJvm(): JvmType {
@@ -7975,7 +8108,21 @@ func emitFinBody(c: in LCtx, f: in Fin, exceptional: in Bool): Unit {
       lowerExpr(c, b)
       popValue(c, b.ty)
     }
-    case None -> {
+    case None -> if f.iterSlot >= 0 {
+      // `close()` the iterator when it is `AutoCloseable`: a Lyric generator's `<G>$Iter` unwinds a producer suspended at a `yield`,
+      // running its pending `finally` and `defer` blocks (D142, D143).
+      val noClose = freshLabel(c)
+      emitLoad(c, f.iterSlot, objectJvm())
+      emit(c, LInstanceof(className = "java/lang/AutoCloseable"))
+      emit(c, LIfeq(label = noClose))
+      emitLoad(c, f.iterSlot, objectJvm())
+      emit(c, LCheckcast(className = "java/lang/AutoCloseable"))
+      emit(
+        c,
+        LInvokeinterface(owner = "java/lang/AutoCloseable", name = "close", params = newList(), ret = JVoid, argCount = 1)
+      )
+      emit(c, LLabel(name = noClose))
+    } else {
       emitLoad(c, f.execSlot, executorJvm())
       if exceptional {
         emit(
@@ -8310,56 +8457,24 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       emit(c, LLabel(name = done))
       c.loops.removeAt(c.loops.count - 1)
     }
-    case TsFor(label, pat, iter, body) -> match iter.kind {
-      case XRange(lo, hi, inclusive) -> lowerForRange(
-        c,
-        label,
-        pat,
-        lo,
-        hi,
-        inclusive,
-        body
-      )
-      case _ -> match iter.ty {
-        case TArray(_, elem) -> if isSome(primArrayElemOf(iter.ty)) {
-          lowerForPrimArray(c, label, pat, iter, elem, body)
-        } else {
-          lowerForList(c, label, pat, iter, elem, body)
-        }
-        case TSlice(elem) -> lowerForSlice(
-          c,
-          label,
-          pat,
-          iter,
-          elem,
-          body
-        )
-        case _ -> match listElemOf(iter.ty) {
-          case Some(elem) -> lowerForList(
-            c,
-            label,
-            pat,
-            iter,
-            elem,
-            body
-          )
-          case None -> match iterableElemOf(iter.ty) {
-            case Some(elem) -> lowerForIterable(
-              c,
-              label,
-              pat,
-              iter,
-              elem,
-              body
-            )
-            case None -> fail(
-              c,
-              "a for loop over " +
-                showTy(
-                  c.env,
-                  iter.ty
-                )
-            )
+    case TsFor(label, pat, iter, body) -> if isGeneratorCall(c, iter) {
+      lowerForGenerator(c, label, pat, iter, body)
+    } else {
+      match iter.kind {
+        case XRange(lo, hi, inclusive) -> lowerForRange(c, label, pat, lo, hi, inclusive, body)
+        case _ -> match iter.ty {
+          case TArray(_, elem) -> if isSome(primArrayElemOf(iter.ty)) {
+            lowerForPrimArray(c, label, pat, iter, elem, body)
+          } else {
+            lowerForList(c, label, pat, iter, elem, body)
+          }
+          case TSlice(elem) -> lowerForSlice(c, label, pat, iter, elem, body)
+          case _ -> match listElemOf(iter.ty) {
+            case Some(elem) -> lowerForList(c, label, pat, iter, elem, body)
+            case None -> match iterableElemOf(iter.ty) {
+              case Some(elem) -> lowerForIterable(c, label, pat, iter, elem, body)
+              case None -> fail(c, "a for loop over " + showTy(c.env, iter.ty))
+            }
           }
         }
       }
@@ -8596,7 +8711,10 @@ pub func lowerTirFunctionAs(
     match p.local.ty {
       case TRefined(_, _, _, _) -> if isRef {
         return Err(
-          error = TirFallback(sym = fn.sym, reason = "an out or inout parameter of the inline range type " + showTy(env, p.local.ty))
+          error = TirFallback(
+            sym = fn.sym,
+            reason = "an out or inout parameter of the inline range type " + showTy(env, p.local.ty)
+          )
         )
       }
       case _ -> ()
@@ -8634,8 +8752,22 @@ pub func lowerTirFunctionAs(
         // Only a signed `Int` or `Long` range is guarded here: `UInt` and `ULong` share the `int` and `long` of the signed types but
         // compare unsigned, which `emitRangeGuard` does not.
         case TRefined(u, _, _, _) -> match u {
-          case TPrim(TPInt) -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
-          case TPrim(TPLong) -> rangeParams.add(RangeParam(name = p.local.name, slot = slot, jt = jt, ty = p.local.ty))
+          case TPrim(TPInt) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
+          case TPrim(TPLong) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
           case _ -> return Err(
             error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
           )
@@ -8653,7 +8785,9 @@ pub func lowerTirFunctionAs(
         lo,
         hi,
         inclusive,
-        "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
+        "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name +
+          " must be in " +
+          rangeTypeText(c, u, lo, hi, inclusive)
       )
       case _ -> ()
     }
