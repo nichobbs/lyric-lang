@@ -1313,6 +1313,7 @@ lyric fmt --diff --write               # show diff then apply changes in place
 lyric lint <file.l>                    # report style/quality diagnostics (AST-only; fast)
 lyric lint --error-on-warning <file.l> # treat warnings as errors (CI gate)
 lyric interface dump <file.lyri|lib.dll|lib.jar> # print the package interfaces of a .lyri file, a .NET library or a JVM library JAR, with hashes
+lyric interface census [--verbose] [--with lib]... <lib.dll|lib.jar>  # per-package diff of contract metadata and interface declarations
 lyric lint                             # project mode: lint every [project.packages] source file;
                                        # prints summary: "N error(s), M warning(s) in K file(s)"
                                        # or "K file(s) clean"

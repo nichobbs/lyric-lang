@@ -798,8 +798,8 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       }
       XConvert(kind = mUpcastIface(c, s, kind, e.ty), inner = mi)
     }
-    case XTuple(elems) -> XTuple(elems = mExprs(c, s, elems))
-    case XListLit(elems) -> XListLit(elems = mExprs(c, s, elems))
+    case XTuple(elems) -> XTuple(elems = mStoredList(c, s, elems))
+    case XListLit(elems) -> XListLit(elems = mStoredList(c, s, elems))
     case XInterp(parts) -> XInterp(parts = mExprs(c, s, parts))
     case XRange(lo, hi, inc) -> XRange(lo = mExpr(c, s, lo), hi = mExpr(c, s, hi), inclusive = inc)
     case XShort(op, l, r) -> XShort(op = op, lhs = mExpr(c, s, l), rhs = mExpr(c, s, r))

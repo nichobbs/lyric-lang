@@ -1916,7 +1916,16 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
       case BGte -> return Some(value = tyBool())
       // An arithmetic operator on operands of one primitive type is that type; the left operand's own type
       // is what the checker could not give (`answer + 1` where `answer` is a `val` of another package).
-      case BAdd -> return arithOperandTy(env, e)
+      case BAdd -> {
+        match arithOperandTy(env, e) {
+          case Some(t) -> return Some(value = t)
+          case None -> return uncheckedConcatTy(env, e)
+        }
+      }
+      case BCoalesce -> match uncheckedCoalesceTy(env, e) {
+        case Some(t) -> return Some(value = t)
+        case None -> ()
+      }
       case BSub -> return arithOperandTy(env, e)
       case BMul -> return arithOperandTy(env, e)
       case BDiv -> return arithOperandTy(env, e)
@@ -1926,6 +1935,10 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
     case _ -> ()
   }
   match openLocalTy(env, e) {
+    case Some(t) -> return Some(value = t)
+    case None -> ()
+  }
+  match uncheckedStringMemberTy(env, e) {
     case Some(t) -> return Some(value = t)
     case None -> ()
   }
@@ -1970,6 +1983,105 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
     case None -> ()
   }
   openHoistedTy(env, e)
+}
+
+/// Whether `x` is a host call or member read whose result the host metadata says is a `String` and the checker left
+/// unchecked on purpose (docs/01 section 2.11: a host string may be null, `tyErrorHost`, not a reported error).  Such a
+/// value flows to the type its use gives it (D1155).  A value of another host type (an array, a class) is not one: a
+/// `chunk.length` on a host byte array is an array read.
+func isUncheckedHostValue(env: in BuildEnv, x: in Expr): Bool {
+  val unchecked = match mapGet(env.ctx.tbl.exprTypes, x.nodeId) {
+    case Some(t) -> match t { case TyError(d) -> d.index == -1; case _ -> false }
+    case None -> false
+  }
+  if not unchecked {
+    return false
+  }
+  match openHostChainTy(env, x) {
+    case Some(t) -> tyEq(t, TNullable(inner = TPrim(kind = TPString)))
+    case None -> false
+  }
+}
+
+/// `host() ?? d`: the left operand is the nullable of the default's type and the coalesce has the default's type.
+/// The left operand takes `T?` (`CvLiftNullable` over the host call, as for a host string the checker types `String?`).
+func uncheckedCoalesceTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  match e.kind {
+    case EBinop(BCoalesce, lhs, rhs) -> if isUncheckedHostValue(env, lhs) {
+      match exprOrOpenTy(env, rhs) {
+        case Some(rt) -> {
+          settleHole(env, lhs, TNullable(inner = rt))
+          Some(value = rt)
+        }
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// `host() + "y"` and `"x" + host()`: an unchecked operand next to a `String` is a `String`, and so is the sum.
+func uncheckedConcatTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  match e.kind {
+    case EBinop(BAdd, lhs, rhs) -> {
+      val strTy = TPrim(kind = TPString)
+      if isUncheckedHostValue(env, lhs) {
+        match exprOrOpenTy(env, rhs) {
+          case Some(rt) -> if tyEq(rt, strTy) { settleHole(env, lhs, strTy); return Some(value = strTy) }
+          case None -> ()
+        }
+      }
+      if isUncheckedHostValue(env, rhs) {
+        match exprOrOpenTy(env, lhs) {
+          case Some(lt) -> if tyEq(lt, strTy) { settleHole(env, rhs, strTy); return Some(value = strTy) }
+          case None -> ()
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// `host().length`, `host().trim()`: a member of the `String` built-ins read off an unchecked value takes the value as a
+/// `String`, and has the type the checker gives that member (`stringBuiltinMemberType`).
+func uncheckedStringMemberTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  var recv: Option[Expr] = None
+  var name = ""
+  var isCall = false
+  match e.kind {
+    case EMember(r, n) -> {
+      recv = Some(value = r)
+      name = n
+    }
+    case ECall(fn, _) -> match fn.kind {
+      case EMember(r, n) -> {
+        recv = Some(value = r)
+        name = n
+        isCall = true
+      }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
+  val r = match recv { case Some(x) -> x; case None -> return None }
+  if not isUncheckedHostValue(env, r) {
+    return None
+  }
+  val member = match stringBuiltinMemberType(name) { case Some(t) -> t; case None -> return None }
+  val result = match member {
+    case TyFunction(_, ret, _) -> if isCall { ret } else { return None }
+    case t -> if isCall { return None } else { t }
+  }
+  match tyOfType(env.ctx, result) {
+    case Ok(t) -> {
+      settleHole(env, r, TPrim(kind = TPString))
+      Some(value = t)
+    }
+    case Err(_) -> None
+  }
 }
 
 /// Whether the host type is a value type (a .NET struct or enum): `System.ValueType` is among its bases.
@@ -6081,7 +6193,15 @@ func buildHostMethodOnString(
         case TPrim(TPString) -> Some(value = name)
         case _ -> None
       }
-      case Err(_) -> None
+      // An unchecked host value the builder settled as a `String` (D1155).
+      case Err(_) -> match mapGet(env.settled, recv.nodeId) {
+        case Some(st) -> if tyEq(st, TPrim(kind = TPString)) {
+          Some(value = name)
+        } else {
+          None
+        }
+        case None -> None
+      }
     }
     case _ -> None
   }
@@ -7763,16 +7883,22 @@ func buildFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr, name
     case None -> match buildHostPropertyRead(env, e, ty, rt, name) {
       case Some(x) -> Some(value = x)
       case None -> match builtinPropertyName(env, recv, name) {
-        case Some(bn) -> Some(
-          value = mkExpr(
-            e,
-            ty,
-            XCall(
-              callee = Intrinsic(op = IoBuiltin(name = bn)),
-              args = inArgs(singleTExpr(rt))
-            )
+        // `s.isEmpty` is `s.length == 0`, from the nodes a length read and a comparison already have (#9780).
+        case Some(bn) -> if bn == "String.isEmpty" {
+          val len = TExpr(
+            id = freshNodeId(env),
+            ty = tyInt(),
+            span = e.span,
+            kind = XCall(callee = Intrinsic(op = IoBuiltin(name = "String.length")), args = inArgs(singleTExpr(rt)))
           )
-        )
+          val zero = TExpr(id = freshNodeId(env), ty = tyInt(), span = e.span, kind = XLit(lit = TLInt(value = 0i64)))
+          val two: List[TExpr] = newList()
+          two.add(len)
+          two.add(zero)
+          Some(value = mkExpr(e, ty, intrinsicCall(IoEq, two)))
+        } else {
+          Some(value = mkExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = bn)), args = inArgs(singleTExpr(rt)))))
+        }
         case None -> match buildAccessorCall(env, e, ty, rt, name) {
           case Some(x) -> Some(value = x)
           case None -> uncoveredExprDetail(
@@ -7855,6 +7981,9 @@ func stdCoreProjection(env: in BuildEnv, id: in SymbolId, hd: in String, name: i
 /// `length` of a local the checker left untyped at the read (`var chunk = fis.readNBytes(n)`: a host
 /// array result), by the type the local was declared at.
 func openLocalBuiltinProperty(env: in BuildEnv, recv: in Expr, name: in String): Option[String] {
+  if name == "isEmpty" {
+    return match openLocalTy(env, recv) { case Some(TPrim(TPString)) -> Some(value = "String.isEmpty"); case _ -> None }
+  }
   if name != "length" and name != "count" {
     return None
   }
@@ -7879,12 +8008,25 @@ func openLocalBuiltinProperty(env: in BuildEnv, recv: in Expr, name: in String):
 /// `length`, as the checker names the built-in members (`List.count`).  A user type
 /// that happens to be named `List` is not the stdlib's.
 func builtinPropertyName(env: in BuildEnv, recv: in Expr, name: in String): Option[String] {
+  // A receiver the checker left unchecked and the builder settled as a `String` (D1155).
+  if name == "length" or name == "isEmpty" {
+    match mapGet(env.settled, recv.nodeId) {
+      case Some(t) -> if tyEq(t, TPrim(kind = TPString)) {
+        return Some(value = if name == "length" { "String.length" } else { "String.isEmpty" })
+      }
+      case None -> ()
+    }
+  }
   val rty = match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
     case Some(t) -> t
     case None -> return openLocalBuiltinProperty(env, recv, name)
   }
   match rty {
-    case TyPrim(PtString) -> if name == "length" { return Some(value = "String.length") }
+    case TyPrim(PtString) -> if name == "length" {
+      return Some(value = "String.length")
+    } else if name == "isEmpty" {
+      return Some(value = "String.isEmpty")
+    }
     case TySlice(_) -> if name == "length" { return Some(value = "slice.length") }
     case TyArray(_, _, _) -> if name == "length" { return Some(value = "array.length") }
     case TyException -> if name == "message" {

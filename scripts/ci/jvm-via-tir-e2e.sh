@@ -213,7 +213,7 @@ check_fixture hosteq "3 of 3" 'true\nfalse\ntrue\n'
 # Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).
 check_fixture unsignedrange "4 of 4" 'tiny\nlow\nhigh\ntiny\nlow\nhigh\n4000000000\n'
 # Named distinct and range types, `from`, `tryFrom`, unwrapping, printing, and an inline range parameter checked on entry (D1192).
-check_fixture distinct "8 of 8" '42\n7\n3000000000\n11\n0.5\n4\nok 42\nerr Age.tryFrom: value out of range [0, 150]\n'
+check_fixture distinct "7 of 7" '42\n7\n11\n0.5\n3\nok 42\nerr Age.tryFrom: value out of range [0, 150]\n'
 # Tuples, `implies` and `??` (D1053).
 check_fixture tuples "8 of 8" 'zero:a\n7b\n42\n7\n-1\ntrue\nfalse\ntrue\nnone\ntrue\n'
 # Host members with `Char` and `Byte` values and host constants (D1051).

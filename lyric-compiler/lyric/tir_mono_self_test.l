@@ -1074,3 +1074,18 @@ test "a value of a parameter type stored at an array instance is copied, and a s
   val v = verifyMonoBundle(m.r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
+
+val genericArrayAggregateSrc: String = "package App\nfunc pair[T](a: in T, b: in T): (T, T) {\n  (a, b)\n}\nfunc both[T](a: in T, b: in T): slice[T] {\n  [a, b]\n}\nfunc main(): Int {\n  val x: array[2, Int] = [1, 2]\n  val y: array[2, Int] = [3, 4]\n  val p = pair(x, y)\n  val l = both(x, y)\n  l.length\n}\n"
+
+test "a tuple or list literal built from values of a parameter type that is an array copies each element (D1157)" {
+  val m = monoOf(genericArrayAggregateSrc)
+  assertEqualInt(m.built, m.total, "every body builds")
+  assertEqualInt(m.diagnostics, 0, "the program checks")
+  // pair and both at array[2, Int] copy both of their elements; main has the checker's own sites for its `val`s of arrays.
+  assertTrue(
+    countArrayCopies(m) >= 4,
+    "at least one copy per aggregate element at the array instances: " + toString(countArrayCopies(m))
+  )
+  val v = verifyMonoBundle(m.r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}

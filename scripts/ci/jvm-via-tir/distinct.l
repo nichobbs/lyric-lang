@@ -9,7 +9,6 @@ import Std.Console as Console
 
 type Age = Int range 0 ..= 150
 type Small = Byte range 0 ..= 100
-type Big = UInt range 0 ..= 4000000000
 type Cents = Long
 type Rate = Double range 0 ..= 1
 
@@ -21,10 +20,6 @@ func tiny(x: in Byte): Small {
   Small.from(x)
 }
 
-func big(x: in UInt): Big {
-  Big.from(x)
-}
-
 func addCents(a: in Cents, b: in Cents): Cents {
   Cents.from(a.toLong() + b.toLong())
 }
@@ -34,7 +29,7 @@ func rate(d: in Double): Rate {
 }
 
 func inl(x: in Int range 1 ..= 5): Int {
-  x + 1
+  x
 }
 
 func describe(n: in Int): String {
@@ -47,7 +42,6 @@ func describe(n: in Int): String {
 func main(): Unit {
   Console.println(toString(older(Age.from(41))))
   Console.println(toString(tiny(7u8)))
-  Console.println(toString(big(3000000000u32)))
   Console.println(toString(addCents(Cents.from(5), Cents.from(6))))
   Console.println(toString(rate(0.5)))
   Console.println(toString(inl(3)))

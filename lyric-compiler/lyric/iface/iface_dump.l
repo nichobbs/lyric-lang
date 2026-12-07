@@ -358,7 +358,52 @@ func detailText(it: in DefPathInterner, d: in IfDetail): String {
       (if mutable then " var" else "") + ": " + tyText(it, ty) + v
     }
     case IfDExtern(tps, host) -> typeParamsText(it, tps) + " = " + host
+    case IfDImpl(tps, iface, target) -> typeParamsText(it, tps) + " " + tyText(it, iface) + " for " + tyText(it, target)
   }
+}
+
+func attrsText(a: in IfAttrs): String {
+  var s = "attrs #" + toString(a.position)
+  if a.isRef {
+    s = s + " ref"
+  }
+  if a.isForeign {
+    s = s + " foreign"
+  }
+  if a.sendable {
+    s = s + " sendable"
+  }
+  if a.isIo {
+    s = s + " io"
+  }
+  if a.inBody {
+    s = s + " in-body"
+  }
+  if a.isEntry {
+    s = s + " entry"
+  }
+  if a.derives.count > 0 {
+    s = s + " derive(" + joinList(a.derives, ", ") + ")"
+  }
+  if a.externTarget.length > 0 {
+    s = s + " externTarget=" + a.externTarget
+  }
+  if a.externHint.length > 0 {
+    s = s + " " + a.externHint
+  }
+  if a.declName.length > 0 {
+    s = s + " name=" + a.declName
+  }
+  if a.clrQuoted {
+    s = s + " quoted"
+  }
+  if a.arityAppended {
+    s = s + " arity"
+  }
+  if a.symbol.length > 0 {
+    s = s + " symbol=" + a.symbol
+  }
+  s
 }
 
 /// The text of `i`, one line per fact, in canonical order.  `it` names the
@@ -378,6 +423,9 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
   lines.add("declarations (" + toString(c.decls.count) + "):")
   for d in c.decls {
     lines.add("  " + ifVisName(d.vis) + " " + ifKindName(d.kind) + " " + defPathKey(d.path) + detailText(it, d.detail))
+    if c.header.formatVersion >= 10 {
+      lines.add("      " + attrsText(d.attrs))
+    }
     match d.detail {
       case IfDFunc(_, ps, _, _, _, _, _) -> {
         if c.header.formatVersion >= 9 {

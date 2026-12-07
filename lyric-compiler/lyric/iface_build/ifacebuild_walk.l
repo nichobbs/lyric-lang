@@ -481,6 +481,37 @@ func addImplDefaults(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, f
   }
 }
 
+// The simple name of an impl's target type, or "" for a target that is not a named type.
+func implTargetName(decl: in ImplDecl): String {
+  match decl.target.kind {
+    case TRef(path) -> path.segments[path.segments.count - 1]
+    case TGenericApp(h, _) -> h.segments[h.segments.count - 1]
+    case _ -> ""
+  }
+}
+
+// An `impl Iface for Target` of a type the package declares `pub`.  The impl has no visibility of its own.
+func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl) {
+  if not bc.pubTypes.contains(implTargetName(decl)) {
+    return
+  }
+  val path = implDefPath(bc.pkg, decl)
+  val frames = withFrame(newList(), frameOf(bc, path, decl.generics))
+  val what = defPathKey(path)
+  val ifaceTy = boundTy(bc, modulePathJoin(decl.iface.head.segments), constraintTypeArgs(bc, frames, decl.iface, what))
+  emit(
+    acc,
+    path,
+    IfKImpl,
+    IfPublic,
+    IfDImpl(
+      typeParams = typeParamsOf(bc, frames, decl.generics, decl.whereClause, what),
+      iface = ifaceTy,
+      target = resolveTy(bc, frames, None, decl.target, what)
+    )
+  )
+}
+
 func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in VerificationLevel) {
   val vis = visOf(it.visibility)
   val pkg = bc.pkg
@@ -496,7 +527,10 @@ func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in V
         IfDExtern(typeParams = typeParamsOf(bc, frames, decl.generics, None, defPathKey(path)), host = decl.clrName)
       )
     }
-    case IImpl(decl) -> addImplDefaults(bc, acc, decl, fileLevel)
+    case IImpl(decl) -> {
+      addImpl(bc, acc, decl)
+      addImplDefaults(bc, acc, decl, fileLevel)
+    }
     case _ -> if isVisible(vis) { addVisibleItem(bc, acc, it, vis, fileLevel) }
   }
 }
@@ -705,6 +739,23 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
   }
 }
 
+// The name of a `pub` type, or of an extern type, the package declares.
+func notePubType(bc: in BuildCtx, it: in Item) {
+  val isPub = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+  match it.kind {
+    case IRecord(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IExposedRec(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IUnion(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IEnum(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IInterface(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IDistinctType(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IOpaque(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IProtected(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IExternType(d) -> bc.pubTypes.add(d.name)
+    case _ -> ()
+  }
+}
+
 // The generic parameter count of a type the package declares.
 func noteOwner(bc: in BuildCtx, it: in Item) {
   match it.kind {
@@ -743,6 +794,160 @@ func withFuncExtras(d: in IfDecl, contracts: in Map[String, IfContracts], pkgLev
   }
 }
 
+// ── Attributes (format 10) ───────────────────────────────────────────────────
+func derivesOfAnns(anns: in List[Annotation]): List[String] {
+  val res: List[String] = newList()
+  for ann in anns {
+    if ann.name.segments.count == 1 and ann.name.segments[0] == "derive" {
+      for a in ann.args {
+        match a {
+          case ABare(nm, _) -> res.add(nm)
+          case AAName(nm, _, _) -> res.add(nm)
+          case _ -> ()
+        }
+      }
+    }
+  }
+  res
+}
+
+func externTargetOfAnns(anns: in List[Annotation]): String {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == "externTarget" {
+      for arg in a.args {
+        match arg {
+          case ALiteral(v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case AAName(_, v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+  }
+  ""
+}
+
+func externHintOfAnns(anns: in List[Annotation]): String {
+  if annotationNamed(anns, "externStatic") {
+    return "static"
+  }
+  if annotationNamed(anns, "externInstance") {
+    return "instance"
+  }
+  ""
+}
+
+func funcAttrs(fn: in FunctionDecl, inBody: in Bool): IfAttrs {
+  noAttrs(0).copy(
+    isIo = annotationNamed(fn.annotations, "io"),
+    inBody = inBody,
+    externTarget = externTargetOfAnns(fn.annotations),
+    externHint = externHintOfAnns(fn.annotations)
+  )
+}
+
+func recordHasVarField(decl: in RecordDecl): Bool {
+  for m in decl.members {
+    match m {
+      case RMField(f) -> if f.isMutable { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// The attributes of each declaration the package makes, by DefPath key.
+func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
+  val m: Map[String, IfAttrs] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        m.add(
+          defPathKey(path),
+          noAttrs(0).copy(
+            isRef = d.isRef or recordHasVarField(d),
+            isForeign = d.isForeign,
+            derives = derivesOfAnns(it.annotations),
+            sendable = annotationNamed(it.annotations, "sendable")
+          )
+        )
+        for mem in d.members {
+          match mem {
+            case RMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
+            case _ -> ()
+          }
+        }
+      }
+      case IExposedRec(d) -> m.add(
+        defPathKey(typeDefPath(pkg, d.name)),
+        noAttrs(0).copy(
+          derives = derivesOfAnns(it.annotations),
+          sendable = annotationNamed(it.annotations, "sendable")
+        )
+      )
+      case IUnion(d) -> m.add(
+        defPathKey(typeDefPath(pkg, d.name)),
+        noAttrs(0).copy(derives = derivesOfAnns(it.annotations))
+      )
+      case IOpaque(d) -> m.add(
+        defPathKey(typeDefPath(pkg, d.name)),
+        noAttrs(0).copy(sendable = annotationNamed(it.annotations, "sendable"))
+      )
+      case IDistinctType(d) -> m.add(defPathKey(typeDefPath(pkg, d.name)), noAttrs(0).copy(derives = d.derives))
+      case IProtected(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        for mem in d.members {
+          match mem {
+            case PMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
+            case PMEntry(e) -> m.add(
+              defPathKey(methodDefPath(path, e.name, e.params)),
+              noAttrs(0).copy(inBody = true, isEntry = true)
+            )
+            case _ -> ()
+          }
+        }
+      }
+      case IInterface(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        for mem in d.members {
+          match mem {
+            case IMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
+            case IMSig(sig) -> m.add(
+              defPathKey(methodDefPath(path, sig.name, sig.params)),
+              noAttrs(0).copy(isIo = annotationNamed(sig.annotations, "io"))
+            )
+            case _ -> ()
+          }
+        }
+      }
+      case IFunc(fn) -> {
+        val dot = indexOfDot(fn.name)
+        if dot > 0 {
+          val owner = typeDefPath(pkg, fn.name.substring(0, dot))
+          m.add(defPathKey(methodDefPath(owner, fn.name.substring(dot + 1), fn.params)), funcAttrs(fn, false))
+        } else {
+          m.add(defPathKey(funcDefPath(pkg, fn.name, fn.params)), funcAttrs(fn, false))
+        }
+      }
+      case IExternFunc(d) -> m.add(defPathKey(funcDefPath(pkg, d.name, d.params)), noAttrs(0).copy(symbol = d.symbol))
+      case IExternType(d) -> {
+        val path = if d.clrName.length > 0 { externTypeDefPath(d.clrName) } else { typeDefPath(pkg, d.name) }
+        m.add(
+          defPathKey(path),
+          noAttrs(0).copy(declName = d.name, clrQuoted = d.clrNameQuoted, arityAppended = d.arityAppended)
+        )
+      }
+      case _ -> ()
+    }
+  }
+  m
+}
+
+func withAttrs(d: in IfDecl, attrs: in Map[String, IfAttrs], position: in Int): IfDecl {
+  val a = match mapGet(attrs, defPathKey(d.path)) { case Some(x) -> x; case None -> noAttrs(0) }
+  d.copy(attrs = a.copy(position = position))
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 /// The interface of the checked package `res`: its declarations, re-exports
 /// and header.  `builtAgainst` and `targets` are what the build knows (the
@@ -759,6 +964,7 @@ pub func buildIface(
   val decls: List[IfDecl] = newList()
   for it in file.items {
     noteOwner(bc, it)
+    notePubType(bc, it)
   }
   bc.defaults = buildPackageDefaults(newTyConvCtx(res.symbols), res.symbols, file)
   for it in file.items {
@@ -769,8 +975,11 @@ pub func buildIface(
   }
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
   val withExtras: List[IfDecl] = newList()
+  val attrs = attrsByKey(pkg, file)
+  var position = 0
   for d in decls {
-    withExtras.add(withFuncExtras(d, contracts, ifVerifOf(fileLevel)))
+    withExtras.add(withAttrs(withFuncExtras(d, contracts, ifVerifOf(fileLevel)), attrs, position))
+    position = position + 1
   }
   val anns: List[String] = newList()
   if annotationNamed(file.fileAnnotations, "pure") {

@@ -955,6 +955,13 @@ func distinctRepOf(env: in TirLowerEnv, sym: in SymbolId): Option[DistinctRep] {
         return None
       }
       val underTy = match en.ty { case Some(u) -> u; case None -> return None }
+      // A `UInt` or `ULong`-backed type keeps the AST path: its conversion methods project the bit pattern, where the builder spells them as the
+      // checked builtins of the unsigned type (`unsigned_literal_max_self_test.l`), and its bounds compare unsigned.
+      match scalarRepresentation(underTy) {
+        case TPrim(TPUInt) -> return None
+        case TPrim(TPULong) -> return None
+        case _ -> ()
+      }
       val under = match jvmTyOf(env, underTy) { case Some(t) -> t; case None -> return None }
       match keyOfSym(env, sym) {
         case None -> None
@@ -1696,8 +1703,6 @@ func emitReturn(c: in LCtx, t: in JvmType): Unit {
 /// The primitive kind of a type the slice computes with, or `None` (and a failure).
 func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
   match t {
-    // An inline range type is its underlying scalar; the check sits in the `CvRangeCheck` nodes.
-    case TRefined(u, _, _, _) -> primOf(c, u, what)
     case TPrim(k) -> match k {
       case TPInt -> Some(value = k)
       case TPLong -> Some(value = k)
@@ -4170,6 +4175,26 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   }
   match convBuiltin(name) {
     case None -> {
+      // The method's result has the type its name says; a node typed otherwise (`id.toLong()` over a `Long`-backed distinct type, which the
+      // builder types from its context) would leave a value of another JVM type than the node claims.
+      val wanted: Option[JvmType] = if Str.endsWith(name, ".toLong") {
+        Some(value = JLong)
+      } else if Str.endsWith(name, ".toDouble") {
+        Some(value = JDouble)
+      } else if Str.endsWith(name, ".toFloat") {
+        Some(value = JFloat)
+      } else if Str.endsWith(name, ".toInt") {
+        Some(value = JInt)
+      } else {
+        None
+      }
+      match (wanted, jvmTyOf(c.env, resTy)) {
+        case (Some(w), Some(have)) -> if typeDescriptor(w) != typeDescriptor(have) {
+          fail(c, "builtin " + name + " typed " + showTy(c.env, resTy))
+          return
+        }
+        case _ -> ()
+      }
       if vals.count == 1 and lowerNumericConversion(c, name, vals[0]) {
         return
       }
@@ -4320,12 +4345,39 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     case _ -> ()
   }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
+  // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
+  // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
+  for v in vals {
+    if not stackMatchesNode(c, v) {
+      fail(c, "an operand whose type " + showTy(c.env, v.ty) + " is not the value it yields")
+      return
+    }
+  }
   lowerExpr(c, vals[0])
   lowerExpr(c, vals[1])
   if compare {
     lowerCompare(c, k, op)
   } else {
     lowerArithOp(c, k, op)
+  }
+}
+
+/// Whether the value `e` leaves on the stack has the JVM type its node says: an unwrap of a distinct type yields the wrapper's `$value()`,
+/// the type of its underlying value, and an unrefine moves no bits.
+func stackMatchesNode(c: in LCtx, e: in TExpr): Bool {
+  match e.kind {
+    case XConvert(CvUnwrapDistinct(sym), _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> match jvmTyOf(c.env, e.ty) {
+        case Some(want) -> typeDescriptor(want) == typeDescriptor(d.under)
+        case None -> true
+      }
+      case None -> true
+    }
+    case XConvert(CvUnrefine, inner) -> match (jvmTyOf(c.env, e.ty), jvmTyOf(c.env, inner.ty)) {
+      case (Some(want), Some(have)) -> typeDescriptor(want) == typeDescriptor(have) and stackMatchesNode(c, inner)
+      case _ -> true
+    }
+    case _ -> true
   }
 }
 
@@ -6647,7 +6699,18 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     // An inline range type is its underlying scalar: the unrefine moves no bits.  A named distinct type is a wrapper class
     // on the JVM (`LDistinctType`), so its wrap and unwrap stay on the AST path.
     case CvRangeCheck -> lowerRangeCheck(c, e, inner)
-    case CvUnrefine -> lowerExpr(c, inner)
+    // An unrefine moves no bits: the node and its operand must be the same JVM type, else the builder typed the node at a type the
+    // operand's value does not have (`id.toLong() == 7` over a `Long`-backed distinct type), and the AST path keeps the function.
+    case CvUnrefine -> {
+      match (exprJvmTy(c, inner), jvmTyOf(c.env, e.ty)) {
+        case (Some(have), Some(want)) -> if typeDescriptor(have) != typeDescriptor(want) {
+          fail(c, "an unrefine from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
+          return
+        }
+        case _ -> ()
+      }
+      lowerExpr(c, inner)
+    }
     case CvReinterpret -> lowerExpr(c, inner)
     case CvWrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
       case Some(d) -> {
@@ -6658,6 +6721,13 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     case CvUnwrapDistinct(sym) -> match distinctRepOf(c.env, sym) {
       case Some(d) -> {
+        match jvmTyOf(c.env, e.ty) {
+          case Some(want) -> if typeDescriptor(want) != typeDescriptor(d.under) {
+            fail(c, "an unwrap of " + showTy(c.env, inner.ty) + " at " + showTy(c.env, e.ty))
+            return
+          }
+          case None -> ()
+        }
         lowerExpr(c, inner)
         emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
       }

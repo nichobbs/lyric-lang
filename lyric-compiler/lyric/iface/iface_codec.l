@@ -30,8 +30,9 @@ pub val ifaceMagic2: Int = 82
 pub val ifaceMagic3: Int = 73
 
 /// The format version this compiler writes.  Version 9 adds, for each function, its verification
-/// level, proof status and contract clauses (docs/70 §9.2, §10.3, D1180).
-pub val ifaceFormatVersion: Int = 9
+/// level, proof status and contract clauses (docs/70 §9.2, §10.3, D1180).  Version 10 adds, for
+/// each declaration, the attributes of `IfAttrs` (D1171).
+pub val ifaceFormatVersion: Int = 10
 
 /// The oldest version a reader accepts.  Version 8 has no per-function level, proof status or
 /// contracts; a function read from it is `@runtime_checked` with no recorded contract, so an
