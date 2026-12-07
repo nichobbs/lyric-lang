@@ -1130,18 +1130,8 @@ func libAndApp(appSrc: in String): LibApp {
   LibApp(pbs = pbs, interner = interner)
 }
 
-test "a generic of a package the bundle does not hold is specialised from its carried body (docs/70 section 9.4)" {
-  val both = libAndApp("package App\nimport Lib\nfunc main(): Int = ident(1)\n")
-  val lib = both.pbs[0]
-  val appOnly: List[PackageBuild] = newList()
-  appOnly.add(both.pbs[1])
-  val interner = both.interner
-  // Without a provider the call stays generic and is counted.
-  val plain = monoBundle(interner, appOnly)
-  assertEqualInt(plain.instances.count, 0, "no instance without the declaration")
-  assertTrue(plain.unresolved.containsKey("generic callee without a declaration"), "the call is counted unresolved")
-  // With one that answers from the dependency's own build, the instance is made, and its body is the carried one.
-  val provide = { sym: SymbolId ->
+func providerFrom(lib: in PackageBuild): (SymbolId) -> Option[CarriedBody] {
+  { sym: SymbolId ->
     val none: Option[CarriedBody] = None
     var found: Option[CarriedBody] = none
     for f in lib.pkg.funcs {
@@ -1151,9 +1141,44 @@ test "a generic of a package the bundle does not hold is specialised from its ca
     }
     found
   }
-  val r = monoBundleCarried(interner, appOnly, false, newMap(), provide)
+}
+
+test "a generic of a package the bundle does not hold is specialised from its carried body (docs/70 section 9.4)" {
+  val both = libAndApp("package App\nimport Lib\nfunc main(): Int = ident(1)\n")
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val interner = both.interner
+  // Without a provider the call stays generic and is counted.
+  val plain = monoBundle(interner, appOnly)
+  assertEqualInt(plain.instances.count, 0, "no instance without the declaration")
+  assertTrue(plain.unresolved.containsKey("generic callee without a declaration"), "the call is counted unresolved")
+  // With one that answers from the dependency's own build, the instance is made, and its body is the carried one.
+  val r = monoBundleCarried(interner, appOnly, false, newMap(), providerFrom(both.pbs[0]))
   assertEqualInt(r.instances.count, 1, "ident at Int")
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
   val v = verifyMonoBundle(r)
   assertEqualInt(v.failures.count, 0, "the output verifies")
+}
+
+test "a carried generic that calls another carried generic instantiates both, and the instances live in the consumer (D1211)" {
+  val both = libAndApp("package App\nimport Lib\nfunc main(): Int {\n  val p = twice(2)\n  1\n}\n")
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, true, newMap(), providerFrom(both.pbs[0]))
+  assertEqualInt(r.instances.count, 2, "twice at Int and, inside it, ident at Int")
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
+  val placed = instancesByPackage(r)
+  assertEqualInt(placedCount(placed, "App"), 1, "the instance of the generic main calls is in App, the consumer")
+}
+
+test "a provider is asked once for a generic it has no body for" {
+  val both = libAndApp("package App\nimport Lib\nfunc a(): Int = ident(1)\nfunc b(): Int = ident(2)\n")
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val asked: List[Int] = newList()
+  val provide = { sym: SymbolId -> asked.add(sym.id); val none: Option[CarriedBody] = None; none }
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), provide)
+  assertEqualInt(r.instances.count, 0, "no instance")
+  assertEqualInt(asked.count, 1, "asked once for ident")
 }

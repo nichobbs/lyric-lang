@@ -125,6 +125,7 @@ func newMCtx(interner: in DefPathInterner, pkgs: in List[PackageBuild], function
       }
     }
     for f in pb.pkg.funcs {
+      c.fnPkg.add(f.sym.id, pb.pkg.name)
       if not c.decls.containsKey(f.sym.id) {
         c.decls.add(f.sym.id, f)
       }
@@ -699,7 +700,8 @@ func monoBundleCore(
     unresolved = c.unresolved,
     tainted = c.tainted,
     implMethodInsts = c.outImplMethods,
-    showRequests = c.showRequests
+    showRequests = c.showRequests,
+    carriedHome = c.carriedHome
   )
 }
 
@@ -709,9 +711,14 @@ pub record PlacedInstances {
   symbols: List[TSymEntry]
 }
 
-/// The package of `r.pkgs` that declares the generic `origin`: the one whose DefPath names, symbols or functions hold its id.
+/// The package of `r.pkgs` that declares the generic `origin` (for one that came from a carried body, the consumer that first
+/// called it, D1211): the one whose DefPath names, symbols or functions hold its id.
 /// The instances package (the last) is never a home.  `""` when no package declares it.
 func homePackageOf(r: in MonoResult, origin: in SymbolId): String {
+  match mapGet(r.carriedHome, origin.id) {
+    case Some(h) -> return h
+    case None -> ()
+  }
   var i = 0
   while i < r.pkgs.count {
     val pb = r.pkgs[i]

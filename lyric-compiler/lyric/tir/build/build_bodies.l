@@ -16,6 +16,7 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.Tir
 import Lyric.Iface
+import Lyric.Tir.Walk
 
 /// What `buildPackageBodies` made: the bodies by the function's DefPath key, and how many generic
 /// functions the package exports and how many of them have one (the census of docs/70 phase 5b).
@@ -28,6 +29,45 @@ pub record PackageBodies {
 /// The body of every generic function of `file` that crosses the package boundary (`pub` or `internal`)
 /// and has a body of its own.
 pub func buildPackageBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): PackageBodies {
+  buildBodiesWhere(
+    ctx,
+    tbl,
+    file,
+    { decl: FunctionDecl, it: Item, key: String -> isSome(decl.generics) and isSome(it.visibility) }
+  )
+}
+
+/// The body of each private generic function of `file` whose DefPath key is in `keys` (the private
+/// helpers a carried body reaches, docs/70 §9.4).
+pub func buildHiddenBodies(
+  ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile, keys: in Map[String, Bool]
+): Map[String, IfBody] {
+  buildBodiesWhere(ctx, tbl, file, { decl: FunctionDecl, it: Item, key: String -> isSome(decl.generics) and keys.containsKey(key) }).bodies
+}
+
+/// The DefPath keys of the functions `b` calls directly.
+pub func calleeKeysOfBody(tbl: in SymbolTable, b: in TExpr): List[String] {
+  val acc: List[String] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XCall(Direct(s, _), _) -> match defPathKeyOf(tbl.interner, s) { case Some(k) -> acc.add(k); case None -> () }
+        case _ -> ()
+      }
+      None
+    },
+    { e: TExpr -> e }
+  )
+  val _ = walkExpr(w, b)
+  acc
+}
+
+func buildBodiesWhere(
+  ctx: in TyConvCtx,
+  tbl: in SymbolTable,
+  file: in SourceFile,
+  want: in (FunctionDecl, Item, String) -> Bool,
+): PackageBodies {
   val acc: Map[String, IfBody] = newMap()
   val counter: List[Int] = newList()
   counter.add(firstSynthNodeId())
@@ -36,33 +76,39 @@ pub func buildPackageBodies(ctx: in TyConvCtx, tbl: in SymbolTable, file: in Sou
   var exported = 0
   for it in file.items {
     match it.kind {
-      case IFunc(decl) -> if isSome(decl.generics) and isSome(decl.body) and isSome(it.visibility) and not hasExternTargetAnnotation(decl.annotations) {
-        exported = exported + 1
-        val env = newBuildEnvSharing(ctx, counter)
-        match buildFnDecl(env, decl, tbl) {
-          case Some(fd) -> match fd.body {
-            case Some(b) -> match defPathKeyOf(tbl.interner, fd.sym) {
-              case Some(key) -> {
-                val locals: List[Int] = newList()
-                for p in fd.params {
-                  locals.add(p.local.id.id)
-                }
-                val entries: List[TSymEntry] = newList()
-                for sk in mapKeys(env.syms) {
-                  match mapGet(env.syms, sk) {
-                    case Some(en) -> entries.add(en)
-                    case None -> ()
+      case IFunc(decl) -> if isSome(decl.body) and not hasExternTargetAnnotation(decl.annotations) {
+        val fkey = match symTableFuncSymOfIn(tbl, ctx.curPkg[0], decl) {
+          case Some(s) -> match defPathKeyOf(tbl.interner, s) { case Some(k) -> k; case None -> "" }
+          case None -> ""
+        }
+        if want(decl, it, fkey) {
+          exported = exported + 1
+          val env = newBuildEnvSharing(ctx, counter)
+          match buildFnDecl(env, decl, tbl) {
+            case Some(fd) -> match fd.body {
+              case Some(b) -> match defPathKeyOf(tbl.interner, fd.sym) {
+                case Some(key) -> {
+                  val locals: List[Int] = newList()
+                  for p in fd.params {
+                    locals.add(p.local.id.id)
+                  }
+                  val entries: List[TSymEntry] = newList()
+                  for sk in mapKeys(env.syms) {
+                    match mapGet(env.syms, sk) {
+                      case Some(en) -> entries.add(en)
+                      case None -> ()
+                    }
+                  }
+                  if not acc.containsKey(key) {
+                    acc.add(key, IfBody(paramLocals = locals, body = b, entries = entries))
                   }
                 }
-                if not acc.containsKey(key) {
-                  acc.add(key, IfBody(paramLocals = locals, body = b, entries = entries))
-                }
+                case None -> ()
               }
               case None -> ()
             }
             case None -> ()
           }
-          case None -> ()
         }
       }
       case _ -> ()
