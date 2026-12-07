@@ -3596,6 +3596,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
       }
     }
+    // The same bits at the other signedness: unsigned values are signed slots (D1201), so it is the identity.
+    case CvReinterpret -> lowerExpr(c, inner)
     // `T.from(x)`: the static factory of the distinct or range type (a range violation throws there).
     case CvWrapDistinct(sym) -> {
       val d = match distinctOfSym(c, sym, "a wrap") { case Some(d) -> d; case None -> return }
