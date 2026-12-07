@@ -1187,7 +1187,7 @@ test "a provider is asked once for a generic it has no body for" {
   assertEqualInt(asked.count, 1, "asked once for ident")
 }
 
-test "a member of a generic record of a restored package is specialised from its carried body, the record from its entries (D1230)" {
+test "a member of a generic record of a restored package is specialised from its carried body, the record from its entries (D1232)" {
   val both = libAndAppOf(
     "package Lib\npub record Box[T] {\n  v: T\n  func get(self: in Box[T]): T { self.v }\n}\n",
     "package App\nimport Lib\nfunc fetch(b: in Box[Int]): Int { b.get() }\n"
