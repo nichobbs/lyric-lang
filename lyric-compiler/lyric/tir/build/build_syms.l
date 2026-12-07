@@ -148,7 +148,7 @@ func noteFuncSymN(
         mutable = false
       )
     )
-    case Err(_) -> ()
+    case Err(msg) -> env.errors.add(msg)
   }
 }
 
