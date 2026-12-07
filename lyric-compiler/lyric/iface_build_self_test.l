@@ -478,3 +478,80 @@ test "the private functions a carried body reaches are hidden exports (docs/70 s
     case _ -> assertTrue(false, "the interface builds")
   }
 }
+
+func hiddenKinds(src: in String): Map[String, Bool] {
+  val seen: Map[String, Bool] = newMap()
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(i) -> {
+        for d in i.decls {
+          if ifVisCode(d.vis) == ifVisCode(IfHidden) {
+            seen.add(defPathKey(d.path), isSome(d.body))
+          }
+        }
+      }
+      case Err(e) -> assertTrue(false, "decode: " + e)
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+  seen
+}
+
+func hiddenWithPrefix(seen: in Map[String, Bool], prefix: in String): Option[Bool] {
+  var res: Option[Bool] = None
+  for k in mapKeys(seen) {
+    if Str.startsWith(k, prefix) {
+      res = mapGet(seen, k)
+    }
+  }
+  res
+}
+
+test "a private helper used as a value is a hidden export (D1225)" {
+  val src = "package P\n\nfunc plainHelper(n: in Int): Int {\n  n + 1\n}\n\npub func viaValue[T](a: in T): T {\n  val f = plainHelper\n  val k = f(1)\n  a\n}\n"
+  match hiddenWithPrefix(hiddenKinds(src), "P::plainHelper(") {
+    case Some(carriesBody) -> assertFalse(carriesBody, "the plain helper is hidden with its signature only")
+    case None -> assertTrue(false, "the helper used as a value is hidden")
+  }
+}
+
+test "a hidden generic reached only through another hidden generic carries its body (D1225)" {
+  val src = "package P\n\nfunc inner[T](a: in T): T {\n  a\n}\n\nfunc outer[T](a: in T): T {\n  inner(a)\n}\n\npub func top[T](a: in T): T {\n  outer(a)\n}\n"
+  val seen = hiddenKinds(src)
+  match hiddenWithPrefix(seen, "P::outer(") {
+    case Some(carriesBody) -> assertTrue(carriesBody, "the first hidden generic carries its body")
+    case None -> assertTrue(false, "the first hidden generic is hidden")
+  }
+  match hiddenWithPrefix(seen, "P::inner(") {
+    case Some(carriesBody) -> assertTrue(carriesBody, "the second hidden generic carries its body")
+    case None -> assertTrue(false, "the second hidden generic is hidden")
+  }
+}
+
+test "a private protected type named by a public signature is a hidden declaration (D1225)" {
+  val src = "package P\n\nprotected type Gate {\n  var n: Int = 0\n  func bump() {\n    n = n + 1\n  }\n}\n\npub func use(g: in Gate): Int {\n  1\n}\n"
+  val seen = hiddenKinds(src)
+  var found = false
+  for k in mapKeys(seen) {
+    if Str.startsWith(k, "P::Gate") {
+      found = true
+    }
+  }
+  assertTrue(found, "the protected type is hidden, not absent")
+}
+
+test "a chain of private callees deeper than the cap is T0223, never a silent truncation (D1225)" {
+  val sb: List[String] = newList()
+  sb.add("package P\n\n")
+  var i = 0
+  while i < 70 {
+    val callee = if i == 69 then "a" else "h" + toString(i + 1) + "(a)"
+    sb.add("func h" + toString(i) + "[T](a: in T): T {\n  " + callee + "\n}\n\n")
+    i = i + 1
+  }
+  sb.add("pub func top[T](a: in T): T {\n  h0(a)\n}\n")
+  match buildIfaceOutcome(checked(Str.joinList("", sb)), newList(), targets()) {
+    case IOUnrecordable(rs) -> assertTrue(rs[0].contains("chain deeper"), "the reason names the chain")
+    case _ -> assertTrue(false, "the chain is refused")
+  }
+}
