@@ -197,6 +197,8 @@ for mode in ast tir; do
     exit 1
   }
 done
+# Generic records of the build: the closed instance as a type, construction and a field read at `Int`, `String` and `UInt` (D1206).
+check_fixture generic_records "5 of 5" '4\nx\n1\n3000000000\nexit 0\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).

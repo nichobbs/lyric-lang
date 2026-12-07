@@ -38445,7 +38445,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                     } else {
                       match genericUnionLayoutMsil(cctx, className) {
                         case Some(g) -> TirLower.ExGenericUnion(layout = g)
-                        case None -> if isExternUnionMsil(cctx, className) {
+                        case None -> match genericRecordLayoutMsil(cctx, className) {
+                          case Some(g) -> TirLower.ExGenericRecord(layout = g)
+                          case None -> if isExternUnionMsil(cctx, className) {
                           TirLower.ExUnion(className = className)
                         } else {
                           // A module-level `val`: an inlined literal, or a static field of the package's class.
@@ -38475,6 +38477,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                               }
                             }
                           }
+                        }
                         }
                       }
                     }
@@ -38575,6 +38578,24 @@ func classPackageMsil(fqn: in String): String {
 /// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
 /// by name, registered in `genericTypeArity`), or of the standard library (a generic type of another assembly reached
 /// through its TypeRef, registered with `caseTypeParamCount` on its cases).
+/// A generic record declared in the build as the lowering needs it: the record's arity and the declared field names and open field
+/// types the AST lowering registered (its constructor parameters).  A record of another assembly has no registered constructor
+/// parameters here and is not one.
+func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLower.TirGenericRecord] {
+  val arity = match mapGet(cctx.genericTypeArity, className) { case Some(n) -> n; case None -> return None }
+  val params = match mapGet(cctx.genericCtorParams, className) { case Some(p) -> p; case None -> return None }
+  val names: List[String] = newList()
+  var i = 0
+  while i < params.count {
+    match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(i)) {
+      case Some(n) -> names.add(n)
+      case None -> return None
+    }
+    i = i + 1
+  }
+  Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
+}
+
 func genericUnionLayoutMsil(cctx: in CodegenCtx, unionFqn: in String): Option[TirLower.TirGenericUnion] {
   match mapGet(unionCaseIndexMsil(cctx), unionFqn) {
     case None -> None
