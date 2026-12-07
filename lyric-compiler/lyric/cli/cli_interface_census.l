@@ -60,7 +60,7 @@ func isIdentChar(ch: in String): Bool {
 // System.DateTime` and `extern type FileTime = System.DateTime`); a type of the interface says only
 // the host, so the item builder picks one of the names.  Every name denotes the same type, so the
 // comparison renames each alias of a host to the smallest of them.
-func externAliases(shapes: in List[String]): Map[String, String] {
+pub func externAliases(shapes: in List[String]): Map[String, String] {
   val byHost: Map[String, String] = newMap()
   val named: List[List[String]] = newList()
   for s in shapes {
@@ -99,7 +99,7 @@ func externAliases(shapes: in List[String]): Map[String, String] {
   res
 }
 
-func renameAliases(shape: in String, aliases: in Map[String, String]): String {
+pub func renameAliases(shape: in String, aliases: in Map[String, String]): String {
   var res = ""
   var run = ""
   var i = 0
