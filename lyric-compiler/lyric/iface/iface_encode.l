@@ -280,16 +280,31 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
   }
 }
 
+// The bits of the attribute flags byte (docs/70 section 5): all eight are taken, so a ninth attribute needs a
+// second byte and a format version.
+val attrFlagRef: Int = 1
+val attrFlagForeign: Int = 2
+val attrFlagSendable: Int = 4
+val attrFlagIo: Int = 8
+val attrFlagInBody: Int = 16
+val attrFlagClrQuoted: Int = 32
+val attrFlagArityAppended: Int = 64
+val attrFlagEntry: Int = 128
+
+func flagBit(on: in Bool, bit: in Int): Int {
+  if on { bit } else { 0 }
+}
+
 func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
   putU(w, a.position)
   putU(
     w,
-    (if a.isRef { 1 } else { 0 }) + (if a.isForeign { 2 } else { 0 }) + (if a.sendable { 4 } else { 0 }) +
-      (if a.isIo { 8 } else { 0 }) +
-      (if a.inBody { 16 } else { 0 }) +
-      (if a.clrQuoted { 32 } else { 0 }) +
-      (if a.arityAppended { 64 } else { 0 }) +
-      (if a.isEntry { 128 } else { 0 })
+    flagBit(a.isRef, attrFlagRef) + flagBit(a.isForeign, attrFlagForeign) + flagBit(a.sendable, attrFlagSendable) +
+      flagBit(a.isIo, attrFlagIo) +
+      flagBit(a.inBody, attrFlagInBody) +
+      flagBit(a.clrQuoted, attrFlagClrQuoted) +
+      flagBit(a.arityAppended, attrFlagArityAppended) +
+      flagBit(a.isEntry, attrFlagEntry)
   )
   putStrList(w, a.derives)
   putStr(w, a.externTarget)
@@ -312,18 +327,18 @@ func readAttrs(r: in IfaceReader): IfAttrs {
   IfAttrs(
     carried = true,
     position = position,
-    isRef = flags.and(1) != 0,
-    isForeign = flags.and(2) != 0,
+    isRef = flags.and(attrFlagRef) != 0,
+    isForeign = flags.and(attrFlagForeign) != 0,
     derives = derives,
-    sendable = flags.and(4) != 0,
-    isIo = flags.and(8) != 0,
-    inBody = flags.and(16) != 0,
-    isEntry = flags.and(128) != 0,
+    sendable = flags.and(attrFlagSendable) != 0,
+    isIo = flags.and(attrFlagIo) != 0,
+    inBody = flags.and(attrFlagInBody) != 0,
+    isEntry = flags.and(attrFlagEntry) != 0,
     externTarget = externTarget,
     externHint = externHint,
     declName = declName,
-    clrQuoted = flags.and(32) != 0,
-    arityAppended = flags.and(64) != 0,
+    clrQuoted = flags.and(attrFlagClrQuoted) != 0,
+    arityAppended = flags.and(attrFlagArityAppended) != 0,
     symbol = symbol
   )
 }
