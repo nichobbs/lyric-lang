@@ -114,6 +114,8 @@ check_fixture maps "5 of 5" '3\n10\n30\n-1\n2001\nseveneight\n'
 check_fixture shadows "6 of 6" '2\n1\n205\n'
 # What stays on the AST path (D949, D981).
 check_fallbacks collfallbacks '11\n2\n-1\n23\n42\n42\nx3\n4\n200\nhigh\n12\n1\n1\n' "its descriptor differs"
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215).
+check_fixture arrayagg "9 of 9" '1\n1\n1\n1\n'
 # Compound assignment to a `List` element and `indexOf`/`lastIndexOf` (D1115).
 check_fixture listops "9 of 9" '36\n2\n-1\n2\nab!c\n2.5\n5000000017\n223\n'
 # Host calls taking and returning a `byte[]` (D1116).
@@ -226,6 +228,8 @@ check_fixture kinds "3 of 3" 'get\n'
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
 check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
+# `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
+check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
 check_fixture generics_nested "4 of 4" '7\nx\n'
 # A record with a value type argument and an `array[N, T]` field: the array is converted at the ArrayList field, the instance is named `first__V3__Int` (D1199).
@@ -241,8 +245,12 @@ diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
+# The covariant and Never-function conversions are the same value on the JVM (D1198).
+check_fixture convs "8 of 8" 'hello 3\nhello 4\nerr bad\nnot called\n'
 # An instance of a generic function at an array type is found under the AST lowering's `ArrV2_Int` spelling (D1150).
 check_fixture arrayinst "3 of 3" '1\n'
+# A pattern binding of type `Never` (`Err(..)?` or `None?` as a statement, a tuple element) reads nothing (D1196).
+check_fixture neverbind "7 of 7" 'err stopped\nok 1\nerr discarded\nok 2\nerr tuple\nok 5\nnone\nsome 3\n'
 # An instance of a generic function at extern types is found under the alias the program declares (D1098).
 check_fixture externinst "3 of 3" '0\n'
 # A copy of a record with an `array[N, String]` field copies the array and shares a `List` field (D1197).

@@ -970,6 +970,10 @@ func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): M
 }
 
 // ── Hidden exports (docs/70 §9.4) ────────────────────────────────────────────
+/// The deepest chain of private callees (a carried body reaches a private function whose body reaches
+/// another) the closure follows before it reports T0223 rather than truncate silently.
+pub val hiddenExportRounds: Int = 64
+
 // The private functions a carried body reaches, transitively through the bodies that are carried: each is
 // a declaration of the interface with hidden visibility, and a generic one carries its own body (a consumer
 // specialises it like a `pub` generic).  A non-generic one has its signature only: the library's binary
@@ -1009,7 +1013,7 @@ func addHiddenExports(
     }
   }
   var rounds = 0
-  while frontier.count > 0 and rounds < 64 {
+  while frontier.count > 0 and rounds < hiddenExportRounds {
     rounds = rounds + 1
     val fresh: Map[String, Bool] = newMap()
     for k in frontier {
@@ -1036,6 +1040,13 @@ func addHiddenExports(
       }
     }
     frontier = next
+  }
+  if frontier.count > 0 {
+    buildFail(
+      bc,
+      pkg + ": the private functions carried bodies reach chain deeper than " + toString(hiddenExportRounds) +
+        " levels, so their hidden exports cannot all be recorded"
+    )
   }
   for k in mapKeys(hidden) {
     match mapGet(priv, k) {
@@ -1085,6 +1096,9 @@ pub func buildIface(
     buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
   )
   val hidden = addHiddenExports(bc, res, file, decls, bodies, fileLevel)
+  if bc.errs.count > 0 {
+    return Err(error = bc.errs)
+  }
   for hk in mapKeys(hidden) {
     match mapGet(hidden, hk) {
       case Some(hb) -> bodies.add(hk, hb)
