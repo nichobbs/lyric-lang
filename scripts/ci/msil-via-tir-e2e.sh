@@ -171,8 +171,8 @@ check_fixture options "11 of 11" '5\n0\n3\n0\nn3\nnone\nok 3\nerr bad x\nerr bad
 check_fixture propagate_operand "4 of 4" '14\nbad x\nexit 0\n'
 # A `?` in an interpolation part and in an element assignment behind other operands (D1169).
 check_fixture propagate_operand_nested "5 of 5" 'sum=7/7\nbad x\n11\nbad x\nexit 0\n'
-# The checked narrowing `.toChar()` on `Int`, `Long`, `Double` and `Byte`; the surrogate faults (D-progress-1006).
-check_fixture tochar "5 of 5" 'A\nB\nC\nD\n55295\nexit 134\n'
+# The checked narrowing `.toChar()` on `Int`, `Long`, `Double`, `Float` and `Byte`, and `String.codeUnitAt`; the surrogate faults (D-progress-1006).
+check_fixture tochar "7 of 7" 'A\nB\nC\nD\n55295\nE\n233\nexit 134\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
