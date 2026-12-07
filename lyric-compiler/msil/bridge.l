@@ -150,7 +150,10 @@ func msilBundleTir(
   // A generic `toString` at a structured type needs the renderer the checker wrote for it (D1093): before the passes.
   val shown = pipeShowHelpersTir(interner, allBuilds)
   val prop = pipePropagateTir(interner, shown.builds).pkgs
-  val propagated0 = if prop.count == shown.builds.count { prop } else { shown.builds }
+  val propagated1 = if prop.count == shown.builds.count { prop } else { shown.builds }
+  // A loop's `invariant:` clauses become asserts at the head of the body and after a loop that ends normally (D510); the
+  // checks are not gated by the contracts policy (#7645), as the AST elaborator's are not.
+  val propagated0 = pipeLoopsTir(propagated1)
   // `requires:` and `ensures:` become asserts in the body (docs/70 section 7.2, D977), as the AST lowering's elaborator makes
   // them; `contracts` is the build's policy (a release profile turns the clauses off).
   val elaborated = pipeContractsTir(interner, propagated0, contracts)

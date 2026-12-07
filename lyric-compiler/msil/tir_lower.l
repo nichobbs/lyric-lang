@@ -2172,6 +2172,13 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     lowerExpr(c, vals[0])
     return
   }
+  // `s.codeUnitAt(i)`: the raw UTF-16 code unit as an `Int`, surrogates included; `get_Chars` already yields an `int32`.
+  if name == "String.codeUnitAt" and vals.count == 2 and c.env.tokens.stringGetChars != 0 {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MCallvirt(methodToken = c.env.tokens.stringGetChars))
+    return
+  }
   if vals.count == 1 and Str.endsWith(name, ".toChar") {
     lowerExpr(c, vals[0])
     lowerToChar(c, Str.substring(name, 0, name.length - 7))

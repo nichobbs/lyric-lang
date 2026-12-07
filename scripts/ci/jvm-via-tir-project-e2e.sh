@@ -39,4 +39,10 @@ if grep -E '^  fallback:|^  bundled fallback: XLib:' "$work/census.txt"; then
   echo "::error::a project package has a TIR fallback"
   exit 1
 fi
+# A call of another package's generic function links the specialisation the AST lowering emitted in the calling package (D1210).
+if grep -q 'does not know' "$work/census.txt"; then
+  echo "::error::a call of a generic function of another package found no callee"
+  grep 'does not know' "$work/census.txt"
+  exit 1
+fi
 echo "jvm via-TIR project e2e: ok"
