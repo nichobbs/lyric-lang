@@ -428,11 +428,27 @@ test "a function of a runtime-checked package used as a value is refused like a 
 }
 
 test "an axiom or pure function of another package may be used as a value (D1179)" {
-  val bytes = builtBytes("package Lib\n\n@axiom\npub func trusted(a: Int): Int {\n  a\n}\n\n@pure\npub func twice(a: Int): Int {\n  a + a\n}\n")
+  val bytes = builtBytes(
+    "package Lib\n\n@axiom\npub func trusted(a: Int): Int {\n  a\n}\n\n@pure\npub func twice(a: Int): Int {\n  a + a\n}\n"
+  )
   val it = newDefPathInterner()
   val funcs: List[TFnDecl] = newList()
   funcs.add(globalOf(it, "f(Int)", keyWithPrefix(bytes, "Lib::trusted("), atPos(0, 4, 3)))
   funcs.add(globalOf(it, "g(Int)", keyWithPrefix(bytes, "Lib::twice("), atPos(0, 8, 3)))
   val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
   assertEqualInt(countCode(diags, "V0002"), 0, "both are callable from a proof-required function")
+}
+
+test "callerKeyOf names a dotted function as a method of its type (D1178)" {
+  val pr = parse("package U\n\nrecord Box {\n  n: Int\n}\n\nfunc Box.get(self: in Box): Int {\n  self.n\n}\n")
+  var key = ""
+  for it in pr.file.items {
+    match it.kind {
+      case IFunc(fn) -> {
+        key = callerKeyOf("U", fn)
+      }
+      case _ -> ()
+    }
+  }
+  assertTrue(key.startsWith("U::Box::get("), "a method of Box, not a function named Box.get: " + key)
 }
