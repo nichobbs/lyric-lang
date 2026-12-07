@@ -241,6 +241,8 @@ diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
+# The covariant and Never-function conversions are the same value on the JVM (D1198).
+check_fixture convs "8 of 8" 'hello 3\nhello 4\nerr bad\nnot called\n'
 # An instance of a generic function at an array type is found under the AST lowering's `ArrV2_Int` spelling (D1150).
 check_fixture arrayinst "3 of 3" '1\n'
 # A pattern binding of type `Never` (`Err(..)?` or `None?` as a statement, a tuple element) reads nothing (D1196).
