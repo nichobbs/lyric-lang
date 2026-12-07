@@ -3483,7 +3483,8 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
   stampErrorPositions(env, errorsBefore, e.span)
   match built {
     case Some(t) -> {
-      if env.ctx.tbl.arrayCopySites.containsKey(recordCopySiteKey(e.span)) {
+      val copyKey = recordCopySiteKey(e.span)
+      if env.ctx.tbl.arrayCopySites.containsKey(copyKey) or env.ctx.tbl.arrayCopyGenericSites.containsKey(copyKey) {
         match t.ty {
           case TArray(_, _) -> return Some(value = TExpr(id = freshNodeId(env), ty = t.ty, span = t.span, kind = XArrayCopy(inner = t)))
           // A `buffer[T]` is shared by a copy (copy on write): a backend whose buffer is a handle needs the site (D1246), native's is
