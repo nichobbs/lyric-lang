@@ -17,6 +17,7 @@ import Lyric.Resolve.{renumberNodeIds}
 import Lyric.Symbols
 import Lyric.Iface
 import Lyric.IfaceBuild
+import Lyric.Tir
 import Lyric.Tir.Build as TirBuild
 import Lyric.TypeChecker
 
@@ -544,6 +545,7 @@ test "a chain of private callees deeper than the cap is T0223, never a silent tr
   val sb: List[String] = newList()
   sb.add("package P\n\n")
   var i = 0
+  // deeper than hiddenExportRounds (64), the closure's cap, with margin
   while i < 70 {
     val callee = if i == 69 then "a" else "h" + toString(i + 1) + "(a)"
     sb.add("func h" + toString(i) + "[T](a: in T): T {\n  " + callee + "\n}\n\n")
@@ -553,5 +555,205 @@ test "a chain of private callees deeper than the cap is T0223, never a silent tr
   match buildIfaceOutcome(checked(Str.joinList("", sb)), newList(), targets()) {
     case IOUnrecordable(rs) -> assertTrue(rs[0].contains("chain deeper"), "the reason names the chain")
     case _ -> assertTrue(false, "the chain is refused")
+  }
+}
+
+test "a method of a generic record carries its body, read with its receiver and owner parameters (D1226)" {
+  val src = "package P\n\npub record Box[T] {\n  value: T\n  func get(self: in Box[T]): T {\n    self.value\n  }\n  func pairWith[U](self: in Box[T], other: in U): (T, U) {\n    (self.value, other)\n  }\n}\n\npub protected type Cell[T] {\n  var item: T\n  func peek(): T {\n    item\n  }\n}\n"
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          var seen = 0
+          for d in i.decls {
+            val key = defPathKey(d.path)
+            val isMethod = Str.startsWith(key, "P::Box::get(") or Str.startsWith(key, "P::Box::pairWith(") or
+              Str.startsWith(key, "P::Cell::peek(")
+            if isMethod {
+              seen = seen + 1
+              match TirBuild.readCarriedBody(dep, cache, key, it) {
+                case Some(cb) -> {
+                  assertTrue(isSome(cb.fn.body), key + " has a body")
+                  val own = if Str.startsWith(key, "P::Box::pairWith(") then 1 else 0
+                  assertEqualInt(cb.fn.ownerParamCount, 1, key + " owner parameters")
+                  assertEqualInt(cb.fn.typeParams.count, 1 + own, key + " type parameters")
+                  assertTrue(cb.fn.params.count >= 1, key + " has its receiver")
+                  assertEqual(cb.fn.params[0].local.name, "self", key + " receiver name")
+                }
+                case None -> assertTrue(false, key + " has a readable body")
+              }
+            }
+          }
+          assertEqualInt(seen, 3, "the three methods are declared")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+test "a member of a generic impl carries its body, with the impl's target as its receiver (D1227)" {
+  val src = "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Box[T] {\n  value: T\n}\n\nimpl[T] Sized for Box[T] {\n  func size(self: in Box[T]): Int {\n    1\n  }\n}\n"
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          var seen = 0
+          for d in i.decls {
+            val key = defPathKey(d.path)
+            if ifKindCode(d.kind) == ifKindCode(IfKMethod) and Str.contains(key, "::size(") and Str.contains(key, "Sized") and not Str.startsWith(key, "P::Sized::") {
+              seen = seen + 1
+              match TirBuild.readCarriedBody(dep, cache, key, it) {
+                case Some(cb) -> {
+                  assertEqualInt(cb.fn.ownerParamCount, 1, "the impl's type parameter")
+                  assertEqualInt(cb.fn.typeParams.count, 1, "no parameters of its own")
+                  assertEqualInt(cb.fn.params.count, 1, "the receiver")
+                  assertEqual(cb.fn.params[0].local.name, "self", "receiver name")
+                }
+                case None -> assertTrue(false, key + " has a readable body")
+              }
+            }
+          }
+          assertEqualInt(seen, 1, "the impl member is declared")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+func entryKeysOf(src: in String, fnPrefix: in String): List[String] {
+  val keys: List[String] = newList()
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> {
+      val it = newDefPathInterner()
+      match decodeIface(b.bytes, it) {
+        case Ok(i) -> {
+          for d in i.decls {
+            if Str.startsWith(defPathKey(d.path), fnPrefix) {
+              match d.body {
+                case Some(body) -> {
+                  for en in body.entries {
+                    match defPathKeyOf(it, en.sym) {
+                      case Some(k) -> keys.add(k)
+                      case None -> ()
+                    }
+                  }
+                }
+                case None -> ()
+              }
+            }
+          }
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+  keys
+}
+
+test "a carried body's entries close over the types it names, their fields and the cases of their unions (D1228)" {
+  val src = "package P\n\npub record Leaf {\n  n: Int\n}\n\npub record Node {\n  leaf: Leaf\n}\n\npub union Shape {\n  case Circle(r: Int)\n  case Dot\n}\n\npub func total[T](a: in T, n: in Node): T {\n  a\n}\n\npub func shapes[T](a: in T, s: in Shape): T {\n  a\n}\n"
+  val totalKeys = entryKeysOf(src, "P::total(")
+  assertTrue(totalKeys.contains("P::Node"), "the record the body names")
+  assertTrue(totalKeys.contains("P::Leaf"), "the record its field names")
+  val shapeKeys = entryKeysOf(src, "P::shapes(")
+  assertTrue(shapeKeys.contains("P::Shape"), "the union the body names")
+  assertTrue(shapeKeys.contains("P::Shape::Circle"), "its payload case")
+  assertTrue(shapeKeys.contains("P::Shape::Dot"), "its nullary case")
+}
+
+test "a generic member of a non-generic impl is not carried: the interface declares no method for it (D1227)" {
+  val src = "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Plain {\n  n: Int\n}\n\nimpl Sized for Plain {\n  func size(self: in Plain): Int {\n    self.n\n  }\n}\n"
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(i) -> {
+        for d in i.decls {
+          if ifKindCode(d.kind) == ifKindCode(IfKMethod) and Str.contains(defPathKey(d.path), "Sized") and not Str.startsWith(defPathKey(d.path), "P::Sized::") {
+            assertFalse(isSome(d.body), "a member of a non-generic impl carries no body")
+          }
+        }
+      }
+      case Err(e) -> assertTrue(false, "decode: " + e)
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+test "a member's signature is renumbered to its own symbol: owner parameters first, then its own (D1226)" {
+  val src = "package P\n\npub record Box[T] {\n  value: T\n  func pairWith[U](self: in Box[T], other: in U): (T, U) {\n    (self.value, other)\n  }\n}\n"
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          var seen = 0
+          for d in i.decls {
+            val key = defPathKey(d.path)
+            if Str.startsWith(key, "P::Box::pairWith(") {
+              seen = seen + 1
+              match TirBuild.readCarriedBody(dep, cache, key, it) {
+                case Some(cb) -> {
+                  // every type parameter in the signature is owned by the member's own symbol
+                  for p in cb.fn.params {
+                    assertFalse(tyMentionsOtherOwner(p.local.ty, cb.fn.sym), key + " parameter " + p.local.name + " is renumbered")
+                  }
+                  assertFalse(tyMentionsOtherOwner(cb.fn.ret, cb.fn.sym), key + " result is renumbered")
+                  if Str.startsWith(key, "P::Box::pairWith(") {
+                    match cb.fn.params[1].local.ty {
+                      case TParam(o, idx) -> assertEqualInt(idx, 1, "the member's own parameter follows the owner's")
+                      case _ -> assertTrue(false, "other is a type parameter")
+                    }
+                  }
+                }
+                case None -> assertTrue(false, key + " is readable")
+              }
+            }
+          }
+          assertEqualInt(seen, 1, "the member is declared")
+        }
+        case Err(e) -> assertTrue(false, "decode: " + e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+func tyMentionsOtherOwner(t: in Ty, owner: in SymbolId): Bool {
+  match t {
+    case TParam(o, _) -> o.id != owner.id
+    case TNamed(_, args) -> {
+      for a in args {
+        if tyMentionsOtherOwner(a, owner) {
+          return true
+        }
+      }
+      false
+    }
+    case TTuple(xs) -> {
+      for x in xs {
+        if tyMentionsOtherOwner(x, owner) {
+          return true
+        }
+      }
+      false
+    }
+    case _ -> false
   }
 }
