@@ -632,14 +632,14 @@ func synthChecker(
   tps: in List[TTypeParam],
   it: in DefPathInterner
 ): CarriedChecker {
-  val generic = tps.count > 0
+  val isGen = tps.count > 0
   val targs: List[Ty] = newList()
   var q = 0
   while q < tps.count {
     targs.add(TParam(owner = typeSym, index = q))
     q = q + 1
   }
-  val ty: Ty = if generic { TNamed(sym = typeSym, args = targs) } else { used }
+  val ty: Ty = if isGen { TNamed(sym = typeSym, args = targs) } else { used }
   val pkg = keyPackage(typeKey)
   val simple = lastPathSegment(typeKey)
   val sym = internDefPathKey(it, pkg + "::__lyric_checked_" + simple + "(" + simple + ")")
@@ -681,7 +681,7 @@ func synthChecker(
     ty = None,
     mutable = false
   )
-  CarriedChecker(typeSym = typeSym, typePkg = pkg, fn = fn, decl = declared, isGeneric = generic)
+  CarriedChecker(typeSym = typeSym, typePkg = pkg, fn = fn, decl = declared, isGeneric = isGen)
 }
 
 func lastPathSegment(key: in String): String {
