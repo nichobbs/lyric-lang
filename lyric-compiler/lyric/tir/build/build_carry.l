@@ -298,20 +298,67 @@ pub func readCarriedBody(
             for t in tps {
               allTps.add(t)
             }
+            // The clauses the declaring package recorded (D1237): placed over this declaration's parameters, so an
+            // instance made from the body asserts them as one made in the declaring package would.  A function with
+            // clauses the interface could not record whole is not carried: a consumer would otherwise assert fewer
+            // clauses than the declaration states.
+            val pre: List[TExpr] = newList()
+            val post: List[TExpr] = newList()
+            val preTexts: List[String] = newList()
+            val postTexts: List[String] = newList()
+            val entries: List[TSymEntry] = newList()
+            for en in b.entries {
+              entries.add(en)
+            }
+            match d.contracts {
+              case Some(c) -> {
+                if not (c.complete and c.postComplete) or c.paramLocals.count != params.count {
+                  return None
+                }
+                val nextLocal: List[Int] = newList()
+                nextLocal.add(carriedClauseLocalBase())
+                val nextNode: List[Int] = newList()
+                nextNode.add(carriedClauseNodeBase())
+                for cl in c.pre {
+                  pre.add(placeClause(nextLocal, nextNode, params, cl.expr))
+                  preTexts.add(cl.text)
+                }
+                for cl in c.post {
+                  post.add(placeClause(nextLocal, nextNode, params, cl.expr))
+                  postTexts.add(cl.text)
+                }
+                val have: Map[Int, Bool] = newMap()
+                for en in entries {
+                  have.add(en.sym.id, true)
+                }
+                for en in c.entries {
+                  if not have.containsKey(en.sym.id) {
+                    have.add(en.sym.id, true)
+                    entries.add(en)
+                  }
+                }
+              }
+              case None -> ()
+            }
+            val isPub = ifVisCode(d.vis) == ifVisCode(IfPublic)
             val fn = TFnDecl(
               sym = sym,
               typeParams = allTps,
               params = params,
               ret = renumber(ret),
               isAsync = isAsync,
-              preconds = newList(),
-              postconds = newList(),
+              preconds = pre,
+              postconds = post,
               body = Some(value = b.body),
               span = noSourceSpan(),
               ownerParamCount = n,
-              isGenerator = isGenerator
+              isGenerator = isGenerator,
+              precondTexts = preTexts,
+              postcondTexts = postTexts,
+              isPublic = isPub,
+              requiresPublic = isPub
             )
-            return Some(value = CarriedBody(fn = fn, entries = b.entries))
+            return Some(value = CarriedBody(fn = fn, entries = entries))
           }
           case None -> return None
         }
@@ -434,4 +481,15 @@ pub func readCarriedBodyForConsumer(
       CarriedFound(body = cb)
     }
   }
+}
+
+/// Where the locals and nodes of a carried function's clauses are numbered from: above any local a body carries and below the
+/// ranges the contract pass (`Lyric.Tir.Contracts`) draws from, so they never meet one.  The monomorphiser numbers every node
+/// of an instance afresh.
+func carriedClauseLocalBase(): Int {
+  1400000000
+}
+
+func carriedClauseNodeBase(): Int {
+  600000000
 }

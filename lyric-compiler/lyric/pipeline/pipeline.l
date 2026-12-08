@@ -2643,13 +2643,31 @@ pub func pipeCarriedProvider(
   interner: in DefPathInterner,
   hiddenEmitted: in Bool,
   heldBack: in List[String],
+  contracts: in Bool = true,
+  releaseElided: in Bool = false,
 ): (SymbolId) -> Option[TirBuild.CarriedBody] {
   val cache = TirBuild.newIfaceCache()
+  val nextNode: List[Int] = newList()
+  nextNode.add(TirContracts.firstElaboratedNodeId())
   { sym: SymbolId ->
     val none: Option[TirBuild.CarriedBody] = None
     match defPathKeyOf(interner, sym) {
       case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
-        case TirBuild.CarriedFound(b) -> Some(value = b)
+        // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
+        // bundle's own generics (D1237): the instances `Tir.Mono` makes from it carry them.
+        case TirBuild.CarriedFound(b) -> Some(
+          value = TirBuild.CarriedBody(
+            fn = TirContracts.elaborateFnWith(
+              b.fn,
+              TirContracts.ownerNameOf(key),
+              contracts,
+              nextNode,
+              None,
+              releaseElided
+            ),
+            entries = b.entries
+          )
+        )
         case TirBuild.CarriedHeldBack(callee) -> {
           heldBack.add(key + " reaches " + callee)
           none

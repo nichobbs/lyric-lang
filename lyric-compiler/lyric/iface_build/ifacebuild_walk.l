@@ -1187,9 +1187,13 @@ pub func buildIfaceWithProofs(
   for d in decls {
     val full = withAttrs(withFuncExtras(d, contracts, ifVerifOf(fileLevel)), attrs, position)
     val withProof = match mapGet(proven, defPathKey(d.path)) { case Some(p) -> full.copy(proof = p); case None -> full }
+<<<<<<< HEAD
     withExtras.add(
       withProof.copy(body = mapGet(bodies, defPathKey(d.path)), invariants = mapGet(typeInvariants, defPathKey(d.path)))
     )
+=======
+    withExtras.add(withProof.copy(body = mapGet(bodies, defPathKey(d.path))))
+>>>>>>> origin/main
     position = position + 1
   }
   val anns: List[String] = newList()
