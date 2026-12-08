@@ -1223,7 +1223,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         case Some(el) -> Some(value = JArray(elem = el))
         case None -> None
       }
-    } else if hostClassOf(h.name) == "lyric/native/NativePtr" {
+    } else if hostClassOf(h.name) == "lyric/native/NativePtr" or h.name == "lyric.native.NativeUserdata" {
       // A `NativePtr[T]` is a `long` address on the JVM (D158).
       Some(value = JLong)
     } else {
@@ -6108,9 +6108,14 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           }
           var ai = 0
           val backs: List[ElemStoreBack] = newList()
+          val pins: List[Int] = newList()
           for a in args {
             match a {
               case TArgIn(v) -> {
+                if ai >= skip and lowerCallbackArg(c, sym, cl, ai - skip, v, pins) {
+                  ai = ai + 1
+                  continue
+                }
                 lowerExpr(c, v)
                 if ai >= skip {
                   match exprJvmTy(c, v) {
@@ -6155,6 +6160,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
+          // A closure passed as a userdata pointer was pinned for the call: it is released once the C function has returned.
+          for h in pins {
+            emitLoad(c, h, JLong)
+            emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "releaseIfKept", params = [JLong], ret = JVoid))
+          }
           adaptCallResult(c, e, cl.ret)
           if backs.count > 0 {
             match exprJvmTy(c, e) {
@@ -6184,6 +6194,88 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     )
     case Indirect(fv) -> lowerIndirectCall(c, e, fv, args)
     case Extern(m) -> lowerHostCall(c, e, m, args)
+  }
+}
+
+/// An argument of a call of a C binding that adapts a Lyric closure to C (D229, D1249), or `false` when `v` is none.  A closure converted to
+/// the callback type (`CvCallback`) is evaluated for its effects and replaced by the address of the upcall stub of the trampoline the
+/// binding has for that parameter, `__lyric_cbt_<binding>_<index>`, which is what the AST lowering's `__lyric_cb_fnptr` does: the trampoline is
+/// keyed by the callee and the argument index.  A closure passed as the userdata pointer (`CvClosureAsPointer`) is pinned in the handle table
+/// for the call (`keepIfClosure`) and its handle left in a temporary in `pins`, which the call releases.
+func lowerCallbackArg(
+  c: in LCtx, sym: in SymbolId, cl: in TirCallee, index: in Int, v: in TExpr, pins: in List[Int]
+): Bool {
+  match v.kind {
+    case XConvert(kind, inner) -> match kind {
+      case CvCallback -> {
+        if index >= cl.params.count or not isLongJvm(cl.params[index]) {
+          fail(
+            c,
+            "a callback argument where the binding takes " +
+              (if index < cl.params.count { typeDescriptor(cl.params[index]) } else { "nothing" })
+          )
+          return true
+        }
+        val name = match keyOfSym(c.env, sym) {
+          case Some(k) -> match tirTopLevelFn(k) {
+            case Some(n) -> n.name
+            case None -> {
+              fail(c, "a callback argument of a binding whose name is not a top-level function's")
+              return true
+            }
+          }
+          case None -> {
+            fail(c, "a callback argument of a binding with no name")
+            return true
+          }
+        }
+        lowerExpr(c, inner)
+        popValue(c, inner.ty)
+        markHelper(c, "Lyric/Lyric$Callbacks")
+        emit(
+          c,
+          LInvokestatic(
+            owner = cl.owner,
+            name = "__cbstub$__lyric_cbt_" + name + "_" + toString(index) + "$addr",
+            params = newList(),
+            ret = JLong
+          )
+        )
+        true
+      }
+      case CvClosureAsPointer -> {
+        if index >= cl.params.count or not isLongJvm(cl.params[index]) {
+          fail(
+            c,
+            "a closure passed as a pointer where the binding takes " +
+              (if index < cl.params.count { typeDescriptor(cl.params[index]) } else { "nothing" })
+          )
+          return true
+        }
+        markHelper(c, "Lyric/Lyric$Callbacks")
+        val o = allocTemp(c, objectJvm())
+        val h = allocTemp(c, JLong)
+        lowerExpr(c, inner)
+        emitStore(c, o, objectJvm())
+        emitLoad(c, o, objectJvm())
+        emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "keepIfClosure", params = [objectJvm()], ret = JLong))
+        emitStore(c, h, JLong)
+        emitLoad(c, o, objectJvm())
+        emitLoad(c, h, JLong)
+        emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "userdata", params = [objectJvm(), JLong], ret = JLong))
+        pins.add(h)
+        true
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+func isLongJvm(t: in JvmType): Bool {
+  match t {
+    case JLong -> true
+    case _ -> false
   }
 }
 
@@ -7480,6 +7572,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     // 2.11); a function value that never returns is one at any result type.
     case CvCovariant -> lowerExpr(c, inner)
     case CvNeverFn -> lowerExpr(c, inner)
+    // `NativeUserdata` and `NativePtr[Byte]` are the same pointer, a `long` (D1249).
+    case CvUserdataSlot -> lowerExpr(c, inner)
     case _ -> fail(c, "a conversion of kind " + convKindName(kind))
   }
 }
