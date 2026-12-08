@@ -1421,10 +1421,10 @@ func carriedWithBoundary(both: in LibApp, heldBack: in List[String]): (SymbolId)
   pipeCarriedProvider(dep, both.interner, true, heldBack, true, false)
 }
 
-test "a carried public generic whose parameter is an invariant type gets the type's checker, written in the consumer (D1238)" {
+test "a carried public generic whose parameter is an invariant type gets the type's checker for its result, written in the consumer (D1238)" {
   val both = libAndAppOf(
-    "package Lib\n\npub record Acct {\n  balance: Int\n  invariant: balance >= 0\n}\n\npub func peek[T](a: in Acct, tag: in T): Int {\n  a.balance\n}\n",
-    "package App\nimport Lib\nfunc main(): Int {\n  peek(Acct(balance = 5), 1)\n}\n"
+    "package Lib\n\npub record Acct {\n  balance: Int\n  invariant: balance >= 0\n}\n\npub func make[T](tag: in T): Acct {\n  Acct(balance = 5)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  make(1).balance\n}\n"
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
@@ -1432,12 +1432,12 @@ test "a carried public generic whose parameter is an invariant type gets the typ
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
   assertEqualInt(heldBack.count, 0, "not held back")
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
-  match instanceBody(both, r, "Lib::peek[Int]") {
+  match instanceBody(both, r, "Lib::make[Int]") {
     case Some(f) -> assertTrue(
       countCallsOf(both, f, "__lyric_checked_Acct") > 0,
-      "the instance calls the checker on entry"
+      "the instance checks its result with the checker"
     )
-    case None -> assertTrue(false, "the instance of peek")
+    case None -> assertTrue(false, "the instance of make")
   }
   match instanceBody(both, r, "Lib::__lyric_checked_Acct") {
     case Some(f) -> assertEqualInt(countAssertCalls(f), 1, "the checker asserts the clause")
