@@ -95,3 +95,22 @@ test "an extern type argument is read as the alias the program declares for the 
   )
   assertEqual(aliasExternArgs("Main::h[Int](T)", alias), "Main::h[Int](T)", "no extern argument")
 }
+
+test "an AST copy's name admits each way the AST abbreviates a type argument's package (D1257)" {
+  val head = "diff[Ui.Core::SessionMsg[Customers.List.Logic::Msg]]"
+  assertTrue(astNameAdmits(head, "diff__SessionMsg_Msg"), "short")
+  assertTrue(astNameAdmits(head, "diff__SessionMsg_Logic_Msg"), "two segments")
+  assertTrue(astNameAdmits(head, "diff__SessionMsg_Customers_List_Logic_Msg"), "the whole package")
+  assertTrue(astNameAdmits(head, "diff__Core_SessionMsg_Customers_List_Logic_Msg"), "head and argument qualified")
+  assertTrue(not astNameAdmits(head, "diff__SessionMsg_Edit_Msg"), "another package")
+  assertTrue(not astNameAdmits(head, "diff__SessionMsg_Msg__Int"), "an argument too many")
+  val three = "instance[Customers.List.Logic::Model,Customers.List.Logic::Msg,Customers.List.Logic::Effect]"
+  assertTrue(
+    astNameAdmits(three, "instance__Customers_List_Logic_Model__Customers_List_Logic_Msg__Customers_List_Logic_Effect"),
+    "three qualified arguments"
+  )
+  assertTrue(astNameAdmits(three, "instance__Model__Msg__Effect"), "three short arguments")
+  assertTrue(astNameAdmits(three, "instance__Customers_List_Logic_Model__Msg__Effect"), "arguments abbreviated differently")
+  assertTrue(not astNameAdmits("pick[Int]", "pick__String"), "a different primitive")
+  assertTrue(astNameAdmits("pick[Int]", "pick__Int"), "a primitive")
+}
