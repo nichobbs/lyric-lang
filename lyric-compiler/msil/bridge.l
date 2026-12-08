@@ -165,7 +165,12 @@ func msilBundleTir(
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
   val carriedHeldBack: List[String] = newList()
   val mono = if depDefaults.ifaces.count > 0 {
-    pipeMonoTirFunctionsOnlyCarried(interner, propagated, shown.fns, depDefaults, true, carriedHeldBack, contracts, false)
+    pipeMonoTirFunctionsOnlyCarried(
+      interner,
+      propagated,
+      shown.fns,
+      pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false)
+    )
   } else {
     pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
   }
@@ -712,7 +717,8 @@ pub func compileToMsilWithVersion(
   }
   val singleFileOpts = MiddleEndOptions(
     genericInterfaces = true,
-    hiddenEmitted = true,
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
     tcFatal = true,
     tcReport = false,
@@ -783,7 +789,16 @@ pub func compileToMsilWithVersion(
     rel.add(singleFileTirOut[0].pkg.name, releaseElides(file.fileAnnotations))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
-    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, rel, declaredNames, contractsEnabled, singleDeps, pipeNewDepDefaults())
+    val tb = msilBundleTir(
+      singleFileTirInterner[0],
+      one,
+      wrap,
+      rel,
+      declaredNames,
+      contractsEnabled,
+      singleDeps,
+      pipeNewDepDefaults()
+    )
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
         case Some(u) -> cctx.tirUnits.add(un, u)
@@ -1479,7 +1494,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
       genericInterfaces = true,
-      hiddenEmitted = true,
+      carriedHiddenEmitted = true,
+      carriedFunctionsOnly = true,
       externIterResolver = msilIterResolver(hostIterIx),
       tcFatal = true,
       tcReport = false,
@@ -2283,7 +2299,8 @@ func checkOptions(
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
     arraysAsLists = true,
-    hiddenEmitted = true
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true
   )
 }
 

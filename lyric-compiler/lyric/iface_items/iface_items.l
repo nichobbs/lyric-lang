@@ -854,7 +854,9 @@ pub func itemsOfIface(i: in Iface, it: in DefPathInterner, externNames: in Map[S
 /// D1205): a backend that emits every private function callable from another assembly knows a restored package's private
 /// function from this, so a carried generic body that calls one can bind it.  A hidden generic function is not here: a
 /// consumer specialises it from its carried body.
-pub func hiddenFunctionDecls(i: in Iface, it: in DefPathInterner, externNames: in Map[String, String]): List[FunctionDecl] {
+pub func hiddenFunctionDecls(
+  i: in Iface, it: in DefPathInterner, externNames: in Map[String, String]
+): List[FunctionDecl] {
   val c = ItemsCtx(it = it, names = newMap(), externNames = externNames, ownExterns = newMap(), notes = newList())
   externNamesOf(i, c.ownExterns)
   externNamesOf(i, c.externNames)
