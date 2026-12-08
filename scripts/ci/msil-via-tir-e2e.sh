@@ -210,9 +210,9 @@ if LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --target dotnet --via-tir scripts/
   echo "::error::strict mode built a program with a function the lowering refuses"
   exit 1
 fi
-grep -q "I0004" "$work/strict_bad.err" && grep -q "firstOf" "$work/strict_bad.err" || {
+grep -q "I0004" "$work/strict_bad.err" && grep -q "copiedCount" "$work/strict_bad.err" || {
   cat "$work/strict_bad.err"
-  echo "::error::strict mode did not report I0004 for firstOf"
+  echo "::error::strict mode did not report I0004 for copiedCount"
   exit 1
 }
 echo "strict: builds a fully lowered program and refuses a fallback with I0004"
