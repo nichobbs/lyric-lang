@@ -858,7 +858,7 @@ func invariantsOf(res: in CheckResult, name: in String): Option[IfInvariants] {
 }
 
 test "a type's invariant clauses are recorded as typed expressions over its value (D1217, D1250)" {
-  val src = "package Inv\n\npub record Span {\n  lo: Int\n  hi: Int\n  invariant: lo <= hi\n  invariant: lo >= 0\n}\n\npub record Plain {\n  n: Int\n}\n\npub protected type Counter {\n  var n: Int = 0\n  invariant: n >= 0\n  func bump(): Unit {\n    n = n + 1\n  }\n}\n\npub record Box[T] {\n  v: T\n  invariant: true\n}\n"
+  val src = "package Inv\n\npub record Span {\n  lo: Int\n  hi: Int\n  invariant: lo <= hi\n  invariant: lo >= 0\n}\n\npub record Plain {\n  n: Int\n}\n\npub protected type Counter {\n  var n: Int = 0\n  invariant: n >= 0\n  func bump(): Unit {\n    n = n + 1\n  }\n}\n\npub record Box[T] {\n  v: T\n  n: Int\n  invariant: n >= 0\n}\n"
   val res = checkedWithCheckers(src)
   match invariantsOf(res, "Span") {
     case Some(v) -> {
@@ -883,7 +883,10 @@ test "a type's invariant clauses are recorded as typed expressions over its valu
     case None -> assertTrue(false, "the protected type's invariants")
   }
   match invariantsOf(res, "Box") {
-    case Some(v) -> assertFalse(v.complete, "a generic type's clauses are not recorded")
+    case Some(v) -> {
+      assertTrue(v.complete, "a generic type's clauses are recorded (D1251)")
+      assertEqualInt(v.clauses.count, 1, "the generic type's clause")
+    }
     case None -> assertTrue(false, "an entry for the generic type")
   }
 }
