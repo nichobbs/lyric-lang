@@ -5093,6 +5093,12 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case None -> ()
   }
+  if not compare {
+    match derivedRecordOperand(c, vals[0].ty) {
+      case Some(info) -> if tyEq(vals[0].ty, vals[1].ty) { lowerRecordArith(c, vals, info, op); return }
+      case None -> ()
+    }
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
   // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
@@ -5109,6 +5115,89 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   } else {
     lowerArithOp(c, k, op)
   }
+}
+
+/// The layout of the record type `t` an arithmetic operator may be derived for (`@derive(Add, Sub)`: a homogeneous numeric record, which is
+/// not applied to type arguments).
+func derivedRecordOperand(c: in LCtx, t: in Ty): Option[RecInfo] {
+  match t {
+    case TNamed(sym, args) -> if args.count > 0 {
+      None
+    } else {
+      match recordClassOf(c.env, sym) {
+        case None -> None
+        case Some(cls) -> match c.env.lookups.layout(cls) {
+          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = false))
+          case None -> None
+        }
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// `a op b` of a record with a derived operator: a new record whose every field is the operator applied to the fields of the operands, in
+/// the layout's order (language reference: component-wise).
+func lowerRecordArith(c: in LCtx, vals: in List[TExpr], info: in RecInfo, op: in IntrinsicOp): Unit {
+  val recTy = JRef(className = info.cls)
+  val a = allocTemp(c, recTy)
+  val b = allocTemp(c, recTy)
+  lowerExpr(c, vals[0])
+  emitStore(c, a, recTy)
+  lowerExpr(c, vals[1])
+  emitStore(c, b, recTy)
+  emitRecordArith(c, vals[0].ty, info, a, b, op)
+}
+
+/// The record in local `a` combined component-wise with the one in `b`, left on the stack.
+func emitRecordArith(c: in LCtx, t: in Ty, info: in RecInfo, a: in Int, b: in Int, op: in IntrinsicOp): Unit {
+  val recTy = JRef(className = info.cls)
+  val kinds: List[TPrimKind] = newList()
+  var i = 0
+  while i < info.fields.count {
+    match declaredFieldTy(c, t, i) {
+      case Some(TPrim(k)) -> match k {
+        case TPInt -> kinds.add(k)
+        case TPLong -> kinds.add(k)
+        case TPDouble -> kinds.add(k)
+        case TPFloat -> kinds.add(k)
+        case _ -> {
+          fail(c, "a derived operator on a record with a field of type " + primKindName(k))
+          return
+        }
+      }
+      case _ -> {
+        fail(c, "a derived operator on " + showTy(c.env, t))
+        return
+      }
+    }
+    i = i + 1
+  }
+  // Each field is computed into a local first: a checked operator branches, and a branch cannot meet an uninitialised `new` on the stack.
+  val results: List[Int] = newList()
+  val ctor: List[JvmType] = newList()
+  i = 0
+  while i < info.fields.count {
+    val fld = info.fields[i]
+    emitLoad(c, a, recTy)
+    emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+    emitLoad(c, b, recTy)
+    emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+    lowerArithOp(c, kinds[i], op)
+    val slot = allocTemp(c, fld.ty)
+    emitStore(c, slot, fld.ty)
+    results.add(slot)
+    ctor.add(fld.ty)
+    i = i + 1
+  }
+  emit(c, LNew(className = info.cls))
+  emit(c, LDup)
+  i = 0
+  while i < info.fields.count {
+    emitLoad(c, results[i], info.fields[i].ty)
+    i = i + 1
+  }
+  emit(c, LInvokespecial(owner = info.cls, name = "<init>", params = ctor, ret = JVoid))
 }
 
 /// The operator a compound assignment applies.  A plain assignment (`AkSet`) is not one: it reaches no caller of this.
@@ -7389,6 +7478,20 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
       val dop = compoundOperator(op)
       lowerArithOp(c, dk, dop)
       emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+      return
+    }
+    case None -> ()
+  }
+  match derivedRecordOperand(c, placeTy) {
+    case Some(info) -> {
+      requireSameTy(c, value.ty, placeTy, "a compound assignment")
+      val recTy = JRef(className = info.cls)
+      val a = allocTemp(c, recTy)
+      val b = allocTemp(c, recTy)
+      lowerExpr(c, value)
+      emitStore(c, b, recTy)
+      emitStore(c, a, recTy)
+      emitRecordArith(c, placeTy, info, a, b, compoundOperator(op))
       return
     }
     case None -> ()
