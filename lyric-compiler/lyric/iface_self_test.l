@@ -268,7 +268,8 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 10)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 11)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+    "verifier: none\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -958,7 +959,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 8 to 10 are read, 11 is not" {
+test "format versions 8 to 11 are read, 12 is not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -970,10 +971,69 @@ test "format versions 8 to 10 are read, 11 is not" {
     }
     case Err(e) -> assertTrue(false, e)
   }
-  val v11 = Iface(header = i.header.copy(formatVersion = 11), decls = i.decls, reexports = newList())
-  match encodeIface(v11, it) {
-    case Ok(_) -> assertTrue(false, "version 11 is not written")
+  val v12 = Iface(header = i.header.copy(formatVersion = 12), decls = i.decls, reexports = newList())
+  match encodeIface(v12, it) {
+    case Ok(_) -> assertTrue(false, "version 12 is not written")
     case Err(_) -> ()
+  }
+}
+
+func invariantIface(builderId: in Int): Iface {
+  val clauses: List[IfClause] = newList()
+  clauses.add(IfClause(expr = geZero(builderId), text = "self >= 0"))
+  val inv = IfInvariants(selfLocal = builderId, clauses = clauses, complete = true, entries = newList())
+  val d = declWith("Inv", "Box", IfKOpaque, IfDType(typeParams = newList())).copy(invariants = Some(value = inv))
+  val decls: List[IfDecl] = newList()
+  decls.add(d)
+  Iface(header = header("Inv").copy(verifier = "lyric-verifier/1"), decls = decls, reexports = newList())
+}
+
+test "the verifier version and a type's invariants round trip at format 11 (D1187, D1217)" {
+  val it = newDefPathInterner()
+  val i = invariantIface(5)
+  val other = newDefPathInterner()
+  match decodeIface(enc(i, it), other) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqual(back.header.verifier, "lyric-verifier/1", "the verifier version")
+      assertEqual(dumpIface(back, other), dumpIface(i, it), "the dump is unchanged by the round trip")
+      match back.decls[0].invariants {
+        case Some(v) -> {
+          assertEqualInt(v.clauses.count, 1, "one clause")
+          assertTrue(v.complete, "complete")
+          assertEqualInt(v.selfLocal, 0, "a decoded value is slot 0")
+        }
+        case None -> assertTrue(false, "invariants")
+      }
+    }
+  }
+}
+
+test "the bytes of an invariant do not depend on the numbering of the builder's locals (D1217)" {
+  val a = enc(invariantIface(5), newDefPathInterner())
+  val b = enc(invariantIface(731), newDefPathInterner())
+  assertEqualInt(a.length, b.length, "same length")
+  var same = true
+  var k = 0
+  while k < a.length {
+    if a[k] != b[k] {
+      same = false
+    }
+    k = k + 1
+  }
+  assertTrue(same, "same bytes")
+}
+
+test "an artifact older than 11 has no verifier version and unknown invariants" {
+  val it = newDefPathInterner()
+  val i11 = invariantIface(5)
+  val i10 = Iface(header = i11.header.copy(formatVersion = 10, verifier = ""), decls = i11.decls, reexports = newList())
+  match decodeIface(enc(i10, it), newDefPathInterner()) {
+    case Ok(back) -> {
+      assertEqual(back.header.verifier, "", "no verifier version")
+      assertTrue(back.decls[0].invariants == None, "invariants are unknown, not absent")
+    }
+    case Err(e) -> assertTrue(false, e)
   }
 }
 
