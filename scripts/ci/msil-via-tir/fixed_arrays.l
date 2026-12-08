@@ -71,6 +71,10 @@ func main(): Int {
     total = total + x
   }
   println(toString(total))
+  val nan = 0.0 / 0.0
+  val n1: array[2, Double] = [nan, 1.0]
+  val n2: array[2, Double] = [nan, 1.0]
+  println(toString(n1 == n2))
   println(toString(a[4]))
   0
 }
