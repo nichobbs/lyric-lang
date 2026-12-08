@@ -487,6 +487,7 @@ Core commands you will use constantly:
 | `lyric build --target native --triple wasm32-wasi --shape module\|component <file.l>` | Compile to WebAssembly: a module with JS glue, or a component with a WIT interface (Chapter 32) |
 | `lyric build --target native --shape plugin <file.l>` | Build a trusted plugin's shared library, which a native host loads into its own process (Linux, macOS; Chapter 33) |
 | `lyric build` | Build the discovered project (no source arg needed) |
+| `lyric build --prove` | Build the discovered project after proving each package as `lyric prove` does, recording `Proven` per function in the package interface (also `[build] prove = true`; needs z3 or cvc5; Chapter 18) |
 | `lyric run <file.l>` | Compile and immediately execute a single file |
 | `lyric run <file.l> --features a,b` | Run with features from the file's `lyric.toml` `[features]` (`--features` with no manifest is `F0049`) |
 | `lyric run` | Build and run the discovered project (no source arg needed) |

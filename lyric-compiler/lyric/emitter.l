@@ -55,6 +55,7 @@ import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages as RP
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.Pipeline as Pipe
+import Lyric.VerifierIface as VerifierIface
 import Lyric.PackageMerge as PM
 import Msil.Bridge as MsilBridge
 import Jvm.Bridge as JvmBridge
@@ -139,6 +140,9 @@ pub record ProjectPackage {
   /// (docs/65 §5, D149), e.g. "layer 'logic'"; "" when it may.  Passed to
   /// `Lyric.Pipeline.MiddleEndOptions.ioForbiddenReason` by every backend.
   ioForbiddenReason: String = ""
+  /// The proofs `lyric build --prove` holds for this package (docs/70 §10.3, D1187): each backend records them
+  /// in the package's interface (`Lyric.Pipeline.MiddleEndOptions.proofs`).  None when the build does not prove.
+  proofs: Option[VerifierIface.PackageProofs] = None
   /// Whether `name` is a manifest entry's key, so even a one-file package is
   /// held to it (B0013); false when the caller took the name from the
   /// source itself.
@@ -2261,7 +2265,8 @@ func msilPayloads(
         paths = pkg.paths,
         nameFromManifest = pkg.nameFromManifest,
         features = depPackageFeaturesFor(packageFeatures, pkg.name),
-        ioForbiddenReason = pkg.ioForbiddenReason
+        ioForbiddenReason = pkg.ioForbiddenReason,
+        proofs = pkg.proofs
       )
     )
   }
@@ -2790,6 +2795,18 @@ func ioForbiddenByPackage(pkgs: in List[ProjectPackage]): Map[String, String] {
   m
 }
 
+// Package name -> `ProjectPackage.proofs`, for the packages that have them.
+func proofsByPackage(pkgs: in List[ProjectPackage]): Map[String, VerifierIface.PackageProofs] {
+  val m: Map[String, VerifierIface.PackageProofs] = newMap()
+  for p in pkgs {
+    match p.proofs {
+      case Some(pp) -> if not m.containsKey(p.name) { m[p.name] = pp }
+      case None -> ()
+    }
+  }
+  m
+}
+
 // What a JVM build hands `Jvm.Bridge.compileProjectToJarBundledWithRestored`:
 // `emitProjectJvmInProcess`'s, and `typeCheckProjectJvm`'s, so the check is
 // given the project the build is.
@@ -2797,6 +2814,7 @@ record JvmProjectInputs {
   pkgs: List[Pipe.PackageFiles]
   pkgFeatures: List[Pipe.PackageFeatureSet]
   ioForbiddenByPkg: Map[String, String]
+  proofsByPkg: Map[String, VerifierIface.PackageProofs]
   depTemplates: List[Pipe.PackageFiles]
   defines: List[String]
   restored: List[RP.SynthesisedArtifact]
@@ -2838,6 +2856,7 @@ func jvmProjectInputs(req: in EmitProjectRequest): Result[JvmProjectInputs, Stri
       pkgs = pkgs,
       pkgFeatures = if single { newList() } else { pkgFeatures },
       ioForbiddenByPkg = if single { newMap() } else { ioForbiddenByPackage(packages) },
+      proofsByPkg = proofsByPackage(packages),
       depTemplates = depTemplates,
       defines = BD.withWellKnownDefines(req.packageVersion, req.defines),
       restored = restored
@@ -2916,7 +2935,8 @@ func emitProjectJvmInProcessTo(req: in EmitProjectRequest, sink: in Pipe.DiagSin
       inputs.pkgFeatures,
       inputs.ioForbiddenByPkg,
       req.contractsEnabled,
-      sink
+      sink,
+      inputs.proofsByPkg
     )
   } catch Bug as b {
     if sink.collect {
@@ -3180,6 +3200,7 @@ func nativeProjectInputs(
         paths = pkg.paths,
         nameFromManifest = pkg.nameFromManifest,
         ioForbiddenReason = pkg.ioForbiddenReason,
+        proofs = pkg.proofs,
         features = depPackageFeaturesFor(packageFeatures, pkg.name)
       )
     )

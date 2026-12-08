@@ -60,7 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
-import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerKeyOf, mergeCallDiagnostics}
+import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerKeyOf, mergeCallDiagnostics, PackageProofs, ProofInput, callsOfFunctions, importedTrustFrom}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -241,6 +241,10 @@ pub record MiddleEndOptions {
   buildInterface: Bool = false
   /// The backends the interface header lists as the build's target set.
   interfaceTargets: List[String] = newList()
+  /// The proofs a `lyric build --prove` build holds for this package (docs/70 §10.3, D1187): with them the
+  /// interface records `IfPProven` per function and the verifier version in its header.  None for a build
+  /// that did not prove.
+  proofs: Option[PackageProofs] = None
   /// Receives the outcome of building the package's interface (its bytes, or
   /// why it could not be recorded) when `buildInterface` is set.
   interfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
@@ -3087,6 +3091,8 @@ pub func pipeCheckFront(
   // V0002 found on the typed IR (D1185): the calls the checker resolved to a function of a dependency, whatever they were
   // written as; reported with the mode check's diagnostics, below.
   val tirCallDiags: List[Diagnostic] = newList()
+  // The calls of each function, for the `Proven` rule of a `--prove` build (D1187); filled by the TIR gate below.
+  val proofCalls: Map[String, List[String]] = newMap()
   if errorCount(tcRes.diagnostics) == 0 {
     // The TIR gate (docs/70 §12.2, D347): every function body builds as TIR and the verifier accepts it.
     val recheck = { f1: SourceFile ->
@@ -3121,6 +3127,15 @@ pub func pipeCheckFront(
     )
     if opts.wantTir {
       opts.tirOut.add(pb)
+    }
+    if isSome(opts.proofs) {
+      val calls = callsOfFunctions(pb.pkg.funcs, tirSrc.check.symbols.interner)
+      for ck in mapKeys(calls) {
+        match mapGet(calls, ck) {
+          case Some(cs) -> proofCalls.add(ck, cs)
+          case None -> ()
+        }
+      }
     }
     val fileLevel0 = levelOfFile(file0, newList())
     if vlIsProofRequired(fileLevel0) and opts.depDefaults.ifaces.count > 0 {
@@ -3233,7 +3248,19 @@ pub func pipeCheckFront(
     // The interfaces this package was built against are empty until a
     // dependency ships its own interface (docs/70 phase 5b); the header field
     // exists so the format does not change when they do.
-    val outcome = IfaceBuild.buildIfaceOutcome(tcRes, newList(), opts.interfaceTargets)
+    val proofInput: Option[ProofInput] = match opts.proofs {
+      case Some(pp) -> Some(
+        value = ProofInput(
+          proofs = pp,
+          calls = proofCalls,
+          imported = importedTrustFrom(
+            opts.depDefaults.ifaces
+          )
+        )
+      )
+      case None -> None
+    }
+    val outcome = IfaceBuild.buildIfaceOutcomeWithProofs(tcRes, newList(), opts.interfaceTargets, proofInput)
     match outcome {
       case IfaceBuild.IOBuilt(b) -> {
         opts.interfaceOut.add(outcome)

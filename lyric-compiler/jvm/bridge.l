@@ -21,6 +21,7 @@ import Lyric.BuildDefines as BD
 import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
@@ -833,6 +834,7 @@ func runMiddleEnd(
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   tirInterner: in List[DefPathInterner] = newList(),
   rangeSubjectsOut: in Map[String, String] = newMap(),
+  proofs: in Option[PackageProofs] = None,
 ): Option[SourceFile] {
   val importedItems = flattenImportedItems(importedPkgs)
   val opts = jvmMiddleEndOptions(
@@ -855,7 +857,8 @@ func runMiddleEnd(
     TirLower.viaTirRequested(),
     tirOut,
     tirInterner,
-    rangeSubjectsOut
+    rangeSubjectsOut,
+    proofs
   )
   // `@library` extern funcs become foreign-function downcall methods (D158).
   match pipeMiddleEnd(file0, importedPkgs, importedItems, stdlibGenFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
@@ -926,6 +929,7 @@ func jvmMiddleEndOptions(
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   sharedInterner: in List[DefPathInterner] = newList(),
   rangeSubjectsOut: in Map[String, String] = newMap(),
+  proofs: in Option[PackageProofs] = None,
 ): MiddleEndOptions {
   // #7198: JVM's `async func` lowering is a synchronous stub with no suspend point, so F0045's
   // CLR-verifier-suspend-in-protected-region hazard (`awaitInTryIsHazard`) never fires on this target.
@@ -959,6 +963,7 @@ func jvmMiddleEndOptions(
     interfaceTargets = jvmInterfaceTarget(),
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
+    proofs = proofs,
     wantTir = wantTir,
     tirOut = tirOut,
     sharedInterner = sharedInterner
@@ -4053,6 +4058,9 @@ pub func compileProjectToJarBundledWithRestored(
   // Where the build's diagnostics go: printed, or collected for a caller
   // that decides what to show (`Lyric.Emitter.emitProjectCollecting`, #8667).
   sink: in DiagSink = printDiagnostics(),
+  // Package name -> the proofs `lyric build --prove` holds for it (docs/70 §10.3, D1187), recorded in its
+  // interface; packages absent from the map record none.
+  proofsByPkg: in Map[String, PackageProofs] = newMap(),
 ): Bool {
   val fe = match jvmProjectFrontEnd(pkgs, stdlibSources, activeFeatures, declaredFeatures, depTemplates, defines, restoredArtifacts, pkgFeatures, sink) {
     case Some(f) -> f
@@ -4777,7 +4785,8 @@ pub func compileProjectToJarBundledWithRestored(
     depDefaults = projDepDefaults,
     tirOut = userTirOut,
     tirInterner = userTirInterner,
-    genericItemsOut = userGenerics
+    genericItemsOut = userGenerics,
+    proofs = mapGet(proofsByPkg, userEntryPkgName)
   )
   var userOk = false
   var uf = userFile
@@ -4891,7 +4900,7 @@ pub func compileProjectToJarBundledWithRestored(
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }) {
         case Some(ff) -> {
           // #4994: only the project's OWN packages get a contract resource —
           // a merely-referenced stdlib package (isProjectPkg == false) never

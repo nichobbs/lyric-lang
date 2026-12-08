@@ -15,6 +15,7 @@ import Lyric.Parser as Parser
 import Lyric.ModeChecker as MC
 import Lyric.Verifier as Verifier
 import Lyric.Iface.{decodeIface}
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Symbols.{newDefPathInterner}
 import Lyric.Discovery as Disc
 import Lyric.DiagnosticUtil as DiagUtil
@@ -1362,4 +1363,66 @@ func projectFileScopes(mfPath: in String): Map[String, Verifier.PackageScope] {
     scopes.add(k, if known { Verifier.scopeOfPackageTypes(pts) } else { Verifier.unknownPackageScope() })
   }
   scopes
+}
+
+// `lyric build --prove` (docs/70 §10.3, D1187): each package of `pkgs` proved as `lyric prove` proves it, for the
+// build `build` makes, and the functions whose goals all discharged recorded on the package (`ProjectPackage.proofs`),
+// for its interface.  An obligation the solver refutes or leaves undecided is reported as `lyric prove` reports it
+// and fails the build, as does a missing solver (F0056): None, after printing why.
+func proveProjectForBuild(
+  mfPath: in String, pkgs: in List[Emitter.ProjectPackage], build: in ProveBuild
+): Option[List[Emitter.ProjectPackage]] {
+  if isNone(Verifier.findZ3()) and isNone(Verifier.findCvc5()) {
+    printErr(
+      "error[F0056]: --prove (or [build] prove = true) needs an SMT solver and none was found: install z3 or cvc5, " +
+        "or set LYRIC_Z3 or LYRIC_CVC5 to its path"
+    )
+    return None
+  }
+  val builds: List[Verifier.ProveBuildConfig] = newList()
+  match manifestProveBuildConfig(mfPath, build) {
+    case Some(c) -> builds.add(c)
+    case None -> builds.add(noManifestProveBuildConfig(build))
+  }
+  val manifests: List[String] = newList()
+  manifests.add(mfPath)
+  val imports = proveImportScopeWithDependencies(proveImportScope(build.target, manifests), manifests, build)
+  val out: List[Emitter.ProjectPackage] = newList()
+  var failed = false
+  for p in pkgs {
+    val proved: List[Verifier.ProvedFile] = newList()
+    val pkgName = if p.sources.count > 0 and Verifier.headerPackageName(p.sources[0]).length > 0 {
+      Verifier.headerPackageName(p.sources[0])
+    } else {
+      p.name
+    }
+    var si = 0
+    while si < p.sources.count {
+      val src = p.sources[si]
+      val others: List[String] = newList()
+      var oi = 0
+      while oi < p.sources.count {
+        if oi != si {
+          others.add(p.sources[oi])
+        }
+        oi += 1
+      }
+      val scope = Verifier.withImportScope(Verifier.scopeOfSources(others, pkgName), imports)
+      val summary = Verifier.proveSourceForBuilds(src, false, scope, builds)
+      for d in summary.diagnostics.toArray() {
+        printDiag(d)
+      }
+      if Verifier.summaryHasErrorDiag(summary) or Verifier.summaryHasCounterexample(summary) {
+        failed = true
+      }
+      proved.add(Verifier.ProvedFile(file = Parser.parse(src).file, summary = summary))
+      si += 1
+    }
+    out.add(p.copy(proofs = Some(value = PackageProofs(discharged = Verifier.dischargedFunctions(pkgName, proved)))))
+  }
+  if failed {
+    printErr("build: --prove: the proofs of the project do not all hold (see above)")
+    return None
+  }
+  Some(value = out)
 }
