@@ -92,6 +92,7 @@ import Lyric.Tir.Contracts as TirContracts
 import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.IfaceItems as IfaceItems
 
 /// Per-file middle-end knobs.  `tcFatal` gates the build on type-check
 /// diagnostics (every target's own packages, and the native target's path
@@ -2803,6 +2804,16 @@ func pipeReportHoistCensus(label: in String, pb: in TirBuild.PackageBuild): Unit
       Console.error("    e.g. " + TirVerify.renderVerifyDiag("hoist", d))
       shown = shown + 1
     }
+  }
+}
+
+/// The non-generic private functions of the restored package `pkg` as public declarations under their own names, read from
+/// the interface registered in `dep` (docs/70 section 9.4, D1176): what a backend that emits every private function callable
+/// from another assembly binds a carried body's call of one by.  Empty when `pkg` registered no interface.
+pub func pipeHiddenFunctions(dep: in TirBuild.DepDefaults, pkg: in String): List[FunctionDecl] {
+  match mapGet(dep.ifaces, pkg) {
+    case Some(bytes) -> IfaceItems.hiddenFunctionDeclsOfBytes(bytes)
+    case None -> newList()
   }
 }
 

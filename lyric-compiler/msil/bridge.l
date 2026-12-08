@@ -1508,6 +1508,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // falls back to 0.0.0.0.
   val pvParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
+  for ra in restoredArtifacts {
+    cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
+  }
   // Every package's resolved callees under `<package>|<key>`, for a body
   // specialised from another package's generic (D336).
   var osi = 0

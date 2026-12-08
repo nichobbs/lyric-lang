@@ -693,6 +693,9 @@ pub record CodegenCtx {
   // dot-named function must not take for a reference parameter: it would
   // box an `Int` argument for an `int32` parameter (#7827).
   restoredFuncParamTypes: Map[String, List[MsilType]]
+  // The non-generic private functions of each restored package (by package name), which the package's host class exports
+  // under their own names (D1205): a carried generic body specialised in this build may call one (docs/70 section 9.4).
+  restoredHiddenFuncs: Map[String, List[FunctionDecl]]
   // Pending interface implementations discovered by the IImpl pre-pass.  Each
   // entry maps an implementing record's FQ name to its impl block(s); used to
   // (a) inject impl methods into the target MRecord, and (b) emit MPImpl items
@@ -2568,6 +2571,7 @@ pub func newCodegenCtx(
     originCalleeSites = newMap(),
     memberRecvClasses = newMap(),
     restoredFuncParamTypes = newMap(),
+    restoredHiddenFuncs = newMap(),
     implEntries = newList(),
     nextMethodDefRow = tupleClassMethodRowsMsil(),
     nextFieldDefRow = newList(),
@@ -52461,6 +52465,14 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in SynthesisedArtifact, s
       case _ -> ()
     }
     i = i + 1
+  }
+  // The package's private functions are public in its host class under their own names (D1205): one a carried generic body
+  // reaches is called through a MemberRef like any other function of the package (docs/70 section 9.4).
+  match mapGet(cctx.restoredHiddenFuncs, art.packageName) {
+    case Some(hidden) -> for hfn in hidden {
+      registerRestoredFunc(cctx, art.packageName, hfn, taskFuncs)
+    }
+    case None -> ()
   }
   // Second pass: impl blocks.  A consumer that calls a method on a value typed
   // as the *concrete record* (e.g. `Session.inMemory(): InProcessSessionStore`
