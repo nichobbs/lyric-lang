@@ -5959,9 +5959,13 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
       }
       val recvTy = JRef(className = info.cls)
       val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject)
+      // The record is evaluated first: its expression may branch (a checked index), and a branch cannot meet an uninitialised `new`.
+      val recvSlot = allocTemp(c, recvTy)
+      lowerExpr(c, recv)
+      emitStore(c, recvSlot, recvTy)
       emit(c, LNew(className = cls))
       emit(c, LDup)
-      lowerExpr(c, recv)
+      emitLoad(c, recvSlot, recvTy)
       emit(c, LInvokespecial(owner = cls, name = "<init>", params = [recvTy], ret = JVoid))
     }
     case PlGlobal(_) -> fail(c, "a global passed by reference")
