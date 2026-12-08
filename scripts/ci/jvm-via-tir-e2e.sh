@@ -212,7 +212,9 @@ check_fallbacks unitcapture '1\n' 'a captured local with no slot'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
 check_fallbacks unitgeneric '5\n7\n5\n' 'no TIR body'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
-check_fixture generators "4 of 4" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
+check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
+# The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
+check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n42\n'
 # An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
 check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).

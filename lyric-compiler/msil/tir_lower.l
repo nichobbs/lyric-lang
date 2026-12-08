@@ -189,6 +189,9 @@ pub record TirLowerEnv {
   /// The distinct and range subtypes of the build and of the restored packages by class name (`Package.Name`); `None` for a
   /// class that is not one (a closure value, put behind a function for the stage-0 seed, #9682).
   distinct: (String) -> Option[TirDistinct] = { n: String -> None }
+  /// A wire's generated static (`bootstrap` or an exposed binding's accessor) by `<package>.<Wire>.<member>/<arity>`, as the code
+  /// generator registered it (a closure value, put behind a function for the stage-0 seed, #9682).
+  wireMember: (String) -> Option[TirCallee] = { k: String -> None }
 }
 
 /// How the lowering handles tasks outside a state machine: a blocking `await` in a plain function and `spawn` (D1090).
@@ -220,6 +223,7 @@ pub union TirExtern {
   case ExEnumCase(ordinal: Int)
   case ExGenericUnion(layout: TirGenericUnion)
   case ExGenericCase(layout: TirGenericCase)
+  case ExGenericRecord(layout: TirGenericRecord)
   case ExNone
 }
 
@@ -258,6 +262,15 @@ pub record TirGenericUnion {
   arity: Int
   byName: Bool
   unionRef: Int
+}
+
+/// A generic record declared in the build (docs/43): a generic TypeDef named `<class>`<arity>`, instantiated by name.  `fieldTys` are
+/// the field types as declared, the constructor's parameters too (a type parameter of the record is `MTypeVar`).
+pub record TirGenericRecord {
+  className: String
+  arity: Int
+  fieldNames: List[String]
+  fieldTys: List[MsilType]
 }
 
 /// A case of a generic union. `ctorParams` are the constructor's parameter types as the producer declared them (a
@@ -334,6 +347,26 @@ pub func censusRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") == "1" or
     Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" or
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
+}
+
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207; the analogue of native's D909 and D1073): a function that has a TIR body and that the lowering
+/// refuses fails the build, naming the function and the construct, instead of staying on the AST path.  Off by default, so a program
+/// the lowering cannot yet cover still builds.
+pub func strictRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") == "1"
+}
+
+/// The fallbacks of the census that strict mode refuses: every one but the functions the TIR has no body for (the instances the AST
+/// path monomorphises and the stubs of those, which `Tir.Mono` will name when the code generator is driven from its instances).
+pub func strictFailures(c: in TirCensus): List[String] {
+  val refused: List[String] = newList()
+  for f in c.fallbacks {
+    val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
+    if reason != "no TIR body" and not Str.startsWith(reason, "an extern stub: no TIR body") {
+      refused.add(f)
+    }
+  }
+  refused
 }
 
 /// The census as report lines: the totals, then each fallback reason with how many functions it kept on the AST path,
@@ -981,7 +1014,10 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         }
       }
       if args.count > 0 {
-        return genericUnionTy(env, sym, args)
+        match genericUnionTy(env, sym, args) {
+          case Some(t) -> return Some(value = t)
+          case None -> return genericRecordTy(env, sym, args)
+        }
       }
       match recordById(env, sym.id) {
         case Some(r) -> Some(value = MClass(className = r.className))
@@ -1119,6 +1155,26 @@ func genericUnionTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
         }
       }
       Some(value = genericInst(g, targs))
+    }
+    case _ -> None
+  }
+}
+
+/// The MSIL type of an instance of a generic record of the build, when the symbol is one and every argument has an MSIL type.
+func genericRecordTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
+  match env.externOf(sym.id) {
+    case ExGenericRecord(g) -> {
+      if g.arity != args.count {
+        return None
+      }
+      val targs: List[MsilType] = newList()
+      for a in args {
+        match msilTyOf(env, a) {
+          case Some(t) -> targs.add(t)
+          case None -> return None
+        }
+      }
+      Some(value = MGenericInstByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs))
     }
     case _ -> None
   }
@@ -2859,6 +2915,7 @@ func lowerIntrinsic(c: in LCtx, e: in TExpr, op: in IntrinsicOp, args: in List[T
     case IoGte -> lowerBinary(c, vals, op, true)
     case IoBuiltin(name) -> lowerBuiltin(c, e.ty, name, vals)
     case IoTryFrom -> lowerTryFrom(c, e, vals)
+    case IoWire(owner, member) -> lowerWire(c, e, owner, member, args)
     case _ -> fail(c, "an intrinsic operator")
   }
 }
@@ -2930,6 +2987,23 @@ func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: i
       emit(c, MLdflda(fieldToken = fld.token))
     }
     case _ -> fail(c, "an out or inout argument that is not a local or a field")
+  }
+}
+
+/// A call of a wire's generated factory: `App.bootstrap(provided...)` or the accessor of an exposed binding, the static the code
+/// generator emitted for the wire (docs/01 wire blocks, #5021).  `owner` is the wire's `Pkg::Name` key.
+func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, args: in List[TArg]): Unit {
+  val split = match Str.lastIndexOf(owner, "::") {
+    case Some(i) -> i
+    case None -> {
+      fail(c, "a wire call on the owner " + owner)
+      return
+    }
+  }
+  val key = Str.substring(owner, 0, split) + "." + Str.substring(owner, split + 2) + "." + member + "/" + toString(args.count)
+  match c.env.wireMember(key) {
+    case Some(cl) -> lowerKnownCall(c, e, cl, args)
+    case None -> fail(c, "a call of the wire member " + key + " the code generator does not know")
   }
 }
 
@@ -5647,6 +5721,66 @@ func lowerGenericCaseConstruct(c: in LCtx, e: in TExpr, gc: in TirGenericCase, f
   }
 }
 
+/// The closed instance of a generic record of the build that the node's type names, and its type arguments.
+func genericRecordInstance(c: in LCtx, t: in Ty, g: in TirGenericRecord, what: in String): Option[List[MsilType]] {
+  match msilTyOf(c.env, t) {
+    case Some(MGenericInstByName(head, targs)) -> if head == g.className + "`" + toString(g.arity) {
+      Some(value = targs)
+    } else {
+      fail(c, what + " of " + g.className + " at the type " + showTy(c, t))
+      None
+    }
+    case _ -> {
+      fail(c, what + " of " + g.className + " at the type " + showTy(c, t))
+      None
+    }
+  }
+}
+
+/// `R(f = v, ...)` of a generic record of the build: the fields in declaration order, then `newobj` through the closed instance's
+/// constructor (a TypeSpec-parented MemberRef, built when the TypeDef exists).
+func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord, fields: in List[TExpr]): Unit {
+  val targs = match genericRecordInstance(c, e.ty, g, "a construction") { case Some(a) -> a; case None -> return }
+  if g.fieldTys.count != fields.count {
+    fail(c, "a construction with " + toString(fields.count) + " fields of a record of " + toString(g.fieldTys.count))
+    return
+  }
+  var i = 0
+  for v in fields {
+    lowerGenericFieldValue(c, substTypeVars(g.fieldTys[i], targs), v, i)
+    i = i + 1
+  }
+  emit(
+    c,
+    MNewobjGenericByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs, ctorParams = g.fieldTys)
+  )
+}
+
+/// `recv.f` on an instance of a generic record of the build: the receiver narrowed to the closed instance, then the field read through
+/// a TypeSpec-parented MemberRef with the field's declared (open) type.
+func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, recv: in TExpr, f: in FieldRef): Unit {
+  val targs = match genericRecordInstance(c, recv.ty, g, "a field read") { case Some(a) -> a; case None -> return }
+  if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
+    fail(c, "a field read of " + f.name + " that the code generator does not know")
+    return
+  }
+  val want = substTypeVars(g.fieldTys[f.index], targs)
+  match msilTyOf(c.env, e.ty) {
+    case Some(t) -> if t != want {
+      fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(want))
+      return
+    }
+    case None -> {
+      fail(c, "a field read of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  lowerExpr(c, recv)
+  val head = g.className + "`" + toString(g.arity)
+  emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+  emit(c, MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index]))
+}
+
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
   match enumOrdinal(c.env, sym.id) {
     case Some(ord) -> {
@@ -5677,6 +5811,13 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case None -> ()
   }
+  match c.env.externOf(sym.id) {
+    case ExGenericRecord(g) -> {
+      lowerGenericRecordConstruct(c, e, g, fields)
+      return
+    }
+    case _ -> ()
+  }
   val r = match recordOf(c, sym, "a construction") { case Some(r) -> r; case None -> return }
   if r.fields.count != fields.count {
     fail(c, "a construction with " + toString(fields.count) + " fields of a record of " + toString(r.fields.count))
@@ -5691,6 +5832,13 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
 }
 
 func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
+  match c.env.externOf(f.owner.id) {
+    case ExGenericRecord(g) -> {
+      lowerGenericRecordField(c, e, g, recv, f)
+      return
+    }
+    case _ -> ()
+  }
   val r = match recordOf(c, f.owner, "a field read") { case Some(r) -> r; case None -> return }
   if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
     fail(c, "a field read of " + f.name + " that the code generator does not know")
