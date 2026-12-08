@@ -6970,6 +6970,41 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
     emit(c, MLdloc(slot = fresh))
     return true
   }
+  // `s.toList()`: a fresh `List<el>` of the elements, as the AST lowering's loop makes it (D1244).
+  if m == "toList" and vals.count == 1 {
+    val list = newLocal(c, MConcreteList(elemTy = el))
+    val i = newLocal(c, MInt)
+    val head = freshLabel(c)
+    val done = freshLabel(c)
+    lowerExpr(c, vals[0])
+    narrowSliceInto(c, el, recv)
+    emit(c, MLdloc(slot = recv))
+    emit(c, MLdlen)
+    emit(c, MConvI4)
+    emit(c, MStloc(slot = len))
+    emit(c, MListOp(op = LoCtor, elemTy = el))
+    emit(c, MStloc(slot = list))
+    emit(c, MLdcI4(v = 0))
+    emit(c, MStloc(slot = i))
+    emitBackLabel(c, head)
+    emit(c, MLdloc(slot = i))
+    emit(c, MLdloc(slot = len))
+    emit(c, MBrGe(label = done))
+    emit(c, MLdloc(slot = list))
+    emit(c, MLdloc(slot = recv))
+    emit(c, MLdloc(slot = i))
+    emitSliceLdelem(c, el)
+    emit(c, MListOp(op = LoAdd, elemTy = el))
+    emit(c, MLdloc(slot = i))
+    emit(c, MLdcI4(v = 1))
+    emit(c, MAdd)
+    emit(c, MStloc(slot = i))
+    emit(c, MBr(label = head))
+    target(c, head)
+    emit(c, MLabel(id = done))
+    emit(c, MLdloc(slot = list))
+    return true
+  }
   if m == "concat" and vals.count == 2 {
     match sliceElemTy(c.env, vals[1].ty) {
       case Some(el2) -> if el2 != el { fail(c, "a concat of slices of different element types"); return true }
