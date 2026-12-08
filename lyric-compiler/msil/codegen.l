@@ -38434,7 +38434,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         }
                         pos = pos + 1
                       }
-                      if complete and fields.count > 0 {
+                      if complete {
                         // A generic record of the build is instantiated by name, not built by its `.ctor` token (docs/43).
                         match genericRecordLayoutMsil(cctx, className) {
                           case Some(g) -> TirLower.ExGenericRecord(layout = g)
