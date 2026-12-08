@@ -1,0 +1,3 @@
+# MSIL specialises restored generics from their carried bodies and calls hidden functions through the host class (docs/70 phase 4c part 13, D1208)
+
+The dotnet bridge adopts `pipeCarriedProvider` (carried contracts D1237 and invariant boundaries D1238 included) and registers the hidden functions of restored packages from their interfaces, so a carried body that reaches a private function of its declaring package binds a `MemberRef` to that package's host class (D1205). A helper that reads module state is now one shared instance on dotnet instead of T0123. Pinned by `private-helper-carry-e2e.sh` (invariant-boundary and module-state legs) and `generic_contract_cross_package`.
