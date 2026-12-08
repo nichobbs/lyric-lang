@@ -675,6 +675,7 @@ pub func compileToMsilWithVersion(
   }
   val singleFileOpts = MiddleEndOptions(
     genericInterfaces = true,
+    hiddenEmitted = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
     tcFatal = true,
     tcReport = false,
@@ -1437,6 +1438,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
       genericInterfaces = true,
+      hiddenEmitted = true,
       externIterResolver = msilIterResolver(hostIterIx),
       tcFatal = true,
       tcReport = false,
