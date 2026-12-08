@@ -155,7 +155,7 @@ func drainWork(c: in MCtx): Unit {
   var i = c.workDone[0]
   while i < c.work.count {
     val p = c.work[i]
-    val s = Subst(owner = p.origin.sym, args = p.args, fresh = true)
+    val s = Subst(owner = substOwnerOf(c, p.origin), args = p.args, fresh = true)
     c.outFns.add(mFnDecl(c, s, p.inst, p.origin))
     i = i + 1
     c.workDone[0] = i
