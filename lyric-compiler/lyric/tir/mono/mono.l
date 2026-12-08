@@ -162,6 +162,20 @@ func drainWork(c: in MCtx): Unit {
   }
 }
 
+/// Emit the carried checkers not yet emitted (those from `cursor[0]` on); true when there were some.
+func emitCarriedFns(c: in MCtx, cursor: in List[Int]): Bool {
+  var i = cursor[0]
+  val start = i
+  while i < c.carriedFns.count {
+    val f = c.carriedFns[i]
+    c.outFns.add(mFnDecl(c, noSubst(), f.sym, f))
+    c.instList.add(InstanceInfo(origin = f.sym, args = newList(), inst = f.sym))
+    i = i + 1
+    cursor[0] = i
+  }
+  i > start
+}
+
 /// An `impl` block of a non-generic target as the pass leaves it: its target and interface arguments mapped, an
 /// interface with arguments replaced by its instance (which also makes the instance's method entries), its members
 /// as they are (a block with its own type parameters is instantiated by `instantiateImpls`).
@@ -675,18 +689,29 @@ func monoBundleCore(
   }
   drainWork(c)
   // The functions carried bodies ask for (D1238) are non-generic: each is rewritten as it is and recorded as its own instance, so
-  // `instancesByPackage` places it in the consumer that needed it.
-  for f in c.carriedFns {
-    c.outFns.add(mFnDecl(c, noSubst(), f.sym, f))
-    c.instList.add(InstanceInfo(origin = f.sym, args = newList(), inst = f.sym))
+  // `instancesByPackage` places it in the consumer that needed it.  Draining the work can reach another carried generic, whose
+  // checkers join the list, so this runs until neither list grows.
+  val carriedCursor: List[Int] = newList()
+  carriedCursor.add(0)
+  var progress = true
+  while progress {
+    progress = emitCarriedFns(c, carriedCursor)
+    drainWork(c)
+    if functionsOnly {
+      while instantiateIfaceMethods(c) {
+        drainWork(c)
+      }
+    }
+    if c.carriedFns.count > carriedCursor[0] {
+      progress = true
+    }
   }
-  drainWork(c)
-  if functionsOnly {
-    while instantiateIfaceMethods(c) {
+  if not functionsOnly {
+    instantiateImpls(c)
+    drainWork(c)
+    while emitCarriedFns(c, carriedCursor) {
       drainWork(c)
     }
-  } else {
-    instantiateImpls(c)
   }
   // What a carried body names of a package the bundle does not hold: its non-generic declarations are the output's, as the
   // declaring package's would be (D1237); a generic one is replaced by its instances.

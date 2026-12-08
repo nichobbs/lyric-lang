@@ -1463,6 +1463,32 @@ test "a carried public generic whose parameter is an invariant type gets the typ
   assertTrue(checkerPlaced, "instancesByPackage places the checker")
 }
 
+test "a checker needed by a generic reached from another generic's instance is emitted too (D1238)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub record Acct {\n  balance: Int\n  invariant: balance >= 0\n}\n\npub func make[T](tag: in T): Acct {\n  Acct(balance = 5)\n}\n\npub func outer[T](tag: in T): Int {\n  make(tag).balance\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  outer(1)\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val heldBack: List[String] = newList()
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
+  assertEqualInt(heldBack.count, 0, "not held back")
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  match instanceBody(both, r, "Lib::make[Int]") {
+    case Some(f) -> assertTrue(
+      countCallsOf(both, f, "__lyric_checked_Acct") > 0,
+      "the inner instance checks its result"
+    )
+    case None -> assertTrue(false, "the instance of make")
+  }
+  match instanceBody(both, r, "Lib::__lyric_checked_Acct") {
+    case Some(_) -> ()
+    case None -> assertTrue(false, "the checker is a function of the output")
+  }
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
 test "a carried public generic over a type that does not record its invariants is held back (D1238)" {
   val both = libAndAppOf(
     "package Lib\n\npub record Box[U] {\n  v: U\n  invariant: true\n}\n\npub func peek[T](a: in Box[Int], tag: in T): Int {\n  a.v\n}\n",
