@@ -31,6 +31,28 @@ func totalOfRecords(xs: in slice[slice[Marker]]): Int {
   n
 }
 
+func sumDoubles(xs: in slice[slice[Double]]): Double {
+  var t = 0.0
+  for s in xs {
+    for f in s {
+      t = t + f
+    }
+  }
+  t
+}
+
+func countTrue(xs: in slice[slice[Bool]]): Int {
+  var n = 0
+  for s in xs {
+    for b in s {
+      if b {
+        n = n + 1
+      }
+    }
+  }
+  n
+}
+
 func main(): Int {
   val a: slice[Int] = [1, 2, 3]
   val b: slice[Int] = [4, 5]
@@ -47,5 +69,9 @@ func main(): Int {
   val groups: slice[slice[Marker]] = [ms, ms, ms]
   println(toString(totalOfRecords(groups)))
   println(toString(groups[2].length))
+  val fs: slice[slice[Double]] = [[1.5, 2.0], [0.5]]
+  println(toString(sumDoubles(fs)))
+  val bs: slice[slice[Bool]] = [[true, false], [true, true]]
+  println(toString(countTrue(bs)))
   0
 }
