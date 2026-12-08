@@ -289,6 +289,9 @@ pub record TirBody {
 pub record TirCensus {
   lowered: List[String]
   fallbacks: List[String]
+  /// The generic functions `Tir.Mono` made instances of, by the function's own name, with the most type arguments any instance
+  /// has: what a `no TIR body` copy the AST monomorphiser made (`isSome__String`) is matched against (D1234).
+  instArgs: Map[String, Int] = newMap()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -374,7 +377,68 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
       lines.add("  fallback-fn: " + f)
     }
   }
+  val cover = astCopyCoverage(c)
+  if cover.total > 0 {
+    lines.add(
+      "  no TIR body, AST specialisation copies: " + toString(cover.covered) + " of " + toString(cover.total) +
+        " have a Tir.Mono instance of the same generic"
+    )
+    for u in cover.uncovered {
+      lines.add("  uncovered copy: " + u)
+    }
+  }
   lines
+}
+
+/// How many of a census's `no TIR body` functions are copies the AST monomorphiser made of a generic (`base__Arg`, D1234) and
+/// how many of those have a `Tir.Mono` instance of the same generic: the copy's base name is the generic's own name and it has
+/// at least as many `__`-separated parts as the instance has type arguments.  A copy with an instance is redundant once every
+/// caller is lowered from TIR; `uncovered` names the others.
+record CopyCoverage {
+  total: Int
+  covered: Int
+  uncovered: List[String]
+}
+
+func astCopyCoverage(c: in TirCensus): CopyCoverage {
+  var total = 0
+  var covered = 0
+  val uncovered: List[String] = newList()
+  for f in c.fallbacks {
+    if Str.endsWith(f, ": no TIR body") {
+      val name = Str.substring(f, 0, f.length - 13)
+      match Str.indexOf(name, "__") {
+        case None -> ()
+        case Some(sep) -> if sep > 0 {
+          total = total + 1
+          val base = Str.substring(name, 0, sep)
+          val parts = partsBetween(Str.substring(name, sep + 2), "__")
+          val args = match mapGet(c.instArgs, base) { case Some(n) -> n; case None -> -1 }
+          if args >= 0 and parts >= args {
+            covered = covered + 1
+          } else {
+            uncovered.add(name)
+          }
+        }
+      }
+    }
+  }
+  CopyCoverage(total = total, covered = covered, uncovered = uncovered)
+}
+
+/// The number of `sep`-separated parts of `s`.
+func partsBetween(s: in String, sep: in String): Int {
+  var n = 1
+  var i = 0
+  while i + sep.length <= s.length {
+    if Str.substring(s, i, sep.length) == sep {
+      n = n + 1
+      i = i + sep.length
+    } else {
+      i = i + 1
+    }
+  }
+  n
 }
 
 func paramCount(params: in String): Int {
