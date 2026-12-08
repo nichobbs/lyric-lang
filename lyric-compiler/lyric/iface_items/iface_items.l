@@ -858,13 +858,13 @@ pub func hiddenFunctionDecls(i: in Iface, it: in DefPathInterner, externNames: i
   val c = ItemsCtx(it = it, names = newMap(), externNames = externNames, ownExterns = newMap(), notes = newList())
   externNamesOf(i, c.ownExterns)
   externNamesOf(i, c.externNames)
-  val out: List[FunctionDecl] = newList()
+  val found: List[FunctionDecl] = newList()
   for d in i.decls {
     if ifVisCode(d.vis) == ifVisCode(IfHidden) and ifKindCode(d.kind) == ifKindCode(IfKFunc) and segCount(d) == 1 {
       match d.detail {
         case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count == 0 {
           match funcOf(c, nameOfSegment(lastOf(d.path)), IfPublic, d) {
-            case Some(fn) -> out.add(fn)
+            case Some(fn) -> found.add(fn)
             case None -> ()
           }
         }
@@ -872,7 +872,7 @@ pub func hiddenFunctionDecls(i: in Iface, it: in DefPathInterner, externNames: i
       }
     }
   }
-  out
+  found
 }
 
 /// `hiddenFunctionDecls` of the interface encoded in `bytes`; empty when the bytes do not decode.
