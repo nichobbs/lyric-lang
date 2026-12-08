@@ -179,6 +179,9 @@ pub record TirLowerEnv {
   /// module once every function is lowered (D1104).
   closures: Map[String, MRecord] = newMap()
   cellClasses: Map[String, String] = newMap()
+  /// The `extern type` aliases of the build by bare name to the host class they name: a record field the AST lowering registered as the alias's
+  /// placeholder class (`Db.DbConn`) is the host class (`System.Data.Common.DbConnection`) in the emitted metadata (D1258).
+  externAliases: Map[String, String] = newMap()
   /// The MSIL type of an extern (host) type of no type arguments by its CLR name, as the AST lowering gives a parameter,
   /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
   /// otherwise; `None` for a name no `extern type` of the build declares.
@@ -4452,7 +4455,7 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
         return
       }
       match msilTyOf(c.env, value.ty) {
-        case Some(t) -> if t != fld.ty { fail(c, "a compound assignment whose type is not the field's"); return }
+        case Some(t) -> if not fieldTyAgrees(c.env, fld.ty, t) { fail(c, "a compound assignment whose type is not the field's"); return }
         case None -> return
       }
       val iop = match op {
@@ -6572,10 +6575,32 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
   }
 }
 
+/// Whether a value of type `val` is a value of the field type `slot` the AST lowering registered: the same type, or the host class an
+/// `extern type` alias names, which the registry records as the alias's placeholder class and the emitted signature names as the host
+/// class (D1258).
+func fieldTyAgrees(env: in TirLowerEnv, slot: in MsilType, val: in MsilType): Bool {
+  if slot == val {
+    return true
+  }
+  match (slot, val) {
+    case (MClass(cn), MClassRef(_, fqn)) -> {
+      var cut = cn.length
+      while cut > 0 and Str.substring(cn, cut - 1, 1) != "." {
+        cut = cut - 1
+      }
+      match mapGet(env.externAliases, Str.substring(cn, cut)) {
+        case Some(host) -> host == fqn
+        case None -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr, ahead: in Int): Unit {
   match msilTyOf(c.env, value.ty) {
-    case Some(t) -> if t != f.ty {
+    case Some(t) -> if not fieldTyAgrees(c.env, f.ty, t) {
       fail(c, "a value for field " + f.name + " whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(f.ty))
       return
     }

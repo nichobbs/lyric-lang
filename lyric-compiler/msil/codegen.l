@@ -38385,6 +38385,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         distinct = distinctResolverMsil(cctx),
         wireMember = wireMemberResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
+        externAliases = cctx.externTypeNames,
         externOf = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
