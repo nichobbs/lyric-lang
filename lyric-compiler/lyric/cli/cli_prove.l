@@ -1387,7 +1387,7 @@ func proveProjectForBuild(
   val manifests: List[String] = newList()
   manifests.add(mfPath)
   val imports = proveImportScopeWithDependencies(proveImportScope(build.target, manifests), manifests, build)
-  val out: List[Emitter.ProjectPackage] = newList()
+  val proofPkgs: List[Emitter.ProjectPackage] = newList()
   var failed = false
   for p in pkgs {
     val proved: List[Verifier.ProvedFile] = newList()
@@ -1407,8 +1407,8 @@ func proveProjectForBuild(
         }
         oi += 1
       }
-      val scope = Verifier.withImportScope(Verifier.scopeOfSources(others, pkgName), imports)
-      val summary = Verifier.proveSourceForBuilds(src, false, scope, builds)
+      val pkgScope = Verifier.withImportScope(Verifier.scopeOfSources(others, pkgName), imports)
+      val summary = Verifier.proveSourceForBuilds(src, false, pkgScope, builds)
       for d in summary.diagnostics.toArray() {
         printDiag(d)
       }
@@ -1418,11 +1418,13 @@ func proveProjectForBuild(
       proved.add(Verifier.ProvedFile(file = Parser.parse(src).file, summary = summary))
       si += 1
     }
-    out.add(p.copy(proofs = Some(value = PackageProofs(discharged = Verifier.dischargedFunctions(pkgName, proved)))))
+    proofPkgs.add(
+      p.copy(proofs = Some(value = PackageProofs(discharged = Verifier.dischargedFunctions(pkgName, proved))))
+    )
   }
   if failed {
     printErr("build: --prove: the proofs of the project do not all hold (see above)")
     return None
   }
-  Some(value = out)
+  Some(value = proofPkgs)
 }

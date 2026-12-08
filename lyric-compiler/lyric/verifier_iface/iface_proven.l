@@ -90,32 +90,26 @@ pub func calleeTrustOfDecl(d: in IfDecl): CalleeTrust {
     case IfPAxiom -> return CTTrusted(hash = "")
     case _ -> ()
   }
-  val assumes = match d.contracts {
-    case Some(c) -> c.post.count > 0 or not c.postComplete
-    case None -> true
-  }
+  val assumes = match d.contracts { case Some(c) -> c.post.count > 0 or not c.postComplete; case None -> true }
   if not assumes {
     return CTNothingAssumed
   }
   match d.level {
     case IfAxiom -> CTTrusted(hash = "")
-    case _ -> match trustedProof(d.proof) {
-      case IfPProven(_, h) -> CTTrusted(hash = h)
-      case _ -> CTUntrusted
-    }
+    case _ -> match trustedProof(d.proof) { case IfPProven(_, h) -> CTTrusted(hash = h); case _ -> CTUntrusted }
   }
 }
 
 func sortedUnique(xs: in List[String]): List[String] {
   val seen: Map[String, Bool] = newMap()
-  val out: List[String] = newList()
+  val uniq: List[String] = newList()
   for x in xs {
     if not seen.containsKey(x) {
       seen.add(x, true)
-      out.add(x)
+      uniq.add(x)
     }
   }
-  val sorted = Sort.sort(out.toArray(), { a, b -> Str.compare(a, b) })
+  val sorted = Sort.sort(uniq.toArray(), { a, b -> Str.compare(a, b) })
   val res: List[String] = newList()
   var i = 0
   while i < sorted.length {
@@ -156,12 +150,7 @@ pub func resolveProven(
             }
           }
           case None -> match imported(callee) {
-            case Some(t) -> match t {
-              case CTUntrusted -> {
-                ok = false
-              }
-              case _ -> ()
-            }
+            case Some(t) -> match t { case CTUntrusted -> { ok = false }; case _ -> () }
             case None -> ()
           }
         }
@@ -194,10 +183,7 @@ pub func resolveProven(
               todo.add(callee)
             } else if not own.containsKey(callee) {
               match imported(callee) {
-                case Some(t) -> match t {
-                  case CTTrusted(h) -> material.add("callee " + callee + " " + h)
-                  case _ -> ()
-                }
+                case Some(t) -> match t { case CTTrusted(h) -> material.add("callee " + callee + " " + h); case _ -> () }
                 case None -> ()
               }
             }
@@ -206,7 +192,9 @@ pub func resolveProven(
         case None -> ()
       }
     }
-    val digest = Str.toLower(Hash.sha256OfBytes(Enc.encodeUtf8(verifierVersion + "\n" + joinLines(sortedUnique(material)))))
+    val digest = Str.toLower(
+      Hash.sha256OfBytes(Enc.encodeUtf8(verifierVersion + "\n" + joinLines(sortedUnique(material))))
+    )
     result.add(k, IfPProven(verifier = verifierVersion, goalHash = digest))
   }
   result
