@@ -973,6 +973,8 @@ lyric --help                           # grouped command list (also -h / help); 
 
 # Build
 lyric build <file.l>                   # compile to .dll + .runtimeconfig.json
+lyric build --prove                    # project build: prove each package first and record Proven per function
+                                       # in its package interface ([build] prove = true does the same; needs z3 or cvc5)
                                        # prints elapsed time on success: "built foo.dll in 342ms"
                                        # project mode: "built foo.dll (3 package(s), 1204ms)"
 lyric build --force <file.l>           # rebuild unconditionally (bypass incremental check)

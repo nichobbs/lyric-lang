@@ -86,6 +86,10 @@ pub record IfHeader {
   verification: IfVerif
   consumerAnnotations: List[String]
   targets: List[String]
+  /// The verifier version the package was proved with (format version 11, `lyric build --prove`, D1187), or
+  /// empty when the build recorded no proofs.  A function's `IfPProven` is trusted only when this equals the
+  /// reading compiler's own verifier version (D1188).
+  verifier: String = ""
 }
 
 /// A parameter of a function.  `hasDefault` records that a call may omit it;
@@ -266,6 +270,18 @@ pub record IfBody {
   entries: List[TSymEntry]
 }
 
+/// The `invariant:` clauses of a record, exposed record, protected or opaque type (format version 11, docs/70
+/// §9.2, D1217).  A clause reads the value of the type (a protected type's receiver) as `XLocal` of slot
+/// `selfLocal` (decoded: 0) and binds quantifier variables from slot 1 up, and `text` is the formatter's
+/// rendering.  `complete` is false when a clause could not be recorded, so a consumer must keep the AST path
+/// for the type.  `entries` are the declarations the clauses name.
+pub record IfInvariants {
+  selfLocal: Int
+  clauses: List[IfClause]
+  complete: Bool
+  entries: List[TSymEntry]
+}
+
 /// One declaration of the package's interface.
 ///
 /// A function (`IfDFunc`) also carries its own verification level, proof status and contract (docs/70
@@ -283,6 +299,9 @@ pub record IfDecl {
   /// A carried body (format 10): a generic function the package exports.  None when the declaration has
   /// none or the producer could not record it.
   body: Option[IfBody] = None
+  /// The type's invariants (format 11).  None when the artifact is older than 11 or the producer did not
+  /// record them: unknown, never "no invariant".  A type that declares none has `Some` with no clauses.
+  invariants: Option[IfInvariants] = None
 }
 
 /// A package interface.  `reexports` lists the packages the package re-exports

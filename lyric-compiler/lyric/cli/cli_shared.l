@@ -296,6 +296,9 @@ func usageText(): String {
     "                 (--define injects a compile-time String into a @build_const val, docs/60)\n" +
     "                (no source: builds the discovered project's [project.packages] into one DLL;\n" +
     "                 auto-restores deps when lyric.lock is missing or stale unless --no-restore)\n" +
+    "  lyric build   --prove [--manifest <lyric.toml>]\n" +
+    "                (project build: prove each package as `lyric prove` does and record `Proven` per function in\n" +
+    "                 its package interface; [build] prove = true in lyric.toml does the same; needs z3 or cvc5)\n" +
     "  lyric build   [--debug | --release] [--shape portable|standalone|aot]\n" +
     "                (two independent axes, both orthogonal to --target -- docs/63:\n" +
     "                 PROFILE  --debug (default) unoptimized, debug info kept\n" +
