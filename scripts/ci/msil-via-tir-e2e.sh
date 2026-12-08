@@ -359,3 +359,8 @@ check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'a parameter of type'
 # Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
 # with no fields (D1209).
 check_fixture slice_of_slices "6 of 6" '5\n5\ny\n7\n2\n6\n2\n4\n3\nexit 0\n'
+# `array[N, T]` as a `List[T]` (D167): bounds-checked reads and writes with the AST lowering's panic text, `length`, `toSlice`, the zero value,
+# a stored array that owns a copy, a record `.copy` that carries its array over as a copy, an array element as an `inout` argument, `+=` on an
+# element, `==` of two arrays, a `Long` index and a `for` loop (D1241); the last read panics.
+check_fixture fixed_arrays "5 of 5" '9\n4\n14\n0 100\n4\ntrue\n7 9\n11\n9\ntrue\nfalse\n9\n1.5\n14\nexit 134\n'
+
