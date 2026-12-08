@@ -1,12 +1,22 @@
 //! fallbacks.l - what the TIR lowering does not cover stays on the AST path and still builds and runs the same (docs/70
-//! phase 4c, D961): `slice.toList` (a loop-free copy needs a List constructor token), a lambda and a collection among functions that do lower;
+//! phase 4c, D961): `==` on arrays of records (a record's equality has no single IL form), a lambda and a collection among functions that do lower;
 //! `msil-via-tir-e2e.sh` requires the output of both builds to be equal and the census to name each fallback.
 package FallbacksViaTirMsil
 
 import Std.Collections
 
+record Pt {
+  x: Int
+}
+
 func copiedCount(a: in slice[Int]): Int {
-  a.toList().count
+  val l: array[2, Pt] = [Pt(x = 1), Pt(x = a[0])]
+  val r: array[2, Pt] = [Pt(x = 1), Pt(x = 7)]
+  if l == r {
+    a.length
+  } else {
+    0
+  }
 }
 
 func plain(n: in Int): Int {
