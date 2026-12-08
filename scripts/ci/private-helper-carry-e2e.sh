@@ -131,7 +131,7 @@ write_lib "$work/inv/lib"
 cat > "$work/inv/lib/src/lib.l" <<'EOF2'
 package CarryLib
 
-pub opaque type Wallet {
+pub record Wallet {
   balance: Int
   invariant: balance >= 0
 }
@@ -145,7 +145,7 @@ pub func balanceOf(w: in Wallet): Int {
 }
 
 func take(w: in Wallet, n: in Int): Wallet {
-  Wallet(balance = w.balance - n)
+  w.copy(balance = w.balance - n)
 }
 
 pub func spend[T](w: in Wallet, n: in Int, tag: in T): Wallet {
