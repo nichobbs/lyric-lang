@@ -3705,6 +3705,11 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
           for ins in plan.coercions[ai - skip] {
             emit(c, ins)
           }
+        } else if hostValueReceiver(recvTy) {
+          // The method of a value type takes its receiver by address: the value goes in a temporary whose address is passed (D1259).
+          val tmp = newLocal(c, tys[0])
+          emit(c, MStloc(slot = tmp))
+          emit(c, MLdloca(slot = tmp))
         }
       }
       case _ -> ()
@@ -3713,6 +3718,15 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
   }
   for ins in plan.tail {
     emit(c, ins)
+  }
+}
+
+/// Whether the receiver of a host call is a value type of the host, which the call takes by address.
+func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
+  match recvTy {
+    case Some(MValueTypeRef(_, _)) -> true
+    case Some(MValueTypeGenericInst(_, _, _)) -> true
+    case _ -> false
   }
 }
 
@@ -6858,7 +6872,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     }
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(t) -> if t != r.fields[f.index].ty {
+    case Some(t) -> if not fieldTyAgrees(c.env, r.fields[f.index].ty, t) {
       fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(r.fields[f.index].ty))
       return
     }
