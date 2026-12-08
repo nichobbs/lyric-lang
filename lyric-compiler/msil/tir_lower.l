@@ -1050,6 +1050,8 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
+    // A refined integer (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is its underlying type (D1258).
+    case TRefined(u, _, _, _) -> msilTyOf(env, u)
     case TTuple(els) -> {
       val tys: List[MsilType] = newList()
       for el in els {
@@ -1469,6 +1471,7 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
+    case TRefined(u, _, _, _) -> primOf(c, u, what)
     case _ -> {
       fail(c, what + " on " + showTy(c, t))
       None
