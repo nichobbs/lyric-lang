@@ -719,3 +719,134 @@ pub func bareSelfField(env: in BuildEnv, at: in Expr, name: in String): Option[B
     case None -> None
   }
 }
+
+/// The `invariant:` clauses of a record, exposed record, opaque or protected type of the package, built as typed
+/// expressions for its interface (docs/70 §9.2, D1217, D1250), by the type's DefPath key.  A clause reads the type's
+/// value (a protected type's receiver) as the `self` local and its fields by their bare names, as a protected type's
+/// member reads them (D509), so the consumer that synthesises `__lyric_checked_T` builds the same check the AST path
+/// does.  A type that declares none has an empty complete entry, so a reader can tell it from a type whose clauses
+/// could not be recorded.  A generic type's clauses are not recorded (`complete = false`): their receiver names the
+/// owner's parameters, which the consumer's own builder supplies.
+pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfInvariants] {
+  val acc: Map[String, IfInvariants] = newMap()
+  val counter: List[Int] = newList()
+  counter.add(firstSynthNodeId())
+  val pkg = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case RMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+      }
+      case IExposedRec(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case RMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+      }
+      case IOpaque(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case OMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+      }
+      case IProtected(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case PMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+      }
+      case _ -> ()
+    }
+  }
+  acc
+}
+
+func noteTypeInvariants(
+  ctx: in TyConvCtx,
+  tbl: in SymbolTable,
+  counter: in List[Int],
+  acc: in Map[String, IfInvariants],
+  pkg: in String,
+  name: in String,
+  generics: in Option[GenericParams],
+  invs: in List[InvariantClause],
+): Unit {
+  val key = defPathKey(typeDefPath(pkg, name))
+  val unknown = IfInvariants(selfLocal = 0, clauses = newList(), complete = false, entries = newList())
+  if invs.count == 0 {
+    acc.add(key, unknown.copy(complete = true))
+    return
+  }
+  val tsym = symTableTypeSymbolId(tbl, pkg, name)
+  val owner = ownerOf(name, tsym, generics)
+  val recv = match plainRecv(tsym, owner) { case Some(t) -> t; case None -> { acc.add(key, unknown); return } }
+  val env = newBuildEnvSharing(ctx, counter)
+  env.recvTy.add(recv)
+  env.symOverride.add(tsym)
+  env.memberOwner.add(owner)
+  for inv in invs {
+    env.memberInvs.add(inv)
+  }
+  env.ctx.implSelf.add(recv)
+  val carrier = FunctionDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    isAsync = false,
+    name = "__invariants",
+    generics = None,
+    params = newList(),
+    ret = None,
+    whereClause = None,
+    contracts = newList(),
+    body = None,
+    span = invs[0].span
+  )
+  val built = buildFnContractsDecl(env, carrier, tbl)
+  env.ctx.implSelf.removeAt(env.ctx.implSelf.count - 1)
+  match built {
+    case Some(fd) -> {
+      if fd.params.count == 0 or env.errors.count > 0 {
+        acc.add(key, unknown)
+        return
+      }
+      val clauses: List[IfClause] = newList()
+      var k = 0
+      while k < fd.invariants.count {
+        if contractCarriable(fd.invariants[k]) {
+          clauses.add(IfClause(expr = fd.invariants[k], text = fd.invariantTexts[k]))
+        }
+        k = k + 1
+      }
+      acc.add(
+        key,
+        IfInvariants(
+          selfLocal = fd.params[0].local.id.id,
+          clauses = clauses,
+          complete = clauses.count == invs.count,
+          entries = entriesOf(env)
+        )
+      )
+    }
+    case None -> acc.add(key, unknown)
+  }
+}

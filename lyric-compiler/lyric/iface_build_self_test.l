@@ -830,3 +830,58 @@ test "a carried body is held back when a generic helper it calls reaches a hidde
     case _ -> assertTrue(false, "found once hidden exports are emitted")
   }
 }
+
+func invariantsOf(res: in CheckResult, name: in String): Option[IfInvariants] {
+  match buildIface(res, newList(), targets()) {
+    case Ok(iface) -> {
+      for d in iface.decls {
+        if d.path.segments.count > 0 and d.path.segments[d.path.segments.count - 1] == name and d.kind != IfKFunc {
+          return d.invariants
+        }
+      }
+      None
+    }
+    case Err(_) -> None
+  }
+}
+
+test "a type's invariant clauses are recorded as typed expressions over its value (D1217, D1250)" {
+  val src = "package Inv\n\npub record Span {\n  lo: Int\n  hi: Int\n  invariant: lo <= hi\n  invariant: lo >= 0\n}\n\npub record Plain {\n  n: Int\n}\n\npub protected type Counter {\n  var n: Int = 0\n  invariant: n >= 0\n  func bump(): Unit {\n    n = n + 1\n  }\n}\n\npub record Box[T] {\n  v: T\n  invariant: true\n}\n"
+  val res = checked(src)
+  match invariantsOf(res, "Span") {
+    case Some(v) -> {
+      assertEqualInt(v.clauses.count, 2, "both clauses of the record")
+      assertTrue(v.complete, "complete")
+      assertEqual(v.clauses[0].text, "lo <= hi", "the clause text")
+    }
+    case None -> assertTrue(false, "the record's invariants")
+  }
+  match invariantsOf(res, "Plain") {
+    case Some(v) -> {
+      assertEqualInt(v.clauses.count, 0, "no clause")
+      assertTrue(v.complete, "a type with none is complete")
+    }
+    case None -> assertTrue(false, "an entry for a type with no invariant")
+  }
+  match invariantsOf(res, "Counter") {
+    case Some(v) -> {
+      assertEqualInt(v.clauses.count, 1, "the protected type's clause")
+      assertTrue(v.complete, "complete")
+    }
+    case None -> assertTrue(false, "the protected type's invariants")
+  }
+  match invariantsOf(res, "Box") {
+    case Some(v) -> assertFalse(v.complete, "a generic type's clauses are not recorded")
+    case None -> assertTrue(false, "an entry for the generic type")
+  }
+}
+
+test "an interface that records invariants round trips (D1217)" {
+  val src = "package Inv2\n\npub record Span {\n  lo: Int\n  hi: Int\n  invariant: lo <= hi\n}\n"
+  val res = checked(src)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(_) -> ()
+    case IOUnrecordable(r) -> assertTrue(false, joinLines(r))
+    case IORoundTrip(m) -> assertTrue(false, m)
+  }
+}
