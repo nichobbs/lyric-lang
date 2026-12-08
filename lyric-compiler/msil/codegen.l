@@ -52469,8 +52469,10 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in SynthesisedArtifact, s
   // The package's private functions are public in its host class under their own names (D1205): one a carried generic body
   // reaches is called through a MemberRef like any other function of the package (docs/70 section 9.4).
   match mapGet(cctx.restoredHiddenFuncs, art.packageName) {
-    case Some(hidden) -> for hfn in hidden {
-      registerRestoredFunc(cctx, art.packageName, hfn, taskFuncs)
+    case Some(hidden) -> {
+      for hfn in hidden {
+        registerRestoredFunc(cctx, art.packageName, hfn, taskFuncs)
+      }
     }
     case None -> ()
   }
