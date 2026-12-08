@@ -209,7 +209,7 @@ func drain[T](t: in Tank[T], n: in Int): Tank[T] {
   t.copy(level = t.level - n)
 }
 
-pub func use[T](t: in Tank[T], n: in Int): Tank[T] {
+pub func consume[T](t: in Tank[T], n: in Int): Tank[T] {
   drain(t, n)
 }
 EOF2
@@ -220,7 +220,7 @@ package CarryApp
 import CarryLib
 
 pub func run(): Int {
-  CarryLib.levelOf(CarryLib.use(CarryLib.newTank("t", 10), 4))
+  CarryLib.levelOf(CarryLib.consume(CarryLib.newTank("t", 10), 4))
 }
 EOF2
 cat > "$work/ginv/app/tests/app_tests.l" <<'EOF2'
@@ -237,7 +237,7 @@ test "a carried generic over a generic invariant type returns a tank within its 
 
 test "a carried generic over a generic invariant type checks the invariant of its result" {
   val t = CarryLib.newTank("t", 10)
-  assertPanicsWith("overdrawn", "invariant", { -> val _ = CarryLib.use(t, 99); () })
+  assertPanicsWith("overdrawn", "invariant", { -> val _ = CarryLib.consume(t, 99); () })
 }
 EOF2
 "$lyric_bin" build --manifest "$work/ginv/lib/lyric.toml"
@@ -283,7 +283,7 @@ EOF
 # module state (D1208): the build succeeds and the test passes.  The JVM still refuses (T0123) until its provider adoption (D1248).
 echo "=== --target dotnet (state helper called through its host class)"
 "$lyric_bin" test --target dotnet --manifest "$work/state/app/lyric.toml" 2>&1 | tee "$work/state.out" || true
-if ! grep -q "^# fail  0" "$work/state.out"; then
+if ! grep -q "^# fail  0" "$work/state.out" || ! grep -q "^# pass  1" "$work/state.out"; then
   echo "::error::a helper that reads module state was not called through its host class on --target dotnet"
   exit 1
 fi
