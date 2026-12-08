@@ -4708,17 +4708,19 @@ func lowerElemCompound(
     case None -> ()
   }
   emit(c, MStloc(slot = i))
+  // The right-hand side runs before the element is read (#7005): a write it makes to the same slot is seen by the read.
+  val v = newLocal(c, el)
+  lowerExpr(c, value)
+  emit(c, MStloc(slot = v))
   emit(c, MLdloc(slot = r))
   emit(c, MLdloc(slot = i))
   emit(c, MLdloc(slot = r))
   emit(c, MLdloc(slot = i))
   emit(c, MListOp(op = LoGetItem, elemTy = el))
+  emit(c, MLdloc(slot = v))
   match k {
-    case TPString -> {
-      lowerExprAhead(c, value, 3)
-      emit(c, MCall(methodToken = c.env.tokens.concat2))
-    }
-    case _ -> lowerCompoundOperand(c, None, value, 3, k, iop)
+    case TPString -> emit(c, MCall(methodToken = c.env.tokens.concat2))
+    case _ -> lowerArith(c, k, iop)
   }
   emit(c, MListOp(op = LoSetItem, elemTy = el))
 }
