@@ -850,6 +850,40 @@ pub func itemsOfIface(i: in Iface, it: in DefPathInterner, externNames: in Map[S
   IfaceItemsResult(items = items, notes = c.notes)
 }
 
+/// The non-generic hidden functions `i` exports, as public function declarations under their own names (docs/70 §9.4, D1176,
+/// D1205): a backend that emits every private function callable from another assembly knows a restored package's private
+/// function from this, so a carried generic body that calls one can bind it.  A hidden generic function is not here: a
+/// consumer specialises it from its carried body.
+pub func hiddenFunctionDecls(i: in Iface, it: in DefPathInterner, externNames: in Map[String, String]): List[FunctionDecl] {
+  val c = ItemsCtx(it = it, names = newMap(), externNames = externNames, ownExterns = newMap(), notes = newList())
+  externNamesOf(i, c.ownExterns)
+  externNamesOf(i, c.externNames)
+  val found: List[FunctionDecl] = newList()
+  for d in i.decls {
+    if ifVisCode(d.vis) == ifVisCode(IfHidden) and ifKindCode(d.kind) == ifKindCode(IfKFunc) and segCount(d) == 1 {
+      match d.detail {
+        case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count == 0 {
+          match funcOf(c, nameOfSegment(lastOf(d.path)), IfPublic, d) {
+            case Some(fn) -> found.add(fn)
+            case None -> ()
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  found
+}
+
+/// `hiddenFunctionDecls` of the interface encoded in `bytes`; empty when the bytes do not decode.
+pub func hiddenFunctionDeclsOfBytes(bytes: in slice[Byte]): List[FunctionDecl] {
+  val it = newDefPathInterner()
+  match decodeIface(bytes, it) {
+    case Ok(i) -> hiddenFunctionDecls(i, it, newMap())
+    case Err(_) -> newList()
+  }
+}
+
 // ── Shapes ───────────────────────────────────────────────────────────────────
 func joinWith(xs: in List[String], sep: in String): String {
   var s = ""

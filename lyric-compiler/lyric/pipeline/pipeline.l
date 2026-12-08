@@ -92,6 +92,7 @@ import Lyric.Tir.Contracts as TirContracts
 import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.IfaceItems as IfaceItems
 import Lyric.Iface.{Iface}
 
 /// Per-file middle-end knobs.  `tcFatal` gates the build on type-check
@@ -146,11 +147,17 @@ pub record MiddleEndOptions {
   /// registers its restored dependencies' too.  A build shares one store among the options of its
   /// packages.
   depDefaults: TirBuild.DepDefaults = TirBuild.newDepDefaults()
+<<<<<<< HEAD
   /// The target's declaring packages emit their hidden exports (docs/70 section 9.4, D1222 on the JVM), so a carried body that reaches
   /// a private function is complete: the carried-body census holds nothing back (D1248).
   carriedHiddenEmitted: Bool = false
   /// The target monomorphises functions only (the JVM's policy, D947), which the carried-body census follows.
   carriedFunctionsOnly: Bool = false
+=======
+  /// Whether the backend emits every private function a carried generic body may reach, callable from another assembly
+  /// (docs/70 section 9.4, D1205): the carried-body census then counts a body that reaches one as specialised, not held back.
+  hiddenEmitted: Bool = false
+>>>>>>> claude/docs70-phase-4c-hidden
   tcFatal: Bool
   tcReport: Bool
   pkgLabel: String
@@ -2412,6 +2419,29 @@ pub func pipeMonoTirFunctionsOnlyShown(
   TirMono.monoBundleFunctionsOnlyShown(interner, bundle, showFns)
 }
 
+/// `pipeMonoTirFunctionsOnlyShown` that also specialises a generic of a restored package from the body its interface carries
+/// (docs/70 section 9.4, D1232): the instance lives in the consumer's `__TirInstances` and reaches the declaring package's private
+/// helpers by the names the backend emits them under (`hiddenEmitted`, D1205 on dotnet).  `heldBack` collects each body the
+/// provider refuses, whose generic then stays on the AST specialisation.
+pub func pipeMonoTirFunctionsOnlyCarried(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  dep: in TirBuild.DepDefaults,
+  hiddenEmitted: in Bool,
+  heldBack: in List[String],
+  contracts: in Bool = true,
+  releaseElided: in Bool = false,
+): TirMono.MonoResult {
+  TirMono.monoBundleCarried(
+    interner,
+    bundle,
+    true,
+    showFns,
+    pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack, contracts, releaseElided)
+  )
+}
+
 /// The bundle with the structural renderers its instances ask for, and where they are (D1093).  `fns` is by the type's
 /// `tyKey`, the input of `pipeMonoTirShown`.
 pub record ShowHelpers {
@@ -2753,6 +2783,7 @@ func pipeReportCarriedCensus(
   label: in String,
   interner: in DefPathInterner,
   dep: in TirBuild.DepDefaults,
+  hiddenEmitted: in Bool,
   pb: in TirBuild.PackageBuild,
   hiddenEmitted: in Bool,
   functionsOnly: in Bool,
@@ -2796,7 +2827,11 @@ func pipeReportCarriedCensus(
   var shownBad = 0
   for b in bad {
     if shownBad < 3 {
+<<<<<<< HEAD
       Console.error("    verifier: " + b)
+=======
+      Console.error("    e.g. " + b)
+>>>>>>> claude/docs70-phase-4c-hidden
       shownBad = shownBad + 1
     }
   }
@@ -2888,6 +2923,16 @@ func pipeReportHoistCensus(label: in String, pb: in TirBuild.PackageBuild): Unit
       Console.error("    e.g. " + TirVerify.renderVerifyDiag("hoist", d))
       shown = shown + 1
     }
+  }
+}
+
+/// The non-generic private functions of the restored package `pkg` as public declarations under their own names, read from
+/// the interface registered in `dep` (docs/70 section 9.4, D1176): what a backend that emits every private function callable
+/// from another assembly binds a carried body's call of one by.  Empty when `pkg` registered no interface.
+pub func pipeHiddenFunctions(dep: in TirBuild.DepDefaults, pkg: in String): List[FunctionDecl] {
+  match mapGet(dep.ifaces, pkg) {
+    case Some(bytes) -> IfaceItems.hiddenFunctionDeclsOfBytes(bytes)
+    case None -> newList()
   }
 }
 
@@ -3255,6 +3300,7 @@ pub func pipeCheckFront(
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
+<<<<<<< HEAD
       pipeReportCarriedCensus(
         opts.pkgLabel,
         tirSrc.check.symbols.interner,
@@ -3263,6 +3309,9 @@ pub func pipeCheckFront(
         opts.carriedHiddenEmitted,
         opts.carriedFunctionsOnly
       )
+=======
+      pipeReportCarriedCensus(opts.pkgLabel, tirSrc.check.symbols.interner, opts.depDefaults, opts.hiddenEmitted, pb)
+>>>>>>> claude/docs70-phase-4c-hidden
       pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
       pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
