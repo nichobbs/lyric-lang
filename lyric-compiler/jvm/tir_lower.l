@@ -6014,6 +6014,15 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
               true
             )
           )
+          // A row of an array of arrays: the callee's temporary holds a copy of it (D179).
+          case (Some(TArray(_, _)), JArray(_)) -> Some(
+            value = (
+              JRef(
+                className = "java/util/ArrayList"
+              ),
+              true
+            )
+          )
           case _ -> None
         }
         case _ -> None
@@ -6038,7 +6047,20 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
           if listForm {
             listCall(c, "get", [JInt], objectJvm())
             match placeTy {
-              case JRef(pc) -> if pc != "java/lang/Object" { emit(c, LCheckcast(className = pc)) }
+              case JRef(pc) -> {
+                if pc != "java/lang/Object" {
+                  emit(c, LCheckcast(className = pc))
+                }
+                // A row that is a list of heap values is copied too (D179).
+                match pl.ty {
+                  case TArray(_, _) -> emitArrayCopyOnStack(c, pl.ty)
+                  case _ -> ()
+                }
+              }
+              case JArray(_) -> {
+                emit(c, LCheckcast(className = typeDescriptor(placeTy)))
+                emitArrayCopyOnStack(c, pl.ty)
+              }
               case _ -> ()
             }
           } else {
