@@ -179,8 +179,14 @@ check_fixture impl_bare_call "7 of 7" 'abab\n54\n101\nexit 0\n'
 check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3000000000\n18000000000000000000\na=3000000000\nexit 134\n'
 # The unsigned chain `Byte < UInt < ULong`: zero-extending widenings, `toULong`, `toInt`, `Byte.toUInt` and logical shifts (docs/70 phase 4c part 10).
 check_fixture unsigned_conv "9 of 9" '3000000000\n3000000000\n200\n255\n-1294967296\n187500000\n9223372036854775808\ntrue\nexit 0\n'
+# The checked `ULong.toLong` (D278), `ULong.toDouble`, and `UInt.toLong`/`toDouble` zero-extended, over `Tir.Unsigned`'s `CvReinterpret` blocks (docs/70 phase 4c part 11); the last call panics.
+check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 134\n'
+# Range patterns over `UInt` and `ULong` past the sign bit, `Byte.toLong` and `toString` of a `Byte` (docs/70 phase 4c part 11).
+check_fixture unsigned_ranges "4 of 4" '1\n2\n3\n3\n1\n2\n3\n200\n255\nexit 0\n'
 # Distinct and range subtypes: `from` (a range violation throws), the unwrap and `tryFrom` (docs/70 phase 4c part 10); the last call violates the range.
 check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [0, 150]\n10\nexit 134\n'
+# Operators, derived arithmetic (re-wrapped through `from`), compound assignment, `toString` and `println` of distinct and range subtypes; the last call leaves the range (D1203).
+check_fixture distinct_ops "7 of 7" 'true\nfalse\n1000\n3\n42\n100\n2.5\ntotal=3\nexit 134\n'
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).

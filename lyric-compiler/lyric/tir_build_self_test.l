@@ -5121,6 +5121,25 @@ test "a comparison of a range subtype's toLong() with an Int literal has Long op
   assertEqual(tys[1], "Long", "and the literal is widened to match")
 }
 
+test "a function records whether it declares annotations, the input of the hidden-export rule (D1233)" {
+  val pb = packageOf(
+    "package App\n\nfunc plain(n: in Int): Int {\n  n\n}\n\n@pure\nfunc marked(n: in Int): Int {\n  n\n}\n\npub func shown(n: in Int): Int {\n  n\n}\n"
+  )
+  assertEqualInt(pb.pkg.funcs.count, 3, "three functions")
+  var annotated = 0
+  var public = 0
+  for f in pb.pkg.funcs {
+    if f.annotated {
+      annotated = annotated + 1
+    }
+    if f.isPublic {
+      public = public + 1
+    }
+  }
+  assertEqualInt(annotated, 1, "exactly the `@pure` function is annotated")
+  assertEqualInt(public, 1, "exactly the `pub` function is public")
+}
+
 func countArrayCopies(b: in TExpr): Int {
   val n: List[Int] = newList()
   val w = Walker(

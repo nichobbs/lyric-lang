@@ -5583,6 +5583,7 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           postcondTexts = c.postTexts,
           isPublic = env.memberPublic.count > 0 or
             (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
+          annotated = fn.annotations.count > 0,
           invariants = c.invs,
           invariantTexts = c.invTexts,
           requiresPublic = env.memberPublic.count > 0 or env.memberTypePublic.count > 0 or
