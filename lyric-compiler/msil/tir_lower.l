@@ -6590,14 +6590,14 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
   }
 }
 
-/// Whether a value of type `val` is a value of the field type `slot` the AST lowering registered: the same type, or the host class an
+/// Whether a value of type `got` is a value of the field type `slot` the AST lowering registered: the same type, or the host class an
 /// `extern type` alias names, which the registry records as the alias's placeholder class and the emitted signature names as the host
 /// class (D1258).
-func fieldTyAgrees(env: in TirLowerEnv, slot: in MsilType, val: in MsilType): Bool {
-  if slot == val {
+func fieldTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
+  if slot == got {
     return true
   }
-  match (slot, val) {
+  match (slot, got) {
     case (MClass(cn), MClassRef(_, fqn)) -> {
       var cut = cn.length
       while cut > 0 and Str.substring(cn, cut - 1, 1) != "." {
