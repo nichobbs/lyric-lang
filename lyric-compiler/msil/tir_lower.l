@@ -1057,8 +1057,13 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
-    // A refined integer (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is its underlying type (D1258).
-    case TRefined(u, _, _, _) -> msilTyOf(env, u)
+    // A refined `Int` (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is an `Int`: the builder writes
+    // its checks as `CvRangeCheck` nodes, which stay on the AST path.  A refined `Long` or `Double` has no node (its bounds are not
+    // recorded), so a function over one stays on the AST path, which checks it (D1253).
+    case TRefined(u, _, _, _) -> match u {
+      case TPrim(TPInt) -> msilTyOf(env, u)
+      case _ -> None
+    }
     case TTuple(els) -> {
       val tys: List[MsilType] = newList()
       for el in els {
@@ -1478,7 +1483,13 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
-    case TRefined(u, _, _, _) -> primOf(c, u, what)
+    case TRefined(u, _, _, _) -> match u {
+      case TPrim(TPInt) -> primOf(c, u, what)
+      case _ -> {
+        fail(c, what + " on " + showTy(c, t))
+        None
+      }
+    }
     case _ -> {
       fail(c, what + " on " + showTy(c, t))
       None
