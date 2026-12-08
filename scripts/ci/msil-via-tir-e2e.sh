@@ -371,4 +371,4 @@ check_fixture nested_arrays "3 of 3" '0 9\n5 14\n4 8\n0 false\n2\nexit 0\n'
 # The AST middle end's own copies of the generic `Std.Buffer` functions (`filled__Int`, ...) have no TIR body: they are the only fallbacks.
 check_fallbacks buffers '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\nexit 0\n' 'no TIR body'
 # Equality of arrays of strings, unions and arrays (D1244).
-check_fixture array_eq "CENSUS" 'true false\nfalse true\ntrue false\nexit 0\n'
+check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
