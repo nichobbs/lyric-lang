@@ -5786,9 +5786,12 @@ func lowerCallbackArg(
           return true
         }
         val name = match keyOfSym(c.env, sym) {
-          case Some(k) -> match Str.lastIndexOf(k, "::") {
-            case Some(i) -> Str.substring(k, i + 2)
-            case None -> k
+          case Some(k) -> match tirTopLevelFn(k) {
+            case Some(n) -> n.name
+            case None -> {
+              fail(c, "a callback argument of a binding whose name is not a top-level function's")
+              return true
+            }
           }
           case None -> {
             fail(c, "a callback argument of a binding with no name")
