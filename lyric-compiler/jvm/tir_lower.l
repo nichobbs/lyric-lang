@@ -5059,6 +5059,18 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
 }
 
+/// The operator a compound assignment applies.  A plain assignment (`AkSet`) is not one: it reaches no caller of this.
+func compoundOperator(op: in AssignKind): IntrinsicOp {
+  match op {
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case AkMod -> IoMod
+    case AkSet -> panic("Jvm.TirLower: a plain assignment is not a compound operator")
+  }
+}
+
 /// The wrapper and the scalar kind an operator on the distinct type `t` computes with, when it wraps a numeric scalar of a
 /// kind `lowerArithOp` has (not `Byte`, whose operators mask, nor an unsigned type, which `distinctRepOf` keeps on the AST path).
 func distinctOperand(c: in LCtx, t: in Ty): Option[(DistinctRep, TPrimKind)] {
@@ -7098,13 +7110,7 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
       maskUnsignedByte(c)
       lowerExpr(c, value)
       maskUnsignedByte(c)
-      val bop = match op {
-        case AkAdd -> IoAdd
-        case AkSub -> IoSub
-        case AkMul -> IoMul
-        case AkDiv -> IoDiv
-        case _ -> IoMod
-      }
+      val bop = compoundOperator(op)
       lowerByteArith(c, bop)
       return
     }
@@ -7116,13 +7122,7 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
       emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
       lowerExpr(c, value)
       emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
-      val dop = match op {
-        case AkAdd -> IoAdd
-        case AkSub -> IoSub
-        case AkMul -> IoMul
-        case AkDiv -> IoDiv
-        case _ -> IoMod
-      }
+      val dop = compoundOperator(op)
       lowerArithOp(c, dk, dop)
       emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
       return
@@ -7132,13 +7132,7 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, value.ty, placeTy, "a compound assignment")
   lowerExpr(c, value)
-  val aop = match op {
-    case AkAdd -> IoAdd
-    case AkSub -> IoSub
-    case AkMul -> IoMul
-    case AkDiv -> IoDiv
-    case _ -> IoMod
-  }
+  val aop = compoundOperator(op)
   lowerArithOp(c, k, aop)
 }
 

@@ -338,6 +338,23 @@ tir_msg="$(grep -m1 -E 'Exception|Error' "$work/i.tir.err" | grep -v 'Picked up'
 [ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated inherited clause"; exit 1; }
 [ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
 echo "ifacecontracts: outputs identical and the inherited violation panics alike"
+# A derived result outside a distinct type's range panics through `from`, with the AST path's message (D1255).
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/distinctoverflow.l -o "$work/do.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/distinctoverflow.l -o "$work/do.tir.jar" 2> "$work/do.census.txt" >/dev/null
+grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/do.census.txt" || {
+  echo "::error::expected every function of distinctoverflow.l to be lowered from TIR"
+  cat "$work/do.census.txt"
+  exit 1
+}
+java -jar "$work/do.ast.jar" > "$work/do.ast.out" 2> "$work/do.ast.err" || true
+java -jar "$work/do.tir.jar" > "$work/do.tir.out" 2> "$work/do.tir.err" || true
+printf '700\n' | diff -u - "$work/do.tir.out"
+diff -u "$work/do.ast.out" "$work/do.tir.out"
+do_ast="$(grep -m1 -E 'Exception|Error' "$work/do.ast.err" | grep -v 'Picked up' || true)"
+do_tir="$(grep -m1 -E 'Exception|Error' "$work/do.tir.err" | grep -v 'Picked up' || true)"
+[ -n "$do_ast" ] && [ "$do_ast" = "$do_tir" ] || { echo "::error::the distinct overflow differs: AST '$do_ast' vs TIR '$do_tir'"; exit 1; }
+echo "distinctoverflow: the range violation panics alike"
+
 # Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unsignedparam` keeps a
 # function on the AST path on purpose (D1192), so strict mode refuses it; `charops` lowers every function and builds.
 if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedparam.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
