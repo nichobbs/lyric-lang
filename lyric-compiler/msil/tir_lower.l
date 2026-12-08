@@ -2834,6 +2834,13 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
         case MGenericInstByName(_, _) -> emit(c, MLdNull)
         case MClassRef(_, _) -> emit(c, MLdNull)
         case MTuple(_) -> emit(c, MLdNull)
+        // A host struct (`DateTime`): the zero value, initialised in a scratch local as the AST lowering's `pushDefaultValueMsil` does.
+        case MValueTypeRef(code, _) -> {
+          val tmp = newLocalRaw(c, t)
+          emit(c, MLdloca(slot = tmp))
+          emit(c, MInitobj(typeToken = 0x01000000 + code / 4))
+          emit(c, MLdloc(slot = tmp))
+        }
         case _ -> fail(c, "the builtin default at type " + msilTypeKey(t))
       }
       case None -> fail(c, "the builtin default at type " + showTy(c, resTy))
@@ -3571,6 +3578,18 @@ func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[
   false
 }
 
+/// Whether the call `e` of `cl` is an unawaited call of an async function: the callee's result is a task of the type the checker gave the call.
+func isImplicitAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
+  val aenv = c.aw[0].env
+  if not aenv.isTask(cl.ret) {
+    return false
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> not aenv.isTask(rt) and aenv.taskResultTy(cl.ret) == rt
+    case None -> false
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -3623,6 +3642,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
         case Some(cl) -> {
+          // A call of an async function inside an async function is awaited in place (the AST lowering's `awaitAsyncCalls`): the
+          // checker gives the call the awaited type, so it lowers as the `await` of itself.
+          if c.aw.count > 0 and not isGenSm(c) and isImplicitAwait(c, e, cl) {
+            lowerAwait(c, e, e)
+            return
+          }
           lowerKnownCall(c, e, cl, args)
           // A call that never returns ends the path: the `throw` after it is never reached, and gives the code after it the
           // empty stack a join point needs.
@@ -4475,6 +4500,12 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         match to {
           case MObject -> emitBoxForErased(c, from)
           case MClassRef(_, "System.Object") -> emitBoxForErased(c, from)
+          // A host class used as its base class or interface (`MemoryStream` as `Stream`): the checker accepted the pair, and a reference
+          // needs no instruction.
+          case MClassRef(_, _) -> match from {
+            case MClassRef(_, _) -> ()
+            case _ -> fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
+          }
           case _ -> fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
         }
       }
