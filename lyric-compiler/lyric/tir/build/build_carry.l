@@ -596,7 +596,11 @@ pub func planCarriedChecks(
 /// The type parameters the declaring package's interface records for the type at `typeKey`; unnamed, unbounded ones of the
 /// arity the use names when it records none (a declaration that is not a record or a distinct type).
 func typeParamsOf(
-  dep: in DepDefaults, cache: in Map[String, Iface], typeKey: in String, arity: in Int, it: in DefPathInterner
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  typeKey: in String,
+  arity: in Int,
+  it: in DefPathInterner,
 ): List[TTypeParam] {
   match readDepIface(dep, cache, keyPackage(typeKey), it) {
     case Some(i) -> {
@@ -630,7 +634,7 @@ func synthChecker(
   used: in Ty,
   inv: in IfInvariants,
   tps: in List[TTypeParam],
-  it: in DefPathInterner
+  it: in DefPathInterner,
 ): CarriedChecker {
   val isGen = tps.count > 0
   val targs: List[Ty] = newList()
