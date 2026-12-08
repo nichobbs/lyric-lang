@@ -1,12 +1,12 @@
 //! fallbacks.l - what the TIR lowering does not cover stays on the AST path and still builds and runs the same (docs/70
-//! phase 4c, D961): a fixed-size array parameter, a lambda and a collection among functions that do lower;
+//! phase 4c, D961): `slice.toList` (a loop-free copy needs a List constructor token), a lambda and a collection among functions that do lower;
 //! `msil-via-tir-e2e.sh` requires the output of both builds to be equal and the census to name each fallback.
 package FallbacksViaTirMsil
 
 import Std.Collections
 
-func firstOf(a: in array[2, Int]): Int {
-  a[0]
+func copiedCount(a: in slice[Int]): Int {
+  a.toList().count
 }
 
 func plain(n: in Int): Int {
@@ -27,8 +27,8 @@ func total(xs: in List[Int]): Int {
 
 func main(): Unit {
   println(plain(4))
-  val fixed: array[2, Int] = [7, 9]
-  println(firstOf(fixed))
+  val fixed: slice[Int] = [7, 9]
+  println(copiedCount(fixed))
   println(applyTwice({ k: Int -> k + 3 }, 1))
   val xs: List[Int] = newList()
   xs.add(2)

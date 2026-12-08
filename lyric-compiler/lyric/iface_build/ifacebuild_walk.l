@@ -17,12 +17,12 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
-import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf}
+import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
 import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
@@ -1159,6 +1159,7 @@ pub func buildIfaceWithProofs(
     return Err(error = bc.errs)
   }
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
+  val typeInvariants = buildPackageInvariants(newTyConvCtx(res.symbols), res.symbols, file)
   val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
   val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
   // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
@@ -1186,7 +1187,9 @@ pub func buildIfaceWithProofs(
   for d in decls {
     val full = withAttrs(withFuncExtras(d, contracts, ifVerifOf(fileLevel)), attrs, position)
     val withProof = match mapGet(proven, defPathKey(d.path)) { case Some(p) -> full.copy(proof = p); case None -> full }
-    withExtras.add(withProof.copy(body = mapGet(bodies, defPathKey(d.path))))
+    withExtras.add(
+      withProof.copy(body = mapGet(bodies, defPathKey(d.path)), invariants = mapGet(typeInvariants, defPathKey(d.path)))
+    )
     position = position + 1
   }
   val anns: List[String] = newList()
