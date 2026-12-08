@@ -156,7 +156,7 @@ check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 # What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a fixed-size
 # `slice.toList` (D961; was a generic record until D1206 and a fixed-size array until D1241).
-check_fallbacks fallbacks '8\n2\n7\n7\nexit 0\n' 'the builtin slice.toList'
+check_fallbacks fallbacks '8\n2\n7\n7\nexit 0\n' 'an equality of arrays of'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
