@@ -1568,6 +1568,36 @@ func fnKeysOf(both: in LibApp, r: in MonoResult): List[String] {
   res
 }
 
+func countCopiesIn(pb: in PackageBuild): Int {
+  var n = 0
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> {
+        val w = Walker(
+          pre = { e: TExpr -> None },
+          post = { e: TExpr -> match e.kind { case XArrayCopy(_) -> { n = n + 1 }; case _ -> () }; e },
+          preStmt = { st: TStmt -> None }
+        )
+        val _ = walkExpr(w, b)
+      }
+      case None -> ()
+    }
+  }
+  n
+}
+
+test "buffer copies survive monomorphisation, in a plain function and in an instance of a generic (D1246)" {
+  val m = monoOf(
+    "package App\nimport Std.Buffer\nfunc f(p: in buffer[Int]): Int {\n  var a = p\n  var b = a\n  b[0] = 9\n  a[0]\n}\nfunc g[T](p: in buffer[T]): T {\n  var a = p\n  var b = a\n  a[0]\n}\nfunc h(q: in buffer[Int]): Int {\n  g(q)\n}\n"
+  )
+  assertEqualInt(m.diagnostics, 0, "checks clean")
+  var total = 0
+  for pb in m.r.pkgs {
+    total = total + countCopiesIn(pb)
+  }
+  assertTrue(total >= 4, "f has two copies and the instance of g has two: " + toString(total))
+}
+
 func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
   val n: List[Int] = newList()
   val w = Walker(
