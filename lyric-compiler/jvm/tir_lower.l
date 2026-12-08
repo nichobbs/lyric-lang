@@ -5207,6 +5207,17 @@ func lowerHostEquality(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit 
   }
 }
 
+/// A distinct or range type over a scalar `lowerToStringValue` renders (it renders as its underlying value).
+func isDistinctScalarOperand(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> isScalarStringOperand(d.underTy)
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
 /// A scalar `lowerToStringValue` renders: the operand of `String + n`.
 func isScalarStringOperand(t: in Ty): Bool {
   match scalarRepresentation(t) {
@@ -5259,7 +5270,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
           return
         }
         // `s + n` appends the operand as `toString` renders it (an `Int`, `Long`, `Bool`, unsigned value, `Byte` or floating value).
-        case (_, IoAdd) -> if isScalarStringOperand(vals[1].ty) {
+        case (_, IoAdd) -> if isScalarStringOperand(vals[1].ty) or isDistinctScalarOperand(c, vals[1].ty) {
           lowerExpr(c, vals[0])
           lowerToStringValue(c, vals[1])
           concatStrings(c)

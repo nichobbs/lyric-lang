@@ -1,5 +1,5 @@
 //! unsigneddistinct.l - distinct and range types over `UInt` and `ULong` (docs/70 phase 4b part 13, D1262): `from`, `tryFrom` and the
-//! unwrap go through the wrapper class, whose own bounds compare unsigned.  A conversion to `Long` of a distinct `ULong` keeps the AST
+//! unwrap go through the wrapper class, whose own bounds compare unsigned, and `String + x` appends a distinct value as its underlying one.  A conversion to `Long` of a distinct `ULong` keeps the AST
 //! path: the builder spells `h.toLong()` (the bit pattern) and `h.value.toLong()` (checked) alike.
 package UnsignedDistinctViaTirJvm
 
@@ -24,4 +24,5 @@ func main(): Unit {
   println(toString(p.value.toLong()))
   val big = BigId.from(9000000000000000000u64)
   println(toString(big.value))
+  println("pop " + p)
 }

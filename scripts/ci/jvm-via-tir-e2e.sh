@@ -265,7 +265,7 @@ check_fixture valueeq "1 of 1" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\n-2147483648\
 # A binding pattern with a sub-pattern in a `val`, and `==` at a type parameter (docs/70 phase 4b part 13, D1262).
 check_fixture patterneq "5 of 5" '34\n7\n16\ntrue\nfalse\ntrue\n'
 # Distinct and range types over `UInt` and `ULong`: the wrapper class's own unsigned bounds (docs/70 phase 4b part 13, D1262).
-check_fixture unsigneddistinct "2 of 2" 'ok 3000000000\nerr Population.tryFrom: value out of range [1000, 4000000000]\n4000000000\n9000000000000000000\n'
+check_fixture unsigneddistinct "2 of 2" 'ok 3000000000\nerr Population.tryFrom: value out of range [1000, 4000000000]\n4000000000\n9000000000000000000\npop 4000000000\n'
 # Instances of a generic function at a function type (`Fn_Int_Int`), and a lambda with a `Unit` parameter (docs/70 phase 4b part 13, D1262).
 check_fixture funcinst "5 of 5" '7\nn=7\n42\n4\n'
 # `List.remove` by value on a `Long`, `assert` without a message and a `match` on a `Byte` (docs/70 phase 4b part 13, D1262).
