@@ -2525,7 +2525,9 @@ func main(): Int {
 }
 LYRIC
 (cd "$WORK/carriedproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/carriedproj.log" 2>&1)
-if grep -q "mono carried census \[.*src/app/app.l\]: 1 generic(s) specialised from a carried body, 1 held back, 0 verifier diagnostic" "$WORK/carriedproj.log"; then
+# dotnet emits every private function public in its host class (D1205) and adopts the carried-body provider (D1208), so `viaHidden`'s body that
+# reaches the hidden `hidden` is complete: both generics are specialised from a carried body and none is held back.
+if grep -q "mono carried census \[.*src/app/app.l\]: 2 generic(s) specialised from a carried body, 0 held back, 0 verifier diagnostic" "$WORK/carriedproj.log"; then
   echo "ok   carried_generic_census"
 else
   echo "FAIL (carried_generic_census)"; grep -E "carried census|held back" "$WORK/carriedproj.log" | head -3; fail=1
@@ -2561,7 +2563,9 @@ func main(): Int {
   b.n - 5
 }
 LYRIC
-  for target in dotnet native; do
+  # The native cases of this fixture are in native-via-tir-e2e.sh: this script runs in the census job, which has no native toolchain.
+  targets="dotnet"
+  for target in $targets; do
     if [ "$want" = ok ] && [ "$target" = dotnet ]; then
       (cd "$WORK/geninvproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/geninv_census.log" 2>&1)
     fi
