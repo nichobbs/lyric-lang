@@ -1292,7 +1292,7 @@ test "a member of a generic impl of a restored package is specialised from the i
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
 }
 
-test "a carried body that calls a hidden generic helper is specialised with the helper, from the interface (D1236)" {
+test "a carried body that calls a hidden generic helper is specialised with the helper, from the interface" {
   val both = libAndAppOf(
     "package Lib\n\nfunc inner[S](x: in S, f: in (S) -> Int): Int {\n  f(x)\n}\n\npub func outer[S](x: in S, f: in (S) -> Int): Int {\n  inner(x, f)\n}\n",
     "package App\nimport Lib\nfunc main(): Int {\n  outer(5, { n: Int -> n - 5 })\n}\n"
