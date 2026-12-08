@@ -559,19 +559,22 @@ func levelOfIfVerif(v: in IfVerif): VerificationLevel {
 record CrossCall {
   key: String
   span: Span
+  /// The function is named as a value (passed, stored or returned) rather than called: the eventual call goes through
+  /// the value, where this check cannot see it.
+  asValue: Bool = false
 }
 
-/// The calls the body of `fn` makes to a declaration of a package other than `ownPkg`.  A call through an
-/// interface is the interface method's.
+/// The calls the body of `fn` makes to a declaration of a package other than `ownPkg`, and the functions of other
+/// packages it names as values.  A call through an interface is the interface method's.
 func crossCallsOf(fn: in TFnDecl, ownPkg: in String, it: in DefPathInterner): List[CrossCall] {
   val found: List[CrossCall] = newList()
   val body = match fn.body { case Some(b) -> b; case None -> return found }
-  val note = { sym: SymbolId, span: Span ->
+  val note = { sym: SymbolId, span: Span, asValue: Bool ->
     match defPathKeyOf(it, sym) {
       case Some(key) -> {
         val pkg = keyPackageOf(key)
         if pkg != "" and pkg != ownPkg {
-          found.add(CrossCall(key = key, span = span))
+          found.add(CrossCall(key = key, span = span, asValue = asValue))
         }
       }
       case None -> ()
@@ -581,10 +584,13 @@ func crossCallsOf(fn: in TFnDecl, ownPkg: in String, it: in DefPathInterner): Li
     { x: TExpr ->
       match x.kind {
         case XCall(callee, _) -> match callee {
-          case Direct(sym, _) -> note(sym, x.span)
-          case Interface(_, _, method, _) -> note(method, x.span)
+          case Direct(sym, _) -> note(sym, x.span, false)
+          case Interface(_, _, method, _) -> note(method, x.span, false)
           case _ -> ()
         }
+        // A function of another package used as a value: the call through the value is the callee's call.  The
+        // declaration lookup leaves out a name that is a `val` or `const`.
+        case XGlobal(sym, _) -> note(sym, x.span, true)
         case _ -> ()
       }
       None
@@ -712,7 +718,8 @@ pub func crossPackageDiagnostics(
                       "V0002",
                       "proof-required function '" + callerName + "' may not call '" + pkg + "." + keyDisplayName(calleeKey) + "' (" +
                         vlDisplay(level) +
-                        "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
+                        (if cc.asValue then ") through a function value" else ")") +
+                        "; upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
                       span
                     )
                   )
