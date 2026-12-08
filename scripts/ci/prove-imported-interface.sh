@@ -254,7 +254,28 @@ echo "PASS: an @axiom dependency function may be used as a value"
 # 8. `Proven` recorded in the interface (docs/70 §10.3, D1187, D1188): a library built with `--prove` records
 #    `Proven` per function, so a `@proof_required` caller may assume its postcondition; the same library built
 #    without `--prove` (case 3) gives the caller nothing to assume.
-make_lib provenlib ProvenLib "@proof_required"
+# A library that proves: `sub` cannot overflow when `b` is not negative (the `lib` of cases 1-7 is not meant to).
+make_provable_lib() {
+  local dir="$1" name="$2"
+  make_lib "$dir" "$name" ""
+  cat > "$work/$dir/src/lib.l" <<L
+@proof_required
+package $name
+
+pub func sub(a: Int, b: Int): Int
+  requires: a >= b and b >= 0
+  ensures: result >= 0
+  ensures: result == a - b
+{
+  a - b
+}
+
+@axiom
+pub func trusted(a: Int): Int
+  ensures: result == a
+L
+}
+make_provable_lib provenlib ProvenLib
 "$lyric_bin" build --prove --manifest "$work/provenlib/lyric.toml" > "$out" 2> "$err" || fail "building ProvenLib with --prove"
 dump="$("$lyric_bin" interface dump "$work/provenlib/bin/ProvenLib.dll" 2> "$err")" || fail "dumping ProvenLib's interface"
 grep -q "verifier: lyric-verifier/" <<<"$dump" || fail "the interface header must record the verifier version"
@@ -272,7 +293,7 @@ rc="$(run prove app_proven)"
 echo "PASS: a proof-required caller assumes the postcondition of a Proven callee (the same callee built without --prove is not, case 3)"
 
 # `[build] prove = true` asks for the same as `--prove`.
-make_lib manifestlib ManifestLib "@proof_required"
+make_provable_lib manifestlib ManifestLib
 printf '\n[build]\nprove = true\n' >> "$work/manifestlib/lyric.toml"
 "$lyric_bin" build --manifest "$work/manifestlib/lyric.toml" > "$out" 2> "$err" || fail "building ManifestLib with [build] prove"
 "$lyric_bin" interface dump "$work/manifestlib/bin/ManifestLib.dll" 2> "$err" | grep -q "proven by lyric-verifier/" ||
@@ -301,14 +322,14 @@ TOML
 package Chain
 
 pub func inner(a: Int): Int
-  requires: a >= 0
-  ensures: result >= 1
+  requires: a >= 0 and a <= 1000
+  ensures: result >= 1 and result <= 2002
 {
   $body
 }
 
 pub func outer(a: Int): Int
-  requires: a >= 0
+  requires: a >= 0 and a <= 1000
   ensures: result >= 2
 {
   inner(a) + 1
