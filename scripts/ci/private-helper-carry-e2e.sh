@@ -125,6 +125,66 @@ for target in dotnet jvm; do
   "$lyric_bin" test --target "$target" --manifest "$work/ok/app/lyric.toml"
 done
 
+# --- positive: a carried generic keeps the invariant checks of its boundary (D1238) and reaches a private helper (D1208) ---
+mkdir -p "$work/inv"
+write_lib "$work/inv/lib"
+cat > "$work/inv/lib/src/lib.l" <<'EOF2'
+package CarryLib
+
+pub opaque type Wallet {
+  balance: Int
+  invariant: balance >= 0
+}
+
+pub func newWallet(b: in Int): Wallet {
+  Wallet(balance = b)
+}
+
+pub func balanceOf(w: in Wallet): Int {
+  w.balance
+}
+
+func take(w: in Wallet, n: in Int): Wallet {
+  Wallet(balance = w.balance - n)
+}
+
+pub func spend[T](w: in Wallet, n: in Int, tag: in T): Wallet {
+  take(w, n)
+}
+EOF2
+write_app "$work/inv/app"
+cat > "$work/inv/app/src/app.l" <<'EOF2'
+package CarryApp
+
+import CarryLib
+
+pub func run(): Int {
+  CarryLib.balanceOf(CarryLib.spend(CarryLib.newWallet(10), 4, "x"))
+}
+EOF2
+cat > "$work/inv/app/tests/app_tests.l" <<'EOF2'
+@test_module
+package CarryApp.Tests
+
+import Std.Testing
+import CarryApp
+import CarryLib
+
+test "a carried generic returns a wallet within its invariant" {
+  assertEqualInt(CarryApp.run(), 6, "10 - 4")
+}
+
+test "a carried generic checks the invariant of its result" {
+  val w = CarryLib.newWallet(10)
+  assertPanicsWith("overdraft", "invariant", { -> val _ = CarryLib.spend(w, 99, "x"); () })
+}
+EOF2
+"$lyric_bin" build --manifest "$work/inv/lib/lyric.toml"
+for target in dotnet jvm; do
+  echo "=== --target $target (invariant boundary)"
+  "$lyric_bin" test --target "$target" --manifest "$work/inv/app/lyric.toml"
+done
+
 # --- negative: a helper that reads module state is not copied ---
 mkdir -p "$work/state"
 write_lib "$work/state/lib"
