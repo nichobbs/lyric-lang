@@ -225,3 +225,28 @@ rc="$(run "$lyric_bin" build --manifest "$work/app_val/lyric.toml")"
 [ "$rc" -ne 0 ] || fail "a method call through a value must be refused at build"
 grep -q "V0002" "$out" "$err" || fail "expected V0002 for the method call at build"
 echo "PASS: a proof-required call of a dependency's method through a value is V0002"
+
+# 7. A function of a dependency used as a value (D1179): the call through the value is the callee's call, so
+#    naming a runtime-checked function in a proof-required package is refused as a call of it is, at
+#    `lyric build` and at `lyric prove`; an @axiom function is not.  A function written by name is refused by the
+#    mode check's name pass; the typed-IR check (`verifier_iface_self_test.l`) covers the callee the checker resolved
+#    however it is written.
+make_app app_fnval AppFnVal RtLib rtlib 'func f(x: in Int): Int {
+  val g = RtLib.sub
+  x
+}' "@proof_required"
+rc="$(run prove app_fnval)"
+[ "$rc" -ne 0 ] || fail "a runtime-checked dependency function used as a value must be refused at prove"
+grep -q "V0002" "$out" "$err" || fail "expected V0002 for the function value at prove"
+rc="$(run "$lyric_bin" build --manifest "$work/app_fnval/lyric.toml")"
+[ "$rc" -ne 0 ] || fail "a runtime-checked dependency function used as a value must be refused at build"
+grep -q "V0002" "$out" "$err" || fail "expected V0002 for the function value at build"
+echo "PASS: a proof-required use of a runtime-checked dependency function as a value is V0002"
+
+make_app app_fnax AppFnAx RtLib rtlib 'func f(x: in Int): Int {
+  val g = RtLib.trusted
+  x
+}' "@proof_required"
+rc="$(run "$lyric_bin" build --manifest "$work/app_fnax/lyric.toml")"
+[ "$rc" -eq 0 ] || fail "an @axiom dependency function used as a value must build"
+echo "PASS: an @axiom dependency function may be used as a value"
