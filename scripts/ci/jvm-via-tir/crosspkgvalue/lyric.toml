@@ -1,11 +1,11 @@
 [package]
-name = "SameShort"
+name = "CrossPkgValue"
 version = "0.1.0"
 
 [project]
-name = "SameShort"
+name = "CrossPkgValue"
 output = "single"
-output_assembly = "SameShort.jar"
+output_assembly = "CrossPkgValue.jar"
 
 [project.packages]
 "Same.Lib" = "lib"
