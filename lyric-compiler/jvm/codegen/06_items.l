@@ -10535,22 +10535,6 @@ pub func codegenPackageWithSigsSeeded(
         } else if decl.isAsync and funcBodyContainsYield(decl) {
           // Async generator: synthesise Iterable+Iterator class via lowerAsyncGenerator.
           val genClass = pkgName + "$" + decl.name + "$Gen"
-          val bodyInsns = lowerGeneratorBody(
-            decl,
-            pkgName,
-            genClass,
-            funcSigs,
-            caseFields,
-            ctors,
-            externTypes,
-            autoFfi,
-            moduleVals,
-            configFieldTypes,
-            opaqueTypes,
-            closureAcc,
-            usedRuntimeHelpers,
-            importsStdString
-          )
           val genParams: List[LGenParam] = newList()
           var pi = 0
           while pi < decl.params.count {
@@ -10559,6 +10543,39 @@ pub func codegenPackageWithSigsSeeded(
             pi = pi + 1
           }
           val elemTy = generatorElemJvmType(decl, pkgName)
+          // The producer's body is lowered from TIR when it covers it (docs/70 phase 4b); the generator class, its fields and its
+          // factory are the AST lowering's either way, so the TIR lowering must agree with their types.
+          val tirBody: Option[List[LInsn]] = if tir.count > 0 {
+            val gpTys: List[JvmType] = newList()
+            for gp in genParams {
+              gpTys.add(gp.paramType)
+            }
+            TirLower.tirTryGenerator(tir[0], tirEnv, decl.name, decl.params.count, genClass, gpTys, elemTy)
+          } else {
+            None
+          }
+          val bodyInsns = match tirBody {
+            case Some(b) -> {
+              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+              b
+            }
+            case None -> lowerGeneratorBody(
+              decl,
+              pkgName,
+              genClass,
+              funcSigs,
+              caseFields,
+              ctors,
+              externTypes,
+              autoFfi,
+              moduleVals,
+              configFieldTypes,
+              opaqueTypes,
+              closureAcc,
+              usedRuntimeHelpers,
+              importsStdString
+            )
+          }
           val genFunc = LGenFunc(
             generatorClass = genClass,
             hostClass = "",

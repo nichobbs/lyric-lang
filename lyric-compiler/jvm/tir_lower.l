@@ -300,6 +300,20 @@ func qualifiedSegment(path: in String): String {
   }
 }
 
+func isDigitString(s: in String): Bool {
+  if s.length == 0 {
+    return false
+  }
+  var i = 0
+  while i < s.length {
+    if s[i] < '0' or s[i] > '9' {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 /// `Lyric.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
 /// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
 /// for a shape this does not mangle (a function type, a type with a space or an array length).
@@ -315,6 +329,10 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   }
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
+  }
+  // A value type argument (`first[3, Int]`) is named `V<n>` by `Lyric.Mono`'s `typeExprKey` (D1247).
+  if isDigitString(ty) {
+    return Some(value = "V" + ty)
   }
   if Str.endsWith(ty, "?") {
     return match astTypeKey(Str.substring(ty, 0, ty.length - 1), qualified) {
@@ -1433,6 +1451,8 @@ record LCtx {
   /// The `Unit` locals, by local id.  A `Unit` is a value on the AST path (D271); here it has no slot and nothing to read:
   /// the initializer and each assignment are lowered for their effects, a read leaves nothing, as every `Unit` expression.
   unitLocals: Map[Int, Bool] = newMap()
+  /// In an async generator's body: the JVM type each `yield` boxes its operand from (the generator class's element type).
+  genElem: Option[JvmType] = None
 }
 
 /// A region protected by a finalizer: `cur` is the label opening the current exception-table segment (a replay of the
@@ -2373,6 +2393,34 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
     case _ -> ()
   }
   lowerExpr(c, inner)
+}
+
+/// The catch class of a finalizer's handler: a catch-all (`""`) in an async generator's body, because a typed handler does not intercept
+/// the interrupt that unwinds an abandoned or closed generator (`lowerAsyncGenerator`, #7729, D142), so a typed one would skip the
+/// `finally` of a producer suspended at a `yield`.
+func finCatchClass(c: in LCtx): String {
+  match c.genElem {
+    case Some(_) -> ""
+    case None -> "java/lang/Throwable"
+  }
+}
+
+/// `yield v` in an async generator's body (D1038): the operand is coerced to the element type of the generator class, and `LYield`
+/// (a meta instruction `lowerAsyncGenerator` replaces with the rendezvous call) takes it off the stack.
+func lowerYield(c: in LCtx, inner: in TExpr): Unit {
+  val elem = match c.genElem {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a yield outside an async generator")
+      return
+    }
+  }
+  lowerExpr(c, inner)
+  match exprJvmTy(c, inner) {
+    case Some(vt) -> adaptTo(c, vt, elem, "a yielded value")
+    case None -> fail(c, "a yielded value of type " + showTy(c.env, inner.ty))
+  }
+  emit(c, LYield)
 }
 
 func lowerInterp(c: in LCtx, parts: in List[TExpr]): Unit {
@@ -3609,11 +3657,37 @@ func iterableElemOf(t: in Ty): Option[Ty] {
         Some(value = h.args[0])
       } else if cls == "java/util/Collection" and h.args.count == 2 {
         Some(value = h.args[1])
+      } else if cls == "java/lang/Iterable" and h.args.count == 1 {
+        Some(value = h.args[0])
       } else {
         None
       }
     }
     case _ -> None
+  }
+}
+
+/// `iterableElemOf`, and for a `java.lang.Iterable` that names no element type (an `extern type Iterable = "java.lang.Iterable"`) the
+/// type the loop's pattern binds.
+func iterableElemOfLoop(t: in Ty, pat: in TPat): Option[Ty] {
+  match iterableElemOf(t) {
+    case Some(e) -> Some(value = e)
+    case None -> match t {
+      case TExtern(h) -> if hostClassOf(h.name) == "java/lang/Iterable" and h.args.count == 0 {
+        Some(value = pat.ty)
+      } else {
+        None
+      }
+      case _ -> None
+    }
+  }
+}
+
+/// Whether `t` is a host `java.lang.Iterable`: a user type may implement it, and its iterator may be `AutoCloseable` (D143).
+func isHostIterable(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> hostClassOf(h.name) == "java/lang/Iterable"
+    case _ -> false
   }
 }
 
@@ -3725,6 +3799,11 @@ func lowerForIterable(
     LInvokeinterface(owner = "java/lang/Iterable", name = "iterator", params = newList(), ret = itTy, argCount = 1)
   )
   emitStore(c, itSlot, itTy)
+  // The iterator of a host `Iterable` a user type implements may be `AutoCloseable`: the loop closes it on every way out (D143).
+  val closes = isHostIterable(iter.ty)
+  if closes {
+    beginIterFin(c, itSlot)
+  }
   val head = freshLabel(c)
   val done = freshLabel(c)
   c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, finDepth = c.fins.count))
@@ -3748,6 +3827,9 @@ func lowerForIterable(
   jumpTo(c, head)
   emit(c, LLabel(name = done))
   c.loops.removeAt(c.loops.count - 1)
+  if closes {
+    endFin(c, None)
+  }
 }
 
 /// `new T[n]` for a primitive element type `el` (the length on the stack).
@@ -8502,7 +8584,7 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
           startLabel = f.segStarts[k],
           endLabel = f.segEnds[k],
           handlerLabel = handlerL,
-          catchClass = "java/lang/Throwable"
+          catchClass = finCatchClass(c)
         )
       )
       k = k + 1
@@ -8679,7 +8761,18 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
           lowerExpr(c, i)
         }
-        case None -> zeroOf(c, jt)
+        case None -> {
+          // An array has no uninitialised state: the checker records its zero value as the initializer (D167), and a generic body over
+          // a length parameter has none (the zero is known only in each instance), so the local would hold `null`.
+          match decl.ty {
+            case TArray(_, _) -> {
+              fail(c, "an array local with no zero value")
+              return
+            }
+            case _ -> ()
+          }
+          zeroOf(c, jt)
+        }
       }
       declareLocal(c, decl.id, jt)
     }
@@ -8757,7 +8850,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           case TSlice(elem) -> lowerForSlice(c, label, pat, iter, elem, body)
           case _ -> match listElemOf(iter.ty) {
             case Some(elem) -> lowerForList(c, label, pat, iter, elem, body)
-            case None -> match iterableElemOf(iter.ty) {
+            case None -> match iterableElemOfLoop(iter.ty, pat) {
               case Some(elem) -> lowerForIterable(c, label, pat, iter, elem, body)
               case None -> fail(c, "a for loop over " + showTy(c.env, iter.ty))
             }
@@ -8865,6 +8958,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XInterp(parts) -> lowerInterp(c, parts)
     case XAwait(inner) -> lowerAwait(c, e, inner)
     case XSpawn(inner) -> lowerSpawn(c, inner)
+    case XYield(inner) -> lowerYield(c, inner)
     case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, e, sym, typeArgs)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XField(recv, f) -> lowerField(c, e, recv, f)
@@ -9154,6 +9248,105 @@ pub func lowerTirFunctionWith(
   )
 }
 
+/// The body of an async generator as the instructions of its producer's `run()` (D1038, `lowerAsyncGenerator`): slot 0 is `this`,
+/// each parameter is read from its field of `genClass` into a slot of its own, and every `yield` is an `LYield` after the operand
+/// is coerced to the element type.  The parameters' types and the element type must be the AST lowering's, since the generator class
+/// and its factory are built from those (`astParams`, `astElem`).
+pub func lowerTirGeneratorBody(
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  genClass: in String,
+  astParams: in List[JvmType],
+  astElem: in JvmType,
+): Result[List[LInsn], TirFallback] {
+  val body = match fn.body {
+    case Some(b) -> b
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
+  }
+  if fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0 or hasBarrier(fn) {
+    return Err(error = TirFallback(sym = fn.sym, reason = "an async generator with contracts"))
+  }
+  val elem = match jvmTyOf(env, fn.ret) {
+    case Some(t) -> t
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a generator of " + showTy(env, fn.ret)))
+  }
+  if typeDescriptor(elem) != typeDescriptor(astElem) {
+    return Err(
+      error = TirFallback(
+        sym = fn.sym,
+        reason = "a generator element " + typeDescriptor(elem) + " where the AST lowering has " +
+          typeDescriptor(astElem)
+      )
+    )
+  }
+  if fn.params.count != astParams.count {
+    return Err(error = TirFallback(sym = fn.sym, reason = "a generator whose parameters differ from the AST lowering's"))
+  }
+  val c = LCtx(
+    env = env,
+    fnSym = fn.sym,
+    retTy = JVoid,
+    retTirTy = fn.ret,
+    insns = newList(),
+    slots = newMap(),
+    slotTys = newMap(),
+    nextSlot = [1],
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    targets = newMap(),
+    genElem = Some(value = elem)
+  )
+  val byRef = byRefLocalsOf(body)
+  for id in mapKeys(byRef) {
+    c.cellIds.add(id, true)
+  }
+  var pi = 0
+  for p in fn.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter of an async generator"))
+    }
+    val jt = match jvmTyOf(env, p.local.ty) {
+      case Some(t) -> t
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
+    }
+    match jt {
+      case JVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter of an async generator"))
+      case _ -> ()
+    }
+    match p.local.ty {
+      case TRefined(_, _, _, _) -> return Err(
+        error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
+      )
+      case _ -> ()
+    }
+    if typeDescriptor(jt) != typeDescriptor(astParams[pi]) {
+      return Err(
+        error = TirFallback(
+          sym = fn.sym,
+          reason = "a generator parameter " + typeDescriptor(jt) + " where the AST lowering has " +
+            typeDescriptor(astParams[pi])
+        )
+      )
+    }
+    val slot = allocSlot(c, p.local.id, jt)
+    emit(c, LAload(slot = 0))
+    emit(c, LGetfield(owner = genClass, name = p.local.name, t = jt))
+    emitStore(c, slot, jt)
+    pi = pi + 1
+  }
+  lowerExpr(c, body)
+  if hasValue(body.ty) {
+    popValue(c, body.ty)
+  }
+  if c.failures.count > 0 {
+    return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
+  }
+  trimDeadTail(c)
+  Ok(value = c.insns)
+}
+
 /// A JVM reference type that is a class other than `Object` (not an array, a `String` is one).
 func isClassJvm(t: in JvmType): Bool {
   match t {
@@ -9254,6 +9447,54 @@ pub func tirTryFunction(
       }
       unit.census.lowered.add(declName)
       Some(value = lf)
+    }
+  }
+}
+
+/// The producer of the async generator `declName`, lowered from the unit's TIR as the instructions of its generator class `genClass`'s
+/// `run()`, or `None` (counted with its reason) when the lowering does not cover it or its parameters and element are not the AST
+/// lowering's `astParams` and `astElem`.
+pub func tirTryGenerator(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  declName: in String,
+  arity: in Int,
+  genClass: in String,
+  astParams: in List[JvmType],
+  astElem: in JvmType,
+): Option[List[LInsn]] {
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity and f.isGenerator {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if skippedByEnv(env.pkg, declName) {
+    unit.census.fallbacks.add(declName + ": skipped by LYRIC_JVM_VIA_TIR_SKIP")
+    return None
+  }
+  if found.count == 0 {
+    unit.census.fallbacks.add(declName + ": no TIR body")
+    return None
+  }
+  if found.count > 1 {
+    unit.census.fallbacks.add(declName + ": an overloaded function")
+    return None
+  }
+  match lowerTirGeneratorBody(env, found[0], genClass, astParams, astElem) {
+    case Err(fb) -> {
+      unit.census.fallbacks.add(declName + ": " + fb.reason)
+      None
+    }
+    case Ok(insns) -> {
+      unit.census.lowered.add(declName)
+      Some(value = insns)
     }
   }
 }
