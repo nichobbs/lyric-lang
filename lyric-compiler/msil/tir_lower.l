@@ -2973,7 +2973,18 @@ func keyOfSym(c: in LCtx, sym: in SymbolId): String {
 
 /// An `out` or `inout` argument that is a local: its address (D183, D978).  A local of the caller is `ldloca`, a parameter of
 /// the caller `ldarga`, and an `out` or `inout` parameter of the caller is the pointer it already holds.
-func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: in TirCallee): Unit {
+/// The write-back of an `out` or `inout` argument that is an element of a list or an array: the element is passed through a temporary
+/// local's address and stored back after the call returns (a call that panics stores nothing), as the AST lowering does.
+record ElemWriteBack {
+  recvSlot: Int
+  idxSlot: Int
+  tmpSlot: Int
+  el: MsilType
+}
+
+func lowerByrefArg(
+  c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: in TirCallee, isOut: in Bool, wbs: in List[ElemWriteBack]
+): Unit {
   match place.kind {
     case PlLocal(id) -> {
       val inner = match msilTyOf(c.env, place.ty) {
@@ -3030,7 +3041,61 @@ func lowerByrefArg(c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: i
       lowerExprAhead(c, recv, ai)
       emit(c, MLdflda(fieldToken = fld.token))
     }
-    case _ -> fail(c, "an out or inout argument that is not a local or a field")
+    case PlIndex(recv, idx, how) -> {
+      val el = match listElemTy(c.env, recv.ty) {
+        case Some(el) -> el
+        case None -> {
+          fail(c, "an out or inout argument that is an element of " + showTy(c, recv.ty))
+          return
+        }
+      }
+      val arrayLen: Option[Int] = match how {
+        case IkList -> None
+        case IkArray -> arrayLenOf(recv.ty)
+        case _ -> {
+          fail(c, "an out or inout argument that is an element of this kind")
+          return
+        }
+      }
+      match how {
+        case IkArray -> if not isSome(arrayLen) {
+          fail(c, "an out or inout argument that is an element of an array whose length the type does not fix")
+          return
+        }
+        case _ -> ()
+      }
+      match idx.ty {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a list index that is not an Int")
+          return
+        }
+      }
+      if msilTyOf(c.env, place.ty) != Some(value = el) or (ai >= skip and el != cl.params[ai - skip]) {
+        fail(c, "an argument whose type is not the parameter's")
+        return
+      }
+      val r = newLocal(c, MConcreteList(elemTy = el))
+      val i = newLocal(c, MInt)
+      val t = newLocal(c, el)
+      lowerExprAhead(c, recv, ai)
+      emit(c, MStloc(slot = r))
+      lowerExprAhead(c, idx, ai)
+      match arrayLen {
+        case Some(n) -> emitArrayIndexCheck(c, n)
+        case None -> ()
+      }
+      emit(c, MStloc(slot = i))
+      if not isOut {
+        emit(c, MLdloc(slot = r))
+        emit(c, MLdloc(slot = i))
+        emit(c, MListOp(op = LoGetItem, elemTy = el))
+        emit(c, MStloc(slot = t))
+      }
+      emit(c, MLdloca(slot = t))
+      wbs.add(ElemWriteBack(recvSlot = r, idxSlot = i, tmpSlot = t, el = el))
+    }
+    case _ -> fail(c, "an out or inout argument that is not a local, a field or an element")
   }
 }
 
@@ -3068,6 +3133,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     )
     return
   }
+  val wbs: List[ElemWriteBack] = newList()
   var ai = 0
   for a in args {
     match a {
@@ -3086,8 +3152,8 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
           }
         }
       }
-      case TArgOut(place) -> lowerByrefArg(c, place, ai, skip, cl)
-      case TArgInout(place) -> lowerByrefArg(c, place, ai, skip, cl)
+      case TArgOut(place) -> lowerByrefArg(c, place, ai, skip, cl, true, wbs)
+      case TArgInout(place) -> lowerByrefArg(c, place, ai, skip, cl, false, wbs)
     }
     ai = ai + 1
   }
@@ -3103,6 +3169,12 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     emit(c, MCallvirt(methodToken = cl.token))
   } else {
     emit(c, MCall(methodToken = cl.token))
+  }
+  for wb in wbs {
+    emit(c, MLdloc(slot = wb.recvSlot))
+    emit(c, MLdloc(slot = wb.idxSlot))
+    emit(c, MLdloc(slot = wb.tmpSlot))
+    emit(c, MListOp(op = LoSetItem, elemTy = wb.el))
   }
 }
 
@@ -3159,7 +3231,7 @@ func lowerTryGetValue(c: in LCtx, args: in List[TArg]): Bool {
   params.add(kv[1])
   lowerExpr(c, m)
   lowerElem(c, kv[0], k, 1)
-  lowerByrefArg(c, place, 2, 0, TirCallee(token = 0, params = params, ret = MBool))
+  lowerByrefArg(c, place, 2, 0, TirCallee(token = 0, params = params, ret = MBool), true, newList())
   emit(c, MDictOp(op = DoTryGetValue, keyTy = kv[0], valTy = kv[1]))
   true
 }
@@ -4403,6 +4475,77 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   emit(c, MLdloc(slot = lst))
 }
 
+/// `list[i] op= v` and `array[i] op= v`: the receiver and the index once, the element read, combined with `v` as a local of the same
+/// type is, and stored back.  A scalar element: `+` also concatenates `String`s.
+func lowerElemCompound(
+  c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
+): Unit {
+  val el = match listElemTy(c.env, recv.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "a compound assignment to an element of " + showTy(c, recv.ty))
+      return
+    }
+  }
+  val arrayLen: Option[Int] = match how {
+    case IkList -> None
+    case IkArray -> arrayLenOf(recv.ty)
+    case _ -> {
+      fail(c, "a compound assignment to an element")
+      return
+    }
+  }
+  match how {
+    case IkArray -> if not isSome(arrayLen) {
+      fail(c, "a compound assignment to an element of an array whose length the type does not fix")
+      return
+    }
+    case _ -> ()
+  }
+  match idx.ty {
+    case TPrim(TPInt) -> ()
+    case _ -> {
+      fail(c, "a list index that is not an Int")
+      return
+    }
+  }
+  val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+  if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
+    fail(c, "a compound assignment on " + showTy(c, value.ty))
+    return
+  }
+  val iop = match op {
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case _ -> IoMod
+  }
+  val r = newLocal(c, MConcreteList(elemTy = el))
+  val i = newLocal(c, MInt)
+  lowerExpr(c, recv)
+  emit(c, MStloc(slot = r))
+  lowerExpr(c, idx)
+  match arrayLen {
+    case Some(n) -> emitArrayIndexCheck(c, n)
+    case None -> ()
+  }
+  emit(c, MStloc(slot = i))
+  emit(c, MLdloc(slot = r))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdloc(slot = r))
+  emit(c, MLdloc(slot = i))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  match k {
+    case TPString -> {
+      lowerExprAhead(c, value, 3)
+      emit(c, MCall(methodToken = c.env.tokens.concat2))
+    }
+    case _ -> lowerCompoundOperand(c, None, value, 3, k, iop)
+  }
+  emit(c, MListOp(op = LoSetItem, elemTy = el))
+}
+
 /// `list[i] = v` and `map[k] = v`: `set_Item`, as the AST lowering's index assignment does.
 func lowerIndexAssign(
   c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
@@ -4410,7 +4553,7 @@ func lowerIndexAssign(
   match op {
     case AkSet -> ()
     case _ -> {
-      fail(c, "a compound assignment to an element")
+      lowerElemCompound(c, recv, idx, how, op, value)
       return
     }
   }
