@@ -282,9 +282,8 @@ func atPos(file: in Int, line: in Int, col: in Int): Span {
   Span(startPos = p, endPos = p)
 }
 
-/// A caller function `U::<name>` whose body is one call of the callee declared at `calleeKey` of package Lib.
-func callerOf(it: in DefPathInterner, name: in String, callee: Callee, at: in Span): TFnDecl {
-  val call = TExpr(id = NodeId(id = 1), ty = tyUnit(), span = at, kind = XCall(callee = callee, args = newList()))
+/// A function `U::<name>` whose body is the expression `body`, at `at`.
+func fnWithBody(it: in DefPathInterner, name: in String, body: in TExpr, at: in Span): TFnDecl {
   TFnDecl(
     sym = internDefPathKey(it, "U::" + name),
     typeParams = newList(),
@@ -293,8 +292,18 @@ func callerOf(it: in DefPathInterner, name: in String, callee: Callee, at: in Sp
     isAsync = false,
     preconds = newList(),
     postconds = newList(),
-    body = Some(value = call),
+    body = Some(value = body),
     span = at
+  )
+}
+
+/// A caller function `U::<name>` whose body is one call of `callee`.
+func callerOf(it: in DefPathInterner, name: in String, callee: Callee, at: in Span): TFnDecl {
+  fnWithBody(
+    it,
+    name,
+    TExpr(id = NodeId(id = 1), ty = tyUnit(), span = at, kind = XCall(callee = callee, args = newList())),
+    at
   )
 }
 
@@ -390,23 +399,18 @@ test "a typed-IR refusal at the position of a mode-check refusal is dropped only
   assertEqual(merged[2].message, "elsewhere", "and another position")
 }
 
+/// A function `U::<name>` whose body reads the declaration at `key` as a value.
 func globalOf(it: in DefPathInterner, name: in String, key: in String, at: in Span): TFnDecl {
-  val ref = TExpr(
-    id = NodeId(id = 1),
-    ty = tyUnit(),
-    span = at,
-    kind = XGlobal(sym = internDefPathKey(it, key), typeArgs = newList())
-  )
-  TFnDecl(
-    sym = internDefPathKey(it, "U::" + name),
-    typeParams = newList(),
-    params = newList(),
-    ret = tyUnit(),
-    isAsync = false,
-    preconds = newList(),
-    postconds = newList(),
-    body = Some(value = ref),
-    span = at
+  fnWithBody(
+    it,
+    name,
+    TExpr(
+      id = NodeId(id = 1),
+      ty = tyUnit(),
+      span = at,
+      kind = XGlobal(sym = internDefPathKey(it, key), typeArgs = newList())
+    ),
+    at
   )
 }
 
@@ -573,4 +577,16 @@ test "an imported callee must be Proven or an axiom, and its hash is part of the
       proofHash(resolveProven(trusted, ownInfo(), importedTrustChanged), "a"),
     "the imported callee's hash changed"
   )
+}
+
+test "a direct call of a function of another package is reported once, not also as a value (D1179)" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n")
+  val fnKey = keyWithPrefix(bytes, "Lib::sub(")
+  assertTrue(fnKey != "", "the function is declared")
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", Direct(sym = internDefPathKey(it, fnKey), typeArgs = newList()), atPos(0, 4, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 1, "one refusal for one call")
+  assertFalse(diags[0].message.contains("through a function value"), "and it is the call's, not a value's")
 }

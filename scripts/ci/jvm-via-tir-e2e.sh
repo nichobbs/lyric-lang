@@ -217,6 +217,8 @@ check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-
 check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n42\n'
 # `buffer[T]`: the copy-on-write handle, reads and writes, copies at stores, `for` over the value the loop started with (D1246).
 check_fixture buffers "14 of 14" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
+# Operators and compound assignments on a distinct type, and a method with an `inout` parameter (D1252).
+check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
 # An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
 check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
@@ -336,4 +338,20 @@ tir_msg="$(grep -m1 -E 'Exception|Error' "$work/i.tir.err" | grep -v 'Picked up'
 [ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated inherited clause"; exit 1; }
 [ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
 echo "ifacecontracts: outputs identical and the inherited violation panics alike"
+# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unsignedparam` keeps a
+# function on the AST path on purpose (D1192), so strict mode refuses it; `charops` lowers every function and builds.
+if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedparam.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+  echo "::error::strict mode built a program with a function on the AST path"
+  exit 1
+fi
+grep -q "error\[J0010\]: a function stayed on the AST path under LYRIC_JVM_TIR_STRICT" "$work/strict.bad.log" || {
+  echo "::error::strict mode did not report J0010"
+  cat "$work/strict.bad.log"
+  exit 1
+}
+LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/strict.ok.jar" > /dev/null 2>&1 || {
+  echo "::error::strict mode refused a program every function of which lowers from TIR"
+  exit 1
+}
+echo "strict mode: refuses a fallback (J0010), accepts a fully lowered program"
 echo "jvm via-TIR e2e: ok"

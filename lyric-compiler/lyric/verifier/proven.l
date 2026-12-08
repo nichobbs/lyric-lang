@@ -55,6 +55,11 @@ func sortedLines(xs: in List[String]): List[String] {
   res
 }
 
+/// A function whose proof has no goals or vacuity checks (a body-less or `@axiom` function, or one the verifier does not
+/// model) is never discharged: nothing was proved of it.  A callee that assumes a postcondition and is such a function
+/// leaves its callers unproven too (`Lyric.VerifierIface.resolveProven`); an `@axiom` callee is trusted by its level.
+/// The label of a goal is `<function>$pre`, `$post` or `$side` (`vcgen_goals.l`): the function is the part before the
+/// last `$`, so a new goal kind must keep that shape.
 /// The functions of package `pkg` whose proof discharged, with the hash of their goals.  A name two
 /// functions of the package share (overloads, also across files) is never discharged: the goals of both carry
 /// the one label.  A function inside a file that reports an error no function span contains is not
