@@ -1,7 +1,7 @@
 //! generators.l - the `for` over the call of an async generator, lowered from TIR on the JVM (D1038, D1194): the call is the
 //! generator's static factory, the loop is the `Iterator` protocol, and every way out of the loop (exhaustion, `break`, `return`,
 //! a jump to an outer loop) closes the iterator, which unwinds a producer suspended at a `yield` so its `finally` block runs.
-//! The generators themselves stay on the AST path (the producer class is `lowerAsyncGenerator`); `jvm-via-tir-e2e.sh` pins that.
+//! The producers lower from TIR too (D1224, `genproducers.l`): the class around the body is `lowerAsyncGenerator`'s.
 package GeneratorsViaTir
 
 import Std.Core

@@ -1293,6 +1293,25 @@ test "a member of a generic impl of a restored package is specialised from the i
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
 }
 
+test "a carried body that calls a hidden generic helper is specialised with the helper, from the interface" {
+  val both = libAndAppOf(
+    "package Lib\n\nfunc inner[S](x: in S, f: in (S) -> Int): Int {\n  f(x)\n}\n\npub func outer[S](x: in S, f: in (S) -> Int): Int {\n  inner(x, f)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  outer(5, { n: Int -> n - 5 })\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  var insts = ""
+  for i in r.instances {
+    insts = insts + (match defPathKeyOf(both.interner, i.inst) { case Some(k) -> k; case None -> "?" }) + ";"
+  }
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved: " + insts)
+  assertEqualInt(memberInstanceCount(both, r, "Lib::outer[Int]"), 1, "outer: " + insts)
+  assertEqualInt(memberInstanceCount(both, r, "Lib::inner[Int]"), 1, "the hidden generic helper: " + insts)
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
 func carriedViaPipeline(both: in LibApp, contracts: in Bool, release: in Bool): (SymbolId) -> Option[CarriedBody] {
   val dep = newDepDefaults()
   val targets: List[String] = newList()
