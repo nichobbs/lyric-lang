@@ -7699,16 +7699,21 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   }
 }
 
+/// Which parameters of `f` are `out` or `inout`, passed as managed pointers (D1244).
+pub func tirParamByRefs(f: in TFnDecl): List[Bool] {
+  val r: List[Bool] = newList()
+  for p in f.params {
+    r.add(match p.mode { case TMIn -> false; case _ -> true })
+  }
+  r
+}
+
 /// Why the instance `f` cannot be given a header from its TIR types: `""` when it can.
 pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
   if f.typeParams.count > 0 {
     return "a generic function"
   }
   for p in f.params {
-    match p.mode {
-      case TMIn -> ()
-      case _ -> return "an out or inout parameter"
-    }
     match msilTyOf(env, p.local.ty) {
       case Some(MVoid) -> return "a Unit parameter"
       case Some(_) -> ()
