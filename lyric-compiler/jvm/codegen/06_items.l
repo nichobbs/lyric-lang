@@ -1431,16 +1431,6 @@ func drainTirEmitted(
   }
 }
 
-func anyByRefMode(modes: in List[ParamMode]): Bool {
-  for m in modes {
-    match m {
-      case PMIn -> ()
-      case _ -> return true
-    }
-  }
-  false
-}
-
 /// The instance method `m` of the record `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST
 /// lowering on its descriptor, `m` otherwise.
 func tirOrAstMethod(

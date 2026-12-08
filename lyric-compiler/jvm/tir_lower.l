@@ -232,6 +232,9 @@ pub record TirFnName {
   /// qualified (`concat__Ws_WsEndpoint` for `Ws.WsEndpoint`, whose bare spelling is `concat__WsEndpoint`); `name` otherwise.
   /// The AST names an instance by the spelling in the source, which the TIR does not keep, so both are looked up.
   altName: String
+  /// The generic's own name without type arguments (`two` for `two[String]`): the AST path names the instance of the second and later
+  /// overloads of a same-package set `two__o1__String` (`Lyric.Mono`'s `specBaseNameMono`).
+  base: String
 }
 
 func paramCount(params: in String): Int {
@@ -521,7 +524,8 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
               name = astInstanceName(head),
               arity = paramCount(params),
               isInstance = Str.contains(head, "["),
-              altName = astInstanceName(head, true)
+              altName = astInstanceName(head, true),
+              base = base
             )
           )
         }
@@ -698,6 +702,12 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
             dup.add(mk, true)
           } else {
             seen.add(mk, true)
+          }
+          val ak = mk + "/" + toString(m.arity)
+          if seen.containsKey(ak) {
+            dup.add(ak, true)
+          } else {
+            seen.add(ak, true)
           }
         }
         case None -> ()
@@ -5172,12 +5182,19 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
       case Some(key) -> match tirTopLevelFn(key) {
         case None -> match tirMethodKey(key) {
           case None -> None
-          case Some(m) -> if c.env.dupMethods.containsKey(m.pkg + "::" + m.owner + "::" + m.name) {
-            None
-          } else {
-            match c.env.lookups.method(dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name) {
-              case Some(cl) -> if cl.params.count + 1 == argCount { Some(value = cl) } else { None }
-              case None -> None
+          case Some(m) -> {
+            val mk = m.pkg + "::" + m.owner + "::" + m.name
+            // Overloads of one name differing in parameter count are registered once per count (`Owner#name/<count>`); two of the
+            // same count cannot be told apart by the key.
+            val overloaded = c.env.dupMethods.containsKey(mk)
+            if overloaded and c.env.dupMethods.containsKey(mk + "/" + toString(m.arity)) {
+              None
+            } else {
+              val at = dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name
+              match c.env.lookups.method(if overloaded { at + "/" + toString(m.arity - 1) } else { at }) {
+                case Some(cl) -> if cl.params.count + 1 == argCount { Some(value = cl) } else { None }
+                case None -> None
+              }
             }
           }
         }
@@ -5210,6 +5227,111 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
       }
     }
   }
+}
+
+/// The instance of a generic function that is not the first of a same-package overload set: the AST path names it
+/// `<base>__o<i>__<type arguments>` after its position `i` in the set, which the TIR key (`two[String](T,T)`) does not carry.  The
+/// candidates are the registered functions of that name taking the call's argument count, in either the declaring package or the
+/// package of the call: the only one, or among several the one whose parameter types are exactly the argument types.
+func overloadInstanceCallee(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[TirCallee] {
+  match keyOfSym(c.env, sym) {
+    case None -> None
+    case Some(key) -> match tirTopLevelFn(key) {
+      case None -> None
+      case Some(n) -> {
+        if not n.isInstance {
+          return None
+        }
+        val prefixes = [dottedToPath(n.pkg) + "/", dottedToPath(c.env.pkg) + "/"]
+        val names = [n.name, n.altName]
+        val found: List[TirCallee] = newList()
+        for prefix in prefixes {
+          for nm in names {
+            val tail = Str.substring(nm, n.base.length)
+            match calleeByNameAt(c, prefix + nm, args.count) {
+              case Some(cl) -> addDistinctCallee(found, cl)
+              case None -> ()
+            }
+            var i = 1
+            while i < 16 {
+              match calleeByNameAt(c, prefix + n.base + "__o" + toString(i) + tail, args.count) {
+                case Some(cl) -> addDistinctCallee(found, cl)
+                case None -> ()
+              }
+              i = i + 1
+            }
+          }
+        }
+        if found.count == 1 {
+          return Some(value = found[0])
+        }
+        // Overloads of one arity are told apart by their parameter types.
+        val exact: List[TirCallee] = newList()
+        for cl in found {
+          if argsMatchParams(c, args, cl.params) {
+            exact.add(cl)
+          }
+        }
+        if exact.count > 0 {
+          Some(value = exact[0])
+        } else {
+          None
+        }
+      }
+    }
+  }
+}
+
+/// Whether `declName` is the AST path's name for the instance `n` of a later overload (`two__o1__String` for `two[String]`).
+func isOverloadOrdinalName(n: in TirFnName, declName: in String): Bool {
+  if not n.isInstance or not Str.startsWith(declName, n.base + "__o") {
+    return false
+  }
+  var i = n.base.length + 3
+  val start = i
+  while i < declName.length and declName[i] >= '0' and declName[i] <= '9' {
+    i = i + 1
+  }
+  if i == start {
+    return false
+  }
+  val rest = Str.substring(declName, i)
+  rest == Str.substring(n.name, n.base.length) or rest == Str.substring(n.altName, n.base.length)
+}
+
+func addDistinctCallee(found: in List[TirCallee], cl: in TirCallee): Unit {
+  for f in found {
+    if f.owner == cl.owner and f.name == cl.name and f.params.count == cl.params.count {
+      var same = true
+      var i = 0
+      while i < f.params.count {
+        if typeDescriptor(f.params[i]) != typeDescriptor(cl.params[i]) {
+          same = false
+        }
+        i = i + 1
+      }
+      if same {
+        return
+      }
+    }
+  }
+  found.add(cl)
+}
+
+/// Whether every by-value argument has exactly the JVM type of the parameter at its position.
+func argsMatchParams(c: in LCtx, args: in List[TArg], params: in List[JvmType]): Bool {
+  var i = 0
+  while i < args.count {
+    match args[i] {
+      case TArgIn(v) -> match exprJvmTy(c, v) {
+        case Some(jt) -> if typeDescriptor(jt) != typeDescriptor(params[i]) { return false }
+        case None -> return false
+      }
+      case _ -> return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 /// The locals the body passes as `out` or `inout` arguments, by local id, with the Lyric type of each place.
@@ -6105,6 +6227,44 @@ func lowerMapGet(c: in LCtx, args: in List[TArg]): Unit {
   emitLoad(c, rSlot, opt)
 }
 
+/// An argument of type `Never` (`f(Err(..)?)`) returns or throws before the call: the arguments up to it are evaluated for their effects
+/// and the call is dead code, which the AST lowering does not emit either (so it makes no instance of a generic `f` for it).  Whether
+/// `args` holds one, in which case it has been lowered.
+func lowerDivergingArgs(c: in LCtx, args: in List[TArg]): Bool {
+  var at = -1
+  var i = 0
+  while i < args.count and at < 0 {
+    match args[i] {
+      case TArgIn(v) -> match v.ty { case TNever -> { at = i }; case _ -> () }
+      case _ -> ()
+    }
+    i = i + 1
+  }
+  if at < 0 {
+    return false
+  }
+  i = 0
+  while i <= at {
+    match args[i] {
+      case TArgIn(v) -> {
+        lowerExpr(c, v)
+        if i < at {
+          popValue(c, v.ty)
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument before an argument that does not return")
+        return true
+      }
+    }
+    i = i + 1
+  }
+  if c.failures.count == 0 and not endsInJump(c) {
+    emitUnreachable(c)
+  }
+  true
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> match op {
@@ -6114,6 +6274,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     case Direct(sym, typeArgs) -> {
       if c.env.generators.containsKey(sym.id) {
         fail(c, "a call of an async generator")
+        return
+      }
+      if lowerDivergingArgs(c, args) {
         return
       }
       if args.count == 0 and isStdFn(c, sym, "Std.CollectionsHost", "newList") {
@@ -6132,6 +6295,63 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         emit(c, LNew(className = "java/util/HashMap"))
         emit(c, LDup)
         emit(c, LInvokespecial(owner = "java/util/HashMap", name = "<init>", params = newList(), ret = JVoid))
+        return
+      }
+      if args.count == 1 {
+        // Std.Core's generic `Option`/`Result` predicates are `instanceof` of the runtime case class, as in the AST lowering: the
+        // generic function is never emitted as a JVM method.
+        val caseClass = if isStdFn(c, sym, "Std.Core", "isOk") {
+          "Std/Core/Result$Ok"
+        } else if isStdFn(c, sym, "Std.Core", "isErr") {
+          "Std/Core/Result$Err"
+        } else if isStdFn(c, sym, "Std.Core", "isSome") {
+          "Std/Core/Option$Some"
+        } else if isStdFn(c, sym, "Std.Core", "isNone") {
+          "Std/Core/Option$None"
+        } else {
+          ""
+        }
+        if caseClass != "" {
+          match args[0] {
+            case TArgIn(v) -> {
+              lowerExpr(c, v)
+              emit(c, LInstanceof(className = caseClass))
+            }
+            case _ -> fail(c, "an out or inout argument of an Option or Result predicate")
+          }
+          return
+        }
+      }
+      if args.count == 2 and isStdFn(c, sym, "Std.Core", "unwrapOr") {
+        // The package class's `__lyricUnwrapOr(Object, Object)Object` helper (the AST lowering's), the generic body being no method.
+        for a in args {
+          match a {
+            case TArgIn(v) -> {
+              lowerExpr(c, v)
+              match exprJvmTy(c, v) {
+                case Some(jt) -> match boxOf(jt) {
+                  case Some(bx) -> emit(c, bx)
+                  case None -> adaptTo(c, jt, objectJvm(), "an unwrapOr argument")
+                }
+                case None -> fail(c, "an unwrapOr argument of type " + showTy(c.env, v.ty))
+              }
+            }
+            case _ -> fail(c, "an out or inout argument of unwrapOr")
+          }
+        }
+        emit(
+          c,
+          LInvokestatic(
+            owner = dottedToPath(c.env.pkg),
+            name = "__lyricUnwrapOr",
+            params = [objectJvm(), objectJvm()],
+            ret = objectJvm()
+          )
+        )
+        match exprJvmTy(c, e) {
+          case Some(jt) -> emitUnerase(c, jt)
+          case None -> fail(c, "an unwrapOr result of type " + showTy(c.env, e.ty))
+        }
         return
       }
       if args.count == 2 and isStdFn(c, sym, "Std.Collections", "mapGet") {
@@ -6174,7 +6394,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         adaptCallResult(c, e, argvTy)
         return
       }
-      match calleeFor(c, sym, args.count) {
+      val known = match calleeFor(c, sym, args.count) {
+        case Some(cl) -> Some(value = cl)
+        case None -> overloadInstanceCallee(c, sym, args)
+      }
+      match known {
         case None -> fail(
           c,
           "a call of a function the code generator does not know: " +
@@ -9982,7 +10206,7 @@ pub func tirTryFunction(
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName) and f.params.count == arity {
+        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName or isOverloadOrdinalName(n, declName)) and f.params.count == arity {
           candidates.add(f)
           if n.pkg == env.pkg {
             own.add(f)
