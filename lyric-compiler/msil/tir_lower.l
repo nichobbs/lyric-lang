@@ -3832,11 +3832,11 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     case MArray(_) -> ()
     case MTuple(_) -> ()
     // A reference to a closed generic class, a concrete list or map or a host class needs no box (D1148).
-    case MGenericInst(_, h, _) -> if isDelegateHead(h) { fail(c, "a function argument of type " + msilTypeKey(t)) }
-    case MGenericInstByName(h, _) -> if isDelegateHead(h) { fail(c, "a function argument of type " + msilTypeKey(t)) }
+    case MGenericInst(_, _, _) -> ()
+    case MGenericInstByName(_, _) -> ()
     case MConcreteList(_) -> ()
     case MConcreteMap(_, _) -> ()
-    case MClassRef(_, f) -> if isDelegateHead(f) { fail(c, "a function argument of type " + msilTypeKey(t)) }
+    case MClassRef(_, _) -> ()
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
@@ -3864,26 +3864,22 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     // The closed generic class, concrete list or map and host class an erased delegate or a tuple carries as an `object`, narrowed back
     // as the AST lowering's `castObjectToMsil` does; a function value keeps its own handling (`castObjectToDelegateMsil`) and stays
     // a fallback (D1148).
-    case MGenericInst(_, headFqn, targs) -> if isDelegateHead(headFqn) {
-      fail(c, "a function result of type " + msilTypeKey(t))
-    } else {
-      emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
-    }
-    case MGenericInstByName(headFqn, targs) -> if isDelegateHead(headFqn) {
-      fail(c, "a function result of type " + msilTypeKey(t))
-    } else {
-      emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
-    }
+    case MGenericInst(_, headFqn, targs) -> emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
+    case MGenericInstByName(headFqn, targs) -> emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
     case MConcreteList(el) -> emit(c, MListOp(op = LoCastclass, elemTy = el))
     case MConcreteMap(k, v) -> emit(c, MDictOp(op = DoCastclass, keyTy = k, valTy = v))
-    case MClassRef(code, fqn) -> if isDelegateHead(fqn) {
-      fail(c, "a function result of type " + msilTypeKey(t))
-    } else if fqn != "System.Object" {
+    case MClassRef(code, fqn) -> if fqn != "System.Object" {
       emit(c, MCastclass(typeToken = 0x01000000 + code / 4))
     }
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
     // coercions read: it is not cast to `T[]` here.
-    case MArray(_) -> fail(c, "a slice passed through an erased function value")
+    case MArray(el) -> if c.pending[0] > 0 {
+      fail(c, "a slice passed through an erased function value while operands are on the evaluation stack")
+    } else {
+      val dest = newLocal(c, MArray(elemTy = el))
+      narrowSliceInto(c, el, dest)
+      emit(c, MLdloc(slot = dest))
+    }
     case _ -> fail(c, "a function result of type " + msilTypeKey(t))
   }
 }
@@ -4291,10 +4287,8 @@ func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Optio
           val belowHi = match hi { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
           if aboveLo and belowHi {
             lowerExpr(c, inner)
-          } else {
-            fail(c, "a literal outside its range type")
+            return
           }
-          return
         }
         case _ -> ()
       }

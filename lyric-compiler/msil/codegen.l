@@ -37578,7 +37578,8 @@ func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
 
 /// The MSIL type of the extern type `clrFqn` as `typeExprToMsilCtx` gives a parameter or result declared with it (docs/66, D1105),
 /// for the TIR lowering: the `valuetype` of a struct or enum, `object` for a closed generic instantiation, a class reference
-/// otherwise.  `None` for a CLR name no `extern type` of the build declares and for a package of Lyric itself (which the AST
+/// otherwise.  A CLR name no `extern type` declares is a type the checker read off a host member's signature (a property or a result
+/// of another host call): it resolves from the metadata like a declared one.  `None` for a package of Lyric itself (which the AST
 /// lowering resolves through the package's own types).
 func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   match mapGet(cctx.tirHostTypes, clrFqn) {
@@ -37586,16 +37587,6 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
     case None -> ()
   }
   if String.startsWith(clrFqn, "Lyric.") {
-    return None
-  }
-  var declared = false
-  for k in mapKeys(cctx.externTypeNames) {
-    match mapGet(cctx.externTypeNames, k) {
-      case Some(v) -> if v == clrFqn { declared = true }
-      case None -> ()
-    }
-  }
-  if not declared {
     return None
   }
   if String.contains(clrFqn, "[") {
