@@ -300,6 +300,20 @@ func qualifiedSegment(path: in String): String {
   }
 }
 
+func isDigitString(s: in String): Bool {
+  if s.length == 0 {
+    return false
+  }
+  var i = 0
+  while i < s.length {
+    if s[i] < '0' or s[i] > '9' {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 /// `Lyric.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
 /// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
 /// for a shape this does not mangle (a function type, a type with a space or an array length).
@@ -315,6 +329,10 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   }
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
+  }
+  // A value type argument (`first[3, Int]`) is named `V<n>` by `Lyric.Mono`'s `typeExprKey` (D1247).
+  if isDigitString(ty) {
+    return Some(value = "V" + ty)
   }
   if Str.endsWith(ty, "?") {
     return match astTypeKey(Str.substring(ty, 0, ty.length - 1), qualified) {
@@ -8743,7 +8761,18 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
           lowerExpr(c, i)
         }
-        case None -> zeroOf(c, jt)
+        case None -> {
+          // An array has no uninitialised state: the checker records its zero value as the initializer (D167), and a generic body over
+          // a length parameter has none (the zero is known only in each instance), so the local would hold `null`.
+          match decl.ty {
+            case TArray(_, _) -> {
+              fail(c, "an array local with no zero value")
+              return
+            }
+            case _ -> ()
+          }
+          zeroOf(c, jt)
+        }
       }
       declareLocal(c, decl.id, jt)
     }

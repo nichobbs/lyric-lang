@@ -242,7 +242,7 @@ check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
 check_fixture generics_nested "4 of 4" '7\nx\n'
 # A record with a value type argument and an `array[N, T]` field: the array is converted at the ArrayList field, the instance is named `first__V3__Int` (D1199).
-check_fixture valuegeneric "5 of 5" '24\n50\n66\n5\n'
+check_fixture valuegeneric "7 of 7" '24\n50\n66\n5\n7\n6\n1\n'
 # A call on the concrete type of an `impl` member whose defaults differ from its interface's, across packages (D1040): the
 # impl member's default (3), not the interface method's (2); a call through the interface still takes the interface's.
 idf=scripts/ci/jvm-via-tir/impldefaults/lyric.toml
