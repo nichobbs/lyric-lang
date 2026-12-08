@@ -4187,6 +4187,16 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         }
       }
     }
+    // A function value that never returns is one at any result type (docs/01 section 2.11): the two function types lower to the same
+    // delegate when `Never` and `Unit` are both `void`, and the value is then used as it is (D1244).
+    case CvNeverFn -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
+      case (Some(a), Some(b)) -> if a == b {
+        lowerExpr(c, inner)
+      } else {
+        fail(c, "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty) + ", which lower to different delegates")
+      }
+      case _ -> fail(c, "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+    }
     case _ -> fail(c, "a conversion: " + convKindName(kind) + " of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
   }
 }
