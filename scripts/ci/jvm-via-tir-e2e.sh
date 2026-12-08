@@ -268,6 +268,8 @@ check_fixture patterneq "5 of 5" '34\n7\n16\ntrue\nfalse\ntrue\n'
 check_fixture unsigneddistinct "2 of 2" 'ok 3000000000\nerr Population.tryFrom: value out of range [1000, 4000000000]\n4000000000\n9000000000000000000\n'
 # Instances of a generic function at a function type (`Fn_Int_Int`), and a lambda with a `Unit` parameter (docs/70 phase 4b part 13, D1262).
 check_fixture funcinst "5 of 5" '7\nn=7\n42\n4\n'
+# `List.remove` by value on a `Long`, and `assert` without a message (docs/70 phase 4b part 13, D1262).
+check_fixture smallbuiltins "1 of 1" 'true\nfalse\n2\n7\ntrue\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.

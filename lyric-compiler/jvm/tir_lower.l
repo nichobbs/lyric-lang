@@ -3235,6 +3235,13 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     listCall(c, "clear", newList(), JVoid)
     return true
   }
+  // `xs.remove(v)` removes the first element equal to `v` and says whether there was one: `ArrayList.remove(Object)` on the boxed value.
+  if m == "remove" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    listCall(c, "remove", objectParams(1), JBoolean)
+    return true
+  }
   if m == "removeAt" and vals.count == 2 {
     lowerExpr(c, vals[0])
     lowerExpr(c, vals[1])
@@ -4866,6 +4873,15 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   }
   if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
     lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
+    return
+  }
+  if name == "assert" and vals.count == 1 {
+    // `assert(cond)` panics with the default message, as the AST lowering has it.
+    val okL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    emit(c, LIfne(label = okL))
+    emitPanicMessage(c, "assertion failed")
+    emit(c, LLabel(name = okL))
     return
   }
   if name == "assert" {
