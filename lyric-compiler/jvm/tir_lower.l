@@ -235,6 +235,9 @@ pub record TirFnName {
   /// The key's function head (`start[Customers.List.Logic::Model]`), kept so a copy's name can be matched against every way the AST
   /// path abbreviates a type argument's package (`astNameAdmits`, D1257).
   head: String = ""
+  /// The instance name with every type argument written with its whole package path (`start__Customers_List_Logic_Model`), the spelling
+  /// the AST path gives a type it must tell from another of one short name; `name` for a key that is not an instance.
+  fullName: String = ""
 }
 
 func paramCount(params: in String): Int {
@@ -513,6 +516,28 @@ func pathSegments(path: in String): List[String] {
   res
 }
 
+/// `head` (`start[Customers.List.Logic::Model]`) named with each type argument written with its whole package path: the longest of
+/// `astTypeSpellings`.  `astInstanceName` of the head when an argument has no path spelling.
+func astFullInstanceName(head: in String): String {
+  match Str.indexOf(head, "[") {
+    case None -> head
+    case Some(open) -> {
+      if not Str.endsWith(head, "]") {
+        return head
+      }
+      var res = Str.substring(head, 0, open)
+      for part in splitTopLevel(Str.substring(head, open + 1, head.length - open - 2)) {
+        val vs = astTypeSpellings(part)
+        if vs.count == 0 {
+          return astInstanceName(head)
+        }
+        res = res + "__" + vs[vs.count - 1]
+      }
+      res
+    }
+  }
+}
+
 /// Whether the AST copy `declName` is an instance of the generic function written `head` (`start[Customers.List.Logic::Model]`): the
 /// base name, then each type argument spelled any way the AST abbreviates it, `__`-separated (D1257).
 pub func astNameAdmits(head: in String, declName: in String): Bool {
@@ -664,7 +689,8 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
               arity = paramCount(params),
               isInstance = Str.contains(head, "["),
               altName = astInstanceName(head, true),
-              head = head
+              head = head,
+              fullName = astFullInstanceName(head)
             )
           )
         }
@@ -803,6 +829,21 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   for nm in mapKeys(counts) {
     declared.add(nm, true)
   }
+  val fullCounts: Map[String, Int] = newMap()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.isInstance {
+          match mapGet(fullCounts, n.fullName) {
+            case Some(k) -> fullCounts.add(n.fullName, k + 1)
+            case None -> fullCounts.add(n.fullName, 1)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   val callees: Map[Int, TirCallee] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -812,11 +853,32 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
           if unique and (n.pkg == unitPkg or not ownNames.containsKey(n.name)) {
             match lookups.callee(pkgPath + "/" + n.name) {
               case Some(cl) -> callees.add(f.sym.id, cl)
-              case None -> if n.altName != n.name {
-                match lookups.callee(pkgPath + "/" + n.altName) {
-                  case Some(cl) -> callees.add(f.sym.id, cl)
-                  case None -> ()
+              case None -> {
+                var found = false
+                if n.altName != n.name {
+                  match lookups.callee(pkgPath + "/" + n.altName) {
+                    case Some(cl) -> {
+                      callees.add(f.sym.id, cl)
+                      found = true
+                    }
+                    case None -> ()
+                  }
                 }
+                if not found and n.isInstance and n.fullName != n.name and n.fullName != n.altName {
+                  match lookups.callee(pkgPath + "/" + n.fullName) {
+                    case Some(cl) -> callees.add(f.sym.id, cl)
+                    case None -> ()
+                  }
+                }
+              }
+            }
+          } else if n.isInstance and n.fullName != n.name and (n.pkg == unitPkg or not ownNames.containsKey(n.fullName)) {
+            // Several instances share the short name: each is the AST copy of its whole-path spelling, when that is the only one.
+            val sameFull = match mapGet(fullCounts, n.fullName) { case Some(k) -> k == 1; case None -> false }
+            if sameFull {
+              match lookups.callee(pkgPath + "/" + n.fullName) {
+                case Some(cl) -> callees.add(f.sym.id, cl)
+                case None -> ()
               }
             }
           }
@@ -5293,13 +5355,23 @@ func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in I
   }
   match first {
     case Some(cl) -> Some(value = cl)
-    case None -> if n.altName != n.name {
-      match c.env.lookups.callee(prefix + n.altName) {
-        case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-        case None -> None
+    case None -> {
+      val alt: Option[TirCallee] = if n.altName != n.name {
+        match c.env.lookups.callee(prefix + n.altName) {
+          case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+          case None -> None
+        }
+      } else {
+        None
       }
-    } else {
-      None
+      if isSome(alt) or not n.isInstance or n.fullName == n.name or n.fullName == n.altName {
+        alt
+      } else {
+        match c.env.lookups.callee(prefix + n.fullName) {
+          case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+          case None -> None
+        }
+      }
     }
   }
 }
@@ -10093,6 +10165,28 @@ func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Opti
   None
 }
 
+/// The one of `candidates` whose whole-path spelling is `declName` (the AST copy of a type argument it had to qualify), or
+/// `candidates` when none or several are.
+func wholePathSpelled(unit: in TirUnitInput, candidates: in List[TFnDecl], declName: in String): List[TFnDecl] {
+  val exact: List[TFnDecl] = newList()
+  for f in candidates {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.isInstance and n.fullName == declName {
+          exact.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if exact.count == 1 {
+    exact
+  } else {
+    candidates
+  }
+}
+
 /// The functions of `candidates`, all answering to one AST copy's name, whose lowered descriptor is `astParams` and `astRet`: the
 /// function the copy stands for when exactly one agrees, `candidates` itself when none or several do (so the caller reports the
 /// ambiguity or the descriptor difference as before).
@@ -10188,7 +10282,7 @@ pub func tirTryFunction(
   // Several instances answer to the copy's name: two instances at types of one short name (`diff__SessionMsg_Msg` for
   // `Edit.Logic::Msg` and `List.Logic::Msg`).  The copy is the one whose lowered descriptor is the copy's own (D1257); several
   // that agree stay an overloaded function.
-  val found = if found0.count > 1 { sameDescriptor(env, found0, astName, astParams, astRet) } else { found0 }
+  val found = if found0.count > 1 { sameDescriptor(env, wholePathSpelled(unit, found0, declName), astName, astParams, astRet) } else { found0 }
   if skippedByEnv(env.pkg, declName) {
     return fallbackOf(unit, declName, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
   }
