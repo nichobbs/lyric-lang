@@ -781,10 +781,107 @@ pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in
         }
         noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
       }
+      case IFunc(fn) -> if fn.name.startsWith("__lyric_checked_") and fn.params.count == 1 {
+        noteCheckerInvariants(ctx, tbl, counter, acc, pkg, fn)
+      }
       case _ -> ()
     }
   }
   acc
+}
+
+// A record's, exposed record's or opaque type's invariants, from the `__lyric_checked_T` function the contract
+// elaborator synthesises (its body is one `assert(clause, "InvariantViolated: ...")` per clause over the value
+// `__lyric_value`, slot 0): the type checker types the clauses only there.  A generic type's checker names the
+// function's own parameters, not the type's, so its entry is incomplete; so is one whose body is not the expected shape.
+func noteCheckerInvariants(
+  ctx: in TyConvCtx,
+  tbl: in SymbolTable,
+  counter: in List[Int],
+  acc: in Map[String, IfInvariants],
+  pkg: in String,
+  fn: in FunctionDecl,
+): Unit {
+  val typeName = fn.name.substring(16, fn.name.length - 16)
+  val key = defPathKey(typeDefPath(pkg, typeName))
+  val unknown = IfInvariants(selfLocal = 0, clauses = newList(), complete = false, entries = newList())
+  if acc.containsKey(key) or isSome(fn.generics) {
+    if not acc.containsKey(key) {
+      acc.add(key, unknown)
+    }
+    return
+  }
+  val env = newBuildEnvSharing(ctx, counter)
+  match buildFnDecl(env, fn, tbl) {
+    case Some(fd) -> {
+      if fd.params.count != 1 or env.errors.count > 0 {
+        acc.add(key, unknown)
+        return
+      }
+      val clauses: List[IfClause] = newList()
+      var shapeOk = true
+      match fd.body {
+        case Some(b) -> match b.kind {
+          case XBlock(stmts, _) -> {
+            for st in stmts {
+              match st.kind {
+                case TsExpr(e) -> match e.kind {
+                  case XCall(_, args) -> {
+                    if args.count == 2 {
+                      match (args[0], args[1]) {
+                        case (TArgIn(cond), TArgIn(m)) -> match m.kind {
+                          case XLit(TLString(msg)) -> {
+                            if msg.startsWith("InvariantViolated: ") and contractCarriable(cond) {
+                              clauses.add(IfClause(expr = cond, text = invariantTextOf(msg)))
+                            } else if msg.startsWith("InvariantViolated: ") {
+                              shapeOk = false
+                            }
+                          }
+                          case _ -> ()
+                        }
+                        case _ -> ()
+                      }
+                    }
+                  }
+                  case _ -> ()
+                }
+                case _ -> ()
+              }
+            }
+          }
+          case _ -> {
+            shapeOk = false
+          }
+        }
+        case None -> {
+          shapeOk = false
+        }
+      }
+      acc.add(
+        key,
+        IfInvariants(
+          selfLocal = fd.params[0].local.id.id,
+          clauses = clauses,
+          complete = shapeOk and clauses.count > 0,
+          entries = entriesOf(env)
+        )
+      )
+    }
+    case None -> acc.add(key, unknown)
+  }
+}
+
+// The clause text of an `InvariantViolated: Pkg.T invariant <clause>` message.
+func invariantTextOf(msg: in String): String {
+  var i = 0
+  val marker = " invariant "
+  while i + marker.length <= msg.length {
+    if msg.substring(i, marker.length) == marker {
+      return msg.substring(i + marker.length, msg.length - i - marker.length)
+    }
+    i = i + 1
+  }
+  msg
 }
 
 func noteTypeInvariants(
