@@ -448,6 +448,13 @@ func astCopyCoverage(c: in TirCensus): CopyCoverage {
   for f in c.fallbacks {
     if Str.endsWith(f, ": no TIR body") {
       val name = Str.substring(f, 0, f.length - 13)
+      // A private helper `generic_carry.l` copied into the package under its carried name (`__priv_<Pkg>_<name>__copy`, D215, D273): the
+      // carried instance calls the declaring package's hidden export (D1208), so the copy is dead and has a callee in the build (D1208).
+      if Str.startsWith(name, "__priv_") and Str.endsWith(name, "__copy") {
+        total = total + 1
+        covered = covered + 1
+        continue
+      }
       match Str.indexOf(name, "__") {
         case None -> ()
         case Some(sep) -> if sep > 0 {
@@ -1050,6 +1057,13 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
+    // A refined `Int` (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is an `Int`: the builder writes
+    // its checks as `CvRangeCheck` nodes, which stay on the AST path.  A refined `Long` or `Double` has no node (its bounds are not
+    // recorded), so a function over one stays on the AST path, which checks it (D1253).
+    case TRefined(u, _, _, _) -> match u {
+      case TPrim(TPInt) -> msilTyOf(env, u)
+      case _ -> None
+    }
     case TTuple(els) -> {
       val tys: List[MsilType] = newList()
       for el in els {
@@ -1254,10 +1268,7 @@ func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync
       case None -> return None
     }
   }
-  match ret {
-    case TNever -> return None
-    case _ -> ()
-  }
+  // `Never` is `void` as `Unit` is (the AST lowering erases both to `MVoid`): a `func(): Never` is an `Action` (D1258).
   val objs: List[MsilType] = newList()
   for _p in ps {
     objs.add(MObject)
@@ -1469,6 +1480,13 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
       case TPByte -> Some(value = k)
       case _ -> {
         fail(c, what + " on " + renderTy(t))
+        None
+      }
+    }
+    case TRefined(u, _, _, _) -> match u {
+      case TPrim(TPInt) -> primOf(c, u, what)
+      case _ -> {
+        fail(c, what + " on " + showTy(c, t))
         None
       }
     }
@@ -3896,6 +3914,11 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
       case None -> fail(c, "a call result of type " + showTy(c, e.ty))
     }
   }
+  // A call that never returns ends the path, as a direct one does.
+  if isNever(e.ty) {
+    emit(c, MLdNull)
+    emit(c, MThrow)
+  }
 }
 
 /// A lambda expression (D1104).  Its body is the `Invoke` method of a closure class of its own, `object`-typed as the erased
@@ -4219,6 +4242,24 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       val d = match distinctOfSym(c, sym, "an unwrap") { case Some(d) -> d; case None -> return }
       lowerExpr(c, inner)
       emit(c, MLdfld(fieldToken = d.valueTok))
+    }
+    // A range subtype read as its base type moves no bits when both lower to the same type (D1258); a distinct class is read through
+    // its value field.
+    case CvUnrefine -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
+      case (Some(a), Some(b)) -> if a == b {
+        lowerExpr(c, inner)
+      } else {
+        match distinctOfTy(c, inner.ty) {
+          case Some(d) -> if d.inner == b {
+            lowerExpr(c, inner)
+            emit(c, MLdfld(fieldToken = d.valueTok))
+          } else {
+            fail(c, "an unrefine of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+          }
+          case None -> fail(c, "an unrefine of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+        }
+      }
+      case _ -> fail(c, "an unrefine of " + showTy(c, inner.ty))
     }
     // A reference is its own nullable form (D1160).
     case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
