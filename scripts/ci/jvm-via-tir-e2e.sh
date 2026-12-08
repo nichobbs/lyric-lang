@@ -181,8 +181,8 @@ check_fixture byteslots "9 of 9" '200460\ntrue\n3379\n1200\n1253\n1255\n54200\n'
 # `stringToUtf8Bytes` as a boxed byte slice (D1027): the bytes of a non-ASCII string, read as unsigned values.
 check_fixture utf8 "2 of 2" '3468\n'
 # A call through a generic interface (D1023): the value an `Object`, the receiver cast, the erased result unerased.
-# The generic bound call keeps the AST lowering where the TIR lowering's descriptor for the `Self`-typed method differs (4b).
-check_fallbacks selfbound '11\n5\n' 'its descriptor differs from the AST lowering'
+# A bound call of a `Self`-typed method of a generic instance lowers from TIR since the `Self` parameter takes the AST lowering's erased descriptor (D1221).
+check_fixture selfbound "3 of 3" '11\n5\n'
 check_fixture geniface "6 of 6" '3\nhi!\n6\n'
 # Members of a generic type and calls of them (D1022): `T` erased to `Object`, the receiver cast, the result unerased.
 check_fixture generics2 "5 of 5" '5\n8\n5\nhi!\n9\n'
@@ -240,7 +240,7 @@ check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
 check_fixture generics_nested "4 of 4" '7\nx\n'
 # A record with a value type argument and an `array[N, T]` field: the array is converted at the ArrayList field, the instance is named `first__V3__Int` (D1199).
-check_fixture valuegeneric "5 of 5" '24\n50\n66\n5\n'
+check_fixture valuegeneric "7 of 7" '24\n50\n66\n5\n7\n6\n1\n'
 # A call on the concrete type of an `impl` member whose defaults differ from its interface's, across packages (D1040): the
 # impl member's default (3), not the interface method's (2); a call through the interface still takes the interface's.
 idf=scripts/ci/jvm-via-tir/impldefaults/lyric.toml
