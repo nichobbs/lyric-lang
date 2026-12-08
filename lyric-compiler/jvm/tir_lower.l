@@ -4805,6 +4805,16 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     )
     return
   }
+  // `externAsObject(x)` (D212): every JVM extern type is a reference, so the upcast is the operand itself; a primitive operand (a host
+  // call returning one the language has no type for) is boxed so the value reported as an object is one (D359).
+  if name == "externAsObject" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    match jvmTyOf(c.env, vals[0].ty) {
+      case Some(t) -> match boxOf(t) { case Some(i) -> emit(c, i); case None -> () }
+      case None -> ()
+    }
+    return
+  }
   match convBuiltin(name) {
     case None -> {
       // The method's result has the type its name says; a node typed otherwise (`id.toLong()` over a `Long`-backed distinct type, which the
