@@ -3295,10 +3295,17 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     }
     ai = ai + 1
   }
+  // A callee the AST lowering registered as returning `object` (a generic result it erases) has its result narrowed to the closed
+  // reference type the TIR gives the call, as the AST lowering's `castObjectToMsil` does (D1258).
+  var narrow: Option[MsilType] = None
   if checkResult {
     match msilTyOf(c.env, e.ty) {
       case Some(rt) -> if not slotTyAgrees(c.env, cl.ret, rt) {
-        fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+        if cl.ret == MObject and narrowableErasedResult(rt) {
+          narrow = Some(value = rt)
+        } else {
+          fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+        }
       }
       case None -> fail(c, "a call result of type " + showTy(c, e.ty))
     }
@@ -3307,6 +3314,10 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     emit(c, MCallvirt(methodToken = cl.token))
   } else {
     emit(c, MCall(methodToken = cl.token))
+  }
+  match narrow {
+    case Some(rt) -> emitUnboxFromErased(c, rt)
+    case None -> ()
   }
   for wb in wbs {
     emit(c, MLdloc(slot = wb.recvSlot))
@@ -3726,6 +3737,16 @@ func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
   match recvTy {
     case Some(MValueTypeRef(_, _)) -> true
     case Some(MValueTypeGenericInst(_, _, _)) -> true
+    case _ -> false
+  }
+}
+
+/// Whether a call result the callee registered as `object` can be narrowed to `t`: a closed generic class (a record or union of the
+/// standard library or of the build), not a scalar, a delegate or a task.
+func narrowableErasedResult(t: in MsilType): Bool {
+  match t {
+    case MGenericInst(_, h, _) -> not isDelegateHead(h)
+    case MGenericInstByName(h, _) -> not isDelegateHead(h)
     case _ -> false
   }
 }
