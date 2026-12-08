@@ -37905,6 +37905,16 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         }
       }
       val records: Map[Int, TirLower.TirRecord] = newMap()
+      val recordFieldTys: Map[Int, List[Ty]] = newMap()
+      for en in unit.pkg.symbols {
+        if en.fields.count > 0 {
+          val tys: List[Ty] = newList()
+          for f in en.fields {
+            tys.add(f.ty)
+          }
+          recordFieldTys.add(en.sym.id, tys)
+        }
+      }
       for en in unit.pkg.symbols {
         if en.isRecord and en.typeParamCount == 0 {
           match mapGet(unit.names, en.sym.id) {
@@ -38339,6 +38349,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         contractsElaborated = unit.contractsElaborated,
         checkedArith = unit.checkedArith,
         records = records,
+        recordFieldTys = recordFieldTys,
         unions = unions,
         cases = tirCases,
         enums = enums,

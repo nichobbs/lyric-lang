@@ -155,6 +155,9 @@ pub record TirLowerEnv {
   checkedArith: Bool
   /// The unit's non-generic records by symbol id.
   records: Map[Int, TirRecord] = newMap()
+  /// The declared field types of the unit's records by symbol id, in declaration order: what tells an `array[N, T]` field from a `List[T]`
+  /// one, which share a representation.
+  recordFieldTys: Map[Int, List[Ty]] = newMap()
   /// The unit's non-generic unions (symbol id to class) and their cases (case symbol id to case).
   unions: Map[Int, String] = newMap()
   cases: Map[Int, TirCase] = newMap()
@@ -4328,14 +4331,8 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
     }
     case _ -> ()
   }
-  val t = newLocal(c, MConcreteList(elemTy = el))
   lowerExpr(c, inner)
-  emit(c, MStloc(slot = t))
-  emit(c, MLdloc(slot = t))
-  emit(c, MLdcI4(v = 0))
-  emit(c, MLdloc(slot = t))
-  emit(c, MListOp(op = LoGetCount, elemTy = el))
-  emit(c, MListOp(op = LoGetRange, elemTy = el))
+  emitListCopyOnStack(c, el)
 }
 
 /// The zero of the scalar element type `ty` (`el` its MSIL type) on the stack: `0`, `0.0`, `false`, `'\0'`.  An enum (its first
@@ -6089,11 +6086,43 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
       case None -> {
         emit(c, MLdloc(slot = baseSlot))
         emit(c, MLdfld(fieldToken = f.token))
+        // A carried `array[N, T]` field has value semantics: the copy holds a list of its own.  An array and a `List[T]` are the same
+        // MSIL type, so the declared field type says which.
+        match f.ty {
+          case MConcreteList(el) -> match mapGet(c.env.recordFieldTys, sym.id) {
+            case Some(tys) -> if i < tys.count {
+              match tys[i] {
+                case TArray(_, TArray(_, _)) -> {
+                  fail(c, "a copy of a record with an array of arrays")
+                  return
+                }
+                case TArray(_, _) -> emitListCopyOnStack(c, el)
+                case _ -> ()
+              }
+            }
+            case None -> {
+              fail(c, "a copy of a record whose list field may be an array")
+              return
+            }
+          }
+          case _ -> ()
+        }
       }
     }
     i = i + 1
   }
   emit(c, MNewobj(ctorToken = r.ctor))
+}
+
+/// The `List<el>` on the stack replaced by a shallow copy of it (`GetRange(0, Count)`).
+func emitListCopyOnStack(c: in LCtx, el: in MsilType): Unit {
+  val t = newLocal(c, MConcreteList(elemTy = el))
+  emit(c, MStloc(slot = t))
+  emit(c, MLdloc(slot = t))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MLdloc(slot = t))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MListOp(op = LoGetRange, elemTy = el))
 }
 
 func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty]): Unit {
