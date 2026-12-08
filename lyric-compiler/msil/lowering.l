@@ -1326,6 +1326,7 @@ pub union ListOp {
   case LoLastIndexOf // callvirt LastIndexOf(!0) -> int32
   case LoRemove      // callvirt Remove(!0) -> bool
   case LoInsert      // callvirt Insert(int32, !0)
+  case LoGetRange    // callvirt GetRange(int32, int32) -> List`1<!0>: a shallow copy of a slice of the list
 }
 
 pub union DictOp {
@@ -2597,6 +2598,7 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
         case LoLastIndexOf -> emitCallvirt(mb, listElemMethodTokenForLowering(ctx, elemTy, lt, "LastIndexOf", MInt))
         case LoRemove -> emitCallvirt(mb, listElemMethodTokenForLowering(ctx, elemTy, lt, "Remove", MBool))
         case LoInsert -> emitCallvirt(mb, listInsertTokenForLowering(ctx, elemTy, lt))
+        case LoGetRange -> emitCallvirt(mb, listGetRangeTokenForLowering(ctx, elemTy, lt))
       }
     }
     case MDictOp(op, keyTy, valTy) -> {
@@ -5228,6 +5230,21 @@ func listInsertTokenForLowering(ctx: in LoweringCtx, elemTy: in MsilType, lt: in
       "Insert",
       "list_Insert_" + msilTypeKey(elemTy),
       buildInstanceMethodSig(ps, MVoid)
+    )
+}
+
+// `List`1<elemTy>::GetRange(int32 index, int32 count)`: a new list holding a shallow copy of `count` elements from `index`.
+func listGetRangeTokenForLowering(ctx: in LoweringCtx, elemTy: in MsilType, lt: in ListTokens): Int {
+  val ps: List[MsilType] = newList()
+  ps.add(MInt)
+  ps.add(MInt)
+  0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      ctx,
+      lt.typeSpec - 0x1B000000,
+      "GetRange",
+      "list_GetRange_" + msilTypeKey(elemTy),
+      buildInstanceMethodSigWithCtx(ps, MConcreteList(elemTy = MTypeVar(index = 0)), ctx)
     )
 }
 
