@@ -18,6 +18,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Std.Environment as Environment
+import Std.Parse as Parse
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -200,6 +201,8 @@ pub record TirLowerEnv {
   /// A wire's generated static (`bootstrap` or an exposed binding's accessor) by `<package>.<Wire>.<member>/<arity>`, as the code
   /// generator registered it (a closure value, put behind a function for the stage-0 seed, #9682).
   wireMember: (String) -> Option[TirCallee] = { k: String -> None }
+  /// See `TirUnitInput.rangeSubjects`.
+  rangeSubjects: Map[String, String] = newMap()
 }
 
 /// How the lowering handles tasks outside a state machine: a blocking `await` in a plain function and `spawn` (D1090).
@@ -331,6 +334,8 @@ pub record TirUnitInput {
   checkedArith: Bool
   /// Each union's and enum's case symbols in declaration order, by the type's symbol id.
   cases: Map[Int, List[SymbolId]] = newMap()
+  /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
+  rangeSubjects: Map[String, String] = newMap()
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -1058,7 +1063,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     }
     case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
     // A refined `Int` (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is an `Int`: the builder writes
-    // its checks as `CvRangeCheck` nodes, which stay on the AST path.  A refined `Long` or `Double` has no node (its bounds are not
+    // its checks as `CvRangeCheck` nodes, which `lowerRangeCheck` lowers.  A refined `Long` or `Double` has no node (its bounds are not
     // recorded), so a function over one stays on the AST path, which checks it (D1253).
     case TRefined(u, _, _, _) -> match u {
       case TPrim(TPInt) -> msilTyOf(env, u)
@@ -4175,6 +4180,104 @@ func lowerTryFrom(c: in LCtx, e: in TExpr, vals: in List[TExpr]): Unit {
   emit(c, MCall(methodToken = d.tryFromTok))
 }
 
+/// The subject the checker recorded for the value at `sp`: the exact span, else the only recorded one inside it.
+func rangeSubjectOf(c: in LCtx, sp: in Span): String {
+  match mapGet(c.env.rangeSubjects, spanKey(sp)) {
+    case Some(s) -> return s
+    case None -> ()
+  }
+  var found = "value"
+  var n = 0
+  for k in mapKeys(c.env.rangeSubjects) {
+    match Str.indexOf(k, ":") {
+      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
+        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
+          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
+            match mapGet(c.env.rangeSubjects, k) {
+              case Some(s) -> {
+                found = s
+                n = n + 1
+              }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if n == 1 {
+    found
+  } else {
+    "value"
+  }
+}
+
+/// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
+func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
+  val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
+  val op = if inclusive { "..=" } else { ".." }
+  val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
+  showTy(c, u) + " range " + loText + op + hiText
+}
+
+/// `inner` checked against the inline `Int` range type of `e`: the value stays as it is when it lies in the range, else the program
+/// panics naming the subject the checker recorded and the range, as the AST path's elaborated assert does.  A refined `Long` or
+/// `Double` has no node (its bounds are not recorded), so a function over one stays on the AST path.
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  match e.ty {
+    case TRefined(u, lo, hi, inclusive) -> {
+      match u {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a range check on " + showTy(c, u))
+          return
+        }
+      }
+      lowerExpr(c, inner)
+      val slot = newLocal(c, MInt)
+      emit(c, MStloc(slot = slot))
+      val bad = freshLabel(c)
+      val ok = freshLabel(c)
+      match lo {
+        case Some(l) -> {
+          emit(c, MLdloc(slot = slot))
+          emit(c, MLdcI4(v = l.toInt()))
+          emit(c, MClt)
+          emit(c, MBrTrue(label = bad))
+        }
+        case None -> ()
+      }
+      match hi {
+        case Some(h) -> {
+          emit(c, MLdloc(slot = slot))
+          emit(c, MLdcI4(v = h.toInt()))
+          if inclusive {
+            emit(c, MCgt)
+            emit(c, MBrTrue(label = bad))
+          } else {
+            emit(c, MClt)
+            emit(c, MBrFalse(label = bad))
+          }
+        }
+        case None -> ()
+      }
+      emit(c, MBr(label = ok))
+      emit(c, MLabel(id = bad))
+      val subjectSpan = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
+      emitPanicMessage(
+        c,
+        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
+      )
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = slot))
+    }
+    case _ -> fail(c, "a range check to " + showTy(c, e.ty))
+  }
+}
+
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
   match kind {
     case CvWiden(to) -> {
@@ -4261,6 +4364,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
       case _ -> fail(c, "an unrefine of " + showTy(c, inner.ty))
     }
+    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
     // A reference is its own nullable form (D1160).
     case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
       case (Some(a), Some(b)) -> if a == b {

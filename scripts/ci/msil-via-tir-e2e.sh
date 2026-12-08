@@ -375,3 +375,7 @@ check_fallbacks buffers '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1
 check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
 # `String.normalize`, `String.isNormalized` and `List.indexOf`/`lastIndexOf` (D1244).
 check_fixture string_list_builtins "5 of 5" 'false 1 true\n0 2 -1\nexit 0\n'
+# A `func(): Never` value is an `Action` and a call through it ends the path; a refined `Int` read as its base lowers from TIR (D1253).
+check_fixture never_refined "6 of 6" '7\n7\nexit 134\n'
+# A value checked against an inline `Int` range lowers from TIR; a violation panics with the AST path's text (D1274).
+check_fixture range_check "4 of 4" '8080\n10\nexit 134\n'
