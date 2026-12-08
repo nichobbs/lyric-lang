@@ -6329,7 +6329,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             case TArgIn(v) -> {
               lowerExpr(c, v)
               match exprJvmTy(c, v) {
-                case Some(jt) -> adaptTo(c, jt, objectJvm(), "an unwrapOr argument")
+                case Some(jt) -> match boxOf(jt) {
+                  case Some(bx) -> emit(c, bx)
+                  case None -> adaptTo(c, jt, objectJvm(), "an unwrapOr argument")
+                }
                 case None -> fail(c, "an unwrapOr argument of type " + showTy(c.env, v.ty))
               }
             }
@@ -6345,7 +6348,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             ret = objectJvm()
           )
         )
-        adaptCallResult(c, e, objectJvm())
+        match exprJvmTy(c, e) {
+          case Some(jt) -> emitUnerase(c, jt)
+          case None -> fail(c, "an unwrapOr result of type " + showTy(c.env, e.ty))
+        }
         return
       }
       if args.count == 2 and isStdFn(c, sym, "Std.Collections", "mapGet") {
