@@ -65,6 +65,12 @@ func firstContractNodeId(): Int {
   700000000
 }
 
+/// The first node id the contract pass makes up: the counter a caller that elaborates declarations outside a bundle (a carried
+/// generic's, D1237) starts from.
+pub func firstElaboratedNodeId(): Int {
+  firstContractNodeId()
+}
+
 func firstContractLocalId(): Int {
   1500000000
 }

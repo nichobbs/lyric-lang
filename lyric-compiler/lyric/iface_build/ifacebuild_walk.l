@@ -20,6 +20,7 @@ import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
 import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageDefaults, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
+import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
 import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf}
 import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
@@ -1093,6 +1094,33 @@ func addHiddenExports(
   made
 }
 
+// The `Proven` status of each function of the package a `--prove` build decided (`resolveProven`), by DefPath key.
+func provenOf(
+  proofs: in Option[ProofInput], decls: in List[IfDecl], contracts: in Map[String, IfContracts]
+): Map[String, IfProof] {
+  val none: Map[String, IfProof] = newMap()
+  val pi = match proofs { case Some(x) -> x; case None -> return none }
+  val own: Map[String, OwnFnInfo] = newMap()
+  for d in decls {
+    match d.detail {
+      case IfDFunc(_, _, _, _, isAxiom, _, _) -> {
+        val k = defPathKey(d.path)
+        val assumes = match mapGet(contracts, k) { case Some(c) -> c.post.count > 0 or not c.postComplete; case None -> true }
+        own.add(k, OwnFnInfo(assumesPost = assumes, isAxiom = isAxiom))
+      }
+      case _ -> ()
+    }
+  }
+  val cands: List[ProvenCandidate] = newList()
+  for df in pi.proofs.discharged {
+    if own.containsKey(df.key) {
+      val calls: List[String] = match mapGet(pi.calls, df.key) { case Some(c) -> c; case None -> newList() }
+      cands.add(ProvenCandidate(key = df.key, goalHash = df.goalHash, calls = calls))
+    }
+  }
+  resolveProven(cands, own, pi.imported)
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 /// The interface of the checked package `res`: its declarations, re-exports
 /// and header.  `builtAgainst` and `targets` are what the build knows (the
@@ -1100,6 +1128,18 @@ func addHiddenExports(
 /// declaration whose types could not be recorded.
 pub func buildIface(
   res: in CheckResult, builtAgainst: in List[IfBuiltAgainst], targets: in List[String]
+): Result[Iface, List[String]] {
+  buildIfaceWithProofs(res, builtAgainst, targets, None)
+}
+
+/// `buildIface` for a `lyric build --prove` build (docs/70 §10.3, D1187): with `proofs`, each function whose own
+/// goals discharged and whose assumed callees are Proven or axioms records `IfPProven`, and the header records
+/// the verifier version.
+pub func buildIfaceWithProofs(
+  res: in CheckResult,
+  builtAgainst: in List[IfBuiltAgainst],
+  targets: in List[String],
+  proofs: in Option[ProofInput],
 ): Result[Iface, List[String]] {
   val file = res.file
   val pkg = modulePathJoin(file.packageDecl.path.segments)
@@ -1140,11 +1180,13 @@ pub func buildIface(
     }
   }
   val withExtras: List[IfDecl] = newList()
+  val proven = provenOf(proofs, decls, contracts)
   val attrs = attrsByKey(pkg, file)
   var position = 0
   for d in decls {
     val full = withAttrs(withFuncExtras(d, contracts, ifVerifOf(fileLevel)), attrs, position)
-    withExtras.add(full.copy(body = mapGet(bodies, defPathKey(d.path))))
+    val withProof = match mapGet(proven, defPathKey(d.path)) { case Some(p) -> full.copy(proof = p); case None -> full }
+    withExtras.add(withProof.copy(body = mapGet(bodies, defPathKey(d.path))))
     position = position + 1
   }
   val anns: List[String] = newList()
@@ -1162,7 +1204,8 @@ pub func buildIface(
         builtAgainst = builtAgainst,
         verification = ifVerifOf(fileLevel),
         consumerAnnotations = anns,
-        targets = targets
+        targets = targets,
+        verifier = match proofs { case Some(_) -> verifierVersion(); case None -> "" }
       ),
       decls = withExtras,
       reexports = reexportsOf(file.imports)
@@ -1193,7 +1236,17 @@ pub union IfaceOutcome {
 pub func buildIfaceOutcome(
   res: in CheckResult, builtAgainst: in List[IfBuiltAgainst], targets: in List[String]
 ): IfaceOutcome {
-  match buildIface(res, builtAgainst, targets) {
+  buildIfaceOutcomeWithProofs(res, builtAgainst, targets, None)
+}
+
+/// `buildIfaceOutcome` for a `--prove` build (`buildIfaceWithProofs`).
+pub func buildIfaceOutcomeWithProofs(
+  res: in CheckResult,
+  builtAgainst: in List[IfBuiltAgainst],
+  targets: in List[String],
+  proofs: in Option[ProofInput],
+): IfaceOutcome {
+  match buildIfaceWithProofs(res, builtAgainst, targets, proofs) {
     case Err(reasons) -> IOUnrecordable(reasons = reasons)
     case Ok(iface) -> {
       val it = res.symbols.interner

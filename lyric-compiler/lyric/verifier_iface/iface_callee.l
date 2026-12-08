@@ -66,16 +66,16 @@ pub func emptyInterfaceContracts(name: in String): InterfaceContracts {
 
 /// Whether a caller may assume the postcondition of a callee of this level and proof status.
 ///
-/// This is the one place the question of docs/70 Q-TIR-002 is decided: may a `@proof_required` caller
-/// assume the postcondition of a `RuntimeChecked` callee?  The owner has not ruled, so the conservative
-/// answer is in force: a `@proof_required` caller assumes the postcondition only of a callee that was
-/// proven (`IfPProven`) or is an axiom; any other caller assumes every postcondition, which is sound
-/// for partial correctness (execution cannot continue past a violated `ensures:`).
+/// This is the one place the question of docs/70 Q-TIR-002 is decided (owner ruling D1216, conservative
+/// as D1181 implemented it): a `@proof_required` caller assumes the postcondition only of a callee that is
+/// Proven at this verifier's version (`trustedProof`, D1188) or an axiom; any other caller assumes every
+/// postcondition, which is sound for partial correctness (execution cannot continue past a violated
+/// `ensures:`).
 pub func postconditionAssumed(callerProofRequired: in Bool, level: in IfVerif, proof: in IfProof): Bool {
   if not callerProofRequired {
     return true
   }
-  match proof {
+  match trustedProof(proof) {
     case IfPProven(_, _) -> true
     case IfPAxiom -> true
     case IfPNone -> match level { case IfAxiom -> true; case _ -> false }
@@ -559,19 +559,22 @@ func levelOfIfVerif(v: in IfVerif): VerificationLevel {
 record CrossCall {
   key: String
   span: Span
+  /// The function is named as a value (passed, stored or returned) rather than called: the eventual call goes through
+  /// the value, where this check cannot see it.
+  asValue: Bool = false
 }
 
-/// The calls the body of `fn` makes to a declaration of a package other than `ownPkg`.  A call through an
-/// interface is the interface method's.
+/// The calls the body of `fn` makes to a declaration of a package other than `ownPkg`, and the functions of other
+/// packages it names as values.  A call through an interface is the interface method's.
 func crossCallsOf(fn: in TFnDecl, ownPkg: in String, it: in DefPathInterner): List[CrossCall] {
   val found: List[CrossCall] = newList()
   val body = match fn.body { case Some(b) -> b; case None -> return found }
-  val note = { sym: SymbolId, span: Span ->
+  val note = { sym: SymbolId, span: Span, asValue: Bool ->
     match defPathKeyOf(it, sym) {
       case Some(key) -> {
         val pkg = keyPackageOf(key)
         if pkg != "" and pkg != ownPkg {
-          found.add(CrossCall(key = key, span = span))
+          found.add(CrossCall(key = key, span = span, asValue = asValue))
         }
       }
       case None -> ()
@@ -581,10 +584,13 @@ func crossCallsOf(fn: in TFnDecl, ownPkg: in String, it: in DefPathInterner): Li
     { x: TExpr ->
       match x.kind {
         case XCall(callee, _) -> match callee {
-          case Direct(sym, _) -> note(sym, x.span)
-          case Interface(_, _, method, _) -> note(method, x.span)
+          case Direct(sym, _) -> note(sym, x.span, false)
+          case Interface(_, _, method, _) -> note(method, x.span, false)
           case _ -> ()
         }
+        // A function of another package used as a value: the call through the value is the callee's call.  The
+        // declaration lookup leaves out a name that is a `val` or `const`.
+        case XGlobal(sym, _) -> note(sym, x.span, true)
         case _ -> ()
       }
       None
@@ -593,6 +599,37 @@ func crossCallsOf(fn: in TFnDecl, ownPkg: in String, it: in DefPathInterner): Li
   )
   val _ = walkExpr(w, body)
   found
+}
+
+/// The DefPath keys of the functions each function of `funcs` reaches: a direct call, a call through an
+/// interface (the interface method's key) and a function used as a value, of this package or another, by the
+/// caller's own key.  A key that names no function is harmless to a reader that looks it up in a table of functions.
+pub func callsOfFunctions(funcs: in List[TFnDecl], it: in DefPathInterner): Map[String, List[String]] {
+  val res: Map[String, List[String]] = newMap()
+  for fn in funcs {
+    val callerKey = match defPathKeyOf(it, fn.sym) { case Some(k) -> k; case None -> continue }
+    val found: List[String] = newList()
+    val body = match fn.body { case Some(b) -> b; case None -> { res.add(callerKey, found); continue } }
+    val note = { sym: SymbolId -> match defPathKeyOf(it, sym) { case Some(key) -> found.add(key); case None -> () } }
+    val w = newWalker(
+      { x: TExpr ->
+        match x.kind {
+          case XCall(callee, _) -> match callee {
+            case Direct(sym, _) -> note(sym)
+            case Interface(_, _, method, _) -> note(method)
+            case _ -> ()
+          }
+          case XGlobal(sym, _) -> note(sym)
+          case _ -> ()
+        }
+        None
+      },
+      { x: TExpr -> x }
+    )
+    val _ = walkExpr(w, body)
+    res.add(callerKey, found)
+  }
+  res
 }
 
 /// An interface with its declarations by DefPath key, built once per interface.
@@ -610,6 +647,37 @@ func indexIface(i: in Iface): IfaceIndex {
     }
   }
   IfaceIndex(iface = i, byKey = byKey)
+}
+
+/// What a call to the function at DefPath key `key` of another package earns, from the interfaces a build holds
+/// (`ifaces`, by package name): None for a key no interface declares as a function, else `calleeTrustOfDecl`.  Each
+/// interface is read once.
+pub func importedTrustFrom(ifaces: in Map[String, slice[Byte]]): (String) -> Option[CalleeTrust] {
+  val decoded: Map[String, Option[IfaceIndex]] = newMap()
+  { key: String ->
+    val pkg = keyPackageOf(key)
+    if not decoded.containsKey(pkg) {
+      val parsed: Option[IfaceIndex] = match mapGet(ifaces, pkg) {
+        case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+          case Ok(i) -> Some(value = indexIface(i))
+          case Err(_) -> None
+        }
+        case None -> None
+      }
+      decoded.add(pkg, parsed)
+    }
+    val known: Option[IfaceIndex] = match mapGet(decoded, pkg) { case Some(o) -> o; case None -> None }
+    match known {
+      case Some(index) -> match mapGet(index.byKey, key) {
+        case Some(d) -> match d.detail {
+          case IfDFunc(_, _, _, _, _, _, _) -> Some(value = calleeTrustOfDecl(d))
+          case _ -> None
+        }
+        case None -> None
+      }
+      case None -> None
+    }
+  }
 }
 
 /// The DefPath key of the function `fn` declared in package `pkg`, as `Lyric.Resolve` names it: a function
@@ -712,7 +780,8 @@ pub func crossPackageDiagnostics(
                       "V0002",
                       "proof-required function '" + callerName + "' may not call '" + pkg + "." + keyDisplayName(calleeKey) + "' (" +
                         vlDisplay(level) +
-                        "); upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
+                        (if cc.asValue then ") through a function value" else ")") +
+                        "; upgrade the callee, mark it @axiom or @pure, or shift the caller to @runtime_checked",
                       span
                     )
                   )

@@ -22,6 +22,7 @@ import Lyric.Tir.Contracts
 import Lyric.Tir.Walk
 import Lyric.Iface
 import Lyric.IfaceBuild
+import Lyric.Pipeline
 
 record Mono {
   r: MonoResult
@@ -1290,4 +1291,120 @@ test "a member of a generic impl of a restored package is specialised from the i
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved: " + insts)
   assertTrue(r.instances.count > 0, "an instance of the impl member: " + insts)
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
+}
+
+test "a carried body that calls a hidden generic helper is specialised with the helper, from the interface" {
+  val both = libAndAppOf(
+    "package Lib\n\nfunc inner[S](x: in S, f: in (S) -> Int): Int {\n  f(x)\n}\n\npub func outer[S](x: in S, f: in (S) -> Int): Int {\n  inner(x, f)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  outer(5, { n: Int -> n - 5 })\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  var insts = ""
+  for i in r.instances {
+    insts = insts + (match defPathKeyOf(both.interner, i.inst) { case Some(k) -> k; case None -> "?" }) + ";"
+  }
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved: " + insts)
+  assertEqualInt(memberInstanceCount(both, r, "Lib::outer[Int]"), 1, "outer: " + insts)
+  assertEqualInt(memberInstanceCount(both, r, "Lib::inner[Int]"), 1, "the hidden generic helper: " + insts)
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+func carriedViaPipeline(both: in LibApp, contracts: in Bool, release: in Bool): (SymbolId) -> Option[CarriedBody] {
+  val dep = newDepDefaults()
+  val targets: List[String] = newList()
+  targets.add("dotnet")
+  match buildIfaceOutcome(both.libCr, newList(), targets) {
+    case IOBuilt(b) -> registerInterface(dep, "Lib", b.bytes)
+    case _ -> assertTrue(false, "the library's interface builds")
+  }
+  val heldBack: List[String] = newList()
+  pipeCarriedProvider(dep, both.interner, true, heldBack, contracts, release)
+}
+
+func countAssertCalls(f: in TFnDecl): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      match e.kind {
+        case XCall(Intrinsic(IoBuiltin(name)), _) -> if name == "assert" { n.add(1) }
+        case _ -> ()
+      }
+      e
+    },
+    preStmt = { st: TStmt -> None }
+  )
+  match f.body {
+    case Some(b) -> {
+      val _ = walkExpr(w, b)
+    }
+    case None -> ()
+  }
+  n.count
+}
+
+func instanceBody(both: in LibApp, r: in MonoResult, prefix: in String): Option[TFnDecl] {
+  for pb in r.pkgs {
+    for f in pb.pkg.funcs {
+      match defPathKeyOf(both.interner, f.sym) {
+        case Some(k) -> if k.startsWith(prefix) { return Some(value = f) }
+        case None -> ()
+      }
+    }
+  }
+  None
+}
+
+test "an instance of a restored generic asserts the clauses its interface carries, quantifiers included (D1237)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub func pick[T](a: in T, n: in Int): T\n  requires: n > 0 and forall (i: Int) where i > 0 and i < n { i < n }\n  ensures: n > 0\n{\n  a\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  pick(5, 3)\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedViaPipeline(both, true, false))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  match instanceBody(both, r, "Lib::pick[Int]") {
+    case Some(f) -> {
+      assertEqualInt(countAssertCalls(f), 2, "the `requires:` and the `ensures:` are asserts in the instance")
+    }
+    case None -> assertTrue(false, "the instance of pick")
+  }
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "a release build keeps the public requires of a carried generic and drops its ensures, and contracts off drop both (D1237)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub func pick[T](a: in T, n: in Int): T\n  requires: n > 0\n  ensures: n > 0\n{\n  a\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  pick(5, 3)\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val off = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedViaPipeline(both, false, false))
+  match instanceBody(both, off, "Lib::pick[Int]") {
+    case Some(f) -> assertEqualInt(countAssertCalls(f), 0, "contracts off: no asserts")
+    case None -> assertTrue(false, "the instance of pick")
+  }
+  val release = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedViaPipeline(both, true, true))
+  match instanceBody(both, release, "Lib::pick[Int]") {
+    case Some(f) -> assertEqualInt(countAssertCalls(f), 1, "release: the pub requires stays, the ensures goes")
+    case None -> assertTrue(false, "the instance of pick")
+  }
+}
+
+test "a carried body that calls a hidden non-generic function leaves the verifier its declaration (D1237)" {
+  val both = libAndAppOf(
+    "package Lib\n\nfunc hiddenAdd(n: in Int): Int {\n  n + 100\n}\n\npub func viaHidden[T](x: in T): Int {\n  hiddenAdd(1)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  viaHidden(\"a\")\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }

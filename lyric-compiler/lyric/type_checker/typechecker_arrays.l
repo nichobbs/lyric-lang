@@ -967,6 +967,9 @@ pub func noteArrayZeroInit(
         )
       )
     }
+    case TyArray(None, _, _) -> if inValueGenericBody(tbl) and not tbl.arrayZeroGenericSites.containsKey(key) {
+      tbl.arrayZeroGenericSites.add(key, true)
+    }
     case _ -> ()
   }
 }
