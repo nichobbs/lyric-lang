@@ -1254,10 +1254,7 @@ func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync
       case None -> return None
     }
   }
-  match ret {
-    case TNever -> return None
-    case _ -> ()
-  }
+  // `Never` is `void` as `Unit` is (the AST lowering erases both to `MVoid`): a `func(): Never` is an `Action` (D1258).
   val objs: List[MsilType] = newList()
   for _p in ps {
     objs.add(MObject)
@@ -3895,6 +3892,11 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
       case Some(rt) -> emitUnboxFromErased(c, rt)
       case None -> fail(c, "a call result of type " + showTy(c, e.ty))
     }
+  }
+  // A call that never returns ends the path, as a direct one does.
+  if isNever(e.ty) {
+    emit(c, MLdNull)
+    emit(c, MThrow)
   }
 }
 
