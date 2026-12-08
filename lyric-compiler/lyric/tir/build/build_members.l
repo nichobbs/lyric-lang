@@ -805,13 +805,16 @@ func noteCheckerInvariants(
   val typeName = fn.name.substring(16, fn.name.length - 16)
   val key = defPathKey(typeDefPath(pkg, typeName))
   val unknown = IfInvariants(selfLocal = 0, clauses = newList(), complete = false, entries = newList())
-  if acc.containsKey(key) or isSome(fn.generics) {
-    if not acc.containsKey(key) {
-      acc.add(key, unknown)
-    }
+  if acc.containsKey(key) {
     return
   }
   val env = newBuildEnvSharing(ctx, counter)
+  // A generic type's checker is generic in the type's own parameters: building it with the type's symbol as the
+  // function's own makes `T` the type's parameter (`TParam(type, i)`, as the type's field types are), the owner a
+  // consumer substitutes its arguments for (D1251).
+  if isSome(fn.generics) {
+    env.symOverride.add(symTableTypeSymbolId(tbl, pkg, typeName))
+  }
   match buildFnDecl(env, fn, tbl) {
     case Some(fd) -> {
       if fd.params.count != 1 or env.errors.count > 0 {
