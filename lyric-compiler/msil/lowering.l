@@ -1029,6 +1029,9 @@ pub ref record MFunc {
   // Declared parameter names, index-aligned with `params`, for the Param
   // table.  Empty for a synthesised method with no source-level names.
   paramNames: List[String] = newList()
+  // A top-level function without `pub` that a carried generic body of another package may call (docs/70 section 9.4, D1176):
+  // emitted public under its normal name and marked `[LyricHidden]` so a host language does not bind to it.
+  isHidden: Bool = false
 }
 
 pub record MRecord {
@@ -5729,6 +5732,35 @@ func addUnmanagedCallersOnlyAttr(ctx: in LoweringCtx, hostClass: in String, f: i
   }
 }
 
+/// `[LyricHidden]` on a hidden export (D1204's successor, D1205): the attribute class `<package>.LyricHiddenAttribute` the package
+/// emits ahead of its functions, applied with its no-argument constructor.
+func addLyricHiddenAttr(ctx: in LoweringCtx, hostClass: in String, f: in MFunc, methodRow: in Int): Unit {
+  if not f.isHidden {
+    return
+  }
+  val typeRow = findTypeDefRowByName(ctx, joinTypeFqn(hostClass, "LyricHiddenAttribute"))
+  if typeRow < 1 {
+    return
+  }
+  val ctorRow = findMethodDefRowOfType(ctx, typeRow, ".ctor", 0)
+  if ctorRow < 1 {
+    return
+  }
+  val w = bufNew()
+  bufU1(w, 0x01)
+  bufU1(w, 0x00)
+  bufU1(w, 0x00)
+  bufU1(w, 0x00)
+  val _ = addCustomAttr(
+    ctx.tables,
+    CustomAttrRow(
+      parent = hcaMethodDef(methodRow),
+      type_ = catMethodDef(ctorRow),
+      value = internBlob(ctx.blobs, "__lyric_hidden_ctor_call__", bufToList(w))
+    )
+  )
+}
+
 func addUnmanagedCallersOnlyRow(ctx: in LoweringCtx, ctorRow: in Int, methodRow: in Int): Unit {
   val w = bufNew()
   bufU1(w, 0x01)
@@ -5906,6 +5938,7 @@ pub func lowerMFuncsToHostClass(
     )
     if ctx.discovering.count == 0 {
       addUnmanagedCallersOnlyAttr(ctx, hostClass, f, mRow)
+      addLyricHiddenAttr(ctx, hostClass, f, mRow)
     }
     recordPredictedMethodRow(ctx, joinTypeFqn(hostClass, "Program"), f.name, f.params.count, mRow)
     fi = fi + 1

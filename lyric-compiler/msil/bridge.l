@@ -394,6 +394,24 @@ func declaresGenericFunction(f: in SourceFile): Bool {
   false
 }
 
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): each function the TIR lowering refused, other than the ones the TIR has no body for, is the
+/// error `I0004` naming the function and the construct, and fails the build.
+func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCensus): Unit {
+  if not (TirLower.viaTirRequested() and TirLower.strictRequested()) {
+    return
+  }
+  val p = Position(offset = 0, line = 0, column = 0)
+  for f in TirLower.strictFailures(census) {
+    cctx.diagnostics.add(
+      errorDiagnostic(
+        "I0004",
+        "the TIR lowering refused " + f + " (LYRIC_MSIL_TIR_STRICT=1 turns the AST fallback off; see docs/70 phase 4c)",
+        Span(startPos = p, endPos = p)
+      )
+    )
+  }
+}
+
 /// Prints a package's census to stderr, or, when `LYRIC_MSIL_TIR_CENSUS_FILE` names a path, writes it to
 /// `<path>.<millis>-<nanos>.<tag>` as `<label><TAB><line>` lines instead (D1165): builds run concurrently in a CI job, so each
 /// writes a file of its own, and stderr stays as it was for a test that compares a build's stderr.
@@ -864,6 +882,7 @@ pub func compileToMsilWithVersion(
   if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
+  addTirStrictDiagnosticsMsil(cctx, singleFileCensus)
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -1836,6 +1855,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
+    addTirStrictDiagnosticsMsil(cctx, tirCensus)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0
