@@ -23,6 +23,7 @@ import Lyric.Tir.Walk
 import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.Pipeline
+import Lyric.ContractElaborator.{synthesizeInvariantCheckers}
 
 record Mono {
   r: MonoResult
@@ -1108,7 +1109,7 @@ func libAndAppOf(libSrc: in String, appSrc: in String): LibApp {
   val noIter: Map[String, ExternIterInfo] = newMap()
   val noResolvers: List[ExternIterResolver] = newList()
   val noPkgs: List[ImportedPackage] = newList()
-  val libFile = renumberNodeIds(parse(libSrc).file).file
+  val libFile = renumberNodeIds(synthesizeInvariantCheckers(parse(libSrc).file)).file
   val libCr = checkWithImportedPackagesForTargetIterShared(
     libFile,
     noPkgs,

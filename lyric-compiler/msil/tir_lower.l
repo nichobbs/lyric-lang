@@ -1298,6 +1298,9 @@ func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TSlice(e) -> match msilTyOf(env, e) {
       case Some(MClass(cn)) -> Some(value = MClass(className = cn))
+      // A slice of slices: each element is the slice it is behind the `object` the `List` holds, a genuine array for a scalar or
+      // `String` element and the `List`-backed form for any other.
+      case Some(MArray(inner)) -> Some(value = MArray(elemTy = inner))
       case _ -> None
     }
     case _ -> None
@@ -3536,6 +3539,17 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     // coercions read: it is not cast to `T[]` here.
     case MArray(_) -> fail(c, "a slice passed through an erased function value")
     case _ -> fail(c, "a function result of type " + msilTypeKey(t))
+  }
+}
+
+/// An element read out of a `List`-backed slice (an `object`) as the element type `el`: a slice element is a genuine array here,
+/// which an erased function value's result is not (`emitUnboxFromErased`).
+func emitListSliceElem(c: in LCtx, el: in MsilType): Unit {
+  match el {
+    case MArray(inner) -> if sliceElemHasArrayTokenMsil(inner) {
+      emit(c, MCastclass(typeToken = arraySpecTok(c.env, inner)))
+    }
+    case _ -> emitUnboxFromErased(c, el)
   }
 }
 
@@ -6218,7 +6232,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
           lowerExprAhead(c, idx, 1)
           emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
-          emitUnboxFromErased(c, el)
+          emitListSliceElem(c, el)
           return
         }
         case None -> ()
@@ -6652,7 +6666,7 @@ func lowerForSlice(
         emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
         emit(c, MLdloc(slot = idx))
         emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
-        emitUnboxFromErased(c, el)
+        emitListSliceElem(c, el)
       } else {
         emit(c, MLdloc(slot = idx))
         emitSliceLdelem(c, el)
