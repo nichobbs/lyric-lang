@@ -169,6 +169,10 @@ pub record TirLowerEnv {
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
   /// function bound with `extern func`), and the code generator's registry knows it by name.
   declared: Map[String, Bool] = newMap()
+  /// The functions of the unit that share a name: `name` for each name two declare, `name/<parameter count>` for each pair of the
+  /// same count.  The registry keeps one signature per name and one per `name@<count>`, so an overload is linked by its count unless
+  /// another has the same.
+  overloadedFns: Map[String, Bool] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -664,6 +668,30 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   for nm in mapKeys(counts) {
     declared.add(nm, true)
   }
+  val overloadedFns: Map[String, Bool] = newMap()
+  val arities: Map[String, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == unitPkg {
+          match mapGet(counts, n.name) {
+            case Some(k) -> if k > 1 {
+              overloadedFns.add(n.name, true)
+              val ak = n.name + "/" + toString(n.arity)
+              if arities.containsKey(ak) {
+                overloadedFns.add(ak, true)
+              } else {
+                arities.add(ak, true)
+              }
+            }
+            case None -> ()
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   val callees: Map[Int, TirCallee] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -726,6 +754,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     cases = unionCasesOf(unit),
     lookups = lookups,
     dupMethods = dup,
+    overloadedFns = overloadedFns,
     generators = generatorsOf(unit),
     rangeSubjects = unit.rangeSubjects,
     declared = declared
@@ -5201,7 +5230,11 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
         case Some(n) -> if n.pkg == c.env.pkg {
           // A function of the unit that the TIR does not declare (a C function bound with `extern func`) is linked by its name.
           if c.env.declared.containsKey(n.name) {
-            None
+            if c.env.overloadedFns.containsKey(n.name) and not c.env.overloadedFns.containsKey(n.name + "/" + toString(n.arity)) {
+              calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.name, argCount)
+            } else {
+              None
+            }
           } else {
             match calleeByName(c, dottedToPath(n.pkg) + "/", n, argCount) {
               case Some(cl) -> Some(value = cl)
