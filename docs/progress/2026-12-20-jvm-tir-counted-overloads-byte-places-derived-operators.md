@@ -1,0 +1,3 @@
+# JVM on TIR: functions overloaded by count, `Byte` places and derived numeric record operators (docs/70 phase 4b part 13, D1261, D1262)
+
+Three more families of the strict-mode refusals lower from TIR: functions of one name that differ in parameter count (linked through `<name>@<count>`, D1261), `out`/`inout` `Byte` places (`Lyric$Ref$B`, masked on read) and the component-wise operators derived for homogeneous numeric records, including `+=` and instances of a `where T: Add` generic at a record (D1262). Pinned by `scripts/ci/jvm-via-tir/fnoverloads.l` (6 of 6), `byrefbyte.l` (4 of 4) and `derivedops.l` (3 of 3); `default_overload`, `inout_aliasing`, `inout_array_element` and `bounded_generic_ops` self-tests pass on the JVM with those fallbacks gone.
