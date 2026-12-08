@@ -592,8 +592,8 @@ rule that a `@proof_required` caller may call only `@proof_required` or
 package-level proxy in V0001/V0002 (`modechecker_check.l:177`). Assuming the
 postcondition of a `RuntimeChecked` callee is sound for partial correctness,
 because execution cannot continue past a violated `ensures:`; whether to
-allow it for `@proof_required` callers is open (§15, Q-TIR-002).  The
-verifier implements the conservative answer (D1181): such a caller assumes an
+allow it for `@proof_required` callers was open (§15, Q-TIR-002) and is resolved conservative (D1216).  The
+verifier implements that answer (D1181): such a caller assumes an
 imported callee's `ensures:` only when the callee is `Proven` or `@axiom`, and
 every precondition is a goal at the call.
 
@@ -1170,7 +1170,9 @@ and move to the resolver. `B0012` is retired with #8690 (§4.1).
   always stops the build, callee positions exempt until the TIR builder. Resolved for I0002 and I0003 in D347: both always stop the build.
 - **Q-TIR-002:** May a `@proof_required` caller assume the postcondition of
   a `RuntimeChecked` callee? It is sound for partial correctness; docs/08
-  §10.4 currently forbids such calls.
+  §10.4 currently forbids such calls. Resolved in D1216 (owner, 2026-12-08):
+  no; the conservative policy of D1181 stands. Only a `Proven` or `@axiom`
+  callee's `ensures:` is assumed.
 - **Q-TIR-003:** Should a discharged precondition remove the runtime
   pre-check at that call site?
 - **Q-TIR-004:** Is a file-private visibility tier wanted now that imports
@@ -1179,10 +1181,12 @@ and move to the resolver. `B0012` is retired with #8690 (§4.1).
   library-specific static checks (§10.4).
 - **Q-TIR-006:** How does the interface carry a wire or config template
   (docs/58) and a `scope` declaration: the TIR of the expanded form, or the
-  TIR of the template with its parameters? Aspect templates are carried as
-  TIR bodies (§9.2) once the weaver consumes TIR; until then the contract
-  metadata stays the source of aspect, wire, config and scope content, and
-  the interface records no source text for them (D1175).
+  TIR of the template with its parameters? Resolved in D1186 (owner,
+  2026-12-08): the TIR of the template with its parameters, expanded by
+  `Lyric.WireExpand` in the consumer once it consumes TIR. Aspect templates
+  are carried as TIR bodies (§9.2) once the weaver consumes TIR; until then
+  the contract metadata stays the source of aspect, wire, config and scope
+  content, and the interface records no source text for them (D1175).
 
 ## 16. Relationship to other documents
 

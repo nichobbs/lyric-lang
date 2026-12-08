@@ -164,6 +164,24 @@ func msilBundleTir(
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
   val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
+  val instArgs: Map[String, Int] = newMap()
+  for info in mono.instances {
+    match defPathKeyOf(interner, info.origin) {
+      case Some(k) -> match TirLower.tirTopLevelFn(k) {
+        case Some(n) -> {
+          val had = match mapGet(instArgs, n.name) { case Some(x) -> x; case None -> 0 }
+          if info.args.count > had or not instArgs.containsKey(n.name) {
+            if instArgs.containsKey(n.name) {
+              instArgs.remove(n.name)
+            }
+            instArgs.add(n.name, info.args.count)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   var i = 0
   while i < own {
     val built = pkgs[i]
@@ -171,7 +189,7 @@ func msilBundleTir(
       i = i + 1
       continue
     }
-    val census = TirLower.newTirCensus()
+    val census = TirLower.newTirCensus().copy(instArgs = instArgs)
     val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
     res.censuses.add(declaredName, census)
     res.units.add(
