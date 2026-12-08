@@ -228,9 +228,9 @@ echo "PASS: a proof-required call of a dependency's method through a value is V0
 
 # 7. A function of a dependency used as a value (D1179): the call through the value is the callee's call, so
 #    naming a runtime-checked function in a proof-required package is refused as a call of it is, at
-#    `lyric build` and at `lyric prove`; an @axiom function is not.  A function written by name is refused by the
-#    mode check's name pass; the typed-IR check (`verifier_iface_self_test.l`) covers the callee the checker resolved
-#    however it is written.
+#    `lyric build` and at `lyric prove`; an @axiom function is not.  This section exercises only the by-name spelling
+#    (`RtLib.sub`), which the mode check's name pass refuses; the typed-IR check (`verifier_iface_self_test.l`) covers
+#    the callee the checker resolved however it is written.
 make_app app_fnval AppFnVal RtLib rtlib 'func f(x: in Int): Int {
   val g = RtLib.sub
   x
