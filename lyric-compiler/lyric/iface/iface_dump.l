@@ -414,6 +414,9 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
   lines.add("interface " + c.header.pkg + " (format " + toString(c.header.formatVersion) + ")")
   lines.add("verification: " + ifVerifName(c.header.verification))
   lines.add("targets: " + joinList(c.header.targets, ", "))
+  if c.header.formatVersion >= 11 {
+    lines.add("verifier: " + (if c.header.verifier == "" then "none" else c.header.verifier))
+  }
   lines.add("annotations: " + joinList(c.header.consumerAnnotations, ", "))
   lines.add("reexports: " + joinList(c.reexports, ", "))
   lines.add("built against (" + toString(c.header.builtAgainst.count) + "):")
@@ -425,6 +428,21 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
     lines.add("  " + ifVisName(d.vis) + " " + ifKindName(d.kind) + " " + defPathKey(d.path) + detailText(it, d.detail))
     if c.header.formatVersion >= 10 {
       lines.add("      " + attrsText(d.attrs))
+    }
+    if c.header.formatVersion >= 11 {
+      match d.invariants {
+        case Some(v) -> {
+          if not v.complete {
+            lines.add("      invariants incomplete")
+          }
+          val names: Map[Int, String] = newMap()
+          names.add(v.selfLocal, "self")
+          for cl in v.clauses {
+            lines.add("      invariant " + cl.text + " = " + exprTextIn(it, names, cl.expr))
+          }
+        }
+        case None -> ()
+      }
     }
     match d.detail {
       case IfDFunc(_, ps, _, _, _, _, _) -> {

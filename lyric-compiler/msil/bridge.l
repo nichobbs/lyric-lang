@@ -34,6 +34,7 @@ import Lyric.PluginExpand as PluginExpand
 import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.{TFnDecl}
@@ -951,6 +952,8 @@ pub record ProjectPackagePayload {
   /// `Lyric.Pipeline.MiddleEndOptions.ioForbiddenReason` for the package
   /// (`[layers]`, D149); "" when it may do I/O.
   ioForbiddenReason: String = ""
+  /// The proofs a `lyric build --prove` holds for the package (docs/70 §10.3, D1187), recorded in its interface.
+  proofs: Option[PackageProofs] = None
 }
 
 /// Intermediate carrier used by `compileProjectToMsilWithRestoredAndVersion`'s
@@ -972,6 +975,7 @@ record ParsedUserPkg {
   // way and for the same reason — see the doc comment above.
   files: List[String]
   ioForbiddenReason: String
+  proofs: Option[PackageProofs] = None
 }
 
 /// Compile a list of packages into ONE bundled .NET PE DLL using the
@@ -1485,6 +1489,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       foreignValueRecordsOut = newList(),
       arraysAsLists = true,
       ioForbiddenReason = pp.ioForbiddenReason,
+      proofs = pp.proofs,
       sink = sink,
       stringSurface = SMSClosed,
       buildInterface = true,
@@ -2387,7 +2392,8 @@ func projectFrontEnd(
         file = erased,
         label = pkgLabel,
         files = pkg.paths,
-        ioForbiddenReason = pkg.ioForbiddenReason
+        ioForbiddenReason = pkg.ioForbiddenReason,
+        proofs = pkg.proofs
       )
     )
     pi = pi + 1
@@ -2466,7 +2472,8 @@ func projectFrontEnd(
       file = rewritten,
       label = wep.label,
       files = wep.files,
-      ioForbiddenReason = wep.ioForbiddenReason
+      ioForbiddenReason = wep.ioForbiddenReason,
+      proofs = wep.proofs
     )
     wei = wei + 1
   }

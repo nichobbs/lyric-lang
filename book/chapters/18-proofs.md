@@ -73,6 +73,8 @@ This restriction is detected at compile time. If you annotate a package `@proof_
 
 ## §18.3 Running `lyric prove`
 
+A library that wants its callers to rely on its contracts builds with `lyric build --prove` (or `[build] prove = true` in `lyric.toml`). The build proves each package as `lyric prove` does, fails if an obligation does not hold, and records in the package interface which functions are *Proven*: every goal of the function's proof discharged, and every callee whose postcondition it assumes is Proven too (or an `@axiom`). A `@proof_required` caller in another package assumes an imported function's `ensures:` only when the function is Proven by the same verifier version as the caller's compiler, or is an `@axiom`; a library built without `--prove` is checked at run time and gives the caller's proof nothing to assume. The proof's hash covers the function's callees, so a callee that changes is no longer Proven for its callers until the library is built again with `--prove`. `--prove` needs z3 or cvc5 (`F0056` otherwise) and a project build (`F0057` on a single file).
+
 Once you have annotated a module, run the verifier:
 
 ```sh

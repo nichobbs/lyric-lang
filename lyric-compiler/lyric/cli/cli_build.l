@@ -1417,6 +1417,7 @@ func cmdBuild(argv: in slice[String]): Int {
   var shapeArg: String = ""
   var sawAotFlag: Bool = false
   var sawViaTir: Bool = false
+  var sawProve: Bool = false
   var sawStandaloneFlag: Bool = false
   var ridArg: Option[String] = None
   var noRestore: Bool = false
@@ -1496,6 +1497,12 @@ func cmdBuild(argv: in slice[String]): Int {
       i += 1
     } else if arg == "--standalone" {
       sawStandaloneFlag = true
+      i += 1
+    } else if arg == "--prove" {
+      // Docs/70 §10.3 (D1187): prove each library package as `lyric prove` does and record `Proven` per function in
+      // its package interface.  Read by `buildProjectFromManifest` (`proveRequested`), beside `[build] prove`.
+      sawProve = true
+      Environment.setVar("LYRIC_BUILD_PROVE", "1")
       i += 1
     } else if arg == "--via-tir" {
       // docs/70 phase 4a (D520): the native backend prints the census of the functions it lowered from
@@ -1982,6 +1989,12 @@ func cmdBuild(argv: in slice[String]): Int {
   }
 
   if rejectExtraPositional("build", positional) {
+    return 1
+  }
+  if sawProve {
+    printErr(
+      "error[F0057]: --prove applies to a project build: build the project's lyric.toml (a single-file build records no proofs)"
+    )
     return 1
   }
   val sourcePath = positional[0]
@@ -2902,6 +2915,12 @@ pub func buildProjectWithNativeFlagsShaped(
 // the build-defines gate) and threads that single parse all the way through
 // via this entry point, instead of `buildProject`'s own redundant re-parse
 // — the manifest was being parsed 4-5x per project build before (#6193).
+// Whether this build proves its packages: `lyric build --prove` or the manifest's `[build] prove = true`.
+func proveRequested(manifest: in Mf.Manifest): Bool {
+  val fromManifest = match manifest.build { case Some(b) -> b.prove; case None -> false }
+  fromManifest or Environment.getVarOrDefault("LYRIC_BUILD_PROVE", "") == "1"
+}
+
 pub func buildProjectFromManifest(
   mfPath: in String,
   mfText: in String,
@@ -3099,6 +3118,22 @@ pub func buildProjectFromManifest(
   }
   for lp in layered {
     pkgs.add(lp)
+  }
+
+  // `--prove` / `[build] prove = true` (docs/70 §10.3, D1187): prove the project's own packages before they are
+  // built, so each package interface records which of its functions are Proven.
+  if proveRequested(manifest) {
+    match proveProjectForBuild(mfPath, pkgs, ProveBuild(target = target, cliFeatures = cliFeatures, noDefaultFeatures = noDefaultFeatures, allFeatures = allFeatures, defines = cliDefines)) {
+      case Some(proved) -> {
+        while pkgs.count > 0 {
+          pkgs.removeAt(pkgs.count - 1)
+        }
+        for pp in proved {
+          pkgs.add(pp)
+        }
+      }
+      case None -> return 1
+    }
   }
 
   // On Jvm, a workspace/path dependency's own packages must ride the same

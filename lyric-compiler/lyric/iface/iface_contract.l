@@ -194,3 +194,20 @@ pub func readBody(r: in IfaceReader, it: in DefPathInterner): IfBody {
   }
   IfBody(paramLocals = slots, body = body, entries = entries)
 }
+
+/// Writes a type's invariants (format version 11).
+pub func putInvariants(w: in IfaceWriter, it: in DefPathInterner, v: in IfInvariants) {
+  putBool(w, v.complete)
+  putEntries(w, it, v.entries)
+  val locals: List[Int] = newList()
+  locals.add(v.selfLocal)
+  putClauses(w, it, locals, v.clauses)
+}
+
+/// Reads what `putInvariants` wrote: the value of the type is slot 0, binders follow.
+pub func readInvariants(r: in IfaceReader, it: in DefPathInterner): IfInvariants {
+  val complete = readBool(r)
+  val entries = readEntries(r, it)
+  val clauses = readClauses(r, it, 1)
+  IfInvariants(selfLocal = 0, clauses = clauses, complete = complete, entries = entries)
+}

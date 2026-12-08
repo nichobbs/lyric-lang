@@ -681,6 +681,13 @@ func monoBundleCore(
   } else {
     instantiateImpls(c)
   }
+  // What a carried body names of a package the bundle does not hold: its non-generic declarations are the output's, as the
+  // declaring package's would be (D1237); a generic one is replaced by its instances.
+  for en in c.carriedEntries {
+    if en.typeParamCount == 0 and not isReplaced(c, en) {
+      c.outSyms.add(en)
+    }
+  }
   res.add(
     PackageBuild(
       pkg = TPackage(name = instancesPackageName(), symbols = c.outSyms, funcs = c.outFns, impls = c.outImpls),
