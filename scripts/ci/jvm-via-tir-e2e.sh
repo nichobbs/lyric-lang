@@ -212,7 +212,9 @@ check_fallbacks unitcapture '1\n' 'a captured local with no slot'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
 check_fallbacks unitgeneric '5\n7\n5\n' 'no TIR body'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
-check_fixture generators "4 of 4" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
+check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
+# The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
+check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n42\n'
 # An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
 check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
@@ -240,7 +242,7 @@ check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
 check_fixture generics_nested "4 of 4" '7\nx\n'
 # A record with a value type argument and an `array[N, T]` field: the array is converted at the ArrayList field, the instance is named `first__V3__Int` (D1199).
-check_fixture valuegeneric "5 of 5" '24\n50\n66\n5\n'
+check_fixture valuegeneric "7 of 7" '24\n50\n66\n5\n7\n6\n1\n'
 # A call on the concrete type of an `impl` member whose defaults differ from its interface's, across packages (D1040): the
 # impl member's default (3), not the interface method's (2); a call through the interface still takes the interface's.
 idf=scripts/ci/jvm-via-tir/impldefaults/lyric.toml
