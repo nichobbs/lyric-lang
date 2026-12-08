@@ -1530,3 +1530,7 @@ frozen as of M4.3.  Future minor compiler releases may add new
 fields or new outcome / kind / code values, but never remove or
 rename existing ones.  Tooling that consumes this schema should
 ignore unknown keys.
+
+## Recording proofs in package interfaces (docs/70 §10.3, D1187-D1189)
+
+`lyric build --prove` (or `[build] prove = true`) runs this verifier over each of a project's own packages before it builds them and records, per function, whether it is Proven in the package interface (format 11). The VC generator and the solver bridge are unchanged: a function is Proven when every goal and vacuity check labelled with its name is discharged (`Lyric.Verifier.dischargedFunctions`), no error is reported inside its span, and the callee rule of `Lyric.VerifierIface.resolveProven` holds (each same-package callee that assumes a postcondition is itself Proven or `@axiom`; each imported one is Proven at this verifier's version or `@axiom`). The goal hash is the SHA-256 of `verifierVersion`, the function's goals' labels and implications as `prettyTerm` renders them, those of the same-package functions it reaches and the Proven hashes of imported callees. `verifierVersion` (`lyric-verifier/1`) is bumped whenever the VC translation or a decision procedure changes, which makes older recorded proofs untrusted (D1188).

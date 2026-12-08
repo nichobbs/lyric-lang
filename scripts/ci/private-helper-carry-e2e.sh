@@ -11,7 +11,7 @@
 #   - self-contained private non-generic helpers (D273).
 # A private non-generic helper that reads module-level state is not copied (a
 # copy would hold its own instance of the state) and stays T0123, which the
-# negative leg pins.
+# negative leg pins (on the JVM; dotnet calls it through its host class, D1208).
 #
 # Usage: BUILD_CONFIG=Release scripts/ci/private-helper-carry-e2e.sh
 # ---------------------------------------------------------------------------
@@ -125,6 +125,66 @@ for target in dotnet jvm; do
   "$lyric_bin" test --target "$target" --manifest "$work/ok/app/lyric.toml"
 done
 
+# --- positive: a carried generic keeps the invariant checks of its boundary (D1238) and reaches a private helper (D1208) ---
+mkdir -p "$work/inv"
+write_lib "$work/inv/lib"
+cat > "$work/inv/lib/src/lib.l" <<'EOF2'
+package CarryLib
+
+pub record Wallet {
+  balance: Int
+  invariant: balance >= 0
+}
+
+pub func newWallet(b: in Int): Wallet {
+  Wallet(balance = b)
+}
+
+pub func balanceOf(w: in Wallet): Int {
+  w.balance
+}
+
+func take(w: in Wallet, n: in Int): Wallet {
+  w.copy(balance = w.balance - n)
+}
+
+pub func spend[T](w: in Wallet, n: in Int, tag: in T): Wallet {
+  take(w, n)
+}
+EOF2
+write_app "$work/inv/app"
+cat > "$work/inv/app/src/app.l" <<'EOF2'
+package CarryApp
+
+import CarryLib
+
+pub func run(): Int {
+  CarryLib.balanceOf(CarryLib.spend(CarryLib.newWallet(10), 4, "x"))
+}
+EOF2
+cat > "$work/inv/app/tests/app_tests.l" <<'EOF2'
+@test_module
+package CarryApp.Tests
+
+import Std.Testing
+import CarryApp
+import CarryLib
+
+test "a carried generic returns a wallet within its invariant" {
+  assertEqualInt(CarryApp.run(), 6, "10 - 4")
+}
+
+test "a carried generic checks the invariant of its result" {
+  val w = CarryLib.newWallet(10)
+  assertPanicsWith("overdraft", "invariant", { -> val _ = CarryLib.spend(w, 99, "x"); () })
+}
+EOF2
+"$lyric_bin" build --manifest "$work/inv/lib/lyric.toml"
+for target in dotnet jvm; do
+  echo "=== --target $target (invariant boundary)"
+  "$lyric_bin" test --target "$target" --manifest "$work/inv/app/lyric.toml"
+done
+
 # --- negative: a helper that reads module state is not copied ---
 mkdir -p "$work/state"
 write_lib "$work/state/lib"
@@ -153,24 +213,30 @@ package CarryApp.Tests
 import Std.Testing
 import CarryApp
 
-test "unreachable" {
-  assertEqualInt(CarryApp.run(), 42, "unreachable")
+test "a helper that reads module state" {
+  assertEqualInt(CarryApp.run(), 42, "state")
 }
 EOF
 "$lyric_bin" build --manifest "$work/state/lib/lyric.toml"
-for target in dotnet jvm; do
-  echo "=== --target $target (negative)"
-  if out="$("$lyric_bin" test --target "$target" --manifest "$work/state/app/lyric.toml" 2>&1)"; then
-    echo "::error::a helper that reads module state was copied on --target $target"
+# dotnet emits every private function public in its host class (D1205), so the carried body calls `readsState` there and shares its
+# module state (D1208): the build succeeds and the test passes.  The JVM still refuses (T0123) until its provider adoption (D1248).
+echo "=== --target dotnet (state helper called through its host class)"
+"$lyric_bin" test --target dotnet --manifest "$work/state/app/lyric.toml" 2>&1 | tee "$work/state.out" || true
+if ! grep -q "^# fail  0" "$work/state.out"; then
+  echo "::error::a helper that reads module state was not called through its host class on --target dotnet"
+  exit 1
+fi
+echo "=== --target jvm (negative)"
+if out="$("$lyric_bin" test --target jvm --manifest "$work/state/app/lyric.toml" 2>&1)"; then
+  echo "::error::a helper that reads module state was copied on --target jvm"
+  exit 1
+fi
+case "$out" in
+  *T0123*readsState*) ;;
+  *)
+    echo "::error::expected T0123 naming 'readsState' on --target jvm, got:"
+    echo "$out"
     exit 1
-  fi
-  case "$out" in
-    *T0123*readsState*) ;;
-    *)
-      echo "::error::expected T0123 naming 'readsState' on --target $target, got:"
-      echo "$out"
-      exit 1
-      ;;
-  esac
-done
+    ;;
+esac
 echo "private helpers of a pub generic cross the package boundary on both targets"

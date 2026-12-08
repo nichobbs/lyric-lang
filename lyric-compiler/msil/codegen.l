@@ -693,6 +693,9 @@ pub record CodegenCtx {
   // dot-named function must not take for a reference parameter: it would
   // box an `Int` argument for an `int32` parameter (#7827).
   restoredFuncParamTypes: Map[String, List[MsilType]]
+  // The non-generic private functions of each restored package (by package name), which the package's host class exports
+  // under their own names (D1205): a carried generic body specialised in this build may call one (docs/70 section 9.4).
+  restoredHiddenFuncs: Map[String, List[FunctionDecl]]
   // Pending interface implementations discovered by the IImpl pre-pass.  Each
   // entry maps an implementing record's FQ name to its impl block(s); used to
   // (a) inject impl methods into the target MRecord, and (b) emit MPImpl items
@@ -2568,6 +2571,7 @@ pub func newCodegenCtx(
     originCalleeSites = newMap(),
     memberRecvClasses = newMap(),
     restoredFuncParamTypes = newMap(),
+    restoredHiddenFuncs = newMap(),
     implEntries = newList(),
     nextMethodDefRow = tupleClassMethodRowsMsil(),
     nextFieldDefRow = newList(),
@@ -5124,6 +5128,10 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // Pass 2: MPFuncs — optional .cctor then IFunc items (in source order).
   // Note: SM and generator class MethodDef rows are now counted inline in
   // Pass 1 above (source order), so no separate post-pass bulk advance is needed.
+  // The `LyricHiddenAttribute` constructor of a package with a hidden export precedes the package's functions (D1205).
+  if packageHasHiddenExportMsil(file) {
+    methodDefRow = methodDefRow + 1
+  }
   if hasValCctor {
     methodDefRow = methodDefRow + 1
   }
@@ -37648,6 +37656,19 @@ func distinctLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLo
   )
 }
 
+/// The static a wire block emitted (`bootstrap` or an exposed accessor) under `<package>.<Wire>.<member>/<arity>`
+/// (`registerWireStaticMsil`), as a function of its own for the stage-0 seed (#9682).
+func wireMemberResolverMsil(cctx: in CodegenCtx): (String) -> Option[TirLower.TirCallee] {
+  { k: String -> wireMemberMsil(cctx, k) }
+}
+
+func wireMemberMsil(cctx: in CodegenCtx, key: in String): Option[TirLower.TirCallee] {
+  val tok = match mapGet(cctx.funcTokens, key) { case Some(t) -> t; case None -> return None }
+  val ps = match mapGet(cctx.funcParamTypes, key) { case Some(p) -> p; case None -> return None }
+  val rt = match mapGet(cctx.funcRetTypes, key) { case Some(r) -> r; case None -> return None }
+  Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+}
+
 /// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
 func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[HostCallPlan] {
   { q: HostCallQuery -> hostCallPlanMsil(cctx, q) }
@@ -37701,11 +37722,13 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
         if re.sig.isStatic or re.sig.genericArity > 0 {
           return None
         }
-        match q.recvTy {
-          case Some(rt) -> if isValueTypeReceiverMsil(rt) { return None }
+        // A value-type receiver is passed by address and the method is called with `call` (the lowering stores the receiver in a
+        // temporary and takes its address, D1259).
+        val valueRecv = match q.recvTy {
+          case Some(rt) -> isValueTypeReceiverMsil(rt)
           case None -> return None
         }
-        planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, false)
+        planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, valueRecv)
       }
     }
   }
@@ -37888,6 +37911,16 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         }
       }
       val records: Map[Int, TirLower.TirRecord] = newMap()
+      val recordFieldTys: Map[Int, List[Ty]] = newMap()
+      for en in unit.pkg.symbols {
+        if en.fields.count > 0 {
+          val tys: List[Ty] = newList()
+          for f in en.fields {
+            tys.add(f.ty)
+          }
+          recordFieldTys.add(en.sym.id, tys)
+        }
+      }
       for en in unit.pkg.symbols {
         if en.isRecord and en.typeParamCount == 0 {
           match mapGet(unit.names, en.sym.id) {
@@ -38279,6 +38312,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringTrim = cctx.tokStringTrim,
           stringTrimStart = cctx.tokStringTrimStart,
           stringTrimEnd = cctx.tokStringTrimEnd,
+          stringNormalize = cctx.tokStringNormalize,
+          stringIsNormalized = cctx.tokStringIsNormalized,
           stringToLower = cctx.tokStringToLower,
           stringToUpper = cctx.tokStringToUpper,
           elemInt = 0x01000000 + cctx.trInt32,
@@ -38322,6 +38357,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         contractsElaborated = unit.contractsElaborated,
         checkedArith = unit.checkedArith,
         records = records,
+        recordFieldTys = recordFieldTys,
         unions = unions,
         cases = tirCases,
         enums = enums,
@@ -38351,7 +38387,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
         distinct = distinctResolverMsil(cctx),
+        wireMember = wireMemberResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
+        externAliases = cctx.externTypeNames,
         externOf = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
@@ -38416,8 +38454,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         }
                         pos = pos + 1
                       }
-                      if complete and fields.count > 0 {
-                        TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                      if complete {
+                        // A generic record of the build is instantiated by name, not built by its `.ctor` token (docs/43).
+                        match genericRecordLayoutMsil(cctx, className) {
+                          case Some(g) -> TirLower.ExGenericRecord(layout = g)
+                          case None -> TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                        }
                       } else {
                         TirLower.ExNone
                       }
@@ -38552,6 +38594,24 @@ func classPackageMsil(fqn: in String): String {
   } else {
     fqn.substring(0, d)
   }
+}
+
+/// A generic record declared in the build as the lowering needs it: the record's arity and the declared field names and open field
+/// types the AST lowering registered (its constructor parameters).  A record of another assembly has no registered constructor
+/// parameters here and is not one.
+func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLower.TirGenericRecord] {
+  val arity = match mapGet(cctx.genericTypeArity, className) { case Some(n) -> n; case None -> return None }
+  val params = match mapGet(cctx.genericCtorParams, className) { case Some(p) -> p; case None -> return None }
+  val names: List[String] = newList()
+  var i = 0
+  while i < params.count {
+    match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(i)) {
+      case Some(n) -> names.add(n)
+      case None -> return None
+    }
+    i = i + 1
+  }
+  Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
 }
 
 /// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
@@ -39004,7 +39064,17 @@ record TirInstCand {
 /// parameter of a stub.
 func instHeaderParamsMsil(c: in TirInstCand): List[MsilType] {
   match c.stub {
-    case None -> c.sig.params
+    // An `out` or `inout` parameter is a managed pointer to its type; the callee's recorded parameters hold the pointee (D1244).
+    case None -> {
+      val refs = TirLower.tirParamByRefs(c.fn)
+      val ps: List[MsilType] = newList()
+      var i = 0
+      while i < c.sig.params.count {
+        ps.add(if refs[i] { MByRef(inner = c.sig.params[i]) } else { c.sig.params[i] })
+        i = i + 1
+      }
+      ps
+    }
     case Some(stub) -> {
       val ps: List[MsilType] = newList()
       var i = 0
@@ -49161,6 +49231,65 @@ func emitAutoFfiCallMsil(
 // ─────────────────────────────────────────────────────────────────────────────
 // §12. Package codegen — main entry point.
 // ─────────────────────────────────────────────────────────────────────────────
+/// A top-level function that is not `pub` and that a carried body may call from another assembly: every function is emitted
+/// `Public | Static` under its normal name already, so the marker is all a hidden export adds (docs/70 section 9.4).  Not marked:
+/// `main`, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
+func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
+  val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
+  not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or
+    isPinvokeFuncMsil(decl))
+}
+
+/// Whether `file` has a hidden export: the package then carries `LyricHiddenAttribute`, a class and a constructor row the token
+/// pre-pass counts ahead of the package's functions.
+func packageHasHiddenExportMsil(file: in SourceFile): Bool {
+  for item in file.items {
+    match item.kind {
+      case IFunc(decl) -> if hiddenExportDeclMsil(decl) {
+        return true
+      }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func markHiddenExportMsil(decl: in FunctionDecl, f: in MFunc): MFunc {
+  if not hiddenExportDeclMsil(decl) {
+    return f
+  }
+  MFunc(
+    flags = f.flags,
+    name = f.name,
+    params = f.params,
+    ret = f.ret,
+    insns = f.insns,
+    maxStack = f.maxStack,
+    locals = f.locals,
+    paramNames = f.paramNames,
+    isHidden = true
+  )
+}
+
+/// `<package>.LyricHiddenAttribute`: a public class deriving `System.Attribute` with a no-argument constructor, the marker of the
+/// hidden exports of the package.
+func lyricHiddenAttributeMsil(cctx: in CodegenCtx, pkgName: in String): MRecord {
+  val tr = ffiTypeRefInMsil(cctx, "System", "Attribute", "System.Runtime")
+  val noPs: List[MsilType] = newList()
+  val ctorRow = ctxAddMemberRef(cctx.lctx, tr, ".ctor", "attribute_ctor", buildInstanceMethodSig(noPs, MVoid))
+  MRecord(
+    className = pkgName + ".LyricHiddenAttribute",
+    namespace = pkgName,
+    baseClass = "System.Attribute",
+    fields = newList(),
+    methods = newList(),
+    useDefaultCtor = true,
+    generics = newList(),
+    extendsToken = tdrTypeRef(tr),
+    baseCtorToken = 0x0A000000 + ctorRow
+  )
+}
+
 // Determine whether a function is the program entry point.
 func isMainFuncMsil(decl: in FunctionDecl): Bool {
   decl.name == "main" and decl.params.count == 0
@@ -50796,7 +50925,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             )
           }
         } else {
-          fns.add(tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName)))
+          fns.add(markHiddenExportMsil(decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))))
         }
         if isMainFuncMsil(decl) {
           hasMain = true
@@ -51265,6 +51394,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
       }
     }
     i = i + 1
+  }
+
+  // The `[LyricHidden]` attribute class precedes the functions it marks (D1205).
+  if packageHasHiddenExportMsil(file) {
+    items.add(MPRecord(lyricHiddenAttributeMsil(cctx, pkgName)))
   }
 
   // Emit the host class: functions + static fields (IConst/IVal).
@@ -52461,6 +52595,16 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in SynthesisedArtifact, s
       case _ -> ()
     }
     i = i + 1
+  }
+  // The package's private functions are public in its host class under their own names (D1205): one a carried generic body
+  // reaches is called through a MemberRef like any other function of the package (docs/70 section 9.4).
+  match mapGet(cctx.restoredHiddenFuncs, art.packageName) {
+    case Some(hidden) -> {
+      for hfn in hidden {
+        registerRestoredFunc(cctx, art.packageName, hfn, taskFuncs)
+      }
+    }
+    case None -> ()
   }
   // Second pass: impl blocks.  A consumer that calls a method on a value typed
   // as the *concrete record* (e.g. `Session.inMemory(): InProcessSessionStore`

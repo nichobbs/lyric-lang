@@ -169,6 +169,16 @@ record MCtx {
   fnPkg: Map[Int, String] = newMap()
   /// The package of the first caller of each generic taken from a carried body, by the generic's symbol id.
   carriedHome: Map[Int, String] = newMap()
+  /// The declarations the carried bodies name that no package of the bundle declares, in the order met (D1237): the output holds
+  /// the non-generic ones, so the verifier and a backend find the callee a carried body calls.
+  carriedEntries: List[TSymEntry] = newList()
+  /// The functions a carried body asks the consumer to add (the construction checkers its boundary calls, D1238), in the order met,
+  /// and which are already in the list; each is emitted once, in the package of the first generic that needed it.
+  carriedFns: List[TFnDecl] = newList()
+  /// The declaration whose type parameters a generic function is written over, by the function's symbol id, where that is not
+  /// the function itself (a carried generic type's construction checker, D1239).
+  paramOwner: Map[Int, SymbolId] = newMap()
+  carriedFnSeen: Map[Int, Bool] = newMap()
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
@@ -177,6 +187,14 @@ record Subst {
   owner: SymbolId
   args: List[Ty]
   fresh: Bool
+}
+
+/// The declaration whose `TParam`s an instance of `d` replaces.
+func substOwnerOf(c: in MCtx, d: in TFnDecl): SymbolId {
+  match mapGet(c.paramOwner, d.sym.id) {
+    case Some(o) -> o
+    case None -> d.sym
+  }
 }
 
 /// The first node id of an instance body: above every id `renumberNodeIds` and the builder hand out.
@@ -659,7 +677,7 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   c.instList.add(InstanceInfo(origin = d.sym, args = args, inst = inst))
   val pend = Pending(origin = d, args = args, inst = inst)
   c.work.add(pend)
-  val sub = Subst(owner = d.sym, args = args, fresh = false)
+  val sub = Subst(owner = substOwnerOf(c, d), args = args, fresh = false)
   val ps: List[TParamTy] = newList()
   for p in d.params {
     ps.add(TParamTy(mode = p.mode, ty = mTy(c, sub, p.local.ty)))
@@ -711,6 +729,31 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
       for en in b.entries {
         if not c.entries.containsKey(en.sym.id) {
           c.entries.add(en.sym.id, en)
+          c.carriedEntries.add(en)
+        }
+      }
+      for en in b.extraEntries {
+        if not c.entries.containsKey(en.sym.id) {
+          c.entries.add(en.sym.id, en)
+          c.carriedEntries.add(en)
+        }
+      }
+      for po in b.extraOwners {
+        c.paramOwner.add(po.fn.id, po.owner)
+      }
+      for f in b.extraFns {
+        if not c.carriedFnSeen.containsKey(f.sym.id) {
+          c.carriedFnSeen.add(f.sym.id, true)
+          // A generic one is specialised per call like the generic that asked for it; a non-generic one is emitted as it is.
+          if f.typeParams.count > 0 {
+            c.decls.add(f.sym.id, f)
+          } else {
+            c.carriedFns.add(f)
+          }
+          match mapGet(c.carriedHome, sym.id) {
+            case Some(home) -> c.carriedHome.add(f.sym.id, home)
+            case None -> ()
+          }
         }
       }
       Some(value = b.fn)

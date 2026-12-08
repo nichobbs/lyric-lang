@@ -155,11 +155,25 @@ func drainWork(c: in MCtx): Unit {
   var i = c.workDone[0]
   while i < c.work.count {
     val p = c.work[i]
-    val s = Subst(owner = p.origin.sym, args = p.args, fresh = true)
+    val s = Subst(owner = substOwnerOf(c, p.origin), args = p.args, fresh = true)
     c.outFns.add(mFnDecl(c, s, p.inst, p.origin))
     i = i + 1
     c.workDone[0] = i
   }
+}
+
+/// Emit the carried checkers not yet emitted (those from `cursor[0]` on); true when there were some.
+func emitCarriedFns(c: in MCtx, cursor: in List[Int]): Bool {
+  var i = cursor[0]
+  val start = i
+  while i < c.carriedFns.count {
+    val f = c.carriedFns[i]
+    c.outFns.add(mFnDecl(c, noSubst(), f.sym, f))
+    c.instList.add(InstanceInfo(origin = f.sym, args = newList(), inst = f.sym))
+    i = i + 1
+    cursor[0] = i
+  }
+  i > start
 }
 
 /// An `impl` block of a non-generic target as the pass leaves it: its target and interface arguments mapped, an
@@ -674,12 +688,37 @@ func monoBundleCore(
     )
   }
   drainWork(c)
-  if functionsOnly {
-    while instantiateIfaceMethods(c) {
+  // The functions carried bodies ask for (D1238) are non-generic: each is rewritten as it is and recorded as its own instance, so
+  // `instancesByPackage` places it in the consumer that needed it.  Draining the work can reach another carried generic, whose
+  // checkers join the list, so this runs until neither list grows.
+  val carriedCursor: List[Int] = newList()
+  carriedCursor.add(0)
+  var progress = true
+  while progress {
+    progress = emitCarriedFns(c, carriedCursor)
+    drainWork(c)
+    if functionsOnly {
+      while instantiateIfaceMethods(c) {
+        drainWork(c)
+      }
+    }
+    if c.carriedFns.count > carriedCursor[0] {
+      progress = true
+    }
+  }
+  if not functionsOnly {
+    instantiateImpls(c)
+    drainWork(c)
+    while emitCarriedFns(c, carriedCursor) {
       drainWork(c)
     }
-  } else {
-    instantiateImpls(c)
+  }
+  // What a carried body names of a package the bundle does not hold: its non-generic declarations are the output's, as the
+  // declaring package's would be (D1237); a generic one is replaced by its instances.
+  for en in c.carriedEntries {
+    if en.typeParamCount == 0 and not isReplaced(c, en) {
+      c.outSyms.add(en)
+    }
   }
   res.add(
     PackageBuild(

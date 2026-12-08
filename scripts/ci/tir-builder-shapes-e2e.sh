@@ -91,6 +91,22 @@ func main(): Int {
 }
 LYRIC
 
+# A value-generic `var r: array[N, Int]` with no initializer starts as its zero value in the instance (D1235), as in the AST path.
+check value_generic_array_zero 0 <<'LYRIC'
+package ValueGenericZero
+func filledWith[N: Nat](v: in Int): array[N, Int] {
+  var r: array[N, Int]
+  for i in 0 ..< N {
+    r[i] = v + i
+  }
+  r
+}
+func main(): Int {
+  val a = filledWith[3](10)
+  if a[0] == 10 and a[1] == 11 and a[2] == 12 { 0 } else { 1 }
+}
+LYRIC
+
 # A function with a doc comment, passed by name as a value before its declaration: the item's span
 # starts at the doc comment, the signature's at `func`, and the reference must still resolve to the
 # function (the builder counted it "a name that is not a local", #8613).
@@ -2513,6 +2529,72 @@ if grep -q "mono carried census \[.*src/app/app.l\]: 1 generic(s) specialised fr
   echo "ok   carried_generic_census"
 else
   echo "FAIL (carried_generic_census)"; grep -E "carried census|held back" "$WORK/carriedproj.log" | head -3; fail=1
+fi
+
+# A carried generic over a generic invariant type gets the type's boundary checks through a generic checker written in the
+# consumer, so it is no longer held back (D1239); a violated invariant panics with the AST path's text and a satisfied one runs.
+mkdir -p "$WORK/geninvproj/src/lib" "$WORK/geninvproj/src/app"
+sed -e 's/CarriedShapes/GenInvShapes/g' "$WORK/carriedproj/lyric.toml" > "$WORK/geninvproj/lyric.toml"
+cat > "$WORK/geninvproj/src/lib/lib.l" <<'LYRIC'
+package GenInvShapes.Lib
+
+pub record Box[U] {
+  v: U
+  n: Int
+  invariant: n >= 0
+}
+
+pub func make[T](v: in T, n: in Int): Box[T] {
+  Box(v = v, n = n)
+}
+LYRIC
+for want in ok bad; do
+  n=5
+  if [ "$want" = bad ]; then n=-1; fi
+  cat > "$WORK/geninvproj/src/app/app.l" <<LYRIC
+package GenInvShapes.App
+
+import GenInvShapes.Lib
+
+func main(): Int {
+  val b = make(1, $n)
+  b.n - 5
+}
+LYRIC
+  for target in dotnet native; do
+    if [ "$want" = ok ] && [ "$target" = dotnet ]; then
+      (cd "$WORK/geninvproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/geninv_census.log" 2>&1)
+    fi
+    (cd "$WORK/geninvproj" && "$LYRIC" run --manifest lyric.toml --target "$target" >"$WORK/geninv_${want}_$target.log" 2>&1)
+    rc=$?
+    if [ "$want" = ok ]; then
+      if [ "$rc" -eq 0 ]; then
+        echo "ok   carried_generic_invariant_satisfied_$target"
+      else
+        echo "FAIL (carried_generic_invariant_satisfied_$target)"; tail -3 "$WORK/geninv_${want}_$target.log"; fail=1
+      fi
+    elif grep -q 'InvariantViolated: GenInvShapes.Lib.Box invariant n >= 0' "$WORK/geninv_${want}_$target.log"; then
+      echo "ok   carried_generic_invariant_violated_$target"
+    else
+      echo "FAIL (carried_generic_invariant_violated_$target)"; tail -3 "$WORK/geninv_${want}_$target.log"; fail=1
+    fi
+  done
+  if [ "$want" = ok ]; then
+    if grep -q "mono carried census \\[.*src/app/app.l\\]: .* 0 held back, 0 verifier diagnostic" "$WORK/geninv_census.log"; then
+      echo "ok   carried_generic_invariant_census"
+    else
+      echo "FAIL (carried_generic_invariant_census)"; grep -E "carried census|held back" "$WORK/geninv_census.log" | head -3; fail=1
+    fi
+  fi
+done
+
+# The same on the JVM: every private function is `public static` in its package's class (D1222), so the declaring package emits its hidden
+# exports and `viaHidden`'s carried body is complete: both generics are specialised, nothing is held back (D1248).
+(cd "$WORK/carriedproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target jvm >"$WORK/carriedproj_jvm.log" 2>&1)
+if grep -q "mono carried census \[.*src/app/app.l\]: 2 generic(s) specialised from a carried body, 0 held back, 0 verifier diagnostic" "$WORK/carriedproj_jvm.log"; then
+  echo "ok   carried_generic_census_jvm"
+else
+  echo "FAIL (carried_generic_census_jvm)"; grep -E "carried census|held back" "$WORK/carriedproj_jvm.log" | head -3; fail=1
 fi
 
 exit $fail

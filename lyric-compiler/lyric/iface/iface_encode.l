@@ -56,7 +56,8 @@ pub func canonicalIface(i: in Iface): Iface {
       builtAgainst = outAgainst,
       verification = i.header.verification,
       consumerAnnotations = sortedStrings(i.header.consumerAnnotations),
-      targets = sortedStrings(i.header.targets)
+      targets = sortedStrings(i.header.targets),
+      verifier = i.header.verifier
     ),
     decls = outDecls,
     reexports = sortedStrings(i.reexports)
@@ -431,6 +432,9 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
   putU(w, ifVerifCode(c.header.verification))
   putStrList(w, c.header.consumerAnnotations)
   putStrList(w, c.header.targets)
+  if w.version >= 11 {
+    putStr(w, c.header.verifier)
+  }
   putStrList(w, c.reexports)
   putU(w, c.decls.count)
   for d in c.decls {
@@ -449,6 +453,15 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
         case Some(b) -> {
           putBool(w, true)
           putBody(w, it, b)
+        }
+        case None -> putBool(w, false)
+      }
+    }
+    if w.version >= 11 {
+      match d.invariants {
+        case Some(v) -> {
+          putBool(w, true)
+          putInvariants(w, it, v)
         }
         case None -> putBool(w, false)
       }
@@ -509,6 +522,7 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
   val verifCode = readU(r)
   val annotations = readStrList(r)
   val targets = readStrList(r)
+  val verifier = if r.version >= 11 then readStr(r) else ""
   val reexports = readStrList(r)
   val nDecls = readCount(r)
   val decls: List[IfDecl] = newList()
@@ -521,7 +535,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     val extras0 = readFuncExtras(r, it, detail)
     val attrs = readAttrs(r)
     val body = if r.version >= 10 and readBool(r) then Some(value = readBody(r, it)) else None
-    val extras = extras0.copy(attrs = attrs, body = body)
+    val invariants = if r.version >= 11 and readBool(r) then Some(value = readInvariants(r, it)) else None
+    val extras = extras0.copy(attrs = attrs, body = body, invariants = invariants)
     if not r.failed {
       match ifKindOfCode(kindCode) {
         case None -> readFail(r, "unknown declaration kind " + toString(kindCode))
@@ -549,7 +564,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
           builtAgainst = against,
           verification = verification,
           consumerAnnotations = annotations,
-          targets = targets
+          targets = targets,
+          verifier = verifier
         ),
         decls = decls,
         reexports = reexports

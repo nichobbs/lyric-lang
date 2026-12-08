@@ -524,6 +524,9 @@ pub record BuildSection {
   /// target currently forces a profile default the way native forces
   /// `shape`).
   profileDeclared: Bool
+  /// `[build] prove = true`: the build proves each library package as `lyric prove` does and records
+  /// `Proven` in its package interface (docs/70 §10.3, D1187); `lyric build --prove` asks for the same.
+  prove: Bool = false
 }
 
 /// `[contracts]` table (docs/63 Q-BP-009): whether runtime contract checks
@@ -1362,7 +1365,13 @@ func assembleBuild(entries: in List[Entry]): Result[Option[BuildSection], Manife
                   profile = profile,
                   defines = defines,
                   shapeDeclared = shapeDeclared,
-                  profileDeclared = profileDeclared
+                  profileDeclared = profileDeclared,
+                  prove = findBool(
+                    entries,
+                    "build",
+                    "prove",
+                    false
+                  )
                 )
               )
             )

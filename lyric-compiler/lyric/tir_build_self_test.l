@@ -5192,3 +5192,26 @@ test "a bound call of a Self-typed interface method records no conversion error 
   assertEqualInt(r.diagnostics, 0, "checks clean")
   assertEqualInt(r.env.errors.count, 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
 }
+
+func countZeroValues(b: in TExpr): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> match e.kind { case XZeroValue(_) -> n.add(1); case _ -> () }; e },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+  n.count
+}
+
+test "a value-generic array declared without an initializer is filled with its zero value (D1235)" {
+  val st = buildFirstFn(
+    "package App\nfunc filledWith[N: Nat](v: in Int): array[N, Int] {\n  var r: array[N, Int]\n  for i in 0 ..< N {\n    r[i] = v + i\n  }\n  r\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertEqualInt(countZeroValues(b), 1, "the `var r: array[N, Int]` has its zero value")
+    case None -> assertTrue(false, "the body builds")
+  }
+}

@@ -34,6 +34,7 @@ import Lyric.PluginExpand as PluginExpand
 import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.{TFnDecl}
@@ -129,6 +130,7 @@ func msilBundleTir(
   declared: in Map[String, String],
   contracts: in Bool,
   deps: in List[TirBuild.PackageBuild],
+  depDefaults: in TirBuild.DepDefaults,
 ): MsilTirBundle {
   val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
   if builds.count == 0 {
@@ -159,11 +161,41 @@ func msilBundleTir(
   // them; `contracts` is the build's policy (a release profile turns the clauses off).
   val elaborated = pipeContractsTir(interner, propagated0, contracts)
   val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
-  val mono = pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
+  // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
+  // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
+  val carriedHeldBack: List[String] = newList()
+  val mono = if depDefaults.ifaces.count > 0 {
+    pipeMonoTirFunctionsOnlyCarried(
+      interner,
+      propagated,
+      shown.fns,
+      pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false)
+    )
+  } else {
+    pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
+  }
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
   val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
+  val instArgs: Map[String, Int] = newMap()
+  for info in mono.instances {
+    match defPathKeyOf(interner, info.origin) {
+      case Some(k) -> match TirLower.tirTopLevelFn(k) {
+        case Some(n) -> {
+          val had = match mapGet(instArgs, n.name) { case Some(x) -> x; case None -> 0 }
+          if info.args.count > had or not instArgs.containsKey(n.name) {
+            if instArgs.containsKey(n.name) {
+              instArgs.remove(n.name)
+            }
+            instArgs.add(n.name, info.args.count)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   var i = 0
   while i < own {
     val built = pkgs[i]
@@ -171,7 +203,7 @@ func msilBundleTir(
       i = i + 1
       continue
     }
-    val census = TirLower.newTirCensus()
+    val census = TirLower.newTirCensus().copy(instArgs = instArgs)
     val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
     res.censuses.add(declaredName, census)
     res.units.add(
@@ -374,6 +406,24 @@ func declaresGenericFunction(f: in SourceFile): Bool {
     }
   }
   false
+}
+
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): each function the TIR lowering refused, other than the ones the TIR has no body for, is the
+/// error `I0004` naming the function and the construct, and fails the build.
+func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCensus): Unit {
+  if not (TirLower.viaTirRequested() and TirLower.strictRequested()) {
+    return
+  }
+  val p = Position(offset = 0, line = 0, column = 0)
+  for f in TirLower.strictFailures(census) {
+    cctx.diagnostics.add(
+      errorDiagnostic(
+        "I0004",
+        "the TIR lowering refused " + f + " (LYRIC_MSIL_TIR_STRICT=1 turns the AST fallback off; see docs/70 phase 4c)",
+        Span(startPos = p, endPos = p)
+      )
+    )
+  }
 }
 
 /// Prints a package's census to stderr, or, when `LYRIC_MSIL_TIR_CENSUS_FILE` names a path, writes it to
@@ -667,6 +717,8 @@ pub func compileToMsilWithVersion(
   }
   val singleFileOpts = MiddleEndOptions(
     genericInterfaces = true,
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
     tcFatal = true,
     tcReport = false,
@@ -737,7 +789,16 @@ pub func compileToMsilWithVersion(
     rel.add(singleFileTirOut[0].pkg.name, releaseElides(file.fileAnnotations))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
-    val tb = msilBundleTir(singleFileTirInterner[0], one, wrap, rel, declaredNames, contractsEnabled, singleDeps)
+    val tb = msilBundleTir(
+      singleFileTirInterner[0],
+      one,
+      wrap,
+      rel,
+      declaredNames,
+      contractsEnabled,
+      singleDeps,
+      pipeNewDepDefaults()
+    )
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
         case Some(u) -> cctx.tirUnits.add(un, u)
@@ -846,6 +907,7 @@ pub func compileToMsilWithVersion(
   if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
+  addTirStrictDiagnosticsMsil(cctx, singleFileCensus)
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -914,6 +976,8 @@ pub record ProjectPackagePayload {
   /// `Lyric.Pipeline.MiddleEndOptions.ioForbiddenReason` for the package
   /// (`[layers]`, D149); "" when it may do I/O.
   ioForbiddenReason: String = ""
+  /// The proofs a `lyric build --prove` holds for the package (docs/70 §10.3, D1187), recorded in its interface.
+  proofs: Option[PackageProofs] = None
 }
 
 /// Intermediate carrier used by `compileProjectToMsilWithRestoredAndVersion`'s
@@ -935,6 +999,7 @@ record ParsedUserPkg {
   // way and for the same reason — see the doc comment above.
   files: List[String]
   ioForbiddenReason: String
+  proofs: Option[PackageProofs] = None
 }
 
 /// Compile a list of packages into ONE bundled .NET PE DLL using the
@@ -1429,6 +1494,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
       genericInterfaces = true,
+      carriedHiddenEmitted = true,
+      carriedFunctionsOnly = true,
       externIterResolver = msilIterResolver(hostIterIx),
       tcFatal = true,
       tcReport = false,
@@ -1448,6 +1515,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       foreignValueRecordsOut = newList(),
       arraysAsLists = true,
       ioForbiddenReason = pp.ioForbiddenReason,
+      proofs = pp.proofs,
       sink = sink,
       stringSurface = SMSClosed,
       buildInterface = true,
@@ -1498,6 +1566,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // falls back to 0.0.0.0.
   val pvParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
+  for ra in restoredArtifacts {
+    cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
+  }
   // Every package's resolved callees under `<package>|<key>`, for a body
   // specialised from another package's generic (D336).
   var osi = 0
@@ -1778,7 +1849,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirReleaseElided,
       projTirDeclared,
       contractsEnabled,
-      projTirDeps
+      projTirDeps,
+      projDepDefaults
     )
   } else {
     msilBundleTir(
@@ -1788,7 +1860,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirReleaseElided,
       projTirDeclared,
       contractsEnabled,
-      noDeps
+      noDeps,
+      projDepDefaults
     )
   }
   for un in mapKeys(projTirBundle.units) {
@@ -1818,6 +1891,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
+    addTirStrictDiagnosticsMsil(cctx, tirCensus)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0
@@ -2224,7 +2298,9 @@ func checkOptions(
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
-    arraysAsLists = true
+    arraysAsLists = true,
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true
   )
 }
 
@@ -2349,7 +2425,8 @@ func projectFrontEnd(
         file = erased,
         label = pkgLabel,
         files = pkg.paths,
-        ioForbiddenReason = pkg.ioForbiddenReason
+        ioForbiddenReason = pkg.ioForbiddenReason,
+        proofs = pkg.proofs
       )
     )
     pi = pi + 1
@@ -2428,7 +2505,8 @@ func projectFrontEnd(
       file = rewritten,
       label = wep.label,
       files = wep.files,
-      ioForbiddenReason = wep.ioForbiddenReason
+      ioForbiddenReason = wep.ioForbiddenReason,
+      proofs = wep.proofs
     )
     wei = wei + 1
   }
