@@ -1308,6 +1308,8 @@ func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       // A slice of slices: each element is the slice it is behind the `object` the `List` holds, a genuine array for a scalar or
       // `String` element and the `List`-backed form for any other.
       case Some(MArray(inner)) -> Some(value = MArray(elemTy = inner))
+      // An `array[N, T]` is a `List<T>`: a slice of arrays holds each as the `List` it is.
+      case Some(MConcreteList(inner)) -> Some(value = MConcreteList(elemTy = inner))
       case _ -> None
     }
     case _ -> None
@@ -4481,37 +4483,99 @@ func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   c.dead[0] = false
 }
 
-/// `XArrayCopy`: a new list with the elements of `inner`.  The AST lowering adds each element to a fresh list, copying an element
-/// that is itself an array and sharing any other (a record keeps its identity), which `GetRange(0, Count)` does for every element
-/// that is not an array.  An array of arrays is a later slice (docs/70 phase 4c part 12).
-func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
-  val el = match listElemTy(c.env, inner.ty) {
-    case Some(el) -> el
-    case None -> {
-      fail(c, "a copy of " + showTy(c, inner.ty))
+/// The `List<el>` on the stack replaced by a copy of it as an array of type `ty` is copied: an element that is itself an array is
+/// copied in turn (a loop over the elements), any other is shared, a record keeping its identity.  An array of anything else
+/// is `GetRange(0, Count)`.
+func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
+  val elTy = match ty {
+    case TArray(_, t) -> t
+    case _ -> {
+      fail(c, "a copy of " + showTy(c, ty))
       return
     }
   }
-  match inner.ty {
-    case TArray(_, TArray(_, _)) -> {
-      fail(c, "a copy of an array of arrays")
+  val el = match listElemTy(c.env, ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "a copy of " + showTy(c, ty))
       return
+    }
+  }
+  match elTy {
+    case TArray(_, _) -> {
+      val src = newLocal(c, MConcreteList(elemTy = el))
+      val dst = newLocal(c, MConcreteList(elemTy = el))
+      val i = newLocal(c, MInt)
+      val inner = newLocal(c, el)
+      val loopL = freshLabel(c)
+      val doneL = freshLabel(c)
+      emit(c, MStloc(slot = src))
+      emit(c, MListOp(op = LoCtor, elemTy = el))
+      emit(c, MStloc(slot = dst))
+      emit(c, MLdcI4(v = 0))
+      emit(c, MStloc(slot = i))
+      emit(c, MLabel(id = loopL))
+      emit(c, MLdloc(slot = i))
+      emit(c, MLdloc(slot = src))
+      emit(c, MListOp(op = LoGetCount, elemTy = el))
+      emit(c, MBrGe(label = doneL))
+      emit(c, MLdloc(slot = src))
+      emit(c, MLdloc(slot = i))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emitArrayCopyOnStack(c, elTy)
+      emit(c, MStloc(slot = inner))
+      emit(c, MLdloc(slot = dst))
+      emit(c, MLdloc(slot = inner))
+      emit(c, MListOp(op = LoAdd, elemTy = el))
+      emit(c, MLdloc(slot = i))
+      emit(c, MLdcI4(v = 1))
+      emit(c, MAdd)
+      emit(c, MStloc(slot = i))
+      emit(c, MBr(label = loopL))
+      emit(c, MLabel(id = doneL))
+      emit(c, MLdloc(slot = dst))
+    }
+    case _ -> emitListCopyOnStack(c, el)
+  }
+}
+
+/// `XArrayCopy`: a new array with the elements of `inner` (see `emitArrayCopyOnStack`).
+func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
+  lowerExpr(c, inner)
+  emitArrayCopyOnStack(c, inner.ty)
+}
+
+/// The zero value of the type `ty` on the stack, as `zeroExprFor` defines it: `0`, `0.0`, `false`, `'\0'`, an enum's first case, an array
+/// of zeros, a record of zeros.  False (after a counted failure) for a type that has none the lowering knows.
+func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
+  match ty {
+    case TArray(_, _) -> {
+      lowerZeroValue(c, ty)
+      return true
+    }
+    case TNamed(sym, args) -> if not isEnumSym(c.env, sym.id) {
+      if args.count > 0 {
+        return false
+      }
+      val r = match recordById(c.env, sym.id) { case Some(r) -> r; case None -> return false }
+      val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(t) -> t; case None -> return false }
+      if tys.count != r.fields.count {
+        return false
+      }
+      for t in tys {
+        if not emitZeroOfTy(c, t) {
+          return false
+        }
+      }
+      emit(c, MNewobj(ctorToken = r.ctor))
+      return true
     }
     case _ -> ()
   }
-  lowerExpr(c, inner)
-  emitListCopyOnStack(c, el)
-}
-
-/// The zero of the scalar element type `ty` (`el` its MSIL type) on the stack: `0`, `0.0`, `false`, `'\0'`.  An enum (its first
-/// case), a distinct type or a record element is a later slice and reports false.
-func emitZeroElem(c: in LCtx, ty: in Ty, el: in MsilType): Bool {
+  val el = match msilTyOf(c.env, ty) { case Some(t) -> t; case None -> return false }
   match ty {
     case TPrim(_) -> ()
-    // An enum is its ordinal; its first case is `0`.
-    case TNamed(sym, _) -> if not isEnumSym(c.env, sym.id) {
-      return false
-    }
+    case TNamed(_, _) -> ()
     case _ -> return false
   }
   match el {
@@ -4524,8 +4588,8 @@ func emitZeroElem(c: in LCtx, ty: in Ty, el: in MsilType): Bool {
   true
 }
 
-/// `XZeroValue` of `array[N, T]` for a scalar or enum `T`: a list of `N` zeros, filled by a loop (`N` any length), the way the AST
-/// lowering fills it.  The loop's operands are locals, so the evaluation stack is the one the expression had.
+/// `XZeroValue` of `array[N, T]`: a list of `N` zeros, filled by a loop (`N` any length), the way the AST lowering fills it.  The loop's
+/// operands are locals, so the evaluation stack is the one the expression had.
 func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   val n = match arrayLenOf(ty) {
     case Some(n) -> n
@@ -4550,6 +4614,7 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   }
   val lst = newLocal(c, MConcreteList(elemTy = el))
   val i = newLocal(c, MInt)
+  val one = newLocal(c, el)
   val loopL = freshLabel(c)
   val doneL = freshLabel(c)
   emit(c, MListOp(op = LoCtor, elemTy = el))
@@ -4560,11 +4625,13 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   emit(c, MLdloc(slot = i))
   emit(c, MLdcI4(v = n))
   emit(c, MBrGe(label = doneL))
-  emit(c, MLdloc(slot = lst))
-  if not emitZeroElem(c, elTy, el) {
+  if not emitZeroOfTy(c, elTy) {
     fail(c, "the zero value of an array of " + showTy(c, elTy))
     return
   }
+  emit(c, MStloc(slot = one))
+  emit(c, MLdloc(slot = lst))
+  emit(c, MLdloc(slot = one))
   emit(c, MListOp(op = LoAdd, elemTy = el))
   emit(c, MLdloc(slot = i))
   emit(c, MLdcI4(v = 1))
@@ -4573,77 +4640,6 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   emit(c, MBr(label = loopL))
   emit(c, MLabel(id = doneL))
   emit(c, MLdloc(slot = lst))
-}
-
-/// `list[i] op= v` and `array[i] op= v`: the receiver and the index once, the element read, combined with `v` as a local of the same
-/// type is, and stored back.  A scalar element: `+` also concatenates `String`s.
-func lowerElemCompound(
-  c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
-): Unit {
-  val el = match listElemTy(c.env, recv.ty) {
-    case Some(el) -> el
-    case None -> {
-      fail(c, "a compound assignment to an element of " + showTy(c, recv.ty))
-      return
-    }
-  }
-  val arrayLen: Option[Int] = match how {
-    case IkList -> None
-    case IkArray -> arrayLenOf(recv.ty)
-    case _ -> {
-      fail(c, "a compound assignment to an element")
-      return
-    }
-  }
-  match how {
-    case IkArray -> if not isSome(arrayLen) {
-      fail(c, "a compound assignment to an element of an array whose length the type does not fix")
-      return
-    }
-    case _ -> ()
-  }
-  match idx.ty {
-    case TPrim(TPInt) -> ()
-    case _ -> {
-      fail(c, "a list index that is not an Int")
-      return
-    }
-  }
-  val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
-  if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
-    fail(c, "a compound assignment on " + showTy(c, value.ty))
-    return
-  }
-  val iop = match op {
-    case AkAdd -> IoAdd
-    case AkSub -> IoSub
-    case AkMul -> IoMul
-    case AkDiv -> IoDiv
-    case _ -> IoMod
-  }
-  val r = newLocal(c, MConcreteList(elemTy = el))
-  val i = newLocal(c, MInt)
-  lowerExpr(c, recv)
-  emit(c, MStloc(slot = r))
-  lowerExpr(c, idx)
-  match arrayLen {
-    case Some(n) -> emitArrayIndexCheck(c, n)
-    case None -> ()
-  }
-  emit(c, MStloc(slot = i))
-  emit(c, MLdloc(slot = r))
-  emit(c, MLdloc(slot = i))
-  emit(c, MLdloc(slot = r))
-  emit(c, MLdloc(slot = i))
-  emit(c, MListOp(op = LoGetItem, elemTy = el))
-  match k {
-    case TPString -> {
-      lowerExprAhead(c, value, 3)
-      emit(c, MCall(methodToken = c.env.tokens.concat2))
-    }
-    case _ -> lowerCompoundOperand(c, None, value, 3, k, iop)
-  }
-  emit(c, MListOp(op = LoSetItem, elemTy = el))
 }
 
 /// `list[i] = v` and `map[k] = v`: `set_Item`, as the AST lowering's index assignment does.
@@ -6335,11 +6331,7 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
           case MConcreteList(el) -> match mapGet(c.env.recordFieldTys, sym.id) {
             case Some(tys) -> if i < tys.count {
               match tys[i] {
-                case TArray(_, TArray(_, _)) -> {
-                  fail(c, "a copy of a record with an array of arrays")
-                  return
-                }
-                case TArray(_, _) -> emitListCopyOnStack(c, el)
+                case TArray(_, _) -> emitArrayCopyOnStack(c, tys[i])
                 case _ -> ()
               }
             }
