@@ -1126,7 +1126,10 @@ func provenOf(
 // clauses are the type's clauses over the value (`__lyric_value`, the function's one parameter, slot 0).  A
 // generic type's checker names the function's own parameters, not the type's, so its entry is incomplete.
 func addCheckerInvariants(
-  acc: in Map[String, IfInvariants], contracts: in Map[String, IfContracts], pkg: in String, file: in SourceFile
+  acc: in Map[String, IfInvariants],
+  contracts: in Map[String, IfContracts],
+  pkg: in String,
+  file: in SourceFile,
 ): Unit {
   for it in file.items {
     match it.kind {
@@ -1138,13 +1141,13 @@ func addCheckerInvariants(
         }
         match mapGet(contracts, defPathKey(funcDefPath(pkg, fn.name, fn.params))) {
           case Some(c) -> {
-            val generic = isSome(fn.generics)
+            val isGeneric = isSome(fn.generics)
             acc.add(
               key,
               IfInvariants(
                 selfLocal = if c.paramLocals.count > 0 { c.paramLocals[0] } else { 0 },
                 clauses = c.pre,
-                complete = c.complete and not generic and c.paramLocals.count == 1,
+                complete = c.complete and not isGeneric and c.paramLocals.count == 1,
                 entries = c.entries
               )
             )
