@@ -156,7 +156,7 @@ check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 # What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a fixed-size
 # `slice.toList` (D961; was a generic record until D1206 and a fixed-size array until D1241).
-check_fallbacks fallbacks '8\n2\n7\n7\nexit 0\n' 'the builtin slice.toList'
+check_fallbacks fallbacks '8\n2\n7\n7\nexit 0\n' 'an equality of arrays of'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -367,3 +367,8 @@ check_fixture fixed_arrays "5 of 5" '9\n4\n14\n0 100\n4\ntrue\n7 9\n11\n9\ntrue\
 # carries a nested array over as a copy and `toSlice` of an array of arrays.
 check_fixture nested_arrays "3 of 3" '0 9\n5 14\n4 8\n0 false\n2\nexit 0\n'
 
+# `buffer[T]` as the copy-on-write handle (D1243, docs/67 section 4.4): element reads and writes, copies, `for`, `inout` and `Std.Buffer`.
+# The AST middle end's own copies of the generic `Std.Buffer` functions (`filled__Int`, ...) have no TIR body: they are the only fallbacks.
+check_fallbacks buffers '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\nexit 0\n' 'no TIR body'
+# Equality of arrays of strings, unions and arrays (D1244).
+check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
