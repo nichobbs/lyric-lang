@@ -2139,6 +2139,14 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case _ -> ()
     }
   }
+  // `==` and `!=` on two arrays of one fixed length compare the elements pairwise (D167).
+  match vals[0].ty {
+    case TArray(_, _) -> if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) {
+      lowerArrayEq(c, vals, op == IoNeq)
+      return
+    }
+    case _ -> ()
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   // `s + x` with a scalar `x` is the concatenation of `s` and `x.toString()`, as the AST lowering's `+` on a `String` does (D1145).
   if not compare and k == TPString and op == IoAdd and not tyEq(vals[0].ty, vals[1].ty) {
@@ -4356,25 +4364,37 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
   }
 }
 
-/// With an `Int` index on the stack above the array's list: panics unless `0 <= i < n`, with the AST lowering's message
-/// (`index i out of range for array[N]`, `Lyric.ContractElaborator`'s array lowering), and leaves the index in place.
-func emitArrayIndexCheck(c: in LCtx, n: in Int): Unit {
-  val ix = newLocal(c, MInt)
+/// With an index on the stack above the array's list: panics unless `0 <= i < n`, with the AST lowering's message
+/// (`index i out of range for array[N]`, `Lyric.ContractElaborator`'s array lowering), and leaves the index in place as an `Int`.
+/// `wide` says the index is a `Long`, which is compared at its own width and then narrowed.
+func emitArrayIndexCheckAs(c: in LCtx, n: in Int, wide: in Bool): Unit {
+  val ix = newLocal(c, if wide { MLong } else { MInt })
   val okL = freshLabel(c)
   val failL = freshLabel(c)
   emit(c, MStloc(slot = ix))
   emit(c, MLdloc(slot = ix))
-  emit(c, MLdcI4(v = 0))
+  if wide {
+    emit(c, MLdcI8(v = 0))
+  } else {
+    emit(c, MLdcI4(v = 0))
+  }
   emit(c, MBrLt(label = failL))
   emit(c, MLdloc(slot = ix))
-  emit(c, MLdcI4(v = n))
+  if wide {
+    emit(c, MLdcI8(v = n.toLong()))
+  } else {
+    emit(c, MLdcI4(v = n))
+  }
   emit(c, MBrGe(label = failL))
   emit(c, MLdloc(slot = ix))
+  if wide {
+    emit(c, MConvI4)
+  }
   emit(c, MBr(label = okL))
   emit(c, MLabel(id = failL))
   emit(c, MLdStr(token = c.env.internString("index ")))
   emit(c, MLdloc(slot = ix))
-  emit(c, MBox(typeToken = c.env.tokens.boxInt))
+  emit(c, MBox(typeToken = if wide { c.env.tokens.boxLong } else { c.env.tokens.boxInt }))
   emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
   emit(c, MCall(methodToken = c.env.tokens.concat2))
   emit(c, MLdStr(token = c.env.internString(" out of range for array[" + toString(n) + "]")))
@@ -4382,6 +4402,82 @@ func emitArrayIndexCheck(c: in LCtx, n: in Int): Unit {
   emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
   emit(c, MThrow)
   emit(c, MLabel(id = okL))
+  c.dead[0] = false
+}
+
+func emitArrayIndexCheck(c: in LCtx, n: in Int): Unit {
+  emitArrayIndexCheckAs(c, n, false)
+}
+
+/// Whether an array index of type `t` is one the check lowers: an `Int`, a `Byte` (an `int32` already) or a `Long`.
+func arrayIndexWide(t: in Ty): Option[Bool] {
+  match t {
+    case TPrim(TPInt) -> Some(value = false)
+    case TPrim(TPByte) -> Some(value = false)
+    case TPrim(TPLong) -> Some(value = true)
+    case _ -> None
+  }
+}
+
+/// `a == b` (`negate` false) or `a != b` of two arrays of `N` scalar elements: a loop over the positions, the operands in locals.
+func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
+  val n = match arrayLenOf(vals[0].ty) {
+    case Some(n) -> n
+    case None -> {
+      fail(c, "an equality of arrays whose length the type does not fix")
+      return
+    }
+  }
+  val el = match listElemTy(c.env, vals[0].ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "an equality of " + showTy(c, vals[0].ty))
+      return
+    }
+  }
+  match el {
+    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte -> ()
+    case _ -> {
+      fail(c, "an equality of arrays of " + msilTypeKey(el))
+      return
+    }
+  }
+  val a = newLocal(c, MConcreteList(elemTy = el))
+  val b = newLocal(c, MConcreteList(elemTy = el))
+  val i = newLocal(c, MInt)
+  val loopL = freshLabel(c)
+  val trueL = freshLabel(c)
+  val falseL = freshLabel(c)
+  val endL = freshLabel(c)
+  lowerExpr(c, vals[0])
+  emit(c, MStloc(slot = a))
+  lowerExpr(c, vals[1])
+  emit(c, MStloc(slot = b))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = i))
+  emit(c, MLabel(id = loopL))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = n))
+  emit(c, MBrGe(label = trueL))
+  emit(c, MLdloc(slot = a))
+  emit(c, MLdloc(slot = i))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  emit(c, MLdloc(slot = b))
+  emit(c, MLdloc(slot = i))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  emit(c, MCeq)
+  emit(c, MBrFalse(label = falseL))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = i))
+  emit(c, MBr(label = loopL))
+  emit(c, MLabel(id = trueL))
+  emit(c, MLdcI4(v = if negate { 0 } else { 1 }))
+  emit(c, MBr(label = endL))
+  emit(c, MLabel(id = falseL))
+  emit(c, MLdcI4(v = if negate { 1 } else { 0 }))
+  emit(c, MLabel(id = endL))
   c.dead[0] = false
 }
 
@@ -4412,6 +4508,10 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
 func emitZeroElem(c: in LCtx, ty: in Ty, el: in MsilType): Bool {
   match ty {
     case TPrim(_) -> ()
+    // An enum is its ordinal; its first case is `0`.
+    case TNamed(sym, _) -> if not isEnumSym(c.env, sym.id) {
+      return false
+    }
     case _ -> return false
   }
   match el {
@@ -4593,16 +4693,16 @@ func lowerIndexAssign(
           return
         }
       }
-      match idx.ty {
-        case TPrim(TPInt) -> ()
-        case _ -> {
-          fail(c, "an array index that is not an Int")
+      val wide = match arrayIndexWide(idx.ty) {
+        case Some(w) -> w
+        case None -> {
+          fail(c, "an array index of type " + showTy(c, idx.ty))
           return
         }
       }
       lowerExpr(c, recv)
       lowerExprAhead(c, idx, 1)
-      emitArrayIndexCheck(c, n)
+      emitArrayIndexCheckAs(c, n, wide)
       lowerElem(c, el, value, 2)
       emit(c, MListOp(op = LoSetItem, elemTy = el))
     }
@@ -6746,10 +6846,10 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
       }
-      match idx.ty {
-        case TPrim(TPInt) -> ()
-        case _ -> {
-          fail(c, "an array index that is not an Int")
+      val wide = match arrayIndexWide(idx.ty) {
+        case Some(w) -> w
+        case None -> {
+          fail(c, "an array index of type " + showTy(c, idx.ty))
           return
         }
       }
@@ -6762,7 +6862,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       }
       lowerExpr(c, recv)
       lowerExprAhead(c, idx, 1)
-      emitArrayIndexCheck(c, n)
+      emitArrayIndexCheckAs(c, n, wide)
       emit(c, MListOp(op = LoGetItem, elemTy = el))
     }
     case _ -> fail(c, "an index of this kind")
