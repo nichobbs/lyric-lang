@@ -1,4 +1,4 @@
-# D1250 - JVM TIR computes on the values a distinct type wraps, and calls methods with by-reference parameters
+# D1252 - JVM TIR computes on the values a distinct type wraps, and calls methods with by-reference parameters
 
 **Status:** shipped
 

@@ -1,4 +1,4 @@
-//! distinctarith.l - operators on a distinct type lowered from TIR on the JVM (D1250): the wrapped values are computed on and a derived result
+//! distinctarith.l - operators on a distinct type lowered from TIR on the JVM (D1252): the wrapped values are computed on and a derived result
 //! is wrapped again through the type's `from`, which checks its range; a method with an `inout` parameter is a call the lowering knows.
 package DistinctArithViaTir
 

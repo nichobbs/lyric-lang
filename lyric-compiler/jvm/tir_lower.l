@@ -5024,7 +5024,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     case _ -> ()
   }
   // An operator on two values of one distinct type works on the values it wraps; a derived result is wrapped again through the type's `from`,
-  // which checks the range (language reference section 2.3, D1250).
+  // which checks the range (language reference section 2.3, D1252).
   match distinctOperand(c, vals[0].ty) {
     case Some((d, dk)) -> if tyEq(vals[0].ty, vals[1].ty) {
       for v in vals {
