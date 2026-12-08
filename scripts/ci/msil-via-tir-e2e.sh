@@ -320,3 +320,6 @@ check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
 # An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215); the fixed arrays stay on the AST path
 # until the MSIL lowering covers them, so the check is the AST path's output.
 check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'a parameter of type'
+# Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
+# with no fields (D1209).
+check_fixture slice_of_slices "3 of 3" '5\n5\ny\n7\n2\nexit 0\n'
