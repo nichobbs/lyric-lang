@@ -5167,6 +5167,30 @@ test "a value-generic array local and its returned read are copies, so an instan
   }
 }
 
+test "a buffer stored into a var local is a copy, as an array is (D1246)" {
+  val st = buildFirstFn(
+    "package App\nimport Std.Buffer\nfunc f(a: in buffer[Int]): Int {\n  var b = a\n  b[0] = 9\n  b[0]\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertTrue(countArrayCopies(b) > 0, "`var b = a` copies the buffer")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a buffer read out of a var local and stored into another is a copy (D1246)" {
+  val st = buildFirstFn(
+    "package App\nimport Std.Buffer\nfunc f(p: in buffer[Int]): Int {\n  var a = p\n  var b = a\n  b[0] = 9\n  a[0]\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertEqualInt(countArrayCopies(b), 2, "`var a = p` and `var b = a` each copy the buffer")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
 test "a value-generic array read that is only indexed is not a copy (D1231)" {
   val st = buildFirstFn("package App\nfunc first[N: Nat](a: in array[N, Int]): Int {\n  a[0]\n}\n")
   match st.body {
