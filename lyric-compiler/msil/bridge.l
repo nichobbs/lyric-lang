@@ -165,7 +165,7 @@ func msilBundleTir(
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
   val carriedHeldBack: List[String] = newList()
   val mono = if depDefaults.ifaces.count > 0 {
-    pipeMonoTirFunctionsOnlyCarried(interner, propagated, shown.fns, depDefaults, true, carriedHeldBack)
+    pipeMonoTirFunctionsOnlyCarried(interner, propagated, shown.fns, depDefaults, true, carriedHeldBack, contracts, false)
   } else {
     pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
   }

@@ -2410,8 +2410,16 @@ pub func pipeMonoTirFunctionsOnlyCarried(
   dep: in TirBuild.DepDefaults,
   hiddenEmitted: in Bool,
   heldBack: in List[String],
+  contracts: in Bool = true,
+  releaseElided: in Bool = false,
 ): TirMono.MonoResult {
-  TirMono.monoBundleCarried(interner, bundle, true, showFns, pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack))
+  TirMono.monoBundleCarried(
+    interner,
+    bundle,
+    true,
+    showFns,
+    pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack, contracts, releaseElided)
+  )
 }
 
 /// The bundle with the structural renderers its instances ask for, and where they are (D1093).  `fns` is by the type's
