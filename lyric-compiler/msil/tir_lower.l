@@ -4477,8 +4477,33 @@ func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   emit(c, MLdloc(slot = b))
   emit(c, MLdloc(slot = i))
   emit(c, MListOp(op = LoGetItem, elemTy = el))
-  emit(c, MCeq)
-  emit(c, MBrFalse(label = falseL))
+  match el {
+    // Aggregates compare floating-point elements structurally: a NaN equals a NaN, and zero equals negative zero (as `==` on a tuple does).
+    case MDouble | MFloat -> {
+      val x = newLocal(c, el)
+      val y = newLocal(c, el)
+      val sameL = freshLabel(c)
+      emit(c, MStloc(slot = y))
+      emit(c, MStloc(slot = x))
+      emit(c, MLdloc(slot = x))
+      emit(c, MLdloc(slot = y))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = sameL))
+      emit(c, MLdloc(slot = x))
+      emit(c, MLdloc(slot = x))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = falseL))
+      emit(c, MLdloc(slot = y))
+      emit(c, MLdloc(slot = y))
+      emit(c, MCeq)
+      emit(c, MBrTrue(label = falseL))
+      emit(c, MLabel(id = sameL))
+    }
+    case _ -> {
+      emit(c, MCeq)
+      emit(c, MBrFalse(label = falseL))
+    }
+  }
   emit(c, MLdloc(slot = i))
   emit(c, MLdcI4(v = 1))
   emit(c, MAdd)
