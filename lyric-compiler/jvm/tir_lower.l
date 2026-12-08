@@ -334,6 +334,11 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if Str.startsWith(ty, mapHead) and Str.endsWith(ty, "]") {
     return astTypeKey("Map[" + Str.substring(ty, mapHead.length), qualified)
   }
+  // A function type, `func(in A, in B):R`, is `Fn_<A>_<B>_<R>` in `Lyric.Mono`'s `typeExprKey` (no `_` between an empty parameter list and the
+  // result's separator is dropped: `Fn__R`).
+  if Str.startsWith(ty, "func(") {
+    return astFuncKey(ty, qualified)
+  }
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
   }
@@ -394,6 +399,39 @@ func astArrayKey(inner: in String, qualified: in Bool = false): Option[String] {
   match astTypeKey(parts[1], qualified) {
     case Some(k) -> Some(value = "ArrV" + parts[0] + "_" + k)
     case None -> None
+  }
+}
+
+/// The instance-name key of a function type written `func(in A, in B):R`.
+func astFuncKey(ty: in String, qualified: in Bool): Option[String] {
+  val close = closingParen(ty, 4)
+  if close < 0 or not Str.startsWith(Str.substring(ty, close), "):") {
+    return None
+  }
+  val params = Str.substring(ty, 5, close - 5)
+  val ret = Str.substring(ty, close + 2)
+  var acc = ""
+  if params.length > 0 {
+    var first = true
+    for part in splitTopLevel(params) {
+      var p = Str.trim(part)
+      for mode in ["inout ", "out ", "in "] {
+        if Str.startsWith(p, mode) {
+          p = Str.substring(p, mode.length)
+        }
+      }
+      match astTypeKey(p, qualified) {
+        case None -> return None
+        case Some(k) -> {
+          acc = if first { k } else { acc + "_" + k }
+          first = false
+        }
+      }
+    }
+  }
+  match astTypeKey(ret, qualified) {
+    case None -> None
+    case Some(r) -> Some(value = "Fn_" + acc + "_" + r)
   }
 }
 
@@ -6096,17 +6134,16 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
       }
     }
     match jt {
-      case JVoid -> {
-        fail(c, "a Unit lambda parameter")
-        return
+      // A `Unit` parameter holds `null` in its argument slot and has no local: the body reads it as a value-less one.
+      case JVoid -> bodyCtx.unitLocals.add(p.id.id, true)
+      case _ -> {
+        emit(bodyCtx, LAload(slot = 1))
+        emit(bodyCtx, LIconst(v = pi))
+        emit(bodyCtx, LAaload)
+        emitUnerase(bodyCtx, jt)
+        declareLocal(bodyCtx, p.id, jt)
       }
-      case _ -> ()
     }
-    emit(bodyCtx, LAload(slot = 1))
-    emit(bodyCtx, LIconst(v = pi))
-    emit(bodyCtx, LAaload)
-    emitUnerase(bodyCtx, jt)
-    declareLocal(bodyCtx, p.id, jt)
     pi = pi + 1
   }
   for cap in captures {
