@@ -9365,6 +9365,8 @@ func emitUnreachable(c: in LCtx): Unit {
 
 func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): Unit {
   match scrut.ty {
+    // A `Byte` is the canonical unsigned `Int` 0..255 on the stack, so its literal and range patterns compare as ints.
+    case TPrim(TPByte) -> ()
     case TPrim(_) -> if not isStringTy(scrut.ty) {
       val k = match primOf(c, scrut.ty, "a match") { case Some(k) -> k; case None -> return }
     }
