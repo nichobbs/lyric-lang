@@ -375,3 +375,6 @@ check_fallbacks buffers '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1
 check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
 # `String.normalize`, `String.isNormalized` and `List.indexOf`/`lastIndexOf` (D1244).
 check_fixture string_list_builtins "5 of 5" 'false 1 true\n0 2 -1\nexit 0\n'
+# A `func(): Never` value is an `Action` and a call through it ends the path; a refined `Int` read as its base lowers from TIR while the
+# function that makes the refined value (its range check, `CvRangeCheck`) stays on the AST path (D1253).
+check_fallbacks never_refined '7\n7\nexit 134\n' 'CvRangeCheck'
