@@ -38420,7 +38420,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         }
                         pos = pos + 1
                       }
-                      if complete and fields.count > 0 {
+                      if complete {
                         TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
                       } else {
                         TirLower.ExNone
