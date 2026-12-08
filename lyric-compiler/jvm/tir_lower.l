@@ -10174,6 +10174,52 @@ func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Opti
   None
 }
 
+/// The functions of `candidates`, all answering to one AST copy's name, whose lowered descriptor is `astParams` and `astRet`: the
+/// function the copy stands for when exactly one agrees, `candidates` itself when none or several do (so the caller reports the
+/// ambiguity or the descriptor difference as before).
+func sameDescriptor(
+  env: in TirLowerEnv,
+  candidates: in List[TFnDecl],
+  astName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+): List[TFnDecl] {
+  val agreeing: List[TFnDecl] = newList()
+  for f in candidates {
+    match lowerTirFunction(env, f, astName) {
+      case Ok(lf) -> {
+        if buildDescriptor(lf.params, lf.ret) == buildDescriptor(astParams, astRet) {
+          agreeing.add(f)
+        }
+      }
+      case Err(_) -> ()
+    }
+  }
+  if agreeing.count == 1 {
+    agreeing
+  } else {
+    candidates
+  }
+}
+
+/// With `LYRIC_JVM_VIA_TIR_TRACE=1`, the instances of the generic an AST copy `declName` stands for that the unit holds, with the names
+/// they answer to: why none matched.
+func traceNoBodyCandidates(unit: in TirUnitInput, declName: in String, arity: in Int): Unit {
+  val cut = match Str.indexOf(declName, "__") { case Some(i) -> i; case None -> return }
+  val base = Str.substring(declName, 0, cut)
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.isInstance and f.params.count == arity and Str.startsWith(n.name, base + "__") {
+          Console.error("    no-body trace: " + declName + " ~ " + key + " (" + n.name + " | " + n.altName + ")")
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+}
+
 /// `LYRIC_JVM_VIA_TIR_SKIP=a,b` keeps the named functions on the AST path, to bisect a difference between the two paths:
 /// an entry is a function's name (`concat`), `<package>.<name>` or `<package>.` (the whole package).
 func skippedByEnv(pkg: in String, name: in String): Bool {
@@ -10219,7 +10265,11 @@ pub func tirTryFunction(
   }
   // Two packages that declare a generic of one name (`makeTypedArray1`) each have an instance at the same type in a
   // bundle, and each class lowers its own: a function of the unit's package outranks an instance of another package's.
-  val found = if candidates.count > 1 and own.count == 1 { own } else { candidates }
+  val found0 = if candidates.count > 1 and own.count == 1 { own } else { candidates }
+  // Several instances answer to the copy's name: two instances at types of one short name (`diff__SessionMsg_Msg` for
+  // `Edit.Logic::Msg` and `List.Logic::Msg`).  The copy is the one whose lowered descriptor is the copy's own (D1257); several
+  // that agree stay an overloaded function.
+  val found = if found0.count > 1 { sameDescriptor(env, found0, astName, astParams, astRet) } else { found0 }
   if skippedByEnv(env.pkg, declName) {
     return fallbackOf(unit, declName, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
   }
@@ -10229,6 +10279,9 @@ pub func tirTryFunction(
     // type, `CvCovariant` and `CvRangeCheck` as nodes.  They are not counted, and go with the AST lowering.
     if isAstOnlyHelper(declName) {
       return None
+    }
+    if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" and Str.contains(declName, "__") {
+      traceNoBodyCandidates(unit, declName, arity)
     }
     return fallbackOf(unit, declName, "no TIR body")
   }
