@@ -228,9 +228,9 @@ echo "PASS: a proof-required call of a dependency's method through a value is V0
 
 # 7. A function of a dependency used as a value (D1179): the call through the value is the callee's call, so
 #    naming a runtime-checked function in a proof-required package is refused as a call of it is, at
-#    `lyric build` and at `lyric prove`; an @axiom function is not.  A function written by name is refused by the
-#    mode check's name pass; the typed-IR check (`verifier_iface_self_test.l`) covers the callee the checker resolved
-#    however it is written.
+#    `lyric build` and at `lyric prove`; an @axiom function is not.  This section exercises only the by-name spelling
+#    (`RtLib.sub`), which the mode check's name pass refuses; the typed-IR check (`verifier_iface_self_test.l`) covers
+#    the callee the checker resolved however it is written.
 make_app app_fnval AppFnVal RtLib rtlib 'func f(x: in Int): Int {
   val g = RtLib.sub
   x
@@ -386,3 +386,13 @@ rc="$(run "$lyric_bin" build --prove "$work/provenlib/src/lib.l")"
 [ "$rc" -ne 0 ] || fail "--prove on a single-file build must fail"
 grep -q "F0057" "$err" "$out" || fail "expected F0057 for a single-file --prove"
 echo "PASS: --prove on a single-file build is F0057"
+
+# The same on the JVM target: the jar's package interface records the verifier version and Proven (D1187).
+cp -r "$work/provenlib" "$work/provenjvm"
+rm -rf "$work/provenjvm/bin" "$work/provenjvm/obj"
+sed -i 's/output_assembly = "ProvenLib.dll"/output_assembly = "ProvenLib.jar"/' "$work/provenjvm/lyric.toml"
+"$lyric_bin" build --prove --target jvm --manifest "$work/provenjvm/lyric.toml" > "$out" 2> "$err" || fail "building ProvenLib with --prove --target jvm"
+dump="$("$lyric_bin" interface dump "$work/provenjvm/bin/ProvenLib.jar" 2> "$err")" || fail "dumping the jar's interface"
+grep -q "verifier: lyric-verifier/" <<<"$dump" || fail "the jar's interface header must record the verifier version"
+grep -q "proven by lyric-verifier/" <<<"$dump" || fail "a proved function must record Proven in the jar"
+echo "PASS: lyric build --prove --target jvm records Proven in the jar's interface"
