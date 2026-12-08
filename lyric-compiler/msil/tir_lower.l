@@ -3283,7 +3283,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
         lowerExprAhead(c, v, ai)
         if ai >= skip {
           match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if mt != cl.params[ai - skip] {
+            case Some(mt) -> if not slotTyAgrees(c.env, cl.params[ai - skip], mt) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
             }
             case None -> fail(c, "an argument of type " + showTy(c, v.ty))
@@ -3297,7 +3297,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   }
   if checkResult {
     match msilTyOf(c.env, e.ty) {
-      case Some(rt) -> if rt != cl.ret {
+      case Some(rt) -> if not slotTyAgrees(c.env, cl.ret, rt) {
         fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
       }
       case None -> fail(c, "a call result of type " + showTy(c, e.ty))
@@ -4484,7 +4484,7 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
         return
       }
       match msilTyOf(c.env, value.ty) {
-        case Some(t) -> if not fieldTyAgrees(c.env, fld.ty, t) { fail(c, "a compound assignment whose type is not the field's"); return }
+        case Some(t) -> if not slotTyAgrees(c.env, fld.ty, t) { fail(c, "a compound assignment whose type is not the field's"); return }
         case None -> return
       }
       val iop = match op {
@@ -6604,10 +6604,10 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
   }
 }
 
-/// Whether a value of type `got` is a value of the field type `slot` the AST lowering registered: the same type, or the host class an
+/// Whether a value of type `got` is a value of the field, parameter or result type `slot` the AST lowering registered: the same type, or the host class an
 /// `extern type` alias names, which the registry records as the alias's placeholder class and the emitted signature names as the host
 /// class (D1258).
-func fieldTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
+func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
   if slot == got {
     return true
   }
@@ -6629,7 +6629,7 @@ func fieldTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bo
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr, ahead: in Int): Unit {
   match msilTyOf(c.env, value.ty) {
-    case Some(t) -> if not fieldTyAgrees(c.env, f.ty, t) {
+    case Some(t) -> if not slotTyAgrees(c.env, f.ty, t) {
       fail(c, "a value for field " + f.name + " whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(f.ty))
       return
     }
@@ -6872,7 +6872,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     }
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(t) -> if not fieldTyAgrees(c.env, r.fields[f.index].ty, t) {
+    case Some(t) -> if not slotTyAgrees(c.env, r.fields[f.index].ty, t) {
       fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(r.fields[f.index].ty))
       return
     }
