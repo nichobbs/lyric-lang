@@ -1379,7 +1379,7 @@ A full `lyric` binary rebuild is **stage-1 (self-hosted DLLs + CLI bundle) → A
   `dotnet build bootstrap/src/Lyric.Cli.Aot`.  **Rebuild both** after a
   compiler `.l` change or you'll run stale DLLs.
   `make lyric` also stages the self-hosted compiler as one
-  `Lyric.Compiler.dll` bundle under `<libdir>/selfhosted/` (~80 s, #3086) — needed by `lyric test`
+  `Lyric.Compiler.dll` bundle under `<libdir>/selfhosted/` (about 35 minutes on one core, #3086, #9852: slow, not hung) — needed by `lyric test`
   for `@test_module`s that reference module-level `pub val` constants
   from compiler packages.
   Skip it with `SKIP_SELFHOSTED_COMPILER=1 make lyric` when iterating
