@@ -38592,7 +38592,13 @@ func classPackageMsil(fqn: in String): String {
 /// types the AST lowering registered (its constructor parameters).  A record of another assembly has no registered constructor
 /// parameters here and is not one.
 func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLower.TirGenericRecord] {
-  val arity = match mapGet(cctx.genericTypeArity, className) { case Some(n) -> n; case None -> return None }
+  // A record of the build (or restored) is a generic TypeDef instantiated by name; one of the standard library is reached through the
+  // TypeRef of its assembly and counts its type parameters in `caseTypeParamCount`.
+  val byName = cctx.genericTypeArity.containsKey(className)
+  val arity = match mapGet(cctx.genericTypeArity, className) {
+    case Some(n) -> n
+    case None -> match mapGet(cctx.caseTypeParamCount, className) { case Some(n) -> n; case None -> return None }
+  }
   val params = match mapGet(cctx.genericCtorParams, className) { case Some(p) -> p; case None -> return None }
   val names: List[String] = newList()
   var i = 0
@@ -38603,7 +38609,23 @@ func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[
     }
     i = i + 1
   }
-  Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
+  if byName {
+    return Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
+  }
+  match mapGet(cctx.ffiTypeRefs, classPackageMsil(className) + "/" + className) {
+    case Some(row) -> Some(
+      value = TirLower.TirGenericRecord(
+        className = className,
+        arity = arity,
+        fieldNames = names,
+        fieldTys = params,
+        byName = false,
+        typeRef = tdrTypeRef(row),
+        typeRefRow = row
+      )
+    )
+    case None -> None
+  }
 }
 
 /// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated

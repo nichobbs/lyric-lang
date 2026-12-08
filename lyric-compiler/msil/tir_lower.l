@@ -282,6 +282,11 @@ pub record TirGenericRecord {
   arity: Int
   fieldNames: List[String]
   fieldTys: List[MsilType]
+  /// False for a generic record of the standard library (another assembly, reached through its TypeRef `typeRef`, row `typeRefRow`):
+  /// its closed instance is `MGenericInst` and it is built by `MNewobjGenericCase`, as a generic union case of that assembly is.
+  byName: Bool = true
+  typeRef: Int = 0
+  typeRefRow: Int = 0
 }
 
 /// A case of a generic union. `ctorParams` are the constructor's parameter types as the producer declared them (a
@@ -1212,6 +1217,9 @@ func genericRecordTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): 
           case None -> return None
         }
       }
+      if not g.byName {
+        return Some(value = MGenericInst(typeRefCode = g.typeRef, headFqn = g.className, typeArgs = targs))
+      }
       Some(value = MGenericInstByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs))
     }
     case _ -> None
@@ -2134,6 +2142,14 @@ func withoutRangeCheck(x: in TExpr): TExpr {
   }
 }
 
+/// `t` as the type an operator acts on: a refined number is its underlying type.
+func withoutRefinement(t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _) -> u
+    case _ -> t
+  }
+}
+
 func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   val vals: List[TExpr] = newList()
   for v in vals0 {
@@ -2250,7 +2266,7 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       case _ -> ()
     }
   }
-  if not tyEq(vals[0].ty, vals[1].ty) {
+  if not tyEq(withoutRefinement(vals[0].ty), withoutRefinement(vals[1].ty)) {
     fail(c, "an operator on operands of different types: " + showTy(c, vals[0].ty) + " and " + showTy(c, vals[1].ty))
     return
   }
@@ -7038,7 +7054,13 @@ func lowerGenericCaseConstruct(c: in LCtx, e: in TExpr, gc: in TirGenericCase, f
 /// The closed instance of a generic record of the build that the node's type names, and its type arguments.
 func genericRecordInstance(c: in LCtx, t: in Ty, g: in TirGenericRecord, what: in String): Option[List[MsilType]] {
   match msilTyOf(c.env, t) {
-    case Some(MGenericInstByName(head, targs)) -> if head == g.className + "`" + toString(g.arity) {
+    case Some(MGenericInstByName(head, targs)) -> if g.byName and head == g.className + "`" + toString(g.arity) {
+      Some(value = targs)
+    } else {
+      fail(c, what + " of " + g.className + " at the type " + showTy(c, t))
+      None
+    }
+    case Some(MGenericInst(_, head, targs)) -> if not g.byName and head == g.className {
       Some(value = targs)
     } else {
       fail(c, what + " of " + g.className + " at the type " + showTy(c, t))
@@ -7064,10 +7086,14 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
     lowerGenericFieldValue(c, substTypeVars(g.fieldTys[i], targs), v, i)
     i = i + 1
   }
-  emit(
-    c,
-    MNewobjGenericByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs, ctorParams = g.fieldTys)
-  )
+  if g.byName {
+    emit(
+      c,
+      MNewobjGenericByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs, ctorParams = g.fieldTys)
+    )
+  } else {
+    emit(c, MNewobjGenericCase(typeRefRow = g.typeRefRow, typeArgs = targs, ctorParams = g.fieldTys))
+  }
 }
 
 /// `recv.f` on an instance of a generic record of the build: the receiver narrowed to the closed instance, then the field read through
@@ -7090,7 +7116,7 @@ func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, re
     }
   }
   lowerExpr(c, recv)
-  val head = g.className + "`" + toString(g.arity)
+  val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
   emit(c, MCastclassGeneric(className = head, typeArgs = targs))
   emit(
     c,
