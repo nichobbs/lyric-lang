@@ -185,6 +185,67 @@ for target in dotnet jvm; do
   "$lyric_bin" test --target "$target" --manifest "$work/inv/app/lyric.toml"
 done
 
+# --- positive: a carried generic over a generic invariant type keeps the boundary checks (D1239) ---
+mkdir -p "$work/ginv"
+write_lib "$work/ginv/lib"
+cat > "$work/ginv/lib/src/lib.l" <<'EOF2'
+package CarryLib
+
+pub record Tank[T] {
+  label: T
+  level: Int
+  invariant: level >= 0
+}
+
+pub func newTank[T](label: in T, level: in Int): Tank[T] {
+  Tank(label = label, level = level)
+}
+
+pub func levelOf[T](t: in Tank[T]): Int {
+  t.level
+}
+
+func drain[T](t: in Tank[T], n: in Int): Tank[T] {
+  t.copy(level = t.level - n)
+}
+
+pub func use[T](t: in Tank[T], n: in Int): Tank[T] {
+  drain(t, n)
+}
+EOF2
+write_app "$work/ginv/app"
+cat > "$work/ginv/app/src/app.l" <<'EOF2'
+package CarryApp
+
+import CarryLib
+
+pub func run(): Int {
+  CarryLib.levelOf(CarryLib.use(CarryLib.newTank("t", 10), 4))
+}
+EOF2
+cat > "$work/ginv/app/tests/app_tests.l" <<'EOF2'
+@test_module
+package CarryApp.Tests
+
+import Std.Testing
+import CarryApp
+import CarryLib
+
+test "a carried generic over a generic invariant type returns a tank within its invariant" {
+  assertEqualInt(CarryApp.run(), 6, "10 - 4")
+}
+
+test "a carried generic over a generic invariant type checks the invariant of its result" {
+  val t = CarryLib.newTank("t", 10)
+  assertPanicsWith("overdrawn", "invariant", { -> val _ = CarryLib.use(t, 99); () })
+}
+EOF2
+"$lyric_bin" build --manifest "$work/ginv/lib/lyric.toml"
+for target in dotnet jvm; do
+  echo "=== --target $target (generic invariant boundary)"
+  "$lyric_bin" test --target "$target" --manifest "$work/ginv/app/lyric.toml"
+done
+
 # --- negative: a helper that reads module state is not copied ---
 mkdir -p "$work/state"
 write_lib "$work/state/lib"
