@@ -2561,12 +2561,8 @@ func main(): Int {
   b.n - 5
 }
 LYRIC
-  # The native build needs the runtime library and clang, which the census job that runs this script has not got; the
-  # native-via-tir jobs, which have, build lyric_rt.a, so run it wherever it exists.
+  # The native cases of this fixture are in native-via-tir-e2e.sh: this script runs in the census job, which has no native toolchain.
   targets="dotnet"
-  if [ -n "${LYRIC_RT_PATH:-}" ] || [ -f "$REPO_ROOT/lyric-rt/build/lyric_rt.a" ]; then
-    targets="dotnet native"
-  fi
   for target in $targets; do
     if [ "$want" = ok ] && [ "$target" = dotnet ]; then
       (cd "$WORK/geninvproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/geninv_census.log" 2>&1)
