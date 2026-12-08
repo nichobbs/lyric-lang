@@ -4634,6 +4634,11 @@ func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
       return
     }
   }
+  // An array of buffers shares each buffer in turn (D226), which stays on the AST path.
+  if isSome(bufferElemTy(c.env, elTy)) {
+    fail(c, "a copy of an array of buffers")
+    return
+  }
   match elTy {
     case TArray(_, _) -> {
       val src = newLocal(c, MConcreteList(elemTy = el))
@@ -6805,7 +6810,11 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
             case Some(tys) -> if i < tys.count {
               match tys[i] {
                 case TArray(_, _) -> emitArrayCopyOnStack(c, tys[i])
-                case _ -> ()
+                // A `buffer[T]` field is shared by the copy (copy on write), as a stored buffer is (D1243).
+                case _ -> match bufferElemTy(c.env, tys[i]) {
+                  case Some(be) -> emitBufferShareOnStack(c, be)
+                  case None -> ()
+                }
               }
             }
             case None -> {
