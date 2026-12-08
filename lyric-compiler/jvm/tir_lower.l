@@ -7023,7 +7023,18 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
   }
   match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.kind { case TSkFunc -> { lowerFnRef(c, e, sym); return }; case _ -> () }
-    case None -> ()
+    // A function of another package of the bundle, used as a value (`ListLogic.update`), has no entry in this unit; its key has a
+    // parameter list and a val's has not, and a call of it is linked the same way (D1257).
+    case None -> match keyOfSym(c.env, sym) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(_) -> {
+          lowerFnRef(c, e, sym)
+          return
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
   }
   match importedGlobalOf(c, sym) {
     case Some((owner, name, t)) -> {
