@@ -2515,4 +2515,13 @@ else
   echo "FAIL (carried_generic_census)"; grep -E "carried census|held back" "$WORK/carriedproj.log" | head -3; fail=1
 fi
 
+# The same on the JVM: every private function is `public static` in its package's class (D1222), so the declaring package emits its hidden
+# exports and `viaHidden`'s carried body is complete: both generics are specialised, nothing is held back (D1248).
+(cd "$WORK/carriedproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target jvm >"$WORK/carriedproj_jvm.log" 2>&1)
+if grep -q "mono carried census \[.*src/app/app.l\]: 2 generic(s) specialised from a carried body, 0 held back, 0 verifier diagnostic" "$WORK/carriedproj_jvm.log"; then
+  echo "ok   carried_generic_census_jvm"
+else
+  echo "FAIL (carried_generic_census_jvm)"; grep -E "carried census|held back" "$WORK/carriedproj_jvm.log" | head -3; fail=1
+fi
+
 exit $fail

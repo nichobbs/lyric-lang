@@ -1,0 +1,9 @@
+# D1248 - JVM monomorphisation takes the carried bodies of restored generics
+
+**Status:** shipped
+
+`Pipeline.pipeCarriedProvider` (D1232) answers, for a call of a generic no package of the bundle declares, with the body the declaring package's interface carries (docs/70 section 9.4). It holds a body back when it reaches a private function the declaring package does not emit (`hiddenEmitted` false). On the JVM every top-level function without `pub` is `public static` in its package's class (D1222), so the declaring package does emit its hidden exports and no carried body is incomplete: `Jvm.Bridge.jvmBundleTirUnits` monomorphises the bundle with `pipeMonoTirFunctionsOnlyCarried` (`TirMono.monoBundleCarried` under the JVM's functions-only policy), asking `pipeCarriedProvider(depDefaults, interner, true, heldBack)`, whenever the build registered an interface of a restored package; a build with none runs the unchanged monomorphisation. The instances it specialises from a carried body land in the instances package like every other instance and are merged into the unit of the package that calls them (D1210-D1213), so a private helper the body reaches is the `public static` method of its own package.
+
+`MiddleEndOptions.carriedHiddenEmitted` (set by `jvmMiddleEndOptions`) gives the `--verify-ir` census `mono carried census [pkg]: N generic(s) specialised from a carried body, M held back` the target's answer: on the JVM M is 0 where dotnet, which does not yet emit hidden exports, holds `viaHidden` back (1 held back). `scripts/ci/tir-builder-shapes-e2e.sh` pins both with one two-package project (`ident` and `viaHidden`, which reaches a private `hidden`): dotnet 1 specialised, 1 held back; JVM 2 specialised, 0 held back.
+
+`generic_carry.l` stays until the MSIL backend adopts the provider as well (it is deleted only once both have).
