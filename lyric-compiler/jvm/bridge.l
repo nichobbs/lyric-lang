@@ -963,6 +963,8 @@ func jvmMiddleEndOptions(
     interfaceTargets = jvmInterfaceTarget(),
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true,
     proofs = proofs,
     wantTir = wantTir,
     tirOut = tirOut,
@@ -1959,6 +1961,7 @@ func jvmBundleTirUnits(
   rangeSubjects: in Map[String, Map[String, String]] = newMap(),
   externAliases: in Map[String, String] = newMap(),
   releaseElided: in Map[String, Bool] = newMap(),
+  depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -1996,7 +1999,20 @@ func jvmBundleTirUnits(
   }
   // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
   // expression that has operands ahead of it to a local first (D1122); the JVM awaits in place, so an `await` stays.
-  val erased = pipeHoistTriesTir(pipeEraseTir(pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns).pkgs))
+  // A generic of a restored package no package of the bundle declares is specialised from the body its interface carries (docs/70
+  // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
+  val heldBack: List[String] = newList()
+  val mono = if depDefaults.ifaces.count == 0 {
+    pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns)
+  } else {
+    pipeMonoTirFunctionsOnlyCarried(
+      interner,
+      elaborated,
+      shown.fns,
+      pipeCarriedProvider(depDefaults, interner, true, heldBack)
+    )
+  }
+  val erased = pipeHoistTriesTir(pipeEraseTir(mono.pkgs))
   if erased.count == 0 {
     return res
   }
@@ -5040,7 +5056,8 @@ pub func compileProjectToJarBundledWithRestored(
       contractsEnabled,
       tirRangeSubjects,
       externAliases,
-      tirReleaseElided
+      tirReleaseElided,
+      projDepDefaults
     )
   } else {
     newMap()
