@@ -235,6 +235,9 @@ pub record TirFnName {
   /// The generic's own name without type arguments (`two` for `two[String]`): the AST path names the instance of the second and later
   /// overloads of a same-package set `two__o1__String` (`Lyric.Mono`'s `specBaseNameMono`).
   base: String
+  /// The key's function head (`start[Customers.List.Logic::Model]`), kept so a copy's name can be matched against every way the AST
+  /// path abbreviates a type argument's package (`astNameAdmits`, D1257).
+  head: String = ""
 }
 
 func paramCount(params: in String): Int {
@@ -411,6 +414,145 @@ func astTypeKeys(list: in String, qualified: in Bool = false): Option[String] {
   Some(value = acc)
 }
 
+/// Every name the AST path may give a type: its path (`Customers.List.Logic::Msg`) written with the last `k` segments for each `k`
+/// (the AST qualifies a type argument as far as it must to tell two types of one short name apart), and an application with every
+/// combination of its head's and arguments' spellings (`SessionMsg_Customers_List_Logic_Msg`).  A type with no path spelling
+/// (a tuple, a nullable, an array, a host type) has the AST's one name for it.
+func astTypeSpellings(ty: in String): List[String] {
+  val res: List[String] = newList()
+  val single = astTypeKey(ty)
+  if ty.length == 0 or ty[0] == '(' or Str.endsWith(ty, "?") or Str.startsWith(ty, "extern ") or isDigitString(ty) {
+    match single {
+      case Some(k) -> res.add(k)
+      case None -> ()
+    }
+    return res
+  }
+  match Str.indexOf(ty, "[") {
+    case None -> {
+      val parts = pathSegments(ty)
+      var k = 1
+      while k <= parts.count {
+        var acc = ""
+        var i = parts.count - k
+        while i < parts.count {
+          acc = if i == parts.count - k { parts[i] } else { acc + "_" + parts[i] }
+          i = i + 1
+        }
+        res.add(acc)
+        k = k + 1
+      }
+      res
+    }
+    case Some(open) -> {
+      if not Str.endsWith(ty, "]") {
+        return res
+      }
+      val headPath = Str.substring(ty, 0, open)
+      if headPath == "array" or headPath == "slice" {
+        match single {
+          case Some(k) -> res.add(k)
+          case None -> ()
+        }
+        return res
+      }
+      val inner = Str.substring(ty, open + 1, ty.length - open - 2)
+      val heads = astTypeSpellings(headPath)
+      var combos: List[String] = newList()
+      var first = true
+      for part in splitTopLevel(inner) {
+        val vs = astTypeSpellings(part)
+        val next: List[String] = newList()
+        if first {
+          for v in vs {
+            next.add(v)
+          }
+        } else {
+          for c in combos {
+            for v in vs {
+              if next.count < 512 {
+                next.add(c + "_" + v)
+              }
+            }
+          }
+        }
+        combos = next
+        first = false
+      }
+      for h in heads {
+        for c in combos {
+          if res.count < 512 {
+            res.add(h + "_" + c)
+          }
+        }
+      }
+      res
+    }
+  }
+}
+
+/// The segments of a type path: `Customers.List.Logic::Msg` is `Customers`, `List`, `Logic`, `Msg`; `Msg` is `Msg`.
+func pathSegments(path: in String): List[String] {
+  val res: List[String] = newList()
+  var cur = ""
+  var i = 0
+  while i < path.length {
+    val ch = path[i]
+    if ch == '.' {
+      res.add(cur)
+      cur = ""
+    } else if ch == ':' {
+      if i + 1 < path.length and path[i + 1] == ':' {
+        res.add(cur)
+        cur = ""
+        i = i + 1
+      }
+    } else {
+      cur = cur + Str.substring(path, i, 1)
+    }
+    i = i + 1
+  }
+  res.add(cur)
+  res
+}
+
+/// Whether the AST copy `declName` is an instance of the generic function written `head` (`start[Customers.List.Logic::Model]`): the
+/// base name, then each type argument spelled any way the AST abbreviates it, `__`-separated (D1257).
+pub func astNameAdmits(head: in String, declName: in String): Bool {
+  match Str.indexOf(head, "[") {
+    case None -> false
+    case Some(open) -> {
+      if not Str.endsWith(head, "]") {
+        return false
+      }
+      val prefix = Str.substring(head, 0, open) + "__"
+      if not Str.startsWith(declName, prefix) {
+        return false
+      }
+      val parts = splitTopLevel(Str.substring(head, open + 1, head.length - open - 2))
+      astArgsAdmit(parts, 0, Str.substring(declName, prefix.length))
+    }
+  }
+}
+
+func astArgsAdmit(parts: in List[String], idx: in Int, rest: in String): Bool {
+  if idx >= parts.count {
+    return rest.length == 0
+  }
+  for v in astTypeSpellings(parts[idx]) {
+    if idx == parts.count - 1 {
+      if rest == v {
+        return true
+      }
+    } else if Str.startsWith(rest, v + "__") {
+      if astArgsAdmit(parts, idx + 1, Str.substring(rest, v.length + 2)) {
+        return true
+      }
+    }
+  }
+  false
+}
+
 /// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Mono`'s
 /// `specFuncName`: one `__` segment per type argument, each mangled by `astTypeKey`).  A key with an argument this does not
 /// mangle is returned unchanged and finds no function.
@@ -525,7 +667,8 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
               arity = paramCount(params),
               isInstance = Str.contains(head, "["),
               altName = astInstanceName(head, true),
-              base = base
+              base = base,
+              head = head
             )
           )
         }
@@ -10252,7 +10395,7 @@ pub func tirTryFunction(
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName or isOverloadOrdinalName(n, declName)) and f.params.count == arity {
+        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName or isOverloadOrdinalName(n, declName) or (n.isInstance and astNameAdmits(n.head, declName))) and f.params.count == arity {
           candidates.add(f)
           if n.pkg == env.pkg {
             own.add(f)
