@@ -76,6 +76,8 @@ pub record TirTokens {
   stringTrim: Int
   stringTrimStart: Int
   stringTrimEnd: Int
+  stringNormalize: Int
+  stringIsNormalized: Int
   stringToLower: Int
   stringToUpper: Int
   /// The TypeRef tokens of the element types of a slice array (`newarr`, `stelem`).
@@ -2466,6 +2468,13 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     emit(c, MListOp(op = LoContains, elemTy = el))
     return true
   }
+  // `xs.indexOf(x)` and `xs.lastIndexOf(x)`: `-1` when absent, as `List<T>.IndexOf` gives it (D1244).
+  if (m == "indexOf" or m == "lastIndexOf") and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, el, vals[1], 1)
+    emit(c, MListOp(op = if m == "indexOf" { LoIndexOf } else { LoLastIndexOf }, elemTy = el))
+    return true
+  }
   if m == "clear" and vals.count == 1 and c.env.tokens.ilistClear != 0 {
     lowerExpr(c, vals[0])
     emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
@@ -2933,6 +2942,12 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
         }
       )
     )
+    return
+  }
+  // `s.normalize()` and `s.isNormalized()`: `String.Normalize()` and `String.IsNormalized()` (NFC), as the AST lowering calls them (D1244).
+  if (name == "String.normalize" or name == "String.isNormalized") and vals.count == 1 and isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    emit(c, MCallvirt(methodToken = if name == "String.normalize" { c.env.tokens.stringNormalize } else { c.env.tokens.stringIsNormalized }))
     return
   }
   if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {

@@ -38306,6 +38306,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringTrim = cctx.tokStringTrim,
           stringTrimStart = cctx.tokStringTrimStart,
           stringTrimEnd = cctx.tokStringTrimEnd,
+          stringNormalize = cctx.tokStringNormalize,
+          stringIsNormalized = cctx.tokStringIsNormalized,
           stringToLower = cctx.tokStringToLower,
           stringToUpper = cctx.tokStringToUpper,
           elemInt = 0x01000000 + cctx.trInt32,
