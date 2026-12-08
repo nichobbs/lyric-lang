@@ -1408,3 +1408,93 @@ test "a carried body that calls a hidden non-generic function leaves the verifie
   val v = verifyMonoBundle(r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
+
+func carriedWithBoundary(both: in LibApp, heldBack: in List[String]): (SymbolId) -> Option[CarriedBody] {
+  val dep = newDepDefaults()
+  val targets: List[String] = newList()
+  targets.add("dotnet")
+  match buildIfaceOutcome(both.libCr, newList(), targets) {
+    case IOBuilt(b) -> registerInterface(dep, "Lib", b.bytes)
+    case _ -> assertTrue(false, "the library's interface builds")
+  }
+  pipeCarriedProvider(dep, both.interner, true, heldBack, true, false)
+}
+
+test "a carried public generic whose parameter is an invariant type gets the type's checker, written in the consumer (D1238)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub record Acct {\n  balance: Int\n  invariant: balance >= 0\n}\n\npub func peek[T](a: in Acct, tag: in T): Int {\n  a.balance\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  peek(Acct(balance = 5), 1)\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val heldBack: List[String] = newList()
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
+  assertEqualInt(heldBack.count, 0, "not held back")
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  match instanceBody(both, r, "Lib::peek[Int]") {
+    case Some(f) -> assertTrue(
+      countCallsOf(both, f, "__lyric_checked_Acct") > 0,
+      "the instance calls the checker on entry"
+    )
+    case None -> assertTrue(false, "the instance of peek")
+  }
+  match instanceBody(both, r, "Lib::__lyric_checked_Acct") {
+    case Some(f) -> assertEqualInt(countAssertCalls(f), 1, "the checker asserts the clause")
+    case None -> assertTrue(false, "the checker is a function of the output")
+  }
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+  var checkerPlaced = false
+  val placed = instancesByPackage(r)
+  for home in mapKeys(placed) {
+    match mapGet(placed, home) {
+      case Some(pl) -> {
+        for f in pl.funcs {
+          match defPathKeyOf(both.interner, f.sym) {
+            case Some(k) -> if k.startsWith("Lib::__lyric_checked_Acct") { checkerPlaced = true }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  assertTrue(checkerPlaced, "instancesByPackage places the checker")
+}
+
+test "a carried public generic over a type that does not record its invariants is held back (D1238)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub record Box[U] {\n  v: U\n  invariant: true\n}\n\npub func peek[T](a: in Box[Int], tag: in T): Int {\n  a.v\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  peek(Box(v = 5), 1)\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val heldBack: List[String] = newList()
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
+  assertTrue(heldBack.count > 0, "held back: a generic invariant type is not recorded")
+}
+
+func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      match e.kind {
+        case XCall(Direct(sym, _), _) -> match defPathKeyOf(both.interner, sym) {
+          case Some(k) -> if k.contains(namePrefix) { n.add(1) }
+          case None -> ()
+        }
+        case _ -> ()
+      }
+      e
+    },
+    preStmt = { st: TStmt -> None }
+  )
+  match f.body {
+    case Some(b) -> {
+      val _ = walkExpr(w, b)
+    }
+    case None -> ()
+  }
+  n.count
+}

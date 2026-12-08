@@ -163,6 +163,10 @@ pub func readCarriedMethodContracts(
 pub record CarriedBody {
   fn: TFnDecl
   entries: List[TSymEntry]
+  /// The functions the consumer adds so the declaration can be specialised (D1238): the construction checkers of the invariant
+  /// types its public boundary checks call, and their declaration entries.
+  extraFns: List[TFnDecl] = newList()
+  extraEntries: List[TSymEntry] = newList()
 }
 
 /// What a member's owner declares: its type parameters and, for an `impl`, the type it targets (the
@@ -492,4 +496,149 @@ func carriedClauseLocalBase(): Int {
 
 func carriedClauseNodeBase(): Int {
   600000000
+}
+
+/// What the interfaces of a build say about a type's `invariant:` clauses (D1217, D1238): `TiNone`: no interface declares the
+/// type (a built-in, or a package the build holds no interface of); `TiUnknown`: the declaration is there and its package did
+/// not record the clauses (an older format, or a generic type), so the type might declare some; `TiKnown`: the clauses.
+pub union TypeInvariants {
+  case TiNone
+  case TiUnknown
+  case TiKnown(inv: IfInvariants)
+}
+
+pub func readTypeInvariants(
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  typeKey: in String,
+  it: in DefPathInterner,
+): TypeInvariants {
+  val i = match readDepIface(dep, cache, keyPackage(typeKey), it) { case Some(x) -> x; case None -> return TiNone }
+  for d in i.decls {
+    if defPathKey(d.path) == typeKey {
+      return match d.invariants { case Some(inv) -> TiKnown(inv = inv); case None -> TiUnknown }
+    }
+  }
+  TiNone
+}
+
+/// The construction checker of an invariant-carrying type, written in the consumer from the clauses the type's package recorded
+/// (D1238): `__lyric_checked_T(self: T): T` whose body is `self` and whose `invariants` are the recorded clauses over `self`, so
+/// the contract pass gives it the asserts (`InvariantViolated: Owner invariant <clause>`) a checker made in the declaring
+/// package has.  `typePkg` is the package that declares the type.
+pub record CarriedChecker {
+  typeSym: SymbolId
+  typePkg: String
+  fn: TFnDecl
+  decl: TSymEntry
+}
+
+/// What a carried declaration's public boundary needs: the checkers of the invariant types it names, or why it cannot be given
+/// them (`ChecksHeldBack`, with the type's key), in which case the declaration stays on the AST path.
+pub union CarriedChecks {
+  case ChecksHeldBack(reason: String)
+  case ChecksPlanned(checkers: List[CarriedChecker])
+}
+
+/// The checkers `fn`'s boundary calls, as `Lyric.Tir.Contracts` places them (D507): one for each distinct named type among its
+/// parameters and result that declares clauses.  A type whose clauses are unknown, not recorded whole, or a generic type's (not
+/// recorded yet) holds the declaration back; a type no interface declares has none.
+pub func planCarriedChecks(
+  dep: in DepDefaults, cache: in Map[String, Iface], fn: in TFnDecl, it: in DefPathInterner
+): CarriedChecks {
+  val tys: List[Ty] = newList()
+  for p in fn.params {
+    tys.add(p.local.ty)
+  }
+  tys.add(fn.ret)
+  val seen: Map[Int, Bool] = newMap()
+  val res: List[CarriedChecker] = newList()
+  for t in tys {
+    match t {
+      case TNamed(s, args) -> {
+        if not isBuiltinSymbol(s) and not seen.containsKey(s.id) {
+          seen.add(s.id, true)
+          match defPathKeyOf(it, s) {
+            case Some(key) -> match readTypeInvariants(dep, cache, key, it) {
+              case TiNone -> ()
+              case TiUnknown -> return ChecksHeldBack(reason = key + " does not record its invariants")
+              case TiKnown(inv) -> {
+                if not inv.complete {
+                  return ChecksHeldBack(reason = key + " does not record all its invariants")
+                }
+                if inv.clauses.count > 0 {
+                  if args.count > 0 {
+                    return ChecksHeldBack(reason = key + " is a generic type with invariants")
+                  }
+                  res.add(synthChecker(key, s, t, inv, it))
+                }
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  ChecksPlanned(checkers = res)
+}
+
+func synthChecker(
+  typeKey: in String, typeSym: in SymbolId, ty: in Ty, inv: in IfInvariants, it: in DefPathInterner
+): CarriedChecker {
+  val pkg = keyPackage(typeKey)
+  val simple = lastPathSegment(typeKey)
+  val sym = internDefPathKey(it, pkg + "::__lyric_checked_" + simple + "(" + simple + ")")
+  val subject = LocalDecl(id = LocalId(id = carriedClauseLocalBase() - 1), name = "self", ty = ty, mutable = false)
+  val params: List[TParamDecl] = newList()
+  params.add(TParamDecl(local = subject, mode = TMIn, dflt = None))
+  val nextLocal: List[Int] = newList()
+  nextLocal.add(carriedClauseLocalBase())
+  val nextNode: List[Int] = newList()
+  nextNode.add(carriedClauseNodeBase())
+  val invs: List[TExpr] = newList()
+  val texts: List[String] = newList()
+  for cl in inv.clauses {
+    invs.add(placeClause(nextLocal, nextNode, params, cl.expr))
+    texts.add(cl.text)
+  }
+  val body = TExpr(id = NodeId(id = nextNode[0]), ty = ty, span = noSourceSpan(), kind = XLocal(local = subject.id))
+  val fn = TFnDecl(
+    sym = sym,
+    typeParams = newList(),
+    params = params,
+    ret = ty,
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = body),
+    span = noSourceSpan(),
+    invariants = invs,
+    invariantTexts = texts
+  )
+  val ps: List[TParamTy] = newList()
+  ps.add(TParamTy(mode = TMIn, ty = ty))
+  val declared = TSymEntry(
+    sym = sym,
+    kind = TSkFunc,
+    typeParamCount = 0,
+    sig = Some(value = TSig(typeParamCount = 0, params = ps, ret = ty, isAsync = false)),
+    fields = newList(),
+    ty = None,
+    mutable = false
+  )
+  CarriedChecker(typeSym = typeSym, typePkg = pkg, fn = fn, decl = declared)
+}
+
+func lastPathSegment(key: in String): String {
+  var start = 0
+  var i = 0
+  while i + 1 < key.length {
+    if key.substring(i, 2) == "::" {
+      start = i + 2
+    }
+    i = i + 1
+  }
+  key.substring(start, key.length - start)
 }

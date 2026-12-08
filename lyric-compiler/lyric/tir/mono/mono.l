@@ -674,6 +674,13 @@ func monoBundleCore(
     )
   }
   drainWork(c)
+  // The functions carried bodies ask for (D1238) are non-generic: each is rewritten as it is and recorded as its own instance, so
+  // `instancesByPackage` places it in the consumer that needed it.
+  for f in c.carriedFns {
+    c.outFns.add(mFnDecl(c, noSubst(), f.sym, f))
+    c.instList.add(InstanceInfo(origin = f.sym, args = newList(), inst = f.sym))
+  }
+  drainWork(c)
   if functionsOnly {
     while instantiateIfaceMethods(c) {
       drainWork(c)

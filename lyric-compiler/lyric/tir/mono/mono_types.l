@@ -172,6 +172,10 @@ record MCtx {
   /// The declarations the carried bodies name that no package of the bundle declares, in the order met (D1237): the output holds
   /// the non-generic ones, so the verifier and a backend find the callee a carried body calls.
   carriedEntries: List[TSymEntry] = newList()
+  /// The functions a carried body asks the consumer to add (the construction checkers its boundary calls, D1238), in the order met,
+  /// and which are already in the list; each is emitted once, in the package of the first generic that needed it.
+  carriedFns: List[TFnDecl] = newList()
+  carriedFnSeen: Map[Int, Bool] = newMap()
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
@@ -715,6 +719,22 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
         if not c.entries.containsKey(en.sym.id) {
           c.entries.add(en.sym.id, en)
           c.carriedEntries.add(en)
+        }
+      }
+      for en in b.extraEntries {
+        if not c.entries.containsKey(en.sym.id) {
+          c.entries.add(en.sym.id, en)
+          c.carriedEntries.add(en)
+        }
+      }
+      for f in b.extraFns {
+        if not c.carriedFnSeen.containsKey(f.sym.id) {
+          c.carriedFnSeen.add(f.sym.id, true)
+          c.carriedFns.add(f)
+          match mapGet(c.carriedHome, sym.id) {
+            case Some(home) -> c.carriedHome.add(f.sym.id, home)
+            case None -> ()
+          }
         }
       }
       Some(value = b.fn)
