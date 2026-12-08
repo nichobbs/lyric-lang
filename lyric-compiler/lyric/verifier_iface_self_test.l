@@ -16,7 +16,7 @@ import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.TypeChecker
 import Lyric.Verifier
-import Lyric.VerifierIface.{postconditionAssumed, crossPackageDiagnostics, mergeCallDiagnostics, callerKeyOf}
+import Lyric.VerifierIface.{verifierVersion, trustedProof, proofIsStale, calleeTrustOfDecl, resolveProven, ProvenCandidate, OwnFnInfo, CalleeTrust, CTTrusted, CTNothingAssumed, CTUntrusted, postconditionAssumed, crossPackageDiagnostics, mergeCallDiagnostics, callerKeyOf}
 import Lyric.Tir
 import Lyric.ModeChecker.{VerificationLevel, VLProofRequired, VLRuntimeChecked}
 
@@ -95,7 +95,10 @@ test "the contract of an imported function is read from its interface" {
 
 test "the policy: a caller that is not proof-required assumes every postcondition, a proof-required one only of a proven or axiom callee" {
   assertTrue(postconditionAssumed(false, IfRuntimeChecked, IfPNone), "a runtime-checked caller assumes any callee's")
-  assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPProven(verifier = "v", goalHash = "h")), "proven")
+  assertTrue(
+    postconditionAssumed(true, IfRuntimeChecked, IfPProven(verifier = verifierVersion(), goalHash = "h")),
+    "proven"
+  )
   assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPAxiom), "axiom")
   assertTrue(postconditionAssumed(true, IfAxiom, IfPNone), "an axiom level")
   assertFalse(
@@ -121,7 +124,7 @@ test "a proof-required caller assumes the postcondition of a proven callee only"
     summaryHasFailure(withheld),
     "an unproven callee's ensures is not assumed, so the caller's ensures is not proved"
   )
-  val proven = withProof(unproven, IfPProven(verifier = "test", goalHash = "00"))
+  val proven = withProof(unproven, IfPProven(verifier = verifierVersion(), goalHash = "00"))
   val assumed = proveWith(proven, "@proof_required\n", caller("Lib.sub(x, 2)"))
   assertTrue(
     not summaryHasErrorDiag(assumed) and not summaryHasFailure(assumed),
@@ -451,4 +454,123 @@ test "callerKeyOf names a dotted function as a method of its type (D1178)" {
     }
   }
   assertTrue(key.startsWith("U::Box::get("), "a method of Box, not a function named Box.get: " + key)
+}
+
+test "a Proven recorded at another verifier version is not a proof (D1188)" {
+  val other = IfPProven(verifier = "lyric-verifier/0", goalHash = "h")
+  assertTrue(proofIsStale(other), "stale")
+  assertFalse(proofIsStale(IfPProven(verifier = verifierVersion(), goalHash = "h")), "current")
+  assertFalse(
+    postconditionAssumed(true, IfProofRequired, other),
+    "a stale Proven assumes nothing for a proof-required caller"
+  )
+  assertTrue(
+    postconditionAssumed(false, IfProofRequired, other),
+    "a caller that is not proof-required still assumes it"
+  )
+  match trustedProof(other) {
+    case IfPNone -> ()
+    case _ -> assertTrue(false, "read as not proven")
+  }
+}
+
+func cand(key: in String, hash: in String, calls: in List[String]): ProvenCandidate {
+  ProvenCandidate(key = key, goalHash = hash, calls = calls)
+}
+
+func noImports(k: in String): Option[CalleeTrust] {
+  None
+}
+
+func ownInfo(): Map[String, OwnFnInfo] {
+  val m: Map[String, OwnFnInfo] = newMap()
+  m.add("a", OwnFnInfo(assumesPost = true, isAxiom = false))
+  m.add("b", OwnFnInfo(assumesPost = true, isAxiom = false))
+  m.add("c", OwnFnInfo(assumesPost = false, isAxiom = false))
+  m.add("ax", OwnFnInfo(assumesPost = true, isAxiom = true))
+  m
+}
+
+func proofHash(m: in Map[String, IfProof], k: in String): String {
+  match mapGet(m, k) {
+    case Some(IfPProven(_, h)) -> h
+    case _ -> ""
+  }
+}
+
+test "a function is Proven when its goals discharge and each callee it assumes is Proven or an axiom (D1187)" {
+  val cs: List[ProvenCandidate] = newList()
+  cs.add(cand("a", "ha", ["b", "ax", "c"]))
+  cs.add(cand("b", "hb", newList()))
+  val r = resolveProven(cs, ownInfo(), noImports)
+  assertTrue(proofHash(r, "a") != "", "a is proven")
+  assertTrue(proofHash(r, "b") != "", "b is proven")
+}
+
+test "a caller of a callee that is not proven is not proven, transitively (D1187)" {
+  val cs: List[ProvenCandidate] = newList()
+  cs.add(cand("a", "ha", ["b"]))
+  cs.add(cand("c", "hc", ["a"]))
+  val r = resolveProven(cs, ownInfo(), noImports)
+  assertEqual(proofHash(r, "a"), "", "b is not a candidate, so a is not proven")
+  assertEqual(
+    proofHash(r, "c"),
+    "",
+    "c calls a, which is dropped; c assumes nothing of a only if a has no postcondition"
+  )
+}
+
+test "a callee with no postcondition needs no proof, and recursion is allowed (D1187)" {
+  val cs: List[ProvenCandidate] = newList()
+  cs.add(cand("a", "ha", ["a", "c"]))
+  val r = resolveProven(cs, ownInfo(), noImports)
+  assertTrue(proofHash(r, "a") != "", "a calls itself and a callee that assumes nothing")
+}
+
+test "the goal hash covers the callees' goals, so a changed callee invalidates its caller (D1187)" {
+  val one: List[ProvenCandidate] = newList()
+  one.add(cand("a", "ha", ["b"]))
+  one.add(cand("b", "hb", newList()))
+  val two: List[ProvenCandidate] = newList()
+  two.add(cand("a", "ha", ["b"]))
+  two.add(cand("b", "hb2", newList()))
+  val r1 = resolveProven(one, ownInfo(), noImports)
+  val r2 = resolveProven(two, ownInfo(), noImports)
+  assertTrue(proofHash(r1, "a") != proofHash(r2, "a"), "a's hash moves with b's goals")
+  assertTrue(proofHash(r1, "a") != proofHash(r1, "b"), "different functions, different hashes")
+}
+
+func importedTrust(k: in String): Option[CalleeTrust] {
+  if k == "Lib::f" {
+    Some(value = CTTrusted(hash = "lf"))
+  } else if k == "Lib::g" {
+    Some(value = CTUntrusted)
+  } else {
+    Some(value = CTNothingAssumed)
+  }
+}
+
+func importedTrustChanged(k: in String): Option[CalleeTrust] {
+  if k == "Lib::f" {
+    Some(value = CTTrusted(hash = "lf2"))
+  } else {
+    importedTrust(k)
+  }
+}
+
+test "an imported callee must be Proven or an axiom, and its hash is part of the caller's (D1187, D1188)" {
+  val trusted: List[ProvenCandidate] = newList()
+  trusted.add(cand("a", "ha", ["Lib::f"]))
+  val untrusted: List[ProvenCandidate] = newList()
+  untrusted.add(cand("a", "ha", ["Lib::g"]))
+  val nothing: List[ProvenCandidate] = newList()
+  nothing.add(cand("a", "ha", ["Lib::h"]))
+  assertTrue(proofHash(resolveProven(trusted, ownInfo(), importedTrust), "a") != "", "a Proven callee")
+  assertEqual(proofHash(resolveProven(untrusted, ownInfo(), importedTrust), "a"), "", "an unproven callee")
+  assertTrue(proofHash(resolveProven(nothing, ownInfo(), importedTrust), "a") != "", "a callee that assumes nothing")
+  assertTrue(
+    proofHash(resolveProven(trusted, ownInfo(), importedTrust), "a") !=
+      proofHash(resolveProven(trusted, ownInfo(), importedTrustChanged), "a"),
+    "the imported callee's hash changed"
+  )
 }
