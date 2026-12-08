@@ -448,6 +448,13 @@ func astCopyCoverage(c: in TirCensus): CopyCoverage {
   for f in c.fallbacks {
     if Str.endsWith(f, ": no TIR body") {
       val name = Str.substring(f, 0, f.length - 13)
+      // A private helper `generic_carry.l` copied into the package under its carried name (`__priv_<Pkg>_<name>__copy`, D215, D273): the
+      // carried instance calls the declaring package's hidden export (D1208), so the copy is dead and has a callee in the build (D1208).
+      if Str.startsWith(name, "__priv_") and Str.endsWith(name, "__copy") {
+        total = total + 1
+        covered = covered + 1
+        continue
+      }
       match Str.indexOf(name, "__") {
         case None -> ()
         case Some(sep) -> if sep > 0 {
