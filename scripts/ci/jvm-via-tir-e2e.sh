@@ -235,6 +235,9 @@ check_fixture selfimpl "3 of 3" '3\n1\n4\n'
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
 # Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
 check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
+# Instances of a generic that is not the first of an overload set, Std.Core's `Option` and `Result` predicates and `unwrapOr`, and
+# `inout` arguments of a method and an `impl` member, and methods overloaded by parameter count (docs/70 phase 4b part 13, D1260).
+check_fixture overloads "14 of 14" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.

@@ -1283,20 +1283,16 @@ func tirEnvOfPackage(
     },
     method = { key: String ->
       match mapGet(funcSigs, key) {
-        case Some(sig) -> if sig.paramModes.count > 0 and anyByRefMode(sig.paramModes) {
-          None
-        } else {
-          Some(
-            value = TirLower.TirCallee(
-              owner = sig.owner,
-              name = sig.jvmMethodName,
-              params = sig.params,
-              ret = sig.ret,
-              isInstance = true,
-              isInterface = sig.isIface
-            )
+        case Some(sig) -> Some(
+          value = TirLower.TirCallee(
+            owner = sig.owner,
+            name = sig.jvmMethodName,
+            params = sig.params,
+            ret = sig.ret,
+            isInstance = true,
+            isInterface = sig.isIface
           )
-        }
+        )
         case None -> None
       }
     },
@@ -1433,16 +1429,6 @@ func drainTirEmitted(
   while pending.helpers.count > 0 {
     pending.helpers.removeAt(pending.helpers.count - 1)
   }
-}
-
-func anyByRefMode(modes: in List[ParamMode]): Bool {
-  for m in modes {
-    match m {
-      case PMIn -> ()
-      case _ -> return true
-    }
-  }
-  false
 }
 
 /// The instance method `m` of the record `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST
