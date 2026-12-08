@@ -37642,7 +37642,8 @@ func distinctLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLo
       fromTok = from,
       tryFromTok = tryTok,
       tryFromRet = tryRet,
-      valueTok = valueTok
+      valueTok = valueTok,
+      isUnsigned = cctx.unsignedDistincts.containsKey(className)
     )
   )
 }

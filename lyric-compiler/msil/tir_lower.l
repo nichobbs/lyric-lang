@@ -138,6 +138,8 @@ pub record TirDistinct {
   tryFromTok: Int
   tryFromRet: MsilType
   valueTok: Int
+  /// The underlying type is `UInt` or `ULong`, held in a signed slot (D1201).
+  isUnsigned: Bool = false
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -1902,10 +1904,96 @@ func lowerCompare(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
   }
 }
 
+/// The scalar kind of the value a distinct or range subtype wraps, from its layout.
+func distinctPrimKind(d: in TirDistinct): Option[TPrimKind] {
+  match d.inner {
+    case MInt -> Some(value = if d.isUnsigned { TPUInt } else { TPInt })
+    case MLong -> Some(value = if d.isUnsigned { TPULong } else { TPLong })
+    case MDouble -> Some(value = TPDouble)
+    case MFloat -> Some(value = TPFloat)
+    case MByte -> Some(value = TPByte)
+    case MString -> Some(value = TPString)
+    case MBool -> Some(value = TPBool)
+    case MChar -> Some(value = TPChar)
+    case _ -> None
+  }
+}
+
+/// The distinct or range subtype `t` as the code generator laid it out, or None for any other type (no failure).
+func distinctOfTy(c: in LCtx, t: in Ty): Option[TirDistinct] {
+  match t {
+    case TNamed(sym, targs) -> if targs.count != 0 {
+      None
+    } else {
+      match nominalClassOf(c.env, sym) {
+        case Some(MClass(cls)) -> c.env.distinct(cls)
+        case _ -> None
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// `v`, a value of a distinct or range subtype with a scalar underlying type, as that scalar: the unwrap (a read of the `value`
+/// field) the AST lowering applies before an operator, `toString` or `println`.  None for any other value.
+func distinctUnwrapped(c: in LCtx, v: in TExpr): Option[(TirDistinct, TExpr)] {
+  val d = match distinctOfTy(c, v.ty) { case Some(d) -> d; case None -> return None }
+  val k = match distinctPrimKind(d) { case Some(k) -> k; case None -> return None }
+  val sym = match v.ty { case TNamed(s, _) -> s; case _ -> return None }
+  Some(
+    value = (d, TExpr(id = v.id, ty = TPrim(kind = k), span = v.span, kind = XConvert(kind = CvUnwrapDistinct(sym), inner = v)))
+  )
+}
+
+/// The tail of a compound assignment whose current value is on the stack: the operand and the arithmetic.  A distinct or range
+/// target unwraps the current value and the operand, and wraps the result through `from` (a range violation panics there).
+func lowerCompoundOperand(c: in LCtx, dist: in Option[TirDistinct], value: in TExpr, ahead: in Int, k: in TPrimKind, iop: in IntrinsicOp): Unit {
+  match dist {
+    case Some(d) -> {
+      emit(c, MLdfld(fieldToken = d.valueTok))
+      match distinctUnwrapped(c, value) {
+        case Some((_, u)) -> lowerExprAhead(c, u, ahead)
+        case None -> {
+          fail(c, "a compound assignment of " + showTy(c, value.ty) + " to a distinct type")
+          return
+        }
+      }
+      lowerArith(c, k, iop)
+      emit(c, MCall(methodToken = d.fromTok))
+    }
+    case None -> {
+      lowerExprAhead(c, value, ahead)
+      lowerArith(c, k, iop)
+    }
+  }
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
     return
+  }
+  // An operator on distinct or range subtypes acts on the underlying values; an arithmetic result is wrapped again through
+  // `from`, which re-checks a range (D1203).
+  match distinctUnwrapped(c, vals[0]) {
+    case Some((d, u0)) -> {
+      match distinctUnwrapped(c, vals[1]) {
+        case Some((_, u1)) -> if tyEq(vals[0].ty, vals[1].ty) {
+          val unwrapped: List[TExpr] = newList()
+          unwrapped.add(u0)
+          unwrapped.add(u1)
+          lowerBinary(c, unwrapped, op, compare)
+          if not compare {
+            emit(c, MCall(methodToken = d.fromTok))
+          }
+        } else {
+          fail(c, "an operator on operands of different types: " + showTy(c, vals[0].ty) + " and " + showTy(c, vals[1].ty))
+        }
+        case None -> fail(c, "an operator on " + showTy(c, vals[0].ty) + " and " + showTy(c, vals[1].ty))
+      }
+      return
+    }
+    case None -> ()
   }
   val isEnum = match vals[0].ty { case TNamed(sym, _) -> isEnumSym(c.env, sym.id); case _ -> false }
   if isEnum and tyEq(vals[0].ty, vals[1].ty) {
@@ -2032,6 +2120,15 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
     fail(c, "a malformed " + name)
     return
   }
+  match distinctUnwrapped(c, vals[0]) {
+    case Some((_, u)) -> {
+      val unwrapped: List[TExpr] = newList()
+      unwrapped.add(u)
+      lowerPrint(c, name, unwrapped)
+      return
+    }
+    case None -> ()
+  }
   val v = vals[0]
   val k = match primOf(c, v.ty, name) { case Some(k) -> k; case None -> return }
   if name == "println" and (k == TPDouble or k == TPFloat or k == TPUInt or k == TPULong) {
@@ -2122,11 +2219,23 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
     }
     case _ -> ()
   }
+  match distinctUnwrapped(c, v) {
+    case Some((_, u)) -> {
+      lowerToString(c, u)
+      return
+    }
+    case None -> ()
+  }
   val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
   lowerExpr(c, v)
   match k {
     case TPString -> ()
+    // A `Byte` is its unsigned value in an `int32`, which renders as the `Int` of the same digits.
     case TPInt -> {
+      emit(c, MBox(typeToken = c.env.tokens.boxInt))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    }
+    case TPByte -> {
       emit(c, MBox(typeToken = c.env.tokens.boxInt))
       emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
     }
@@ -2369,13 +2478,27 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // A `Byte` is the unsigned value in an `int32` on the stack, so widening to `Int` is the value as it is.
   // `UInt.toInt` keeps the 32 bits; `Byte.toUInt` is already zero-extended; `toUInt` on a `UInt` and `toULong` on a `ULong` are the
-  // markers the middle end writes on an unsigned operand: the value as it is (#7812).
-  if (name == "UInt.toInt" or name == "Byte.toUInt" or name == "UInt.toUInt" or name == "ULong.toULong") and vals.count == 1 {
+  // markers the middle end writes on an unsigned operand: the value as it is (#7812).  `ULong.toLong` reaches here only on the unwrap of a
+  // distinct type over `ULong` (a plain `ULong` is the checked block of `Tir.Unsigned`, D278): the 64-bit pattern, as the AST lowering has it.
+  if (name == "UInt.toInt" or name == "Byte.toUInt" or name == "UInt.toUInt" or name == "ULong.toULong" or name == "ULong.toLong") and
+    vals.count == 1 {
     lowerExpr(c, vals[0])
     return
   }
   if name == "Byte.toInt" and vals.count == 1 {
     lowerExpr(c, vals[0])
+    return
+  }
+  // A `UInt` is an `int32` slot holding the unsigned bits: zero-extend it to 64 bits before reading it as a `Long` or a floating
+  // point value, as the AST lowering does (`conv.i8` would sign-extend a value past `Int.MaxValue`).
+  if (name == "UInt.toLong" or name == "UInt.toDouble" or name == "UInt.toFloat") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, MConvU8)
+    if name == "UInt.toDouble" {
+      emit(c, MConvR8)
+    } else if name == "UInt.toFloat" {
+      emit(c, MConvR4)
+    }
     return
   }
   // `s.codeUnitAt(i)`: the raw UTF-16 code unit as an `Int`, surrogates included; `get_Chars` already yields an `int32`.
@@ -3655,6 +3778,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case TPLong -> match from {
           case TPInt -> emit(c, MConvI8)
           case TPChar -> emit(c, MConvI8)
+          case TPByte -> emit(c, MConvU8)
           case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Long")
         }
         case TPDouble -> match from {
@@ -3668,7 +3792,11 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           case TPLong -> emit(c, MConvR4)
           case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Float")
         }
-        case TPInt -> match from { case TPChar -> (); case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int") }
+        case TPInt -> match from {
+          case TPChar -> ()
+          case TPByte -> ()
+          case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Int")
+        }
         // The zero-extending widenings of the unsigned chain `Byte < UInt < ULong` (#7805, #7812): a `UInt` shares `int32` with
         // `Int`, so `conv.i8` would sign-extend it; a `Byte` is already zero-extended in its `int32` slot.
         case TPULong -> match from {
@@ -3685,6 +3813,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "a widening to " + renderTy(e.ty))
       }
     }
+    // The same bits at the other signedness: unsigned values are signed slots (D1201), so it is the identity.
+    case CvReinterpret -> lowerExpr(c, inner)
     // `T.from(x)`: the static factory of the distinct or range type (a range violation throws there).
     case CvWrapDistinct(sym) -> {
       val d = match distinctOfSym(c, sym, "a wrap") { case Some(d) -> d; case None -> return }
@@ -3968,7 +4098,15 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
       emit(c, MStfld(fieldToken = fld.token))
     }
     case _ -> {
-      val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+      val dist = distinctOfTy(c, value.ty)
+      val k = match dist {
+        case Some(d) -> match distinctPrimKind(d) { case Some(k) -> k; case None -> { fail(c, "a compound assignment on " + showTy(c, value.ty)); return } }
+        case None -> match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+      }
+      if isSome(dist) and (k == TPString or k == TPBool or k == TPChar) {
+        fail(c, "a compound assignment on " + showTy(c, value.ty))
+        return
+      }
       match msilTyOf(c.env, value.ty) {
         case Some(t) -> if t != fld.ty { fail(c, "a compound assignment whose type is not the field's"); return }
         case None -> return
@@ -4006,8 +4144,7 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
           return
         }
         case _ -> {
-          lowerExprAhead(c, value, 2)
-          lowerArith(c, k, iop)
+          lowerCompoundOperand(c, dist, value, 2, k, iop)
         }
       }
       emit(c, MStfld(fieldToken = fld.token))
@@ -4077,7 +4214,15 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           storeLocal(c, id)
         }
         case _ -> {
-          val k = match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+          val dist = distinctOfTy(c, place.ty)
+          val k = match dist {
+            case Some(d) -> match distinctPrimKind(d) { case Some(k) -> k; case None -> { fail(c, "a compound assignment on " + showTy(c, place.ty)); return } }
+            case None -> match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+          }
+          if isSome(dist) and (k == TPString or k == TPBool or k == TPChar) {
+            fail(c, "a compound assignment on " + showTy(c, place.ty))
+            return
+          }
           val iop = match op {
             case AkAdd -> IoAdd
             case AkSub -> IoSub
@@ -4099,8 +4244,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             case TPChar -> fail(c, "a compound assignment on Char")
             case _ -> {
               loadLocal(c, id)
-              lowerExprAhead(c, value, 1)
-              lowerArith(c, k, iop)
+              lowerCompoundOperand(c, dist, value, 1, k, iop)
               storeLocal(c, id)
             }
           }
@@ -4195,6 +4339,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       match lit {
         case TLInt(v) -> match t {
           case MInt -> emit(c, MLdcI4(v = v.toInt()))
+          case MByte -> emit(c, MLdcI4(v = v.toInt()))
           case MLong -> emit(c, MLdcI8(v = v))
           case _ -> fail(c, "an integer pattern on " + renderTy(pat.ty))
         }
@@ -4214,26 +4359,37 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
     }
     case TpRange(lo, hi, inclusive) -> {
-      if isUnsignedTy(pat.ty) {
-        fail(c, "a range pattern on " + renderTy(pat.ty))
-        return
-      }
+      val unsigned = isUnsignedTy(pat.ty)
       match t {
         case MInt -> ()
         case MLong -> ()
         case MChar -> ()
+        case MByte -> ()
         case _ -> {
           fail(c, "a range pattern on " + renderTy(pat.ty))
           return
         }
       }
-      // lo <= x
+      // lo <= x; an unsigned subject compares with `clt.un` and `cgt.un` (a `UInt` or `ULong` is a signed slot, D1201).
       emit(c, MLdloc(slot = slot))
       pushRangeEnd(c, lo, t)
-      emit(c, MBrLt(label = onFail))
+      if unsigned {
+        emit(c, MClt_Un)
+        emit(c, MBrTrue(label = onFail))
+      } else {
+        emit(c, MBrLt(label = onFail))
+      }
       emit(c, MLdloc(slot = slot))
       pushRangeEnd(c, hi, t)
-      if inclusive {
+      if unsigned {
+        if inclusive {
+          emit(c, MCgt_Un)
+          emit(c, MBrTrue(label = onFail))
+        } else {
+          emit(c, MClt_Un)
+          emit(c, MBrFalse(label = onFail))
+        }
+      } else if inclusive {
         emit(c, MBrGt(label = onFail))
       } else {
         emit(c, MBrGe(label = onFail))
@@ -4498,6 +4654,7 @@ func lowerForRange(
   body: in TExpr,
 ): Unit {
   val ty = match exprMsil(c, lo) { case Some(t) -> t; case None -> return }
+  // The checker gives a `for` over a range of `UInt` or `ULong` no type (I0002), so none reaches here.
   if isUnsignedTy(lo.ty) {
     fail(c, "a for loop over a range of " + renderTy(lo.ty))
     return

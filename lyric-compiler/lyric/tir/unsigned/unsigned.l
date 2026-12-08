@@ -154,13 +154,27 @@ func lowerConversion(c: in UCtx, e: in TExpr, method: in String, recv: in TExpr)
   TExpr(id = e.id, ty = e.ty, span = sp, kind = XBlock(stmts = stmts, tail = Some(value = pick)))
 }
 
+/// Whether `e` is the unwrap of a distinct or range type to its underlying value.
+func isDistinctUnwrap(e: in TExpr): Bool {
+  match e.kind {
+    case XConvert(CvUnwrapDistinct(_), _) -> true
+    case _ -> false
+  }
+}
+
 func unsignedPost(c: in UCtx, e: in TExpr): TExpr {
   match e.kind {
     case XCall(callee, args) -> match callee {
       case Intrinsic(op) -> match op {
         case IoBuiltin(name) -> if isUnsignedConversion(name) and args.count == 1 {
           match args[0] {
-            case TArgIn(recv) -> lowerConversion(c, e, name.substring(6, name.length - 6), recv)
+            case TArgIn(recv) -> if name == "ULong.toLong" and isDistinctUnwrap(recv) {
+              // `toLong` on a distinct or range type over `ULong` reads the 64-bit pattern, as the AST lowering has it
+              // (`unsigned_literal_max_self_test`: `HighHalf.from(2^64-1).toLong()` is `-1`); only a plain `ULong` is checked (D278).
+              e
+            } else {
+              lowerConversion(c, e, name.substring(6, name.length - 6), recv)
+            }
             case _ -> e
           }
         } else {
