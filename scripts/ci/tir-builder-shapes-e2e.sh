@@ -2563,7 +2563,9 @@ func main(): Int {
   b.n - 5
 }
 LYRIC
-  for target in dotnet native; do
+  # The native cases of this fixture are in native-via-tir-e2e.sh: this script runs in the census job, which has no native toolchain.
+  targets="dotnet"
+  for target in $targets; do
     if [ "$want" = ok ] && [ "$target" = dotnet ]; then
       (cd "$WORK/geninvproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/geninv_census.log" 2>&1)
     fi

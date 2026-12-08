@@ -1258,4 +1258,66 @@ grep -q '^native via-TIR: 9 of 9 functions lowered from TIR' "$work/aa_census.tx
 # Integer overflow (D163): the checks the elaborator would have rewritten into the AST.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-overflow-e2e.sh
 
+# A carried generic over a generic invariant type (D1239): a library `Box[U]` with an invariant and `make[T]`, called from another package.
+# The satisfied call runs and the violated one panics with the AST path's text; the dotnet cases are in tir-builder-shapes-e2e.sh, which the
+# census job runs without a native toolchain.
+gi="$work/geninv"
+mkdir -p "$gi/src/lib" "$gi/src/app"
+cat > "$gi/lyric.toml" <<'TOML'
+[package]
+name = "GenInvShapes"
+version = "0.1.0"
+
+[project]
+name = "GenInvShapes"
+output = "single"
+output_assembly = "GenInvShapes.dll"
+
+[project.packages]
+"GenInvShapes.Lib" = "src/lib"
+"GenInvShapes.App" = "src/app"
+TOML
+cat > "$gi/src/lib/lib.l" <<'LYRIC'
+package GenInvShapes.Lib
+
+pub record Box[U] {
+  v: U
+  n: Int
+  invariant: n >= 0
+}
+
+pub func make[T](v: in T, n: in Int): Box[T] {
+  Box(v = v, n = n)
+}
+LYRIC
+for want in ok bad; do
+  n=5
+  if [ "$want" = bad ]; then n=-1; fi
+  cat > "$gi/src/app/app.l" <<LYRIC
+package GenInvShapes.App
+
+import GenInvShapes.Lib
+
+func main(): Int {
+  val b = make(1, $n)
+  b.n - 5
+}
+LYRIC
+  "$lyric_bin" build --manifest "$gi/lyric.toml" --target native --via-tir -o "$work/gi_$want" 2> "$work/gi_${want}_census.txt" >/dev/null
+  set +e
+  "$work/gi_$want" > "$work/gi_$want.out" 2> "$work/gi_$want.err"
+  rc=$?
+  set -e
+  if [ "$want" = ok ]; then
+    [ "$rc" -eq 0 ] || { echo "::error::the satisfied generic invariant call did not exit 0"; cat "$work/gi_ok.err"; exit 1; }
+  else
+    grep -q 'InvariantViolated: GenInvShapes.Lib.Box invariant n >= 0' "$work/gi_bad.err" || {
+      echo "::error::the violated generic invariant did not panic with the invariant message"
+      cat "$work/gi_bad.err"
+      exit 1
+    }
+  fi
+done
+echo "generic invariant type through a carried generic: ok"
+
 echo "native-via-tir-e2e: ok"
