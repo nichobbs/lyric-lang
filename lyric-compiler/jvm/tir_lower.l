@@ -6945,11 +6945,13 @@ func lowerInterfaceCall(
       return
     }
   }
-  if c.env.dupMethods.containsKey(m.pkg + "::" + m.owner + "::" + m.name) {
+  val dupKey = m.pkg + "::" + m.owner + "::" + m.name
+  val overloaded = c.env.dupMethods.containsKey(dupKey)
+  if overloaded and c.env.dupMethods.containsKey(dupKey + "/" + toString(m.arity)) {
     fail(c, "an overloaded interface method")
     return
   }
-  val cl = match c.env.lookups.method(cls + "#" + m.name) {
+  val cl = match c.env.lookups.method(cls + "#" + m.name + (if overloaded { "/" + toString(m.arity - 1) } else { "" })) {
     case Some(cl) -> cl
     case None -> {
       fail(c, "an interface method the code generator does not know: " + cls + "#" + m.name)
@@ -6962,6 +6964,7 @@ func lowerInterfaceCall(
   }
   var ai = 0
   var slots = 1
+  val backs: List[ElemStoreBack] = newList()
   for a in args {
     match a {
       case TArgIn(v) -> {
@@ -6977,12 +6980,38 @@ func lowerInterfaceCall(
           emit(c, LCheckcast(className = cls))
         }
       }
-      case _ -> fail(c, "an out or inout argument")
+      // A place passed by reference is one object, whatever its type.
+      case TArgOut(pl) -> if ai > 0 {
+        lowerPlaceRef(c, pl, cl.params[ai - 1], backs)
+        slots = slots + 1
+      } else {
+        fail(c, "an out or inout receiver")
+      }
+      case TArgInout(pl) -> if ai > 0 {
+        lowerPlaceRef(c, pl, cl.params[ai - 1], backs)
+        slots = slots + 1
+      } else {
+        fail(c, "an out or inout receiver")
+      }
     }
     ai = ai + 1
   }
   emit(c, LInvokeinterface(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret, argCount = slots))
   adaptCallResult(c, e, cl.ret)
+  if backs.count > 0 {
+    match exprJvmTy(c, e) {
+      case Some(rt) -> match rt {
+        case JVoid -> emitElemStoreBacks(c, backs)
+        case _ -> {
+          val keep = allocTemp(c, rt)
+          emitStore(c, keep, rt)
+          emitElemStoreBacks(c, backs)
+          emitLoad(c, keep, rt)
+        }
+      }
+      case None -> fail(c, "a result of type " + showTy(c.env, e.ty) + " of a call with element places")
+    }
+  }
 }
 
 /// The class and fields of the record a value of type `t` is an instance of, when it is a record of the unit the code
