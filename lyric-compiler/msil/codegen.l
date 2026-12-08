@@ -37722,11 +37722,13 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
         if re.sig.isStatic or re.sig.genericArity > 0 {
           return None
         }
-        match q.recvTy {
-          case Some(rt) -> if isValueTypeReceiverMsil(rt) { return None }
+        // A value-type receiver is passed by address and the method is called with `call` (the lowering stores the receiver in a
+        // temporary and takes its address, D1259).
+        val valueRecv = match q.recvTy {
+          case Some(rt) -> isValueTypeReceiverMsil(rt)
           case None -> return None
         }
-        planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, false)
+        planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, valueRecv)
       }
     }
   }
@@ -38310,6 +38312,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           stringTrim = cctx.tokStringTrim,
           stringTrimStart = cctx.tokStringTrimStart,
           stringTrimEnd = cctx.tokStringTrimEnd,
+          stringNormalize = cctx.tokStringNormalize,
+          stringIsNormalized = cctx.tokStringIsNormalized,
           stringToLower = cctx.tokStringToLower,
           stringToUpper = cctx.tokStringToUpper,
           elemInt = 0x01000000 + cctx.trInt32,
@@ -38385,6 +38389,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         distinct = distinctResolverMsil(cctx),
         wireMember = wireMemberResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
+        externAliases = cctx.externTypeNames,
         externOf = { id: Int ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
