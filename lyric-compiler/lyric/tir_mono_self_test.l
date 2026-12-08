@@ -1376,3 +1376,16 @@ test "a release build keeps the public requires of a carried generic and drops i
     case None -> assertTrue(false, "the instance of pick")
   }
 }
+
+test "a carried body that calls a hidden non-generic function leaves the verifier its declaration (D1237)" {
+  val both = libAndAppOf(
+    "package Lib\n\nfunc hiddenAdd(n: in Int): Int {\n  n + 100\n}\n\npub func viaHidden[T](x: in T): Int {\n  hiddenAdd(1)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  viaHidden(\"a\")\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
