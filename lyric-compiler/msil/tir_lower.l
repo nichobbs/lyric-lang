@@ -5859,6 +5859,41 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       emit(c, MLabel(id = okL))
       c.dead[0] = false
     }
+    // `@NAME`: the compile-time constant read as a literal (an inlined value) or a static field, compared as a literal pattern is.
+    case TpConst(sym) -> match c.env.externOf(sym.id) {
+      case ExGlobal(v, inl, tok, ty) -> {
+        if ty != t {
+          fail(c, "a constant pattern whose type is not the scrutinee's")
+          return
+        }
+        emit(c, MLdloc(slot = slot))
+        if inl {
+          match t {
+            case MInt -> emit(c, MLdcI4(v = v))
+            case MChar -> emit(c, MLdcI4(v = v))
+            case MBool -> emit(c, MLdcI4(v = v))
+            case MByte -> emit(c, MLdcI4(v = v))
+            case MLong -> emit(c, MLdcI8(v = v.toLong()))
+            case _ -> {
+              fail(c, "a constant pattern on " + renderTy(pat.ty))
+              return
+            }
+          }
+        } else {
+          emit(c, MLdsfld(fieldToken = tok))
+        }
+        match t {
+          case MString -> {
+            emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+            emit(c, MBrFalse(label = onFail))
+          }
+          case MDouble -> fail(c, "a float pattern")
+          case MFloat -> fail(c, "a float pattern")
+          case _ -> emit(c, MBrNe(label = onFail))
+        }
+      }
+      case _ -> fail(c, "a constant pattern the code generator does not know: " + keyOfSym(c, sym))
+    }
     case _ -> fail(c, "a pattern of this kind")
   }
 }
