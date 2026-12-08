@@ -1301,7 +1301,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         Some(value = objectJvm())
       }
       case None -> match unionBaseOf(env, sym) {
-        case Some(base) -> if args.count == 0 {
+        case Some(base) -> if onlyLenArgs(args) {
           Some(value = JRef(className = base))
         } else {
           Some(value = objectJvm())
@@ -1314,7 +1314,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
             } else {
               Some(value = objectJvm())
             }
-            case None -> if args.count == 0 {
+            case None -> if onlyLenArgs(args) {
               match opaqueClassOf(env, sym) {
                 case Some(cls) -> Some(value = JRef(className = cls))
                 case None -> match distinctRepOf(env, sym) {
@@ -4415,6 +4415,39 @@ func lowerArrayZero(c: in LCtx, t: in Ty): Unit {
         emit(c, LIconst(v = n))
         emitNewPrimArray(c, el)
       }
+      // An array of arrays is a list of zero rows, each the zero of the row type.
+      case (ALKnown(n), None) -> match t {
+        case TArray(_, TArray(rowLen, rowEl)) -> {
+          val listTy = JRef(className = "java/util/ArrayList")
+          val dst = allocTemp(c, listTy)
+          val idx = allocTemp(c, JInt)
+          emit(c, LNew(className = "java/util/ArrayList"))
+          emit(c, LDup)
+          emit(c, LIconst(v = n))
+          emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+          emitStore(c, dst, listTy)
+          emit(c, LIconst(v = 0))
+          emitStore(c, idx, JInt)
+          val top = freshLabel(c)
+          val done = freshLabel(c)
+          emit(c, LLabel(name = top))
+          emitLoad(c, idx, JInt)
+          emit(c, LIconst(v = n))
+          emit(c, LIfIcmpge(label = done))
+          emitLoad(c, dst, listTy)
+          lowerArrayZero(c, TArray(len = rowLen, element = rowEl))
+          listCall(c, "add", [objectJvm()], JBoolean)
+          emit(c, LPop)
+          emitLoad(c, idx, JInt)
+          emit(c, LIconst(v = 1))
+          emit(c, LIadd)
+          emitStore(c, idx, JInt)
+          emit(c, LGoto(label = top))
+          emit(c, LLabel(name = done))
+          emitLoad(c, dst, listTy)
+        }
+        case _ -> fail(c, "a zero value of " + showTy(c.env, t))
+      }
       case _ -> fail(c, "a zero value of " + showTy(c.env, t))
     }
     case _ -> fail(c, "a zero value of " + showTy(c.env, t))
@@ -4787,7 +4820,14 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     match primArrayElemOf(vals[0].ty) {
       case Some(el) -> emitBoxHostArray(c, el)
       case None -> match listElemOf(vals[0].ty) {
-        case Some(_) -> listCall(c, "toArray", newList(), objectArrayJvm())
+        case Some(elem) -> {
+          // The slice owns its elements: a row that is an array is copied, then the list's elements are moved into the slice.
+          match elem {
+            case TArray(_, _) -> emitArrayCopyOnStack(c, vals[0].ty)
+            case _ -> ()
+          }
+          listCall(c, "toArray", newList(), objectArrayJvm())
+        }
         case None -> fail(c, "a toSlice of " + showTy(c.env, vals[0].ty))
       }
     }
@@ -7088,7 +7128,7 @@ func opaqueOf(c: in LCtx, t: in Ty): Option[RecInfo] {
         }
         match c.env.lookups.layout(cls) {
           case None -> None
-          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = args.count > 0))
+          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = not onlyLenArgs(args)))
         }
       }
     }
