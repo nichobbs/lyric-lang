@@ -2561,7 +2561,13 @@ func main(): Int {
   b.n - 5
 }
 LYRIC
-  for target in dotnet native; do
+  # The native build needs the runtime library and clang, which the census job that runs this script has not got; the
+  # native-via-tir jobs, which have, build lyric_rt.a, so run it wherever it exists.
+  targets="dotnet"
+  if [ -n "${LYRIC_RT_PATH:-}" ] || [ -f "$REPO_ROOT/lyric-rt/build/lyric_rt.a" ]; then
+    targets="dotnet native"
+  fi
+  for target in $targets; do
     if [ "$want" = ok ] && [ "$target" = dotnet ]; then
       (cd "$WORK/geninvproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/geninv_census.log" 2>&1)
     fi
