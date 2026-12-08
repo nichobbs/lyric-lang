@@ -1322,6 +1322,13 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     return Some(value = listJvm())
   }
   match t {
+    case TNamed(sym, args) -> match valueClassOf(env, sym, args) {
+      case Some(vcls) -> return Some(value = JRef(className = vcls))
+      case None -> ()
+    }
+    case _ -> ()
+  }
+  match t {
     // D1022: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
     case TParam(_, index) -> if index >= 0 { Some(value = objectJvm()) } else { None }
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
@@ -1415,6 +1422,20 @@ func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
 }
 
 /// Whether `t` is applied to a value argument (`Ring[3]`).
+/// The class of a protected type applied to one value argument (`Ring[3]`): the AST lowering emits one class per value, `Ring__V3`.
+func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[String] {
+  if args.count != 1 or isDeclaredRecord(env, sym) {
+    return None
+  }
+  match args[0] {
+    case TLen(n) -> match recordClassOf(env, sym) {
+      case Some(cls) -> Some(value = cls + "__V" + toString(n))
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
 /// Whether `sym` is a record declared in a package of the build, as opposed to a protected or opaque type, a class per value on the AST path.
 func isDeclaredRecord(env: in TirLowerEnv, sym: in SymbolId): Bool {
   match mapGet(env.entries, sym.id) {
@@ -6831,6 +6852,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             return
           }
           var ai = 0
+          // A protected type over a value is a class per value (`Ring__V3`), its methods those of the generic's name.
+          var callOwner = cl.owner
           val backs: List[ElemStoreBack] = newList()
           val pins: List[Int] = newList()
           for a in args {
@@ -6851,7 +6874,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                   // an interface goes through `Callee.Interface`, so no receiver is coerced here.  A receiver of another class
                   // (a generic record's, which is `Object`) is a fallback until the erasure pass covers it.
                   match recordOf(c, v.ty, "a receiver") {
-                    case Some(info) -> if info.cls != cl.owner {
+                    case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
+                      callOwner = info.cls
+                    } else if info.cls != cl.owner {
                       fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
                     } else if info.applied {
                       // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
@@ -6880,7 +6905,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             ai = ai + 1
           }
           if cl.isInstance {
-            emit(c, LInvokevirtual(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+            emit(c, LInvokevirtual(owner = callOwner, name = cl.name, params = cl.params, ret = cl.ret))
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
@@ -7166,19 +7191,24 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
         fail(c, what + " of " + showTy(c.env, t))
         None
       }
-      case Some(cls) -> match c.env.lookups.layout(cls) {
-        case None -> {
-          fail(c, what + " of " + cls + ", which has no layout")
-          None
-        }
-        case Some(fields) -> Some(
-          value = RecInfo(
-            cls = cls,
-            fields = fields,
-            applied = args.count > 0 and
-              not (onlyLenArgs(args) and isDeclaredRecord(c.env, sym))
+      case Some(rcls) -> {
+        // A protected type over a value is its own class per value (`Ring__V3`).
+        val vcls = valueClassOf(c.env, sym, args)
+        val cls = match vcls { case Some(v) -> v; case None -> rcls }
+        match c.env.lookups.layout(cls) {
+          case None -> {
+            fail(c, what + " of " + cls + ", which has no layout")
+            None
+          }
+          case Some(fields) -> Some(
+            value = RecInfo(
+              cls = cls,
+              fields = fields,
+              applied = args.count > 0 and not isSome(vcls) and
+                not (onlyLenArgs(args) and isDeclaredRecord(c.env, sym))
+            )
           )
-        )
+        }
       }
     }
     case _ -> {
