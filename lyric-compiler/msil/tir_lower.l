@@ -4310,16 +4310,9 @@ func emitArrayIndexCheck(c: in LCtx, n: in Int): Unit {
   c.dead[0] = false
 }
 
-/// An element a shallow copy of the list is a copy of: a scalar, `Char`, `Byte` or `String` has no identity.
-func isImmutableElem(el: in MsilType): Bool {
-  match el {
-    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte | MString -> true
-    case _ -> false
-  }
-}
-
-/// `XArrayCopy`: a new list with the elements of `inner` (`GetRange(0, Count)`), for an element with no identity.  An array of
-/// arrays or of records needs the AST lowering's element-wise loop, which cannot run with operands pending.
+/// `XArrayCopy`: a new list with the elements of `inner`.  The AST lowering adds each element to a fresh list, copying an element
+/// that is itself an array and sharing any other (a record keeps its identity), which `GetRange(0, Count)` does for every element
+/// that is not an array.  An array of arrays is a later slice (docs/70 phase 4c part 12).
 func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
   val el = match listElemTy(c.env, inner.ty) {
     case Some(el) -> el
@@ -4328,9 +4321,12 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
       return
     }
   }
-  if not isImmutableElem(el) {
-    fail(c, "a copy of an array of " + msilTypeKey(el))
-    return
+  match inner.ty {
+    case TArray(_, TArray(_, _)) -> {
+      fail(c, "a copy of an array of arrays")
+      return
+    }
+    case _ -> ()
   }
   val t = newLocal(c, MConcreteList(elemTy = el))
   lowerExpr(c, inner)
@@ -4342,8 +4338,13 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
   emit(c, MListOp(op = LoGetRange, elemTy = el))
 }
 
-/// The zero of a scalar element: `0`, `0.0`, `false`, `'\0'`.
-func emitZeroElem(c: in LCtx, el: in MsilType): Bool {
+/// The zero of the scalar element type `ty` (`el` its MSIL type) on the stack: `0`, `0.0`, `false`, `'\0'`.  An enum (its first
+/// case), a distinct type or a record element is a later slice and reports false.
+func emitZeroElem(c: in LCtx, ty: in Ty, el: in MsilType): Bool {
+  match ty {
+    case TPrim(_) -> ()
+    case _ -> return false
+  }
   match el {
     case MInt | MBool | MChar | MByte -> emit(c, MLdcI4(v = 0))
     case MLong -> emit(c, MLdcI8(v = 0))
@@ -4354,11 +4355,19 @@ func emitZeroElem(c: in LCtx, el: in MsilType): Bool {
   true
 }
 
-/// `XZeroValue` of `array[N, T]`: a list of `N` zeros, one `Add` each (a small array: `N` is bounded so the code stays small).
+/// `XZeroValue` of `array[N, T]` for a scalar or enum `T`: a list of `N` zeros, filled by a loop (`N` any length), the way the AST
+/// lowering fills it.  The loop's operands are locals, so the evaluation stack is the one the expression had.
 func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   val n = match arrayLenOf(ty) {
     case Some(n) -> n
     case None -> {
+      fail(c, "the zero value of " + showTy(c, ty))
+      return
+    }
+  }
+  val elTy = match ty {
+    case TArray(_, t) -> t
+    case _ -> {
       fail(c, "the zero value of " + showTy(c, ty))
       return
     }
@@ -4370,21 +4379,31 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
       return
     }
   }
-  if n > 64 {
-    fail(c, "the zero value of an array of " + toString(n) + " elements")
+  val lst = newLocal(c, MConcreteList(elemTy = el))
+  val i = newLocal(c, MInt)
+  val loopL = freshLabel(c)
+  val doneL = freshLabel(c)
+  emit(c, MListOp(op = LoCtor, elemTy = el))
+  emit(c, MStloc(slot = lst))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = i))
+  emit(c, MLabel(id = loopL))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = n))
+  emit(c, MBrGe(label = doneL))
+  emit(c, MLdloc(slot = lst))
+  if not emitZeroElem(c, elTy, el) {
+    fail(c, "the zero value of an array of " + showTy(c, elTy))
     return
   }
-  emit(c, MListOp(op = LoCtor, elemTy = el))
-  var i = 0
-  while i < n {
-    emit(c, MDup)
-    if not emitZeroElem(c, el) {
-      fail(c, "the zero value of an array of " + msilTypeKey(el))
-      return
-    }
-    emit(c, MListOp(op = LoAdd, elemTy = el))
-    i = i + 1
-  }
+  emit(c, MListOp(op = LoAdd, elemTy = el))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = i))
+  emit(c, MBr(label = loopL))
+  emit(c, MLabel(id = doneL))
+  emit(c, MLdloc(slot = lst))
 }
 
 /// `list[i] = v` and `map[k] = v`: `set_Item`, as the AST lowering's index assignment does.
