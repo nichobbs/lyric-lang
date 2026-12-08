@@ -369,3 +369,5 @@ check_fixture nested_arrays "3 of 3" '0 9\n5 14\n4 8\n0 false\n2\nexit 0\n'
 
 # `buffer[T]` as the copy-on-write handle (D1243, docs/67 section 4.4): element reads and writes, copies, `for`, `inout` and `Std.Buffer`.
 check_fixture buffers "CENSUS" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\nexit 0\n'
+# Equality of arrays of strings, unions and arrays (D1244).
+check_fixture array_eq "CENSUS" 'true false\nfalse true\ntrue false\nexit 0\n'

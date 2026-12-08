@@ -4489,28 +4489,59 @@ func arrayIndexWide(t: in Ty): Option[Bool] {
   }
 }
 
-/// `a == b` (`negate` false) or `a != b` of two arrays of `N` scalar elements: a loop over the positions, the operands in locals.
+/// `a == b` (`negate` false) or `a != b` of two arrays of `N` elements.
 func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
-  val n = match arrayLenOf(vals[0].ty) {
+  lowerExpr(c, vals[0])
+  lowerExprAhead(c, vals[1], 1)
+  if not emitArrayEqOnStack(c, vals[0].ty) {
+    return
+  }
+  if negate {
+    emit(c, MLdcI4(v = 1))
+    emit(c, MXor)
+  }
+}
+
+/// The two `List<el>` of an array type `ty` on the stack replaced by whether their elements are pairwise equal: a loop over the
+/// positions, the operands in locals.  Scalars compare by `ceq` (floating point structurally: a NaN equals a NaN, and zero equals
+/// negative zero, as `==` on a tuple does), a `String` and a union by `Object.Equals`, an array by this loop in turn.  False (after a
+/// counted failure) for an element of any other kind.
+func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
+  val n = match arrayLenOf(ty) {
     case Some(n) -> n
     case None -> {
       fail(c, "an equality of arrays whose length the type does not fix")
-      return
+      return false
     }
   }
-  val el = match listElemTy(c.env, vals[0].ty) {
+  val el = match listElemTy(c.env, ty) {
     case Some(el) -> el
     case None -> {
-      fail(c, "an equality of " + showTy(c, vals[0].ty))
-      return
+      fail(c, "an equality of " + showTy(c, ty))
+      return false
     }
   }
-  match el {
-    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte -> ()
-    case _ -> {
-      fail(c, "an equality of arrays of " + msilTypeKey(el))
-      return
+  val elTy = match ty {
+    case TArray(_, t) -> t
+    case _ -> ty
+  }
+  // How an element pair on the stack is compared: 0 scalar, 1 `Object.Equals`, 2 a nested array.
+  val kind = match el {
+    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte -> 0
+    case MString -> 1
+    case MConcreteList(_) -> match elTy {
+      case TArray(_, _) -> 2
+      case _ -> -1
     }
+    case MClass(_) -> match elTy {
+      case TNamed(sym, targs) -> if targs.count == 0 and isSome(unionClassOf(c.env, sym.id)) { 1 } else { -1 }
+      case _ -> -1
+    }
+    case _ -> -1
+  }
+  if kind < 0 {
+    fail(c, "an equality of arrays of " + msilTypeKey(el))
+    return false
   }
   val a = newLocal(c, MConcreteList(elemTy = el))
   val b = newLocal(c, MConcreteList(elemTy = el))
@@ -4519,10 +4550,8 @@ func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   val trueL = freshLabel(c)
   val falseL = freshLabel(c)
   val endL = freshLabel(c)
-  lowerExpr(c, vals[0])
-  emit(c, MStloc(slot = a))
-  lowerExpr(c, vals[1])
   emit(c, MStloc(slot = b))
+  emit(c, MStloc(slot = a))
   emit(c, MLdcI4(v = 0))
   emit(c, MStloc(slot = i))
   emit(c, MLabel(id = loopL))
@@ -4535,31 +4564,41 @@ func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   emit(c, MLdloc(slot = b))
   emit(c, MLdloc(slot = i))
   emit(c, MListOp(op = LoGetItem, elemTy = el))
-  match el {
-    // Aggregates compare floating-point elements structurally: a NaN equals a NaN, and zero equals negative zero (as `==` on a tuple does).
-    case MDouble | MFloat -> {
-      val x = newLocal(c, el)
-      val y = newLocal(c, el)
-      val sameL = freshLabel(c)
-      emit(c, MStloc(slot = y))
-      emit(c, MStloc(slot = x))
-      emit(c, MLdloc(slot = x))
-      emit(c, MLdloc(slot = y))
-      emit(c, MCeq)
-      emit(c, MBrTrue(label = sameL))
-      emit(c, MLdloc(slot = x))
-      emit(c, MLdloc(slot = x))
-      emit(c, MCeq)
-      emit(c, MBrTrue(label = falseL))
-      emit(c, MLdloc(slot = y))
-      emit(c, MLdloc(slot = y))
-      emit(c, MCeq)
-      emit(c, MBrTrue(label = falseL))
-      emit(c, MLabel(id = sameL))
+  if kind == 2 {
+    if not emitArrayEqOnStack(c, elTy) {
+      return false
     }
-    case _ -> {
-      emit(c, MCeq)
-      emit(c, MBrFalse(label = falseL))
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 1 {
+    emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    emit(c, MBrFalse(label = falseL))
+  } else {
+    match el {
+      // Aggregates compare floating-point elements structurally: a NaN equals a NaN, and zero equals negative zero (as `==` on a tuple does).
+      case MDouble | MFloat -> {
+        val x = newLocal(c, el)
+        val y = newLocal(c, el)
+        val sameL = freshLabel(c)
+        emit(c, MStloc(slot = y))
+        emit(c, MStloc(slot = x))
+        emit(c, MLdloc(slot = x))
+        emit(c, MLdloc(slot = y))
+        emit(c, MCeq)
+        emit(c, MBrTrue(label = sameL))
+        emit(c, MLdloc(slot = x))
+        emit(c, MLdloc(slot = x))
+        emit(c, MCeq)
+        emit(c, MBrTrue(label = falseL))
+        emit(c, MLdloc(slot = y))
+        emit(c, MLdloc(slot = y))
+        emit(c, MCeq)
+        emit(c, MBrTrue(label = falseL))
+        emit(c, MLabel(id = sameL))
+      }
+      case _ -> {
+        emit(c, MCeq)
+        emit(c, MBrFalse(label = falseL))
+      }
     }
   }
   emit(c, MLdloc(slot = i))
@@ -4568,12 +4607,13 @@ func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   emit(c, MStloc(slot = i))
   emit(c, MBr(label = loopL))
   emit(c, MLabel(id = trueL))
-  emit(c, MLdcI4(v = if negate { 0 } else { 1 }))
+  emit(c, MLdcI4(v = 1))
   emit(c, MBr(label = endL))
   emit(c, MLabel(id = falseL))
-  emit(c, MLdcI4(v = if negate { 1 } else { 0 }))
+  emit(c, MLdcI4(v = 0))
   emit(c, MLabel(id = endL))
   c.dead[0] = false
+  true
 }
 
 /// The `List<el>` on the stack replaced by a copy of it as an array of type `ty` is copied: an element that is itself an array is
