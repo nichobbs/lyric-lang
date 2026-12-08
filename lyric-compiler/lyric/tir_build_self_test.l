@@ -5121,6 +5121,60 @@ test "a comparison of a range subtype's toLong() with an Int literal has Long op
   assertEqual(tys[1], "Long", "and the literal is widened to match")
 }
 
+test "a function records whether it declares annotations, the input of the hidden-export rule (D1233)" {
+  val pb = packageOf(
+    "package App\n\nfunc plain(n: in Int): Int {\n  n\n}\n\n@pure\nfunc marked(n: in Int): Int {\n  n\n}\n\npub func shown(n: in Int): Int {\n  n\n}\n"
+  )
+  assertEqualInt(pb.pkg.funcs.count, 3, "three functions")
+  var annotated = 0
+  var public = 0
+  for f in pb.pkg.funcs {
+    if f.annotated {
+      annotated = annotated + 1
+    }
+    if f.isPublic {
+      public = public + 1
+    }
+  }
+  assertEqualInt(annotated, 1, "exactly the `@pure` function is annotated")
+  assertEqualInt(public, 1, "exactly the `pub` function is public")
+}
+
+func countArrayCopies(b: in TExpr): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> match e.kind { case XArrayCopy(_) -> n.add(1); case _ -> () }; e },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+  n.count
+}
+
+test "a value-generic array local and its returned read are copies, so an instance cannot write into its caller's array (D1231)" {
+  val st = buildFirstFn(
+    "package App\nfunc doubledOf[N: Nat](a: in array[N, Int]): array[N, Int] {\n  var r = a\n  for i in 0 ..< N {\n    r[i] = a[i] * 2\n  }\n  r\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertEqualInt(
+      countArrayCopies(b),
+      2,
+      "`var r = a` and the returned `r` copy, as the AST path's do"
+    )
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a value-generic array read that is only indexed is not a copy (D1231)" {
+  val st = buildFirstFn("package App\nfunc first[N: Nat](a: in array[N, Int]): Int {\n  a[0]\n}\n")
+  match st.body {
+    case Some(b) -> assertEqualInt(countArrayCopies(b), 0, "an index receiver is inspected, not stored")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
 test "a bound call of an interface method that takes and returns Self builds and verifies (D1230)" {
   val c = censusOf(
     "package App\ninterface Pick {\n  func pk(self: in Self, other: in Self, c: in Bool): Self\n}\nrecord Acc {\n  n: Int\n}\nimpl Pick for Acc {\n  func pk(self: in Self, other: in Self, c: in Bool): Self {\n    if c { self } else { Acc(n = other.n + self.n) }\n  }\n}\nfunc viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)\n"

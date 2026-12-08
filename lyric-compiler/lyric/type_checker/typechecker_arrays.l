@@ -145,7 +145,14 @@ func addArrayCopySite(tbl: in SymbolTable, e: in Expr, t: in Type): Unit {
     case Some(s) -> s
     // A value-generic length: the copy is recorded when the specialisation
     // that binds it is checked.
-    case None -> if inValueGenericBody(tbl) { return } else { poisonedArraySite(e.span) }
+    case None -> if inValueGenericBody(tbl) {
+      if not tbl.arrayCopyGenericSites.containsKey(key) {
+        tbl.arrayCopyGenericSites.add(key, true)
+      }
+      return
+    } else {
+      poisonedArraySite(e.span)
+    }
   }
   tbl.arrayCopySites.add(key, site)
 }
@@ -211,6 +218,9 @@ pub func exemptArrayCopy(tbl: in SymbolTable, e: in Expr): Unit {
   }
   if tbl.arrayCopySites.containsKey(key) {
     tbl.arrayCopySites.remove(key)
+  }
+  if tbl.arrayCopyGenericSites.containsKey(key) {
+    tbl.arrayCopyGenericSites.remove(key)
   }
   match e.kind {
     case EParen(inner) -> exemptArrayCopy(tbl, inner)

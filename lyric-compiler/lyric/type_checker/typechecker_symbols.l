@@ -1000,6 +1000,10 @@ pub record SymbolTable {
   /// kept apart from `arrayCopySites` because an expression the checker
   /// infers again (a scratch inference of a receiver) is recorded again.
   arrayCopyExempt: Map[String, Bool]
+  /// The place reads of array type in a value-generic body whose length is the unresolved `N`, by span: copy sites the AST
+  /// path records again when it checks the specialisation that binds `N`, which the typed IR builds from the generic body
+  /// itself and so needs at the generic span.  Removed like `arrayCopySites` when no consumer stores the read.
+  arrayCopyGenericSites: Map[String, Bool]
   /// The resolved length of each `array[N, T]` type expression of the file
   /// whose `N` is a constant or an expression rather than a literal, keyed by
   /// `recordCopySiteKey` of the type expression; the pipeline rewrites each to
@@ -1372,6 +1376,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     arrayForSites = newMap(),
     arrayCopySites = newMap(),
     arrayCopyExempt = newMap(),
+    arrayCopyGenericSites = newMap(),
     arrayTypeLens = newMap(),
     arrayLenPkg = newList(),
     markCharOperands = newList(),

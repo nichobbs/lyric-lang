@@ -3483,7 +3483,8 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
   stampErrorPositions(env, errorsBefore, e.span)
   match built {
     case Some(t) -> {
-      if env.ctx.tbl.arrayCopySites.containsKey(recordCopySiteKey(e.span)) {
+      val copyKey = recordCopySiteKey(e.span)
+      if env.ctx.tbl.arrayCopySites.containsKey(copyKey) or env.ctx.tbl.arrayCopyGenericSites.containsKey(copyKey) {
         match t.ty {
           case TArray(_, _) -> return Some(value = TExpr(id = freshNodeId(env), ty = t.ty, span = t.span, kind = XArrayCopy(inner = t)))
           case _ -> ()
@@ -5577,6 +5578,7 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           postcondTexts = c.postTexts,
           isPublic = env.memberPublic.count > 0 or
             (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
+          annotated = fn.annotations.count > 0,
           invariants = c.invs,
           invariantTexts = c.invTexts,
           requiresPublic = env.memberPublic.count > 0 or env.memberTypePublic.count > 0 or

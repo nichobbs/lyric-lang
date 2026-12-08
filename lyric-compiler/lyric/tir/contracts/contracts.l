@@ -790,6 +790,7 @@ pub func elaborateFnWith(
     precondTexts = d.precondTexts,
     postcondTexts = d.postcondTexts,
     isPublic = d.isPublic,
+    annotated = d.annotated,
     invariants = d.invariants,
     invariantTexts = d.invariantTexts,
     requiresPublic = d.requiresPublic
