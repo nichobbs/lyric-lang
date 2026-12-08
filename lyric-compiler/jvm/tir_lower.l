@@ -4021,7 +4021,52 @@ func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
   }
   match primArrayElemOf(t) {
     case None -> match t {
-      case TArray(_, TArray(_, _)) -> fail(c, "a copy of an array of arrays")
+      // An array of arrays is copied row by row (D179: a row is a value), each row as an array of its own type is.
+      case TArray(_, TArray(rowLen, rowEl)) -> {
+        val rowTy = TArray(len = rowLen, element = rowEl)
+        val rowJvm = match jvmTyOf(c.env, rowTy) {
+          case Some(j) -> j
+          case None -> {
+            fail(c, "a copy of an array of " + showTy(c.env, rowTy))
+            return
+          }
+        }
+        val listTy = JRef(className = "java/util/ArrayList")
+        val src = allocTemp(c, listTy)
+        val dst = allocTemp(c, listTy)
+        val idx = allocTemp(c, JInt)
+        emitStore(c, src, listTy)
+        emit(c, LNew(className = "java/util/ArrayList"))
+        emit(c, LDup)
+        emitLoad(c, src, listTy)
+        listCall(c, "size", newList(), JInt)
+        emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+        emitStore(c, dst, listTy)
+        emit(c, LIconst(v = 0))
+        emitStore(c, idx, JInt)
+        val top = freshLabel(c)
+        val done = freshLabel(c)
+        emit(c, LLabel(name = top))
+        emitLoad(c, idx, JInt)
+        emitLoad(c, src, listTy)
+        listCall(c, "size", newList(), JInt)
+        emit(c, LIfIcmpge(label = done))
+        emitLoad(c, dst, listTy)
+        emitLoad(c, src, listTy)
+        emitLoad(c, idx, JInt)
+        listCall(c, "get", [JInt], objectJvm())
+        emitUnerase(c, rowJvm)
+        emitArrayCopyOnStack(c, rowTy)
+        listCall(c, "add", [objectJvm()], JBoolean)
+        emit(c, LPop)
+        emitLoad(c, idx, JInt)
+        emit(c, LIconst(v = 1))
+        emit(c, LIadd)
+        emitStore(c, idx, JInt)
+        emit(c, LGoto(label = top))
+        emit(c, LLabel(name = done))
+        emitLoad(c, dst, listTy)
+      }
       case TArray(_, _) -> {
         val listTy = JRef(className = "java/util/ArrayList")
         val src = allocTemp(c, listTy)
@@ -4904,6 +4949,35 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
       case None -> ()
     }
     return
+  }
+  if vals.count == 2 {
+    // `x.wrappingAdd(y)`, `wrappingSub`, `wrappingMul` on a 32- or 64-bit integer: the plain JVM instruction, which wraps (the checked
+    // operators of D163 are `lowerCheckedArith`).
+    val wrapOp = if Str.endsWith(name, ".wrappingAdd") {
+      Some(value = IoAdd)
+    } else if Str.endsWith(name, ".wrappingSub") {
+      Some(value = IoSub)
+    } else if Str.endsWith(name, ".wrappingMul") {
+      Some(value = IoMul)
+    } else {
+      None
+    }
+    val wrapKind = if Str.startsWith(name, "Int.") or Str.startsWith(name, "UInt.") {
+      Some(value = TPInt)
+    } else if Str.startsWith(name, "Long.") or Str.startsWith(name, "ULong.") {
+      Some(value = TPLong)
+    } else {
+      None
+    }
+    match (wrapOp, wrapKind) {
+      case (Some(op), Some(k)) -> if tyEq(vals[0].ty, vals[1].ty) {
+        lowerExpr(c, vals[0])
+        lowerExpr(c, vals[1])
+        lowerArith(c, k, op)
+        return
+      }
+      case _ -> ()
+    }
   }
   match convBuiltin(name) {
     case None -> {
@@ -6502,7 +6576,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             case TArgIn(v) -> {
               lowerExpr(c, v)
               match exprJvmTy(c, v) {
-                case Some(jt) -> adaptTo(c, jt, objectJvm(), "an unwrapOr argument")
+                case Some(jt) -> match boxOf(jt) {
+                  case Some(bx) -> emit(c, bx)
+                  case None -> adaptTo(c, jt, objectJvm(), "an unwrapOr argument")
+                }
                 case None -> fail(c, "an unwrapOr argument of type " + showTy(c.env, v.ty))
               }
             }
@@ -6518,7 +6595,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             ret = objectJvm()
           )
         )
-        adaptCallResult(c, e, objectJvm())
+        match exprJvmTy(c, e) {
+          case Some(jt) -> emitUnerase(c, jt)
+          case None -> fail(c, "an unwrapOr result of type " + showTy(c.env, e.ty))
+        }
         return
       }
       if args.count == 2 and isStdFn(c, sym, "Std.Collections", "mapGet") {
