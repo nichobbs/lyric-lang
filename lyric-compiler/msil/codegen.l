@@ -38786,6 +38786,16 @@ func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   }
   val unionFqn = pkg + "." + rest.substring(0, m)
   val caseName = rest.substring(m + 2, rest.length - m - 2)
+  // A field of a `config` block, read as a static field of the block's class (`Pkg::Block::field`, D1258): registered under
+  // `Block/field`, as the AST lowering reads it.
+  val cfgKey = rest.substring(0, m) + "/" + caseName
+  match mapGet(cctx.configFieldTokens, cfgKey) {
+    case Some(tok) -> match mapGet(cctx.configFieldMsilTypes, cfgKey) {
+      case Some(mt) -> return TirLower.ExGlobal(inlined = 0, isInlined = false, token = tok, ty = mt)
+      case None -> ()
+    }
+    case None -> ()
+  }
   match mapGet(cctx.enumCaseOrdinalsByPkgType, pkg + "::" + rest.substring(0, m) + "." + caseName) {
     case Some(o) -> return TirLower.ExEnumCase(ordinal = o)
     case None -> ()
