@@ -280,6 +280,8 @@ done
 check_fixture neverbind "7 of 7" 'err stopped\nok 1\nerr discarded\nok 2\nerr tuple\nok 5\nnone\nsome 3\n'
 # An instance of a generic function at extern types is found under the alias the program declares (D1098).
 check_fixture externinst "3 of 3" '0\n'
+
+check_fixture externobject "2 of 2" '[]\n'
 # A copy of a record with an `array[N, String]` field copies the array and shares a `List` field (D1197).
 check_fixture recordcopyarray "3 of 3" 'zb|ay|22|1\n'
 # `String + <scalar>` renders the operand as `toString` renders it (D1195).
