@@ -5189,6 +5189,8 @@ func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
     // An array (typed or a list) and a tuple are compared element by element by the helper, as the AST lowering has it.
     case TArray(_, _) -> true
     case TTuple(_) -> true
+    // A value of a type parameter is an `Object` the helper compares by its own `equals` (D1022).
+    case TParam(_, index) -> index >= 0
     case _ -> false
   }
 }
@@ -8861,8 +8863,9 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
   match pat.kind {
     case TpBind(decl, inner) -> {
       match inner {
+        // `val whole @ (a, b) = e`: the value is matched like a `match` arm, which binds `whole` and the names of the sub-pattern.
         case Some(_) -> {
-          fail(c, "a binding pattern with a sub-pattern")
+          lowerDestructuringLet(c, pat, init)
           return
         }
         case None -> ()
@@ -8892,24 +8895,26 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       lowerExpr(c, init)
       popValue(c, init.ty)
     }
-    case _ -> {
-      // A destructuring `val P { x, y } = p`: the value is matched like a `match` arm; the pattern is irrefutable, so
-      // its mismatch label leads to a trap.
-      match jvmTyOf(c.env, init.ty) {
-        case None -> fail(c, "a destructuring let of type " + showTy(c.env, init.ty))
-        case Some(jt) -> {
-          lowerExpr(c, init)
-          val slot = allocTemp(c, jt)
-          emitStore(c, slot, jt)
-          val failL = freshLabel(c)
-          val okL = freshLabel(c)
-          lowerPatTest(c, pat, slot, jt, failL)
-          emit(c, LGoto(label = okL))
-          emit(c, LLabel(name = failL))
-          emitUnreachable(c)
-          emit(c, LLabel(name = okL))
-        }
-      }
+    case _ -> lowerDestructuringLet(c, pat, init)
+  }
+}
+
+/// A destructuring `val P { x, y } = p`: the value is matched like a `match` arm; the pattern is irrefutable, so its mismatch label
+/// leads to a trap.
+func lowerDestructuringLet(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
+  match jvmTyOf(c.env, init.ty) {
+    case None -> fail(c, "a destructuring let of type " + showTy(c.env, init.ty))
+    case Some(jt) -> {
+      lowerExpr(c, init)
+      val slot = allocTemp(c, jt)
+      emitStore(c, slot, jt)
+      val failL = freshLabel(c)
+      val okL = freshLabel(c)
+      lowerPatTest(c, pat, slot, jt, failL)
+      emit(c, LGoto(label = okL))
+      emit(c, LLabel(name = failL))
+      emitUnreachable(c)
+      emit(c, LLabel(name = okL))
     }
   }
 }
