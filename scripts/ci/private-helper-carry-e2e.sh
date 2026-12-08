@@ -11,7 +11,7 @@
 #   - self-contained private non-generic helpers (D273).
 # A private non-generic helper that reads module-level state is not copied (a
 # copy would hold its own instance of the state) and stays T0123, which the
-# negative leg pins.
+# negative leg pins (on the JVM; dotnet calls it through its host class, D1208).
 #
 # Usage: BUILD_CONFIG=Release scripts/ci/private-helper-carry-e2e.sh
 # ---------------------------------------------------------------------------
@@ -153,24 +153,30 @@ package CarryApp.Tests
 import Std.Testing
 import CarryApp
 
-test "unreachable" {
-  assertEqualInt(CarryApp.run(), 42, "unreachable")
+test "a helper that reads module state" {
+  assertEqualInt(CarryApp.run(), 42, "state")
 }
 EOF
 "$lyric_bin" build --manifest "$work/state/lib/lyric.toml"
-for target in dotnet jvm; do
-  echo "=== --target $target (negative)"
-  if out="$("$lyric_bin" test --target "$target" --manifest "$work/state/app/lyric.toml" 2>&1)"; then
-    echo "::error::a helper that reads module state was copied on --target $target"
+# dotnet emits every private function public in its host class (D1205), so the carried body calls `readsState` there and shares its
+# module state (D1208): the build succeeds and the test passes.  The JVM still refuses (T0123) until its provider adoption (D1248).
+echo "=== --target dotnet (state helper called through its host class)"
+"$lyric_bin" test --target dotnet --manifest "$work/state/app/lyric.toml" 2>&1 | tee "$work/state.out" || true
+if ! grep -q "^# fail  0" "$work/state.out"; then
+  echo "::error::a helper that reads module state was not called through its host class on --target dotnet"
+  exit 1
+fi
+echo "=== --target jvm (negative)"
+if out="$("$lyric_bin" test --target jvm --manifest "$work/state/app/lyric.toml" 2>&1)"; then
+  echo "::error::a helper that reads module state was copied on --target jvm"
+  exit 1
+fi
+case "$out" in
+  *T0123*readsState*) ;;
+  *)
+    echo "::error::expected T0123 naming 'readsState' on --target jvm, got:"
+    echo "$out"
     exit 1
-  fi
-  case "$out" in
-    *T0123*readsState*) ;;
-    *)
-      echo "::error::expected T0123 naming 'readsState' on --target $target, got:"
-      echo "$out"
-      exit 1
-      ;;
-  esac
-done
+    ;;
+esac
 echo "private helpers of a pub generic cross the package boundary on both targets"
