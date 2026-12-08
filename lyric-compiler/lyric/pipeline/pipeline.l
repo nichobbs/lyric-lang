@@ -92,6 +92,7 @@ import Lyric.Tir.Contracts as TirContracts
 import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.Iface.{Iface}
 
 /// Per-file middle-end knobs.  `tcFatal` gates the build on type-check
 /// diagnostics (every target's own packages, and the native target's path
@@ -2634,6 +2635,57 @@ func pipeReportMonoCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild
   }
 }
 
+/// A carried generic with its contract clauses and the public-boundary invariant checks of D507 as asserts (D1237, D1238).  A public
+/// declaration whose parameters or result name a type with `invariant:` clauses gets a call of that type's construction checker,
+/// which the consumer writes from the clauses the type's package recorded (`TirBuild.planCarriedChecks`); a declaration whose types
+/// do not record their invariants whole is not carried (`heldBack`), so it stays on the AST path, which checks them.
+func elaborateCarried(
+  dep: in TirBuild.DepDefaults,
+  cache: in Map[String, Iface],
+  interner: in DefPathInterner,
+  key: in String,
+  b: in TirBuild.CarriedBody,
+  contracts: in Bool,
+  releaseElided: in Bool,
+  nextNode: in List[Int],
+  heldBack: in List[String],
+): Option[TirBuild.CarriedBody] {
+  val owner = TirContracts.ownerNameOf(key)
+  if not b.fn.isPublic {
+    return Some(
+      value = TirBuild.CarriedBody(
+        fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, None, releaseElided),
+        entries = b.entries
+      )
+    )
+  }
+  match TirBuild.planCarriedChecks(dep, cache, b.fn, interner) {
+    case TirBuild.ChecksHeldBack(why) -> {
+      heldBack.add(key + ": " + why)
+      None
+    }
+    case TirBuild.ChecksPlanned(checkers) -> {
+      val refs: Map[Int, TirContracts.CheckerRef] = newMap()
+      for ck in checkers {
+        refs.add(ck.typeSym.id, TirContracts.CheckerRef(sym = ck.fn.sym, symEntry = ck.decl, pkg = ck.typePkg))
+      }
+      val home = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> "" }
+      val ctx = TirContracts.BoundaryCtx(checkers = refs, pkg = home, used = newMap())
+      val fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, Some(value = ctx), releaseElided)
+      val extraFns: List[Tir.TFnDecl] = newList()
+      val extraEntries: List[Tir.TSymEntry] = newList()
+      for ck in checkers {
+        if ctx.used.containsKey(ck.fn.sym.id) {
+          val ckKey = match defPathKeyOf(interner, ck.fn.sym) { case Some(k) -> k; case None -> "" }
+          extraFns.add(TirContracts.elaborateFnWith(ck.fn, TirContracts.ownerNameOf(ckKey), contracts, nextNode, None, false))
+          extraEntries.add(ck.decl)
+        }
+      }
+      Some(value = TirBuild.CarriedBody(fn = fn, entries = b.entries, extraFns = extraFns, extraEntries = extraEntries))
+    }
+  }
+}
+
 /// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
 /// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
 /// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
@@ -2655,18 +2707,16 @@ pub func pipeCarriedProvider(
       case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
         // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
         // bundle's own generics (D1237): the instances `Tir.Mono` makes from it carry them.
-        case TirBuild.CarriedFound(b) -> Some(
-          value = TirBuild.CarriedBody(
-            fn = TirContracts.elaborateFnWith(
-              b.fn,
-              TirContracts.ownerNameOf(key),
-              contracts,
-              nextNode,
-              None,
-              releaseElided
-            ),
-            entries = b.entries
-          )
+        case TirBuild.CarriedFound(b) -> elaborateCarried(
+          dep,
+          cache,
+          interner,
+          key,
+          b,
+          contracts,
+          releaseElided,
+          nextNode,
+          heldBack
         )
         case TirBuild.CarriedHeldBack(callee) -> {
           heldBack.add(key + " reaches " + callee)
