@@ -4642,6 +4642,77 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   emit(c, MLdloc(slot = lst))
 }
 
+/// `list[i] op= v` and `array[i] op= v`: the receiver and the index once, the element read, combined with `v` as a local of the same
+/// type is, and stored back.  A scalar element: `+` also concatenates `String`s.
+func lowerElemCompound(
+  c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
+): Unit {
+  val el = match listElemTy(c.env, recv.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "a compound assignment to an element of " + showTy(c, recv.ty))
+      return
+    }
+  }
+  val arrayLen: Option[Int] = match how {
+    case IkList -> None
+    case IkArray -> arrayLenOf(recv.ty)
+    case _ -> {
+      fail(c, "a compound assignment to an element")
+      return
+    }
+  }
+  match how {
+    case IkArray -> if not isSome(arrayLen) {
+      fail(c, "a compound assignment to an element of an array whose length the type does not fix")
+      return
+    }
+    case _ -> ()
+  }
+  match idx.ty {
+    case TPrim(TPInt) -> ()
+    case _ -> {
+      fail(c, "a list index that is not an Int")
+      return
+    }
+  }
+  val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+  if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
+    fail(c, "a compound assignment on " + showTy(c, value.ty))
+    return
+  }
+  val iop = match op {
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case _ -> IoMod
+  }
+  val r = newLocal(c, MConcreteList(elemTy = el))
+  val i = newLocal(c, MInt)
+  lowerExpr(c, recv)
+  emit(c, MStloc(slot = r))
+  lowerExpr(c, idx)
+  match arrayLen {
+    case Some(n) -> emitArrayIndexCheck(c, n)
+    case None -> ()
+  }
+  emit(c, MStloc(slot = i))
+  emit(c, MLdloc(slot = r))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdloc(slot = r))
+  emit(c, MLdloc(slot = i))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  match k {
+    case TPString -> {
+      lowerExprAhead(c, value, 3)
+      emit(c, MCall(methodToken = c.env.tokens.concat2))
+    }
+    case _ -> lowerCompoundOperand(c, None, value, 3, k, iop)
+  }
+  emit(c, MListOp(op = LoSetItem, elemTy = el))
+}
+
 /// `list[i] = v` and `map[k] = v`: `set_Item`, as the AST lowering's index assignment does.
 func lowerIndexAssign(
   c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
