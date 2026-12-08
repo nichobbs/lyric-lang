@@ -129,7 +129,7 @@ pub func dischargedFunctions(pkg: in String, files: in List[ProvedFile]): List[D
               }
             }
             if not broken and lines.count > 0 {
-              var text = verifierVersion
+              var text = verifierVersion()
               for ln in sortedLines(lines) {
                 text = text + "\n" + ln
               }

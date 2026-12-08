@@ -1205,7 +1205,7 @@ pub func buildIfaceWithProofs(
         verification = ifVerifOf(fileLevel),
         consumerAnnotations = anns,
         targets = targets,
-        verifier = match proofs { case Some(_) -> verifierVersion; case None -> "" }
+        verifier = match proofs { case Some(_) -> verifierVersion(); case None -> "" }
       ),
       decls = withExtras,
       reexports = reexportsOf(file.imports)

@@ -96,7 +96,7 @@ test "the contract of an imported function is read from its interface" {
 test "the policy: a caller that is not proof-required assumes every postcondition, a proof-required one only of a proven or axiom callee" {
   assertTrue(postconditionAssumed(false, IfRuntimeChecked, IfPNone), "a runtime-checked caller assumes any callee's")
   assertTrue(
-    postconditionAssumed(true, IfRuntimeChecked, IfPProven(verifier = verifierVersion, goalHash = "h")),
+    postconditionAssumed(true, IfRuntimeChecked, IfPProven(verifier = verifierVersion(), goalHash = "h")),
     "proven"
   )
   assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPAxiom), "axiom")
@@ -124,7 +124,7 @@ test "a proof-required caller assumes the postcondition of a proven callee only"
     summaryHasFailure(withheld),
     "an unproven callee's ensures is not assumed, so the caller's ensures is not proved"
   )
-  val proven = withProof(unproven, IfPProven(verifier = verifierVersion, goalHash = "00"))
+  val proven = withProof(unproven, IfPProven(verifier = verifierVersion(), goalHash = "00"))
   val assumed = proveWith(proven, "@proof_required\n", caller("Lib.sub(x, 2)"))
   assertTrue(
     not summaryHasErrorDiag(assumed) and not summaryHasFailure(assumed),
@@ -459,7 +459,7 @@ test "callerKeyOf names a dotted function as a method of its type (D1178)" {
 test "a Proven recorded at another verifier version is not a proof (D1188)" {
   val other = IfPProven(verifier = "lyric-verifier/0", goalHash = "h")
   assertTrue(proofIsStale(other), "stale")
-  assertFalse(proofIsStale(IfPProven(verifier = verifierVersion, goalHash = "h")), "current")
+  assertFalse(proofIsStale(IfPProven(verifier = verifierVersion(), goalHash = "h")), "current")
   assertFalse(
     postconditionAssumed(true, IfProofRequired, other),
     "a stale Proven assumes nothing for a proof-required caller"

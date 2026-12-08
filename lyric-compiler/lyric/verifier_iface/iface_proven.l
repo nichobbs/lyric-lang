@@ -20,12 +20,14 @@ import Lyric.Iface
 /// The version of the verifier a proof was made by.  It changes whenever the proof logic does: the
 /// translation of a construct, a decision procedure, a hash input.  A `Proven` recorded at another
 /// version is not trusted (D1188), so a compiler upgrade never reads an older proof as current.
-pub val verifierVersion: String = "lyric-verifier/1"
+pub func verifierVersion(): String {
+  "lyric-verifier/1"
+}
 
 /// `proof` as this compiler's verifier reads it: a `Proven` recorded by another version is not a proof.
 pub func trustedProof(proof: in IfProof): IfProof {
   match proof {
-    case IfPProven(v, _) -> if v == verifierVersion { proof } else { IfPNone }
+    case IfPProven(v, _) -> if v == verifierVersion() { proof } else { IfPNone }
     case _ -> proof
   }
 }
@@ -33,7 +35,7 @@ pub func trustedProof(proof: in IfProof): IfProof {
 /// Whether `proof` is a `Proven` recorded at another verifier version: what `lyric prove --explain` reports.
 pub func proofIsStale(proof: in IfProof): Bool {
   match proof {
-    case IfPProven(v, _) -> v != verifierVersion
+    case IfPProven(v, _) -> v != verifierVersion()
     case _ -> false
   }
 }
@@ -193,9 +195,9 @@ pub func resolveProven(
       }
     }
     val digest = Str.toLower(
-      Hash.sha256OfBytes(Enc.encodeUtf8(verifierVersion + "\n" + joinLines(sortedUnique(material))))
+      Hash.sha256OfBytes(Enc.encodeUtf8(verifierVersion() + "\n" + joinLines(sortedUnique(material))))
     )
-    result.add(k, IfPProven(verifier = verifierVersion, goalHash = digest))
+    result.add(k, IfPProven(verifier = verifierVersion(), goalHash = digest))
   }
   result
 }
