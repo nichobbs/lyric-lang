@@ -2122,7 +2122,23 @@ func lowerCompoundOperand(
   }
 }
 
-func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
+/// `x` without the range check the builder wrote around it where the other operand's refined type was wanted: an operator acts on
+/// the values and the AST path checks no operand of one (a comparison with a literal outside the range is how a bound is tested).
+func withoutRangeCheck(x: in TExpr): TExpr {
+  match x.kind {
+    case XConvert(k, inner) -> match k {
+      case CvRangeCheck -> inner
+      case _ -> x
+    }
+    case _ -> x
+  }
+}
+
+func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
+  val vals: List[TExpr] = newList()
+  for v in vals0 {
+    vals.add(withoutRangeCheck(v))
+  }
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
     return
