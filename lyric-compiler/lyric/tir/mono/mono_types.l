@@ -169,6 +169,9 @@ record MCtx {
   fnPkg: Map[Int, String] = newMap()
   /// The package of the first caller of each generic taken from a carried body, by the generic's symbol id.
   carriedHome: Map[Int, String] = newMap()
+  /// The declarations the carried bodies name that no package of the bundle declares, in the order met (D1237): the output holds
+  /// the non-generic ones, so the verifier and a backend find the callee a carried body calls.
+  carriedEntries: List[TSymEntry] = newList()
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
@@ -711,6 +714,7 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
       for en in b.entries {
         if not c.entries.containsKey(en.sym.id) {
           c.entries.add(en.sym.id, en)
+          c.carriedEntries.add(en)
         }
       }
       Some(value = b.fn)
