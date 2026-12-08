@@ -2620,6 +2620,11 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     match listElemTy(c.env, vals[0].ty) {
       case Some(el) -> {
         lowerExpr(c, vals[0])
+        // The slice owns its elements: an element that is itself an array is copied, as a stored array is.
+        match vals[0].ty {
+          case TArray(_, TArray(_, _)) -> emitArrayCopyOnStack(c, vals[0].ty)
+          case _ -> ()
+        }
         emit(c, MListOp(op = LoToArray, elemTy = el))
         return
       }
@@ -3100,6 +3105,11 @@ func lowerByrefArg(
         emit(c, MLdloc(slot = r))
         emit(c, MLdloc(slot = i))
         emit(c, MListOp(op = LoGetItem, elemTy = el))
+        // An element that is itself an array is passed as the callee's own copy, which is stored back after the call.
+        match place.ty {
+          case TArray(_, _) -> emitArrayCopyOnStack(c, place.ty)
+          case _ -> ()
+        }
         emit(c, MStloc(slot = t))
       }
       emit(c, MLdloca(slot = t))
