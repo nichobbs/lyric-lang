@@ -39059,7 +39059,17 @@ record TirInstCand {
 /// parameter of a stub.
 func instHeaderParamsMsil(c: in TirInstCand): List[MsilType] {
   match c.stub {
-    case None -> c.sig.params
+    // An `out` or `inout` parameter is a managed pointer to its type; the callee's recorded parameters hold the pointee (D1244).
+    case None -> {
+      val refs = TirLower.tirParamByRefs(c.fn)
+      val ps: List[MsilType] = newList()
+      var i = 0
+      while i < c.sig.params.count {
+        ps.add(if refs[i] { MByRef(inner = c.sig.params[i]) } else { c.sig.params[i] })
+        i = i + 1
+      }
+      ps
+    }
     case Some(stub) -> {
       val ps: List[MsilType] = newList()
       var i = 0
