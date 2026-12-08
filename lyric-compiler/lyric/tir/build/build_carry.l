@@ -542,7 +542,7 @@ pub record CarriedChecker {
   fn: TFnDecl
   decl: TSymEntry
   /// A generic type's checker is generic over the type's parameters (D1239), which it keeps as the type's own.
-  generic: Bool = false
+  isGeneric: Bool = false
 }
 
 /// What a carried declaration's public boundary needs: the checkers of the invariant types it names, or why it cannot be given
@@ -599,13 +599,17 @@ func typeParamsOf(
   dep: in DepDefaults, cache: in Map[String, Iface], typeKey: in String, arity: in Int, it: in DefPathInterner
 ): List[TTypeParam] {
   match readDepIface(dep, cache, keyPackage(typeKey), it) {
-    case Some(i) -> for d in i.decls {
-      if defPathKey(d.path) == typeKey {
-        match ownerInfoOf(i, d.path) {
-          case Some(o) -> if o.tps.count == arity {
-            return o.tps
+    case Some(i) -> {
+      for d in i.decls {
+        if defPathKey(d.path) == typeKey {
+          match ownerInfoOf(i, d.path) {
+            case Some(o) -> {
+              if o.tps.count == arity {
+                return o.tps
+              }
+            }
+            case None -> ()
           }
-          case None -> ()
         }
       }
     }
@@ -677,7 +681,7 @@ func synthChecker(
     ty = None,
     mutable = false
   )
-  CarriedChecker(typeSym = typeSym, typePkg = pkg, fn = fn, decl = declared, generic = generic)
+  CarriedChecker(typeSym = typeSym, typePkg = pkg, fn = fn, decl = declared, isGeneric = generic)
 }
 
 func lastPathSegment(key: in String): String {

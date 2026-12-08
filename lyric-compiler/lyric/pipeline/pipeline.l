@@ -2677,7 +2677,7 @@ func elaborateCarried(
       val extraOwners: List[TirBuild.ParamOwner] = newList()
       for ck in checkers {
         if ctx.used.containsKey(ck.fn.sym.id) {
-          if ck.generic {
+          if ck.isGeneric {
             extraOwners.add(TirBuild.ParamOwner(fn = ck.fn.sym, owner = ck.typeSym))
           }
           val ckKey = match defPathKeyOf(interner, ck.fn.sym) { case Some(k) -> k; case None -> "" }
