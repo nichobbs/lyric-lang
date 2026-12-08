@@ -2672,8 +2672,8 @@ func elaborateCarried(
       val home = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> "" }
       val ctx = TirContracts.BoundaryCtx(checkers = refs, pkg = home, used = newMap())
       val fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, Some(value = ctx), releaseElided)
-      val extraFns: List[TFnDecl] = newList()
-      val extraEntries: List[TSymEntry] = newList()
+      val extraFns: List[Tir.TFnDecl] = newList()
+      val extraEntries: List[Tir.TSymEntry] = newList()
       for ck in checkers {
         if ctx.used.containsKey(ck.fn.sym.id) {
           val ckKey = match defPathKeyOf(interner, ck.fn.sym) { case Some(k) -> k; case None -> "" }
