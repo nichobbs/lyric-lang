@@ -1540,8 +1540,8 @@ test "each instantiation of a two-parameter invariant type gets its own speciali
 
 test "a carried generic over a generic union, an enum and a distinct type is not held back: the interface records they declare no invariants (D1256)" {
   val both = libAndAppOf(
-    "package Lib\n\npub union Box[T] {\n  case Full(value: T)\n  case Empty\n}\n\npub enum Colour {\n  case Red\n  case Blue\n}\n\npub type Cents = Int\n\npub func makeFull[T](v: in T): Box[T] {\n  Full(value = v)\n}\n\npub func tint[T](b: in Box[T], c: in Colour, n: in Cents): Box[T] {\n  b\n}\n",
-    "package App\nimport Lib\nfunc main(): Int {\n  val b = tint(makeFull(1), Red, 5)\n  0\n}\n"
+    "package Lib\n\npub union Box[T] {\n  case Full(value: T)\n  case Empty\n}\n\npub enum Colour {\n  case Red\n  case Blue\n}\n\npub type Cents = Int\n\npub func red(): Colour {\n  Red\n}\n\npub func cents(): Cents {\n  Cents(5)\n}\n\npub func makeFull[T](v: in T): Box[T] {\n  Full(value = v)\n}\n\npub func tint[T](b: in Box[T], c: in Colour, n: in Cents): Box[T] {\n  b\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  val b = tint(makeFull(1), red(), cents())\n  0\n}\n"
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
@@ -1551,8 +1551,21 @@ test "a carried generic over a generic union, an enum and a distinct type is not
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
   match instanceBody(both, r, "Lib::tint[Int]") {
     case Some(_) -> ()
-    case None -> assertTrue(false, "the instance of tint")
+    case None -> assertTrue(false, "the instance of tint: " + joinStrings(fnKeysOf(both, r), "; "))
   }
+}
+
+func fnKeysOf(both: in LibApp, r: in MonoResult): List[String] {
+  val res: List[String] = newList()
+  for pb in r.pkgs {
+    for f in pb.pkg.funcs {
+      match defPathKeyOf(both.interner, f.sym) {
+        case Some(k) -> res.add(k)
+        case None -> ()
+      }
+    }
+  }
+  res
 }
 
 func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
