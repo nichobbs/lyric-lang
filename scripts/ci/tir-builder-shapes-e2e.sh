@@ -2531,4 +2531,44 @@ else
   echo "FAIL (carried_generic_census)"; grep -E "carried census|held back" "$WORK/carriedproj.log" | head -3; fail=1
 fi
 
+# A carried generic over a generic invariant type gets the type's boundary checks through a generic checker written in the
+# consumer, so it is no longer held back (D1239); a violated invariant panics with the AST path's text and a satisfied one runs.
+mkdir -p "$WORK/geninvproj/src/lib" "$WORK/geninvproj/src/app"
+sed -e 's/CarriedShapes/GenInvShapes/g' "$WORK/carriedproj/lyric.toml" > "$WORK/geninvproj/lyric.toml"
+cat > "$WORK/geninvproj/src/lib/lib.l" <<'LYRIC'
+package GenInvShapes.Lib
+
+pub record Box[U] {
+  v: U
+  n: Int
+  invariant: n >= 0
+}
+
+pub func make[T](v: in T, n: in Int): Box[T] {
+  Box(v = v, n = n)
+}
+LYRIC
+for want in ok bad; do
+  n=5
+  if [ "$want" = bad ]; then n=-1; fi
+  cat > "$WORK/geninvproj/src/app/app.l" <<LYRIC
+package GenInvShapes.App
+
+import GenInvShapes.Lib
+
+func main(): Int {
+  val b = make(1, $n)
+  b.n - 5
+}
+LYRIC
+  (cd "$WORK/geninvproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/geninv_$want.log" 2>&1)
+  if [ "$want" = ok ]; then
+    if grep -q "mono carried census \[.*src/app/app.l\]: .* 0 held back, 0 verifier diagnostic" "$WORK/geninv_ok.log"; then
+      echo "ok   carried_generic_invariant_census"
+    else
+      echo "FAIL (carried_generic_invariant_census)"; grep -E "carried census|held back" "$WORK/geninv_ok.log" | head -3; fail=1
+    fi
+  fi
+done
+
 exit $fail

@@ -2674,14 +2674,26 @@ func elaborateCarried(
       val fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, Some(value = ctx), releaseElided)
       val extraFns: List[Tir.TFnDecl] = newList()
       val extraEntries: List[Tir.TSymEntry] = newList()
+      val extraOwners: List[TirBuild.ParamOwner] = newList()
       for ck in checkers {
         if ctx.used.containsKey(ck.fn.sym.id) {
+          if ck.generic {
+            extraOwners.add(TirBuild.ParamOwner(fn = ck.fn.sym, owner = ck.typeSym))
+          }
           val ckKey = match defPathKeyOf(interner, ck.fn.sym) { case Some(k) -> k; case None -> "" }
           extraFns.add(TirContracts.elaborateFnWith(ck.fn, TirContracts.ownerNameOf(ckKey), contracts, nextNode, None, false))
           extraEntries.add(ck.decl)
         }
       }
-      Some(value = TirBuild.CarriedBody(fn = fn, entries = b.entries, extraFns = extraFns, extraEntries = extraEntries))
+      Some(
+        value = TirBuild.CarriedBody(
+          fn = fn,
+          entries = b.entries,
+          extraFns = extraFns,
+          extraEntries = extraEntries,
+          extraOwners = extraOwners
+        )
+      )
     }
   }
 }

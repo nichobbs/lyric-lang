@@ -167,6 +167,16 @@ pub record CarriedBody {
   /// types its public boundary checks call, and their declaration entries.
   extraFns: List[TFnDecl] = newList()
   extraEntries: List[TSymEntry] = newList()
+  /// The generic functions among `extraFns` whose type parameters are another declaration's (D1239): a generic type's checker is
+  /// written over the type's own parameters, `TParam(type, i)`, as the interface recorded its clauses, and `Tir.Mono` substitutes
+  /// the instance's arguments for the parameters of `owner` rather than of the function.
+  extraOwners: List[ParamOwner] = newList()
+}
+
+/// `owner` is the declaration whose type parameters (`TParam(owner, i)`) the generic function `fn` is written over.
+pub record ParamOwner {
+  fn: SymbolId
+  owner: SymbolId
 }
 
 /// What a member's owner declares: its type parameters and, for an `impl`, the type it targets (the
@@ -531,6 +541,8 @@ pub record CarriedChecker {
   typePkg: String
   fn: TFnDecl
   decl: TSymEntry
+  /// A generic type's checker is generic over the type's parameters (D1239), which it keeps as the type's own.
+  generic: Bool = false
 }
 
 /// What a carried declaration's public boundary needs: the checkers of the invariant types it names, or why it cannot be given
@@ -567,10 +579,7 @@ pub func planCarriedChecks(
                   return ChecksHeldBack(reason = key + " does not record all its invariants")
                 }
                 if inv.clauses.count > 0 {
-                  if args.count > 0 {
-                    return ChecksHeldBack(reason = key + " is a generic type with invariants")
-                  }
-                  res.add(synthChecker(key, s, t, inv, it))
+                  res.add(synthChecker(key, s, t, inv, typeParamsOf(dep, cache, key, args.count, it), it))
                 }
               }
             }
@@ -584,9 +593,49 @@ pub func planCarriedChecks(
   ChecksPlanned(checkers = res)
 }
 
+/// The type parameters the declaring package's interface records for the type at `typeKey`; unnamed, unbounded ones of the
+/// arity the use names when it records none (a declaration that is not a record or a distinct type).
+func typeParamsOf(
+  dep: in DepDefaults, cache: in Map[String, Iface], typeKey: in String, arity: in Int, it: in DefPathInterner
+): List[TTypeParam] {
+  match readDepIface(dep, cache, keyPackage(typeKey), it) {
+    case Some(i) -> for d in i.decls {
+      if defPathKey(d.path) == typeKey {
+        match ownerInfoOf(i, d.path) {
+          case Some(o) -> if o.tps.count == arity {
+            return o.tps
+          }
+          case None -> ()
+        }
+      }
+    }
+    case None -> ()
+  }
+  val res: List[TTypeParam] = newList()
+  var k = 0
+  while k < arity {
+    res.add(TTypeParam(name = "T" + toString(k), bounds = newList(), valueTy = None))
+    k = k + 1
+  }
+  res
+}
+
 func synthChecker(
-  typeKey: in String, typeSym: in SymbolId, ty: in Ty, inv: in IfInvariants, it: in DefPathInterner
+  typeKey: in String,
+  typeSym: in SymbolId,
+  used: in Ty,
+  inv: in IfInvariants,
+  tps: in List[TTypeParam],
+  it: in DefPathInterner
 ): CarriedChecker {
+  val generic = tps.count > 0
+  val targs: List[Ty] = newList()
+  var q = 0
+  while q < tps.count {
+    targs.add(TParam(owner = typeSym, index = q))
+    q = q + 1
+  }
+  val ty: Ty = if generic { TNamed(sym = typeSym, args = targs) } else { used }
   val pkg = keyPackage(typeKey)
   val simple = lastPathSegment(typeKey)
   val sym = internDefPathKey(it, pkg + "::__lyric_checked_" + simple + "(" + simple + ")")
@@ -606,7 +655,7 @@ func synthChecker(
   val body = TExpr(id = NodeId(id = nextNode[0]), ty = ty, span = noSourceSpan(), kind = XLocal(local = subject.id))
   val fn = TFnDecl(
     sym = sym,
-    typeParams = newList(),
+    typeParams = tps,
     params = params,
     ret = ty,
     isAsync = false,
@@ -622,13 +671,13 @@ func synthChecker(
   val declared = TSymEntry(
     sym = sym,
     kind = TSkFunc,
-    typeParamCount = 0,
-    sig = Some(value = TSig(typeParamCount = 0, params = ps, ret = ty, isAsync = false)),
+    typeParamCount = tps.count,
+    sig = Some(value = TSig(typeParamCount = tps.count, params = ps, ret = ty, isAsync = false)),
     fields = newList(),
     ty = None,
     mutable = false
   )
-  CarriedChecker(typeSym = typeSym, typePkg = pkg, fn = fn, decl = declared)
+  CarriedChecker(typeSym = typeSym, typePkg = pkg, fn = fn, decl = declared, generic = generic)
 }
 
 func lastPathSegment(key: in String): String {

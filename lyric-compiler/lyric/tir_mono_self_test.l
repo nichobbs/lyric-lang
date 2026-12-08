@@ -1463,16 +1463,30 @@ test "a carried public generic whose parameter is an invariant type gets the typ
   assertTrue(checkerPlaced, "instancesByPackage places the checker")
 }
 
-test "a carried public generic over a type that does not record its invariants is held back (D1238)" {
+test "a carried public generic over a generic invariant type checks it through a generic checker the consumer specialises (D1239)" {
   val both = libAndAppOf(
-    "package Lib\n\npub record Box[U] {\n  v: U\n  invariant: true\n}\n\npub func peek[T](a: in Box[Int], tag: in T): Int {\n  a.v\n}\n",
-    "package App\nimport Lib\nfunc main(): Int {\n  peek(Box(v = 5), 1)\n}\n"
+    "package Lib\n\npub record Box[U] {\n  v: U\n  n: Int\n  invariant: n >= 0\n}\n\npub func make[T](v: in T, n: in Int): Box[T] {\n  Box(v = v, n = n)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  make(1, 5).n\n}\n"
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
   val heldBack: List[String] = newList()
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
-  assertTrue(heldBack.count > 0, "held back: a generic invariant type is not recorded")
+  assertEqualInt(heldBack.count, 0, "not held back")
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  match instanceBody(both, r, "Lib::make[Int]") {
+    case Some(f) -> assertTrue(
+      countCallsOf(both, f, "__lyric_checked_Box") > 0,
+      "the instance checks its result with the checker"
+    )
+    case None -> assertTrue(false, "the instance of make")
+  }
+  match instanceBody(both, r, "Lib::__lyric_checked_Box[Int]") {
+    case Some(f) -> assertEqualInt(countAssertCalls(f), 1, "the checker's instance asserts the clause")
+    case None -> assertTrue(false, "the checker is specialised at Int")
+  }
+  val v = verifyMonoBundle(r)
+  assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
 func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
