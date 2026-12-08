@@ -720,13 +720,14 @@ pub func bareSelfField(env: in BuildEnv, at: in Expr, name: in String): Option[B
   }
 }
 
-/// The `invariant:` clauses of a record, exposed record, opaque or protected type of the package, built as typed
-/// expressions for its interface (docs/70 §9.2, D1217, D1250), by the type's DefPath key.  A clause reads the type's
-/// value (a protected type's receiver) as the `self` local and its fields by their bare names, as a protected type's
-/// member reads them (D509), so the consumer that synthesises `__lyric_checked_T` builds the same check the AST path
-/// does.  A type that declares none has an empty complete entry, so a reader can tell it from a type whose clauses
-/// could not be recorded.  A generic type's clauses are not recorded (`complete = false`): their receiver names the
-/// owner's parameters, which the consumer's own builder supplies.
+/// The `invariant:` clauses of a protected type of the package, built as typed expressions for its interface
+/// (docs/70 §9.2, D1217, D1250), by the type's DefPath key, and the empty complete entry of a record, exposed
+/// record or opaque type that declares none.  A protected type's clause reads the receiver as the `self` local and
+/// its fields by their bare names, as a member reads them (D509).  The clauses of a record or opaque type are not
+/// built here: the checker types them only inside the `__lyric_checked_T` function the contract elaborator
+/// synthesises, so the interface producer reads them from that function's recorded `requires:` clauses
+/// (`Lyric.IfaceBuild`).  A generic protected type's clauses are not recorded (`complete = false`): their receiver
+/// names the owner's parameters, which the consumer's own builder supplies.
 pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfInvariants] {
   val acc: Map[String, IfInvariants] = newMap()
   val counter: List[Int] = newList()
@@ -742,7 +743,9 @@ pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in
             case _ -> ()
           }
         }
-        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        if invs.count == 0 {
+          noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        }
       }
       case IExposedRec(d) -> {
         val invs: List[InvariantClause] = newList()
@@ -752,7 +755,9 @@ pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in
             case _ -> ()
           }
         }
-        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        if invs.count == 0 {
+          noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        }
       }
       case IOpaque(d) -> {
         val invs: List[InvariantClause] = newList()
@@ -762,7 +767,9 @@ pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in
             case _ -> ()
           }
         }
-        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        if invs.count == 0 {
+          noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        }
       }
       case IProtected(d) -> {
         val invs: List[InvariantClause] = newList()

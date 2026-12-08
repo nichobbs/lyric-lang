@@ -22,7 +22,7 @@ import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
-import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf}
+import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
 import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
@@ -1121,6 +1121,42 @@ func provenOf(
   resolveProven(cands, own, pi.imported)
 }
 
+// The invariants of a record, exposed record or opaque type that declares some, by the type's DefPath key: the checker
+// types them only inside the `__lyric_checked_T` function the contract elaborator synthesises, whose `requires:`
+// clauses are the type's clauses over the value (`__lyric_value`, the function's one parameter, slot 0).  A
+// generic type's checker names the function's own parameters, not the type's, so its entry is incomplete.
+func addCheckerInvariants(
+  acc: in Map[String, IfInvariants], contracts: in Map[String, IfContracts], pkg: in String, file: in SourceFile
+): Unit {
+  for it in file.items {
+    match it.kind {
+      case IFunc(fn) -> if fn.name.startsWith("__lyric_checked_") and fn.params.count == 1 {
+        val typeName = fn.name.substring(16, fn.name.length - 16)
+        val key = defPathKey(typeDefPath(pkg, typeName))
+        if acc.containsKey(key) {
+          continue
+        }
+        match mapGet(contracts, defPathKey(funcDefPath(pkg, fn.name, fn.params))) {
+          case Some(c) -> {
+            val generic = isSome(fn.generics)
+            acc.add(
+              key,
+              IfInvariants(
+                selfLocal = if c.paramLocals.count > 0 { c.paramLocals[0] } else { 0 },
+                clauses = c.pre,
+                complete = c.complete and not generic and c.paramLocals.count == 1,
+                entries = c.entries
+              )
+            )
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 /// The interface of the checked package `res`: its declarations, re-exports
 /// and header.  `builtAgainst` and `targets` are what the build knows (the
@@ -1160,6 +1196,7 @@ pub func buildIfaceWithProofs(
   }
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
   val typeInvariants = buildPackageInvariants(newTyConvCtx(res.symbols), res.symbols, file)
+  addCheckerInvariants(typeInvariants, contracts, pkg, file)
   val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
   val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
   // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
