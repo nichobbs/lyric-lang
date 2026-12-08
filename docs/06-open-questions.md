@@ -575,11 +575,15 @@ open; the consumer side of `@generate` shipped in D150 and D151.
 
 ## Typed IR and package interface questions
 
-Open questions for the compiler restructure (Q-TIR-001–Q-TIR-005) are
+Open questions for the compiler restructure (Q-TIR-001–Q-TIR-006) are
 maintained in `docs/70-typed-ir-and-package-interfaces.md` §15 (D267). They
 cover internal-error gating, assuming runtime-checked postconditions in
-proofs, eliding discharged preconditions, a file-private tier, and an
-advisory call-site checker plugin point. All are open.
+proofs, eliding discharged preconditions, a file-private tier, an advisory
+call-site checker plugin point, and how the interface carries wire and config
+templates. Q-TIR-001 is resolved (D338, D347), Q-TIR-002 is resolved
+(D1216: a `@proof_required` caller assumes only `Proven` or `@axiom`
+postconditions), and Q-TIR-006 is resolved (D1186: the template's TIR with
+its parameters). Q-TIR-003 to Q-TIR-005 are open.
 
 ---
 

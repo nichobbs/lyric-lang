@@ -60,7 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
-import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerKeyOf, mergeCallDiagnostics}
+import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerKeyOf, mergeCallDiagnostics, PackageProofs, ProofInput, callsOfFunctions, importedTrustFrom}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -92,6 +92,7 @@ import Lyric.Tir.Contracts as TirContracts
 import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.Iface.{Iface}
 
 /// Per-file middle-end knobs.  `tcFatal` gates the build on type-check
 /// diagnostics (every target's own packages, and the native target's path
@@ -246,6 +247,10 @@ pub record MiddleEndOptions {
   buildInterface: Bool = false
   /// The backends the interface header lists as the build's target set.
   interfaceTargets: List[String] = newList()
+  /// The proofs a `lyric build --prove` build holds for this package (docs/70 §10.3, D1187): with them the
+  /// interface records `IfPProven` per function and the verifier version in its header.  None for a build
+  /// that did not prove.
+  proofs: Option[PackageProofs] = None
   /// Receives the outcome of building the package's interface (its bytes, or
   /// why it could not be recorded) when `buildInterface` is set.
   interfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
@@ -2646,6 +2651,57 @@ func pipeReportMonoCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild
   }
 }
 
+/// A carried generic with its contract clauses and the public-boundary invariant checks of D507 as asserts (D1237, D1238).  A public
+/// declaration whose parameters or result name a type with `invariant:` clauses gets a call of that type's construction checker,
+/// which the consumer writes from the clauses the type's package recorded (`TirBuild.planCarriedChecks`); a declaration whose types
+/// do not record their invariants whole is not carried (`heldBack`), so it stays on the AST path, which checks them.
+func elaborateCarried(
+  dep: in TirBuild.DepDefaults,
+  cache: in Map[String, Iface],
+  interner: in DefPathInterner,
+  key: in String,
+  b: in TirBuild.CarriedBody,
+  contracts: in Bool,
+  releaseElided: in Bool,
+  nextNode: in List[Int],
+  heldBack: in List[String],
+): Option[TirBuild.CarriedBody] {
+  val owner = TirContracts.ownerNameOf(key)
+  if not b.fn.isPublic {
+    return Some(
+      value = TirBuild.CarriedBody(
+        fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, None, releaseElided),
+        entries = b.entries
+      )
+    )
+  }
+  match TirBuild.planCarriedChecks(dep, cache, b.fn, interner) {
+    case TirBuild.ChecksHeldBack(why) -> {
+      heldBack.add(key + ": " + why)
+      None
+    }
+    case TirBuild.ChecksPlanned(checkers) -> {
+      val refs: Map[Int, TirContracts.CheckerRef] = newMap()
+      for ck in checkers {
+        refs.add(ck.typeSym.id, TirContracts.CheckerRef(sym = ck.fn.sym, symEntry = ck.decl, pkg = ck.typePkg))
+      }
+      val home = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> "" }
+      val ctx = TirContracts.BoundaryCtx(checkers = refs, pkg = home, used = newMap())
+      val fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, Some(value = ctx), releaseElided)
+      val extraFns: List[Tir.TFnDecl] = newList()
+      val extraEntries: List[Tir.TSymEntry] = newList()
+      for ck in checkers {
+        if ctx.used.containsKey(ck.fn.sym.id) {
+          val ckKey = match defPathKeyOf(interner, ck.fn.sym) { case Some(k) -> k; case None -> "" }
+          extraFns.add(TirContracts.elaborateFnWith(ck.fn, TirContracts.ownerNameOf(ckKey), contracts, nextNode, None, false))
+          extraEntries.add(ck.decl)
+        }
+      }
+      Some(value = TirBuild.CarriedBody(fn = fn, entries = b.entries, extraFns = extraFns, extraEntries = extraEntries))
+    }
+  }
+}
+
 /// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
 /// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
 /// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
@@ -2655,13 +2711,29 @@ pub func pipeCarriedProvider(
   interner: in DefPathInterner,
   hiddenEmitted: in Bool,
   heldBack: in List[String],
+  contracts: in Bool = true,
+  releaseElided: in Bool = false,
 ): (SymbolId) -> Option[TirBuild.CarriedBody] {
   val cache = TirBuild.newIfaceCache()
+  val nextNode: List[Int] = newList()
+  nextNode.add(TirContracts.firstElaboratedNodeId())
   { sym: SymbolId ->
     val none: Option[TirBuild.CarriedBody] = None
     match defPathKeyOf(interner, sym) {
       case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
-        case TirBuild.CarriedFound(b) -> Some(value = b)
+        // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
+        // bundle's own generics (D1237): the instances `Tir.Mono` makes from it carry them.
+        case TirBuild.CarriedFound(b) -> elaborateCarried(
+          dep,
+          cache,
+          interner,
+          key,
+          b,
+          contracts,
+          releaseElided,
+          nextNode,
+          heldBack
+        )
         case TirBuild.CarriedHeldBack(callee) -> {
           heldBack.add(key + " reaches " + callee)
           none
@@ -3119,6 +3191,8 @@ pub func pipeCheckFront(
   // V0002 found on the typed IR (D1185): the calls the checker resolved to a function of a dependency, whatever they were
   // written as; reported with the mode check's diagnostics, below.
   val tirCallDiags: List[Diagnostic] = newList()
+  // The calls of each function, for the `Proven` rule of a `--prove` build (D1187); filled by the TIR gate below.
+  val proofCalls: Map[String, List[String]] = newMap()
   if errorCount(tcRes.diagnostics) == 0 {
     // The TIR gate (docs/70 §12.2, D347): every function body builds as TIR and the verifier accepts it.
     val recheck = { f1: SourceFile ->
@@ -3153,6 +3227,15 @@ pub func pipeCheckFront(
     )
     if opts.wantTir {
       opts.tirOut.add(pb)
+    }
+    if isSome(opts.proofs) {
+      val calls = callsOfFunctions(pb.pkg.funcs, tirSrc.check.symbols.interner)
+      for ck in mapKeys(calls) {
+        match mapGet(calls, ck) {
+          case Some(cs) -> proofCalls.add(ck, cs)
+          case None -> ()
+        }
+      }
     }
     val fileLevel0 = levelOfFile(file0, newList())
     if vlIsProofRequired(fileLevel0) and opts.depDefaults.ifaces.count > 0 {
@@ -3272,7 +3355,19 @@ pub func pipeCheckFront(
     // The interfaces this package was built against are empty until a
     // dependency ships its own interface (docs/70 phase 5b); the header field
     // exists so the format does not change when they do.
-    val outcome = IfaceBuild.buildIfaceOutcome(tcRes, newList(), opts.interfaceTargets)
+    val proofInput: Option[ProofInput] = match opts.proofs {
+      case Some(pp) -> Some(
+        value = ProofInput(
+          proofs = pp,
+          calls = proofCalls,
+          imported = importedTrustFrom(
+            opts.depDefaults.ifaces
+          )
+        )
+      )
+      case None -> None
+    }
+    val outcome = IfaceBuild.buildIfaceOutcomeWithProofs(tcRes, newList(), opts.interfaceTargets, proofInput)
     match outcome {
       case IfaceBuild.IOBuilt(b) -> {
         opts.interfaceOut.add(outcome)

@@ -1029,6 +1029,9 @@ pub ref record MFunc {
   // Declared parameter names, index-aligned with `params`, for the Param
   // table.  Empty for a synthesised method with no source-level names.
   paramNames: List[String] = newList()
+  // A top-level function without `pub` that a carried generic body of another package may call (docs/70 section 9.4, D1176):
+  // emitted public under its normal name and marked `[LyricHidden]` so a host language does not bind to it.
+  isHidden: Bool = false
 }
 
 pub record MRecord {
@@ -1323,6 +1326,7 @@ pub union ListOp {
   case LoLastIndexOf // callvirt LastIndexOf(!0) -> int32
   case LoRemove      // callvirt Remove(!0) -> bool
   case LoInsert      // callvirt Insert(int32, !0)
+  case LoGetRange    // callvirt GetRange(int32, int32) -> List`1<!0>: a shallow copy of a slice of the list
 }
 
 pub union DictOp {
@@ -2594,6 +2598,7 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
         case LoLastIndexOf -> emitCallvirt(mb, listElemMethodTokenForLowering(ctx, elemTy, lt, "LastIndexOf", MInt))
         case LoRemove -> emitCallvirt(mb, listElemMethodTokenForLowering(ctx, elemTy, lt, "Remove", MBool))
         case LoInsert -> emitCallvirt(mb, listInsertTokenForLowering(ctx, elemTy, lt))
+        case LoGetRange -> emitCallvirt(mb, listGetRangeTokenForLowering(ctx, elemTy, lt))
       }
     }
     case MDictOp(op, keyTy, valTy) -> {
@@ -5228,6 +5233,21 @@ func listInsertTokenForLowering(ctx: in LoweringCtx, elemTy: in MsilType, lt: in
     )
 }
 
+// `List`1<elemTy>::GetRange(int32 index, int32 count)`: a new list holding a shallow copy of `count` elements from `index`.
+func listGetRangeTokenForLowering(ctx: in LoweringCtx, elemTy: in MsilType, lt: in ListTokens): Int {
+  val ps: List[MsilType] = newList()
+  ps.add(MInt)
+  ps.add(MInt)
+  0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      ctx,
+      lt.typeSpec - 0x1B000000,
+      "GetRange",
+      "list_GetRange_" + msilTypeKey(elemTy),
+      buildInstanceMethodSigWithCtx(ps, MConcreteList(elemTy = MTypeVar(index = 0)), ctx)
+    )
+}
+
 // Build (and cache) the concrete `Dictionary`2<keyTy,valTy>` operation tokens.
 pub func dictTokensForLowering(ctx: in LoweringCtx, keyTy: in MsilType, valTy: in MsilType): DictTokens {
   // `|` separates key/value: `msilTypeKey` emits commas (generics, maps) but
@@ -5729,6 +5749,35 @@ func addUnmanagedCallersOnlyAttr(ctx: in LoweringCtx, hostClass: in String, f: i
   }
 }
 
+/// `[LyricHidden]` on a hidden export (D1204's successor, D1205): the attribute class `<package>.LyricHiddenAttribute` the package
+/// emits ahead of its functions, applied with its no-argument constructor.
+func addLyricHiddenAttr(ctx: in LoweringCtx, hostClass: in String, f: in MFunc, methodRow: in Int): Unit {
+  if not f.isHidden {
+    return
+  }
+  val typeRow = findTypeDefRowByName(ctx, joinTypeFqn(hostClass, "LyricHiddenAttribute"))
+  if typeRow < 1 {
+    return
+  }
+  val ctorRow = findMethodDefRowOfType(ctx, typeRow, ".ctor", 0)
+  if ctorRow < 1 {
+    return
+  }
+  val w = bufNew()
+  bufU1(w, 0x01)
+  bufU1(w, 0x00)
+  bufU1(w, 0x00)
+  bufU1(w, 0x00)
+  val _ = addCustomAttr(
+    ctx.tables,
+    CustomAttrRow(
+      parent = hcaMethodDef(methodRow),
+      type_ = catMethodDef(ctorRow),
+      value = internBlob(ctx.blobs, "__lyric_hidden_ctor_call__", bufToList(w))
+    )
+  )
+}
+
 func addUnmanagedCallersOnlyRow(ctx: in LoweringCtx, ctorRow: in Int, methodRow: in Int): Unit {
   val w = bufNew()
   bufU1(w, 0x01)
@@ -5906,6 +5955,7 @@ pub func lowerMFuncsToHostClass(
     )
     if ctx.discovering.count == 0 {
       addUnmanagedCallersOnlyAttr(ctx, hostClass, f, mRow)
+      addLyricHiddenAttr(ctx, hostClass, f, mRow)
     }
     recordPredictedMethodRow(ctx, joinTypeFqn(hostClass, "Program"), f.name, f.params.count, mRow)
     fi = fi + 1

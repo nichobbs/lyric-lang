@@ -91,6 +91,22 @@ func main(): Int {
 }
 LYRIC
 
+# A value-generic `var r: array[N, Int]` with no initializer starts as its zero value in the instance (D1235), as in the AST path.
+check value_generic_array_zero 0 <<'LYRIC'
+package ValueGenericZero
+func filledWith[N: Nat](v: in Int): array[N, Int] {
+  var r: array[N, Int]
+  for i in 0 ..< N {
+    r[i] = v + i
+  }
+  r
+}
+func main(): Int {
+  val a = filledWith[3](10)
+  if a[0] == 10 and a[1] == 11 and a[2] == 12 { 0 } else { 1 }
+}
+LYRIC
+
 # A function with a doc comment, passed by name as a value before its declaration: the item's span
 # starts at the doc comment, the signature's at `func`, and the reference must still resolve to the
 # function (the builder counted it "a name that is not a local", #8613).

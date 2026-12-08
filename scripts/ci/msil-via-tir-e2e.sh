@@ -154,9 +154,9 @@ check_fixture globals "4 of 4" '100\n7\nhi there\n5\n5000000001\nexit 0\n'
 check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 # Records and unions nested in records and unions, with nested constructor patterns (D962).
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
-# What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a generic
-# function and its caller, and a function-typed parameter (D961).
-check_fallbacks fallbacks '8\n7\n7\n7\nexit 0\n' 'a call of a function the code generator does not know' 'a parameter of type' 'no TIR body'
+# What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a fixed-size
+# `slice.toList` (D961; was a generic record until D1206 and a fixed-size array until D1241).
+check_fallbacks fallbacks '8\n2\n7\n7\nexit 0\n' 'the builtin slice.toList'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -187,6 +187,35 @@ check_fixture unsigned_ranges "4 of 4" '1\n2\n3\n3\n1\n2\n3\n200\n255\nexit 0\n'
 check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [0, 150]\n10\nexit 134\n'
 # Operators, derived arithmetic (re-wrapped through `from`), compound assignment, `toString` and `println` of distinct and range subtypes; the last call leaves the range (D1203).
 check_fixture distinct_ops "7 of 7" 'true\nfalse\n1000\n3\n42\n100\n2.5\ntotal=3\nexit 134\n'
+# A wire's generated `bootstrap` and exposed accessor are static calls from TIR (D1204).
+check_fixture wire "2 of 2" 'svc/3\nexit 0\n'
+# A function without `pub` is a hidden export: the package carries `LyricHiddenAttribute` (D1205) in both builds.
+check_fixture hidden "3 of 3" '4\nexit 0\n'
+for mode in ast tir; do
+  [ -f "$work/$mode/hidden.dll" ] && grep -aq "LyricHiddenAttribute" "$work/$mode/hidden.dll" || {
+    echo "::error::hidden ($mode build): LyricHiddenAttribute is missing"
+    exit 1
+  }
+done
+# Generic records of the build: the closed instance as a type, construction and a field read at `Int`, `String` and `UInt` (D1206).
+check_fixture generic_records "5 of 5" '4\nx\n1\n3000000000\nexit 0\n'
+# Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): a program whose functions all lower builds, and one the lowering refuses fails with
+# `I0004` naming the function and the construct instead of falling back.
+LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_ok.dll" > /dev/null 2> "$work/strict_ok.err" || {
+  cat "$work/strict_ok.err"
+  echo "::error::strict mode refused a program whose functions all lower"
+  exit 1
+}
+if LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/fallbacks.l -o "$work/strict_bad.dll" > /dev/null 2> "$work/strict_bad.err"; then
+  echo "::error::strict mode built a program with a function the lowering refuses"
+  exit 1
+fi
+grep -q "I0004" "$work/strict_bad.err" && grep -q "copiedCount" "$work/strict_bad.err" || {
+  cat "$work/strict_bad.err"
+  echo "::error::strict mode did not report I0004 for copiedCount"
+  exit 1
+}
+echo "strict: builds a fully lowered program and refuses a fallback with I0004"
 # An or-pattern whose alternatives bind a name stays on the AST path (D972).
 check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
@@ -202,6 +231,13 @@ check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n'
 # Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
 # The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
 check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TIR body'
+# Each of those copies has a `Tir.Mono` instance of its generic (the census line, D1234): they are redundant once every caller
+# is lowered from TIR, which is what strict mode relies on.
+grep -Eq '^  no TIR body, AST specialisation copies: ([0-9]+) of \1 have a Tir.Mono instance of the same generic$' "$work/generics.tir.census.txt" || {
+  echo "::error::generics: every AST specialisation copy should have a Tir.Mono instance"
+  cat "$work/generics.tir.census.txt"
+  exit 1
+}
 # `slice[T]` as a CLI array for scalar and `String` elements: literals, index reads, `length`, `for`, `append`, `concat`, `slice`
 # and slices across function and record boundaries (D976, D1103).
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
@@ -317,6 +353,17 @@ check_fallbacks generators '6\n1\n2\n3\n4\n0\n20\n40\n60\na\nbb\nccc\n1\n2\nguar
 check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
 # Loop `invariant:` clauses (D1212): `Tir.Loops` lowers them to asserts, so a function with one no longer falls back; the last call violates one.
 check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
-# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215); the fixed arrays stay on the AST path
-# until the MSIL lowering covers them, so the check is the AST path's output.
-check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'a parameter of type'
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215): the fixed arrays lower from TIR
+# (D1241), so the only functions left on the AST path are the AST monomorphiser's copies of the generics, each with a `Tir.Mono` instance (D1234).
+check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'no TIR body'
+# Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
+# with no fields (D1209).
+check_fixture slice_of_slices "6 of 6" '5\n5\ny\n7\n2\n6\n2\n4\n3\nexit 0\n'
+# `array[N, T]` as a `List[T]` (D167): bounds-checked reads and writes with the AST lowering's panic text, `length`, `toSlice`, the zero value,
+# a stored array that owns a copy, a record `.copy` that carries its array over as a copy, an array element as an `inout` argument, `+=` on an
+# element, `==` of two arrays, a `Long` index and a `for` loop (D1241); the last read panics.
+check_fixture fixed_arrays "5 of 5" '9\n4\n14\n0 100\n4\ntrue\n7 9\n11\n9\ntrue\nfalse\n9\n1.5\n14\ntrue\nexit 134\n'
+# Arrays of arrays (D1242): a stored array copies each element array, the zero value fills element arrays and record elements, a record `.copy`
+# carries a nested array over as a copy and `toSlice` of an array of arrays.
+check_fixture nested_arrays "3 of 3" '0 9\n5 14\n4 8\n0 false\n2\nexit 0\n'
+

@@ -51,6 +51,7 @@ import Lyric.Derives
 import Lyric.Pipeline
 import Lyric.ImplDefaults as ImplDefaults
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.TypeAliasResolve as TAR
 import Lyric.BareFuncRef as BFR
 import Lyric.SelfFields as SelfFields
@@ -1834,6 +1835,8 @@ pub record NativeSourcePackage {
   /// `Lyric.Pipeline.MiddleEndOptions.ioForbiddenReason` for the package
   /// (`[layers]`, D149); "" when it may do I/O.
   ioForbiddenReason: String = ""
+  /// The proofs `lyric build --prove` holds for the package (docs/70 §10.3, D1187).
+  proofs: Option[PackageProofs] = None
   /// The `@cfg` features a dependency package is erased with: its own
   /// manifest's (#7833).  None for the project's own packages, which use the
   /// build's features.
@@ -2098,7 +2101,8 @@ pub func compileProjectToNativeWithShape(
       optsTirOut,
       projDepDefaults,
       projInterner,
-      optsRangeSubjects
+      optsRangeSubjects,
+      if mei < pk.count { pk[mei].proofs } else { None }
     )
     val siblingGenerics = siblingGenericFuncs(
       importedPkgs,
@@ -2733,6 +2737,7 @@ func nativeMiddleEndOptions(
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   sharedInterner: in List[DefPathInterner] = newList(),
   rangeSubjectsOut: in Map[String, String] = newMap(),
+  proofs: in Option[PackageProofs] = None,
 ): MiddleEndOptions {
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
   MiddleEndOptions(
@@ -2761,7 +2766,8 @@ func nativeMiddleEndOptions(
     buildInterface = buildInterface,
     interfaceTargets = nativeInterfaceTarget(),
     interfaceOut = ifaceOut,
-    depDefaults = depDefaults
+    depDefaults = depDefaults,
+    proofs = proofs
   )
 }
 

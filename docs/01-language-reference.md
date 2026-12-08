@@ -841,6 +841,8 @@ In split mode, packages are authored as `<package>.lspec` (containing `pub` decl
 
 ### 3.5 Build kind — `[build]`
 
+**Recording proofs (`prove`).** `[build] prove = true`, or `lyric build --prove` on a project build, proves each of the project's own packages as `lyric prove` does, for the build's target and features, before it builds them, and records in each package's interface (docs/70 §10.3, D1187) which functions are `Proven`: every goal of the function's own proof discharged, and every callee whose `ensures:` it assumes is itself Proven (at the same verifier version) or `@axiom`. A refuted or undecided obligation fails the build with the diagnostics `lyric prove` prints. `--prove` needs z3 or cvc5 (`F0056` when neither is found) and a project build (`F0057` on a single file). A `@proof_required` consumer assumes an imported function's `ensures:` only when the function is Proven by the verifier version the consumer's compiler has, or is `@axiom` (D1188, D1216); a library built without `--prove` gives it nothing to assume. `lyric prove` alone reports and writes no artifact.
+
 A project's `lyric.toml` may declare an output kind that controls what artifact `lyric build` produces on the **.NET** target:
 
 ```toml

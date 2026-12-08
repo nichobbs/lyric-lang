@@ -719,3 +719,241 @@ pub func bareSelfField(env: in BuildEnv, at: in Expr, name: in String): Option[B
     case None -> None
   }
 }
+
+/// The `invariant:` clauses of a protected type of the package, built as typed expressions for its interface
+/// (docs/70 §9.2, D1217, D1250), by the type's DefPath key, and the empty complete entry of a record, exposed
+/// record or opaque type that declares none.  A protected type's clause reads the receiver as the `self` local and
+/// its fields by their bare names, as a member reads them (D509).  The clauses of a record or opaque type are not
+/// built here: the checker types them only inside the `__lyric_checked_T` function the contract elaborator
+/// synthesises, so the interface producer reads them from that function's recorded `requires:` clauses
+/// (`Lyric.IfaceBuild`).  A generic protected type's clauses are not recorded (`complete = false`): their receiver
+/// names the owner's parameters, which the consumer's own builder supplies.
+pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): Map[String, IfInvariants] {
+  val acc: Map[String, IfInvariants] = newMap()
+  val counter: List[Int] = newList()
+  counter.add(firstSynthNodeId())
+  val pkg = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case RMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        if invs.count == 0 {
+          noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        }
+      }
+      case IExposedRec(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case RMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        if invs.count == 0 {
+          noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        }
+      }
+      case IOpaque(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case OMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        if invs.count == 0 {
+          noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+        }
+      }
+      case IProtected(d) -> {
+        val invs: List[InvariantClause] = newList()
+        for m in d.members {
+          match m {
+            case PMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
+      }
+      case IFunc(fn) -> if fn.name.startsWith("__lyric_checked_") and fn.params.count == 1 {
+        noteCheckerInvariants(ctx, tbl, counter, acc, pkg, fn)
+      }
+      case _ -> ()
+    }
+  }
+  acc
+}
+
+// A record's, exposed record's or opaque type's invariants, from the `__lyric_checked_T` function the contract
+// elaborator synthesises (its body is one `assert(clause, "InvariantViolated: ...")` per clause over the value
+// `__lyric_value`, slot 0): the type checker types the clauses only there.  A generic type's checker names the
+// function's own parameters, not the type's, so its entry is incomplete; so is one whose body is not the expected shape.
+func noteCheckerInvariants(
+  ctx: in TyConvCtx,
+  tbl: in SymbolTable,
+  counter: in List[Int],
+  acc: in Map[String, IfInvariants],
+  pkg: in String,
+  fn: in FunctionDecl,
+): Unit {
+  val typeName = fn.name.substring(16, fn.name.length - 16)
+  val key = defPathKey(typeDefPath(pkg, typeName))
+  val unknown = IfInvariants(selfLocal = 0, clauses = newList(), complete = false, entries = newList())
+  if acc.containsKey(key) {
+    return
+  }
+  val env = newBuildEnvSharing(ctx, counter)
+  // A generic type's checker is generic in the type's own parameters: building it with the type's symbol as the
+  // function's own makes `T` the type's parameter (`TParam(type, i)`, as the type's field types are), the owner a
+  // consumer substitutes its arguments for (D1251).
+  if isSome(fn.generics) {
+    env.symOverride.add(symTableTypeSymbolId(tbl, pkg, typeName))
+  }
+  match buildFnDecl(env, fn, tbl) {
+    case Some(fd) -> {
+      if fd.params.count != 1 or env.errors.count > 0 {
+        acc.add(key, unknown)
+        return
+      }
+      val clauses: List[IfClause] = newList()
+      var shapeOk = true
+      match fd.body {
+        case Some(b) -> match b.kind {
+          case XBlock(stmts, _) -> {
+            for st in stmts {
+              match st.kind {
+                case TsExpr(e) -> match e.kind {
+                  case XCall(_, args) -> {
+                    if args.count == 2 {
+                      match (args[0], args[1]) {
+                        case (TArgIn(cond), TArgIn(m)) -> match m.kind {
+                          case XLit(TLString(msg)) -> {
+                            if msg.startsWith("InvariantViolated: ") and contractCarriable(cond) {
+                              clauses.add(IfClause(expr = cond, text = invariantTextOf(msg)))
+                            } else if msg.startsWith("InvariantViolated: ") {
+                              shapeOk = false
+                            }
+                          }
+                          case _ -> ()
+                        }
+                        case _ -> ()
+                      }
+                    }
+                  }
+                  case _ -> ()
+                }
+                case _ -> ()
+              }
+            }
+          }
+          case _ -> {
+            shapeOk = false
+          }
+        }
+        case None -> {
+          shapeOk = false
+        }
+      }
+      acc.add(
+        key,
+        IfInvariants(
+          selfLocal = fd.params[0].local.id.id,
+          clauses = clauses,
+          complete = shapeOk and clauses.count > 0,
+          entries = entriesOf(env)
+        )
+      )
+    }
+    case None -> acc.add(key, unknown)
+  }
+}
+
+// The clause text of an `InvariantViolated: Pkg.T invariant <clause>` message.
+func invariantTextOf(msg: in String): String {
+  var i = 0
+  val marker = " invariant "
+  while i + marker.length <= msg.length {
+    if msg.substring(i, marker.length) == marker {
+      return msg.substring(i + marker.length, msg.length - i - marker.length)
+    }
+    i = i + 1
+  }
+  msg
+}
+
+func noteTypeInvariants(
+  ctx: in TyConvCtx,
+  tbl: in SymbolTable,
+  counter: in List[Int],
+  acc: in Map[String, IfInvariants],
+  pkg: in String,
+  name: in String,
+  generics: in Option[GenericParams],
+  invs: in List[InvariantClause],
+): Unit {
+  val key = defPathKey(typeDefPath(pkg, name))
+  val unknown = IfInvariants(selfLocal = 0, clauses = newList(), complete = false, entries = newList())
+  if invs.count == 0 {
+    acc.add(key, unknown.copy(complete = true))
+    return
+  }
+  val tsym = symTableTypeSymbolId(tbl, pkg, name)
+  val owner = ownerOf(name, tsym, generics)
+  val recv = match plainRecv(tsym, owner) { case Some(t) -> t; case None -> { acc.add(key, unknown); return } }
+  val env = newBuildEnvSharing(ctx, counter)
+  env.recvTy.add(recv)
+  env.symOverride.add(tsym)
+  env.memberOwner.add(owner)
+  for inv in invs {
+    env.memberInvs.add(inv)
+  }
+  env.ctx.implSelf.add(recv)
+  val carrier = FunctionDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    isAsync = false,
+    name = "__invariants",
+    generics = None,
+    params = newList(),
+    ret = None,
+    whereClause = None,
+    contracts = newList(),
+    body = None,
+    span = invs[0].span
+  )
+  val built = buildFnContractsDecl(env, carrier, tbl)
+  env.ctx.implSelf.removeAt(env.ctx.implSelf.count - 1)
+  match built {
+    case Some(fd) -> {
+      if fd.params.count == 0 or env.errors.count > 0 {
+        acc.add(key, unknown)
+        return
+      }
+      val clauses: List[IfClause] = newList()
+      var k = 0
+      while k < fd.invariants.count {
+        if contractCarriable(fd.invariants[k]) {
+          clauses.add(IfClause(expr = fd.invariants[k], text = fd.invariantTexts[k]))
+        }
+        k = k + 1
+      }
+      acc.add(
+        key,
+        IfInvariants(
+          selfLocal = fd.params[0].local.id.id,
+          clauses = clauses,
+          complete = clauses.count == invs.count,
+          entries = entriesOf(env)
+        )
+      )
+    }
+    case None -> acc.add(key, unknown)
+  }
+}

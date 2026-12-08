@@ -300,6 +300,20 @@ func qualifiedSegment(path: in String): String {
   }
 }
 
+func isDigitString(s: in String): Bool {
+  if s.length == 0 {
+    return false
+  }
+  var i = 0
+  while i < s.length {
+    if s[i] < '0' or s[i] > '9' {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 /// `Lyric.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
 /// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
 /// for a shape this does not mangle (a function type, a type with a space or an array length).
@@ -315,6 +329,10 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   }
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
+  }
+  // A value type argument (`first[3, Int]`) is named `V<n>` by `Lyric.Mono`'s `typeExprKey` (D1247).
+  if isDigitString(ty) {
+    return Some(value = "V" + ty)
   }
   if Str.endsWith(ty, "?") {
     return match astTypeKey(Str.substring(ty, 0, ty.length - 1), qualified) {
@@ -778,6 +796,31 @@ pub func tirCensusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != ""
 }
 
+/// Whether the build refuses a function that stays on the AST path (`LYRIC_JVM_TIR_STRICT=1`, D1124): the JVM's counterpart of native's
+/// N0007, which CI sets once the census is zero apart from what waits on the restored-interface form (docs/70 phase 5).
+pub func strictTirRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_JVM_TIR_STRICT", "") == "1"
+}
+
+/// A fallback reason strict mode tolerates because the lowering cannot cover the function until phase 5 gives the TIR a body for it:
+/// the instances of generics a restored package declares (`Tir.Mono` has no body to specialise, D1232, D1248).
+func strictTolerated(reason: in String): Bool {
+  reason == "no TIR body"
+}
+
+/// The functions of `label`'s census that stayed on the AST path for a reason strict mode does not tolerate, one line each:
+/// `<label>: <function>: <reason>`.
+pub func tirStrictViolations(label: in String, c: in TirCensus): List[String] {
+  val bad: List[String] = newList()
+  for f in c.fallbacks {
+    val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
+    if not strictTolerated(reason) {
+      bad.add(label + ": " + f)
+    }
+  }
+  bad
+}
+
 /// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a path, writes them to `<path>.<millis>.<tag>` instead under the
 /// build's label (the package or file being built; stderr stays as it was, so a test that compares a build's stderr is
 /// unaffected), so a CI job that sets the variable collects the census of every `--target jvm` build it runs and
@@ -1156,6 +1199,10 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   if isTaskTy(t) {
     return Some(value = objectJvm())
   }
+  // D1246: a `buffer[T]` is the copy-on-write handle of docs/67 section 4.4, a `List[List[T]]` (an `ArrayList`).
+  if isSome(bufferElemOf(t)) {
+    return Some(value = listJvm())
+  }
   match t {
     // D1022: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
     case TParam(_, index) -> if index >= 0 { Some(value = objectJvm()) } else { None }
@@ -1201,7 +1248,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
         case Some(el) -> Some(value = JArray(elem = el))
         case None -> None
       }
-    } else if hostClassOf(h.name) == "lyric/native/NativePtr" {
+    } else if hostClassOf(h.name) == "lyric/native/NativePtr" or h.name == "lyric.native.NativeUserdata" {
       // A `NativePtr[T]` is a `long` address on the JVM (D158).
       Some(value = JLong)
     } else {
@@ -1266,6 +1313,18 @@ func isTaskTy(t: in Ty): Bool {
     case TNamed(sym, args) -> sym.id == -1 and args.count == 1
     case _ -> false
   }
+}
+
+/// The element type of a `buffer[T]` (the checker's built-in type, symbol id -2).
+func bufferElemOf(t: in Ty): Option[Ty] {
+  match t {
+    case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 { Some(value = args[0]) } else { None }
+    case _ -> None
+  }
+}
+
+func isBufferTy(t: in Ty): Bool {
+  isSome(bufferElemOf(t))
 }
 
 func objectJvm(): JvmType {
@@ -1433,6 +1492,8 @@ record LCtx {
   /// The `Unit` locals, by local id.  A `Unit` is a value on the AST path (D271); here it has no slot and nothing to read:
   /// the initializer and each assignment are lowered for their effects, a read leaves nothing, as every `Unit` expression.
   unitLocals: Map[Int, Bool] = newMap()
+  /// In an async generator's body: the JVM type each `yield` boxes its operand from (the generator class's element type).
+  genElem: Option[JvmType] = None
 }
 
 /// A region protected by a finalizer: `cur` is the label opening the current exception-table segment (a replay of the
@@ -2373,6 +2434,34 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
     case _ -> ()
   }
   lowerExpr(c, inner)
+}
+
+/// The catch class of a finalizer's handler: a catch-all (`""`) in an async generator's body, because a typed handler does not intercept
+/// the interrupt that unwinds an abandoned or closed generator (`lowerAsyncGenerator`, #7729, D142), so a typed one would skip the
+/// `finally` of a producer suspended at a `yield`.
+func finCatchClass(c: in LCtx): String {
+  match c.genElem {
+    case Some(_) -> ""
+    case None -> "java/lang/Throwable"
+  }
+}
+
+/// `yield v` in an async generator's body (D1038): the operand is coerced to the element type of the generator class, and `LYield`
+/// (a meta instruction `lowerAsyncGenerator` replaces with the rendezvous call) takes it off the stack.
+func lowerYield(c: in LCtx, inner: in TExpr): Unit {
+  val elem = match c.genElem {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a yield outside an async generator")
+      return
+    }
+  }
+  lowerExpr(c, inner)
+  match exprJvmTy(c, inner) {
+    case Some(vt) -> adaptTo(c, vt, elem, "a yielded value")
+    case None -> fail(c, "a yielded value of type " + showTy(c.env, inner.ty))
+  }
+  emit(c, LYield)
 }
 
 func lowerInterp(c: in LCtx, parts: in List[TExpr]): Unit {
@@ -3454,6 +3543,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
         LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricCharAt", params = [stringJvm(), JInt], ret = JChar)
       )
     }
+    case IkBuffer -> lowerBufferIndex(c, e, recv, idx)
     case IkList -> match listElemOf(recv.ty) {
       case None -> fail(c, "an index of " + showTy(c.env, recv.ty))
       case Some(_) -> {
@@ -3609,11 +3699,37 @@ func iterableElemOf(t: in Ty): Option[Ty] {
         Some(value = h.args[0])
       } else if cls == "java/util/Collection" and h.args.count == 2 {
         Some(value = h.args[1])
+      } else if cls == "java/lang/Iterable" and h.args.count == 1 {
+        Some(value = h.args[0])
       } else {
         None
       }
     }
     case _ -> None
+  }
+}
+
+/// `iterableElemOf`, and for a `java.lang.Iterable` that names no element type (an `extern type Iterable = "java.lang.Iterable"`) the
+/// type the loop's pattern binds.
+func iterableElemOfLoop(t: in Ty, pat: in TPat): Option[Ty] {
+  match iterableElemOf(t) {
+    case Some(e) -> Some(value = e)
+    case None -> match t {
+      case TExtern(h) -> if hostClassOf(h.name) == "java/lang/Iterable" and h.args.count == 0 {
+        Some(value = pat.ty)
+      } else {
+        None
+      }
+      case _ -> None
+    }
+  }
+}
+
+/// Whether `t` is a host `java.lang.Iterable`: a user type may implement it, and its iterator may be `AutoCloseable` (D143).
+func isHostIterable(t: in Ty): Bool {
+  match t {
+    case TExtern(h) -> hostClassOf(h.name) == "java/lang/Iterable"
+    case _ -> false
   }
 }
 
@@ -3725,6 +3841,11 @@ func lowerForIterable(
     LInvokeinterface(owner = "java/lang/Iterable", name = "iterator", params = newList(), ret = itTy, argCount = 1)
   )
   emitStore(c, itSlot, itTy)
+  // The iterator of a host `Iterable` a user type implements may be `AutoCloseable`: the loop closes it on every way out (D143).
+  val closes = isHostIterable(iter.ty)
+  if closes {
+    beginIterFin(c, itSlot)
+  }
   val head = freshLabel(c)
   val done = freshLabel(c)
   c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = head, finDepth = c.fins.count))
@@ -3748,6 +3869,9 @@ func lowerForIterable(
   jumpTo(c, head)
   emit(c, LLabel(name = done))
   c.loops.removeAt(c.loops.count - 1)
+  if closes {
+    endFin(c, None)
+  }
 }
 
 /// `new T[n]` for a primitive element type `el` (the length on the stack).
@@ -3799,6 +3923,15 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
 /// whole value copy; an array held as a list is copied shallowly, as native does (`lyric_list_copy`), and a nested array would need its
 /// elements copied in turn, which stays on the AST path.
 func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
+  if isBufferTy(t) {
+    emitBufferShare(c, t)
+    return
+  }
+  // An array of buffers must share each buffer in turn (D226), which stays on the AST path.
+  match t {
+    case TArray(_, el) -> if isBufferTy(el) { fail(c, "a copy of an array of buffers"); return }
+    case _ -> ()
+  }
   match primArrayElemOf(t) {
     case None -> match t {
       case TArray(_, TArray(_, _)) -> fail(c, "a copy of an array of arrays")
@@ -3828,6 +3961,294 @@ func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
       emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
     }
   }
+}
+
+/// A buffer is held as a handle (docs/67 section 4.4, D185): an `ArrayList` whose first slot is the storage (an `ArrayList` of the
+/// boxed elements) and whose second slot, present when the storage may be shared with another handle, is a copy of the first.  A copy
+/// of a buffer is a fresh handle over the same storage with both handles marked (O(1)); a write meets a marked handle by replacing its
+/// storage with a private copy and clearing the mark.  The mark is never cleared on the handle a copy was taken from, so the last holder
+/// of shared storage copies once more than it needs to.  This is `Lyric.ContractElaborator`'s handle (`shareHandle`,
+/// `ensureUniqueStmt`), which the AST lowering runs as rewritten source.
+func bufferElemJvm(c: in LCtx, t: in Ty): Option[JvmType] {
+  match bufferElemOf(t) {
+    case Some(el) -> {
+      match el {
+        // A buffer of arrays copies its nested arrays on the first write to either level (D226): the AST lowering keeps those.
+        case TArray(_, _) -> {
+          fail(c, "a buffer of arrays")
+          None
+        }
+        case TNamed(_, _) -> jvmTyOf(c.env, el)
+        case _ -> jvmTyOf(c.env, el)
+      }
+    }
+    case None -> None
+  }
+}
+
+/// The storage of the handle on the stack.
+func emitBufferStorage(c: in LCtx): Unit {
+  emit(c, LIconst(v = 0))
+  listCall(c, "get", [JInt], objectJvm())
+  emit(c, LCheckcast(className = "java/util/ArrayList"))
+}
+
+/// `copy[buffer[T]](h)` of the handle on the stack: a fresh handle over the same storage, both handles marked.
+func emitBufferShare(c: in LCtx, t: in Ty): Unit {
+  match bufferElemJvm(c, t) {
+    case None -> {
+      return
+    }
+    case Some(_) -> ()
+  }
+  val src = allocTemp(c, listJvm())
+  emitStore(c, src, listJvm())
+  val marked = freshLabel(c)
+  emitLoad(c, src, listJvm())
+  listCall(c, "size", newList(), JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIfIcmpne(label = marked))
+  emitLoad(c, src, listJvm())
+  emitLoad(c, src, listJvm())
+  emitBufferStorage(c)
+  listCall(c, "add", [objectJvm()], JBoolean)
+  emit(c, LPop)
+  emit(c, LLabel(name = marked))
+  val dst = allocTemp(c, listJvm())
+  emit(c, LNew(className = "java/util/ArrayList"))
+  emit(c, LDup)
+  emit(c, LIconst(v = 2))
+  emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+  emitStore(c, dst, listJvm())
+  var k = 0
+  while k < 2 {
+    emitLoad(c, dst, listJvm())
+    emitLoad(c, src, listJvm())
+    emitBufferStorage(c)
+    listCall(c, "add", [objectJvm()], JBoolean)
+    emit(c, LPop)
+    k = k + 1
+  }
+  emitLoad(c, dst, listJvm())
+}
+
+/// Before a write: a handle marked as shared (a second slot) takes a private copy of its storage and drops the mark.  The handle is in
+/// `handle`.
+func emitBufferUnique(c: in LCtx, handle: in Int): Unit {
+  val done = freshLabel(c)
+  emitLoad(c, handle, listJvm())
+  listCall(c, "size", newList(), JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIfIcmple(label = done))
+  emitLoad(c, handle, listJvm())
+  emit(c, LIconst(v = 0))
+  emit(c, LNew(className = "java/util/ArrayList"))
+  emit(c, LDup)
+  emitLoad(c, handle, listJvm())
+  emitBufferStorage(c)
+  emit(
+    c,
+    LInvokespecial(
+      owner = "java/util/ArrayList",
+      name = "<init>",
+      params = [JRef(className = "java/util/Collection")],
+      ret = JVoid
+    )
+  )
+  listCall(c, "set", [JInt, objectJvm()], objectJvm())
+  emit(c, LPop)
+  emitLoad(c, handle, listJvm())
+  emit(c, LIconst(v = 1))
+  listCall(c, "remove", [JInt], objectJvm())
+  emit(c, LPop)
+  emit(c, LLabel(name = done))
+}
+
+/// A check of the `Int` in `idx` against the length of the storage in `store` that panics as the AST lowering's checked index does:
+/// `index <i> out of range for buffer of length <n>`.
+func emitBufferIndexCheck(c: in LCtx, store: in Int, idx: in Int): Unit {
+  val bad = freshLabel(c)
+  val ok = freshLabel(c)
+  emitLoad(c, idx, JInt)
+  emit(c, LIflt(label = bad))
+  emitLoad(c, idx, JInt)
+  emitLoad(c, store, listJvm())
+  listCall(c, "size", newList(), JInt)
+  emit(c, LIfIcmplt(label = ok))
+  emit(c, LLabel(name = bad))
+  emit(c, LPushString(s = "index "))
+  emitLoad(c, idx, JInt)
+  emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
+  concatStrings(c)
+  emit(c, LPushString(s = " out of range for buffer of length "))
+  concatStrings(c)
+  emitLoad(c, store, listJvm())
+  listCall(c, "size", newList(), JInt)
+  emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
+  concatStrings(c)
+  val msg = allocTemp(c, stringJvm())
+  emitStore(c, msg, stringJvm())
+  emit(c, LNew(className = "java/lang/RuntimeException"))
+  emit(c, LDup)
+  emitLoad(c, msg, stringJvm())
+  emit(c, LInvokespecial(owner = "java/lang/RuntimeException", name = "<init>", params = [stringJvm()], ret = JVoid))
+  emit(c, LAthrow)
+  emit(c, LLabel(name = ok))
+}
+
+/// `b[i]` of a buffer: the element of the storage at the checked index, unerased to the element type.
+func lowerBufferIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr): Unit {
+  val el = match bufferElemJvm(c, recv.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "an index of " + showTy(c.env, recv.ty))
+      return
+    }
+  }
+  if not isIntTy(idx.ty) {
+    fail(c, "a buffer index of type " + showTy(c.env, idx.ty))
+    return
+  }
+  val store = allocTemp(c, listJvm())
+  val i = allocTemp(c, JInt)
+  lowerExpr(c, recv)
+  emitBufferStorage(c)
+  emitStore(c, store, listJvm())
+  lowerExpr(c, idx)
+  emitStore(c, i, JInt)
+  emitBufferIndexCheck(c, store, i)
+  emitLoad(c, store, listJvm())
+  emitLoad(c, i, JInt)
+  listCall(c, "get", [JInt], objectJvm())
+  emitUnerase(c, el)
+}
+
+/// `b[i] = v` and `b[i] op= v`: the handle, the index and the operand are evaluated first, then the handle takes a private storage if
+/// it is shared, then the index is checked and the element written.
+func lowerBufferWrite(
+  c: in LCtx, place: in TPlace, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+): Unit {
+  val el = match bufferElemJvm(c, recv.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "an assignment to an index of " + showTy(c.env, recv.ty))
+      return
+    }
+  }
+  match el {
+    case JVoid -> {
+      fail(c, "a buffer of Unit")
+      return
+    }
+    case _ -> ()
+  }
+  if not isIntTy(idx.ty) {
+    fail(c, "a buffer index of type " + showTy(c.env, idx.ty))
+    return
+  }
+  requireSameTy(c, value.ty, place.ty, "a buffer element assignment")
+  val handle = allocTemp(c, listJvm())
+  val store = allocTemp(c, listJvm())
+  val i = allocTemp(c, JInt)
+  lowerExpr(c, recv)
+  emitStore(c, handle, listJvm())
+  lowerExpr(c, idx)
+  emitStore(c, i, JInt)
+  // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
+  val operand = spillValue(c, match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value })
+  emitBufferUnique(c, handle)
+  emitLoad(c, handle, listJvm())
+  emitBufferStorage(c)
+  emitStore(c, store, listJvm())
+  emitBufferIndexCheck(c, store, i)
+  emitLoad(c, store, listJvm())
+  emitLoad(c, i, JInt)
+  match op {
+    case AkSet -> lowerBoxed(c, operand)
+    case _ -> {
+      emitLoad(c, store, listJvm())
+      emitLoad(c, i, JInt)
+      listCall(c, "get", [JInt], objectJvm())
+      emitUnerase(c, el)
+      lowerCompoundOp(c, place.ty, op, operand)
+      match boxOf(el) {
+        case Some(b) -> emit(c, b)
+        case None -> ()
+      }
+    }
+  }
+  listCall(c, "set", [JInt, objectJvm()], objectJvm())
+  emit(c, LPop)
+}
+
+/// Whether the place `e` is, or goes through, an element of a buffer: a write to it must make that buffer's storage private first.
+func throughBuffer(e: in TExpr): Bool {
+  match e.kind {
+    case XIndex(recv, _, how) -> match how { case IkBuffer -> true; case _ -> throughBuffer(recv) }
+    case XField(recv, _) -> throughBuffer(recv)
+    case _ -> false
+  }
+}
+
+/// `for x in b { body }` over a buffer: the storage as it is when the loop starts, read by index.  The handle is marked as shared first,
+/// so a write to the buffer inside the body takes a private storage and does not reach the loop.
+func lowerForBuffer(
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr
+): Unit {
+  val jt = match bufferElemJvm(c, iter.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a for loop over " + showTy(c.env, iter.ty))
+      return
+    }
+  }
+  val declSlot = loopDeclSlot(c, pat, jt)
+  val handle = allocTemp(c, listJvm())
+  val store = allocTemp(c, listJvm())
+  val idx = allocTemp(c, JInt)
+  lowerExpr(c, iter)
+  emitStore(c, handle, listJvm())
+  val marked = freshLabel(c)
+  emitLoad(c, handle, listJvm())
+  listCall(c, "size", newList(), JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIfIcmpne(label = marked))
+  emitLoad(c, handle, listJvm())
+  emitLoad(c, handle, listJvm())
+  emitBufferStorage(c)
+  listCall(c, "add", [objectJvm()], JBoolean)
+  emit(c, LPop)
+  emit(c, LLabel(name = marked))
+  emitLoad(c, handle, listJvm())
+  emitBufferStorage(c)
+  emitStore(c, store, listJvm())
+  emit(c, LIconst(v = 0))
+  emitStore(c, idx, JInt)
+  val head = freshLabel(c)
+  val step = freshLabel(c)
+  val done = freshLabel(c)
+  c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step, finDepth = c.fins.count))
+  emit(c, LLabel(name = head))
+  emitLoad(c, idx, JInt)
+  emitLoad(c, store, listJvm())
+  listCall(c, "size", newList(), JInt)
+  emit(c, LIfIcmpge(label = done))
+  emitLoad(c, store, listJvm())
+  emitLoad(c, idx, JInt)
+  listCall(c, "get", [JInt], objectJvm())
+  emitUnerase(c, jt)
+  emitStore(c, declSlot, jt)
+  loopBindPattern(c, pat, declSlot, jt)
+  lowerExpr(c, body)
+  popValue(c, body.ty)
+  emit(c, LLabel(name = step))
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIadd)
+  emitStore(c, idx, JInt)
+  jumpTo(c, head)
+  emit(c, LLabel(name = done))
+  c.loops.removeAt(c.loops.count - 1)
 }
 
 /// `XZeroValue`: the all-zero array of a known length.
@@ -4251,6 +4672,41 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     lowerPrint(c, name, vals)
     return
   }
+  // `buffer[T]` (D1246): the handle's storage is the list `Std.Buffer` moves to and from.
+  if name == "buffer.length" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emitBufferStorage(c)
+    listCall(c, "size", newList(), JInt)
+    return
+  }
+  if name == "buffer.toSlice" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emitBufferStorage(c)
+    listCall(c, "toArray", newList(), objectArrayJvm())
+    return
+  }
+  if Str.endsWith(name, "__lyric_buffer_as_list") and vals.count == 1 and isBufferTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    emitBufferStorage(c)
+    return
+  }
+  if Str.endsWith(name, "__lyric_buffer_from_list") and vals.count == 1 {
+    val items = allocTemp(c, listJvm())
+    val handle = allocTemp(c, listJvm())
+    lowerExpr(c, vals[0])
+    emitStore(c, items, listJvm())
+    emit(c, LNew(className = "java/util/ArrayList"))
+    emit(c, LDup)
+    emit(c, LIconst(v = 1))
+    emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+    emitStore(c, handle, listJvm())
+    emitLoad(c, handle, listJvm())
+    emitLoad(c, items, listJvm())
+    listCall(c, "add", [objectJvm()], JBoolean)
+    emit(c, LPop)
+    emitLoad(c, handle, listJvm())
+    return
+  }
   if name == "array.length" and vals.count == 1 {
     match primArrayElemOf(vals[0].ty) {
       case Some(_) -> {
@@ -4567,6 +5023,24 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case _ -> ()
   }
+  // An operator on two values of one distinct type works on the values it wraps; a derived result is wrapped again through the type's `from`,
+  // which checks the range (language reference section 2.3, D1252).
+  match distinctOperand(c, vals[0].ty) {
+    case Some((d, dk)) -> if tyEq(vals[0].ty, vals[1].ty) {
+      for v in vals {
+        lowerExpr(c, v)
+        emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      }
+      if compare {
+        lowerCompare(c, dk, op)
+      } else {
+        lowerArithOp(c, dk, op)
+        emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+      }
+      return
+    }
+    case None -> ()
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
   // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
@@ -4582,6 +5056,31 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     lowerCompare(c, k, op)
   } else {
     lowerArithOp(c, k, op)
+  }
+}
+
+/// The wrapper and the scalar kind an operator on the distinct type `t` computes with, when it wraps a numeric scalar of a
+/// kind `lowerArithOp` has (not `Byte`, whose operators mask, nor an unsigned type, which `distinctRepOf` keeps on the AST path).
+func distinctOperand(c: in LCtx, t: in Ty): Option[(DistinctRep, TPrimKind)] {
+  match t {
+    case TNamed(sym, args) -> if args.count == 0 {
+      match distinctRepOf(c.env, sym) {
+        case Some(d) -> match scalarRepresentation(d.underTy) {
+          case TPrim(k) -> match k {
+            case TPInt -> Some(value = (d, k))
+            case TPLong -> Some(value = (d, k))
+            case TPDouble -> Some(value = (d, k))
+            case TPFloat -> Some(value = (d, k))
+            case _ -> None
+          }
+          case _ -> None
+        }
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
   }
 }
 
@@ -5677,9 +6176,14 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           }
           var ai = 0
           val backs: List[ElemStoreBack] = newList()
+          val pins: List[Int] = newList()
           for a in args {
             match a {
               case TArgIn(v) -> {
+                if ai >= skip and lowerCallbackArg(c, sym, cl, ai - skip, v, pins) {
+                  ai = ai + 1
+                  continue
+                }
                 lowerExpr(c, v)
                 if ai >= skip {
                   match exprJvmTy(c, v) {
@@ -5724,6 +6228,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
+          // A closure passed as a userdata pointer was pinned for the call: it is released once the C function has returned.
+          for h in pins {
+            emitLoad(c, h, JLong)
+            emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "releaseIfKept", params = [JLong], ret = JVoid))
+          }
           adaptCallResult(c, e, cl.ret)
           if backs.count > 0 {
             match exprJvmTy(c, e) {
@@ -5753,6 +6262,88 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     )
     case Indirect(fv) -> lowerIndirectCall(c, e, fv, args)
     case Extern(m) -> lowerHostCall(c, e, m, args)
+  }
+}
+
+/// An argument of a call of a C binding that adapts a Lyric closure to C (D229, D1249), or `false` when `v` is none.  A closure converted to
+/// the callback type (`CvCallback`) is evaluated for its effects and replaced by the address of the upcall stub of the trampoline the
+/// binding has for that parameter, `__lyric_cbt_<binding>_<index>`, which is what the AST lowering's `__lyric_cb_fnptr` does: the trampoline is
+/// keyed by the callee and the argument index.  A closure passed as the userdata pointer (`CvClosureAsPointer`) is pinned in the handle table
+/// for the call (`keepIfClosure`) and its handle left in a temporary in `pins`, which the call releases.
+func lowerCallbackArg(
+  c: in LCtx, sym: in SymbolId, cl: in TirCallee, index: in Int, v: in TExpr, pins: in List[Int]
+): Bool {
+  match v.kind {
+    case XConvert(kind, inner) -> match kind {
+      case CvCallback -> {
+        if index >= cl.params.count or not isLongJvm(cl.params[index]) {
+          fail(
+            c,
+            "a callback argument where the binding takes " +
+              (if index < cl.params.count { typeDescriptor(cl.params[index]) } else { "nothing" })
+          )
+          return true
+        }
+        val name = match keyOfSym(c.env, sym) {
+          case Some(k) -> match tirTopLevelFn(k) {
+            case Some(n) -> n.name
+            case None -> {
+              fail(c, "a callback argument of a binding whose name is not a top-level function's")
+              return true
+            }
+          }
+          case None -> {
+            fail(c, "a callback argument of a binding with no name")
+            return true
+          }
+        }
+        lowerExpr(c, inner)
+        popValue(c, inner.ty)
+        markHelper(c, "Lyric/Lyric$Callbacks")
+        emit(
+          c,
+          LInvokestatic(
+            owner = cl.owner,
+            name = "__cbstub$__lyric_cbt_" + name + "_" + toString(index) + "$addr",
+            params = newList(),
+            ret = JLong
+          )
+        )
+        true
+      }
+      case CvClosureAsPointer -> {
+        if index >= cl.params.count or not isLongJvm(cl.params[index]) {
+          fail(
+            c,
+            "a closure passed as a pointer where the binding takes " +
+              (if index < cl.params.count { typeDescriptor(cl.params[index]) } else { "nothing" })
+          )
+          return true
+        }
+        markHelper(c, "Lyric/Lyric$Callbacks")
+        val o = allocTemp(c, objectJvm())
+        val h = allocTemp(c, JLong)
+        lowerExpr(c, inner)
+        emitStore(c, o, objectJvm())
+        emitLoad(c, o, objectJvm())
+        emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "keepIfClosure", params = [objectJvm()], ret = JLong))
+        emitStore(c, h, JLong)
+        emitLoad(c, o, objectJvm())
+        emitLoad(c, h, JLong)
+        emit(c, LInvokestatic(owner = "Lyric/Lyric$Callbacks", name = "userdata", params = [objectJvm(), JLong], ret = JLong))
+        pins.add(h)
+        true
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+func isLongJvm(t: in JvmType): Bool {
+  match t {
+    case JLong -> true
+    case _ -> false
   }
 }
 
@@ -6455,7 +7046,7 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
           case JRef(cls) -> if cls == "java/util/ArrayList" {
             match declaredFieldTy(c, e.ty, i) {
               case Some(TArray(len, el)) -> emitArrayCopyOnStack(c, TArray(len = len, element = el))
-              case Some(_) -> ()
+              case Some(bt) -> if isBufferTy(bt) { emitArrayCopyOnStack(c, bt) }
               case None -> fail(c, "a copy of a record with an array field")
             }
           }
@@ -6518,6 +7109,25 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
       return
     }
     case _ -> ()
+  }
+  match distinctOperand(c, placeTy) {
+    case Some((d, dk)) -> {
+      requireSameTy(c, value.ty, placeTy, "a compound assignment")
+      emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      lowerExpr(c, value)
+      emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      val dop = match op {
+        case AkAdd -> IoAdd
+        case AkSub -> IoSub
+        case AkMul -> IoMul
+        case AkDiv -> IoDiv
+        case _ -> IoMod
+      }
+      lowerArithOp(c, dk, dop)
+      emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+      return
+    }
+    case None -> ()
   }
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, value.ty, placeTy, "a compound assignment")
@@ -7049,6 +7659,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     // 2.11); a function value that never returns is one at any result type.
     case CvCovariant -> lowerExpr(c, inner)
     case CvNeverFn -> lowerExpr(c, inner)
+    // `NativeUserdata` and `NativePtr[Byte]` are the same pointer, a `long` (D1249).
+    case CvUserdataSlot -> lowerExpr(c, inner)
     case _ -> fail(c, "a conversion of kind " + convKindName(kind))
   }
 }
@@ -7339,6 +7951,12 @@ func lowerListCompound(
 }
 
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
+  // A write through an element of a buffer would have to make the buffer's storage private first (D226).
+  match place.kind {
+    case PlIndex(recv, _, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
+    case PlField(recv, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
+    case _ -> ()
+  }
   match place.kind {
     case PlLocal(l) -> {
       if c.unitLocals.containsKey(l.id) {
@@ -7414,6 +8032,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
     }
     case PlField(recv, f) -> lowerFieldAssign(c, recv, f, place.ty, op, value)
     case PlIndex(recv, idx, how) -> match (how, op) {
+      case (IkBuffer, _) -> lowerBufferWrite(c, place, recv, idx, op, value)
       case (IkList, AkSet) -> match listElemOf(recv.ty) {
         case Some(_) -> {
           lowerExpr(c, recv)
@@ -8206,9 +8825,6 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     lambdaRet = Some(value = resTy)
   )
   val fields: List[LClosureCapture] = newList()
-  emitLoad(c, c.execs[c.execs.count - 1], executorJvm())
-  emit(c, LNew(className = cls))
-  emit(c, LDup)
   val ctorPs: List[JvmType] = newList()
   val seen: Map[Int, Bool] = newMap()
   val ids: List[LocalId] = newList()
@@ -8219,7 +8835,7 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
         case XLocal(l) -> {
           match x.ty {
             case TArray(_, _) -> if not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, x.ty) }
-            case _ -> ()
+            case _ -> if isBufferTy(x.ty) and not arrayLocals.containsKey(l.id) { arrayLocals.add(l.id, x.ty) }
           }
           if isSome(mapGet(c.slots, l.id)) and not seen.containsKey(l.id) {
             seen.add(l.id, true)
@@ -8233,6 +8849,31 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     { x: TExpr -> x }
   )
   walkExpr(w, inner)
+  // A buffer handed to a task is shared before the task object is made: the share branches, which a half-built object on the stack
+  // cannot cross.
+  val sharedBuffers: Map[Int, Int] = newMap()
+  for id in ids {
+    match mapGet(arrayLocals, id.id) {
+      case Some(bt) -> if isBufferTy(bt) {
+        if not (c.refParams.containsKey(id.id) or c.cells.containsKey(id.id)) {
+          match mapGet(c.slotTys, id.id) {
+            case Some(st) -> {
+              emitLocalValue(c, id)
+              emitArrayCopyOnStack(c, bt)
+              val tmp = allocTemp(c, st)
+              emitStore(c, tmp, st)
+              sharedBuffers.add(id.id, tmp)
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  emitLoad(c, c.execs[c.execs.count - 1], executorJvm())
+  emit(c, LNew(className = cls))
+  emit(c, LDup)
   for id in ids {
     val slotTy = match mapGet(c.slotTys, id.id) {
       case Some(t) -> t
@@ -8248,11 +8889,16 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     val fname = "c" + toString(id.id)
     fields.add(LClosureCapture(captureName = fname, captureType = slotTy))
     ctorPs.add(slotTy)
-    emitLocalValue(c, id)
-    // An `array[N, T]` handed to a task is a copy (docs/01 section 2.8): the task owns its array, whatever the spawner writes after.
-    match mapGet(arrayLocals, id.id) {
-      case Some(arrTy) -> emitArrayCopyOnStack(c, arrTy)
-      case None -> ()
+    match mapGet(sharedBuffers, id.id) {
+      case Some(tmp) -> emitLoad(c, tmp, slotTy)
+      case None -> {
+        emitLocalValue(c, id)
+        // An `array[N, T]` handed to a task is a copy (docs/01 section 2.8): the task owns its array, whatever the spawner writes after.
+        match mapGet(arrayLocals, id.id) {
+          case Some(arrTy) -> emitArrayCopyOnStack(c, arrTy)
+          case None -> ()
+        }
+      }
     }
     emit(bodyCtx, LAload(slot = 0))
     emit(bodyCtx, LGetfield(owner = cls, name = fname, t = slotTy))
@@ -8502,7 +9148,7 @@ func endFin(c: in LCtx, value: in Option[JvmType]): Unit {
           startLabel = f.segStarts[k],
           endLabel = f.segEnds[k],
           handlerLabel = handlerL,
-          catchClass = "java/lang/Throwable"
+          catchClass = finCatchClass(c)
         )
       )
       k = k + 1
@@ -8679,7 +9325,18 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
           lowerExpr(c, i)
         }
-        case None -> zeroOf(c, jt)
+        case None -> {
+          // An array has no uninitialised state: the checker records its zero value as the initializer (D167), and a generic body over
+          // a length parameter has none (the zero is known only in each instance), so the local would hold `null`.
+          match decl.ty {
+            case TArray(_, _) -> {
+              fail(c, "an array local with no zero value")
+              return
+            }
+            case _ -> ()
+          }
+          zeroOf(c, jt)
+        }
       }
       declareLocal(c, decl.id, jt)
     }
@@ -8755,11 +9412,15 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             lowerForList(c, label, pat, iter, elem, body)
           }
           case TSlice(elem) -> lowerForSlice(c, label, pat, iter, elem, body)
-          case _ -> match listElemOf(iter.ty) {
-            case Some(elem) -> lowerForList(c, label, pat, iter, elem, body)
-            case None -> match iterableElemOf(iter.ty) {
-              case Some(elem) -> lowerForIterable(c, label, pat, iter, elem, body)
-              case None -> fail(c, "a for loop over " + showTy(c.env, iter.ty))
+          case _ -> if isBufferTy(iter.ty) {
+            lowerForBuffer(c, label, pat, iter, pat.ty, body)
+          } else {
+            match listElemOf(iter.ty) {
+              case Some(elem) -> lowerForList(c, label, pat, iter, elem, body)
+              case None -> match iterableElemOfLoop(iter.ty, pat) {
+                case Some(elem) -> lowerForIterable(c, label, pat, iter, elem, body)
+                case None -> fail(c, "a for loop over " + showTy(c.env, iter.ty))
+              }
             }
           }
         }
@@ -8865,6 +9526,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XInterp(parts) -> lowerInterp(c, parts)
     case XAwait(inner) -> lowerAwait(c, e, inner)
     case XSpawn(inner) -> lowerSpawn(c, inner)
+    case XYield(inner) -> lowerYield(c, inner)
     case XGlobal(sym, typeArgs) -> lowerGlobalRead(c, e, sym, typeArgs)
     case XConstruct(sym, fields) -> lowerConstruct(c, e, sym, fields)
     case XField(recv, f) -> lowerField(c, e, recv, f)
@@ -9154,6 +9816,105 @@ pub func lowerTirFunctionWith(
   )
 }
 
+/// The body of an async generator as the instructions of its producer's `run()` (D1038, `lowerAsyncGenerator`): slot 0 is `this`,
+/// each parameter is read from its field of `genClass` into a slot of its own, and every `yield` is an `LYield` after the operand
+/// is coerced to the element type.  The parameters' types and the element type must be the AST lowering's, since the generator class
+/// and its factory are built from those (`astParams`, `astElem`).
+pub func lowerTirGeneratorBody(
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  genClass: in String,
+  astParams: in List[JvmType],
+  astElem: in JvmType,
+): Result[List[LInsn], TirFallback] {
+  val body = match fn.body {
+    case Some(b) -> b
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
+  }
+  if fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0 or hasBarrier(fn) {
+    return Err(error = TirFallback(sym = fn.sym, reason = "an async generator with contracts"))
+  }
+  val elem = match jvmTyOf(env, fn.ret) {
+    case Some(t) -> t
+    case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a generator of " + showTy(env, fn.ret)))
+  }
+  if typeDescriptor(elem) != typeDescriptor(astElem) {
+    return Err(
+      error = TirFallback(
+        sym = fn.sym,
+        reason = "a generator element " + typeDescriptor(elem) + " where the AST lowering has " +
+          typeDescriptor(astElem)
+      )
+    )
+  }
+  if fn.params.count != astParams.count {
+    return Err(error = TirFallback(sym = fn.sym, reason = "a generator whose parameters differ from the AST lowering's"))
+  }
+  val c = LCtx(
+    env = env,
+    fnSym = fn.sym,
+    retTy = JVoid,
+    retTirTy = fn.ret,
+    insns = newList(),
+    slots = newMap(),
+    slotTys = newMap(),
+    nextSlot = [1],
+    nextLabel = [0],
+    failures = newList(),
+    loops = newList(),
+    targets = newMap(),
+    genElem = Some(value = elem)
+  )
+  val byRef = byRefLocalsOf(body)
+  for id in mapKeys(byRef) {
+    c.cellIds.add(id, true)
+  }
+  var pi = 0
+  for p in fn.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout parameter of an async generator"))
+    }
+    val jt = match jvmTyOf(env, p.local.ty) {
+      case Some(t) -> t
+      case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
+    }
+    match jt {
+      case JVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter of an async generator"))
+      case _ -> ()
+    }
+    match p.local.ty {
+      case TRefined(_, _, _, _) -> return Err(
+        error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
+      )
+      case _ -> ()
+    }
+    if typeDescriptor(jt) != typeDescriptor(astParams[pi]) {
+      return Err(
+        error = TirFallback(
+          sym = fn.sym,
+          reason = "a generator parameter " + typeDescriptor(jt) + " where the AST lowering has " +
+            typeDescriptor(astParams[pi])
+        )
+      )
+    }
+    val slot = allocSlot(c, p.local.id, jt)
+    emit(c, LAload(slot = 0))
+    emit(c, LGetfield(owner = genClass, name = p.local.name, t = jt))
+    emitStore(c, slot, jt)
+    pi = pi + 1
+  }
+  lowerExpr(c, body)
+  if hasValue(body.ty) {
+    popValue(c, body.ty)
+  }
+  if c.failures.count > 0 {
+    return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
+  }
+  trimDeadTail(c)
+  Ok(value = c.insns)
+}
+
 /// A JVM reference type that is a class other than `Object` (not an array, a `String` is one).
 func isClassJvm(t: in JvmType): Bool {
   match t {
@@ -9254,6 +10015,54 @@ pub func tirTryFunction(
       }
       unit.census.lowered.add(declName)
       Some(value = lf)
+    }
+  }
+}
+
+/// The producer of the async generator `declName`, lowered from the unit's TIR as the instructions of its generator class `genClass`'s
+/// `run()`, or `None` (counted with its reason) when the lowering does not cover it or its parameters and element are not the AST
+/// lowering's `astParams` and `astElem`.
+pub func tirTryGenerator(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  declName: in String,
+  arity: in Int,
+  genClass: in String,
+  astParams: in List[JvmType],
+  astElem: in JvmType,
+): Option[List[LInsn]] {
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity and f.isGenerator {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if skippedByEnv(env.pkg, declName) {
+    unit.census.fallbacks.add(declName + ": skipped by LYRIC_JVM_VIA_TIR_SKIP")
+    return None
+  }
+  if found.count == 0 {
+    unit.census.fallbacks.add(declName + ": no TIR body")
+    return None
+  }
+  if found.count > 1 {
+    unit.census.fallbacks.add(declName + ": an overloaded function")
+    return None
+  }
+  match lowerTirGeneratorBody(env, found[0], genClass, astParams, astElem) {
+    case Err(fb) -> {
+      unit.census.fallbacks.add(declName + ": " + fb.reason)
+      None
+    }
+    case Ok(insns) -> {
+      unit.census.lowered.add(declName)
+      Some(value = insns)
     }
   }
 }
