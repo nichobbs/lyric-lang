@@ -164,6 +164,24 @@ func msilBundleTir(
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
   val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
+  val instArgs: Map[String, Int] = newMap()
+  for info in mono.instances {
+    match defPathKeyOf(interner, info.origin) {
+      case Some(k) -> match TirLower.tirTopLevelFn(k) {
+        case Some(n) -> {
+          val had = match mapGet(instArgs, n.name) { case Some(x) -> x; case None -> 0 }
+          if info.args.count > had or not instArgs.containsKey(n.name) {
+            if instArgs.containsKey(n.name) {
+              instArgs.remove(n.name)
+            }
+            instArgs.add(n.name, info.args.count)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   var i = 0
   while i < own {
     val built = pkgs[i]
@@ -171,7 +189,7 @@ func msilBundleTir(
       i = i + 1
       continue
     }
-    val census = TirLower.newTirCensus()
+    val census = TirLower.newTirCensus().copy(instArgs = instArgs)
     val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
     res.censuses.add(declaredName, census)
     res.units.add(
@@ -374,6 +392,24 @@ func declaresGenericFunction(f: in SourceFile): Bool {
     }
   }
   false
+}
+
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): each function the TIR lowering refused, other than the ones the TIR has no body for, is the
+/// error `I0004` naming the function and the construct, and fails the build.
+func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCensus): Unit {
+  if not (TirLower.viaTirRequested() and TirLower.strictRequested()) {
+    return
+  }
+  val p = Position(offset = 0, line = 0, column = 0)
+  for f in TirLower.strictFailures(census) {
+    cctx.diagnostics.add(
+      errorDiagnostic(
+        "I0004",
+        "the TIR lowering refused " + f + " (LYRIC_MSIL_TIR_STRICT=1 turns the AST fallback off; see docs/70 phase 4c)",
+        Span(startPos = p, endPos = p)
+      )
+    )
+  }
 }
 
 /// Prints a package's census to stderr, or, when `LYRIC_MSIL_TIR_CENSUS_FILE` names a path, writes it to
@@ -846,6 +882,7 @@ pub func compileToMsilWithVersion(
   if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
+  addTirStrictDiagnosticsMsil(cctx, singleFileCensus)
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -1818,6 +1855,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
+    addTirStrictDiagnosticsMsil(cctx, tirCensus)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0
