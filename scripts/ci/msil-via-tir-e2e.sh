@@ -358,4 +358,4 @@ check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
 check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'a parameter of type'
 # Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
 # with no fields (D1209).
-check_fixture slice_of_slices "3 of 3" '5\n5\ny\n7\n2\nexit 0\n'
+check_fixture slice_of_slices "6 of 6" '5\n5\ny\n7\n2\n6\n2\n4\n3\nexit 0\n'
