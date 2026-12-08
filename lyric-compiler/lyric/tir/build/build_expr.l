@@ -4952,7 +4952,7 @@ func buildLocalCore(env: in BuildEnv, s: in Statement, binding: in Px.LocalBindi
             val d = declareLocal(env, name, want, true)
             // An array has no uninitialised state: the checker records its zero value (D167).
             val zero: Option[TExpr] = match want {
-              case TArray(_, _) -> if env.ctx.tbl.arrayZeroSites.containsKey(recordCopySiteKey(s.span)) {
+              case TArray(_, _) -> if env.ctx.tbl.arrayZeroSites.containsKey(recordCopySiteKey(s.span)) or env.ctx.tbl.arrayZeroGenericSites.containsKey(recordCopySiteKey(s.span)) {
                 Some(value = TExpr(id = freshNodeId(env), ty = want, span = s.span, kind = XZeroValue(ty = want)))
               } else {
                 None
