@@ -19,6 +19,7 @@ import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.Tir
 import Lyric.Tir.Build as TirBuild
+import Lyric.ContractElaborator.{synthesizeInvariantCheckers}
 import Lyric.TypeChecker
 
 func joinLines(xs: in List[String]): String {
@@ -831,6 +832,17 @@ test "a carried body is held back when a generic helper it calls reaches a hidde
   }
 }
 
+// As the pipeline checks a package: the invariant checkers are synthesised first.
+func checkedWithCheckers(src: in String): CheckResult {
+  val res = check(renumberNodeIds(synthesizeInvariantCheckers(parse(src).file)).file)
+  var errs = ""
+  for d in res.diagnostics {
+    errs = errs + d.code + " " + d.message + "; "
+  }
+  assertEqual(errs, "", "the source checks")
+  res
+}
+
 func invariantsOf(res: in CheckResult, name: in String): Option[IfInvariants] {
   match buildIface(res, newList(), targets()) {
     case Ok(iface) -> {
@@ -847,7 +859,7 @@ func invariantsOf(res: in CheckResult, name: in String): Option[IfInvariants] {
 
 test "a type's invariant clauses are recorded as typed expressions over its value (D1217, D1250)" {
   val src = "package Inv\n\npub record Span {\n  lo: Int\n  hi: Int\n  invariant: lo <= hi\n  invariant: lo >= 0\n}\n\npub record Plain {\n  n: Int\n}\n\npub protected type Counter {\n  var n: Int = 0\n  invariant: n >= 0\n  func bump(): Unit {\n    n = n + 1\n  }\n}\n\npub record Box[T] {\n  v: T\n  invariant: true\n}\n"
-  val res = checked(src)
+  val res = checkedWithCheckers(src)
   match invariantsOf(res, "Span") {
     case Some(v) -> {
       assertEqualInt(v.clauses.count, 2, "both clauses of the record")
@@ -878,7 +890,7 @@ test "a type's invariant clauses are recorded as typed expressions over its valu
 
 test "an interface that records invariants round trips (D1217)" {
   val src = "package Inv2\n\npub record Span {\n  lo: Int\n  hi: Int\n  invariant: lo <= hi\n}\n"
-  val res = checked(src)
+  val res = checkedWithCheckers(src)
   match buildIfaceOutcome(res, newList(), targets()) {
     case IOBuilt(_) -> ()
     case IOUnrecordable(r) -> assertTrue(false, joinLines(r))
