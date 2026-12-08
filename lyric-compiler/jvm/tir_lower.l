@@ -505,6 +505,24 @@ func parenOutsideBrackets(s: in String): Option[Int] {
   None
 }
 
+/// Whether `s` has a `::` that is not inside `[...]`: the key of a member of a generic type (`Box[T]::$impl(Named)::label()`) writes the
+/// type's parameters before the separator, a type argument that is a qualified name (`f[Pkg::Rec]`) has one inside.
+func hasPathSeparatorOutsideBrackets(s: in String): Bool {
+  var depth = 0
+  var i = 0
+  while i + 1 < s.length {
+    if s[i] == '[' {
+      depth = depth + 1
+    } else if s[i] == ']' {
+      depth = depth - 1
+    } else if depth == 0 and s[i] == ':' and s[i + 1] == ':' {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
 /// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
 /// type's body (an instance method of its class, lowered by a different path of the AST lowering), an `impl` member or
 /// anything else.
@@ -518,7 +536,7 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
         case Some(open) -> {
           val head = Str.substring(rest, 0, open)
           val base = match Str.indexOf(head, "[") { case Some(b) -> Str.substring(head, 0, b); case None -> head }
-          if Str.contains(base, "::") or not Str.endsWith(rest, ")") {
+          if Str.contains(base, "::") or not Str.endsWith(rest, ")") or hasPathSeparatorOutsideBrackets(head) {
             return None
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)
@@ -549,6 +567,23 @@ pub record TirMethodName {
 }
 
 /// The index of the `)` that closes the `(` at `open` in `s`, or -1.
+func closingBracket(s: in String, open: in Int): Int {
+  var depth = 0
+  var i = open
+  while i < s.length {
+    if s[i] == '[' {
+      depth = depth + 1
+    } else if s[i] == ']' {
+      depth = depth - 1
+      if depth == 0 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+
 func closingParen(s: in String, open: in Int): Int {
   var depth = 0
   var i = open
@@ -573,13 +608,26 @@ pub func tirMethodKey(key: in String): Option[TirMethodName] {
     case Some(sep) -> {
       val pkg = Str.substring(key, 0, sep)
       val rest = Str.substring(key, sep + 2)
-      match Str.indexOf(rest, "::$impl(") {
+      match Str.indexOf(rest, "::$impl") {
         case Some(ix) -> {
-          val owner = Str.substring(rest, 0, ix)
+          // The type of an `impl` of a generic type is written with its parameters (`Box[T]::$impl(Named)`), and an `impl` can have
+          // arguments of its own (`Label::$impl[Int](Echo)`); the class the member belongs to is the type's name.
+          val ownerKey = Str.substring(rest, 0, ix)
+          val owner = match Str.indexOf(ownerKey, "[") { case Some(b) -> Str.substring(ownerKey, 0, b); case None -> ownerKey }
           if Str.contains(owner, "::") {
             return None
           }
-          val open = ix + 7
+          var open = ix + 7
+          if open < rest.length and rest[open] == '[' {
+            val cb = closingBracket(rest, open)
+            if cb < 0 {
+              return None
+            }
+            open = cb + 1
+          }
+          if open >= rest.length or rest[open] != '(' {
+            return None
+          }
           val close = closingParen(rest, open)
           if close < 0 {
             return None

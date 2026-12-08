@@ -250,6 +250,8 @@ check_fixture fnoverloads "6 of 6" '6\n3\n6\n3003\n4004\n'
 check_fixture byrefbyte "4 of 4" '44\n250\n188\n128199\n'
 # Operators derived for a homogeneous numeric record, as an expression, through a bounded generic and as `+=` (docs/70 phase 4b part 13, D1262).
 check_fixture derivedops "3 of 3" '1122\n716\n5\n34\n'
+# `impl[T] I for R[T]` members called directly on an instance (docs/70 phase 4b part 13, D1262).
+check_fixture genericimpl "5 of 5" '8\n7\n10\n13\nbox\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.

@@ -1,4 +1,4 @@
-# D1262 - The JVM TIR lowering passes `Byte` places by reference and derives the operators of numeric records
+# D1262 - The JVM TIR lowering passes `Byte` places by reference, derives the operators of numeric records and links the members of generic `impl`s
 
 **Status:** shipped
 
@@ -8,3 +8,5 @@ Extends D1255 (the families of the 67 functions strict mode refuses).
 - **Operators on a homogeneous numeric record.** `@derive(Add, Sub)` (and `Mul`) on a record whose fields are all `Int`, `Long`, `Float` or `Double` makes `a + b` component-wise. The TIR carries the operator as the intrinsic on two record operands, which `lowerBinary` and `lowerCompoundOp` refused ("an operator on a type parameter", D1255: 8 functions, here the instances of a generic bounded by `Add` at a record). Each field is computed with the field's own checked operator into a local, then the record is constructed in the layout's order (a checked operator branches, and a branch cannot meet an uninitialised `new`). A record with another field type, or an applied one, keeps the fallback.
 
 `scripts/ci/jvm-via-tir/byrefbyte.l` (4 of 4 from TIR; 1 of 4 before) and `derivedops.l` (3 of 3; 0 of 3 before) are run against the AST path's output. `inout_aliasing_self_test.l`, `inout_array_element_self_test.l` and `bounded_generic_ops_self_test.l` lose those fallbacks and pass on the JVM.
+
+- **Members of an `impl` of a generic type.** `impl[T] Shows for Pair[T] { func first() ... }` has the DefPath key `Pkg::Pair[T]::$impl(Shows)::first()`. `tirTopLevelFn` read it as a top-level function named `Pair[T]::$impl` (its base name, cut at the first `[`, has no `::`), so every call of such a member was a "function the code generator does not know" (9 functions in the census). A key with a `::` outside brackets is no top-level function (`hasPathSeparatorOutsideBrackets`; a type argument that is a qualified name, `f[Pkg::Rec]`, has its `::` inside brackets and stays one), and `tirMethodKey` reads `::$impl` followed by an optional `[args]` (`Label::$impl[Int](Echo)`) and names the member's class by the type without its parameters. The AST bodies of those members then find their TIR bodies too. `scripts/ci/jvm-via-tir/genericimpl.l` (5 of 5 from TIR; 2 of 5 before).
