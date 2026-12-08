@@ -1112,13 +1112,6 @@ func distinctRepOf(env: in TirLowerEnv, sym: in SymbolId): Option[DistinctRep] {
         return None
       }
       val underTy = match en.ty { case Some(u) -> u; case None -> return None }
-      // A `UInt` or `ULong`-backed type keeps the AST path: its conversion methods project the bit pattern, where the builder spells them as the
-      // checked builtins of the unsigned type (`unsigned_literal_max_self_test.l`), and its bounds compare unsigned.
-      match scalarRepresentation(underTy) {
-        case TPrim(TPUInt) -> return None
-        case TPrim(TPULong) -> return None
-        case _ -> ()
-      }
       val under = match jvmTyOf(env, underTy) { case Some(t) -> t; case None -> return None }
       match keyOfSym(env, sym) {
         case None -> None
