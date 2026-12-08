@@ -1294,7 +1294,8 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     // D1022: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
     case TParam(_, index) -> if index >= 0 { Some(value = objectJvm()) } else { None }
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
-      case Some(cls) -> if args.count == 0 {
+      // A record over value parameters alone (`Ints[3]`) is its one class: only a type argument erases it to `Object`.
+      case Some(cls) -> if args.count == 0 or (onlyLenArgs(args) and isDeclaredRecord(env, sym)) {
         Some(value = JRef(className = cls))
       } else {
         Some(value = objectJvm())
@@ -1322,7 +1323,11 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
                 }
               }
             } else {
-              None
+              // A generic opaque type applied to arguments is an `Object` in a descriptor, as a generic record is.
+              match opaqueClassOf(env, sym) {
+                case Some(_) -> Some(value = objectJvm())
+                case None -> None
+              }
             }
           }
         }
@@ -1379,6 +1384,25 @@ func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
 }
 
 /// Whether `t` is applied to a value argument (`Ring[3]`).
+/// Whether `sym` is a record declared in a package of the build, as opposed to a protected or opaque type, a class per value on the AST path.
+func isDeclaredRecord(env: in TirLowerEnv, sym: in SymbolId): Bool {
+  match mapGet(env.entries, sym.id) {
+    case Some(en) -> en.isRecord
+    case None -> false
+  }
+}
+
+/// Whether every argument of a type is a value (an array length), including when there are none.
+func onlyLenArgs(args: in List[Ty]): Bool {
+  for a in args {
+    match a {
+      case TLen(_) -> ()
+      case _ -> return false
+    }
+  }
+  true
+}
+
 func hasLenArg(t: in Ty): Bool {
   match t {
     case TNamed(_, args) -> {
@@ -7032,7 +7056,8 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
           value = RecInfo(
             cls = cls,
             fields = fields,
-            applied = args.count > 0
+            applied = args.count > 0 and
+              not (onlyLenArgs(args) and isDeclaredRecord(c.env, sym))
           )
         )
       }
@@ -7113,7 +7138,11 @@ func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in 
         case _ -> ()
       }
       lowerExpr(c, value)
-      adaptTo(c, vt, slotTy, "a field value")
+      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it.
+      match (boxOf(vt), isObjectJvm(slotTy)) {
+        case (Some(bx), true) -> emit(c, bx)
+        case _ -> adaptTo(c, vt, slotTy, "a field value")
+      }
       val slot = allocTemp(c, slotTy)
       emitStore(c, slot, slotTy)
       slots.add(slot)
@@ -7520,6 +7549,11 @@ func lowerFieldWith(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef, raw
     val noParams: List[JvmType] = newList()
     emit(c, LInvokevirtual(owner = info.cls, name = "$" + f.name, params = noParams, ret = layoutTy))
     maskIfByte(c, layoutTy)
+    // A field of the type parameter holds an `Object`; read at a primitive instance it is unboxed.
+    match exprJvmTy(c, e) {
+      case Some(nodeTy) -> if isObjectJvm(layoutTy) and not isObjectJvm(nodeTy) { emitUnerase(c, nodeTy) }
+      case None -> ()
+    }
   } else {
     emitGetfieldMasked(c, info.cls, f.name, layoutTy)
     match exprJvmTy(c, e) {
@@ -7680,9 +7714,52 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
   lowerArithOp(c, k, aop)
 }
 
+/// `r.f = v` on a `var` field of an opaque type: the setter `$f(v)`, the value boxed when the field holds an `Object`.
+func lowerOpaqueFieldAssign(
+  c: in LCtx,
+  recv: in TExpr,
+  f: in FieldRef,
+  op: in AssignKind,
+  value: in TExpr,
+  info: in RecInfo,
+): Unit {
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      fail(c, "a compound assignment to a field of an opaque type")
+      return
+    }
+  }
+  if f.index < 0 or f.index >= info.fields.count {
+    fail(c, "a field assignment outside the layout")
+    return
+  }
+  val slotTy = info.fields[f.index].ty
+  lowerRecordRecv(c, recv, info)
+  match exprJvmTy(c, value) {
+    case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
+    case Some(vt) -> {
+      lowerExpr(c, value)
+      match (boxOf(vt), isObjectJvm(slotTy)) {
+        case (Some(bx), true) -> emit(c, bx)
+        case _ -> adaptTo(c, vt, slotTy, "a field value")
+      }
+      emit(c, LInvokevirtual(owner = info.cls, name = "$" + f.name, params = [slotTy], ret = JVoid))
+    }
+  }
+}
+
 func lowerFieldAssign(
   c: in LCtx, recv: in TExpr, f: in FieldRef, placeTy: in Ty, op: in AssignKind, value: in TExpr
 ): Unit {
+  // The `var` field of an opaque type of this package is written through its setter `$name(v)`, as it is read through `$name()`.
+  match opaqueOf(c, recv.ty) {
+    case Some(oi) -> {
+      lowerOpaqueFieldAssign(c, recv, f, op, value, oi)
+      return
+    }
+    case None -> ()
+  }
   val info = match recordOf(c, recv.ty, "a field assignment") { case Some(i) -> i; case None -> return }
   if f.index < 0 or f.index >= info.fields.count {
     fail(c, "a field assignment outside the layout")

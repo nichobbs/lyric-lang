@@ -210,7 +210,7 @@ check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fallbacks unitcapture '1\n' 'a captured local with no slot'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
-check_fallbacks unitgeneric '5\n7\n5\n' 'no TIR body'
+check_fallbacks unitgeneric '5\n7\n5\n' 'its descriptor differs from the AST lowering'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
 check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
@@ -258,6 +258,8 @@ check_fixture arrayrows "2 of 2" '1\n99\n6\n106\n8\n80\n'
 check_fixture erasedref "2 of 2" '9\n20\n43\n6000000000\n'
 # `out` and `inout` arguments of an interface method called through the interface (docs/70 phase 4b part 13, D1262).
 check_fixture ifaceref "4 of 4" '51\nstep\n'
+# Generic opaque types: an `Object` in a descriptor, boxed payload fields and a setter for a `var` field (docs/70 phase 4b part 13, D1262).
+check_fixture genericopaque "4 of 4" '5\n1\nb\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
