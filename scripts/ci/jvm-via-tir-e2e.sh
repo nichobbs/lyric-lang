@@ -254,6 +254,8 @@ check_fixture derivedops "3 of 3" '1122\n716\n5\n34\n'
 check_fixture genericimpl "5 of 5" '8\n7\n10\n13\nbox\n'
 # The value copy of an array of arrays, row by row, to any depth (docs/70 phase 4b part 13, D1262).
 check_fixture arrayrows "2 of 2" '1\n99\n6\n106\n8\n80\n'
+# A primitive place passed to an `inout` parameter of a generic type: the erased `Lyric$Ref$L` that boxes (docs/70 phase 4b part 13, D1262).
+check_fixture erasedref "2 of 2" '9\n20\n43\n6000000000\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.

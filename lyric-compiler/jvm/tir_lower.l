@@ -5655,18 +5655,22 @@ func placeRefClass(
   owner: in String,
   fieldName: in String,
   placeTy: in JvmType,
+  asObject: in Bool = false,
 ): String {
-  val iface = refIfaceOf(placeTy)
+  // `asObject`: the callee's parameter is the erased `Lyric$Ref$L` of a generic (`inout x: T`) while the place holds a primitive, so
+  // the reference boxes what it reads and unboxes what it is given, as the AST lowering's adapter class does.
+  val iface = if asObject { "Lyric/Lyric$Ref$L" } else { refIfaceOf(placeTy) }
   markHelper(c, iface)
   val shape = toString(accessKind) + "|" + typeDescriptor(oType) + "|" + owner + "|" + fieldName + "|" +
-    typeDescriptor(placeTy)
+    typeDescriptor(placeTy) +
+    (if asObject { "|erased" } else { "" })
   match mapGet(c.env.emitted.shapes, shape) {
     case Some(existing) -> return existing
     case None -> ()
   }
   val cls = dottedToPath(c.env.pkg) + "$TirRef$" + toString(c.env.emitted.shapes.count)
   c.env.emitted.shapes.add(shape, cls)
-  val valTy = refValueTy(placeTy)
+  val valTy = if asObject { objectJvm() } else { refValueTy(placeTy) }
   val g: List[LInsn] = newList()
   g.add(LAload(slot = 0))
   g.add(LGetfield(owner = cls, name = "$o", t = oType))
@@ -5676,6 +5680,12 @@ func placeRefClass(
     g.add(LIconst(v = 0))
     g.add(arrayLoadInsn(placeTy))
   }
+  if asObject {
+    match boxOf(placeTy) {
+      case Some(bx) -> g.add(bx)
+      case None -> ()
+    }
+  }
   g.add(returnInsnFor(valTy))
   val st: List[LInsn] = newList()
   st.add(LAload(slot = 0))
@@ -5684,6 +5694,13 @@ func placeRefClass(
     st.add(LIconst(v = 0))
   }
   st.add(loadInsnFor(1, valTy))
+  match (asObject, unboxOf(placeTy)) {
+    case (true, Some((boxCls, ub))) -> {
+      st.add(LCheckcast(className = boxCls))
+      st.add(ub)
+    }
+    case _ -> ()
+  }
   match placeTy {
     case JRef(pc) -> if pc != "java/lang/Object" { st.add(LCheckcast(className = pc)) }
     case JArray(_) -> st.add(LCheckcast(className = typeDescriptor(placeTy)))
@@ -5762,7 +5779,10 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
     }
     case Some(_) -> ()
   }
-  if typeDescriptor(paramTy) != typeDescriptor(JRef(className = refIfaceOf(placeTy))) {
+  // A generic's `inout x: T` is the erased `Lyric$Ref$L`: a primitive place is passed through a reference that boxes.
+  val asObject = typeDescriptor(paramTy) == typeDescriptor(JRef(className = "Lyric/Lyric$Ref$L")) and
+    isSome(boxOf(placeTy))
+  if not asObject and typeDescriptor(paramTy) != typeDescriptor(JRef(className = refIfaceOf(placeTy))) {
     fail(c, "an out or inout argument whose place is not the parameter's type")
     return
   }
@@ -5770,14 +5790,14 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
     case PlLocal(l) -> match mapGet(c.slots, l.id) {
       case None -> fail(c, "an out or inout argument naming a local with no slot")
       case Some(slot) -> match mapGet(c.refParams, l.id) {
-        case Some(elem) -> if typeDescriptor(elem) == typeDescriptor(placeTy) {
+        case Some(elem) -> if typeDescriptor(elem) == typeDescriptor(placeTy) and not asObject {
           emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
         } else {
           fail(c, "an out or inout parameter passed on at another type")
         }
         case None -> if c.cells.containsKey(l.id) {
           val cellTy = JArray(elem = placeTy)
-          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy)
+          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy, asObject)
           emit(c, LNew(className = cls))
           emit(c, LDup)
           emit(c, LAload(slot = slot))
@@ -5798,7 +5818,7 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
         return
       }
       val recvTy = JRef(className = info.cls)
-      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy)
+      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject)
       emit(c, LNew(className = cls))
       emit(c, LDup)
       lowerExpr(c, recv)
@@ -5870,7 +5890,7 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
               listForm = listForm
             )
           )
-          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy)
+          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy, asObject)
           emit(c, LNew(className = cls))
           emit(c, LDup)
           emit(c, LAload(slot = cellSlot))
