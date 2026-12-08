@@ -146,6 +146,11 @@ pub record MiddleEndOptions {
   /// registers its restored dependencies' too.  A build shares one store among the options of its
   /// packages.
   depDefaults: TirBuild.DepDefaults = TirBuild.newDepDefaults()
+  /// The target's declaring packages emit their hidden exports (docs/70 section 9.4, D1222 on the JVM), so a carried body that reaches
+  /// a private function is complete: the carried-body census holds nothing back (D1248).
+  carriedHiddenEmitted: Bool = false
+  /// The target monomorphises functions only (the JVM's policy, D947), which the carried-body census follows.
+  carriedFunctionsOnly: Bool = false
   tcFatal: Bool
   tcReport: Bool
   pkgLabel: String
@@ -2387,6 +2392,17 @@ pub func pipeMonoTirShown(
   TirMono.monoBundleShown(interner, bundle, showFns)
 }
 
+/// `pipeMonoTirFunctionsOnlyShown` given a provider of the carried bodies of generics no package of the bundle declares
+/// (`pipeCarriedProvider`, D1232): the JVM's monomorphisation of a bundle that depends on restored packages (D1248).
+pub func pipeMonoTirFunctionsOnlyCarried(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in (SymbolId) -> Option[TirBuild.CarriedBody],
+): TirMono.MonoResult {
+  TirMono.monoBundleCarried(interner, bundle, true, showFns, carried)
+}
+
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
 pub func pipeMonoTirFunctionsOnlyShown(
   interner: in DefPathInterner,
@@ -2750,6 +2766,8 @@ func pipeReportCarriedCensus(
   interner: in DefPathInterner,
   dep: in TirBuild.DepDefaults,
   pb: in TirBuild.PackageBuild,
+  hiddenEmitted: in Bool,
+  functionsOnly: in Bool,
 ): Unit {
   if dep.ifaces.count == 0 {
     return
@@ -2760,11 +2778,18 @@ func pipeReportCarriedCensus(
   val r = TirMono.monoBundleCarried(
     interner,
     bundle,
-    false,
+    functionsOnly,
     newMap(),
-    pipeCarriedProvider(dep, interner, false, heldBack)
+    pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack)
   )
-  val bad = TirMono.verifyMonoBundle(r).failures
+  // The census bundle is the package alone: a carried body that reaches a private function of its declaring package (complete when
+  // the target emits hidden exports) names a symbol that package declares, which no loaded package does here.
+  val bad: List[String] = newList()
+  for f in TirMono.verifyMonoBundle(r).failures {
+    if not (hiddenEmitted and Str.contains(f, "is not defined by any loaded package")) {
+      bad.add(f)
+    }
+  }
   Console.error(
     "mono carried census [" + label + "]: " + toString(r.carriedHome.count) +
       " generic(s) specialised from a carried body, " +
@@ -2778,6 +2803,13 @@ func pipeReportCarriedCensus(
     if shown < 3 {
       Console.error("    held back: " + h)
       shown = shown + 1
+    }
+  }
+  var shownBad = 0
+  for b in bad {
+    if shownBad < 3 {
+      Console.error("    verifier: " + b)
+      shownBad = shownBad + 1
     }
   }
 }
@@ -3235,7 +3267,14 @@ pub func pipeCheckFront(
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
-      pipeReportCarriedCensus(opts.pkgLabel, tirSrc.check.symbols.interner, opts.depDefaults, pb)
+      pipeReportCarriedCensus(
+        opts.pkgLabel,
+        tirSrc.check.symbols.interner,
+        opts.depDefaults,
+        pb,
+        opts.carriedHiddenEmitted,
+        opts.carriedFunctionsOnly
+      )
       pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
       pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
