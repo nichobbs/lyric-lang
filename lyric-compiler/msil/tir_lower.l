@@ -4181,12 +4181,12 @@ func lowerTryFrom(c: in LCtx, e: in TExpr, vals: in List[TExpr]): Unit {
 }
 
 /// The subject the checker recorded for the value at `sp`: the exact span, else the only recorded one inside it.
-func rangeSubjectOf(c: in LCtx, sp: in Span): String {
+func rangeSubjectOf(c: in LCtx, sp: in Span): Option[String] {
   match mapGet(c.env.rangeSubjects, spanKey(sp)) {
-    case Some(s) -> return s
+    case Some(s) -> return Some(value = s)
     case None -> ()
   }
-  var found = "value"
+  var found = ""
   var n = 0
   for k in mapKeys(c.env.rangeSubjects) {
     match Str.indexOf(k, ":") {
@@ -4209,10 +4209,17 @@ func rangeSubjectOf(c: in LCtx, sp: in Span): String {
     }
   }
   if n == 1 {
-    found
+    Some(value = found)
   } else {
-    "value"
+    None
   }
+}
+
+/// The function's name as a violation message names it (`Pkg.f`): its DefPath key without the parameter list, `::` as `.`.
+func rangeOwnerOf(c: in LCtx): String {
+  val key = keyOfSym(c, c.fnSym)
+  val head = match Str.indexOf(key, "(") { case Some(i) -> Str.substring(key, 0, i); case None -> key }
+  Str.replace(head, "::", ".")
 }
 
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
@@ -4223,10 +4230,27 @@ func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long
   showTy(c, u) + " range " + loText + op + hiText
 }
 
-/// `inner` checked against the inline `Int` range type of `e`: the value stays as it is when it lies in the range, else the program
-/// panics naming the subject the checker recorded and the range, as the AST path's elaborated assert does.  A refined `Long` or
-/// `Double` has no node (its bounds are not recorded), so a function over one stays on the AST path.
+/// `x` lowered, a value checked against an inline range type (a binding's initializer, a returned value) naming `subject` when
+/// it fails: the AST path checks these positions with the contract elaborator's assert, whose text is `<function> <subject>`.
+func lowerExprChecked(c: in LCtx, x: in TExpr, subject: in String): Unit {
+  match x.kind {
+    case XConvert(k, inner) -> match k {
+      case CvRangeCheck -> lowerRangeCheckAs(c, x, inner, Some(value = rangeOwnerOf(c) + " " + subject))
+      case _ -> lowerExpr(c, x)
+    }
+    case _ -> lowerExpr(c, x)
+  }
+}
+
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  lowerRangeCheckAs(c, e, inner, None)
+}
+
+/// `inner` checked against the inline `Int` range type of `e`: the value stays as it is when it lies in the range, else the program
+/// panics with `RangeViolated: <subject> must be in <range>`, the AST path's text.  The subject is the one the statement gives
+/// (`known`) or the checker recorded for the value's span; a check with neither stays on the AST path, as does a refined `Long` or
+/// `Double` (its bounds are not recorded on the node).  A literal in range needs no check (out of range it is T0015).
+func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive) -> {
       match u {
@@ -4234,6 +4258,32 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
         case _ -> {
           fail(c, "a range check on " + showTy(c, u))
           return
+        }
+      }
+      match inner.kind {
+        case XLit(TLInt(v)) -> {
+          val aboveLo = match lo { case Some(l) -> v >= l; case None -> true }
+          val belowHi = match hi { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
+          if aboveLo and belowHi {
+            lowerExpr(c, inner)
+          } else {
+            fail(c, "a literal outside its range type")
+          }
+          return
+        }
+        case _ -> ()
+      }
+      val subject = match known {
+        case Some(s) -> s
+        case None -> {
+          val sp = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
+          match rangeSubjectOf(c, sp) {
+            case Some(s) -> s
+            case None -> {
+              fail(c, "a range check at a position whose subject the checker does not record")
+              return
+            }
+          }
         }
       }
       lowerExpr(c, inner)
@@ -4266,11 +4316,7 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
       }
       emit(c, MBr(label = ok))
       emit(c, MLabel(id = bad))
-      val subjectSpan = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
-      emitPanicMessage(
-        c,
-        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
-      )
+      emitPanicMessage(c, "RangeViolated: " + subject + " must be in " + rangeTypeText(c, u, lo, hi, inclusive))
       emit(c, MLabel(id = ok))
       emit(c, MLdloc(slot = slot))
     }
@@ -6443,7 +6489,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             case _ -> ()
           }
           requireSameTy(c, init.ty, decl.ty, "a let initializer")
-          lowerExpr(c, init)
+          lowerExprChecked(c, init, decl.name)
           // Every path of the initializer leaves (a trailing `if` or `match` whose arms all `return`, bound by the contracts
           // pass): there is no value to store, and a store on an empty stack is an invalid program.
           if isDead(c) {
@@ -6494,7 +6540,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       match init {
         case Some(i) -> {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
-          lowerExpr(c, i)
+          lowerExprChecked(c, i, decl.name)
           if isDead(c) {
             return
           }
@@ -6534,7 +6580,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       match v {
         case Some(x) -> {
           requireSameTy(c, x.ty, c.retTirTy, "a return value")
-          lowerExpr(c, x)
+          lowerExprChecked(c, x, "result")
         }
         case None -> ()
       }
