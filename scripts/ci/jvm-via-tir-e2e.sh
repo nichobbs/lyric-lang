@@ -336,4 +336,20 @@ tir_msg="$(grep -m1 -E 'Exception|Error' "$work/i.tir.err" | grep -v 'Picked up'
 [ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated inherited clause"; exit 1; }
 [ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
 echo "ifacecontracts: outputs identical and the inherited violation panics alike"
+# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unsignedparam` keeps a
+# function on the AST path on purpose (D1192), so strict mode refuses it; `charops` lowers every function and builds.
+if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedparam.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+  echo "::error::strict mode built a program with a function on the AST path"
+  exit 1
+fi
+grep -q "error\[J0010\]: a function stayed on the AST path under LYRIC_JVM_TIR_STRICT" "$work/strict.bad.log" || {
+  echo "::error::strict mode did not report J0010"
+  cat "$work/strict.bad.log"
+  exit 1
+}
+LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/strict.ok.jar" > /dev/null 2>&1 || {
+  echo "::error::strict mode refused a program every function of which lowers from TIR"
+  exit 1
+}
+echo "strict mode: refuses a fallback (J0010), accepts a fully lowered program"
 echo "jvm via-TIR e2e: ok"

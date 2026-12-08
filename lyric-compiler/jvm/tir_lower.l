@@ -796,6 +796,31 @@ pub func tirCensusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != ""
 }
 
+/// Whether the build refuses a function that stays on the AST path (`LYRIC_JVM_TIR_STRICT=1`, D1124): the JVM's counterpart of native's
+/// N0007, which CI sets once the census is zero apart from what waits on the restored-interface form (docs/70 phase 5).
+pub func strictTirRequested(): Bool {
+  Environment.getVarOrDefault("LYRIC_JVM_TIR_STRICT", "") == "1"
+}
+
+/// A fallback reason strict mode tolerates because the lowering cannot cover the function until phase 5 gives the TIR a body for it:
+/// the instances of generics a restored package declares (`Tir.Mono` has no body to specialise, D1232, D1248).
+func strictTolerated(reason: in String): Bool {
+  reason == "no TIR body"
+}
+
+/// The functions of `label`'s census that stayed on the AST path for a reason strict mode does not tolerate, one line each:
+/// `<label>: <function>: <reason>`.
+pub func tirStrictViolations(label: in String, c: in TirCensus): List[String] {
+  val bad: List[String] = newList()
+  for f in c.fallbacks {
+    val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
+    if not strictTolerated(reason) {
+      bad.add(label + ": " + f)
+    }
+  }
+  bad
+}
+
 /// Prints census lines to stderr, or, when `LYRIC_JVM_TIR_CENSUS_FILE` names a path, writes them to `<path>.<millis>.<tag>` instead under the
 /// build's label (the package or file being built; stderr stays as it was, so a test that compares a build's stderr is
 /// unaffected), so a CI job that sets the variable collects the census of every `--target jvm` build it runs and
