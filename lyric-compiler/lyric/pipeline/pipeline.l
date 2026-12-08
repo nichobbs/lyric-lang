@@ -2716,6 +2716,13 @@ func pipeReportCarriedCensus(
       shown = shown + 1
     }
   }
+  var shownBad = 0
+  for b in bad {
+    if shownBad < 3 {
+      Console.error("    e.g. " + b)
+      shownBad = shownBad + 1
+    }
+  }
 }
 
 /// `bundle` with every `?` lowered into a match and an early return (docs/70 §7.2, D503): the TIR counterpart of
