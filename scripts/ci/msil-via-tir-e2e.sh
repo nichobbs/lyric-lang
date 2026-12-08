@@ -353,9 +353,9 @@ check_fallbacks generators '6\n1\n2\n3\n4\n0\n20\n40\n60\na\nbb\nccc\n1\n2\nguar
 check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
 # Loop `invariant:` clauses (D1212): `Tir.Loops` lowers them to asserts, so a function with one no longer falls back; the last call violates one.
 check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
-# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215); the fixed arrays stay on the AST path
-# until the MSIL lowering covers them, so the check is the AST path's output.
-check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'a parameter of type'
+# An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215): the fixed arrays lower from TIR
+# (D1241), so the only functions left on the AST path are the AST monomorphiser's copies of the generics, each with a `Tir.Mono` instance (D1234).
+check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'no TIR body'
 # Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
 # with no fields (D1209).
 check_fixture slice_of_slices "6 of 6" '5\n5\ny\n7\n2\n6\n2\n4\n3\nexit 0\n'
