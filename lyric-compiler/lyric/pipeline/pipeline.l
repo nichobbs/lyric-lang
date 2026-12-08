@@ -2696,8 +2696,9 @@ func elaborateCarried(
           if ck.isGeneric {
             extraOwners.add(TirBuild.ParamOwner(fn = ck.fn.sym, owner = ck.typeSym))
           }
-          val ckKey = match defPathKeyOf(interner, ck.fn.sym) { case Some(k) -> k; case None -> "" }
-          extraFns.add(TirContracts.elaborateFnWith(ck.fn, TirContracts.ownerNameOf(ckKey), contracts, nextNode, None, false))
+          // The checker's violation message names the type, as the declaring package's own checker does (`Inv.Types.Cell invariant ..`).
+          val typeKey = match defPathKeyOf(interner, ck.typeSym) { case Some(k) -> k; case None -> "" }
+          extraFns.add(TirContracts.elaborateFnWith(ck.fn, TirContracts.ownerNameOf(typeKey), contracts, nextNode, None, false))
           extraEntries.add(ck.decl)
         }
       }

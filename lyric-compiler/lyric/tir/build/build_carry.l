@@ -579,7 +579,10 @@ pub func planCarriedChecks(
                   return ChecksHeldBack(reason = key + " does not record all its invariants")
                 }
                 if inv.clauses.count > 0 {
-                  res.add(synthChecker(key, s, t, inv, typeParamsOf(dep, cache, key, args.count, it), it))
+                  match typeParamsOf(dep, cache, key, args.count, it) {
+                    case Some(tps) -> res.add(synthChecker(key, s, t, inv, tps, it))
+                    case None -> return ChecksHeldBack(reason = key + " records no type parameters of the arity its use names")
+                  }
                 }
               }
             }
@@ -593,15 +596,16 @@ pub func planCarriedChecks(
   ChecksPlanned(checkers = res)
 }
 
-/// The type parameters the declaring package's interface records for the type at `typeKey`; unnamed, unbounded ones of the
-/// arity the use names when it records none (a declaration that is not a record or a distinct type).
+/// The type parameters the declaring package's interface records for the type at `typeKey`, when they are `arity` many: a type the
+/// interface does not declare as a record or a distinct type, or declares with another arity, is not one a checker can be written
+/// over (the declaration stays on the AST path).
 func typeParamsOf(
   dep: in DepDefaults,
   cache: in Map[String, Iface],
   typeKey: in String,
   arity: in Int,
   it: in DefPathInterner,
-): List[TTypeParam] {
+): Option[List[TTypeParam]] {
   match readDepIface(dep, cache, keyPackage(typeKey), it) {
     case Some(i) -> {
       for d in i.decls {
@@ -609,7 +613,7 @@ func typeParamsOf(
           match ownerInfoOf(i, d.path) {
             case Some(o) -> {
               if o.tps.count == arity {
-                return o.tps
+                return Some(value = o.tps)
               }
             }
             case None -> ()
@@ -619,13 +623,7 @@ func typeParamsOf(
     }
     case None -> ()
   }
-  val res: List[TTypeParam] = newList()
-  var k = 0
-  while k < arity {
-    res.add(TTypeParam(name = "T" + toString(k), bounds = newList(), valueTy = None))
-    k = k + 1
-  }
-  res
+  None
 }
 
 func synthChecker(
