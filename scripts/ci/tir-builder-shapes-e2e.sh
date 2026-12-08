@@ -2597,4 +2597,75 @@ else
   echo "FAIL (carried_generic_census_jvm)"; grep -E "carried census|held back" "$WORK/carriedproj_jvm.log" | head -3; fail=1
 fi
 
+# A generic union, an enum and a distinct type declare no invariants, and the interface says so (D1256): a carried generic over
+# `Box[T]` of a restored dependency is specialised in the consumer, not held back, so the MSIL census finds a Tir.Mono instance
+# for each of the AST's specialisation copies.
+mkdir -p "$WORK/unionlib/lib/src" "$WORK/unionlib/app/src"
+cat > "$WORK/unionlib/lib/lyric.toml" <<'TOML'
+[package]
+name = "UnionLib"
+version = "0.1.0"
+
+[project]
+name = "UnionLib"
+output = "single"
+output_assembly = "UnionLib.dll"
+
+[project.packages]
+"Un.Lib" = "src"
+TOML
+cat > "$WORK/unionlib/lib/src/lib.l" <<'LYRIC'
+package Un.Lib
+
+pub union Box[T] {
+  case Full(value: T)
+  case Empty
+}
+
+pub func makeFull[T](v: in T): Box[T] {
+  Full(value = v)
+}
+
+pub func unwrapOrBox[T](b: in Box[T], default: in T): T {
+  match b {
+    case Full(v) -> v
+    case Empty -> default
+  }
+}
+LYRIC
+cat > "$WORK/unionlib/app/lyric.toml" <<'TOML'
+[package]
+name = "UnionApp"
+version = "0.1.0"
+
+[project]
+name = "UnionApp"
+output = "single"
+output_assembly = "UnionApp.dll"
+
+[project.packages]
+"Un.App" = "src"
+
+[dependencies]
+"UnionLib" = { path = "../lib" }
+TOML
+cat > "$WORK/unionlib/app/src/app.l" <<'LYRIC'
+package Un.App
+
+import Un.Lib
+
+func main(): Int {
+  unwrapOrBox(makeFull(42), 0) - 42
+}
+LYRIC
+(cd "$WORK/unionlib/lib" && "$LYRIC" build --manifest lyric.toml --target dotnet >"$WORK/unionlib_lib.log" 2>&1)
+(cd "$WORK/unionlib/app" && "$LYRIC" build --verify-ir --via-tir --manifest lyric.toml --target dotnet >"$WORK/unionlib_app.log" 2>&1)
+if grep -q "mono carried census \\[.*src/app.l\\]: .* 0 held back, 0 verifier diagnostic" "$WORK/unionlib_app.log" &&
+  grep -q "no TIR body, AST specialisation copies: 2 of 2 have a Tir.Mono instance of the same generic" "$WORK/unionlib_app.log"; then
+  echo "ok   carried_generic_union_not_held_back"
+else
+  echo "FAIL (carried_generic_union_not_held_back)"; grep -E "carried census|held back|specialisation" "$WORK/unionlib_app.log" | head -4; fail=1
+fi
+(cd "$WORK/unionlib/app" && dotnet bin/UnionApp.dll >/dev/null 2>&1) || { echo "FAIL (carried_generic_union_runs)"; fail=1; }
+
 exit $fail

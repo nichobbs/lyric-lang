@@ -1538,6 +1538,23 @@ test "each instantiation of a two-parameter invariant type gets its own speciali
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
+test "a carried generic over a generic union, an enum and a distinct type is not held back: the interface records they declare no invariants (D1256)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub union Box[T] {\n  case Full(value: T)\n  case Empty\n}\n\npub enum Colour {\n  case Red\n  case Blue\n}\n\npub type Cents = Int\n\npub func makeFull[T](v: in T): Box[T] {\n  Full(value = v)\n}\n\npub func tint[T](b: in Box[T], c: in Colour, n: in Cents): Box[T] {\n  b\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  val b = tint(makeFull(1), Red, 5)\n  0\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val heldBack: List[String] = newList()
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
+  assertEqualInt(heldBack.count, 0, if heldBack.count > 0 { heldBack[0] } else { "not held back" })
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  match instanceBody(both, r, "Lib::tint[Int]") {
+    case Some(_) -> ()
+    case None -> assertTrue(false, "the instance of tint")
+  }
+}
+
 func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
   val n: List[Int] = newList()
   val w = Walker(

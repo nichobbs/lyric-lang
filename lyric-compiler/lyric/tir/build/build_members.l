@@ -781,6 +781,11 @@ pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in
         }
         noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, invs)
       }
+      // A union, an enum and a distinct type declare no `invariant:` clause (the grammar has none for them): the interface
+      // records that whole, so a consumer reading a carried declaration over one need not hold it back (D1256).
+      case IUnion(d) -> noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, newList())
+      case IEnum(d) -> noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, None, newList())
+      case IDistinctType(d) -> noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, newList())
       case IFunc(fn) -> if fn.name.startsWith("__lyric_checked_") and fn.params.count == 1 {
         noteCheckerInvariants(ctx, tbl, counter, acc, pkg, fn)
       }
