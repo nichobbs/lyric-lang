@@ -3617,7 +3617,9 @@ func isImplicitAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
     return false
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> not aenv.isTask(rt) and aenv.taskResultTy(cl.ret) == rt
+    case Some(rt) -> not aenv.isTask(rt) and
+      (msilTypeKey(aenv.taskResultTy(cl.ret)) == msilTypeKey(rt) or
+        (aenv.taskResultTy(cl.ret) == MObject and narrowableErasedResult(rt)))
     case None -> false
   }
 }
@@ -3834,6 +3836,7 @@ func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
 /// standard library or of the build), not a scalar, a delegate or a task.
 func narrowableErasedResult(t: in MsilType): Bool {
   match t {
+    case MString -> true
     case MGenericInst(_, h, _) -> not isDelegateHead(h)
     case MGenericInstByName(h, _) -> not isDelegateHead(h)
     case _ -> false
@@ -8565,8 +8568,17 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
     return
   }
   val resTy = a.env.taskResultTy(taskTy)
+  // A task of `object` (a result the callee's registration erases) is narrowed to the closed type the checker gave the await.
+  var awaitNarrow: Option[MsilType] = None
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if rt != resTy { fail(c, "an await whose result type is not the task's"); return }
+    case Some(rt) -> if rt != resTy {
+      if resTy == MObject and narrowableErasedResult(rt) {
+        awaitNarrow = Some(value = rt)
+      } else {
+        fail(c, "an await whose result type is not the task's")
+        return
+      }
+    }
     case None -> {
       fail(c, "an await result of type " + showTy(c, e.ty))
       return
@@ -8634,6 +8646,10 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   c.dead[0] = false
   c.insns.add(MLdloca(slot = awLocal))
   a.env.emitGetResult(c.insns, awTy)
+  match awaitNarrow {
+    case Some(rt) -> emitUnboxFromErased(c, rt)
+    case None -> ()
+  }
 }
 
 /// A local that is not part of the program's own variables (an awaiter, the state machine reference): never saved.

@@ -12,11 +12,11 @@ func entry(k: in String, v: in String): MapEntry[String, String] {
 
 func joined(m: in Map[String, String]): String {
   val es = mapEntries(m)
-  var out = ""
+  var acc = ""
   for e in es {
-    out = out + e.key + "=" + e.value + ";"
+    acc = acc + e.key + "=" + e.value + ";"
   }
-  out
+  acc
 }
 
 func main(): Unit {

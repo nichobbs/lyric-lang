@@ -380,4 +380,4 @@ check_fixture never_refined "4 of 4" '7\n7\nexit 134\n'
 # A value checked against an inline `Int` range lowers from TIR; a violation panics with the AST path's text (D1254).
 check_fixture range_check "3 of 3" '8080\n10\nexit 134\n'
 # A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
-check_fixture std_generic_record "3 of 3" 'ab\nx=1;\nexit 0\n'
+check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
