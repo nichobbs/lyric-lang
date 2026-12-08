@@ -1,5 +1,5 @@
 //! std_generic_record.l - a generic record of the standard library (`MapEntry[K, V]`, another assembly) is built, read and carried
-//! through `mapEntries` from TIR (D1275): its closed instance is a TypeSpec over the assembly's TypeRef.
+//! through `mapEntries` from TIR (D1274): its closed instance is a TypeSpec over the assembly's TypeRef.
 package StdGenericRecordViaTir
 
 import Std.Core

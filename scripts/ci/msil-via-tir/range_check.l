@@ -1,4 +1,4 @@
-//! range_check.l - a value checked against an inline `Int` range type lowers from TIR (`CvRangeCheck`, D1274): in range it is the
+//! range_check.l - a value checked against an inline `Int` range type lowers from TIR (`CvRangeCheck`, D1254): in range it is the
 //! value itself, out of range the program panics with the AST path's `RangeViolated` text naming the subject and the range.
 package RangeCheckViaTir
 

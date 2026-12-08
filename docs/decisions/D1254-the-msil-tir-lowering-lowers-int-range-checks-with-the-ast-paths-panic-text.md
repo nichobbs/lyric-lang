@@ -4,10 +4,12 @@
 
 ## Decision
 
-- **`CvRangeCheck` to an inline `Int` range type** (`Int range 1 ..= 65535`, `0 .. 10`, `0 ..`) lowers from TIR: the value is stored in a temporary, compared with each recorded bound (an exclusive upper bound branches on `clt`, an inclusive one on `cgt`), and the out-of-range path panics with `RangeViolated: <subject> must be in <type>`, the text the contract elaborator's assert gives the AST path (`contract_elaborator/range_sites.l`).
-- **The subject** is the name the checker recorded for the checked value's span (`PipelineOptions.rangeSubjectsOut`), as Jvm.TirLower reads it: `msilBundleTir` takes the maps per package and `TirUnitInput.rangeSubjects` carries it to `TirLowerEnv.rangeSubjects`; with no exact entry the one recorded span inside the value's wins, else `value`.
-- A refined `Long` or `Double` stays on the AST path (its bounds are not recorded on the node, D1253).
+- **`CvRangeCheck` to an inline `Int` range type** (`Int range 1 ..= 65535`, `0 .. 10`, `0 ..`) lowers from TIR: the value is stored in a temporary, compared with each recorded bound (an exclusive upper bound branches on `clt`, an inclusive one on `cgt`), and the out-of-range path panics with `RangeViolated: <subject> must be in <type>`, the text of the AST path's elaborated assert.
+- **The subject** is not on the node. A `val`/`var` initializer and a `return` value name `<function> <binding>` / `<function> result` (the contract elaborator's `range_checks.l` text), taken from the statement; a value at a position the elaborator does not cover (a record field, an element, an argument through a function value) takes the subject the checker recorded for its span (`PipelineOptions.rangeSubjectsOut`, carried per package by `msilBundleTir` as `TirUnitInput.rangeSubjects`), as Jvm.TirLower does. A check with neither stays on the AST path rather than print different text.
+- **A literal in range** needs no check (out of range it is T0015 or, as an operand, below).
+- **Operators act on the values.** The builder wraps a comparison operand in a check against the other operand's refined type (`Srv.idle <= 0` checks `0` against `Int range 1 ..= 2147483647`); the AST path checks no operand of an operator, so `lowerBinary` drops the wrapper and compares the underlying types.
+- A refined `Long` or `Double` stays on the AST path (its bounds are not recorded on the node, D1253), and so does a refined return that is not an explicit `return` (the builder writes no conversion there).
 
 ## Verification
 
-`msil-via-tir-e2e.sh`: `never_refined.l` is now a full-census fixture, the new `range_check.l` pins the in-range value, the exclusive and inclusive bounds and the first line of the uncaught panic against the AST build.
+`msil-via-tir-e2e.sh`: `never_refined.l` is a full-census fixture, `range_check.l` pins the in-range value, the exclusive and inclusive bounds and the first line of the uncaught panic against the AST build; lyric-grpc's `serverConfigProblem` has no fallback.

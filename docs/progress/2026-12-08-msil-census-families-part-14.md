@@ -1,0 +1,3 @@
+# MSIL typed-IR lowering: the part 14 census families (docs/70 phase 4c part 14, D1254, D1273, D1274)
+
+`Int` range checks lower with the AST path's `RangeViolated` text (statement subjects plus the checker's recorded sites; in-range literals and operator operands need none), async calls inside async functions are awaited in place, host struct defaults, host base classes, delegates and slices through erased function values, undeclared host classes and `@NAME` patterns lower, and the standard library's generic records (`MapEntry`) are built and read through their TypeRef. The library census drops from 22 non-"no TIR body" fallbacks to the async impl method of lyric-search (`NativeSearchClient.indexBatch`).
