@@ -4222,6 +4222,24 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       lowerExpr(c, inner)
       emit(c, MLdfld(fieldToken = d.valueTok))
     }
+    // A range subtype read as its base type moves no bits when both lower to the same type (D1258); a distinct class is read through
+    // its value field.
+    case CvUnrefine -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
+      case (Some(a), Some(b)) -> if a == b {
+        lowerExpr(c, inner)
+      } else {
+        match distinctOfTy(c, inner.ty) {
+          case Some(d) -> if d.inner == b {
+            lowerExpr(c, inner)
+            emit(c, MLdfld(fieldToken = d.valueTok))
+          } else {
+            fail(c, "an unrefine of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+          }
+          case None -> fail(c, "an unrefine of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+        }
+      }
+      case _ -> fail(c, "an unrefine of " + showTy(c, inner.ty))
+    }
     // A reference is its own nullable form (D1160).
     case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
       case (Some(a), Some(b)) -> if a == b {
