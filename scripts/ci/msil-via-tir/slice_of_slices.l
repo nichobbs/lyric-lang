@@ -23,6 +23,14 @@ func firstOf(xs: in slice[slice[String]]): String {
   xs[1][0]
 }
 
+func totalOfRecords(xs: in slice[slice[Marker]]): Int {
+  var n = 0
+  for s in xs {
+    n = n + s.length
+  }
+  n
+}
+
 func main(): Int {
   val a: slice[Int] = [1, 2, 3]
   val b: slice[Int] = [4, 5]
@@ -35,5 +43,9 @@ func main(): Int {
   println(toString(g.open()))
   val m = Marker()
   println(toString(rows.length))
+  val ms: slice[Marker] = [m, m]
+  val groups: slice[slice[Marker]] = [ms, ms, ms]
+  println(toString(totalOfRecords(groups)))
+  println(toString(groups[2].length))
   0
 }

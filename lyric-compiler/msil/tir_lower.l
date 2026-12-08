@@ -1178,8 +1178,9 @@ func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TSlice(e) -> match msilTyOf(env, e) {
       case Some(MClass(cn)) -> Some(value = MClass(className = cn))
-      // A slice of slices of a scalar or `String`: each element is the genuine array it is, behind the `object` the `List` holds.
-      case Some(MArray(inner)) -> if sliceElemHasArrayTokenMsil(inner) { Some(value = MArray(elemTy = inner)) } else { None }
+      // A slice of slices: each element is the slice it is behind the `object` the `List` holds, a genuine array for a scalar or
+      // `String` element and the `List`-backed form for any other.
+      case Some(MArray(inner)) -> Some(value = MArray(elemTy = inner))
       case _ -> None
     }
     case _ -> None
@@ -3407,7 +3408,9 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
 /// which an erased function value's result is not (`emitUnboxFromErased`).
 func emitListSliceElem(c: in LCtx, el: in MsilType): Unit {
   match el {
-    case MArray(inner) -> emit(c, MCastclass(typeToken = arraySpecTok(c.env, inner)))
+    case MArray(inner) -> if sliceElemHasArrayTokenMsil(inner) {
+      emit(c, MCastclass(typeToken = arraySpecTok(c.env, inner)))
+    }
     case _ -> emitUnboxFromErased(c, el)
   }
 }
