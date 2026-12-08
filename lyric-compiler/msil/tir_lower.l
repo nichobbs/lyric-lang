@@ -1016,6 +1016,13 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case None -> return None
         }
       }
+      if sym.id == -2 and args.count == 1 {
+        // The checker's built-in `buffer[T]`: the copy-on-write handle of docs/67 section 4.4 (`List<List<T>>`), D1243.
+        match bufferElemTy(env, t) {
+          case Some(el) -> return Some(value = MConcreteList(elemTy = MConcreteList(elemTy = el)))
+          case None -> return None
+        }
+      }
       if args.count > 0 {
         match genericUnionTy(env, sym, args) {
           case Some(t) -> return Some(value = t)
@@ -2611,6 +2618,57 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     match arrayLenOf(vals[0].ty) {
       case Some(n) -> {
         emit(c, MLdcI4(v = n))
+        return
+      }
+      case None -> ()
+    }
+  }
+  // `buffer[T]` (D1243): the handle's storage is the list `Std.Buffer` moves to and from.
+  if name == "buffer.length" and vals.count == 1 {
+    match bufferElemTy(c.env, vals[0].ty) {
+      case Some(el) -> {
+        lowerExpr(c, vals[0])
+        emitBufferStorage(c, el)
+        emit(c, MListOp(op = LoGetCount, elemTy = el))
+        return
+      }
+      case None -> ()
+    }
+  }
+  if name == "buffer.toSlice" and vals.count == 1 {
+    match bufferElemTy(c.env, vals[0].ty) {
+      case Some(el) -> match sliceElemTy(c.env, resTy) {
+        case Some(_) -> {
+          lowerExpr(c, vals[0])
+          emitBufferStorage(c, el)
+          emit(c, MListOp(op = LoToArray, elemTy = el))
+          return
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if Str.endsWith(name, "__lyric_buffer_as_list") and vals.count == 1 {
+    match bufferElemTy(c.env, vals[0].ty) {
+      case Some(el) -> {
+        lowerExpr(c, vals[0])
+        emitBufferStorage(c, el)
+        return
+      }
+      case None -> ()
+    }
+  }
+  if Str.endsWith(name, "__lyric_buffer_from_list") and vals.count == 1 {
+    match bufferElemTy(c.env, resTy) {
+      case Some(el) -> {
+        val l = newLocal(c, MConcreteList(elemTy = el))
+        lowerExpr(c, vals[0])
+        emit(c, MStloc(slot = l))
+        emit(c, MListOp(op = LoCtor, elemTy = MConcreteList(elemTy = el)))
+        emit(c, MDup)
+        emit(c, MLdloc(slot = l))
+        emit(c, MListOp(op = LoAdd, elemTy = MConcreteList(elemTy = el)))
         return
       }
       case None -> ()
@@ -4576,8 +4634,249 @@ func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
 
 /// `XArrayCopy`: a new array with the elements of `inner` (see `emitArrayCopyOnStack`).
 func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
+  match bufferElemTy(c.env, inner.ty) {
+    case Some(el) -> {
+      lowerExpr(c, inner)
+      emitBufferShareOnStack(c, el)
+      return
+    }
+    case None -> ()
+  }
   lowerExpr(c, inner)
   emitArrayCopyOnStack(c, inner.ty)
+}
+
+/// The element type of `buffer[T]` (symbol id -2): `None` for another type, for `Unit`, and for an element that is itself an array,
+/// whose nested copies on the first write to either level (D226) stay on the AST path.
+func bufferElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 {
+      match args[0] {
+        case TArray(_, _) -> None
+        case _ -> match msilTyOf(env, args[0]) {
+          case Some(MVoid) -> None
+          case Some(m) -> Some(value = m)
+          case None -> None
+        }
+      }
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// A buffer is a handle (docs/67 section 4.4, D185): a `List<List<T>>` whose first slot is the storage and whose second slot, present
+/// when the storage may be shared with another handle, is a copy of the first.  A copy of a buffer is a fresh handle over the same
+/// storage with both handles marked; a write meets a marked handle by replacing its storage with a private copy and dropping the mark.
+/// This is `Lyric.ContractElaborator`'s handle (`shareHandle`, `ensureUniqueStmt`), which the AST lowering runs as rewritten source
+/// and the JVM's TIR lowering builds the same way (D1246).
+/// The storage of the handle on the stack.
+func emitBufferStorage(c: in LCtx, el: in MsilType): Unit {
+  emit(c, MLdcI4(v = 0))
+  emit(c, MListOp(op = LoGetItem, elemTy = MConcreteList(elemTy = el)))
+}
+
+/// The handle in `h` marked as shared, when it is not: a second slot holding its storage.
+func emitBufferMark(c: in LCtx, el: in MsilType, h: in Int): Unit {
+  val handleEl = MConcreteList(elemTy = el)
+  val markedL = freshLabel(c)
+  emit(c, MLdloc(slot = h))
+  emit(c, MListOp(op = LoGetCount, elemTy = handleEl))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MBrNe(label = markedL))
+  emit(c, MLdloc(slot = h))
+  emit(c, MLdloc(slot = h))
+  emitBufferStorage(c, el)
+  emit(c, MListOp(op = LoAdd, elemTy = handleEl))
+  emit(c, MLabel(id = markedL))
+}
+
+/// `copy[buffer[T]](h)` of the handle on the stack: a fresh handle over the same storage, both handles marked.
+func emitBufferShareOnStack(c: in LCtx, el: in MsilType): Unit {
+  val handleEl = MConcreteList(elemTy = el)
+  val src = newLocal(c, MConcreteList(elemTy = handleEl))
+  val dst = newLocal(c, MConcreteList(elemTy = handleEl))
+  emit(c, MStloc(slot = src))
+  emitBufferMark(c, el, src)
+  emit(c, MListOp(op = LoCtor, elemTy = handleEl))
+  emit(c, MStloc(slot = dst))
+  var k = 0
+  while k < 2 {
+    emit(c, MLdloc(slot = dst))
+    emit(c, MLdloc(slot = src))
+    emitBufferStorage(c, el)
+    emit(c, MListOp(op = LoAdd, elemTy = handleEl))
+    k = k + 1
+  }
+  emit(c, MLdloc(slot = dst))
+}
+
+/// Before a write: a handle marked as shared takes a private copy of its storage and drops the mark.  The handle is in `h`.
+func emitBufferUnique(c: in LCtx, el: in MsilType, h: in Int): Unit {
+  val handleEl = MConcreteList(elemTy = el)
+  val doneL = freshLabel(c)
+  emit(c, MLdloc(slot = h))
+  emit(c, MListOp(op = LoGetCount, elemTy = handleEl))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MBrLe(label = doneL))
+  emit(c, MLdloc(slot = h))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MLdloc(slot = h))
+  emitBufferStorage(c, el)
+  emitListCopyOnStack(c, el)
+  emit(c, MListOp(op = LoSetItem, elemTy = handleEl))
+  emit(c, MLdloc(slot = h))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MListOp(op = LoRemoveAt, elemTy = handleEl))
+  emit(c, MLabel(id = doneL))
+}
+
+/// A check of the `Int` in `ix` against the length of the storage in `store` that panics as the AST lowering's checked index does:
+/// `index <i> out of range for buffer of length <n>`.
+func emitBufferIndexCheck(c: in LCtx, el: in MsilType, store: in Int, ix: in Int): Unit {
+  val okL = freshLabel(c)
+  val failL = freshLabel(c)
+  emit(c, MLdloc(slot = ix))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MBrLt(label = failL))
+  emit(c, MLdloc(slot = ix))
+  emit(c, MLdloc(slot = store))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MBrLt(label = okL))
+  emit(c, MLabel(id = failL))
+  emit(c, MLdStr(token = c.env.internString("index ")))
+  emit(c, MLdloc(slot = ix))
+  emit(c, MBox(typeToken = c.env.tokens.boxInt))
+  emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+  emit(c, MCall(methodToken = c.env.tokens.concat2))
+  emit(c, MLdStr(token = c.env.internString(" out of range for buffer of length ")))
+  emit(c, MCall(methodToken = c.env.tokens.concat2))
+  emit(c, MLdloc(slot = store))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MBox(typeToken = c.env.tokens.boxInt))
+  emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+  emit(c, MCall(methodToken = c.env.tokens.concat2))
+  emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
+  emit(c, MThrow)
+  emit(c, MLabel(id = okL))
+  c.dead[0] = false
+}
+
+/// `b[i]` of a buffer: the element of the storage at the checked index.
+func lowerBufferIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr): Unit {
+  val el = match bufferElemTy(c.env, recv.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "an index of " + showTy(c, recv.ty))
+      return
+    }
+  }
+  match idx.ty {
+    case TPrim(TPInt) -> ()
+    case _ -> {
+      fail(c, "a buffer index of type " + showTy(c, idx.ty))
+      return
+    }
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(t) -> if t != el { fail(c, "a buffer element read whose type is not the buffer's"); return }
+    case None -> {
+      fail(c, "a buffer element read of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  val store = newLocal(c, MConcreteList(elemTy = el))
+  val ix = newLocal(c, MInt)
+  lowerExpr(c, recv)
+  emitBufferStorage(c, el)
+  emit(c, MStloc(slot = store))
+  lowerExprAhead(c, idx, 0)
+  emit(c, MStloc(slot = ix))
+  emitBufferIndexCheck(c, el, store, ix)
+  emit(c, MLdloc(slot = store))
+  emit(c, MLdloc(slot = ix))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+}
+
+/// `b[i] = v` and `b[i] op= v`: the handle, the index and the operand are evaluated first, then the handle takes a private storage if it
+/// is shared, then the index is checked and the element written.
+func lowerBufferWrite(
+  c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+): Unit {
+  val el = match bufferElemTy(c.env, recv.ty) {
+    case Some(el) -> el
+    case None -> {
+      fail(c, "an assignment to an index of " + showTy(c, recv.ty))
+      return
+    }
+  }
+  match idx.ty {
+    case TPrim(TPInt) -> ()
+    case _ -> {
+      fail(c, "a buffer index of type " + showTy(c, idx.ty))
+      return
+    }
+  }
+  val iop = match op {
+    case AkSet -> IoAdd
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case _ -> IoMod
+  }
+  var k = TPInt
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+      if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
+        fail(c, "a compound assignment on " + showTy(c, value.ty))
+        return
+      }
+    }
+  }
+  val handle = newLocal(c, MConcreteList(elemTy = MConcreteList(elemTy = el)))
+  val store = newLocal(c, MConcreteList(elemTy = el))
+  val ix = newLocal(c, MInt)
+  val v = newLocal(c, el)
+  lowerExpr(c, recv)
+  emit(c, MStloc(slot = handle))
+  lowerExprAhead(c, idx, 0)
+  emit(c, MStloc(slot = ix))
+  lowerElem(c, el, value, 0)
+  emit(c, MStloc(slot = v))
+  emitBufferUnique(c, el, handle)
+  emit(c, MLdloc(slot = handle))
+  emitBufferStorage(c, el)
+  emit(c, MStloc(slot = store))
+  emitBufferIndexCheck(c, el, store, ix)
+  emit(c, MLdloc(slot = store))
+  emit(c, MLdloc(slot = ix))
+  match op {
+    case AkSet -> emit(c, MLdloc(slot = v))
+    case _ -> {
+      emit(c, MLdloc(slot = store))
+      emit(c, MLdloc(slot = ix))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emit(c, MLdloc(slot = v))
+      match k {
+        case TPString -> emit(c, MCall(methodToken = c.env.tokens.concat2))
+        case _ -> lowerArith(c, k, iop)
+      }
+    }
+  }
+  emit(c, MListOp(op = LoSetItem, elemTy = el))
+}
+
+/// Whether the place `e` is, or goes through, an element of a buffer: a write to it must make that buffer's storage private first.
+func throughBuffer(e: in TExpr): Bool {
+  match e.kind {
+    case XIndex(recv, _, how) -> match how { case IkBuffer -> true; case _ -> throughBuffer(recv) }
+    case XField(recv, _) -> throughBuffer(recv)
+    case _ -> false
+  }
 }
 
 /// The zero value of the type `ty` on the stack, as `zeroExprFor` defines it: `0`, `0.0`, `false`, `'\0'`, an enum's first case, an array
@@ -4754,6 +5053,13 @@ func lowerElemCompound(
 func lowerIndexAssign(
   c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
 ): Unit {
+  match how {
+    case IkBuffer -> {
+      lowerBufferWrite(c, recv, idx, op, value)
+      return
+    }
+    case _ -> ()
+  }
   match op {
     case AkSet -> ()
     case _ -> {
@@ -4828,6 +5134,13 @@ func lowerIndexAssign(
 }
 
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
+  // A write through an element of a buffer (an array or a record inside it) would have to make the buffer's storage private first
+  // (D226): the AST lowering keeps those.
+  match place.kind {
+    case PlIndex(recv, _, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
+    case PlField(recv, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
+    case _ -> ()
+  }
   match place.kind {
     case PlLocal(id) -> {
       requireSameTy(c, value.ty, place.ty, "an assignment")
@@ -6007,6 +6320,17 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         body
       )
       case _ -> match iter.ty {
+        case TNamed(bsym, _) -> if bsym.id == -2 {
+          match bufferElemTy(c.env, iter.ty) {
+            case Some(el) -> lowerForList(c, label, pat, iter, el, true, body)
+            case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+          }
+        } else {
+          match listElemTy(c.env, iter.ty) {
+            case Some(el) -> lowerForList(c, label, pat, iter, el, false, body)
+            case None -> fail(c, "a for loop over " + showTy(c, iter.ty))
+          }
+        }
         case TSlice(_) -> match sliceElemTy(c.env, iter.ty) {
           case Some(el) -> lowerForSlice(
             c,
@@ -6044,6 +6368,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             pat,
             iter,
             el,
+            false,
             body
           )
           case None -> match iter.ty {
@@ -6931,6 +7256,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       emit(c, MLabel(id = okL))
       c.dead[0] = false
     }
+    case IkBuffer -> lowerBufferIndex(c, e, recv, idx)
     case IkArray -> {
       val el = match listElemTy(c.env, recv.ty) {
         case Some(el) -> el
@@ -6971,12 +7297,21 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
 
 /// `for x in list { body }`: the list is read once, then each element by index, as the AST lowering's loop does.
 func lowerForList(
-  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, el: in MsilType, body: in TExpr
+  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, el: in MsilType, buffer: in Bool, body: in TExpr
 ): Unit {
-  val listTy = match msilTyOf(c.env, iter.ty) { case Some(t) -> t; case None -> return }
+  val listTy = if buffer { MConcreteList(elemTy = el) } else { match msilTyOf(c.env, iter.ty) { case Some(t) -> t; case None -> return } }
   val listSlot = newLocal(c, listTy)
   val idx = newLocal(c, MInt)
   lowerExpr(c, iter)
+  if buffer {
+    // The handle is marked as shared first, so a write to the buffer inside the body takes a private storage and does not reach the
+    // loop, which reads the storage it held when it began.
+    val h = newLocal(c, MConcreteList(elemTy = MConcreteList(elemTy = el)))
+    emit(c, MStloc(slot = h))
+    emitBufferMark(c, el, h)
+    emit(c, MLdloc(slot = h))
+    emitBufferStorage(c, el)
+  }
   emit(c, MStloc(slot = listSlot))
   emit(c, MLdcI4(v = 0))
   emit(c, MStloc(slot = idx))
