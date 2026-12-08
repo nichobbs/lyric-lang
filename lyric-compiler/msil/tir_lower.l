@@ -2950,7 +2950,16 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   // `s.normalize()` and `s.isNormalized()`: `String.Normalize()` and `String.IsNormalized()` (NFC), as the AST lowering calls them (D1244).
   if (name == "String.normalize" or name == "String.isNormalized") and vals.count == 1 and isStringTy(vals[0].ty) {
     lowerExpr(c, vals[0])
-    emit(c, MCallvirt(methodToken = if name == "String.normalize" { c.env.tokens.stringNormalize } else { c.env.tokens.stringIsNormalized }))
+    emit(
+      c,
+      MCallvirt(
+        methodToken = if name == "String.normalize" {
+          c.env.tokens.stringNormalize
+        } else {
+          c.env.tokens.stringIsNormalized
+        }
+      )
+    )
     return
   }
   if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
@@ -4505,7 +4514,10 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
         return
       }
       match msilTyOf(c.env, value.ty) {
-        case Some(t) -> if not slotTyAgrees(c.env, fld.ty, t) { fail(c, "a compound assignment whose type is not the field's"); return }
+        case Some(t) -> if not slotTyAgrees(c.env, fld.ty, t) {
+          fail(c, "a compound assignment whose type is not the field's")
+          return
+        }
         case None -> return
       }
       val iop = match op {
