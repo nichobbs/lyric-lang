@@ -5452,7 +5452,9 @@ func buildFnCore(
         body = None,
         barrier = None,
         preTexts = preTexts,
-        postTexts = postTexts
+        postTexts = postTexts,
+        invs = invs,
+        invTexts = invTexts
       )
     )
   }
