@@ -76,6 +76,8 @@ pub record TirTokens {
   stringTrim: Int
   stringTrimStart: Int
   stringTrimEnd: Int
+  stringNormalize: Int
+  stringIsNormalized: Int
   stringToLower: Int
   stringToUpper: Int
   /// The TypeRef tokens of the element types of a slice array (`newarr`, `stelem`).
@@ -179,6 +181,9 @@ pub record TirLowerEnv {
   /// module once every function is lowered (D1104).
   closures: Map[String, MRecord] = newMap()
   cellClasses: Map[String, String] = newMap()
+  /// The `extern type` aliases of the build by bare name to the host class they name: a record field the AST lowering registered as the alias's
+  /// placeholder class (`Db.DbConn`) is the host class (`System.Data.Common.DbConnection`) in the emitted metadata (D1258).
+  externAliases: Map[String, String] = newMap()
   /// The MSIL type of an extern (host) type of no type arguments by its CLR name, as the AST lowering gives a parameter,
   /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
   /// otherwise; `None` for a name no `extern type` of the build declares.
@@ -2466,6 +2471,13 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     emit(c, MListOp(op = LoContains, elemTy = el))
     return true
   }
+  // `xs.indexOf(x)` and `xs.lastIndexOf(x)`: `-1` when absent, as `List<T>.IndexOf` gives it (D1244).
+  if (m == "indexOf" or m == "lastIndexOf") and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, el, vals[1], 1)
+    emit(c, MListOp(op = if m == "indexOf" { LoIndexOf } else { LoLastIndexOf }, elemTy = el))
+    return true
+  }
   if m == "clear" and vals.count == 1 and c.env.tokens.ilistClear != 0 {
     lowerExpr(c, vals[0])
     emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
@@ -2935,6 +2947,21 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     )
     return
   }
+  // `s.normalize()` and `s.isNormalized()`: `String.Normalize()` and `String.IsNormalized()` (NFC), as the AST lowering calls them (D1244).
+  if (name == "String.normalize" or name == "String.isNormalized") and vals.count == 1 and isStringTy(vals[0].ty) {
+    lowerExpr(c, vals[0])
+    emit(
+      c,
+      MCallvirt(
+        methodToken = if name == "String.normalize" {
+          c.env.tokens.stringNormalize
+        } else {
+          c.env.tokens.stringIsNormalized
+        }
+      )
+    )
+    return
+  }
   if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
     lowerExpr(c, vals[0])
     lowerExprAhead(c, vals[1], 1)
@@ -3265,7 +3292,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
         lowerExprAhead(c, v, ai)
         if ai >= skip {
           match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if mt != cl.params[ai - skip] {
+            case Some(mt) -> if not slotTyAgrees(c.env, cl.params[ai - skip], mt) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
             }
             case None -> fail(c, "an argument of type " + showTy(c, v.ty))
@@ -3277,10 +3304,17 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     }
     ai = ai + 1
   }
+  // A callee the AST lowering registered as returning `object` (a generic result it erases) has its result narrowed to the closed
+  // reference type the TIR gives the call, as the AST lowering's `castObjectToMsil` does (D1258).
+  var narrow: Option[MsilType] = None
   if checkResult {
     match msilTyOf(c.env, e.ty) {
-      case Some(rt) -> if rt != cl.ret {
-        fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+      case Some(rt) -> if not slotTyAgrees(c.env, cl.ret, rt) {
+        if cl.ret == MObject and narrowableErasedResult(rt) {
+          narrow = Some(value = rt)
+        } else {
+          fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+        }
       }
       case None -> fail(c, "a call result of type " + showTy(c, e.ty))
     }
@@ -3289,6 +3323,10 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     emit(c, MCallvirt(methodToken = cl.token))
   } else {
     emit(c, MCall(methodToken = cl.token))
+  }
+  match narrow {
+    case Some(rt) -> emitUnboxFromErased(c, rt)
+    case None -> ()
   }
   for wb in wbs {
     emit(c, MLdloc(slot = wb.recvSlot))
@@ -3687,6 +3725,11 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
           for ins in plan.coercions[ai - skip] {
             emit(c, ins)
           }
+        } else if hostValueReceiver(recvTy) {
+          // The method of a value type takes its receiver by address: the value goes in a temporary whose address is passed (D1259).
+          val tmp = newLocal(c, tys[0])
+          emit(c, MStloc(slot = tmp))
+          emit(c, MLdloca(slot = tmp))
         }
       }
       case _ -> ()
@@ -3695,6 +3738,25 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
   }
   for ins in plan.tail {
     emit(c, ins)
+  }
+}
+
+/// Whether the receiver of a host call is a value type of the host, which the call takes by address.
+func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
+  match recvTy {
+    case Some(MValueTypeRef(_, _)) -> true
+    case Some(MValueTypeGenericInst(_, _, _)) -> true
+    case _ -> false
+  }
+}
+
+/// Whether a call result the callee registered as `object` can be narrowed to `t`: a closed generic class (a record or union of the
+/// standard library or of the build), not a scalar, a delegate or a task.
+func narrowableErasedResult(t: in MsilType): Bool {
+  match t {
+    case MGenericInst(_, h, _) -> not isDelegateHead(h)
+    case MGenericInstByName(h, _) -> not isDelegateHead(h)
+    case _ -> false
   }
 }
 
@@ -4452,7 +4514,10 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
         return
       }
       match msilTyOf(c.env, value.ty) {
-        case Some(t) -> if t != fld.ty { fail(c, "a compound assignment whose type is not the field's"); return }
+        case Some(t) -> if not slotTyAgrees(c.env, fld.ty, t) {
+          fail(c, "a compound assignment whose type is not the field's")
+          return
+        }
         case None -> return
       }
       val iop = match op {
@@ -6572,10 +6637,32 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
   }
 }
 
+/// Whether a value of type `got` is a value of the field, parameter or result type `slot` the AST lowering registered: the same type, or the host class an
+/// `extern type` alias names, which the registry records as the alias's placeholder class and the emitted signature names as the host
+/// class (D1258).
+func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
+  if slot == got {
+    return true
+  }
+  match (slot, got) {
+    case (MClass(cn), MClassRef(_, fqn)) -> {
+      var cut = cn.length
+      while cut > 0 and Str.substring(cn, cut - 1, 1) != "." {
+        cut = cut - 1
+      }
+      match mapGet(env.externAliases, Str.substring(cn, cut)) {
+        case Some(host) -> host == fqn
+        case None -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr, ahead: in Int): Unit {
   match msilTyOf(c.env, value.ty) {
-    case Some(t) -> if t != f.ty {
+    case Some(t) -> if not slotTyAgrees(c.env, f.ty, t) {
       fail(c, "a value for field " + f.name + " whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(f.ty))
       return
     }
@@ -6818,7 +6905,7 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
     }
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(t) -> if t != r.fields[f.index].ty {
+    case Some(t) -> if not slotTyAgrees(c.env, r.fields[f.index].ty, t) {
       fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(r.fields[f.index].ty))
       return
     }

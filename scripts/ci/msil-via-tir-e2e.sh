@@ -308,8 +308,9 @@ check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'an or-pattern that binds
 # A function value made by one path is called by the other: the functions that match an or-pattern binding a name stay on the AST
 # path (D1104).
 check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
-# Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions; the host members are called by the AST-lowered `main` (D1105).
-check_fallbacks externtypes 'kept \n2027\n5\nexit 0\n' 'a host call the code generator does not resolve'
+# Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions, and the members of the two structs (`DateTime.Year`,
+# `TimeSpan.Minutes`) are called on their address (D1105, D1259).
+check_fixture externtypes "7 of 7" 'kept \n2027\n5\nexit 0\n'
 # Interface methods with an implicit receiver (`func handle(req: in Request): Response`): the interface as a parameter, result and
 # local type and calls through it (D1106).
 check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello /w\nexit 0\n'

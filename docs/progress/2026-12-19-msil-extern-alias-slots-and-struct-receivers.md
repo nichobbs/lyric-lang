@@ -1,0 +1,3 @@
+# MSIL typed-IR lowering: extern-alias slots, erased call results and host struct receivers (docs/70 phase 4c part 13, D1258, D1259)
+
+Fields, parameters and results typed with an `extern type` alias of another package are the host class they name on the TIR side (lyric-db and lyric-mail have no fallback but the AST monomorphiser's copies), a call result the AST lowering registered as `object` is narrowed to its closed generic type, and the members of host structs (`DateTime`, `TimeSpan`, `DateTimeOffset`) are called on the address of a temporary. `String.normalize`, `String.isNormalized` and `List.indexOf` lower too (D1244).
