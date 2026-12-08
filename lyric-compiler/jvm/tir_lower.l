@@ -5014,6 +5014,19 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     }
     return
   }
+  if vals.count == 1 and Str.endsWith(name, ".wrappingNeg") {
+    // `-x` that wraps: `ineg` / `lneg`.
+    if Str.startsWith(name, "Int.") or Str.startsWith(name, "UInt.") {
+      lowerExpr(c, vals[0])
+      emit(c, LIneg)
+      return
+    }
+    if Str.startsWith(name, "Long.") or Str.startsWith(name, "ULong.") {
+      lowerExpr(c, vals[0])
+      emit(c, LLneg)
+      return
+    }
+  }
   if vals.count == 2 {
     // `x.wrappingAdd(y)`, `wrappingSub`, `wrappingMul` on a 32- or 64-bit integer: the plain JVM instruction, which wraps (the checked
     // operators of D163 are `lowerCheckedArith`).
@@ -5173,6 +5186,9 @@ func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
         case _ -> false
       }
     }
+    // An array (typed or a list) and a tuple are compared element by element by the helper, as the AST lowering has it.
+    case TArray(_, _) -> true
+    case TTuple(_) -> true
     case _ -> false
   }
 }
@@ -5235,11 +5251,11 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     // A record, union or option is compared by value through the same helper (Lyric `==` is value equality on every reference
     // type, as the AST lowering has it); a distinct or range type is a wrapper this does not compare.
-    case (TNamed(_, _), TNamed(_, _), IoEq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
+    case (_, _, IoEq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
       lowerHostEquality(c, vals, false)
       return
     }
-    case (TNamed(_, _), TNamed(_, _), IoNeq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
+    case (_, _, IoNeq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
       lowerHostEquality(c, vals, true)
       return
     }

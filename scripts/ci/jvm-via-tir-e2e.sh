@@ -260,6 +260,8 @@ check_fixture erasedref "2 of 2" '9\n20\n43\n6000000000\n'
 check_fixture ifaceref "4 of 4" '51\nstep\n'
 # Generic opaque types: an `Object` in a descriptor, boxed payload fields and a setter for a `var` field (docs/70 phase 4b part 13, D1262).
 check_fixture genericopaque "4 of 4" '5\n1\nb\n'
+# `==` and `!=` of arrays and tuples, and the wrapping integer operators (docs/70 phase 4b part 13, D1262).
+check_fixture valueeq "1 of 1" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\n-2147483648\n-2\n-2\n1\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
