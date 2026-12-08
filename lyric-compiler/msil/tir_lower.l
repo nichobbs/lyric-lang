@@ -1355,10 +1355,7 @@ func emitSliceLdelem(c: in LCtx, el: in MsilType): Unit {
 /// The length `N` of `array[N, T]`, when the type fixes it.
 func arrayLenOf(t: in Ty): Option[Int] {
   match t {
-    case TArray(len, _) -> match len {
-      case ALKnown(n) -> Some(value = n)
-      case _ -> None
-    }
+    case TArray(len, _) -> match len { case ALKnown(n) -> Some(value = n); case _ -> None }
     case _ -> None
   }
 }
@@ -1856,9 +1853,19 @@ func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
     case _ -> ()
   }
   val floating = match k { case TPDouble -> true; case TPFloat -> true; case _ -> false }
-  val integer = match k { case TPInt -> true; case TPLong -> true; case TPUInt -> true; case TPULong -> true; case _ -> false }
+  val integer = match k {
+    case TPInt -> true
+    case TPLong -> true
+    case TPUInt -> true
+    case TPULong -> true
+    case _ -> false
+  }
   if integer and c.env.checkedArith and isCheckedOp(op) {
-    if isUnsignedKind(k) { lowerCheckedUnsignedArith(c, k, op) } else { lowerCheckedArith(c, k, op) }
+    if isUnsignedKind(k) {
+      lowerCheckedUnsignedArith(c, k, op)
+    } else {
+      lowerCheckedArith(c, k, op)
+    }
     return
   }
   match op {
@@ -1873,8 +1880,20 @@ func lowerArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
     } else {
       fail(c, "multiplication on " + renderTy(TPrim(kind = k)))
     }
-    case IoDiv -> if isUnsignedKind(k) { emit(c, MDivUn) } else if floating or integer { emit(c, MDiv) } else { fail(c, "division on " + renderTy(TPrim(kind = k))) }
-    case IoMod -> if isUnsignedKind(k) { emit(c, MRemUn) } else if floating or integer { emit(c, MRem) } else { fail(c, "remainder on " + renderTy(TPrim(kind = k))) }
+    case IoDiv -> if isUnsignedKind(k) {
+      emit(c, MDivUn)
+    } else if floating or integer {
+      emit(c, MDiv)
+    } else {
+      fail(c, "division on " + renderTy(TPrim(kind = k)))
+    }
+    case IoMod -> if isUnsignedKind(k) {
+      emit(c, MRemUn)
+    } else if floating or integer {
+      emit(c, MRem)
+    } else {
+      fail(c, "remainder on " + renderTy(TPrim(kind = k)))
+    }
     case IoBitAnd -> if integer { emit(c, MAnd) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
     case IoBitOr -> if integer { emit(c, MOr) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
     case IoBitXor -> if integer { emit(c, MXor) } else { fail(c, "a bit operation on " + renderTy(TPrim(kind = k))) }
@@ -2033,13 +2052,28 @@ func distinctUnwrapped(c: in LCtx, v: in TExpr): Option[(TirDistinct, TExpr)] {
   val k = match distinctPrimKind(d) { case Some(k) -> k; case None -> return None }
   val sym = match v.ty { case TNamed(s, _) -> s; case _ -> return None }
   Some(
-    value = (d, TExpr(id = v.id, ty = TPrim(kind = k), span = v.span, kind = XConvert(kind = CvUnwrapDistinct(sym), inner = v)))
+    value = (
+      d,
+      TExpr(
+        id = v.id,
+        ty = TPrim(kind = k),
+        span = v.span,
+        kind = XConvert(kind = CvUnwrapDistinct(sym), inner = v)
+      )
+    )
   )
 }
 
 /// The tail of a compound assignment whose current value is on the stack: the operand and the arithmetic.  A distinct or range
 /// target unwraps the current value and the operand, and wraps the result through `from` (a range violation panics there).
-func lowerCompoundOperand(c: in LCtx, dist: in Option[TirDistinct], value: in TExpr, ahead: in Int, k: in TPrimKind, iop: in IntrinsicOp): Unit {
+func lowerCompoundOperand(
+  c: in LCtx,
+  dist: in Option[TirDistinct],
+  value: in TExpr,
+  ahead: in Int,
+  k: in TPrimKind,
+  iop: in IntrinsicOp,
+): Unit {
   match dist {
     case Some(d) -> {
       emit(c, MLdfld(fieldToken = d.valueTok))
@@ -2580,8 +2614,7 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   // `UInt.toInt` keeps the 32 bits; `Byte.toUInt` is already zero-extended; `toUInt` on a `UInt` and `toULong` on a `ULong` are the
   // markers the middle end writes on an unsigned operand: the value as it is (#7812).  `ULong.toLong` reaches here only on the unwrap of a
   // distinct type over `ULong` (a plain `ULong` is the checked block of `Tir.Unsigned`, D278): the 64-bit pattern, as the AST lowering has it.
-  if (name == "UInt.toInt" or name == "Byte.toUInt" or name == "UInt.toUInt" or name == "ULong.toULong" or name == "ULong.toLong") and
-    vals.count == 1 {
+  if (name == "UInt.toInt" or name == "Byte.toUInt" or name == "UInt.toUInt" or name == "ULong.toULong" or name == "ULong.toLong") and vals.count == 1 {
     lowerExpr(c, vals[0])
     return
   }
@@ -3056,7 +3089,13 @@ record ElemWriteBack {
 }
 
 func lowerByrefArg(
-  c: in LCtx, place: in TPlace, ai: in Int, skip: in Int, cl: in TirCallee, isOut: in Bool, wbs: in List[ElemWriteBack]
+  c: in LCtx,
+  place: in TPlace,
+  ai: in Int,
+  skip: in Int,
+  cl: in TirCallee,
+  isOut: in Bool,
+  wbs: in List[ElemWriteBack],
 ): Unit {
   match place.kind {
     case PlLocal(id) -> {
@@ -3187,7 +3226,8 @@ func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, arg
       return
     }
   }
-  val key = Str.substring(owner, 0, split) + "." + Str.substring(owner, split + 2) + "." + member + "/" + toString(args.count)
+  val key = Str.substring(owner, 0, split) + "." + Str.substring(owner, split + 2) + "." + member + "/" +
+    toString(args.count)
   match c.env.wireMember(key) {
     case Some(cl) -> lowerKnownCall(c, e, cl, args)
     case None -> fail(c, "a call of the wire member " + key + " the code generator does not know")
@@ -3206,8 +3246,10 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   if cl.params.count + skip != args.count {
     fail(
       c,
-      "a call with defaulted or omitted arguments: " + toString(args.count) + " arguments for " + toString(cl.params.count) +
-        " parameters" + if cl.isInstance { " of an instance method" } else { "" }
+      "a call with defaulted or omitted arguments: " + toString(args.count) + " arguments for " +
+        toString(cl.params.count) +
+        " parameters" +
+        if cl.isInstance { " of an instance method" } else { "" }
     )
     return
   }
@@ -4027,10 +4069,7 @@ func lowerTryFrom(c: in LCtx, e: in TExpr, vals: in List[TExpr]): Unit {
     fail(c, "a malformed tryFrom")
     return
   }
-  val target = match e.ty {
-    case TNamed(_, args) -> if args.count == 2 { args[0] } else { e.ty }
-    case _ -> e.ty
-  }
+  val target = match e.ty { case TNamed(_, args) -> if args.count == 2 { args[0] } else { e.ty }; case _ -> e.ty }
   val sym = match target { case TNamed(s, _) -> s; case _ -> { fail(c, "a tryFrom of " + showTy(c, target)); return } }
   val d = match distinctOfSym(c, sym, "a tryFrom") { case Some(d) -> d; case None -> return }
   if d.tryFromTok == 0 {
@@ -4193,9 +4232,16 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       case (Some(a), Some(b)) -> if a == b {
         lowerExpr(c, inner)
       } else {
-        fail(c, "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty) + ", which lower to different delegates")
+        fail(
+          c,
+          "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty) +
+            ", which lower to different delegates"
+        )
       }
-      case _ -> fail(c, "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+      case _ -> fail(
+        c,
+        "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty)
+      )
     }
     case _ -> fail(c, "a conversion: " + convKindName(kind) + " of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
   }
@@ -4392,7 +4438,13 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
     case _ -> {
       val dist = distinctOfTy(c, value.ty)
       val k = match dist {
-        case Some(d) -> match distinctPrimKind(d) { case Some(k) -> k; case None -> { fail(c, "a compound assignment on " + showTy(c, value.ty)); return } }
+        case Some(d) -> match distinctPrimKind(d) {
+          case Some(k) -> k
+          case None -> {
+            fail(c, "a compound assignment on " + showTy(c, value.ty))
+            return
+          }
+        }
         case None -> match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
       }
       if isSome(dist) and (k == TPString or k == TPBool or k == TPChar) {
@@ -4531,20 +4583,18 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
       return false
     }
   }
-  val elTy = match ty {
-    case TArray(_, t) -> t
-    case _ -> ty
-  }
+  val elTy = match ty { case TArray(_, t) -> t; case _ -> ty }
   // How an element pair on the stack is compared: 0 scalar, 1 `Object.Equals`, 2 a nested array.
   val kind = match el {
     case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte -> 0
     case MString -> 1
-    case MConcreteList(_) -> match elTy {
-      case TArray(_, _) -> 2
-      case _ -> -1
-    }
+    case MConcreteList(_) -> match elTy { case TArray(_, _) -> 2; case _ -> -1 }
     case MClass(_) -> match elTy {
-      case TNamed(sym, targs) -> if targs.count == 0 and isSome(unionClassOf(c.env, sym.id)) { 1 } else { -1 }
+      case TNamed(sym, targs) -> if targs.count == 0 and isSome(unionClassOf(c.env, sym.id)) {
+        1
+      } else {
+        -1
+      }
       case _ -> -1
     }
     case _ -> -1
@@ -4630,13 +4680,7 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
 /// copied in turn (a loop over the elements), any other is shared, a record keeping its identity.  An array of anything else
 /// is `GetRange(0, Count)`.
 func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
-  val elTy = match ty {
-    case TArray(_, t) -> t
-    case _ -> {
-      fail(c, "a copy of " + showTy(c, ty))
-      return
-    }
-  }
+  val elTy = match ty { case TArray(_, t) -> t; case _ -> { fail(c, "a copy of " + showTy(c, ty)); return } }
   val el = match listElemTy(c.env, ty) {
     case Some(el) -> el
     case None -> {
@@ -4856,9 +4900,7 @@ func lowerBufferIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr): U
 
 /// `b[i] = v` and `b[i] op= v`: the handle, the index and the operand are evaluated first, then the handle takes a private storage if it
 /// is shared, then the index is checked and the element written.
-func lowerBufferWrite(
-  c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
-): Unit {
+func lowerBufferWrite(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr): Unit {
   val el = match bufferElemTy(c.env, recv.ty) {
     case Some(el) -> el
     case None -> {
@@ -4987,13 +5029,7 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
       return
     }
   }
-  val elTy = match ty {
-    case TArray(_, t) -> t
-    case _ -> {
-      fail(c, "the zero value of " + showTy(c, ty))
-      return
-    }
-  }
+  val elTy = match ty { case TArray(_, t) -> t; case _ -> { fail(c, "the zero value of " + showTy(c, ty)); return } }
   val el = match listElemTy(c.env, ty) {
     case Some(el) -> el
     case None -> {
@@ -5210,7 +5246,13 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
         case _ -> {
           val dist = distinctOfTy(c, place.ty)
           val k = match dist {
-            case Some(d) -> match distinctPrimKind(d) { case Some(k) -> k; case None -> { fail(c, "a compound assignment on " + showTy(c, place.ty)); return } }
+            case Some(d) -> match distinctPrimKind(d) {
+              case Some(k) -> k
+              case None -> {
+                fail(c, "a compound assignment on " + showTy(c, place.ty))
+                return
+              }
+            }
             case None -> match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
           }
           if isSome(dist) and (k == TPString or k == TPBool or k == TPChar) {
@@ -6696,7 +6738,10 @@ func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, re
   lowerExpr(c, recv)
   val head = g.className + "`" + toString(g.arity)
   emit(c, MCastclassGeneric(className = head, typeArgs = targs))
-  emit(c, MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index]))
+  emit(
+    c,
+    MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
+  )
 }
 
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
@@ -6821,10 +6866,7 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
               match tys[i] {
                 case TArray(_, _) -> emitArrayCopyOnStack(c, tys[i])
                 // A `buffer[T]` field is shared by the copy (copy on write), as a stored buffer is (D1243).
-                case _ -> match bufferElemTy(c.env, tys[i]) {
-                  case Some(be) -> emitBufferShareOnStack(c, be)
-                  case None -> ()
-                }
+                case _ -> match bufferElemTy(c.env, tys[i]) { case Some(be) -> emitBufferShareOnStack(c, be); case None -> () }
               }
             }
             case None -> {
@@ -7391,9 +7433,22 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
 
 /// `for x in list { body }`: the list is read once, then each element by index, as the AST lowering's loop does.
 func lowerForList(
-  c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, el: in MsilType, buffer: in Bool, body: in TExpr
+  c: in LCtx,
+  label: in Option[String],
+  pat: in TPat,
+  iter: in TExpr,
+  el: in MsilType,
+  buffer: in Bool,
+  body: in TExpr,
 ): Unit {
-  val listTy = if buffer { MConcreteList(elemTy = el) } else { match msilTyOf(c.env, iter.ty) { case Some(t) -> t; case None -> return } }
+  val listTy = if buffer {
+    MConcreteList(elemTy = el)
+  } else {
+    match msilTyOf(c.env, iter.ty) {
+      case Some(t) -> t
+      case None -> return
+    }
+  }
   val listSlot = newLocal(c, listTy)
   val idx = newLocal(c, MInt)
   lowerExpr(c, iter)
