@@ -1,0 +1,7 @@
+# D1250 - JVM TIR computes on the values a distinct type wraps, and calls methods with by-reference parameters
+
+**Status:** shipped
+
+Two groups of the local census (D1124) were not covered. First, an operator, comparison or compound assignment whose operands are a distinct type (`type Cents = Int range 0 ..= 1000 derives Add, Sub, Compare`) was "an operator on <type>" (15 functions): `Jvm.TirLower.lowerBinary` and `lowerCompoundOp` now unwrap each operand through the wrapper's `$value()`, compute on the underlying `Int`, `Long`, `Float` or `Double` (a `Byte` or an unsigned underlying type keeps the AST path), and wrap a derived result again through the type's `from`, which checks the range and panics as the AST lowering's derived arithmetic does (language reference section 2.3). Second, the code generator's method lookup refused every method with an `out` or `inout` parameter, so a call of one was "a call of a function the code generator does not know" (the methods of `named_arg_eval_order_self_test.l`, `protected_byref_self_test.l`): the lookup answers them now, and the lowering's by-reference argument code (`lowerPlaceRef`, shared with free functions) passes the place.
+
+Local census, `--via-tir`: `distinct_ops_self_test.l` 8 of 8 (was 2 fallbacks), `named_arg_eval_order_self_test.l` 63 of 63, `range_subtype_arith_self_test.l` 6 of 6, `protected_byref_self_test.l` 7 of 8; those four and `inout_aliasing_self_test.l` pass on the JVM with the lowering on. Pinned by `scripts/ci/jvm-via-tir/distinctarith.l` (6 of 6, identical to the AST path).

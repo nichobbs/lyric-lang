@@ -5023,6 +5023,24 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case _ -> ()
   }
+  // An operator on two values of one distinct type works on the values it wraps; a derived result is wrapped again through the type's `from`,
+  // which checks the range (language reference section 2.3, D1250).
+  match distinctOperand(c, vals[0].ty) {
+    case Some((d, dk)) -> if tyEq(vals[0].ty, vals[1].ty) {
+      for v in vals {
+        lowerExpr(c, v)
+        emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      }
+      if compare {
+        lowerCompare(c, dk, op)
+      } else {
+        lowerArithOp(c, dk, op)
+        emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+      }
+      return
+    }
+    case None -> ()
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
   // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
@@ -5038,6 +5056,31 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     lowerCompare(c, k, op)
   } else {
     lowerArithOp(c, k, op)
+  }
+}
+
+/// The wrapper and the scalar kind an operator on the distinct type `t` computes with, when it wraps a numeric scalar of a
+/// kind `lowerArithOp` has (not `Byte`, whose operators mask, nor an unsigned type, which `distinctRepOf` keeps on the AST path).
+func distinctOperand(c: in LCtx, t: in Ty): Option[(DistinctRep, TPrimKind)] {
+  match t {
+    case TNamed(sym, args) -> if args.count == 0 {
+      match distinctRepOf(c.env, sym) {
+        case Some(d) -> match scalarRepresentation(d.underTy) {
+          case TPrim(k) -> match k {
+            case TPInt -> Some(value = (d, k))
+            case TPLong -> Some(value = (d, k))
+            case TPDouble -> Some(value = (d, k))
+            case TPFloat -> Some(value = (d, k))
+            case _ -> None
+          }
+          case _ -> None
+        }
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
   }
 }
 
@@ -7066,6 +7109,25 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
       return
     }
     case _ -> ()
+  }
+  match distinctOperand(c, placeTy) {
+    case Some((d, dk)) -> {
+      requireSameTy(c, value.ty, placeTy, "a compound assignment")
+      emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      lowerExpr(c, value)
+      emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+      val dop = match op {
+        case AkAdd -> IoAdd
+        case AkSub -> IoSub
+        case AkMul -> IoMul
+        case AkDiv -> IoDiv
+        case _ -> IoMod
+      }
+      lowerArithOp(c, dk, dop)
+      emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+      return
+    }
+    case None -> ()
   }
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, value.ty, placeTy, "a compound assignment")

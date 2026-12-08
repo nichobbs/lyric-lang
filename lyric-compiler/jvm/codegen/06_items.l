@@ -1283,20 +1283,16 @@ func tirEnvOfPackage(
     },
     method = { key: String ->
       match mapGet(funcSigs, key) {
-        case Some(sig) -> if sig.paramModes.count > 0 and anyByRefMode(sig.paramModes) {
-          None
-        } else {
-          Some(
-            value = TirLower.TirCallee(
-              owner = sig.owner,
-              name = sig.jvmMethodName,
-              params = sig.params,
-              ret = sig.ret,
-              isInstance = true,
-              isInterface = sig.isIface
-            )
+        case Some(sig) -> Some(
+          value = TirLower.TirCallee(
+            owner = sig.owner,
+            name = sig.jvmMethodName,
+            params = sig.params,
+            ret = sig.ret,
+            isInstance = true,
+            isInterface = sig.isIface
           )
-        }
+        )
         case None -> None
       }
     },
