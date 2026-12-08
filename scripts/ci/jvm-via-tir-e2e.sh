@@ -261,7 +261,7 @@ check_fixture ifaceref "4 of 4" '51\nstep\n'
 # Generic opaque types: an `Object` in a descriptor, boxed payload fields and a setter for a `var` field (docs/70 phase 4b part 13, D1262).
 check_fixture genericopaque "4 of 4" '5\n1\nb\n'
 # `==` and `!=` of arrays and tuples, and the wrapping integer operators (docs/70 phase 4b part 13, D1262).
-check_fixture valueeq "1 of 1" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\n-2147483648\n-2\n-2\n1\n'
+check_fixture arrayeq "1 of 1" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\n-2147483648\n-2\n-2\n1\n'
 # A binding pattern with a sub-pattern in a `val`, and `==` at a type parameter (docs/70 phase 4b part 13, D1262).
 check_fixture patterneq "5 of 5" '34\n7\n16\ntrue\nfalse\ntrue\n'
 # Distinct and range types over `UInt` and `ULong`: the wrapper class's own unsigned bounds (docs/70 phase 4b part 13, D1262).

@@ -1,31 +1,44 @@
-//! valueeq.l - `==` and `!=` of arrays and tuples are value equality through `__lyricKeyEq` (docs/70 phase 4b part 13, D1262), as the
-//! AST lowering has them: element by element, a `Double` array holds `0.0` and `-0.0` equal, nested arrays compare row by row.  The
-//! wrapping operators of the 32- and 64-bit integers are the plain JVM instructions.
-package ValueEqViaTirJvm
+//! valueeq.l - `==` and `!=` on a record, a union and an option, lowered from TIR on the JVM (docs/70 phase 4b, D1220): value equality
+//! through the package's `__lyricKeyEq`, as the AST lowering has it, not reference identity.
+package Fixtures.ValueEqViaTir
 
 import Std.Core
-import Std.Console
+import Std.Console as Console
+
+record Point {
+  x: Int
+  y: Int
+}
+
+union Shape {
+  case Circle(r: Int)
+  case Square(side: Int)
+}
+
+func samePoint(a: in Point, b: in Point): Bool = a == b
+
+func diffPoint(a: in Point, b: in Point): Bool = a != b
+
+func sameShape(a: in Shape, b: in Shape): Bool = a == b
+
+func sameOpt(a: in Option[String], b: in Option[String]): Bool = a == b
+
+func diffOpt(a: in Option[Bool], b: in Option[Bool]): Bool = a != b
+
+func show(b: in Bool): String {
+  if b {
+    return "T"
+  }
+  "F"
+}
 
 func main(): Unit {
-  val a: array[3, Int] = [1, 2, 3]
-  val b: array[3, Int] = [1, 2, 3]
-  var c: array[3, Int] = [1, 2, 4]
-  println(toString(a == b))
-  println(toString(a != c))
-  val d: array[2, Double] = [0.0, 1.5]
-  val e: array[2, Double] = [-0.0, 1.5]
-  println(toString(d == e))
-  val t1 = (1, "a")
-  val t2 = (1, "a")
-  println(toString(t1 == t2))
-  println(toString(t1 != (2, "a")))
-  val g: array[2, array[2, Int]] = [[1, 2], [3, 4]]
-  val h: array[2, array[2, Int]] = [[1, 2], [3, 4]]
-  println(toString(g == h))
-  val m = 2147483647
-  println(toString(m.wrappingAdd(1)))
-  println(toString(5.wrappingSub(7)))
-  println(toString(m.wrappingMul(2)))
-  val u: UInt = 4294967295u32
-  println(toString(u.wrappingAdd(2u32)))
+  Console.println(show(samePoint(Point(x = 1, y = 2), Point(x = 1, y = 2))))
+  Console.println(show(samePoint(Point(x = 1, y = 2), Point(x = 2, y = 2))))
+  Console.println(show(diffPoint(Point(x = 1, y = 2), Point(x = 1, y = 3))))
+  Console.println(show(sameShape(Circle(r = 3), Circle(r = 3))))
+  Console.println(show(sameShape(Circle(r = 3), Square(side = 3))))
+  Console.println(show(sameOpt(Some(value = "a"), Some(value = "a"))))
+  Console.println(show(sameOpt(Some(value = "a"), None)))
+  Console.println(show(diffOpt(Some(value = true), Some(value = false))))
 }
