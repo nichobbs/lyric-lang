@@ -334,6 +334,10 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if Str.startsWith(ty, mapHead) and Str.endsWith(ty, "]") {
     return astTypeKey("Map[" + Str.substring(ty, mapHead.length), qualified)
   }
+  // The checker's built-in `Task[T]` handle (symbol -1) is spelled `#-1[T]` in a DefPath key; `Lyric.Mono` names it `Task_<T>`.
+  if Str.startsWith(ty, "#-1[") and Str.endsWith(ty, "]") {
+    return astTypeKey("Task[" + Str.substring(ty, 4), qualified)
+  }
   // A function type, `func(in A, in B):R`, is `Fn_<A>_<B>_<R>` in `Lyric.Mono`'s `typeExprKey` (no `_` between an empty parameter list and the
   // result's separator is dropped: `Fn__R`).
   if Str.startsWith(ty, "func(") {
