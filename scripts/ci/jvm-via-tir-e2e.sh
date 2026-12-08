@@ -246,6 +246,8 @@ check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(v
 check_fixture overloads "14 of 14" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'
 # Functions of one name differing in parameter count, some filled from defaults (docs/70 phase 4b part 13, D1261).
 check_fixture fnoverloads "6 of 6" '6\n3\n6\n3003\n4004\n'
+# `Byte` places passed by reference: `Lyric$Ref$B`, masked on every read (docs/70 phase 4b part 13, D1262).
+check_fixture byrefbyte "4 of 4" '44\n250\n188\n128199\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.

@@ -4405,10 +4405,12 @@ func lowerForSlice(
 }
 
 /// The descriptor letter of the `Lyric$Ref$<K>` interface a place of JVM type `t` is passed as; `None` for the types this
-/// lowering does not pass by reference (a `Byte` is masked on every read, and a `Unit` has no place).
+/// lowering does not pass by reference (a `Unit` has no place).  A `Byte` place is `Lyric$Ref$B`: `get()` returns the signed byte and every
+/// read masks it to the canonical unsigned `Int`.
 func refKindOf(t: in JvmType): Option[String] {
   match t {
     case JBoolean -> Some(value = "Z")
+    case JByte -> Some(value = "B")
     case JChar -> Some(value = "C")
     case JShort -> Some(value = "S")
     case JInt -> Some(value = "I")
@@ -4444,6 +4446,7 @@ func emitRefParamGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
   match elem {
     case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
     case JArray(_) -> emit(c, LCheckcast(className = typeDescriptor(elem)))
+    case JByte -> maskUnsignedByte(c)
     case _ -> ()
   }
 }
