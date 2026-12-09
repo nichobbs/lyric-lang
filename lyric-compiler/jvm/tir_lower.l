@@ -858,21 +858,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       case None -> ()
     }
   }
-  val fullCounts: Map[String, Int] = newMap()
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.isInstance {
-          match mapGet(fullCounts, n.fullName) {
-            case Some(k) -> fullCounts.add(n.fullName, k + 1)
-            case None -> fullCounts.add(n.fullName, 1)
-          }
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
   val callees: Map[Int, TirCallee] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -880,34 +865,20 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
         case Some(n) -> {
           val unique = match mapGet(counts, n.name) { case Some(k) -> k == 1; case None -> false }
           if unique and (n.pkg == unitPkg or not ownNames.containsKey(n.name)) {
-            match lookups.callee(pkgPath + "/" + n.name) {
-              case Some(cl) -> callees.add(f.sym.id, cl)
-              case None -> {
-                var found = false
-                if n.altName != n.name {
+            if n.isInstance {
+              match instanceCalleeAmong(lookups, pkgPath + "/", n, f.params.count, false) {
+                case Some(cl) -> callees.add(f.sym.id, cl)
+                case None -> ()
+              }
+            } else {
+              match lookups.callee(pkgPath + "/" + n.name) {
+                case Some(cl) -> callees.add(f.sym.id, cl)
+                case None -> if n.altName != n.name {
                   match lookups.callee(pkgPath + "/" + n.altName) {
-                    case Some(cl) -> {
-                      callees.add(f.sym.id, cl)
-                      found = true
-                    }
-                    case None -> ()
-                  }
-                }
-                if not found and n.isInstance and n.fullName != n.name and n.fullName != n.altName {
-                  match lookups.callee(pkgPath + "/" + n.fullName) {
                     case Some(cl) -> callees.add(f.sym.id, cl)
                     case None -> ()
                   }
                 }
-              }
-            }
-          } else if n.isInstance and n.fullName != n.name and (n.pkg == unitPkg or not ownNames.containsKey(n.fullName)) {
-            // Several instances share the short name: each is the AST copy of its whole-path spelling, when that is the only one.
-            val sameFull = match mapGet(fullCounts, n.fullName) { case Some(k) -> k == 1; case None -> false }
-            if sameFull {
-              match lookups.callee(pkgPath + "/" + n.fullName) {
-                case Some(cl) -> callees.add(f.sym.id, cl)
-                case None -> ()
               }
             }
           }
@@ -5385,36 +5356,95 @@ func calleeByNameAt(c: in LCtx, plain: in String, argCount: in Int): Option[TirC
 
 /// A function of the unit's own package under `n.name` or, for an instance at a type of another package, `n.altName`.
 func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in Int): Option[TirCallee] {
-  val shared = n.isInstance and c.env.sharedInstanceNames.containsKey(n.name)
-  val first = if shared {
-    None
-  } else {
-    match c.env.lookups.callee(prefix + n.name) {
-      case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-      case None -> None
-    }
+  if n.isInstance {
+    return instanceCalleeAmong(c.env.lookups, prefix, n, argCount, c.env.sharedInstanceNames.containsKey(n.name))
+  }
+  val first = match c.env.lookups.callee(prefix + n.name) {
+    case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+    case None -> None
   }
   match first {
     case Some(cl) -> Some(value = cl)
-    case None -> {
-      val alt: Option[TirCallee] = if n.altName != n.name and not shared {
-        match c.env.lookups.callee(prefix + n.altName) {
-          case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-          case None -> None
-        }
-      } else {
-        None
+    case None -> if n.altName != n.name {
+      match c.env.lookups.callee(prefix + n.altName) {
+        case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+        case None -> None
       }
-      if isSome(alt) or not n.isInstance or n.fullName == n.name or n.fullName == n.altName {
-        alt
-      } else {
-        match c.env.lookups.callee(prefix + n.fullName) {
-          case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-          case None -> None
+    } else {
+      None
+    }
+  }
+}
+
+/// Every name the AST path may give the instance written `head`: the base, then each type argument in any of its spellings
+/// (`astTypeSpellings`), `__`-separated; `astInstanceName` of the head when an argument has none.
+func astNameVariants(head: in String): List[String] {
+  val res: List[String] = newList()
+  match Str.indexOf(head, "[") {
+    case None -> res.add(head)
+    case Some(open) -> {
+      if not Str.endsWith(head, "]") {
+        res.add(head)
+        return res
+      }
+      var combos: List[String] = newList()
+      combos.add(Str.substring(head, 0, open))
+      for part in splitTopLevel(Str.substring(head, open + 1, head.length - open - 2)) {
+        val vs = astTypeSpellings(part)
+        if vs.count == 0 {
+          res.add(astInstanceName(head))
+          return res
         }
+        val next: List[String] = newList()
+        for c in combos {
+          for v in vs {
+            if next.count < 512 {
+              next.add(c + "__" + v)
+            }
+          }
+        }
+        combos = next
+      }
+      for c in combos {
+        res.add(c)
       }
     }
   }
+  res
+}
+
+/// The AST copy a call of the instance `n` links to: the registered function under one of the instance's names that takes `argCount`
+/// parameters, and when the AST has several (one short name for one type and a package-qualified one for another of that name) the
+/// most qualified, since the short copy may be another type's.  `shortShared`: the short name is also another instance's of the unit,
+/// so it is not used.
+func instanceCalleeAmong(
+  lookups: in TirLookups,
+  prefix: in String,
+  n: in TirFnName,
+  argCount: in Int,
+  shortShared: in Bool,
+): Option[TirCallee] {
+  var best: Option[TirCallee] = None
+  var bestLen = 0 - 1
+  for nm in astNameVariants(n.head) {
+    if not (shortShared and nm == n.name) {
+      // An overloaded name is registered once per arity (`name@2`) besides the plain key the first overload won.
+      val found = match lookups.callee(prefix + nm + "@" + toString(argCount)) {
+        case Some(cl) -> Some(value = cl)
+        case None -> lookups.callee(prefix + nm)
+      }
+      match found {
+        case Some(cl) -> {
+          if cl.params.count == argCount and nm.length > bestLen {
+            best = Some(value = cl)
+            bestLen = nm.length
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  best
 }
 
 /// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
@@ -5464,10 +5494,8 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
           if isSome(ownCopy) {
             return ownCopy
           }
-          // Several instances answer to this short name and the AST has one copy under it, which may be another's: only the whole-path
-          // spelling is this instance's own (D1257).
-          if n.isInstance and c.env.sharedInstanceNames.containsKey(n.name) {
-            return if n.fullName != n.name { calleeByNameAt(c, prefix + n.fullName, argCount) } else { None }
+          if n.isInstance {
+            return instanceCalleeAmong(c.env.lookups, prefix, n, argCount, c.env.sharedInstanceNames.containsKey(n.name))
           }
           val byName = calleeByNameAt(c, prefix + n.name, argCount)
           match byName {
