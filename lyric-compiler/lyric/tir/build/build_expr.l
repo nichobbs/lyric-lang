@@ -727,6 +727,41 @@ func rangeBoundValue(env: in BuildEnv, e: in Expr): Option[TLit] {
   }
 }
 
+/// Whether `iop` is one of the arithmetic operators whose result on a range-typed operand is of the underlying type.
+func isArithIntrinsic(iop: in IntrinsicOp): Bool {
+  match iop {
+    case IoAdd -> true
+    case IoSub -> true
+    case IoMul -> true
+    case IoDiv -> true
+    case IoMod -> true
+    case _ -> false
+  }
+}
+
+func isRefinedTy(t: in Ty): Bool {
+  match t {
+    case TRefined(_, _, _, _) -> true
+    case _ -> false
+  }
+}
+
+/// The underlying type of a range type (through nested refinements); any other type as it is.
+func underlyingOfRefined(t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _) -> underlyingOfRefined(u)
+    case _ -> t
+  }
+}
+
+/// `t` read as its underlying type when it is range-typed.
+func unrefineOperand(env: in BuildEnv, t: in TExpr): TExpr {
+  match t.ty {
+    case TRefined(u, _, _, _) -> unrefineOperand(env, convertNode(env, t, u, CvUnrefine))
+    case _ -> t
+  }
+}
+
 func intrinsicOfBinop(op: in BinOp): Option[IntrinsicOp] {
   match op {
     case BAdd -> Some(value = IoAdd)
@@ -3710,6 +3745,12 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
               return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = inner)))
             }
+            // A local bound to the result of arithmetic on a range-typed operand holds the underlying type (D1281), where the
+            // checker types its reads as the range: the read is of the type the local holds, checked into the range where
+            // it is passed or assigned.
+            if isRefinedTy(ty) and not isRefinedTy(d.ty) and tyEq(underlyingOfRefined(ty), d.ty) {
+              return Some(value = mkExpr(e, d.ty, XLocal(local = d.id)))
+            }
             return Some(value = mkExpr(e, ty, XLocal(local = d.id)))
           }
           case None -> ()
@@ -3765,13 +3806,14 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       match iop {
         case None -> uncoveredExpr(env, e, "a reference prefix")
         case Some(o) -> match buildExpr(env, operand) {
-          case Some(t0) -> if isPrimTy(t0.ty) {
+          case Some(t0) -> if isPrimTy(t0.ty) or (isRefinedTy(t0.ty) and isPrimTy(underlyingOfRefined(t0.ty))) {
             // `val n: Float = -0.1`: the checker types the negation as `Float` and the unsuffixed literal under
             // it as `Double`, so the literal takes the type of the negation it is the operand of.
-            val t = literalAtType(t0, ty)
+            val neg = (match o { case IoNeg -> true; case _ -> false }) and isRefinedTy(t0.ty)
+            val t = if neg { unrefineOperand(env, t0) } else { literalAtType(t0, ty) }
             val one: List[TExpr] = newList()
             one.add(t)
-            Some(value = mkExpr(e, ty, intrinsicCall(o, one)))
+            Some(value = mkExpr(e, if neg { underlyingOfRefined(ty) } else { ty }, intrinsicCall(o, one)))
           } else {
             uncoveredExpr(env, e, "a prefix operator on a declared type")
           }
@@ -3825,12 +3867,15 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               )
             )
             case None -> match intrinsicOfBinop(op) {
-              case Some(iop) -> if isPrimTy(lt.ty) {
+              case Some(iop) -> if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
                 val two: List[TExpr] = newList()
-                val pair = unifyPrimOperands(env, lt, rt)
+                // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
+                // in the range until it is checked into one, where it is assigned, returned or passed (D1281).
+                val arith = isArithIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty))
+                val pair = if arith { unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt)) } else { unifyPrimOperands(env, lt, rt) }
                 two.add(pair[0])
                 two.add(pair[1])
-                Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
+                Some(value = mkExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
               } else {
                 match structuralEqSiteAt(env, e, iop, lt) {
                   case Some(site) -> buildRecordEqOf(env, e, ty, site, lt, rt)

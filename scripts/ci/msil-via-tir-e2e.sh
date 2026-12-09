@@ -292,6 +292,10 @@ check_fixture wrapping "10 of 10" '-2147483648\n0\n44\n255\n255\n4294967295\n184
 check_fixture funcrefs "12 of 12" '10\n14\n7\nhey!\nnote 1\nnote 2\nexit 0\n'
 # A slice of a closed generic union (`slice[Option[Int]]`) (docs/70 phase 4c part 15).
 check_fixture slicegeneric "4 of 4" '6\n3\n7\nexit 0\n'
+# `await` of a host `Task` (`Std.Task.delay`), in a state machine and in a plain function (docs/70 phase 4c part 15).
+check_fixture awaithost "4 of 4" '3\n4\nexit 0\n'
+# `recv.field = value` on an instance of a generic record (docs/70 phase 4c part 15); the AST middle end's copies of the generic have no TIR body.
+check_fallbacks genfieldset '2\nb\n5\ny\nexit 0\n' 'no TIR body'
 # `Set[T]`: `newSet`, `add`, `contains`, `remove`, `count` and a `for` over a set (docs/70 phase 4c part 15).
 check_fixture sets "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\n1\n2\n8\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
@@ -403,3 +407,6 @@ echo "samename: output as specified"
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
 # `==` and `!=` on instances of a generic union are the structural `Object.Equals` of the case classes (D1277).
 check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\n'
+# Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
+# variable in `0 ..= 3` panics (D1281); a sum bound to an unrefined `val` and a negation are not checked.
+check_fallbacks rangearith '3\n11\n-2\nexit 134\n' 'an assignment to a refined place'

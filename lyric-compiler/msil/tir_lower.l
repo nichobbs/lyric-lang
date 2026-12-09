@@ -5011,6 +5011,13 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
 
 /// `recv.f = value` and `recv.f op= value` on a field of a non-generic record: the receiver is evaluated once.
 func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr): Unit {
+  match c.env.externOf(f.owner.id) {
+    case ExGenericRecord(g) -> {
+      lowerGenericRecordFieldSet(c, g, recv, f, op, value)
+      return
+    }
+    case _ -> ()
+  }
   val r = match recordOf(c, f.owner, "a field assignment") { case Some(r) -> r; case None -> return }
   if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
     fail(c, "a field assignment to " + f.name + " that the code generator does not know")
@@ -7410,6 +7417,45 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
   } else {
     emit(c, MNewobjGenericCase(typeRefRow = g.typeRefRow, typeArgs = targs, ctorParams = g.fieldTys))
   }
+}
+
+/// `recv.f = value` on an instance of a generic record of the build: the receiver narrowed to the closed instance, then the field
+/// written through a TypeSpec-parented MemberRef with the field's declared (open) type, as the read is (`MStfldGeneric`, #7663).
+/// A compound assignment stays on the AST path.
+func lowerGenericRecordFieldSet(
+  c: in LCtx, g: in TirGenericRecord, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr
+): Unit {
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      fail(c, "a compound assignment to a field of a generic record")
+      return
+    }
+  }
+  val targs = match genericRecordInstance(c, recv.ty, g, "a field assignment") { case Some(a) -> a; case None -> return }
+  if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
+    fail(c, "a field assignment to " + f.name + " that the code generator does not know")
+    return
+  }
+  val want = substTypeVars(g.fieldTys[f.index], targs)
+  match msilTyOf(c.env, value.ty) {
+    case Some(t) -> if not slotTyAgrees(c.env, want, t) {
+      fail(c, "a field assignment whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(want))
+      return
+    }
+    case None -> {
+      fail(c, "a field assignment of type " + showTy(c, value.ty))
+      return
+    }
+  }
+  lowerExpr(c, recv)
+  val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
+  emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+  lowerExprAhead(c, value, 1)
+  emit(
+    c,
+    MStfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
+  )
 }
 
 /// `recv.f` on an instance of a generic record of the build: the receiver narrowed to the closed instance, then the field read through

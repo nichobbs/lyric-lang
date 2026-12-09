@@ -315,6 +315,22 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
   echo "::error::crosspkgvalue has a TIR fallback"
   exit 1
 fi
+# Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
+# variable in `0 ..= 3` panics on both lowerings with the same message (D1281); a sum bound to an unrefined `val` and a negation are
+# not checked.
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.tir.jar" 2> "$work/ra.census.txt" >/dev/null
+cat "$work/ra.census.txt"
+java -jar "$work/ra.ast.jar" > "$work/ra.ast.out" 2> "$work/ra.ast.err" && { echo "::error::rangearith (AST) did not panic"; exit 1; }
+java -jar "$work/ra.tir.jar" > "$work/ra.tir.out" 2> "$work/ra.tir.err" && { echo "::error::rangearith (TIR) did not panic"; exit 1; }
+diff -u "$work/ra.ast.out" "$work/ra.tir.out"
+printf '3\n11\n-2\n' | diff -u - "$work/ra.tir.out"
+grep -q 'RangeViolated' "$work/ra.tir.err" || { echo "::error::rangearith: the panic is not RangeViolated"; cat "$work/ra.tir.err"; exit 1; }
+grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/ra.census.txt" || { echo "::error::rangearith: expected every function lowered from TIR"; exit 1; }
+if grep -q '^  fallback:' "$work/ra.census.txt"; then
+  echo "::error::rangearith has a TIR fallback"
+  exit 1
+fi
 # Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879): the AST specialisation copies are named
 # by each argument's whole package path, so each type has its own copy and the AST lowering no longer rejects (J009) or
 # miscompiles (ClassCastException) the program. Outputs are identical on both lowerings and every function is lowered from TIR.
@@ -450,8 +466,9 @@ echo "unsignedhigh: bounds above 2^31 compare unsigned"
 check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'
-# An operator on a range-typed operand keeps the AST path, which checks `c = c + 1` at the assignment (D1267).
-check_fallbacks rangebinary '9\n18\n' 'an operator on Int range 0 ..= 9'
+# An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
+# at the assignment (D1281; it kept the AST path under D1267).
+check_fixture rangebinary "2 of 2" '9\n18\n'
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null
