@@ -249,16 +249,16 @@ func isMemberFn(c: in MCtx, d: in TFnDecl): Bool {
     case None -> false
     case Some(sep) -> {
       val rest = Str.substring(key, sep + 2)
-      var end = rest.length
+      var headEnd = rest.length
       match Str.indexOf(rest, "[") {
-        case Some(b) -> if b < end { end = b }
+        case Some(b) -> if b < headEnd { headEnd = b }
         case None -> ()
       }
       match Str.indexOf(rest, "(") {
-        case Some(p) -> if p < end { end = p }
+        case Some(p) -> if p < headEnd { headEnd = p }
         case None -> ()
       }
-      Str.contains(Str.substring(rest, 0, end), "::")
+      Str.contains(Str.substring(rest, 0, headEnd), "::")
     }
   }
 }
