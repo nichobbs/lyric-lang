@@ -750,6 +750,9 @@ pub record TirAsyncBody {
   fields: List[TirSmField]
   /// The local index of the result (-1 when the function returns nothing).
   resultLocal: Int
+  /// The closure classes the body's lambdas made, committed to the build's closure table (D1298): dropped with the body when
+  /// the code generator takes the AST lowering instead.
+  closures: List[String]
 }
 
 /// A `defer` whose block awaits (D1089).  The deferred block cannot suspend inside a `finally` handler, so the region
@@ -4259,12 +4262,6 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
 /// enclosing function holds as well.  The delegate is built over the closure instance: `newobj` the class, store each
 /// capture, `ldftn Invoke`, `newobj` the `Func` or `Action`.
 func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
-  // The AST lowering lowers the lifted body of each lambda (`__lambda_N`) with the context its enclosing function's own lowering sets
-  // up; an async state machine from TIR skips that lowering, so a lambda there stays on the AST path.
-  if c.aw.count > 0 {
-    fail(c, "a lambda in an async function")
-    return
-  }
   val fnRet = match e.ty {
     case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
     case _ -> {
@@ -7423,7 +7420,12 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
 /// written through a TypeSpec-parented MemberRef with the field's declared (open) type, as the read is (`MStfldGeneric`, #7663).
 /// A compound assignment stays on the AST path.
 func lowerGenericRecordFieldSet(
-  c: in LCtx, g: in TirGenericRecord, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr
+  c: in LCtx,
+  g: in TirGenericRecord,
+  recv: in TExpr,
+  f: in FieldRef,
+  op: in AssignKind,
+  value: in TExpr,
 ): Unit {
   match op {
     case AkSet -> ()
@@ -7432,7 +7434,10 @@ func lowerGenericRecordFieldSet(
       return
     }
   }
-  val targs = match genericRecordInstance(c, recv.ty, g, "a field assignment") { case Some(a) -> a; case None -> return }
+  val targs = match genericRecordInstance(c, recv.ty, g, "a field assignment") {
+    case Some(a) -> a
+    case None -> return
+  }
   if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
     fail(c, "a field assignment to " + f.name + " that the code generator does not know")
     return
@@ -9444,7 +9449,7 @@ func lowerAsyncPass(
     inFinally = [0],
     pending = [0],
     aw = [st],
-    lam = LamState(next = [0], records = newList(), cellIds = newMap(), cells = newMap(), boxRet = newList())
+    lam = lamStateFor(body)
   )
   var pi = 0
   for p in fn.params {
@@ -9502,6 +9507,14 @@ func lowerAsyncPass(
     }
     emit(c, MRet)
   }
+  val closureNames: List[String] = newList()
+  for r in c.lam.records {
+    if c.env.closures.containsKey(r.className) {
+      c.env.closures.remove(r.className)
+    }
+    c.env.closures.add(r.className, r)
+    closureNames.add(r.className)
+  }
   Ok(
     value = TirAsyncBody(
       insns = c.insns,
@@ -9510,7 +9523,8 @@ func lowerAsyncPass(
       resumeLabels = st.resumeLabels,
       dispatchLabels = st.dispatch,
       fields = st.fields,
-      resultLocal = resultLocal
+      resultLocal = resultLocal,
+      closures = closureNames
     )
   )
 }

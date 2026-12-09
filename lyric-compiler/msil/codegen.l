@@ -952,6 +952,9 @@ pub record CodegenCtx {
   /// grown (`tirUnionIndexSize` holds the size it was built at).
   tirUnionIndex: Map[String, String] = newMap()
   tirUnionIndexSize: List[Int] = newList()
+  /// The `async` functions whose state machine the TIR lowering took, as `<pkg>.<name>/<arity>` (D1298): the lambdas lifted out of
+  /// one are built from TIR as closure classes of their own, so the lifted `__lambda_N` bodies stand as stubs.
+  tirAsyncTaken: List[String] = newList()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -35181,13 +35184,18 @@ func tirTryAsyncMsil(
           match mapGet(cctx.smFieldCountPredictions, predKey) {
             case Some(predicted) -> if baseFields + body.fields.count > predicted {
               TirLower.tirNoteAsyncFallback(unit, decl.name, "more state-machine fields than Pass 1 predicted")
+              for cn in body.closures {
+                cctx.tirClosures.remove(cn)
+              }
               None
             } else {
               TirLower.tirCountAsyncLowered(unit, decl.name)
+              cctx.tirAsyncTaken.add(predKey)
               Some(value = body)
             }
             case None -> {
               TirLower.tirCountAsyncLowered(unit, decl.name)
+              cctx.tirAsyncTaken.add(predKey)
               Some(value = body)
             }
           }
@@ -35980,9 +35988,13 @@ func tirTryGeneratorMsil(
           val needed = 4 + decl.params.count + mapKeys(hoisted).count + 1
           if tick < cctx.genFieldCountPredictions.count and needed > cctx.genFieldCountPredictions[tick] {
             TirLower.tirNoteAsyncFallback(unit, decl.name, "more generator fields than Pass 1 predicted")
+            for cn in body.closures {
+              cctx.tirClosures.remove(cn)
+            }
             None
           } else {
             TirLower.tirCountAsyncLowered(unit, decl.name)
+            cctx.tirAsyncTaken.add(pkgName + "." + decl.name + "/" + toString(decl.params.count))
             Some(value = body)
           }
         }
@@ -39496,6 +39508,26 @@ pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in S
 }
 
 func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
+  // A lambda lifted out of an `async` function whose state machine the TIR lowering took is built there as a closure class of its
+  // own (D1104), so its lifted body is never called (D1298): the AST lowering of the enclosing function did not register the
+  // lambda's captures, which this body would need.  The method stays, as the rows `addPackageTokens` predicted need it.
+  if String.startsWith(decl.name, "__lambda_") {
+    val owner = lambdaOwnerOfMsil(decl.annotations)
+    if owner.length > 0 and cctx.tirAsyncTaken.contains(pkgName + "." + owner) {
+      val stub: List[MInsn] = newList()
+      stub.add(MRet)
+      return MFunc(
+        flags = 0x0016,
+        name = decl.name,
+        params = newList(),
+        paramNames = newList(),
+        ret = MVoid,
+        insns = stub,
+        maxStack = 1,
+        locals = newList()
+      )
+    }
+  }
   val className = pkgName
   // Generic-function type parameters (#2557).  When non-empty, a `slice[T]` /
   // bare-`T` parameter, return, and local must use the erased List-backed
@@ -46862,6 +46894,52 @@ func withLiftedLambdaOriginMsil(item: in Item, origin: in String): Item {
 // class (#8284): its arguments name the type parameters the class declares.
 func closureHostAnnotationNameMsil(): String = "__lyric_closure_host"
 
+// The annotation naming the `async` function a lambda was lifted out of (D1298): `name/arity`, the key of
+// `CodegenCtx.tirAsyncTaken` without its package.
+func lambdaOwnerAnnotationNameMsil(): String = "__lyric_lambda_owner"
+
+// The owner `liftLambdasMsil` recorded on a lifted lambda, or "".
+func lambdaOwnerOfMsil(anns: in List[Annotation]): String {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == lambdaOwnerAnnotationNameMsil() {
+      for arg in a.args {
+        match arg {
+          case ALiteral(v, _) -> match v { case AVString(str, _) -> return str; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+  }
+  ""
+}
+
+// `item` (a lifted lambda) annotated with the `async` function it was lifted out of.
+func withLambdaOwnerMsil(item: in Item, owner: in String): Item {
+  match item.kind {
+    case IFunc(fd) -> {
+      val anns: List[Annotation] = newList()
+      for a in fd.annotations {
+        anns.add(a)
+      }
+      val segs: List[String] = newList()
+      segs.add(lambdaOwnerAnnotationNameMsil())
+      val args: List[AnnotationArg] = newList()
+      args.add(ALiteral(value = AVString(value = owner, span = fd.span), span = fd.span))
+      anns.add(Annotation(name = ModulePath(segments = segs, span = fd.span), args = args, span = fd.span))
+      item.copy(kind = IFunc(decl = fd.copy(annotations = anns)))
+    }
+    case _ -> item
+  }
+}
+
+// The key `CodegenCtx.tirAsyncTaken` holds for a top-level function `item`, for the lambdas lifted out of an `async` one.
+func asyncLambdaOwnerOfItemMsil(item: in Item): String {
+  match item.kind {
+    case IFunc(fd) -> if fd.isAsync { fd.name + "/" + toString(fd.params.count) } else { "" }
+    case _ -> ""
+  }
+}
+
 // The type parameters a lambda lifted out of `item` is hosted over: those of a
 // member of a type with type parameters, in the order the member's own
 // lowering binds them as `!0..!n` (`bindGenericSelfMsil` through
@@ -46925,6 +47003,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
   val deferred: List[Block] = newList()
   val synthOrigins: List[String] = newList()
   val synthHosts: List[List[String]] = newList()
+  val synthOwners: List[String] = newList()
 
   // Walk every top-level item's body, collecting direct lambdas.
   // Each ELambda body is pushed to `deferred` rather than recursed into.
@@ -46939,6 +47018,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     while synthHosts.count < synths.count {
       synthHosts.add(itemHost)
     }
+    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, asyncLambdaOwnerOfItemMsil(file.items[i]))
     i = i + 1
   }
 
@@ -46960,6 +47040,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     while synthHosts.count < synths.count {
       synthHosts.add(parentHost)
     }
+    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, if di < synthOwners.count { synthOwners[di] } else { "" })
     di = di + 1
   }
 
@@ -46980,7 +47061,9 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     val origin = if k < synthOrigins.count { synthOrigins[k] } else { "" }
     val withOrigin = if origin.length > 0 { withLiftedLambdaOriginMsil(synths[k], origin) } else { synths[k] }
     val host = if k < synthHosts.count { synthHosts[k] } else { newList() }
-    newItems.add(if host.count > 0 { withClosureHostMsil(withOrigin, host) } else { withOrigin })
+    val owner = if k < synthOwners.count { synthOwners[k] } else { "" }
+    val withOwner = if owner.length > 0 { withLambdaOwnerMsil(withOrigin, owner) } else { withOrigin }
+    newItems.add(if host.count > 0 { withClosureHostMsil(withOwner, host) } else { withOwner })
     k = k + 1
   }
 
