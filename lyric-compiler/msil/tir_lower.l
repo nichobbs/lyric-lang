@@ -3882,6 +3882,21 @@ func isDelegateHead(fqn: in String): Bool {
     fqn == "System.MulticastDelegate"
 }
 
+/// Whether a slice of `el` is a genuine CLI array (scalars and strings).
+func isScalarSliceElem(el: in MsilType): Bool {
+  match el {
+    case MInt -> true
+    case MLong -> true
+    case MDouble -> true
+    case MFloat -> true
+    case MBool -> true
+    case MChar -> true
+    case MByte -> true
+    case MString -> true
+    case _ -> false
+  }
+}
+
 /// The `object` on the stack as a value of MSIL type `t`.
 func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
   match t {
@@ -3908,8 +3923,10 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     }
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
     // coercions read: it is not cast to `T[]` here.
-    case MArray(el) -> if c.pending[0] > 0 {
-      fail(c, "a slice passed through an erased function value while operands are on the evaluation stack")
+    // A slice of scalars or strings is a genuine array; any other element is the `List`-backed form (D1133) the AST lowering's own
+    // coercions read, which is not narrowed here.
+    case MArray(el) -> if c.pending[0] > 0 or not isScalarSliceElem(el) {
+      fail(c, "a slice passed through an erased function value")
     } else {
       val dest = newLocal(c, MArray(elemTy = el))
       narrowSliceInto(c, el, dest)
