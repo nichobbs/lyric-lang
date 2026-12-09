@@ -9,7 +9,7 @@ The census (`iface_dispatch_jvm_self_test.l`) names `a call of a function the co
 ## Decision
 
 - `calleeFor` tries the registry's `/<key arity>` as well as `/<key arity - 1>` for an overloaded `impl` member, accepting the one whose parameter count matches the call.
-- `adaptTo` copies an `Object[]` (a slice of a primitive) into the typed array a host signature declares (`emitUnboxHostArray`), and boxes a typed array into the slice (`emitBoxHostArray`), the conversions the host-call lowering already has for its own arguments and results.
+- `adaptTo` copies an `Object[]` (a slice of a primitive) into the typed array a host signature declares (`emitUnboxHostArray`), and boxes a typed array into the slice (`emitBoxHostArray`), the conversions the host-call lowering already has for its own arguments and results. The copy is copy-in only: a host method that writes into its `byte[]` argument does not change the Lyric slice, as the AST lowering's marshalling has it.
 
 ## Verification
 
