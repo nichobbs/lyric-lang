@@ -3591,16 +3591,27 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     match a {
       case TArgIn(v) -> {
         match v.ty {
-          case TPrim(TPUnit) -> fail(c, "a Unit argument")
-          case _ -> ()
-        }
-        lowerExprAhead(c, v, ai)
-        if ai >= skip {
-          match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
-              fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
+          case TPrim(TPUnit) -> {
+            // A `Unit` argument is evaluated for its effects and passed as the `null` of the `object` parameter (D271).
+            if ai < skip or cl.params[ai - skip] != MObject {
+              fail(c, "a Unit argument for a parameter that is not an object")
+              return
             }
-            case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+            lowerExprAhead(c, v, ai)
+            if not isDead(c) {
+              emit(c, MLdNull)
+            }
+          }
+          case _ -> {
+            lowerExprAhead(c, v, ai)
+            if ai >= skip {
+              match msilTyOf(c.env, v.ty) {
+                case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
+                  fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
+                }
+                case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+              }
+            }
           }
         }
       }
@@ -4837,6 +4848,15 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         c,
         "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty)
       )
+    }
+    // A value that never exists (`val n = None?; n.length`, an arm that returns or panics at a join) is made by no instruction: the
+    // operand ends the path, and the join takes its stack shape from the arms that reach it (D1284).
+    case CvFromNever -> {
+      lowerExpr(c, inner)
+      if not isDead(c) {
+        emit(c, MLdNull)
+        emit(c, MThrow)
+      }
     }
     case _ -> fail(c, "a conversion: " + convKindName(kind) + " of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
   }
@@ -8870,14 +8890,25 @@ pub func lowerTirFunctionAs(
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
-    match mt {
-      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
-      case _ -> ()
+    // A `Unit` parameter is an `object` of the signature (D271) that nothing reads: a read of a `Unit` local leaves nothing.
+    val unitParam = match mt { case MVoid -> true; case _ -> false }
+    if unitParam and (byref or (isMethod and pi == 0)) {
+      return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter that is not passed by value"))
     }
     if isMethod and pi == 0 {
       match mt {
         case MClass(_) -> ()
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
+      }
+    } else if unitParam {
+      if sig.params[if isMethod { pi - 1 } else { pi }] != MObject {
+        return Err(
+          error = TirFallback(
+            sym = fn.sym,
+            reason = "a Unit parameter that the AST lowering gives the type " +
+              msilTypeKey(sig.params[if isMethod { pi - 1 } else { pi }])
+          )
+        )
       }
     } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
       return Err(
@@ -8890,7 +8921,7 @@ pub func lowerTirFunctionAs(
     }
     c.params.add(p.local.id.id, pi)
     // An `out` or `inout` parameter is a managed pointer to the caller's place (D183): its slot type is the pointer.
-    c.slotTys.add(p.local.id.id, if byref { MByRef(inner = mt) } else { mt })
+    c.slotTys.add(p.local.id.id, if byref { MByRef(inner = mt) } else if unitParam { MObject } else { mt })
     pi = pi + 1
   }
   finishBody(c, body)
