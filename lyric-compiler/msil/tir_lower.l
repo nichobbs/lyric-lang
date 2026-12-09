@@ -2266,6 +2266,24 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       case _ -> ()
     }
   }
+  // `==` and `!=` on an instance of a generic union (`Option[Int]`) are structural, as on a union of the unit: `Object.Equals` over the `Equals`
+  // override every case class carries.
+  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) {
+    val isGenericUnion = match vals[0].ty {
+      case TNamed(sym, targs) -> targs.count > 0 and match c.env.externOf(sym.id) { case ExGenericUnion(_) -> true; case _ -> false }
+      case _ -> false
+    }
+    if isGenericUnion {
+      lowerExpr(c, vals[0])
+      lowerExprAhead(c, vals[1], 1)
+      emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+      if op == IoNeq {
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      return
+    }
+  }
   // C pointers compare by address (D1162).
   if compare and (op == IoEq or op == IoNeq) {
     match (msilTyOf(c.env, vals[0].ty), msilTyOf(c.env, vals[1].ty)) {
@@ -3877,6 +3895,8 @@ func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
 func narrowableErasedResult(t: in MsilType): Bool {
   match t {
     case MString -> true
+    case MConcreteList(_) -> true
+    case MConcreteMap(_, _) -> true
     case MGenericInst(_, h, _) -> not isDelegateHead(h)
     case MGenericInstByName(h, _) -> not isDelegateHead(h)
     case _ -> false
@@ -6998,6 +7018,9 @@ func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Boo
     return true
   }
   match (slot, got) {
+    // A `List` or `Map` passed to an erased generic parameter is the same reference.
+    case (MObject, MConcreteList(_)) -> true
+    case (MObject, MConcreteMap(_, _)) -> true
     case (MClass(cn), MClassRef(_, fqn)) -> {
       var cut = cn.length
       while cut > 0 and Str.substring(cn, cut - 1, 1) != "." {
