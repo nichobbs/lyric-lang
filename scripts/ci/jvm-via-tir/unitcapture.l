@@ -1,5 +1,5 @@
-//! unitcapture.l - a `Unit` local a lambda captures stays on the AST path (docs/70 phase 4b, D1055): the TIR lowering keeps no
-//! slot for a `Unit`, so the capture falls back with its reason, next to a function that lowers.
+//! unitcapture.l - a `Unit` local a lambda captures (docs/70 phase 4b, D1055, docs/70 phase 4b part 14, D1266): the TIR lowering keeps no slot for a
+//! `Unit`, so the closure carries no field for it and the body reads it as a value-less local of its own.
 package Fixtures.UnitCaptureViaTir
 
 import Std.Core

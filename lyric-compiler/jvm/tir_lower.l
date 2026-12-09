@@ -6598,18 +6598,18 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   }
   for cap in captures {
     val id = cap.local
+    // A `Unit` local (no slot) or parameter (a slot holding null) has no value to carry: the body reads it as a value-less local of its own,
+    // and the closure keeps no field for it.
+    if c.unitLocals.containsKey(id.id) {
+      bodyCtx.unitLocals.add(id.id, true)
+      continue
+    }
     val slotTy = match mapGet(c.slotTys, id.id) {
       case Some(t) -> t
       case None -> {
         fail(c, "a captured local with no slot")
         return
       }
-    }
-    // A `Unit` parameter has a slot (an `Object` holding null) but is a value-less local to the body that reads it: a closure that
-    // captures one keeps the AST path, as one that captures a `Unit` local, which has no slot, does.
-    if c.unitLocals.containsKey(id.id) {
-      fail(c, "a captured Unit local")
-      return
     }
     if c.refParams.containsKey(id.id) {
       fail(c, "a captured out or inout parameter")

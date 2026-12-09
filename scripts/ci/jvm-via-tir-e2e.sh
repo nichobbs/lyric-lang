@@ -152,10 +152,10 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitcapture's `viaLambda` stays on the AST path.
-LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitcapture.l -o "$work/unitcapture.trace.jar" 2> "$work/unitcapture.trace.txt" >/dev/null
-grep -q '^    fallback fn viaLambda: a captured local with no slot' "$work/unitcapture.trace.txt" || {
-  echo "::error::unitcapture: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitgeneric's `Id.apply` stays on the AST path.
+LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
+grep -q '^    fallback fn Id.apply: its descriptor differs' "$work/unitgeneric.trace.txt" || {
+  echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
@@ -210,9 +210,10 @@ check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
-# `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
+# `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
+# value-less local of its own (D1266).
 check_fixture unitlocals "3 of 3" '0\n3\n'
-check_fallbacks unitcapture '1\n' 'a captured local with no slot'
+check_fixture unitcapture "3 of 3" '1\n'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
 check_fallbacks unitgeneric '5\n7\n5\n' 'its descriptor differs from the AST lowering'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
@@ -411,9 +412,9 @@ do_tir="$(grep -m1 -E 'Exception|Error' "$work/do.tir.err" | grep -v 'Picked up'
 [ -n "$do_ast" ] && [ "$do_ast" = "$do_tir" ] || { echo "::error::the distinct overflow differs: AST '$do_ast' vs TIR '$do_tir'"; exit 1; }
 echo "distinctoverflow: the range violation panics alike"
 
-# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unitcapture` keeps a
-# function on the AST path (a captured `Unit` local, D1055), so strict mode refuses it; `charops` lowers every function and builds.
-if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitcapture.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unitgeneric` keeps a
+# function on the AST path (an erased generic method instance, D1193), so strict mode refuses it; `charops` lowers every function and builds.
+if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
   echo "::error::strict mode built a program with a function on the AST path"
   exit 1
 fi
