@@ -3713,10 +3713,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     match a {
       case TArgIn(v) -> {
         // A `Unit` argument is evaluated for its effects and passed as the null the callee's `object` parameter holds (D1311).
-        val unitArg = match v.ty {
-          case TPrim(TPUnit) -> true
-          case _ -> false
-        }
+        val unitArg = match v.ty { case TPrim(TPUnit) -> true; case _ -> false }
         if unitArg and (ai < skip or not isUnitParamTy(cl.params[ai - skip])) {
           fail(c, "a Unit argument")
         }
