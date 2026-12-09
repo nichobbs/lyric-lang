@@ -290,6 +290,10 @@ check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
 check_fixture wrapping "10 of 10" '-2147483648\n0\n44\n255\n255\n4294967295\n18446744073709551614\n-2147483648\n1841309506\n200\nexit 0\n'
 # A bare function used as a value (`apply(double, 5)`): a forwarding closure over the erased delegate ABI (docs/70 phase 4c part 15).
 check_fixture funcrefs "12 of 12" '10\n14\n7\nhey!\nnote 1\nnote 2\nexit 0\n'
+# `await` of a host `Task` (`Std.Task.delay`), in a state machine and in a plain function (docs/70 phase 4c part 15).
+check_fixture awaithost "4 of 4" '3\n4\nexit 0\n'
+# `recv.field = value` on an instance of a generic record (docs/70 phase 4c part 15); the AST middle end's copies of the generic have no TIR body.
+check_fallbacks genfieldset '2\nb\n5\ny\nexit 0\n' 'no TIR body'
 # `Set[T]`: `newSet`, `add`, `contains`, `remove`, `count` and a `for` over a set (docs/70 phase 4c part 15).
 check_fixture sets "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\n1\n2\n8\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
