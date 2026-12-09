@@ -1139,8 +1139,8 @@ func libAndAppOf(libSrc: in String, appSrc: in String): LibApp {
   LibApp(pbs = pbs, interner = interner, libCr = libCr)
 }
 
-func providerFrom(lib: in PackageBuild): (SymbolId) -> Option[CarriedBody] {
-  { sym: SymbolId ->
+func providerFrom(lib: in PackageBuild): (SymbolId, String) -> Option[CarriedBody] {
+  { sym: SymbolId, consumer: String ->
     val none: Option[CarriedBody] = None
     var found: Option[CarriedBody] = none
     for f in lib.pkg.funcs {
@@ -1186,7 +1186,7 @@ test "a provider is asked once for a generic it has no body for" {
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
   val asked: List[Int] = newList()
-  val provide = { sym: SymbolId -> asked.add(sym.id); val none: Option[CarriedBody] = None; none }
+  val provide = { sym: SymbolId, consumer: String -> asked.add(sym.id); val none: Option[CarriedBody] = None; none }
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), provide)
   assertEqualInt(r.instances.count, 0, "no instance")
   assertEqualInt(asked.count, 1, "asked once for ident")
@@ -1213,7 +1213,7 @@ test "a member of a generic record of a restored package is specialised from its
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
 }
 
-func carriedFromInterface(both: in LibApp): (SymbolId) -> Option[CarriedBody] {
+func carriedFromInterface(both: in LibApp): (SymbolId, String) -> Option[CarriedBody] {
   val dep = newDepDefaults()
   val targets: List[String] = newList()
   targets.add("dotnet")
@@ -1227,7 +1227,7 @@ func carriedFromInterface(both: in LibApp): (SymbolId) -> Option[CarriedBody] {
   }
   val cache = newIfaceCache()
   val interner = both.interner
-  { sym: SymbolId ->
+  { sym: SymbolId, consumer: String ->
     val none: Option[CarriedBody] = None
     match defPathKeyOf(interner, sym) {
       case Some(k) -> readCarriedBody(dep, cache, k, interner)
@@ -1313,7 +1313,9 @@ test "a carried body that calls a hidden generic helper is specialised with the 
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
-func carriedViaPipeline(both: in LibApp, contracts: in Bool, release: in Bool): (SymbolId) -> Option[CarriedBody] {
+func carriedViaPipeline(
+  both: in LibApp, contracts: in Bool, release: in Bool
+): (SymbolId, String) -> Option[CarriedBody] {
   val dep = newDepDefaults()
   val targets: List[String] = newList()
   targets.add("dotnet")
@@ -1397,6 +1399,45 @@ test "a release build keeps the public requires of a carried generic and drops i
   }
 }
 
+func carriedByConsumer(both: in LibApp, byConsumer: in Map[String, Bool]): (SymbolId, String) -> Option[CarriedBody] {
+  val dep = newDepDefaults()
+  val targets: List[String] = newList()
+  targets.add("dotnet")
+  match buildIfaceOutcome(both.libCr, newList(), targets) {
+    case IOBuilt(b) -> registerInterface(dep, "Lib", b.bytes)
+    case _ -> assertTrue(false, "the library's interface builds")
+  }
+  val heldBack: List[String] = newList()
+  pipeCarriedProvider(dep, both.interner, true, heldBack, true, false, byConsumer)
+}
+
+test "a carried instance follows the contract policy of the package that asked for it (D1290)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub func pick[T](a: in T, n: in Int): T\n  requires: n > 0\n  ensures: n > 0\n{\n  a\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  pick(5, 3)\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val elided: Map[String, Bool] = newMap()
+  elided.add("App", true)
+  val inRelease = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedByConsumer(both, elided))
+  match instanceBody(both, inRelease, "Lib::pick[Int]") {
+    case Some(f) -> assertEqualInt(
+      countAssertCalls(f),
+      1,
+      "a release-elided consumer: the pub requires stays, the ensures goes"
+    )
+    case None -> assertTrue(false, "the instance of pick")
+  }
+  val other: Map[String, Bool] = newMap()
+  other.add("Elsewhere", true)
+  val inDebug = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedByConsumer(both, other))
+  match instanceBody(both, inDebug, "Lib::pick[Int]") {
+    case Some(f) -> assertEqualInt(countAssertCalls(f), 2, "another package's policy does not apply: both clauses stay")
+    case None -> assertTrue(false, "the instance of pick")
+  }
+}
+
 test "a carried body that calls a hidden non-generic function leaves the verifier its declaration (D1237)" {
   val both = libAndAppOf(
     "package Lib\n\nfunc hiddenAdd(n: in Int): Int {\n  n + 100\n}\n\npub func viaHidden[T](x: in T): Int {\n  hiddenAdd(1)\n}\n",
@@ -1410,7 +1451,7 @@ test "a carried body that calls a hidden non-generic function leaves the verifie
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
-func carriedWithBoundary(both: in LibApp, heldBack: in List[String]): (SymbolId) -> Option[CarriedBody] {
+func carriedWithBoundary(both: in LibApp, heldBack: in List[String]): (SymbolId, String) -> Option[CarriedBody] {
   val dep = newDepDefaults()
   val targets: List[String] = newList()
   targets.add("dotnet")

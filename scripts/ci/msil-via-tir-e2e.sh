@@ -50,7 +50,7 @@ check_fixture() {
     echo "::error::$name has a TIR fallback"
     exit 1
   fi
-  printf "$expected" | diff -u - "$work/$name.tir.out"
+  printf -- "$expected" | diff -u - "$work/$name.tir.out"
   echo "$name: outputs identical and as specified"
 }
 
@@ -286,6 +286,12 @@ check_fixture implies "2 of 2" '4\n-3\nexit 134\n'
 check_fixture stringindex "2 of 2" 'e\ny\nexit 134\n'
 # `Byte` values, `slice[Byte]`, `List[Byte]` and `slice[String]` (D976).
 check_fixture bytes "6 of 6" '1\n208\n255\n9000000000000\n250\nxyz\nexit 0\n'
+# `.wrappingAdd`/`.wrappingSub`/`.wrappingMul`/`.wrappingNeg()` on the five integer types and `println` of a `Byte` (docs/70 phase 4c part 15).
+check_fixture wrapping "10 of 10" '-2147483648\n0\n44\n255\n255\n4294967295\n18446744073709551614\n-2147483648\n1841309506\n200\nexit 0\n'
+# A bare function used as a value (`apply(double, 5)`): a forwarding closure over the erased delegate ABI (docs/70 phase 4c part 15).
+check_fixture funcrefs "12 of 12" '10\n14\n7\nhey!\nnote 1\nnote 2\nexit 0\n'
+# `Set[T]`: `newSet`, `add`, `contains`, `remove`, `count` and a `for` over a set (docs/70 phase 4c part 15).
+check_fixture sets "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\n1\n2\n8\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
 check_fixture trycatch "9 of 9" '10\n-1\n10\nafter\ncaught\nafter\nfinally\n100\nno return\nfinally\n7\nfrom body\nfrom catch\n508\ninner finally\n10\ninner finally\n-2\n10\ninner caught\n-3\nexit 0\n'
 # defer (D1079): LIFO order, early return, `break`, panic unwind, `defer` with `try`.
@@ -347,8 +353,9 @@ check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\ne
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
 check_fixture spawns "12 of 12" '14\n11\nhey!\nspawned\n42\n22\n18\nblocking\n16\nmain!\nexit 0\n'
 # Async generators (D1091): the MoveNext body of the generator class is lowered from TIR (yield in loops, `try`/`finally`, after a `defer`,
-# dispose by an early `break`, a blocking await); `main`'s `for` over a generator stays on the AST path.
-check_fallbacks generators '6\n1\n2\n3\n4\n0\n20\n40\n60\na\nbb\nccc\n1\n2\nguarded finally\n3\n10\n20\ndeferred ran\n1\nguarded finally\n10\ndeferred ran\n0\n1\n2\n3\nexit 0\n' 'a for loop over Int'
+# dispose by an early `break`, a blocking await); `main`'s `for` over a generator (a plain function) is lowered from TIR too, with its enumerator
+# disposed on every exit from the loop (docs/70 phase 4c part 15).
+check_fixture generators "10 of 10" '6\n1\n2\n3\n4\n0\n20\n40\n60\na\nbb\nccc\n1\n2\nguarded finally\n3\n10\n20\ndeferred ran\n1\nguarded finally\n10\ndeferred ran\n0\n1\n2\n3\nexit 0\n'
 # Loops wholly inside `finally` and `defer` bodies keep their `break`/`continue` as branches inside the handler (D1080).
 check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
 # Loop `invariant:` clauses (D1212): `Tir.Loops` lowers them to asserts, so a function with one no longer falls back; the last call violates one.
@@ -383,6 +390,13 @@ check_fixture range_check "4 of 4" 'false\n8080\n10\nexit 134\n'
 check_fixture erased_funcs "5 of 5" '3\n5\n-1\n18\n3\nexit 0\n'
 # A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
 check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
+# Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): each type has its own copy
+# (`unbox__Same_A_Logic_Msg`, `unbox__Same_B_Logic_Msg`), where one shared copy was an invalid program. The same project runs
+# on the JVM in jvm-via-tir-e2e.sh and on native in native-via-tir-e2e.sh, with the same output.
+"$lyric_bin" build --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet -o "$work/samename.dll" >/dev/null
+dotnet exec "$work/samename.dll" > "$work/samename.out"
+printf '1\nx\n3\nx!!\n' | diff -u - "$work/samename.out"
+echo "samename: output as specified"
 # An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
 # `==` and `!=` on instances of a generic union are the structural `Object.Equals` of the case classes (D1277).

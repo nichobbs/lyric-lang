@@ -37715,10 +37715,7 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
         }
         // A value-type receiver is passed by address and the method is called with `call` (the lowering stores the receiver in a
         // temporary and takes its address, D1259).
-        val valueRecv = match q.recvTy {
-          case Some(rt) -> isValueTypeReceiverMsil(rt)
-          case None -> return None
-        }
+        val valueRecv = match q.recvTy { case Some(rt) -> isValueTypeReceiverMsil(rt); case None -> return None }
         planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, valueRecv)
       }
     }
@@ -37850,6 +37847,119 @@ func actionInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
     n = n + 1
   }
   toks
+}
+
+/// The tokens of a `for` over an async generator (`TirLower.lowerForGenerator`): interned on the first request, with the same rows
+/// `emitCollectionForMsil` makes for the loop (the TypeSpecs and MemberRefs are idempotent by key).
+func tirGenLoopEnvMsil(cctx: in CodegenCtx): Option[TirLower.TirGenLoopEnv] {
+  Some(value = TirLower.TirGenLoopEnv(build = { n: Int -> tirGenTokensMsil(cctx) }))
+}
+
+func tirGenTokensMsil(cctx: in CodegenCtx): TirLower.TirGenLoopTokens {
+  val lctx = cctx.lctx
+  val iaeArgs: List[MsilType] = newList()
+  iaeArgs.add(MObject)
+  val tsIAERow = ctxAddTypeSpec(lctx, "ts_iae_obj", buildGenericInstBlob(tdrTypeRef(cctx.trIAE1), iaeArgs))
+  val iaetArgs: List[MsilType] = newList()
+  iaetArgs.add(MObject)
+  val tsIAETRow = ctxAddTypeSpec(lctx, "ts_iaet_obj", buildGenericInstBlob(tdrTypeRef(cctx.trIAET1), iaetArgs))
+  val vtBoolArgs: List[MsilType] = newList()
+  vtBoolArgs.add(MBool)
+  val tsVtBoolRow = ctxAddGenericInstTypeSpec(lctx, "ts_vt_bool", tdrTypeRef(cctx.trValueTask1), vtBoolArgs, true)
+  val ctTy = MValueTypeRef(typeRefCode = tdrTypeRef(cctx.trCancToken), clrFqn = "System.Threading.CancellationToken")
+  val getEnumPs: List[MsilType] = newList()
+  getEnumPs.add(ctTy)
+  val getEnumRetArgs: List[MsilType] = newList()
+  getEnumRetArgs.add(MTypeVar(index = 0))
+  val getEnumRet = MGenericInst(
+    typeRefCode = tdrTypeRef(cctx.trIAET1),
+    headFqn = "System.Collections.Generic.IAsyncEnumerator`1",
+    typeArgs = getEnumRetArgs
+  )
+  val tokGetEnum = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsIAERow,
+      "GetAsyncEnumerator",
+      "iae_obj_getenum",
+      buildInstanceMethodSig(getEnumPs, getEnumRet)
+    )
+  val moveNextPs: List[MsilType] = newList()
+  val moveNextRetArgs: List[MsilType] = newList()
+  moveNextRetArgs.add(MBool)
+  val moveNextRet = MValueTypeGenericInst(
+    typeRefCode = tdrTypeRef(cctx.trValueTask1),
+    headFqn = "System.Threading.Tasks.ValueTask`1",
+    typeArgs = moveNextRetArgs
+  )
+  val tokMoveNext = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsIAETRow,
+      "MoveNextAsync",
+      "iaet_obj_movenext",
+      buildInstanceMethodSig(moveNextPs, moveNextRet)
+    )
+  val getCurrentPs: List[MsilType] = newList()
+  val tokGetCurrent = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsIAETRow,
+      "get_Current",
+      "iaet_obj_getcurrent",
+      buildInstanceMethodSig(getCurrentPs, MTypeVar(index = 0))
+    )
+  val vtResPs: List[MsilType] = newList()
+  val tokVtRes = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsVtBoolRow,
+      "get_Result",
+      "vt_bool_getresult",
+      buildInstanceMethodSig(vtResPs, MTypeVar(index = 0))
+    )
+  val vtBoolLocalArgs: List[MsilType] = newList()
+  vtBoolLocalArgs.add(MBool)
+  val vtBoolTy = MValueTypeGenericInst(
+    typeRefCode = tdrTypeRef(cctx.trValueTask1),
+    headFqn = "System.Threading.Tasks.ValueTask`1",
+    typeArgs = vtBoolLocalArgs
+  )
+  val vtTy = MValueTypeRef(typeRefCode = tdrTypeRef(cctx.trValueTask), clrFqn = "System.Threading.Tasks.ValueTask")
+  val dispPs: List[MsilType] = newList()
+  val tokDisposeAsync = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      cctx.trIAsyncDisp,
+      "DisposeAsync",
+      "iasyncdisp_disposeasync",
+      buildInstanceMethodSig(dispPs, vtTy)
+    )
+  val asTaskPs: List[MsilType] = newList()
+  val tokAsTask = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      cctx.trValueTask,
+      "AsTask",
+      "valuetask_astask",
+      buildInstanceMethodSig(asTaskPs, forDisposeTaskTyMsil(cctx))
+    )
+  TirLower.TirGenLoopTokens(
+    iaeCast = 0x1B000000 + tsIAERow,
+    iaetCast = 0x1B000000 + tsIAETRow,
+    getEnumerator = tokGetEnum,
+    moveNext = tokMoveNext,
+    getCurrent = tokGetCurrent,
+    vtResult = tokVtRes,
+    vtBoolTy = vtBoolTy,
+    ctTy = ctTy,
+    ctInit = 0x01000000 + cctx.trCancToken,
+    asyncDisposableCast = 0x01000000 + cctx.trIAsyncDisp,
+    disposeAsync = tokDisposeAsync,
+    vtTy = vtTy,
+    asTask = tokAsTask,
+    taskTy = forDisposeTaskTyMsil(cctx)
+  )
 }
 
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
@@ -38320,6 +38430,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           ilistGetItem = cctx.tokIListGetItem,
           ilistClear = cctx.tokIListClear,
           stringGetChars = cctx.tokStringGetChars,
+          setCast = cctx.tokSetObjTypeSpec,
+          setCtor = cctx.tokSetObjCtor,
+          setCount = cctx.tokSetObjGetCount,
+          setAdd = cctx.tokSetObjAdd,
+          setContains = cctx.tokSetObjContains,
+          setRemove = cctx.tokSetObjRemove,
           indexOorCtor = systemExcCtorTokenMsil(cctx, "IndexOutOfRangeException"),
           surrogateIndexMsg = stringIndexSurrogateMessage(),
           overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
@@ -38355,6 +38471,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        genLoops = tirGenLoopEnvMsil(cctx),
         tasks = Some(
           value = TirLower.TirTaskEnv(
             isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
@@ -38597,7 +38714,10 @@ func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[
   val byName = cctx.genericTypeArity.containsKey(className)
   val arity = match mapGet(cctx.genericTypeArity, className) {
     case Some(n) -> n
-    case None -> match mapGet(cctx.caseTypeParamCount, className) { case Some(n) -> n; case None -> return None }
+    case None -> match mapGet(cctx.caseTypeParamCount, className) {
+      case Some(n) -> n
+      case None -> return None
+    }
   }
   val params = match mapGet(cctx.genericCtorParams, className) { case Some(p) -> p; case None -> return None }
   val names: List[String] = newList()
@@ -38610,7 +38730,14 @@ func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[
     i = i + 1
   }
   if byName {
-    return Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
+    return Some(
+      value = TirLower.TirGenericRecord(
+        className = className,
+        arity = arity,
+        fieldNames = names,
+        fieldTys = params
+      )
+    )
   }
   match mapGet(cctx.ffiTypeRefs, classPackageMsil(className) + "/" + className) {
     case Some(row) -> Some(
@@ -49260,8 +49387,7 @@ func emitAutoFfiCallMsil(
 /// `main`, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
 func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
   val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
-  not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or
-    isPinvokeFuncMsil(decl))
+  not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
 }
 
 /// Whether `file` has a hidden export: the package then carries `LyricHiddenAttribute`, a class and a constructor row the token
@@ -49269,9 +49395,7 @@ func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
 func packageHasHiddenExportMsil(file: in SourceFile): Bool {
   for item in file.items {
     match item.kind {
-      case IFunc(decl) -> if hiddenExportDeclMsil(decl) {
-        return true
-      }
+      case IFunc(decl) -> if hiddenExportDeclMsil(decl) { return true }
       case _ -> ()
     }
   }

@@ -228,6 +228,8 @@ check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
 check_fixture unsignedparam "3 of 3" '5\n7\n'
 # `.toNat()` (checked), `Nat.toInt`, `Nat.toLong` and `toString` of a `Unit` (D1269).
 check_fixture natconv "6 of 6" '3\n5000000000\neffect\n()\n'
+# A loop invariant with a quantified conjunct is checked without the quantifier (D1271).
+check_fixture loopquantifier "2 of 2" '3\n'
 # `==` and `!=` of a distinct type over `Byte` compare the unsigned bytes (D1270).
 check_fixture bytedistinct "3 of 3" 'true\ntrue\nfalse\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
@@ -313,6 +315,21 @@ diff -u "$work/ss_ast.out" "$work/ss_tir.out"
 printf '3\nx!!\n' | diff -u - "$work/ss_tir.out"
 if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
   echo "::error::crosspkgvalue has a TIR fallback"
+  exit 1
+fi
+# Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879): the AST specialisation copies are named
+# by each argument's whole package path, so each type has its own copy and the AST lowering no longer rejects (J009) or
+# miscompiles (ClassCastException) the program. Outputs are identical on both lowerings and every function is lowered from TIR.
+snf=scripts/ci/jvm-via-tir/samename/lyric.toml
+"$lyric_bin" build --manifest "$snf" --target jvm --no-via-tir -o "$work/sn_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$snf" --target jvm --via-tir -o "$work/sn_tir.jar" 2> "$work/sn_census.txt" >/dev/null
+cat "$work/sn_census.txt"
+java -jar "$work/sn_ast.jar" > "$work/sn_ast.out" 2>/dev/null
+java -jar "$work/sn_tir.jar" > "$work/sn_tir.out" 2>/dev/null
+diff -u "$work/sn_ast.out" "$work/sn_tir.out"
+printf '1\nx\n3\nx!!\n' | diff -u - "$work/sn_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/sn_census.txt"; then
+  echo "::error::samename has a TIR fallback"
   exit 1
 fi
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).

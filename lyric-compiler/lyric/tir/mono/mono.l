@@ -597,7 +597,7 @@ pub func monoBundleCarried(
   bundle: in List[PackageBuild],
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
-  carried: in (SymbolId) -> Option[CarriedBody],
+  carried: in (SymbolId, String) -> Option[CarriedBody],
 ): MonoResult {
   monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried))
 }
@@ -616,7 +616,7 @@ func monoBundleCore(
   bundle: in List[PackageBuild],
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
-  carried: in Option[(SymbolId) -> Option[CarriedBody]],
+  carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
   match carried {

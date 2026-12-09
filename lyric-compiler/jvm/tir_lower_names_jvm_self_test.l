@@ -117,3 +117,17 @@ test "an AST copy's name admits each way the AST abbreviates a type argument's p
   assertTrue(not astNameAdmits("pick[Int]", "pick__String"), "a different primitive")
   assertTrue(astNameAdmits("pick[Int]", "pick__Int"), "a primitive")
 }
+
+test "an instance's full name carries the whole package path of each argument (D1280)" {
+  match tirTopLevelFn("Same.Lib::unbox[Same.A.Logic::Msg](Box[Same.A.Logic::Msg])") {
+    case Some(n) -> {
+      assertEqual(n.fullName, "unbox__Same_A_Logic_Msg", "the whole path")
+      assertEqual(n.name, "unbox__Msg", "the bare name stays for a copy the checker recorded no arguments for")
+    }
+    case None -> assertTrue(false, "the key names a top-level function")
+  }
+  match tirTopLevelFn("Same.Lib::unbox[Same.B.Logic::Msg](Box[Same.B.Logic::Msg])") {
+    case Some(n) -> assertEqual(n.fullName, "unbox__Same_B_Logic_Msg", "two types of one short name have two names")
+    case None -> assertTrue(false, "the key names a top-level function")
+  }
+}
