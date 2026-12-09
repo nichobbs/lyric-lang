@@ -852,6 +852,46 @@ func cellIdsOf(body: in TExpr): Map[Int, Bool] {
   found
 }
 
+/// What keeps a function with a range refinement on the AST path: the AST lowering checks a refined parameter on entry, a refined
+/// result and every assignment to a refined variable or field with asserts its contract elaborator inserts, which the typed IR (built
+/// before the elaboration) does not carry.  A refined `val` initializer, an argument, an element or a field at construction is a
+/// `CvRangeCheck` node and is lowered (D1254).
+func refinedHazard(fn: in TFnDecl): Option[String] {
+  match fn.ret {
+    case TRefined(_, _, _, _) -> return Some(value = "a refined result")
+    case _ -> ()
+  }
+  for p in fn.params {
+    match p.local.ty {
+      case TRefined(_, _, _, _) -> return Some(value = "a refined parameter")
+      case _ -> ()
+    }
+  }
+  val body = match fn.body { case Some(b) -> b; case None -> return None }
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XAssign(place, _, _) -> match place.ty {
+          case TRefined(_, _, _, _) -> {
+            found.add(true)
+            None
+          }
+          case _ -> None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  if found.count > 0 {
+    Some(value = "an assignment to a refined place")
+  } else {
+    None
+  }
+}
+
 /// Lowers `e` while `n` operands of the enclosing expression are already on the evaluation stack.
 func lowerExprAhead(c: in LCtx, e: in TExpr, n: in Int): Unit {
   c.pending[0] = c.pending[0] + n
@@ -8255,6 +8295,10 @@ pub func lowerTirFunctionAs(
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }
+  match refinedHazard(fn) {
+    case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
+    case None -> ()
+  }
   if fn.isAsync {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async function"))
   }
@@ -8806,6 +8850,10 @@ func lowerAsyncPass(
   }
   if fn.typeParams.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+  }
+  match refinedHazard(fn) {
+    case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
+    case None -> ()
   }
   val isGen = isSome(aenv.gen)
   if fn.isGenerator != isGen {
