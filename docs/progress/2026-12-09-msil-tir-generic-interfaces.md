@@ -1,0 +1,3 @@
+# Closed generic interfaces and calls on generic types lower from the typed IR on dotnet (docs/70 phase 4c part 16, D1299)
+
+`Holder[Int]` is an MSIL type of the typed-IR lowering (the CLR generic interface instantiated by name), a call through it and a call of a method of a generic record or of an `impl` of a generic target is a `callvirt` on a MemberRef parented at the closed instantiation (`MCallvirtGeneric`), and the members of `impl Holder[Int] for IntBox` lower from TIR. `scripts/ci/msil-via-tir/generic_ifaces.l` pins it in `msil-via-tir-e2e.sh`; `generic_interface_self_test.l` goes from 6 to 40 of 49 functions lowered. The bodies of a generic type's methods and the methods with type parameters of their own stay on the AST path (the next slices).

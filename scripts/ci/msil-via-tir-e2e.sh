@@ -130,6 +130,25 @@ check_tir_correct() {
   echo "$name: AST build faults, built via TIR, output as specified"
 }
 
+# check_tir_specified <name> <expected census> <expected output (printf format, including the exit line)>
+# For a program the AST lowering miscompiles without refusing it (#9874): only the via-TIR build is run, lowers every function and
+# prints what the program is specified to print.
+check_tir_specified() {
+  local name="$1" census="$2" expected="$3"
+  build_and_run "$name" tir
+  cat "$work/$name.tir.census.txt"
+  grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.tir.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built via TIR, output as specified"
+}
+
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
@@ -357,6 +376,13 @@ check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 
 # Lambdas in `async func`s (D1298): captures kept across an `await`, a captured `var`, a nested lambda, a `Unit` lambda, a
 # lambda passed on and one in an async generator; the AST lowering's lifted bodies of a function the TIR took are stubs.
 check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 0\n'
+# Generic interfaces and their impls (D1299): a closed interface type as a parameter, calls through it, an `impl` of a generic
+# interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
+# the AST monomorphiser's copies of `readAny` stay on the AST path.
+check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n' 'no TIR body'
+# An operand that never yields where a value is wanted (D1310): a branch of an `if` or `match`, a `val` initializer, an argument and a
+# condition.  The AST lowering gives the branch the zero value of its type and loses the other branch (#9874); the last call panics.
+check_tir_specified never_join "9 of 9" '7\n4\none\n10\nexit 134\n'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
@@ -411,5 +437,6 @@ check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\not
 # `==` and `!=` on instances of a generic union are the structural `Object.Equals` of the case classes (D1277).
 check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\n'
 # Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
-# variable in `0 ..= 3` panics (D1281); a sum bound to an unrefined `val` and a negation are not checked.
-check_fallbacks rangearith '3\n11\n-2\nexit 134\n' 'an assignment to a refined place'
+# variable in `0 ..= 3` panics (D1281); a sum bound to an unrefined `val` and a negation are not checked.  The assignment names its
+# variable, which the lowering reads off the `var`'s declaration (D1309).
+check_fixture rangearith "5 of 5" '3\n11\n-2\n2\nexit 134\n'

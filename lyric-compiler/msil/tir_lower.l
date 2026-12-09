@@ -153,6 +153,25 @@ pub record TirDistinct {
   isUnsigned: Bool = false
 }
 
+/// A generic interface of the build as the code generator registered it: its class (`Pkg.Holder`) and the number of its
+/// type parameters.  A closed use of it is the CLR generic interface instantiated by name (D1299).
+pub record TirGenericIface {
+  className: String
+  arity: Int
+}
+
+/// A method of a generic type of the build (a generic interface, record or union), or an `impl` member of one: the type's class
+/// (`Pkg.Holder`) and arity, the method's name, and its parameter types (without the receiver) and result type in the open
+/// form the code generator registered, the type's own parameters as `MTypeVar`.  A call goes through a MemberRef parented at
+/// the closed instantiation of the receiver's type (`MCallvirtGeneric`, ECMA-335 III.4.21).
+pub record TirGenericMethod {
+  className: String
+  arity: Int
+  name: String
+  params: List[MsilType]
+  ret: MsilType
+}
+
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
 /// runtime tokens, the user-string heap and the DefPath key of each symbol.
 pub record TirLowerEnv {
@@ -177,6 +196,9 @@ pub record TirLowerEnv {
   enumCases: Map[Int, Int] = newMap()
   /// The unit's non-generic interfaces (symbol id to class).
   ifaces: Map[Int, String] = newMap()
+  /// The unit's generic interfaces by symbol id, and the methods of generic types and of their `impl` blocks by method symbol id (D1299).
+  genericIfaces: Map[Int, TirGenericIface] = newMap()
+  genericMethods: Map[Int, TirGenericMethod] = newMap()
   /// A function or a non-generic record of another package of the build or of the bundled standard library, by symbol
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
@@ -616,7 +638,7 @@ pub record TirMethodName {
 }
 
 /// An `impl` member's DefPath key, `Pkg::Target::$impl(Iface)::name(P1,P2)`, read; `None` for any other key, and for an
-/// impl of a generic target or interface.
+/// impl of a generic target.  The interface may be a closed generic one (`Holder[Int]`, D1299).
 pub func tirImplMethodKey(key: in String): Option[TirMethodName] {
   match Str.indexOf(key, "::") {
     case None -> None
@@ -637,11 +659,51 @@ pub func tirImplMethodKey(key: in String): Option[TirMethodName] {
                 case None -> None
                 case Some(open) -> {
                   val name = Str.substring(tail, 0, open)
-                  if not Str.endsWith(tail, ")") or Str.contains(target, "[") or Str.contains(target, "::") or Str.contains(iface, "[") or Str.contains(name, "::") or Str.contains(name, "[") {
+                  if not Str.endsWith(tail, ")") or Str.contains(target, "[") or Str.contains(target, "::") or Str.contains(name, "::") or Str.contains(name, "[") {
                     return None
                   }
                   val params = Str.substring(tail, open + 1, tail.length - open - 2)
                   Some(value = TirMethodName(pkg = pkg, owner = target, name = name, arity = paramCount(params)))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// An `impl` member of a generic target, `Pkg::Box[T]::$impl(Holder[T])::put(Box[T],T)`, read with the target's plain name as the
+/// owner (D1299); `None` for any other key.
+pub func tirGenericImplMethodKey(key: in String): Option[TirMethodName] {
+  match Str.indexOf(key, "::") {
+    case None -> None
+    case Some(sep) -> {
+      val pkg = Str.substring(key, 0, sep)
+      val rest = Str.substring(key, sep + 2)
+      match Str.indexOf(rest, "::$impl(") {
+        case None -> None
+        case Some(m) -> {
+          val target = Str.substring(rest, 0, m)
+          val after = Str.substring(rest, m + 8)
+          match Str.indexOf(target, "[") {
+            case None -> None
+            case Some(lb) -> match Str.indexOf(after, ")::") {
+              case None -> None
+              case Some(close) -> {
+                val tail = Str.substring(after, close + 3)
+                match Str.indexOf(tail, "(") {
+                  case None -> None
+                  case Some(open) -> {
+                    val name = Str.substring(tail, 0, open)
+                    val owner = Str.substring(target, 0, lb)
+                    if not Str.endsWith(tail, ")") or Str.contains(owner, "::") or Str.contains(name, "::") or Str.contains(name, "[") {
+                      return None
+                    }
+                    val params = Str.substring(tail, open + 1, tail.length - open - 2)
+                    Some(value = TirMethodName(pkg = pkg, owner = owner, name = name, arity = paramCount(params)))
+                  }
                 }
               }
             }
@@ -858,6 +920,8 @@ record LamState {
   cells: Map[Int, String]
   /// In the body of a lambda whose result is not `Unit`: the type of the value, which is boxed where the body returns.
   boxRet: List[MsilType]
+  /// The name of each `var` declared in this body by local id, for the subject of a range violation at an assignment to it (D1309).
+  names: Map[Int, String] = newMap()
 }
 
 func lamStateFor(body: in TExpr): LamState {
@@ -913,9 +977,14 @@ func refinedHazard(fn: in TFnDecl): Option[String] {
   val w = newWalker(
     { e: TExpr ->
       match e.kind {
-        case XAssign(place, _, _) -> match place.ty {
+        case XAssign(place, op, _) -> match place.ty {
           case TRefined(_, _, _, _) -> {
-            found.add(true)
+            // A plain assignment to a local `var` is checked where it is lowered (its `CvRangeCheck`, D1309); a field, an element
+            // or a compound assignment is not.
+            match place.kind {
+              case PlLocal(_) -> match op { case AkSet -> (); case _ -> found.add(true) }
+              case _ -> found.add(true)
+            }
             None
           }
           case _ -> None
@@ -1129,7 +1198,10 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       if args.count > 0 {
         match genericUnionTy(env, sym, args) {
           case Some(t) -> return Some(value = t)
-          case None -> return genericRecordTy(env, sym, args)
+          case None -> match genericRecordTy(env, sym, args) {
+            case Some(t) -> return Some(value = t)
+            case None -> return genericIfaceTy(env, sym, args)
+          }
         }
       }
       match recordById(env, sym.id) {
@@ -1287,6 +1359,26 @@ func genericUnionTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
 }
 
 /// The MSIL type of an instance of a generic record of the build, when the symbol is one and every argument has an MSIL type.
+/// A closed use of a generic interface of the unit (`Holder[Int]`): the CLR interface instantiated by name (D1299).
+func genericIfaceTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
+  match mapGet(env.genericIfaces, sym.id) {
+    case None -> None
+    case Some(g) -> {
+      if g.arity != args.count {
+        return None
+      }
+      val targs: List[MsilType] = newList()
+      for a in args {
+        match msilTyOf(env, a) {
+          case Some(t) -> targs.add(t)
+          case None -> return None
+        }
+      }
+      Some(value = MGenericInstByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs))
+    }
+  }
+}
+
 func genericRecordTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
   match env.externOf(sym.id) {
     case ExGenericRecord(g) -> {
@@ -3922,6 +4014,15 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         return
       }
       if typeArgs.count > 0 {
+        match mapGet(c.env.genericMethods, sym.id) {
+          case Some(gm) -> {
+            lowerGenericDirectCall(c, e, gm, typeArgs, args)
+            return
+          }
+          case None -> ()
+        }
+      }
+      if typeArgs.count > 0 {
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
       }
@@ -3950,8 +4051,18 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
-      if ifaceArgs.count > 0 or typeArgs.count > 0 {
-        fail(c, "a call through a generic interface")
+      if typeArgs.count > 0 {
+        fail(c, "a call of a generic method of an interface")
+        return
+      }
+      if ifaceArgs.count > 0 {
+        match mapGet(c.env.genericMethods, method.id) {
+          case Some(gm) -> lowerGenericMethodCall(c, e, gm, ifaceArgs, args)
+          case None -> fail(
+            c,
+            "a call of a generic interface method the code generator does not know: " + keyOfSym(c, method)
+          )
+        }
         return
       }
       val known = match mapGet(c.env.callees, method.id) {
@@ -3966,6 +4077,114 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     case Indirect(fnValue) -> lowerIndirectCall(c, e, fnValue, args)
     case Extern(member) -> lowerHostCall(c, e, member, args)
     case _ -> fail(c, "a call of this kind")
+  }
+}
+
+/// A call of a method of a generic type on a receiver of its closed type (D1299): the receiver and the arguments in order, each
+/// of the method's parameter type at the type's arguments, then a `callvirt` of a MemberRef parented at the closed instantiation
+/// with the method's open signature, as the AST lowering's `lowerGenericRecvCallMsil`.  `ownerArgs` are the type's arguments: an
+/// interface call's own, a direct call's those of the receiver's type.
+func lowerGenericMethodCall(
+  c: in LCtx,
+  e: in TExpr,
+  gm: in TirGenericMethod,
+  ownerArgs: in List[Ty],
+  args: in List[TArg],
+): Unit {
+  if gm.arity != ownerArgs.count or gm.params.count + 1 != args.count {
+    fail(c, "a call of a method of a generic type with defaulted or omitted arguments")
+    return
+  }
+  val targs: List[MsilType] = newList()
+  for a in ownerArgs {
+    match msilTyOf(c.env, a) {
+      case Some(t) -> targs.add(t)
+      case None -> {
+        fail(c, "a generic type argument of type " + showTy(c, a))
+        return
+      }
+    }
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        match v.ty {
+          case TPrim(TPUnit) -> {
+            fail(c, "a Unit argument")
+            return
+          }
+          case _ -> ()
+        }
+        lowerExprAhead(c, v, ai)
+        if ai >= 1 {
+          val want = substTypeVars(gm.params[ai - 1], targs)
+          match msilTyOf(c.env, v.ty) {
+            case Some(mt) -> if not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
+              fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(want))
+              return
+            }
+            case None -> {
+              fail(c, "an argument of type " + showTy(c, v.ty))
+              return
+            }
+          }
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument of a call of a method of a generic type")
+        return
+      }
+    }
+    ai = ai + 1
+  }
+  val closedRet = substTypeVars(gm.ret, targs)
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if not slotTyAgrees(c.env, closedRet, rt) {
+      fail(
+        c,
+        "a call of a method of a generic type whose result type " + msilTypeKey(rt) + " is not " + msilTypeKey(closedRet)
+      )
+      return
+    }
+    case None -> {
+      fail(c, "a call result of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  emit(
+    c,
+    MCallvirtGeneric(
+      baseClassName = gm.className + "`" + toString(gm.arity),
+      typeArgs = targs,
+      methodName = gm.name,
+      paramTypes = gm.params,
+      retType = gm.ret
+    )
+  )
+}
+
+/// A direct call of a method of a generic type: the type arguments are those of the receiver's type.
+func lowerGenericDirectCall(
+  c: in LCtx, e: in TExpr, gm: in TirGenericMethod, typeArgs: in List[Ty], args: in List[TArg]
+): Unit {
+  if typeArgs.count != gm.arity or args.count == 0 {
+    fail(c, "a generic method of a generic type")
+    return
+  }
+  match args[0] {
+    case TArgIn(recv) -> match recv.ty {
+      case TNamed(_, rargs) -> if rargs.count == gm.arity {
+        lowerGenericMethodCall(c, e, gm, rargs, args)
+      } else {
+        fail(c, "a method of a generic type called on a receiver of type " + showTy(c, recv.ty))
+      }
+      case _ -> fail(
+        c,
+        "a method of a generic type called on a receiver of type " + showTy(c, recv.ty)
+      )
+    }
+    case _ -> fail(c, "a method of a generic type called on an out or inout receiver")
   }
 }
 
@@ -4750,9 +4969,20 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
       case _ -> fail(c, "a nullable of " + showTy(c, inner.ty))
     }
+    // An operand that never yields (a call that never returns, `panic`, a `return`) used where the language wants a value of a type
+    // (D1310): it ends the path, so no value is made.  Making a dummy value of the target type gave a join point an operand it
+    // never receives; every position that consumes a value already treats a dead path as one.
+    case CvFromNever -> {
+      lowerExpr(c, inner)
+      if not isDead(c) {
+        emit(c, MLdNull)
+        emit(c, MThrow)
+      }
+    }
     case CvUpcast(_) -> {
       match msilTyOf(c.env, inner.ty) {
         case Some(MClass(_)) -> lowerExpr(c, inner)
+        case Some(MGenericInstByName(_, _)) -> lowerExpr(c, inner)
         case _ -> fail(c, "an upcast of " + showTy(c, inner.ty))
       }
     }
@@ -5842,7 +6072,17 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       requireSameTy(c, value.ty, place.ty, "an assignment")
       match op {
         case AkSet -> {
-          lowerExpr(c, value)
+          // A value assigned to a variable of a range type is checked, naming the variable (D1309).
+          match mapGet(c.lam.names, id.id) {
+            case Some(n) -> lowerExprChecked(c, value, n)
+            case None -> match place.ty {
+              case TRefined(_, _, _, _) -> {
+                fail(c, "an assignment to a refined variable declared outside the body being lowered")
+                return
+              }
+              case _ -> lowerExpr(c, value)
+            }
+          }
           if isDead(c) {
             return
           }
@@ -6933,6 +7173,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
         case _ -> ()
       }
+      c.lam.names.add(decl.id.id, decl.name)
       match init {
         case Some(i) -> {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")

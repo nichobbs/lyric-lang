@@ -37618,6 +37618,93 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
 
 /// The parameters of an interface method counting its receiver: the TIR signature has the receiver first whether the
 /// declaration writes `self` or leaves it implicit, while the DefPath key lists only the parameters written (D1106).
+/// Registers the method `name` of the generic type `className` (a record, or the target of an `impl`) as a call through the closed
+/// instantiation of the receiver's type (D1299): its open signature is what the AST lowering registered, under
+/// `<class>/<name>/<parameters besides the receiver>` for a method in a record's body and under `<class>/<name>` for an `impl` member;
+/// the DefPath key lists the receiver where the member writes `self`.  A method declared twice under its name, taking an `out` or
+/// `inout` parameter, returning `Self` or not registered stays on the AST path.
+func genericMethodRegisterMsil(
+  cctx: in CodegenCtx,
+  genericMethods: in Map[Int, TirLower.TirGenericMethod],
+  symId: in Int,
+  className: in String,
+  arity: in Int,
+  name: in String,
+  keyArity: in Int,
+  declaredOnce: in Bool,
+): Unit {
+  if not declaredOnce {
+    return
+  }
+  val bare = className + "/" + name
+  var key = ""
+  var found = -1
+  var n = keyArity - 1
+  while n <= keyArity {
+    if n >= 0 and cctx.methodRetTypes.containsKey(bare + "/" + toString(n)) {
+      if found >= 0 {
+        return
+      }
+      found = n
+      key = bare + "/" + toString(n)
+    }
+    n = n + 1
+  }
+  if found < 0 {
+    var np = 0
+    while cctx.methodParamTypes.containsKey(bare + "#" + toString(np)) {
+      np = np + 1
+    }
+    if np != keyArity - 1 and np != keyArity {
+      return
+    }
+    found = np
+    key = bare
+  }
+  if genericIfaceMethodHasByrefMsil(cctx, key) {
+    return
+  }
+  val mps: List[MsilType] = newList()
+  var i = 0
+  while i < found {
+    match mapGet(cctx.methodParamTypes, key + "#" + toString(i)) {
+      case Some(pt) -> mps.add(pt)
+      case None -> return
+    }
+    i = i + 1
+  }
+  match mapGet(cctx.methodRetTypes, key) {
+    case Some(rt) -> {
+      match mapGet(cctx.methodRetIsSelf, key) {
+        case Some(true) -> {
+          return
+        }
+        case _ -> ()
+      }
+      genericMethods.add(
+        symId,
+        TirLower.TirGenericMethod(className = className, arity = arity, name = name, params = mps, ret = rt)
+      )
+    }
+    case None -> ()
+  }
+}
+
+/// Whether a parameter of the interface method registered under `reg` is `out` or `inout`.
+func genericIfaceMethodHasByrefMsil(cctx: in CodegenCtx, reg: in String): Bool {
+  match mapGet(cctx.methodParamModes, reg) {
+    case Some(ms) -> {
+      for m in ms {
+        if isByrefMode(m) {
+          return true
+        }
+      }
+      false
+    }
+    case None -> false
+  }
+}
+
 func ifaceMethodArity(en: in TSymEntry, keyArity: in Int): Int {
   match en.sig {
     case Some(sg) -> sg.params.count
@@ -38272,6 +38359,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       // The interfaces of the unit that declare methods the TIR names (D970): the class by symbol id, and each
       // method's slot as an instance callee.
       val ifaces: Map[Int, String] = newMap()
+      val genericIfaces: Map[Int, TirLower.TirGenericIface] = newMap()
+      val genericMethods: Map[Int, TirLower.TirGenericMethod] = newMap()
       val typeEntryByKey: Map[String, TSymEntry] = newMap()
       for en in unit.pkg.symbols {
         match en.kind {
@@ -38285,7 +38374,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
             case Some(key) -> match TirLower.tirMethodKey(key) {
               case Some(mn) -> if mn.pkg == pkgName and ifaceMethodArity(en, mn.arity) >= 1 and en.typeParamCount == 0 {
                 match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
-                  case Some(ie) -> if ie.typeParamCount == 0 and not ie.isRecord {
+                  case Some(ie) -> if not ie.isRecord {
                     val nParams = ifaceMethodArity(en, mn.arity)
                     val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(nParams - 1)
                     val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
@@ -38305,9 +38394,18 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                             mi = mi + 1
                           }
                           match mapGet(cctx.methodTokens, reg) {
-                            case Some(tok) -> if mok {
+                            case Some(tok) -> if mok and ie.typeParamCount == 0 {
                               ifaces.add(ie.sym.id, pkgName + "." + mn.owner)
                               callees.add(en.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                            } else if mok and not genericIfaceMethodHasByrefMsil(cctx, reg) {
+                              // A generic interface (D1299): its methods are called through the closed instantiation, so the
+                              // lowering needs the open signature, not the slot's token.
+                              val gi = TirLower.TirGenericIface(className = pkgName + "." + mn.owner, arity = ie.typeParamCount)
+                              genericIfaces.add(ie.sym.id, gi)
+                              genericMethods.add(
+                                en.sym.id,
+                                TirLower.TirGenericMethod(className = gi.className, arity = gi.arity, name = mn.name, params = mps, ret = rt)
+                              )
                             }
                             case None -> ()
                           }
@@ -38383,6 +38481,54 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
               }
             }
             case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      // The methods of the unit's generic records and the members of `impl` blocks of generic targets (D1299): a call goes through
+      // the closed instantiation of the receiver's type, from the open signature the AST lowering registered.
+      val genericMethodCounts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirGenericImplMethodKey(key) {
+            case Some(m) -> {
+              val mk = m.owner + "/" + m.name
+              match mapGet(genericMethodCounts, mk) {
+                case Some(c) -> genericMethodCounts.add(mk, c + 1)
+                case None -> genericMethodCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> {
+            val mn = match TirLower.tirGenericImplMethodKey(key) {
+              case Some(m) -> Some(value = m)
+              case None -> match TirLower.tirMethodKey(key) { case Some(m) -> Some(value = m); case None -> None }
+            }
+            match mn {
+              case Some(m) -> match mapGet(typeEntryByKey, pkgName + "::" + m.owner) {
+                case Some(te) -> if m.pkg == pkgName and te.typeParamCount > 0 and te.isRecord and f.typeParams.count == f.ownerParamCount {
+                  val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name) { case Some(c) -> c; case None -> 1 }
+                  genericMethodRegisterMsil(
+                    cctx,
+                    genericMethods,
+                    f.sym.id,
+                    pkgName + "." + m.owner,
+                    te.typeParamCount,
+                    m.name,
+                    m.arity,
+                    declared == 1
+                  )
+                }
+                case None -> ()
+              }
+              case None -> ()
+            }
           }
           case None -> ()
         }
@@ -38483,6 +38629,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        genericIfaces = genericIfaces,
+        genericMethods = genericMethods,
         genLoops = tirGenLoopEnvMsil(cctx),
         tasks = Some(
           value = TirLower.TirTaskEnv(
