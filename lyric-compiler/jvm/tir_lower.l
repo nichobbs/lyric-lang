@@ -1861,6 +1861,8 @@ record LCtx {
   /// The `Unit` locals, by local id.  A `Unit` is a value on the AST path (D271); here it has no slot and nothing to read:
   /// the initializer and each assignment are lowered for their effects, a read leaves nothing, as every `Unit` expression.
   unitLocals: Map[Int, Bool] = newMap()
+  /// The span of the assignment being lowered, under key 0: the subject a range check of a compound assignment's result names.
+  assignSpan: Map[Int, Span] = newMap()
   /// In an async generator's body: the JVM type each `yield` boxes its operand from (the generator class's element type).
   genElem: Option[JvmType] = None
 }
@@ -2238,6 +2240,23 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
       case TPChar -> Some(value = k)
       case _ -> {
         fail(c, what + " on " + primKindName(k))
+        None
+      }
+    }
+    // An inline range type is its integer representation: an operator works on the value and a store checks the range.
+    case TRefined(u, _, _, _) -> match u {
+      case TPrim(k) -> match k {
+        case TPInt -> Some(value = k)
+        case TPLong -> Some(value = k)
+        case TPUInt -> Some(value = k)
+        case TPULong -> Some(value = k)
+        case _ -> {
+          fail(c, what + " on " + showTy(c.env, t))
+          None
+        }
+      }
+      case _ -> {
+        fail(c, what + " on " + showTy(c.env, t))
         None
       }
     }
@@ -8261,10 +8280,53 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
     case None -> ()
   }
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
-  requireSameTy(c, value.ty, placeTy, "a compound assignment")
+  requireSameTy(c, unrefined(value.ty), unrefined(placeTy), "a compound assignment")
   lowerExpr(c, value)
   val aop = compoundOperator(op)
   lowerArithOp(c, k, aop)
+  checkRangeOfStore(c, placeTy)
+}
+
+/// `t` without an inline range: the type of the integers it is held as.
+func unrefined(t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _) -> u
+    case _ -> t
+  }
+}
+
+/// The result of a compound assignment on a place of an inline range type, on the stack, is checked against the range before it is
+/// stored (the elaborated `var` assignment of the AST path); the panic names the subject the checker recorded for the assignment.
+func checkRangeOfStore(c: in LCtx, placeTy: in Ty): Unit {
+  match placeTy {
+    case TRefined(u, lo, hi, inclusive) -> {
+      val jt = match u {
+        case TPrim(TPInt) -> JInt
+        case TPrim(TPUInt) -> JInt
+        case TPrim(TPLong) -> JLong
+        case TPrim(TPULong) -> JLong
+        case _ -> {
+          fail(c, "a range check on " + showTy(c.env, u))
+          return
+        }
+      }
+      val slot = allocTemp(c, jt)
+      emitStore(c, slot, jt)
+      val subject = match mapGet(c.assignSpan, 0) { case Some(sp) -> rangeSubjectOf(c, sp); case None -> "value" }
+      emitRangeGuard(
+        c,
+        slot,
+        jt,
+        lo,
+        hi,
+        inclusive,
+        "RangeViolated: " + subject + " must be in " + rangeTypeText(c, u, lo, hi, inclusive),
+        isUnsignedPrim(u)
+      )
+      emitLoad(c, slot, jt)
+    }
+    case _ -> ()
+  }
 }
 
 /// `r.f = v` on a `var` field of an opaque type: the setter `$f(v)`, the value boxed when the field holds an `Object`.
@@ -10742,7 +10804,11 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
       lowerBlockFrom(c, e.ty, stmts, 0, tail)
       endIfNever(c, e)
     }
-    case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
+    case XAssign(place, op, value) -> {
+      val dropAssign = c.assignSpan.remove(0)
+      c.assignSpan.add(0, e.span)
+      lowerAssign(c, place, op, value)
+    }
     case XMatch(scrut, arms, _) -> {
       lowerMatch(c, e, scrut, arms)
       endIfNever(c, e)

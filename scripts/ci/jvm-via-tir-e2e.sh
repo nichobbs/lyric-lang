@@ -412,6 +412,27 @@ do_tir="$(grep -m1 -E 'Exception|Error' "$work/do.tir.err" | grep -v 'Picked up'
 [ -n "$do_ast" ] && [ "$do_ast" = "$do_tir" ] || { echo "::error::the distinct overflow differs: AST '$do_ast' vs TIR '$do_tir'"; exit 1; }
 echo "distinctoverflow: the range violation panics alike"
 
+# Operators and compound assignments on inline range types lower from TIR (D1267).
+check_fixture rangeops "4 of 4" '9\ntrue\n2\n'
+# A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
+# names the variable, so the messages are compared up to the subject.
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.tir.jar" 2> "$work/rp.census.txt" >/dev/null
+grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/rp.census.txt" || {
+  echo "::error::expected every function of rangeopspanic.l to be lowered from TIR"
+  cat "$work/rp.census.txt"
+  exit 1
+}
+java -jar "$work/rp.ast.jar" > "$work/rp.ast.out" 2> "$work/rp.ast.err" || true
+java -jar "$work/rp.tir.jar" > "$work/rp.tir.out" 2> "$work/rp.tir.err" || true
+printf '2\n' | diff -u - "$work/rp.tir.out"
+diff -u "$work/rp.ast.out" "$work/rp.tir.out"
+rp_ast="$(grep -m1 -E 'Exception|Error' "$work/rp.ast.err" | grep -v 'Picked up' | sed -E 's/RangeViolated: [A-Za-z0-9_.]+( [A-Za-z0-9_]+)? must/RangeViolated: SUBJECT must/' || true)"
+rp_tir="$(grep -m1 -E 'Exception|Error' "$work/rp.tir.err" | grep -v 'Picked up' | sed -E 's/RangeViolated: [A-Za-z0-9_.]+( [A-Za-z0-9_]+)? must/RangeViolated: SUBJECT must/' || true)"
+case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *) echo "::error::the range panic is not RangeViolated: TIR '$rp_tir'"; exit 1;; esac
+[ "$rp_ast" = "$rp_tir" ] || { echo "::error::the range panics differ: AST '$rp_ast' vs TIR '$rp_tir'"; exit 1; }
+echo "rangeopspanic: the range violation panics alike"
+
 # Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unitgeneric` keeps a
 # function on the AST path (an erased generic method instance, D1193), so strict mode refuses it; `charops` lowers every function and builds.
 if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
