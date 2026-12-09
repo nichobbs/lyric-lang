@@ -383,6 +383,13 @@ check_fixture range_check "4 of 4" 'false\n8080\n10\nexit 134\n'
 check_fixture erased_funcs "5 of 5" '3\n5\n-1\n18\n3\nexit 0\n'
 # A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
 check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
+# Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): each type has its own copy
+# (`unbox__Same_A_Logic_Msg`, `unbox__Same_B_Logic_Msg`), where one shared copy was an invalid program. The same project runs
+# on the JVM in jvm-via-tir-e2e.sh and on native in native-via-tir-e2e.sh, with the same output.
+"$lyric_bin" build --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet -o "$work/samename.dll" >/dev/null
+dotnet exec "$work/samename.dll" > "$work/samename.out"
+printf '1\nx\n3\nx!!\n' | diff -u - "$work/samename.out"
+echo "samename: output as specified"
 # An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
 # `==` and `!=` on instances of a generic union are the structural `Object.Equals` of the case classes (D1277).

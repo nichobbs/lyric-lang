@@ -315,6 +315,21 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
   echo "::error::crosspkgvalue has a TIR fallback"
   exit 1
 fi
+# Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879): the AST specialisation copies are named
+# by each argument's whole package path, so each type has its own copy and the AST lowering no longer rejects (J009) or
+# miscompiles (ClassCastException) the program. Outputs are identical on both lowerings and every function is lowered from TIR.
+snf=scripts/ci/jvm-via-tir/samename/lyric.toml
+"$lyric_bin" build --manifest "$snf" --target jvm --no-via-tir -o "$work/sn_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$snf" --target jvm --via-tir -o "$work/sn_tir.jar" 2> "$work/sn_census.txt" >/dev/null
+cat "$work/sn_census.txt"
+java -jar "$work/sn_ast.jar" > "$work/sn_ast.out" 2>/dev/null
+java -jar "$work/sn_tir.jar" > "$work/sn_tir.out" 2>/dev/null
+diff -u "$work/sn_ast.out" "$work/sn_tir.out"
+printf '1\nx\n3\nx!!\n' | diff -u - "$work/sn_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/sn_census.txt"; then
+  echo "::error::samename has a TIR fallback"
+  exit 1
+fi
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
 # The covariant and Never-function conversions are the same value on the JVM (D1198).

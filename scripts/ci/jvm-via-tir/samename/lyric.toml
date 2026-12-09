@@ -1,0 +1,14 @@
+[package]
+name = "SameName"
+version = "0.1.0"
+
+[project]
+name = "SameName"
+output = "single"
+output_assembly = "SameName.jar"
+
+[project.packages]
+"Same.Lib" = "lib"
+"Same.A.Logic" = "a"
+"Same.B.Logic" = "b"
+"Same.App" = "app"
