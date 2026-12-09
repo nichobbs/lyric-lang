@@ -2965,6 +2965,11 @@ func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
       emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = ps, ret = stringJvm()))
     }
     case None -> match v.ty {
+      // A `Unit` renders as `()`; its expression runs for its effects and leaves no value.
+      case TPrim(TPUnit) -> {
+        lowerExpr(c, v)
+        emit(c, LPushString(s = "()"))
+      }
       // A host object renders through its own `toString()` (`String.valueOf(Object)`, which prints a null the host returned as `null`).
       case TExtern(_) -> match exprJvmTy(c, v) {
         case Some(JRef(_)) -> {
@@ -5280,6 +5285,49 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     )
     return
   }
+  // The checked conversions to `Nat` (#7661): a negative value (or a NaN) panics in the package class's helper; a `Byte` or a `Char` is
+  // non-negative by construction.  A `Nat` is a `long`, so `Nat.toInt` truncates as `Long.toInt` does and `Nat.toLong` is the value itself.
+  if vals.count == 1 and Str.endsWith(name, ".toNat") {
+    val recvName = Str.substring(name, 0, name.length - 6)
+    var helper = ""
+    var param = JLong
+    lowerExpr(c, vals[0])
+    if recvName == "Int" {
+      emit(c, LI2l)
+      helper = "__lyricToNat"
+    } else if recvName == "Long" {
+      helper = "__lyricToNat"
+    } else if recvName == "Double" {
+      param = JDouble
+      helper = "__lyricToNatD"
+    } else if recvName == "Float" {
+      emit(c, LF2d)
+      param = JDouble
+      helper = "__lyricToNatD"
+    } else if recvName == "Byte" {
+      maskUnsignedByte(c)
+      emit(c, LI2l)
+    } else if recvName == "Char" {
+      emit(c, LI2l)
+    } else {
+      fail(c, "builtin " + name)
+      return
+    }
+    if helper != "" {
+      markHelper(c, helper)
+      emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = helper, params = [param], ret = JLong))
+    }
+    return
+  }
+  if vals.count == 1 and name == "Nat.toInt" {
+    lowerExpr(c, vals[0])
+    emit(c, LL2i)
+    return
+  }
+  if vals.count == 1 and name == "Nat.toLong" {
+    lowerExpr(c, vals[0])
+    return
+  }
   // `externAsObject(x)` (D212): every JVM extern type is a reference, so the upcast is the operand itself; a primitive operand (a host
   // call returning one the language has no type for) is boxed so the value reported as an object is one (D359).
   if name == "externAsObject" and vals.count == 1 {
@@ -5900,6 +5948,21 @@ func instanceCalleeAmong(
   argCount: in Int,
   shortShared: in Bool,
 ): Option[TirCallee] {
+  // The AST names a copy by the whole package path of each type argument (`Lyric.Mono`, #9879): that name is the instance's own.
+  match lookups.callee(prefix + n.fullName + "@" + toString(argCount)) {
+    case Some(cl) -> if cl.params.count == argCount {
+      return Some(value = cl)
+    }
+    case None -> ()
+  }
+  match lookups.callee(prefix + n.fullName) {
+    case Some(cl) -> if cl.params.count == argCount {
+      return Some(value = cl)
+    }
+    case None -> ()
+  }
+  // A call whose type arguments the checker did not record keeps the spelling `Lyric.Mono` inferred, which may be shorter: the
+  // most qualified registered name among the spellings the AST gives the instance.
   var best: Option[TirCallee] = None
   var bestLen = 0 - 1
   for nm in astNameVariants(n.head) {
@@ -11358,15 +11421,25 @@ pub func tirTryFunction(
   astParams: in List[JvmType],
   astRet: in JvmType,
 ): Option[LFunc] {
+  // An AST copy is named by the whole package path of each type argument (`Lyric.Mono`, #9879), so the instance a copy stands for is
+  // the one whose `fullName` is the copy's name.  A call the checker recorded no closed type arguments for keeps the name
+  // `Lyric.Mono` inferred, which may write a type by a shorter path; only when no instance is named exactly does the copy's name
+  // admit the shorter spellings (`astNameAdmits`), and then instances of one short name are told apart by their descriptors.
+  val exact: List[TFnDecl] = newList()
   val candidates: List[TFnDecl] = newList()
   val own: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName or isOverloadOrdinalName(n, declName) or (n.isInstance and astNameAdmits(n.head, declName))) and f.params.count == arity {
-          candidates.add(f)
-          if n.pkg == env.pkg {
-            own.add(f)
+        case Some(n) -> if f.params.count == arity {
+          if n.isInstance and n.fullName == declName {
+            exact.add(f)
+          }
+          if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName or isOverloadOrdinalName(n, declName) or (n.isInstance and astNameAdmits(n.head, declName))) {
+            candidates.add(f)
+            if n.pkg == env.pkg {
+              own.add(f)
+            }
           }
         }
         case None -> ()
@@ -11376,7 +11449,7 @@ pub func tirTryFunction(
   }
   // Two packages that declare a generic of one name (`makeTypedArray1`) each have an instance at the same type in a
   // bundle, and each class lowers its own: a function of the unit's package outranks an instance of another package's.
-  val found0 = if candidates.count > 1 and own.count == 1 { own } else { candidates }
+  val found0 = if exact.count == 1 { exact } else if candidates.count > 1 and own.count == 1 { own } else { candidates }
   // Several instances answer to the copy's name: two instances at types of one short name (`diff__SessionMsg_Msg` for
   // `Edit.Logic::Msg` and `List.Logic::Msg`).  The copy is the one whose lowered descriptor is the copy's own (D1257); several
   // that agree stay an overloaded function.
