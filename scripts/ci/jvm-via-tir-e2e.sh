@@ -230,6 +230,8 @@ check_fixture unsignedparam "3 of 3" '5\n7\n'
 check_fixture natconv "6 of 6" '3\n5000000000\neffect\n()\n'
 # A loop invariant with a quantified conjunct is checked without the quantifier (D1271).
 check_fixture loopquantifier "2 of 2" '3\n'
+# `==` and `!=` of a distinct type over `Byte` compare the unsigned bytes (D1270).
+check_fixture bytedistinct "3 of 3" 'true\ntrue\nfalse\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
 check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
 # `==` and `!=` of two host values (D1082).
