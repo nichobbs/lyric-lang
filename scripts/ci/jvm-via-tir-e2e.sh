@@ -210,6 +210,8 @@ check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
+# The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
+check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
 # value-less local of its own (D1266).
 check_fixture unitlocals "3 of 3" '0\n3\n'

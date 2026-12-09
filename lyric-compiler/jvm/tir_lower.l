@@ -2978,6 +2978,11 @@ func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
         }
         case _ -> fail(c, "toString of " + showTy(c.env, v.ty))
       }
+      // A `Never` value does not return: its code runs for the effect of ending the path, and the string is never produced.
+      case TNever -> {
+        lowerExpr(c, v)
+        emit(c, LPushString(s = ""))
+      }
       case _ -> fail(c, "toString of " + showTy(c.env, v.ty))
     }
   }
@@ -5089,6 +5094,20 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   // other (an `ArrayList`) is copied by `toArray`.
   if name == "array.toSlice" and vals.count == 1 {
     lowerExpr(c, vals[0])
+    match vals[0].ty {
+      // A slice is already an `Object[]`: `toSlice` is a fresh copy of it, so the result is never aliased (D991).
+      case TSlice(_) -> {
+        val arr = objectArrayJvm()
+        val t = allocTemp(c, arr)
+        emitStore(c, t, arr)
+        emitLoad(c, t, arr)
+        emitLoad(c, t, arr)
+        emit(c, LArraylength)
+        emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
+        return
+      }
+      case _ -> ()
+    }
     match primArrayElemOf(vals[0].ty) {
       case Some(el) -> emitBoxHostArray(c, el)
       case None -> match listElemOf(vals[0].ty) {
@@ -8900,6 +8919,11 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           emit(c, LLconst(v = 4294967295i64))
           emit(c, LLand)
         }
+        // A `Char` is a JVM `char`, an unsigned 16-bit value that is an `int` on the stack.
+        case (TPChar, TPInt) -> ()
+        case (TPChar, TPUInt) -> ()
+        case (TPChar, TPLong) -> emit(c, LI2l)
+        case (TPChar, TPULong) -> emit(c, LI2l)
         case _ -> fail(c, "a widening from " + primKindName(from) + " to " + primKindName(to))
       }
     }
