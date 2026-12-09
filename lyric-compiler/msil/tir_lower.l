@@ -9010,6 +9010,17 @@ func finishBody(c: in LCtx, body: in TExpr): Unit {
   }
   if not isDead(c) {
     emitRet(c)
+  } else if c.insns.count > 0 {
+    // A body whose end is dead code (the rest of an expression after a value that never exists, D1284) must not fall off the end of the
+    // method: the last instruction is a terminator.
+    match c.insns[c.insns.count - 1] {
+      case MRet -> ()
+      case MThrow -> ()
+      case _ -> {
+        emit(c, MLdNull)
+        emit(c, MThrow)
+      }
+    }
   }
   if c.epilogue[0] >= 0 {
     emit(c, MLabel(id = c.epilogue[0]))
