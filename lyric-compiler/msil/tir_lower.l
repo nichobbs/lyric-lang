@@ -839,6 +839,8 @@ record LCtx {
   aw: List[AwState]
   /// Lambdas, closures and heap cells (D1104).
   lam: LamState
+  /// The name of each `var` of the function by local id: the subject of a range check at an assignment to it.
+  localNames: Map[Int, String] = newMap()
 }
 
 /// What lowering lambdas needs beyond the function's own tables.  `next` and `records` are shared by a function and the
@@ -890,6 +892,30 @@ func cellIdsOf(body: in TExpr): Map[Int, Bool] {
   found
 }
 
+/// The name of each `var` declared in `body` by local id.
+func varNamesOf(body: in TExpr): Map[Int, String] {
+  val names: Map[Int, String] = newMap()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XBlock(stmts, _) -> {
+          for st in stmts {
+            match st.kind {
+              case TsVar(decl, _) -> names.add(decl.id.id, decl.name)
+              case _ -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  names
+}
+
 /// What keeps a function with a range refinement on the AST path: the AST lowering checks a refined parameter on entry, a refined
 /// result and every assignment to a refined variable or field with asserts its contract elaborator inserts, which the typed IR (built
 /// before the elaboration) does not carry.  A refined `val` initializer, an argument, an element or a field at construction is a
@@ -910,9 +936,20 @@ func refinedHazard(fn: in TFnDecl): Option[String] {
   val w = newWalker(
     { e: TExpr ->
       match e.kind {
-        case XAssign(place, _, _) -> match place.ty {
+        case XAssign(place, op, value) -> match place.ty {
           case TRefined(_, _, _, _) -> {
-            found.add(true)
+            // A plain assignment of a value the builder checked into the range (`CvRangeCheck`, D1281) lowers; a compound one, or
+            // a value of the range type already, keeps the AST path's check at every assignment.
+            val checked = match op {
+              case AkSet -> match value.kind {
+                case XConvert(k, _) -> match k { case CvRangeCheck -> true; case _ -> false }
+                case _ -> false
+              }
+              case _ -> false
+            }
+            if not checked {
+              found.add(true)
+            }
             None
           }
           case _ -> None
@@ -3566,6 +3603,16 @@ func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, arg
   }
 }
 
+/// Whether `t` is how the AST lowering registers the parameter of type `Unit`: its header makes the slot an `object` (the value is the
+/// `null` of D271), its registered signature keeps the type's own `void`.
+func isUnitSlotTy(t: in MsilType): Bool {
+  match t {
+    case MVoid -> true
+    case MObject -> true
+    case _ -> false
+  }
+}
+
 /// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
 /// unchecked), each of the callee's parameter type, then the call.
 func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
@@ -3593,7 +3640,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
         match v.ty {
           case TPrim(TPUnit) -> {
             // A `Unit` argument is evaluated for its effects and passed as the `null` of the `object` parameter (D271).
-            if ai < skip or cl.params[ai - skip] != MObject {
+            if ai < skip or not isUnitSlotTy(cl.params[ai - skip]) {
               fail(c, "a Unit argument for a parameter that is not an object")
               return
             }
@@ -4327,7 +4374,8 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     inFinally = [0],
     pending = [0],
     aw = newList(),
-    lam = lamStateInside(c.lam, body, boxRet)
+    lam = lamStateInside(c.lam, body, boxRet),
+    localNames = c.localNames
   )
   val objs: List[MsilType] = newList()
   var pi = 0
@@ -5865,7 +5913,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       requireSameTy(c, value.ty, place.ty, "an assignment")
       match op {
         case AkSet -> {
-          lowerExpr(c, value)
+          // A value checked into a range names the variable it is assigned to (the AST path's `<function> <variable> must be in ..`).
+          match mapGet(c.localNames, id.id) {
+            case Some(name) -> lowerExprChecked(c, value, name)
+            case None -> lowerExpr(c, value)
+          }
           if isDead(c) {
             return
           }
@@ -8878,7 +8930,8 @@ pub func lowerTirFunctionAs(
     inFinally = [0],
     pending = [0],
     aw = newList(),
-    lam = lamStateFor(body)
+    lam = lamStateFor(body),
+    localNames = varNamesOf(body)
   )
   var pi = 0
   for p in fn.params {
@@ -8901,7 +8954,7 @@ pub func lowerTirFunctionAs(
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
       }
     } else if unitParam {
-      if sig.params[if isMethod { pi - 1 } else { pi }] != MObject {
+      if not isUnitSlotTy(sig.params[if isMethod { pi - 1 } else { pi }]) {
         return Err(
           error = TirFallback(
             sym = fn.sym,
