@@ -45,4 +45,19 @@ if grep -q 'does not know' "$work/census.txt"; then
   grep 'does not know' "$work/census.txt"
   exit 1
 fi
+# `examples/ui-customers` (the compiler's largest project fixture of generics across packages): every function of its own and of the
+# `lyric-ui` packages is lowered from TIR. The AST copies are named by the whole package path of each type argument (D1280), a copy of a
+# generic of another package may carry the `__in__<Package>` alias, and a specialisation of a generic body does not take another's
+# expected types (`dialogButton` in `dialogView` at two message types).
+cd "$REPO_ROOT"
+"$lyric_bin" build --manifest examples/ui-customers/lyric.toml --target jvm --via-tir -o "$work/uc.jar" 2> "$work/uc_census.txt" >/dev/null
+if grep -E '^  (bundled )?fallback: (Customers|Ui|Forms)' "$work/uc_census.txt"; then
+  echo "::error::examples/ui-customers has a TIR fallback in its own or the lyric-ui packages"
+  exit 1
+fi
+grep -q '^jvm via-TIR bundled Customers.App: 108 of 108' "$work/uc_census.txt" || {
+  echo "::error::Customers.App was not lowered entirely from TIR"
+  grep 'Customers.App' "$work/uc_census.txt"
+  exit 1
+}
 echo "jvm via-TIR project e2e: ok"

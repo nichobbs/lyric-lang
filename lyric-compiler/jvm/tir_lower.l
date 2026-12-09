@@ -2988,6 +2988,11 @@ func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
         }
         case _ -> fail(c, "toString of " + showTy(c.env, v.ty))
       }
+      // A `Never` value does not return: its code runs for the effect of ending the path, and the string is never produced.
+      case TNever -> {
+        lowerExpr(c, v)
+        emit(c, LPushString(s = ""))
+      }
       case _ -> fail(c, "toString of " + showTy(c.env, v.ty))
     }
   }
@@ -5099,6 +5104,20 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   // other (an `ArrayList`) is copied by `toArray`.
   if name == "array.toSlice" and vals.count == 1 {
     lowerExpr(c, vals[0])
+    match vals[0].ty {
+      // A slice is already an `Object[]`: `toSlice` is a fresh copy of it, so the result is never aliased (D991).
+      case TSlice(_) -> {
+        val arr = objectArrayJvm()
+        val t = allocTemp(c, arr)
+        emitStore(c, t, arr)
+        emitLoad(c, t, arr)
+        emitLoad(c, t, arr)
+        emit(c, LArraylength)
+        emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [arr, JInt], ret = arr))
+        return
+      }
+      case _ -> ()
+    }
     match primArrayElemOf(vals[0].ty) {
       case Some(el) -> emitBoxHostArray(c, el)
       case None -> match listElemOf(vals[0].ty) {
@@ -6002,11 +6021,22 @@ func instanceCalleeAmong(
     }
     case None -> ()
   }
+  match lookups.callee(prefix + withInAlias(n, n.fullName)) {
+    case Some(cl) -> if cl.params.count == argCount {
+      return Some(value = cl)
+    }
+    case None -> ()
+  }
   // A call whose type arguments the checker did not record keeps the spelling `Lyric.Mono` inferred, which may be shorter: the
   // most qualified registered name among the spellings the AST gives the instance.
   var best: Option[TirCallee] = None
   var bestLen = 0 - 1
-  for nm in astNameVariants(n.head) {
+  val spellings: List[String] = newList()
+  for nm0 in astNameVariants(n.head) {
+    spellings.add(nm0)
+    spellings.add(withInAlias(n, nm0))
+  }
+  for nm in spellings {
     if not (shortShared and nm == n.name) {
       // An overloaded name is registered once per arity (`name@2`) besides the plain key the first overload won.
       val found = match lookups.callee(prefix + nm + "@" + toString(argCount)) {
@@ -8909,6 +8939,11 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           emit(c, LLconst(v = 4294967295i64))
           emit(c, LLand)
         }
+        // A `Char` is a JVM `char`, an unsigned 16-bit value that is an `int` on the stack.
+        case (TPChar, TPInt) -> ()
+        case (TPChar, TPUInt) -> ()
+        case (TPChar, TPLong) -> emit(c, LI2l)
+        case (TPChar, TPULong) -> emit(c, LI2l)
         case _ -> fail(c, "a widening from " + primKindName(from) + " to " + primKindName(to))
       }
     }
@@ -11460,6 +11495,27 @@ func skippedByEnv(pkg: in String, name: in String): Bool {
   false
 }
 
+/// `declName` without the `__in__<Pkg_Path>` alias the AST monomorphiser gives a generic of another package whose bare name another function
+/// of the unit takes (`start__in__Ui_Grid__Customer` for `Ui.Grid::start[Customer]`, `Lyric.Mono`'s `bareIsThis`): `start__Customer`, the
+/// name the instance's own spellings are matched against.  `declName` as it is when it carries no alias for `n`'s package.
+pub func withoutInAlias(n: in TirFnName, declName: in String): String {
+  val mark = n.base + "__in__" + Str.replace(n.pkg, ".", "_") + "__"
+  if Str.startsWith(declName, mark) {
+    n.base + "__" + Str.substring(declName, mark.length)
+  } else {
+    declName
+  }
+}
+
+/// `name`, an AST copy name of the instance `n` (`start__Customer`), with the `__in__<Pkg_Path>` alias of its package.
+pub func withInAlias(n: in TirFnName, name: in String): String {
+  if Str.startsWith(name, n.base + "__") {
+    n.base + "__in__" + Str.replace(n.pkg, ".", "_") + Str.substring(name, n.base.length)
+  } else {
+    name
+  }
+}
+
 /// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR as `astName`, or
 /// `None` (counted with its reason) when the TIR has no body for it, the lowering does not cover it, or its
 /// descriptor is not the AST lowering's `astParams` and `astRet`.
@@ -11483,10 +11539,11 @@ pub func tirTryFunction(
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
         case Some(n) -> if f.params.count == arity {
-          if n.isInstance and n.fullName == declName {
+          val dn = if n.isInstance { withoutInAlias(n, declName) } else { declName }
+          if n.isInstance and n.fullName == dn {
             exact.add(f)
           }
-          if (n.pkg == env.pkg or n.isInstance) and (n.name == declName or n.altName == declName or isOverloadOrdinalName(n, declName) or (n.isInstance and astNameAdmits(n.head, declName))) {
+          if (n.pkg == env.pkg or n.isInstance) and (n.name == dn or n.altName == dn or isOverloadOrdinalName(n, dn) or (n.isInstance and astNameAdmits(n.head, dn))) {
             candidates.add(f)
             if n.pkg == env.pkg {
               own.add(f)
