@@ -294,7 +294,8 @@ func cStmt(c: in CCtx, st: in TStmt): List[TStmt] {
       body = cExpr(c, body)
     )
     case TsLoop(label, body) -> TsLoop(label = label, body = cExpr(c, body))
-    case TsInvariant(e, t) -> TsInvariant(expr = cExpr(c, e), text = t)
+    // A quantified conjunct of a loop invariant has no runtime meaning either (docs/08 section 6.3): the invariant is checked without it.
+    case TsInvariant(e, t) -> TsInvariant(expr = runtimeCheckable(c, cExpr(c, e)), text = t)
   }
   emitted.add(TStmt(id = cNid(c, st.id), span = st.span, kind = k))
   emitted
