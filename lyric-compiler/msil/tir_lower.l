@@ -8238,7 +8238,9 @@ pub func lowerTirFunctionAs(
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }
-  if fn.isAsync {
+  // An `async` method of a record or an `impl` is a plain method on the AST path, its awaits blocking, so the plain lowering covers it when
+  // the result type is the AST lowering's; an async function of the package is a state machine (`lowerTirAsync`).
+  if fn.isAsync and not isMethod {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async function"))
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
