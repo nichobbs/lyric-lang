@@ -131,3 +131,22 @@ test "an instance's full name carries the whole package path of each argument (D
     case None -> assertTrue(false, "the key names a top-level function")
   }
 }
+
+test "an AST copy of a generic of another package may carry the __in__ alias of its package" {
+  match tirTopLevelFn("Ui.Grid::start[Customers.Domain::Customer](Grid[Row])") {
+    case Some(n) -> {
+      assertEqual(
+        withInAlias(n, n.fullName),
+        "start__in__Ui_Grid__Customers_Domain_Customer",
+        "the alias goes after the base name"
+      )
+      assertEqual(
+        withoutInAlias(n, "start__in__Ui_Grid__Customers_Domain_Customer"),
+        n.fullName,
+        "and comes off again"
+      )
+      assertEqual(withoutInAlias(n, "start__Customer"), "start__Customer", "a name without it is unchanged")
+    }
+    case None -> assertTrue(false, "the key names a top-level function")
+  }
+}
