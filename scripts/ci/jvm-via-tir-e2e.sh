@@ -295,6 +295,21 @@ java -jar "$work/id_ast.jar" > "$work/id_ast.out" 2>/dev/null
 java -jar "$work/id_tir.jar" > "$work/id_tir.out" 2>/dev/null
 diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
+# A generic of a third package is instantiated at types of two packages, and a function of another package is used as a value (D1257):
+# the AST copies are matched to their instances and `A.update` is a function reference. Outputs are identical to the AST path's and
+# every function is lowered from TIR.
+ssf=scripts/ci/jvm-via-tir/crosspkgvalue/lyric.toml
+"$lyric_bin" build --manifest "$ssf" --target jvm --no-via-tir -o "$work/ss_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$ssf" --target jvm --via-tir -o "$work/ss_tir.jar" 2> "$work/ss_census.txt" >/dev/null
+cat "$work/ss_census.txt"
+java -jar "$work/ss_ast.jar" > "$work/ss_ast.out" 2>/dev/null
+java -jar "$work/ss_tir.jar" > "$work/ss_tir.out" 2>/dev/null
+diff -u "$work/ss_ast.out" "$work/ss_tir.out"
+printf '3\nx!!\n' | diff -u - "$work/ss_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
+  echo "::error::crosspkgvalue has a TIR fallback"
+  exit 1
+fi
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
 # The covariant and Never-function conversions are the same value on the JVM (D1198).
