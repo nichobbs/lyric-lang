@@ -1,6 +1,6 @@
-//! recordeqgeneric.l - `==` at a type parameter met at an instance of a generic record (docs/70 phase 4b part 14, D1264): `Tir.Mono` calls the
-//! instance's own equality function (`__lyric_eq_Box__Int_<n>`), for which the code generator has no class (one `Box` class serves every
-//! instance), so the caller stays on the AST path and the program prints what that path's does.
+//! recordeqgeneric.l - `==` at a type parameter met at an instance of a generic record (docs/70 phase 4b part 14, D1264): `Tir.Mono` leaves the
+//! built-in comparison for it, so no equality function is called or emitted (the code generator's equality function link answers only a plain
+//! record class of the package, and an instance function `__lyric_eq_Box__Int_<n>` has none).
 package Fixtures.RecordEqGenericViaTir
 
 import Std.Core

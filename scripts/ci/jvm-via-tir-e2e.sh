@@ -204,8 +204,8 @@ check_fixture bytes "5 of 5" '450\n27\n20\n249\n150\n250\n'
 check_fixture opaques "5 of 5" '7\nb=4\n250\n'
 check_fixture opaqueinout "5 of 5" 'c=3\n'
 check_fixture recordeq "3 of 3" 'true\nfalse\n'
-# The equality function of an instance of a generic record has no class of its own: its caller stays on the AST path (D1264).
-check_fallbacks recordeqgeneric 'true\nfalse\n' 'a call of a function the code generator does not know'
+# `==` at a type parameter met at an instance of a generic record is the built-in comparison, not an equality function (D1264).
+check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 # A function that returns `Never` and calls of one in a branch (D1114).
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
