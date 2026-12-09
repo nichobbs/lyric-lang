@@ -1,7 +1,6 @@
 //! externstubs_nullable.l - an `@externTarget` function with a nullable reference result lowers from its TIR types (docs/70 phase
 //! 4c part 9, D1163): the wrapper's header, which the AST lowering still supplies, declares the result `object` and the member's
-//! own type is the reference.  The caller stays on the AST path until headers come from TIR (its call result is `object` where the
-//! TIR gives `String`); the program runs the same.
+//! own type is the reference.  The caller narrows the wrapper's `object` result to the `String` the TIR gives (D1273).
 package ExternStubsNullableViaTirMsil
 
 import Std.Core
