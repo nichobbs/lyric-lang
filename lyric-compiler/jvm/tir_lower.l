@@ -5579,35 +5579,56 @@ func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in I
   }
 }
 
-/// Whether `name` is the structural-equality function of a record (`Lyric.Tir.Build.buildRecordEqFn`, D888).
-func isEqFnName(name: in String): Bool {
-  Str.startsWith(name, "__lyric_eq_")
+/// The prefix of the structural-equality function of a record (`Lyric.Tir.Build.buildRecordEqFn`, D888).
+func eqFnPrefix(): String {
+  "__lyric_eq_"
 }
 
-/// The call of the equality function `Pkg::__lyric_eq_Name(Name,Name)`: a static method of the package's class over the record's
-/// class (`Pkg/Name`), answering a `boolean`.
-func eqFnCallee(n: in TirFnName): Option[TirCallee] {
-  val recordName = Str.substring(n.name, 11, n.name.length - 11)
-  val cls = dottedToPath(n.pkg) + "/" + recordName
-  Some(
-    value = TirCallee(
-      owner = dottedToPath(n.pkg),
-      name = n.name,
-      params = [JRef(className = cls), JRef(className = cls)],
-      ret = JBoolean
+/// Whether `name` is the structural-equality function of a record or of an instance of a generic record.
+func isEqFnName(name: in String): Bool {
+  Str.startsWith(name, eqFnPrefix())
+}
+
+/// The class of the record the equality function `name` of package `pkg` compares, when it is a plain record class of the package with
+/// a layout.  `Tir.Mono` also makes equality functions of the instances of a generic record (`__lyric_eq_Box__Int_412`): the AST
+/// lowering has no class of that name (one `Box` class serves every instance), so those answer `None` and keep the fallback.
+func eqFnRecordClass(lookups: in TirLookups, pkg: in String, name: in String): Option[String] {
+  if not isEqFnName(name) {
+    return None
+  }
+  val prefixLen = eqFnPrefix().length
+  val cls = dottedToPath(pkg) + "/" + Str.substring(name, prefixLen, name.length - prefixLen)
+  match lookups.layout(cls) {
+    case Some(_) -> Some(value = cls)
+    case None -> None
+  }
+}
+
+/// The call of the equality function `Pkg::__lyric_eq_Name(Name,Name)` of a record of the unit's own package: a static method of the
+/// package's class over the record's class (`Pkg/Name`), answering a `boolean`.
+func eqFnCallee(lookups: in TirLookups, n: in TirFnName): Option[TirCallee] {
+  match eqFnRecordClass(lookups, n.pkg, n.name) {
+    case None -> None
+    case Some(cls) -> Some(
+      value = TirCallee(
+        owner = dottedToPath(n.pkg),
+        name = n.name,
+        params = [JRef(className = cls), JRef(className = cls)],
+        ret = JBoolean
+      )
     )
-  )
+  }
 }
 
 /// The functions of the unit that only the TIR has (the equality functions of records, `__lyric_eq_<Record>`), lowered from the unit's
-/// TIR under their own names: the code generator's function list is the AST's, which never had them.  A generic one is
-/// instantiated by `Tir.Mono` where it is called; one that does not lower is counted with its reason.
+/// TIR under their own names: the code generator's function list is the AST's, which never had them.  The function of a generic record
+/// and those of its instances are not emitted (`eqFnRecordClass`); one that does not lower is counted with its reason.
 pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFunc] {
   val res: List[LFunc] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and not n.isInstance and isEqFnName(n.name) and f.typeParams.count == 0 and f.params.count == 2 {
+        case Some(n) -> if n.pkg == env.pkg and not n.isInstance and f.typeParams.count == 0 and f.params.count == 2 and isSome(eqFnRecordClass(env.lookups, env.pkg, n.name)) {
           match lowerTirFunction(env, f, n.name) {
             case Err(fb) -> unit.census.fallbacks.add(n.name + ": " + fb.reason)
             case Ok(lf) -> {
@@ -5651,10 +5672,11 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
             }
           }
         }
-        case Some(n) -> if isEqFnName(n.name) and n.arity == 2 and not n.isInstance {
-          // The structural `==` of a record is a function only the TIR has (the AST path compares in place): it is emitted from the
-          // TIR (`tirOnlyFunctions`) as a static method of its package's class, taking and returning what its key says.
-          eqFnCallee(n)
+        case Some(n) -> if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
+          // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
+          // TIR (`tirOnlyFunctions`) as a static method of its package's class.  One of another package's records keeps the fallback,
+          // as nothing here knows that its owner emitted it; one of a generic record's instances has no class (`eqFnRecordClass`).
+          eqFnCallee(c.env.lookups, n)
         } else if n.pkg == c.env.pkg {
           // A function of the unit that the TIR does not declare (a C function bound with `extern func`) is linked by its name.
           if c.env.declared.containsKey(n.name) {
