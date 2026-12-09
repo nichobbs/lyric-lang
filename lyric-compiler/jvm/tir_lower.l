@@ -5579,6 +5579,51 @@ func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in I
   }
 }
 
+/// Whether `name` is the structural-equality function of a record (`Lyric.Tir.Build.buildRecordEqFn`, D888).
+func isEqFnName(name: in String): Bool {
+  Str.startsWith(name, "__lyric_eq_")
+}
+
+/// The call of the equality function `Pkg::__lyric_eq_Name(Name,Name)`: a static method of the package's class over the record's
+/// class (`Pkg/Name`), answering a `boolean`.
+func eqFnCallee(n: in TirFnName): Option[TirCallee] {
+  val recordName = Str.substring(n.name, 11, n.name.length - 11)
+  val cls = dottedToPath(n.pkg) + "/" + recordName
+  Some(
+    value = TirCallee(
+      owner = dottedToPath(n.pkg),
+      name = n.name,
+      params = [JRef(className = cls), JRef(className = cls)],
+      ret = JBoolean
+    )
+  )
+}
+
+/// The functions of the unit that only the TIR has (the equality functions of records, `__lyric_eq_<Record>`), lowered from the unit's
+/// TIR under their own names: the code generator's function list is the AST's, which never had them.  A generic one is
+/// instantiated by `Tir.Mono` where it is called; one that does not lower is counted with its reason.
+pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFunc] {
+  val res: List[LFunc] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == env.pkg and not n.isInstance and isEqFnName(n.name) and f.typeParams.count == 0 and f.params.count == 2 {
+          match lowerTirFunction(env, f, n.name) {
+            case Err(fb) -> unit.census.fallbacks.add(n.name + ": " + fb.reason)
+            case Ok(lf) -> {
+              unit.census.lowered.add(n.name)
+              res.add(lf)
+            }
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
 /// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
 /// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
 /// parameter count must agree with the key's).
@@ -5606,7 +5651,11 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
             }
           }
         }
-        case Some(n) -> if n.pkg == c.env.pkg {
+        case Some(n) -> if isEqFnName(n.name) and n.arity == 2 and not n.isInstance {
+          // The structural `==` of a record is a function only the TIR has (the AST path compares in place): it is emitted from the
+          // TIR (`tirOnlyFunctions`) as a static method of its package's class, taking and returning what its key says.
+          eqFnCallee(n)
+        } else if n.pkg == c.env.pkg {
           // A function of the unit that the TIR does not declare (a C function bound with `extern func`) is linked by its name.
           if c.env.declared.containsKey(n.name) {
             if c.env.overloadedFns.containsKey(n.name) and not c.env.overloadedFns.containsKey(n.name + "/" + toString(n.arity)) {
@@ -5821,14 +5870,18 @@ func placeRefClass(
   fieldName: in String,
   placeTy: in JvmType,
   asObject: in Bool = false,
+  viaAccessor: in Bool = false,
 ): String {
+  // `viaAccessor`: the field is of an opaque type of this package, private behind `$name()` and `$name(v)`, so the reference reads and
+  // writes it through them.
   // `asObject`: the callee's parameter is the erased `Lyric$Ref$L` of a generic (`inout x: T`) while the place holds a primitive, so
   // the reference boxes what it reads and unboxes what it is given, as the AST lowering's adapter class does.
   val iface = if asObject { "Lyric/Lyric$Ref$L" } else { refIfaceOf(placeTy) }
   markHelper(c, iface)
   val shape = toString(accessKind) + "|" + typeDescriptor(oType) + "|" + owner + "|" + fieldName + "|" +
     typeDescriptor(placeTy) +
-    (if asObject { "|erased" } else { "" })
+    (if asObject { "|erased" } else { "" }) +
+    (if viaAccessor { "|opaque" } else { "" })
   match mapGet(c.env.emitted.shapes, shape) {
     case Some(existing) -> return existing
     case None -> ()
@@ -5840,7 +5893,12 @@ func placeRefClass(
   g.add(LAload(slot = 0))
   g.add(LGetfield(owner = cls, name = "$o", t = oType))
   if accessKind == 0 {
-    g.add(LGetfield(owner = owner, name = fieldName, t = placeTy))
+    if viaAccessor {
+      val noGetPs: List[JvmType] = newList()
+      g.add(LInvokevirtual(owner = owner, name = "$" + fieldName, params = noGetPs, ret = placeTy))
+    } else {
+      g.add(LGetfield(owner = owner, name = fieldName, t = placeTy))
+    }
   } else {
     g.add(LIconst(v = 0))
     g.add(arrayLoadInsn(placeTy))
@@ -5872,7 +5930,13 @@ func placeRefClass(
     case _ -> ()
   }
   if accessKind == 0 {
-    st.add(LPutfield(owner = owner, name = fieldName, t = placeTy))
+    if viaAccessor {
+      val setFieldPs: List[JvmType] = newList()
+      setFieldPs.add(placeTy)
+      st.add(LInvokevirtual(owner = owner, name = "$" + fieldName, params = setFieldPs, ret = JVoid))
+    } else {
+      st.add(LPutfield(owner = owner, name = fieldName, t = placeTy))
+    }
   } else {
     st.add(arrayStoreInsn(placeTy))
   }
@@ -5973,7 +6037,11 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
       }
     }
     case PlField(recv, f) -> {
-      val info = match recordOf(c, recv.ty, "an out or inout field place") { case Some(i) -> i; case None -> return }
+      val opq = opaqueOf(c, recv.ty)
+      val info = match opq {
+        case Some(i) -> i
+        case None -> match recordOf(c, recv.ty, "an out or inout field place") { case Some(i) -> i; case None -> return }
+      }
       if info.applied or f.index < 0 or f.index >= info.fields.count {
         fail(c, "an out or inout argument that is a field of a generic or unknown record")
         return
@@ -5983,7 +6051,7 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
         return
       }
       val recvTy = JRef(className = info.cls)
-      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject)
+      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject, isSome(opq))
       // The record is evaluated first: its expression may branch (a checked index), and a branch cannot meet an uninitialised `new`.
       val recvSlot = allocTemp(c, recvTy)
       lowerExpr(c, recv)
