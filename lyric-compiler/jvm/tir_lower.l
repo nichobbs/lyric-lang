@@ -1788,6 +1788,16 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
       emitListToPrimArray(c, el)
       return
     }
+    // A slice of a primitive is an `Object[]` of boxed elements (D991, D1024), and a host `byte[]` / `int[]` is the typed array: the
+    // slice crossing into a host signature is copied into one, and a typed array coming back is boxed into a slice.
+    case (JArray(JRef(cls)), JArray(el)) -> if cls == "java/lang/Object" and isPrimArrayElem(el) {
+      emitUnboxHostArray(c, el)
+      return
+    }
+    case (JArray(el), JArray(JRef(cls))) -> if cls == "java/lang/Object" and isPrimArrayElem(el) {
+      emitBoxHostArray(c, el)
+      return
+    }
     case _ -> ()
   }
   // A reference array where an `Object[]` is wanted: JVM arrays are covariant, so a `String[]` is one.  The other way round (an
@@ -6067,10 +6077,20 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
               None
             } else {
               val at = dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name
-              match c.env.lookups.method(if overloaded { at + "/" + toString(m.arity - 1) } else { at }) {
-                case Some(cl) -> if cl.params.count + 1 == argCount { Some(value = cl) } else { None }
-                case None -> None
+              val first = c.env.lookups.method(if overloaded { at + "/" + toString(m.arity - 1) } else { at })
+              match first {
+                case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
+                case None -> ()
               }
+              // The member of an `impl` of a host interface is written without a `self` parameter (the interface is not Lyric's),
+              // so its key counts the declared parameters only and the registry's `/<count>` is the key's own count (D1301).
+              if overloaded and m.isImpl {
+                match c.env.lookups.method(at + "/" + toString(m.arity)) {
+                  case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
+                  case None -> ()
+                }
+              }
+              None
             }
           }
         }
