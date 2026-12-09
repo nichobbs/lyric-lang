@@ -6040,7 +6040,10 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
       val opq = opaqueOf(c, recv.ty)
       val info = match opq {
         case Some(i) -> i
-        case None -> match recordOf(c, recv.ty, "an out or inout field place") { case Some(i) -> i; case None -> return }
+        case None -> match recordOf(c, recv.ty, "an out or inout field place") {
+          case Some(i) -> i
+          case None -> return
+        }
       }
       if info.applied or f.index < 0 or f.index >= info.fields.count {
         fail(c, "an out or inout argument that is a field of a generic or unknown record")
