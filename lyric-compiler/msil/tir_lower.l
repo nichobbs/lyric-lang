@@ -1426,6 +1426,17 @@ func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(MArray(inner)) -> Some(value = MArray(elemTy = inner))
       // An `array[N, T]` is a `List<T>`: a slice of arrays holds each as the `List` it is.
       case Some(MConcreteList(inner)) -> Some(value = MConcreteList(elemTy = inner))
+      // A closed generic union or record (`Option[Int]`) is a reference like any class.
+      case Some(MGenericInst(code, h, ta)) -> Some(
+        value = MGenericInst(
+          typeRefCode = code,
+          headFqn = h,
+          typeArgs = ta
+        )
+      )
+      case Some(MGenericInstByName(h, ta)) -> Some(
+        value = MGenericInstByName(headFqn = h, typeArgs = ta)
+      )
       case _ -> None
     }
     case _ -> None
@@ -8869,7 +8880,13 @@ pub func lowerTirFunctionAs(
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
       }
     } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
-      return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
+      return Err(
+        error = TirFallback(
+          sym = fn.sym,
+          reason = "a parameter type " + msilTypeKey(mt) + " that differs from the AST lowering's " +
+            msilTypeKey(sig.params[if isMethod { pi - 1 } else { pi }])
+        )
+      )
     }
     c.params.add(p.local.id.id, pi)
     // An `out` or `inout` parameter is a managed pointer to the caller's place (D183): its slot type is the pointer.
