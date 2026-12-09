@@ -427,6 +427,8 @@ grep -q 'RangeViolated: .* must be in UInt range 3000000000 ..= 4000000000' "$wo
   exit 1
 }
 echo "unsignedhigh: bounds above 2^31 compare unsigned"
+# Const patterns `@NAME` compare the scrutinee with the named `val` (D1268).
+check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
 # Operators and compound assignments on inline range types lower from TIR (D1267).
 check_fixture rangeops "4 of 4" '9\ntrue\n2\n'
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
