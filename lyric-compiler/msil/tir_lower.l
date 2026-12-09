@@ -3412,7 +3412,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
         lowerExprAhead(c, v, ai)
         if ai >= skip {
           match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if not slotTyAgrees(c.env, cl.params[ai - skip], mt) {
+            case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
             }
             case None -> fail(c, "an argument of type " + showTy(c, v.ty))
@@ -5765,7 +5765,16 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
       // The alternatives of an or-pattern bind the same locals: the second alternative stores into the slot the first declared.
       val ix = match mapGet(c.localIx, decl.id.id) {
-        case Some(prev) -> prev
+        case Some(prev) -> {
+          match mapGet(c.slotTys, decl.id.id) {
+            case Some(st) -> if st != t {
+              fail(c, "an or-pattern whose alternatives bind a local at different types")
+              return
+            }
+            case None -> ()
+          }
+          prev
+        }
         case None -> declareLocal(c, decl.id, t)
       }
       emit(c, MLdloc(slot = slot))
@@ -7013,14 +7022,21 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
 /// Whether a value of type `got` is a value of the field, parameter or result type `slot` the AST lowering registered: the same type, or the host class an
 /// `extern type` alias names, which the registry records as the alias's placeholder class and the emitted signature names as the host
 /// class (D1258).
+/// A `List` or `Map` passed to a parameter the callee registered as erased `object` is the same reference (an argument, not a result: an
+/// `object` result the checker types as a `List` is narrowed with a `castclass`).
+func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
+  match (param, got) {
+    case (MObject, MConcreteList(_)) -> true
+    case (MObject, MConcreteMap(_, _)) -> true
+    case _ -> false
+  }
+}
+
 func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
   if slot == got {
     return true
   }
   match (slot, got) {
-    // A `List` or `Map` passed to an erased generic parameter is the same reference.
-    case (MObject, MConcreteList(_)) -> true
-    case (MObject, MConcreteMap(_, _)) -> true
     case (MClass(cn), MClassRef(_, fqn)) -> {
       var cut = cn.length
       while cut > 0 and Str.substring(cn, cut - 1, 1) != "." {
