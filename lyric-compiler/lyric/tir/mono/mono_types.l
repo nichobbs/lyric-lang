@@ -162,7 +162,7 @@ record MCtx {
   showRequests: List[ShowRequest] = newList()
   /// The provider of a generic function's carried body (docs/70 §9.4): asked for a generic callee the bundle has no
   /// declaration of, it answers with the body its package's interface carries.  At most one.
-  carried: List[(SymbolId) -> Option[CarriedBody]] = newList()
+  carried: List[(SymbolId, String) -> Option[CarriedBody]] = newList()
   /// The generics the provider has no body for, by symbol id: it is asked once.
   carriedMissing: Map[Int, Bool] = newMap()
   /// The package of each function of the bundle, by symbol id.
@@ -719,7 +719,8 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
     return None
   }
   val provide = c.carried[0]
-  match provide(sym) {
+  val consumer = match mapGet(c.fnPkg, c.cur[0]) { case Some(p) -> p; case None -> "" }
+  match provide(sym, consumer) {
     case Some(b) -> {
       c.decls.add(sym.id, b.fn)
       match mapGet(c.fnPkg, c.cur[0]) {
