@@ -3800,7 +3800,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       match iop {
         case None -> uncoveredExpr(env, e, "a reference prefix")
         case Some(o) -> match buildExpr(env, operand) {
-          case Some(t0) -> if isPrimTy(t0.ty) {
+          case Some(t0) -> if isPrimTy(t0.ty) or (isRefinedTy(t0.ty) and isPrimTy(underlyingOfRefined(t0.ty))) {
             // `val n: Float = -0.1`: the checker types the negation as `Float` and the unsuffixed literal under
             // it as `Double`, so the literal takes the type of the negation it is the operand of.
             val neg = (match o { case IoNeg -> true; case _ -> false }) and isRefinedTy(t0.ty)
@@ -3861,7 +3861,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               )
             )
             case None -> match intrinsicOfBinop(op) {
-              case Some(iop) -> if isPrimTy(lt.ty) {
+              case Some(iop) -> if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
                 val two: List[TExpr] = newList()
                 // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
                 // in the range until it is checked into one, where it is assigned, returned or passed (D1281).
