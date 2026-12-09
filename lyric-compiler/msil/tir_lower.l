@@ -920,8 +920,6 @@ record LamState {
   cells: Map[Int, String]
   /// In the body of a lambda whose result is not `Unit`: the type of the value, which is boxed where the body returns.
   boxRet: List[MsilType]
-  /// The name of each `var` declared in this body by local id, for the subject of a range violation at an assignment to it (D1309).
-  names: Map[Int, String] = newMap()
 }
 
 func lamStateFor(body: in TExpr): LamState {
@@ -977,14 +975,9 @@ func refinedHazard(fn: in TFnDecl): Option[String] {
   val w = newWalker(
     { e: TExpr ->
       match e.kind {
-        case XAssign(place, op, _) -> match place.ty {
+        case XAssign(place, _, _) -> match place.ty {
           case TRefined(_, _, _, _) -> {
-            // A plain assignment to a local `var` is checked where it is lowered (its `CvRangeCheck`, D1309); a field, an element
-            // or a compound assignment is not.
-            match place.kind {
-              case PlLocal(_) -> match op { case AkSet -> (); case _ -> found.add(true) }
-              case _ -> found.add(true)
-            }
+            found.add(true)
             None
           }
           case _ -> None
@@ -1359,33 +1352,6 @@ func genericUnionTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
 }
 
 /// The MSIL type of an instance of a generic record of the build, when the symbol is one and every argument has an MSIL type.
-func isUnitTy(t: in Ty): Bool {
-  match t {
-    case TPrim(TPUnit) -> true
-    case _ -> false
-  }
-}
-
-/// Whether the callee registered a parameter of this MSIL type for a `Unit` one: the AST lowering types it `Unit` in its tables
-/// and emits it as an `object` (`void` has no signature encoding).
-func isUnitParamTy(t: in MsilType): Bool {
-  match t {
-    case MVoid -> true
-    case MObject -> true
-    case _ -> false
-  }
-}
-
-/// The MSIL type of a parameter: as `msilTyOf`, except that a `Unit` parameter is an `object` that holds null, as the AST lowering
-/// has it (D271, D1311).  A read of the parameter is a `Unit` expression and makes no value; an argument for it is evaluated and
-/// followed by a null.
-pub func paramMsilTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
-  match t {
-    case TPrim(TPUnit) -> Some(value = MObject)
-    case _ -> msilTyOf(env, t)
-  }
-}
-
 /// A closed use of a generic interface of the unit (`Holder[Int]`): the CLR interface instantiated by name (D1299).
 func genericIfaceTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
   match mapGet(env.genericIfaces, sym.id) {
@@ -3712,15 +3678,12 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   for a in args {
     match a {
       case TArgIn(v) -> {
-        // A `Unit` argument is evaluated for its effects and passed as the null the callee's `object` parameter holds (D1311).
-        val unitArg = match v.ty { case TPrim(TPUnit) -> true; case _ -> false }
-        if unitArg and (ai < skip or not isUnitParamTy(cl.params[ai - skip])) {
-          fail(c, "a Unit argument")
+        match v.ty {
+          case TPrim(TPUnit) -> fail(c, "a Unit argument")
+          case _ -> ()
         }
         lowerExprAhead(c, v, ai)
-        if unitArg {
-          emit(c, MLdNull)
-        } else if ai >= skip {
+        if ai >= skip {
           match msilTyOf(c.env, v.ty) {
             case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
@@ -4999,16 +4962,6 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
       case _ -> fail(c, "a nullable of " + showTy(c, inner.ty))
     }
-    // An operand that never yields (a call that never returns, `panic`, a `return`) used where the language wants a value of a type
-    // (D1310): it ends the path, so no value is made.  Making a dummy value of the target type gave a join point an operand it
-    // never receives; every position that consumes a value already treats a dead path as one.
-    case CvFromNever -> {
-      lowerExpr(c, inner)
-      if not isDead(c) {
-        emit(c, MLdNull)
-        emit(c, MThrow)
-      }
-    }
     case CvUpcast(_) -> {
       match msilTyOf(c.env, inner.ty) {
         case Some(MClass(_)) -> lowerExpr(c, inner)
@@ -6102,17 +6055,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       requireSameTy(c, value.ty, place.ty, "an assignment")
       match op {
         case AkSet -> {
-          // A value assigned to a variable of a range type is checked, naming the variable (D1309).
-          match mapGet(c.lam.names, id.id) {
-            case Some(n) -> lowerExprChecked(c, value, n)
-            case None -> match place.ty {
-              case TRefined(_, _, _, _) -> {
-                fail(c, "an assignment to a refined variable declared outside the body being lowered")
-                return
-              }
-              case _ -> lowerExpr(c, value)
-            }
-          }
+          lowerExpr(c, value)
           if isDead(c) {
             return
           }
@@ -7203,7 +7146,6 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
         case _ -> ()
       }
-      c.lam.names.add(decl.id.id, decl.name)
       match init {
         case Some(i) -> {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
@@ -9051,7 +8993,8 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
     return "a generic function"
   }
   for p in f.params {
-    match paramMsilTy(env, p.local.ty) {
+    match msilTyOf(env, p.local.ty) {
+      case Some(MVoid) -> return "a Unit parameter"
       case Some(_) -> ()
       case None -> return "a parameter of type " + showTyEnv(env, p.local.ty)
     }
@@ -9141,16 +9084,20 @@ pub func lowerTirFunctionAs(
     if byref and isMethod and pi == 0 {
       return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout receiver"))
     }
-    val mt = match paramMsilTy(env, p.local.ty) {
+    val mt = match msilTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
+    }
+    match mt {
+      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
+      case _ -> ()
     }
     if isMethod and pi == 0 {
       match mt {
         case MClass(_) -> ()
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
       }
-    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) and not (isUnitTy(p.local.ty) and sig.params[if isMethod { pi - 1 } else { pi }] == MVoid) {
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
       return Err(
         error = TirFallback(
           sym = fn.sym,

@@ -28,16 +28,9 @@ func negate(): Int {
   d
 }
 
-func setTo(n: in Int): Int {
-  var c: Int range 0 ..= 3 = 0
-  c = n
-  c
-}
-
 func main(): Unit {
   Console.println(toString(countTo(3)))
   Console.println(toString(widen(10)))
   Console.println(toString(negate()))
-  Console.println(toString(setTo(2)))
   Console.println(toString(countTo(4)))
 }
