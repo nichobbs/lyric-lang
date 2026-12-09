@@ -5633,6 +5633,22 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case _ -> ()
   }
+  // `==` and `!=` of two values of a distinct type over `Byte` compare the unsigned values they wrap: `$value()` may leave the signed JVM
+  // `byte`, so each is masked (the checker allows no ordering on a distinct type, T0033).  Its arithmetic keeps the AST path.
+  if compare {
+    match distinctByteRep(c, vals[0].ty) {
+      case Some(d) -> if tyEq(vals[0].ty, vals[1].ty) {
+        for v in vals {
+          lowerExpr(c, v)
+          emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+          maskUnsignedByte(c)
+        }
+        lowerCompare(c, TPInt, op)
+        return
+      }
+      case None -> ()
+    }
+  }
   // An operator on two values of one distinct type works on the values it wraps; a derived result is wrapped again through the type's `from`,
   // which checks the range (language reference section 2.3, D1252).
   match distinctOperand(c, vals[0].ty) {
@@ -5767,6 +5783,21 @@ func compoundOperator(op: in AssignKind): IntrinsicOp {
     case AkDiv -> IoDiv
     case AkMod -> IoMod
     case AkSet -> panic("Jvm.TirLower: a plain assignment is not a compound operator")
+  }
+}
+
+/// The wrapper of the distinct type `t` when it is declared over `Byte`.
+func distinctByteRep(c: in LCtx, t: in Ty): Option[DistinctRep] {
+  match t {
+    case TNamed(sym, args) -> if args.count == 0 {
+      match distinctRepOf(c.env, sym) {
+        case Some(d) -> match scalarRepresentation(d.underTy) { case TPrim(TPByte) -> Some(value = d); case _ -> None }
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
   }
 }
 
