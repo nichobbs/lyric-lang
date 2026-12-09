@@ -249,7 +249,7 @@ check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
 # reads of static host constants and fields (D1140).
 check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
 # await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
-check_fallbacks asyncifaces 'msaved\nm4,m5\nexit 0\n' 'an async function'
+check_fixture asyncifaces "4 of 4" 'msaved\nm4,m5\nexit 0\n'
 # operators on Byte (D1143).
 check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
 # `for` over a host collection (the IEnumerable protocol with disposal), with break, continue and return (D1146); the `@externTarget` stubs lower from their TIR types (D1163).
@@ -378,6 +378,8 @@ check_fixture string_list_builtins "5 of 5" 'false 1 true\n0 2 -1\nexit 0\n'
 # A `func(): Never` value is an `Action` and a call through it ends the path; a refined `Int` read as its base lowers from TIR (D1253).
 check_fixture never_refined "4 of 4" '7\n7\nexit 134\n'
 # A value checked against an inline `Int` range lowers from TIR; a violation panics with the AST path's text (D1254).
-check_fixture range_check "3 of 3" '8080\n10\nexit 134\n'
+check_fixture range_check "4 of 4" 'false\n8080\n10\nexit 134\n'
+# Function values through erased positions (a `List` of them, an `Option` of one, a function over functions, a slice a function value returns) (D1273).
+check_fixture erased_funcs "5 of 5" '3\n5\n-1\n18\n3\nexit 0\n'
 # A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
 check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'

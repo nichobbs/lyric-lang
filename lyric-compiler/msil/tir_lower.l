@@ -4306,6 +4306,7 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// panics with `RangeViolated: <subject> must be in <range>`, the AST path's text.  The subject is the one the statement gives
 /// (`known`) or the checker recorded for the value's span; a check with neither stays on the AST path, as does a refined `Long` or
 /// `Double` (its bounds are not recorded on the node).  A literal in range needs no check (out of range it is T0015).
+/// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
 func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive) -> {

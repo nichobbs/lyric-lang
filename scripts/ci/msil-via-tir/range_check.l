@@ -15,7 +15,14 @@ func below(n: in Int): Int {
   p + 1
 }
 
+// A comparison with a literal outside the range tests the bound and checks no operand (the AST path's behaviour).
+func belowRange(n: in Int): Bool {
+  val p: Int range 1 ..= 9 = n
+  p <= 0
+}
+
 func main(): Unit {
+  Console.println(toString(belowRange(5)))
   Console.println(toString(clampPort(8080)))
   Console.println(toString(below(9)))
   Console.println(toString(clampPort(0)))
