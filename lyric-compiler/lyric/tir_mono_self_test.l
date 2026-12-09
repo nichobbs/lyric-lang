@@ -826,7 +826,7 @@ test "functions-only: a member of a generic record stays one generic member (D94
 
 test "functions-only: a generic method of a non-generic impl or record stays one generic member (D1283)" {
   val m = monoOfWith(
-    "package App\ninterface Mapper {\n  func apply[T](self: in Self, x: in T): T\n}\nrecord Id {\n  n: Int\n  func pick[T](self: in Id, x: in T): T { x }\n}\nimpl Mapper for Id {\n  func apply[T](self: in Id, x: in T): T { x }\n}\nfunc free[T](x: in T): T { x }\nfunc use(i: in Id): Int { i.pick(5) + free(1) }\n",
+    "package App\ninterface Mapper {\n  func apply[T](self: in Self, x: in T): T\n}\nrecord Id {\n  n: Int\n  func pick[T](self: in Id, x: in T): T { x }\n}\nimpl Mapper for Id {\n  func apply[T](self: in Id, x: in T): T { x }\n}\nfunc free[T](x: in T): T { x }\nfunc useIt(i: in Id): Int { i.pick(5) + free(1) }\n",
     true
   )
   assertEqualInt(m.diagnostics, 0, "the source checks")
