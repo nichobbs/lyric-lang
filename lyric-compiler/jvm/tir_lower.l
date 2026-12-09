@@ -169,6 +169,9 @@ pub record TirLowerEnv {
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
   /// function bound with `extern func`), and the code generator's registry knows it by name.
   declared: Map[String, Bool] = newMap()
+  /// The short names (`TirFnName.name`) more than one instance of the unit answers to: an AST copy under such a name is one of
+  /// them only, so a call is not linked to the copy by that name (D1257).
+  sharedInstanceNames: Map[String, Bool] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -833,6 +836,28 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   for nm in mapKeys(counts) {
     declared.add(nm, true)
   }
+  val instanceCounts: Map[String, Int] = newMap()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.isInstance {
+          match mapGet(instanceCounts, n.name) {
+            case Some(k) -> instanceCounts.add(n.name, k + 1)
+            case None -> instanceCounts.add(n.name, 1)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  val sharedInstanceNames: Map[String, Bool] = newMap()
+  for nm in mapKeys(instanceCounts) {
+    match mapGet(instanceCounts, nm) {
+      case Some(k) -> if k > 1 { sharedInstanceNames.add(nm, true) }
+      case None -> ()
+    }
+  }
   val fullCounts: Map[String, Int] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -933,7 +958,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     dupMethods = dup,
     generators = generatorsOf(unit),
     rangeSubjects = unit.rangeSubjects,
-    declared = declared
+    declared = declared,
+    sharedInstanceNames = sharedInstanceNames
   )
 }
 
@@ -5359,14 +5385,19 @@ func calleeByNameAt(c: in LCtx, plain: in String, argCount: in Int): Option[TirC
 
 /// A function of the unit's own package under `n.name` or, for an instance at a type of another package, `n.altName`.
 func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in Int): Option[TirCallee] {
-  val first = match c.env.lookups.callee(prefix + n.name) {
-    case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-    case None -> None
+  val shared = n.isInstance and c.env.sharedInstanceNames.containsKey(n.name)
+  val first = if shared {
+    None
+  } else {
+    match c.env.lookups.callee(prefix + n.name) {
+      case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
+      case None -> None
+    }
   }
   match first {
     case Some(cl) -> Some(value = cl)
     case None -> {
-      val alt: Option[TirCallee] = if n.altName != n.name {
+      val alt: Option[TirCallee] = if n.altName != n.name and not shared {
         match c.env.lookups.callee(prefix + n.altName) {
           case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
           case None -> None
@@ -5432,6 +5463,11 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
           val ownCopy = if n.isInstance { calleeByName(c, dottedToPath(c.env.pkg) + "/", n, argCount) } else { None }
           if isSome(ownCopy) {
             return ownCopy
+          }
+          // Several instances answer to this short name and the AST has one copy under it, which may be another's: only the whole-path
+          // spelling is this instance's own (D1257).
+          if n.isInstance and c.env.sharedInstanceNames.containsKey(n.name) {
+            return if n.fullName != n.name { calleeByNameAt(c, prefix + n.fullName, argCount) } else { None }
           }
           val byName = calleeByNameAt(c, prefix + n.name, argCount)
           match byName {
