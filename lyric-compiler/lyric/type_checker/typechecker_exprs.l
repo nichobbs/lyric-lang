@@ -7689,8 +7689,10 @@ func typeExprForUserType(
         return None
       }
       // A call's type argument names a specialisation, which must not be shared by two types of one
-      // short name: it is spelled by its whole package path (#9879).
-      if (not bareOk and origin != symTableScopePkg(tbl)) or (whole and origin.length > 0 and not isExtern) {
+      // short name: a type of another package is spelled by its whole package path whether or not its bare
+      // name is in scope (#9879).  A type of the call's own package keeps its bare name: the path of a
+      // package-private type cannot be written to refer to it, and the copy lives in that package.
+      if origin != symTableScopePkg(tbl) and (not bareOk or (whole and origin.length > 0 and not isExtern)) {
         val pkgSegs = dottedSegsTc(origin)
         var k = 0
         while k < pkgSegs.count {
