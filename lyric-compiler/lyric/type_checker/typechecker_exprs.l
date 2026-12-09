@@ -7564,20 +7564,20 @@ func refTypePath(segs: in List[String], sp: in Span): ModulePath {
 // the annotation names the same type in the calling package; `None` for a
 // type with no source spelling here (a type variable, `Self`, an error).
 func typeExprForRef(tbl: in SymbolTable, t: in Type, sp: in Span): Option[TypeExpr] {
-  typeExprForRefV(tbl, t, sp, false)
+  typeExprForRefV(tbl, t, sp, false, false)
 }
 
 func typeExprsForRef(tbl: in SymbolTable, ts: in List[Type], sp: in Span): Option[List[TypeExpr]] {
-  typeExprsForRefV(tbl, ts, sp, false)
+  typeExprsForRefV(tbl, ts, sp, false, false)
 }
 
 /// `typeExprForRef` that spells a type variable by its name, for the array
 /// lowering's copy and fill intrinsics inside a generic body (D167).
 func typeExprForRefWithVars(tbl: in SymbolTable, t: in Type, sp: in Span): Option[TypeExpr] {
-  typeExprForRefV(tbl, t, sp, true)
+  typeExprForRefV(tbl, t, sp, true, false)
 }
 
-func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool): Option[TypeExpr] {
+func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool, whole: in Bool): Option[TypeExpr] {
   match t {
     case TyPrim(pt) -> match pt {
       case PtUnit -> Some(value = TypeExpr(kind = TUnit, span = sp))
@@ -7588,17 +7588,17 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
         Some(value = TypeExpr(kind = TRef(path = refTypePath(segs, sp)), span = sp))
       }
     }
-    case TyRefined(u, _, _, _, _) -> typeExprForRefV(tbl, u, sp, vars)
-    case TyNullable(inner) -> match typeExprForRefV(tbl, inner, sp, vars) {
+    case TyRefined(u, _, _, _, _) -> typeExprForRefV(tbl, u, sp, vars, whole)
+    case TyNullable(inner) -> match typeExprForRefV(tbl, inner, sp, vars, whole) {
       case Some(te) -> Some(value = TypeExpr(kind = TNullable(inner = te), span = sp))
       case None -> None
     }
-    case TySlice(e) -> match typeExprForRefV(tbl, e, sp, vars) {
+    case TySlice(e) -> match typeExprForRefV(tbl, e, sp, vars, whole) {
       case Some(te) -> Some(value = TypeExpr(kind = TSlice(element = te), span = sp))
       case None -> None
     }
     case TyArray(sz, e, sv) -> match sz {
-      case Some(n) -> match typeExprForRefV(tbl, e, sp, vars) {
+      case Some(n) -> match typeExprForRefV(tbl, e, sp, vars, whole) {
         case Some(te) -> {
           val lenLit = mkExpr(ELiteral(lit = LInt(value = n.toLong(), suffix = I32, raw = "")), sp)
           Some(value = TypeExpr(kind = TArray(size = TAValue(expr = lenLit), element = te), span = sp))
@@ -7608,7 +7608,7 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
       // A length that is a value generic parameter is spelled by its name;
       // each specialisation substitutes the bound length (D169).
       case None -> if hasSizeVar(sv) {
-        match typeExprForRefV(tbl, e, sp, vars) {
+        match typeExprForRefV(tbl, e, sp, vars, whole) {
           case Some(te) -> {
             val nsegs: List[String] = newList()
             nsegs.add(sizeVarName(sv))
@@ -7621,15 +7621,15 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
         None
       }
     }
-    case TyTuple(elems) -> match typeExprsForRefV(tbl, elems, sp, vars) {
+    case TyTuple(elems) -> match typeExprsForRefV(tbl, elems, sp, vars, whole) {
       case Some(tes) -> Some(value = TypeExpr(kind = TTuple(types = tes), span = sp))
       case None -> None
     }
     case TyFunction(ps, r, isAsync) -> if isAsync {
       None
     } else {
-      match typeExprsForRefV(tbl, ps, sp, vars) {
-        case Some(ptes) -> match typeExprForRefV(tbl, r, sp, vars) {
+      match typeExprsForRefV(tbl, ps, sp, vars, whole) {
+        case Some(ptes) -> match typeExprForRefV(tbl, r, sp, vars, whole) {
           case Some(rte) -> Some(
             value = TypeExpr(
               kind = TFunction(parameters = ptes, retTy = rte),
@@ -7642,7 +7642,7 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
       }
     }
     case TyUser(tid, nm, args) -> if symbolIdEq(tid, builtinBufferTypeId()) and args.count == 1 {
-      match typeExprForRefV(tbl, args[0], sp, vars) {
+      match typeExprForRefV(tbl, args[0], sp, vars, whole) {
         case Some(ate) -> {
           val bsegs: List[String] = newList()
           bsegs.add("buffer")
@@ -7653,7 +7653,7 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
         case None -> None
       }
     } else {
-      typeExprForUserType(tbl, tid, args, sp, vars)
+      typeExprForUserType(tbl, tid, args, sp, vars, whole)
     }
     case TyParam(nm, _) -> if vars {
       val vsegs: List[String] = newList()
@@ -7667,7 +7667,7 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
 }
 
 func typeExprForUserType(
-  tbl: in SymbolTable, tid: in SymbolId, args: in List[Type], sp: in Span, vars: in Bool
+  tbl: in SymbolTable, tid: in SymbolId, args: in List[Type], sp: in Span, vars: in Bool, whole: in Bool
 ): Option[TypeExpr] {
   match symTableTypeSymbolOf(tbl, tid) {
     case Some(sym) -> {
@@ -7688,7 +7688,11 @@ func typeExprForUserType(
       if not bareOk and (origin.length == 0 or isExtern) {
         return None
       }
-      if not bareOk and origin != symTableScopePkg(tbl) {
+      // A call's type argument names a specialisation, which must not be shared by two types of one
+      // short name: a type of another package is spelled by its whole package path whether or not its bare
+      // name is in scope (#9879).  A type of the call's own package keeps its bare name: the path of a
+      // package-private type cannot be written to refer to it, and the copy lives in that package.
+      if origin != symTableScopePkg(tbl) and (not bareOk or (whole and origin.length > 0 and not isExtern)) {
         val pkgSegs = dottedSegsTc(origin)
         var k = 0
         while k < pkgSegs.count {
@@ -7707,7 +7711,7 @@ func typeExprForUserType(
             case TyLen(n) -> targs.add(
               TAValue(expr = mkExpr(ELiteral(lit = LInt(value = n.toLong(), suffix = I32, raw = "")), sp))
             )
-            case _ -> match typeExprForRefV(tbl, a, sp, vars) {
+            case _ -> match typeExprForRefV(tbl, a, sp, vars, whole) {
               case Some(ate) -> targs.add(TAType(ty = ate))
               case None -> return None
             }
@@ -7720,11 +7724,11 @@ func typeExprForUserType(
   }
 }
 
-func typeExprsForRefV(tbl: in SymbolTable, ts: in List[Type], sp: in Span, vars: in Bool): Option[List[TypeExpr]] {
+func typeExprsForRefV(tbl: in SymbolTable, ts: in List[Type], sp: in Span, vars: in Bool, whole: in Bool): Option[List[TypeExpr]] {
   val acc: List[TypeExpr] = newList()
   var i = 0
   while i < ts.count {
-    match typeExprForRefV(tbl, ts[i], sp, vars) {
+    match typeExprForRefV(tbl, ts[i], sp, vars, whole) {
       case Some(te) -> acc.add(te)
       case None -> return None
     }
@@ -19708,7 +19712,7 @@ func recordGenericTypeArgsSite(
       }
     }
   }
-  match typeExprsForRefV(tbl, targs, sp, mentionsVars) {
+  match typeExprsForRefV(tbl, targs, sp, mentionsVars, true) {
     case Some(tes) -> {
       val key = recordCopySiteKey(sp)
       val renderedArgs: List[String] = newList()
