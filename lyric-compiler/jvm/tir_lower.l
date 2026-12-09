@@ -169,6 +169,10 @@ pub record TirLowerEnv {
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
   /// function bound with `extern func`), and the code generator's registry knows it by name.
   declared: Map[String, Bool] = newMap()
+  /// The functions of the unit that share a name: `name` for each name two declare, `name/<parameter count>` for each pair of the
+  /// same count.  The registry keeps one signature per name and one per `name@<count>`, so an overload is linked by its count unless
+  /// another has the same.
+  overloadedFns: Map[String, Bool] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -330,6 +334,15 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if Str.startsWith(ty, mapHead) and Str.endsWith(ty, "]") {
     return astTypeKey("Map[" + Str.substring(ty, mapHead.length), qualified)
   }
+  // The checker's built-in `Task[T]` handle (symbol -1) is spelled `#-1[T]` in a DefPath key; `Lyric.Mono` names it `Task_<T>`.
+  if Str.startsWith(ty, "#-1[") and Str.endsWith(ty, "]") {
+    return astTypeKey("Task[" + Str.substring(ty, 4), qualified)
+  }
+  // A function type, `func(in A, in B):R`, is `Fn_<A>_<B>_<R>` in `Lyric.Mono`'s `typeExprKey` (no `_` between an empty parameter list and the
+  // result's separator is dropped: `Fn__R`).
+  if Str.startsWith(ty, "func(") {
+    return astFuncKey(ty, qualified)
+  }
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
   }
@@ -390,6 +403,39 @@ func astArrayKey(inner: in String, qualified: in Bool = false): Option[String] {
   match astTypeKey(parts[1], qualified) {
     case Some(k) -> Some(value = "ArrV" + parts[0] + "_" + k)
     case None -> None
+  }
+}
+
+/// The instance-name key of a function type written `func(in A, in B):R`.
+func astFuncKey(ty: in String, qualified: in Bool): Option[String] {
+  val close = closingParen(ty, 4)
+  if close < 0 or not Str.startsWith(Str.substring(ty, close), "):") {
+    return None
+  }
+  val params = Str.substring(ty, 5, close - 5)
+  val ret = Str.substring(ty, close + 2)
+  var acc = ""
+  if params.length > 0 {
+    var first = true
+    for part in splitTopLevel(params) {
+      var p = Str.trim(part)
+      for mode in ["inout ", "out ", "in "] {
+        if Str.startsWith(p, mode) {
+          p = Str.substring(p, mode.length)
+        }
+      }
+      match astTypeKey(p, qualified) {
+        case None -> return None
+        case Some(k) -> {
+          acc = if first { k } else { acc + "_" + k }
+          first = false
+        }
+      }
+    }
+  }
+  match astTypeKey(ret, qualified) {
+    case None -> None
+    case Some(r) -> Some(value = "Fn_" + acc + "_" + r)
   }
 }
 
@@ -501,6 +547,24 @@ func parenOutsideBrackets(s: in String): Option[Int] {
   None
 }
 
+/// Whether `s` has a `::` that is not inside `[...]`: the key of a member of a generic type (`Box[T]::$impl(Named)::label()`) writes the
+/// type's parameters before the separator, a type argument that is a qualified name (`f[Pkg::Rec]`) has one inside.
+func hasPathSeparatorOutsideBrackets(s: in String): Bool {
+  var depth = 0
+  var i = 0
+  while i + 1 < s.length {
+    if s[i] == '[' {
+      depth = depth + 1
+    } else if s[i] == ']' {
+      depth = depth - 1
+    } else if depth == 0 and s[i] == ':' and s[i + 1] == ':' {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
 /// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
 /// type's body (an instance method of its class, lowered by a different path of the AST lowering), an `impl` member or
 /// anything else.
@@ -514,7 +578,7 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
         case Some(open) -> {
           val head = Str.substring(rest, 0, open)
           val base = match Str.indexOf(head, "[") { case Some(b) -> Str.substring(head, 0, b); case None -> head }
-          if Str.contains(base, "::") or not Str.endsWith(rest, ")") {
+          if Str.contains(base, "::") or not Str.endsWith(rest, ")") or hasPathSeparatorOutsideBrackets(head) {
             return None
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)
@@ -545,6 +609,23 @@ pub record TirMethodName {
 }
 
 /// The index of the `)` that closes the `(` at `open` in `s`, or -1.
+func closingBracket(s: in String, open: in Int): Int {
+  var depth = 0
+  var i = open
+  while i < s.length {
+    if s[i] == '[' {
+      depth = depth + 1
+    } else if s[i] == ']' {
+      depth = depth - 1
+      if depth == 0 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+
 func closingParen(s: in String, open: in Int): Int {
   var depth = 0
   var i = open
@@ -569,13 +650,26 @@ pub func tirMethodKey(key: in String): Option[TirMethodName] {
     case Some(sep) -> {
       val pkg = Str.substring(key, 0, sep)
       val rest = Str.substring(key, sep + 2)
-      match Str.indexOf(rest, "::$impl(") {
+      match Str.indexOf(rest, "::$impl") {
         case Some(ix) -> {
-          val owner = Str.substring(rest, 0, ix)
+          // The type of an `impl` of a generic type is written with its parameters (`Box[T]::$impl(Named)`), and an `impl` can have
+          // arguments of its own (`Label::$impl[Int](Echo)`); the class the member belongs to is the type's name.
+          val ownerKey = Str.substring(rest, 0, ix)
+          val owner = match Str.indexOf(ownerKey, "[") { case Some(b) -> Str.substring(ownerKey, 0, b); case None -> ownerKey }
           if Str.contains(owner, "::") {
             return None
           }
-          val open = ix + 7
+          var open = ix + 7
+          if open < rest.length and rest[open] == '[' {
+            val cb = closingBracket(rest, open)
+            if cb < 0 {
+              return None
+            }
+            open = cb + 1
+          }
+          if open >= rest.length or rest[open] != '(' {
+            return None
+          }
           val close = closingParen(rest, open)
           if close < 0 {
             return None
@@ -664,6 +758,30 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   for nm in mapKeys(counts) {
     declared.add(nm, true)
   }
+  val overloadedFns: Map[String, Bool] = newMap()
+  val arities: Map[String, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == unitPkg {
+          match mapGet(counts, n.name) {
+            case Some(k) -> if k > 1 {
+              overloadedFns.add(n.name, true)
+              val ak = n.name + "/" + toString(n.arity)
+              if arities.containsKey(ak) {
+                overloadedFns.add(ak, true)
+              } else {
+                arities.add(ak, true)
+              }
+            }
+            case None -> ()
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   val callees: Map[Int, TirCallee] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
@@ -726,6 +844,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     cases = unionCasesOf(unit),
     lookups = lookups,
     dupMethods = dup,
+    overloadedFns = overloadedFns,
     generators = generatorsOf(unit),
     rangeSubjects = unit.rangeSubjects,
     declared = declared
@@ -1035,13 +1154,6 @@ func distinctRepOf(env: in TirLowerEnv, sym: in SymbolId): Option[DistinctRep] {
         return None
       }
       val underTy = match en.ty { case Some(u) -> u; case None -> return None }
-      // A `UInt` or `ULong`-backed type keeps the AST path: its conversion methods project the bit pattern, where the builder spells them as the
-      // checked builtins of the unsigned type (`unsigned_literal_max_self_test.l`), and its bounds compare unsigned.
-      match scalarRepresentation(underTy) {
-        case TPrim(TPUInt) -> return None
-        case TPrim(TPULong) -> return None
-        case _ -> ()
-      }
       val under = match jvmTyOf(env, underTy) { case Some(t) -> t; case None -> return None }
       match keyOfSym(env, sym) {
         case None -> None
@@ -1214,16 +1326,24 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     return Some(value = listJvm())
   }
   match t {
+    case TNamed(sym, args) -> match valueClassOf(env, sym, args) {
+      case Some(vcls) -> return Some(value = JRef(className = vcls))
+      case None -> ()
+    }
+    case _ -> ()
+  }
+  match t {
     // D1022: a type parameter is the `Object` every generic signature erases it to (never the `Self` of an interface).
     case TParam(_, index) -> if index >= 0 { Some(value = objectJvm()) } else { None }
     case TNamed(sym, args) -> match recordClassOf(env, sym) {
-      case Some(cls) -> if args.count == 0 {
+      // A record over value parameters alone (`Ints[3]`) is its one class: only a type argument erases it to `Object`.
+      case Some(cls) -> if args.count == 0 or (onlyLenArgs(args) and isDeclaredRecord(env, sym)) {
         Some(value = JRef(className = cls))
       } else {
         Some(value = objectJvm())
       }
       case None -> match unionBaseOf(env, sym) {
-        case Some(base) -> if args.count == 0 {
+        case Some(base) -> if onlyLenArgs(args) {
           Some(value = JRef(className = base))
         } else {
           Some(value = objectJvm())
@@ -1236,7 +1356,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
             } else {
               Some(value = objectJvm())
             }
-            case None -> if args.count == 0 {
+            case None -> if onlyLenArgs(args) {
               match opaqueClassOf(env, sym) {
                 case Some(cls) -> Some(value = JRef(className = cls))
                 case None -> match distinctRepOf(env, sym) {
@@ -1245,7 +1365,11 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
                 }
               }
             } else {
-              None
+              // A generic opaque type applied to arguments is an `Object` in a descriptor, as a generic record is.
+              match opaqueClassOf(env, sym) {
+                case Some(_) -> Some(value = objectJvm())
+                case None -> None
+              }
             }
           }
         }
@@ -1302,6 +1426,39 @@ func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
 }
 
 /// Whether `t` is applied to a value argument (`Ring[3]`).
+/// The class of a protected type applied to one value argument (`Ring[3]`): the AST lowering emits one class per value, `Ring__V3`.
+func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[String] {
+  if args.count != 1 or isDeclaredRecord(env, sym) {
+    return None
+  }
+  match args[0] {
+    case TLen(n) -> match recordClassOf(env, sym) {
+      case Some(cls) -> Some(value = cls + "__V" + toString(n))
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether `sym` is a record declared in a package of the build, as opposed to a protected or opaque type, a class per value on the AST path.
+func isDeclaredRecord(env: in TirLowerEnv, sym: in SymbolId): Bool {
+  match mapGet(env.entries, sym.id) {
+    case Some(en) -> en.isRecord
+    case None -> false
+  }
+}
+
+/// Whether every argument of a type is a value (an array length), including when there are none.
+func onlyLenArgs(args: in List[Ty]): Bool {
+  for a in args {
+    match a {
+      case TLen(_) -> ()
+      case _ -> return false
+    }
+  }
+  true
+}
+
 func hasLenArg(t: in Ty): Bool {
   match t {
     case TNamed(_, args) -> {
@@ -3103,6 +3260,13 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     listCall(c, "clear", newList(), JVoid)
     return true
   }
+  // `xs.remove(v)` removes the first element equal to `v` and says whether there was one: `ArrayList.remove(Object)` on the boxed value.
+  if m == "remove" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerBoxed(c, vals[1])
+    listCall(c, "remove", objectParams(1), JBoolean)
+    return true
+  }
   if m == "removeAt" and vals.count == 2 {
     lowerExpr(c, vals[0])
     lowerExpr(c, vals[1])
@@ -3944,7 +4108,52 @@ func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
   }
   match primArrayElemOf(t) {
     case None -> match t {
-      case TArray(_, TArray(_, _)) -> fail(c, "a copy of an array of arrays")
+      // An array of arrays is copied row by row (D179: a row is a value), each row as an array of its own type is.
+      case TArray(_, TArray(rowLen, rowEl)) -> {
+        val rowTy = TArray(len = rowLen, element = rowEl)
+        val rowJvm = match jvmTyOf(c.env, rowTy) {
+          case Some(j) -> j
+          case None -> {
+            fail(c, "a copy of an array of " + showTy(c.env, rowTy))
+            return
+          }
+        }
+        val listTy = JRef(className = "java/util/ArrayList")
+        val src = allocTemp(c, listTy)
+        val dst = allocTemp(c, listTy)
+        val idx = allocTemp(c, JInt)
+        emitStore(c, src, listTy)
+        emit(c, LNew(className = "java/util/ArrayList"))
+        emit(c, LDup)
+        emitLoad(c, src, listTy)
+        listCall(c, "size", newList(), JInt)
+        emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+        emitStore(c, dst, listTy)
+        emit(c, LIconst(v = 0))
+        emitStore(c, idx, JInt)
+        val top = freshLabel(c)
+        val done = freshLabel(c)
+        emit(c, LLabel(name = top))
+        emitLoad(c, idx, JInt)
+        emitLoad(c, src, listTy)
+        listCall(c, "size", newList(), JInt)
+        emit(c, LIfIcmpge(label = done))
+        emitLoad(c, dst, listTy)
+        emitLoad(c, src, listTy)
+        emitLoad(c, idx, JInt)
+        listCall(c, "get", [JInt], objectJvm())
+        emitUnerase(c, rowJvm)
+        emitArrayCopyOnStack(c, rowTy)
+        listCall(c, "add", [objectJvm()], JBoolean)
+        emit(c, LPop)
+        emitLoad(c, idx, JInt)
+        emit(c, LIconst(v = 1))
+        emit(c, LIadd)
+        emitStore(c, idx, JInt)
+        emit(c, LGoto(label = top))
+        emit(c, LLabel(name = done))
+        emitLoad(c, dst, listTy)
+      }
       case TArray(_, _) -> {
         val listTy = JRef(className = "java/util/ArrayList")
         val src = allocTemp(c, listTy)
@@ -4269,6 +4478,39 @@ func lowerArrayZero(c: in LCtx, t: in Ty): Unit {
         emit(c, LIconst(v = n))
         emitNewPrimArray(c, el)
       }
+      // An array of arrays is a list of zero rows, each the zero of the row type.
+      case (ALKnown(n), None) -> match t {
+        case TArray(_, TArray(rowLen, rowEl)) -> {
+          val listTy = JRef(className = "java/util/ArrayList")
+          val dst = allocTemp(c, listTy)
+          val idx = allocTemp(c, JInt)
+          emit(c, LNew(className = "java/util/ArrayList"))
+          emit(c, LDup)
+          emit(c, LIconst(v = n))
+          emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+          emitStore(c, dst, listTy)
+          emit(c, LIconst(v = 0))
+          emitStore(c, idx, JInt)
+          val top = freshLabel(c)
+          val done = freshLabel(c)
+          emit(c, LLabel(name = top))
+          emitLoad(c, idx, JInt)
+          emit(c, LIconst(v = n))
+          emit(c, LIfIcmpge(label = done))
+          emitLoad(c, dst, listTy)
+          lowerArrayZero(c, TArray(len = rowLen, element = rowEl))
+          listCall(c, "add", [objectJvm()], JBoolean)
+          emit(c, LPop)
+          emitLoad(c, idx, JInt)
+          emit(c, LIconst(v = 1))
+          emit(c, LIadd)
+          emitStore(c, idx, JInt)
+          emit(c, LGoto(label = top))
+          emit(c, LLabel(name = done))
+          emitLoad(c, dst, listTy)
+        }
+        case _ -> fail(c, "a zero value of " + showTy(c.env, t))
+      }
       case _ -> fail(c, "a zero value of " + showTy(c.env, t))
     }
     case _ -> fail(c, "a zero value of " + showTy(c.env, t))
@@ -4376,10 +4618,12 @@ func lowerForSlice(
 }
 
 /// The descriptor letter of the `Lyric$Ref$<K>` interface a place of JVM type `t` is passed as; `None` for the types this
-/// lowering does not pass by reference (a `Byte` is masked on every read, and a `Unit` has no place).
+/// lowering does not pass by reference (a `Unit` has no place).  A `Byte` place is `Lyric$Ref$B`: `get()` returns the signed byte and every
+/// read masks it to the canonical unsigned `Int`.
 func refKindOf(t: in JvmType): Option[String] {
   match t {
     case JBoolean -> Some(value = "Z")
+    case JByte -> Some(value = "B")
     case JChar -> Some(value = "C")
     case JShort -> Some(value = "S")
     case JInt -> Some(value = "I")
@@ -4415,6 +4659,7 @@ func emitRefParamGet(c: in LCtx, slot: in Int, elem: in JvmType): Unit {
   match elem {
     case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
     case JArray(_) -> emit(c, LCheckcast(className = typeDescriptor(elem)))
+    case JByte -> maskUnsignedByte(c)
     case _ -> ()
   }
 }
@@ -4638,7 +4883,14 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     match primArrayElemOf(vals[0].ty) {
       case Some(el) -> emitBoxHostArray(c, el)
       case None -> match listElemOf(vals[0].ty) {
-        case Some(_) -> listCall(c, "toArray", newList(), objectArrayJvm())
+        case Some(elem) -> {
+          // The slice owns its elements: a row that is an array is copied, then the list's elements are moved into the slice.
+          match elem {
+            case TArray(_, _) -> emitArrayCopyOnStack(c, vals[0].ty)
+            case _ -> ()
+          }
+          listCall(c, "toArray", newList(), objectArrayJvm())
+        }
         case None -> fail(c, "a toSlice of " + showTy(c.env, vals[0].ty))
       }
     }
@@ -4646,6 +4898,15 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   }
   if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
     lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
+    return
+  }
+  if name == "assert" and vals.count == 1 {
+    // `assert(cond)` panics with the default message, as the AST lowering has it.
+    val okL = freshLabel(c)
+    lowerExpr(c, vals[0])
+    emit(c, LIfne(label = okL))
+    emitPanicMessage(c, "assertion failed")
+    emit(c, LLabel(name = okL))
     return
   }
   if name == "assert" {
@@ -4825,6 +5086,48 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     }
     return
   }
+  if vals.count == 1 and Str.endsWith(name, ".wrappingNeg") {
+    // `-x` that wraps: `ineg` / `lneg`.
+    if Str.startsWith(name, "Int.") or Str.startsWith(name, "UInt.") {
+      lowerExpr(c, vals[0])
+      emit(c, LIneg)
+      return
+    }
+    if Str.startsWith(name, "Long.") or Str.startsWith(name, "ULong.") {
+      lowerExpr(c, vals[0])
+      emit(c, LLneg)
+      return
+    }
+  }
+  if vals.count == 2 {
+    // `x.wrappingAdd(y)`, `wrappingSub`, `wrappingMul` on a 32- or 64-bit integer: the plain JVM instruction, which wraps (the checked
+    // operators of D163 are `lowerCheckedArith`).
+    val wrapOp = if Str.endsWith(name, ".wrappingAdd") {
+      Some(value = IoAdd)
+    } else if Str.endsWith(name, ".wrappingSub") {
+      Some(value = IoSub)
+    } else if Str.endsWith(name, ".wrappingMul") {
+      Some(value = IoMul)
+    } else {
+      None
+    }
+    val wrapKind = if Str.startsWith(name, "Int.") or Str.startsWith(name, "UInt.") {
+      Some(value = TPInt)
+    } else if Str.startsWith(name, "Long.") or Str.startsWith(name, "ULong.") {
+      Some(value = TPLong)
+    } else {
+      None
+    }
+    match (wrapOp, wrapKind) {
+      case (Some(op), Some(k)) -> if tyEq(vals[0].ty, vals[1].ty) {
+        lowerExpr(c, vals[0])
+        lowerExpr(c, vals[1])
+        lowerArith(c, k, op)
+        return
+      }
+      case _ -> ()
+    }
+  }
   match convBuiltin(name) {
     case None -> {
       // The method's result has the type its name says; a node typed otherwise (`id.toLong()` over a `Long`-backed distinct type, which the
@@ -4929,6 +5232,17 @@ func lowerHostEquality(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit 
   }
 }
 
+/// A distinct or range type over a scalar `lowerToStringValue` renders (it renders as its underlying value).
+func isDistinctScalarOperand(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> isScalarStringOperand(d.underTy)
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
 /// A scalar `lowerToStringValue` renders: the operand of `String + n`.
 func isScalarStringOperand(t: in Ty): Bool {
   match scalarRepresentation(t) {
@@ -4955,6 +5269,11 @@ func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
         case _ -> false
       }
     }
+    // An array (typed or a list) and a tuple are compared element by element by the helper, as the AST lowering has it.
+    case TArray(_, _) -> true
+    case TTuple(_) -> true
+    // A value of a type parameter is an `Object` the helper compares by its own `equals` (D1022).
+    case TParam(_, index) -> index >= 0
     case _ -> false
   }
 }
@@ -4976,7 +5295,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
           return
         }
         // `s + n` appends the operand as `toString` renders it (an `Int`, `Long`, `Bool`, unsigned value, `Byte` or floating value).
-        case (_, IoAdd) -> if isScalarStringOperand(vals[1].ty) {
+        case (_, IoAdd) -> if isScalarStringOperand(vals[1].ty) or isDistinctScalarOperand(c, vals[1].ty) {
           lowerExpr(c, vals[0])
           lowerToStringValue(c, vals[1])
           concatStrings(c)
@@ -5017,11 +5336,11 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     // A record, union or option is compared by value through the same helper (Lyric `==` is value equality on every reference
     // type, as the AST lowering has it); a distinct or range type is a wrapper this does not compare.
-    case (TNamed(_, _), TNamed(_, _), IoEq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
+    case (_, _, IoEq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
       lowerHostEquality(c, vals, false)
       return
     }
-    case (TNamed(_, _), TNamed(_, _), IoNeq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
+    case (_, _, IoNeq) -> if isValueEqualityTy(c, vals[0].ty) and isValueEqualityTy(c, vals[1].ty) {
       lowerHostEquality(c, vals, true)
       return
     }
@@ -5061,6 +5380,12 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case None -> ()
   }
+  if not compare {
+    match derivedRecordOperand(c, vals[0].ty) {
+      case Some(info) -> if tyEq(vals[0].ty, vals[1].ty) { lowerRecordArith(c, vals, info, op); return }
+      case None -> ()
+    }
+  }
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
   // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
@@ -5077,6 +5402,89 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   } else {
     lowerArithOp(c, k, op)
   }
+}
+
+/// The layout of the record type `t` an arithmetic operator may be derived for (`@derive(Add, Sub)`: a homogeneous numeric record, which is
+/// not applied to type arguments).
+func derivedRecordOperand(c: in LCtx, t: in Ty): Option[RecInfo] {
+  match t {
+    case TNamed(sym, args) -> if args.count > 0 {
+      None
+    } else {
+      match recordClassOf(c.env, sym) {
+        case None -> None
+        case Some(cls) -> match c.env.lookups.layout(cls) {
+          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = false))
+          case None -> None
+        }
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// `a op b` of a record with a derived operator: a new record whose every field is the operator applied to the fields of the operands, in
+/// the layout's order (language reference: component-wise).
+func lowerRecordArith(c: in LCtx, vals: in List[TExpr], info: in RecInfo, op: in IntrinsicOp): Unit {
+  val recTy = JRef(className = info.cls)
+  val a = allocTemp(c, recTy)
+  val b = allocTemp(c, recTy)
+  lowerExpr(c, vals[0])
+  emitStore(c, a, recTy)
+  lowerExpr(c, vals[1])
+  emitStore(c, b, recTy)
+  emitRecordArith(c, vals[0].ty, info, a, b, op)
+}
+
+/// The record in local `a` combined component-wise with the one in `b`, left on the stack.
+func emitRecordArith(c: in LCtx, t: in Ty, info: in RecInfo, a: in Int, b: in Int, op: in IntrinsicOp): Unit {
+  val recTy = JRef(className = info.cls)
+  val kinds: List[TPrimKind] = newList()
+  var i = 0
+  while i < info.fields.count {
+    match declaredFieldTy(c, t, i) {
+      case Some(TPrim(k)) -> match k {
+        case TPInt -> kinds.add(k)
+        case TPLong -> kinds.add(k)
+        case TPDouble -> kinds.add(k)
+        case TPFloat -> kinds.add(k)
+        case _ -> {
+          fail(c, "a derived operator on a record with a field of type " + primKindName(k))
+          return
+        }
+      }
+      case _ -> {
+        fail(c, "a derived operator on " + showTy(c.env, t))
+        return
+      }
+    }
+    i = i + 1
+  }
+  // Each field is computed into a local first: a checked operator branches, and a branch cannot meet an uninitialised `new` on the stack.
+  val results: List[Int] = newList()
+  val ctor: List[JvmType] = newList()
+  i = 0
+  while i < info.fields.count {
+    val fld = info.fields[i]
+    emitLoad(c, a, recTy)
+    emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+    emitLoad(c, b, recTy)
+    emit(c, LGetfield(owner = info.cls, name = fld.name, t = fld.ty))
+    lowerArithOp(c, kinds[i], op)
+    val slot = allocTemp(c, fld.ty)
+    emitStore(c, slot, fld.ty)
+    results.add(slot)
+    ctor.add(fld.ty)
+    i = i + 1
+  }
+  emit(c, LNew(className = info.cls))
+  emit(c, LDup)
+  i = 0
+  while i < info.fields.count {
+    emitLoad(c, results[i], info.fields[i].ty)
+    i = i + 1
+  }
+  emit(c, LInvokespecial(owner = info.cls, name = "<init>", params = ctor, ret = JVoid))
 }
 
 /// The operator a compound assignment applies.  A plain assignment (`AkSet`) is not one: it reaches no caller of this.
@@ -5201,7 +5609,11 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
         case Some(n) -> if n.pkg == c.env.pkg {
           // A function of the unit that the TIR does not declare (a C function bound with `extern func`) is linked by its name.
           if c.env.declared.containsKey(n.name) {
-            None
+            if c.env.overloadedFns.containsKey(n.name) and not c.env.overloadedFns.containsKey(n.name + "/" + toString(n.arity)) {
+              calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.name, argCount)
+            } else {
+              None
+            }
           } else {
             match calleeByName(c, dottedToPath(n.pkg) + "/", n, argCount) {
               case Some(cl) -> Some(value = cl)
@@ -5408,18 +5820,22 @@ func placeRefClass(
   owner: in String,
   fieldName: in String,
   placeTy: in JvmType,
+  asObject: in Bool = false,
 ): String {
-  val iface = refIfaceOf(placeTy)
+  // `asObject`: the callee's parameter is the erased `Lyric$Ref$L` of a generic (`inout x: T`) while the place holds a primitive, so
+  // the reference boxes what it reads and unboxes what it is given, as the AST lowering's adapter class does.
+  val iface = if asObject { "Lyric/Lyric$Ref$L" } else { refIfaceOf(placeTy) }
   markHelper(c, iface)
   val shape = toString(accessKind) + "|" + typeDescriptor(oType) + "|" + owner + "|" + fieldName + "|" +
-    typeDescriptor(placeTy)
+    typeDescriptor(placeTy) +
+    (if asObject { "|erased" } else { "" })
   match mapGet(c.env.emitted.shapes, shape) {
     case Some(existing) -> return existing
     case None -> ()
   }
   val cls = dottedToPath(c.env.pkg) + "$TirRef$" + toString(c.env.emitted.shapes.count)
   c.env.emitted.shapes.add(shape, cls)
-  val valTy = refValueTy(placeTy)
+  val valTy = if asObject { objectJvm() } else { refValueTy(placeTy) }
   val g: List[LInsn] = newList()
   g.add(LAload(slot = 0))
   g.add(LGetfield(owner = cls, name = "$o", t = oType))
@@ -5429,6 +5845,12 @@ func placeRefClass(
     g.add(LIconst(v = 0))
     g.add(arrayLoadInsn(placeTy))
   }
+  if asObject {
+    match boxOf(placeTy) {
+      case Some(bx) -> g.add(bx)
+      case None -> ()
+    }
+  }
   g.add(returnInsnFor(valTy))
   val st: List[LInsn] = newList()
   st.add(LAload(slot = 0))
@@ -5437,6 +5859,13 @@ func placeRefClass(
     st.add(LIconst(v = 0))
   }
   st.add(loadInsnFor(1, valTy))
+  match (asObject, unboxOf(placeTy)) {
+    case (true, Some((boxCls, ub))) -> {
+      st.add(LCheckcast(className = boxCls))
+      st.add(ub)
+    }
+    case _ -> ()
+  }
   match placeTy {
     case JRef(pc) -> if pc != "java/lang/Object" { st.add(LCheckcast(className = pc)) }
     case JArray(_) -> st.add(LCheckcast(className = typeDescriptor(placeTy)))
@@ -5515,7 +5944,10 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
     }
     case Some(_) -> ()
   }
-  if typeDescriptor(paramTy) != typeDescriptor(JRef(className = refIfaceOf(placeTy))) {
+  // A generic's `inout x: T` is the erased `Lyric$Ref$L`: a primitive place is passed through a reference that boxes.
+  val asObject = typeDescriptor(paramTy) == typeDescriptor(JRef(className = "Lyric/Lyric$Ref$L")) and
+    isSome(boxOf(placeTy))
+  if not asObject and typeDescriptor(paramTy) != typeDescriptor(JRef(className = refIfaceOf(placeTy))) {
     fail(c, "an out or inout argument whose place is not the parameter's type")
     return
   }
@@ -5523,14 +5955,14 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
     case PlLocal(l) -> match mapGet(c.slots, l.id) {
       case None -> fail(c, "an out or inout argument naming a local with no slot")
       case Some(slot) -> match mapGet(c.refParams, l.id) {
-        case Some(elem) -> if typeDescriptor(elem) == typeDescriptor(placeTy) {
+        case Some(elem) -> if typeDescriptor(elem) == typeDescriptor(placeTy) and not asObject {
           emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
         } else {
           fail(c, "an out or inout parameter passed on at another type")
         }
         case None -> if c.cells.containsKey(l.id) {
           val cellTy = JArray(elem = placeTy)
-          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy)
+          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy, asObject)
           emit(c, LNew(className = cls))
           emit(c, LDup)
           emit(c, LAload(slot = slot))
@@ -5551,10 +5983,14 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
         return
       }
       val recvTy = JRef(className = info.cls)
-      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy)
+      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject)
+      // The record is evaluated first: its expression may branch (a checked index), and a branch cannot meet an uninitialised `new`.
+      val recvSlot = allocTemp(c, recvTy)
+      lowerExpr(c, recv)
+      emitStore(c, recvSlot, recvTy)
       emit(c, LNew(className = cls))
       emit(c, LDup)
-      lowerExpr(c, recv)
+      emitLoad(c, recvSlot, recvTy)
       emit(c, LInvokespecial(owner = cls, name = "<init>", params = [recvTy], ret = JVoid))
     }
     case PlGlobal(_) -> fail(c, "a global passed by reference")
@@ -5575,6 +6011,15 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
         }
         case (IkArray, None) -> match (listElemOf(recv.ty), placeTy) {
           case (Some(_), JRef(_)) -> Some(
+            value = (
+              JRef(
+                className = "java/util/ArrayList"
+              ),
+              true
+            )
+          )
+          // A row of an array of arrays: the callee's temporary holds a copy of it (D179).
+          case (Some(TArray(_, _)), JArray(_)) -> Some(
             value = (
               JRef(
                 className = "java/util/ArrayList"
@@ -5606,7 +6051,20 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
           if listForm {
             listCall(c, "get", [JInt], objectJvm())
             match placeTy {
-              case JRef(pc) -> if pc != "java/lang/Object" { emit(c, LCheckcast(className = pc)) }
+              case JRef(pc) -> {
+                if pc != "java/lang/Object" {
+                  emit(c, LCheckcast(className = pc))
+                }
+                // A row that is a list of heap values is copied too (D179).
+                match pl.ty {
+                  case TArray(_, _) -> emitArrayCopyOnStack(c, pl.ty)
+                  case _ -> ()
+                }
+              }
+              case JArray(_) -> {
+                emit(c, LCheckcast(className = typeDescriptor(placeTy)))
+                emitArrayCopyOnStack(c, pl.ty)
+              }
               case _ -> ()
             }
           } else {
@@ -5623,7 +6081,7 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
               listForm = listForm
             )
           )
-          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy)
+          val cls = placeRefClass(c, 1, cellTy, "", "", placeTy, asObject)
           emit(c, LNew(className = cls))
           emit(c, LDup)
           emit(c, LAload(slot = cellSlot))
@@ -5754,17 +6212,16 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
       }
     }
     match jt {
-      case JVoid -> {
-        fail(c, "a Unit lambda parameter")
-        return
+      // A `Unit` parameter holds `null` in its argument slot and has no local: the body reads it as a value-less one.
+      case JVoid -> bodyCtx.unitLocals.add(p.id.id, true)
+      case _ -> {
+        emit(bodyCtx, LAload(slot = 1))
+        emit(bodyCtx, LIconst(v = pi))
+        emit(bodyCtx, LAaload)
+        emitUnerase(bodyCtx, jt)
+        declareLocal(bodyCtx, p.id, jt)
       }
-      case _ -> ()
     }
-    emit(bodyCtx, LAload(slot = 1))
-    emit(bodyCtx, LIconst(v = pi))
-    emit(bodyCtx, LAaload)
-    emitUnerase(bodyCtx, jt)
-    declareLocal(bodyCtx, p.id, jt)
     pi = pi + 1
   }
   for cap in captures {
@@ -6421,6 +6878,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             return
           }
           var ai = 0
+          // A protected type over a value is a class per value (`Ring__V3`), its methods those of the generic's name.
+          var callOwner = cl.owner
           val backs: List[ElemStoreBack] = newList()
           val pins: List[Int] = newList()
           for a in args {
@@ -6441,7 +6900,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                   // an interface goes through `Callee.Interface`, so no receiver is coerced here.  A receiver of another class
                   // (a generic record's, which is `Object`) is a fallback until the erasure pass covers it.
                   match recordOf(c, v.ty, "a receiver") {
-                    case Some(info) -> if info.cls != cl.owner {
+                    case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
+                      callOwner = info.cls
+                    } else if info.cls != cl.owner {
                       fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
                     } else if info.applied {
                       // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
@@ -6470,7 +6931,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             ai = ai + 1
           }
           if cl.isInstance {
-            emit(c, LInvokevirtual(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
+            emit(c, LInvokevirtual(owner = callOwner, name = cl.name, params = cl.params, ret = cl.ret))
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
@@ -6678,11 +7139,13 @@ func lowerInterfaceCall(
       return
     }
   }
-  if c.env.dupMethods.containsKey(m.pkg + "::" + m.owner + "::" + m.name) {
+  val dupKey = m.pkg + "::" + m.owner + "::" + m.name
+  val overloaded = c.env.dupMethods.containsKey(dupKey)
+  if overloaded and c.env.dupMethods.containsKey(dupKey + "/" + toString(m.arity)) {
     fail(c, "an overloaded interface method")
     return
   }
-  val cl = match c.env.lookups.method(cls + "#" + m.name) {
+  val cl = match c.env.lookups.method(cls + "#" + m.name + (if overloaded { "/" + toString(m.arity - 1) } else { "" })) {
     case Some(cl) -> cl
     case None -> {
       fail(c, "an interface method the code generator does not know: " + cls + "#" + m.name)
@@ -6695,6 +7158,7 @@ func lowerInterfaceCall(
   }
   var ai = 0
   var slots = 1
+  val backs: List[ElemStoreBack] = newList()
   for a in args {
     match a {
       case TArgIn(v) -> {
@@ -6710,12 +7174,38 @@ func lowerInterfaceCall(
           emit(c, LCheckcast(className = cls))
         }
       }
-      case _ -> fail(c, "an out or inout argument")
+      // A place passed by reference is one object, whatever its type.
+      case TArgOut(pl) -> if ai > 0 {
+        lowerPlaceRef(c, pl, cl.params[ai - 1], backs)
+        slots = slots + 1
+      } else {
+        fail(c, "an out or inout receiver")
+      }
+      case TArgInout(pl) -> if ai > 0 {
+        lowerPlaceRef(c, pl, cl.params[ai - 1], backs)
+        slots = slots + 1
+      } else {
+        fail(c, "an out or inout receiver")
+      }
     }
     ai = ai + 1
   }
   emit(c, LInvokeinterface(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret, argCount = slots))
   adaptCallResult(c, e, cl.ret)
+  if backs.count > 0 {
+    match exprJvmTy(c, e) {
+      case Some(rt) -> match rt {
+        case JVoid -> emitElemStoreBacks(c, backs)
+        case _ -> {
+          val keep = allocTemp(c, rt)
+          emitStore(c, keep, rt)
+          emitElemStoreBacks(c, backs)
+          emitLoad(c, keep, rt)
+        }
+      }
+      case None -> fail(c, "a result of type " + showTy(c.env, e.ty) + " of a call with element places")
+    }
+  }
 }
 
 /// The class and fields of the record a value of type `t` is an instance of, when it is a record of the unit the code
@@ -6727,18 +7217,24 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
         fail(c, what + " of " + showTy(c.env, t))
         None
       }
-      case Some(cls) -> match c.env.lookups.layout(cls) {
-        case None -> {
-          fail(c, what + " of " + cls + ", which has no layout")
-          None
-        }
-        case Some(fields) -> Some(
-          value = RecInfo(
-            cls = cls,
-            fields = fields,
-            applied = args.count > 0
+      case Some(rcls) -> {
+        // A protected type over a value is its own class per value (`Ring__V3`).
+        val vcls = valueClassOf(c.env, sym, args)
+        val cls = match vcls { case Some(v) -> v; case None -> rcls }
+        match c.env.lookups.layout(cls) {
+          case None -> {
+            fail(c, what + " of " + cls + ", which has no layout")
+            None
+          }
+          case Some(fields) -> Some(
+            value = RecInfo(
+              cls = cls,
+              fields = fields,
+              applied = args.count > 0 and not isSome(vcls) and
+                not (onlyLenArgs(args) and isDeclaredRecord(c.env, sym))
+            )
           )
-        )
+        }
       }
     }
     case _ -> {
@@ -6767,7 +7263,7 @@ func opaqueOf(c: in LCtx, t: in Ty): Option[RecInfo] {
         }
         match c.env.lookups.layout(cls) {
           case None -> None
-          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = args.count > 0))
+          case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = not onlyLenArgs(args)))
         }
       }
     }
@@ -6817,7 +7313,11 @@ func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in 
         case _ -> ()
       }
       lowerExpr(c, value)
-      adaptTo(c, vt, slotTy, "a field value")
+      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it.
+      match (boxOf(vt), isObjectJvm(slotTy)) {
+        case (Some(bx), true) -> emit(c, bx)
+        case _ -> adaptTo(c, vt, slotTy, "a field value")
+      }
       val slot = allocTemp(c, slotTy)
       emitStore(c, slot, slotTy)
       slots.add(slot)
@@ -7224,6 +7724,11 @@ func lowerFieldWith(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef, raw
     val noParams: List[JvmType] = newList()
     emit(c, LInvokevirtual(owner = info.cls, name = "$" + f.name, params = noParams, ret = layoutTy))
     maskIfByte(c, layoutTy)
+    // A field of the type parameter holds an `Object`; read at a primitive instance it is unboxed.
+    match exprJvmTy(c, e) {
+      case Some(nodeTy) -> if isObjectJvm(layoutTy) and not isObjectJvm(nodeTy) { emitUnerase(c, nodeTy) }
+      case None -> ()
+    }
   } else {
     emitGetfieldMasked(c, info.cls, f.name, layoutTy)
     match exprJvmTy(c, e) {
@@ -7363,6 +7868,20 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
     }
     case None -> ()
   }
+  match derivedRecordOperand(c, placeTy) {
+    case Some(info) -> {
+      requireSameTy(c, value.ty, placeTy, "a compound assignment")
+      val recTy = JRef(className = info.cls)
+      val a = allocTemp(c, recTy)
+      val b = allocTemp(c, recTy)
+      lowerExpr(c, value)
+      emitStore(c, b, recTy)
+      emitStore(c, a, recTy)
+      emitRecordArith(c, placeTy, info, a, b, compoundOperator(op))
+      return
+    }
+    case None -> ()
+  }
   val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, value.ty, placeTy, "a compound assignment")
   lowerExpr(c, value)
@@ -7370,9 +7889,52 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
   lowerArithOp(c, k, aop)
 }
 
+/// `r.f = v` on a `var` field of an opaque type: the setter `$f(v)`, the value boxed when the field holds an `Object`.
+func lowerOpaqueFieldAssign(
+  c: in LCtx,
+  recv: in TExpr,
+  f: in FieldRef,
+  op: in AssignKind,
+  value: in TExpr,
+  info: in RecInfo,
+): Unit {
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      fail(c, "a compound assignment to a field of an opaque type")
+      return
+    }
+  }
+  if f.index < 0 or f.index >= info.fields.count {
+    fail(c, "a field assignment outside the layout")
+    return
+  }
+  val slotTy = info.fields[f.index].ty
+  lowerRecordRecv(c, recv, info)
+  match exprJvmTy(c, value) {
+    case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
+    case Some(vt) -> {
+      lowerExpr(c, value)
+      match (boxOf(vt), isObjectJvm(slotTy)) {
+        case (Some(bx), true) -> emit(c, bx)
+        case _ -> adaptTo(c, vt, slotTy, "a field value")
+      }
+      emit(c, LInvokevirtual(owner = info.cls, name = "$" + f.name, params = [slotTy], ret = JVoid))
+    }
+  }
+}
+
 func lowerFieldAssign(
   c: in LCtx, recv: in TExpr, f: in FieldRef, placeTy: in Ty, op: in AssignKind, value: in TExpr
 ): Unit {
+  // The `var` field of an opaque type of this package is written through its setter `$name(v)`, as it is read through `$name()`.
+  match opaqueOf(c, recv.ty) {
+    case Some(oi) -> {
+      lowerOpaqueFieldAssign(c, recv, f, op, value, oi)
+      return
+    }
+    case None -> ()
+  }
   val info = match recordOf(c, recv.ty, "a field assignment") { case Some(i) -> i; case None -> return }
   if f.index < 0 or f.index >= info.fields.count {
     fail(c, "a field assignment outside the layout")
@@ -8418,8 +8980,9 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
   match pat.kind {
     case TpBind(decl, inner) -> {
       match inner {
+        // `val whole @ (a, b) = e`: the value is matched like a `match` arm, which binds `whole` and the names of the sub-pattern.
         case Some(_) -> {
-          fail(c, "a binding pattern with a sub-pattern")
+          lowerDestructuringLet(c, pat, init)
           return
         }
         case None -> ()
@@ -8449,24 +9012,26 @@ func lowerPatBind(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
       lowerExpr(c, init)
       popValue(c, init.ty)
     }
-    case _ -> {
-      // A destructuring `val P { x, y } = p`: the value is matched like a `match` arm; the pattern is irrefutable, so
-      // its mismatch label leads to a trap.
-      match jvmTyOf(c.env, init.ty) {
-        case None -> fail(c, "a destructuring let of type " + showTy(c.env, init.ty))
-        case Some(jt) -> {
-          lowerExpr(c, init)
-          val slot = allocTemp(c, jt)
-          emitStore(c, slot, jt)
-          val failL = freshLabel(c)
-          val okL = freshLabel(c)
-          lowerPatTest(c, pat, slot, jt, failL)
-          emit(c, LGoto(label = okL))
-          emit(c, LLabel(name = failL))
-          emitUnreachable(c)
-          emit(c, LLabel(name = okL))
-        }
-      }
+    case _ -> lowerDestructuringLet(c, pat, init)
+  }
+}
+
+/// A destructuring `val P { x, y } = p`: the value is matched like a `match` arm; the pattern is irrefutable, so its mismatch label
+/// leads to a trap.
+func lowerDestructuringLet(c: in LCtx, pat: in TPat, init: in TExpr): Unit {
+  match jvmTyOf(c.env, init.ty) {
+    case None -> fail(c, "a destructuring let of type " + showTy(c.env, init.ty))
+    case Some(jt) -> {
+      lowerExpr(c, init)
+      val slot = allocTemp(c, jt)
+      emitStore(c, slot, jt)
+      val failL = freshLabel(c)
+      val okL = freshLabel(c)
+      lowerPatTest(c, pat, slot, jt, failL)
+      emit(c, LGoto(label = okL))
+      emit(c, LLabel(name = failL))
+      emitUnreachable(c)
+      emit(c, LLabel(name = okL))
     }
   }
 }
@@ -8871,6 +9436,8 @@ func emitUnreachable(c: in LCtx): Unit {
 
 func lowerMatch(c: in LCtx, e: in TExpr, scrut: in TExpr, arms: in List[TArm]): Unit {
   match scrut.ty {
+    // A `Byte` is the canonical unsigned `Int` 0..255 on the stack, so its literal and range patterns compare as ints.
+    case TPrim(TPByte) -> ()
     case TPrim(_) -> if not isStringTy(scrut.ty) {
       val k = match primOf(c, scrut.ty, "a match") { case Some(k) -> k; case None -> return }
     }
