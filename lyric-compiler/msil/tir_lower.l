@@ -4838,36 +4838,6 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty)
       )
     }
-    // A value of type `Never` (`None?`, a call that never returns) is a value of any type: the operand ends the path with its own
-    // `throw` or `ret`, and the code after it is unreachable.  A dummy value of the target type keeps the evaluation stack typed for
-    // what follows (`s.length` of the value), which no path ever runs.
-    case CvFromNever -> {
-      lowerExpr(c, inner)
-      if not isDead(c) {
-        emit(c, MLdNull)
-        emit(c, MThrow)
-      }
-      match msilTyOf(c.env, e.ty) {
-        case Some(MVoid) -> ()
-        case Some(MInt) -> emit(c, MLdcI4(v = 0))
-        case Some(MBool) -> emit(c, MLdcI4(v = 0))
-        case Some(MChar) -> emit(c, MLdcI4(v = 0))
-        case Some(MByte) -> emit(c, MLdcI4(v = 0))
-        case Some(MLong) -> emit(c, MLdcI8(v = 0i64))
-        case Some(MDouble) -> emit(c, MLdcR8(v = 0.0))
-        case Some(MFloat) -> {
-          emit(c, MLdcR8(v = 0.0))
-          emit(c, MConvR4)
-        }
-        case Some(MString) -> emit(c, MLdNull)
-        case Some(MClass(_)) -> emit(c, MLdNull)
-        case Some(MObject) -> emit(c, MLdNull)
-        case Some(MConcreteList(_)) -> emit(c, MLdNull)
-        case Some(MGenericInst(_, _, _)) -> emit(c, MLdNull)
-        case Some(MGenericInstByName(_, _)) -> emit(c, MLdNull)
-        case _ -> fail(c, "a conversion: CvFromNever of Never to " + showTy(c, e.ty))
-      }
-    }
     case _ -> fail(c, "a conversion: " + convKindName(kind) + " of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
   }
 }
