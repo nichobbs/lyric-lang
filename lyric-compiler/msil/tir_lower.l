@@ -1359,6 +1359,33 @@ func genericUnionTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
 }
 
 /// The MSIL type of an instance of a generic record of the build, when the symbol is one and every argument has an MSIL type.
+func isUnitTy(t: in Ty): Bool {
+  match t {
+    case TPrim(TPUnit) -> true
+    case _ -> false
+  }
+}
+
+/// Whether the callee registered a parameter of this MSIL type for a `Unit` one: the AST lowering types it `Unit` in its tables
+/// and emits it as an `object` (`void` has no signature encoding).
+func isUnitParamTy(t: in MsilType): Bool {
+  match t {
+    case MVoid -> true
+    case MObject -> true
+    case _ -> false
+  }
+}
+
+/// The MSIL type of a parameter: as `msilTyOf`, except that a `Unit` parameter is an `object` that holds null, as the AST lowering
+/// has it (D271, D1311).  A read of the parameter is a `Unit` expression and makes no value; an argument for it is evaluated and
+/// followed by a null.
+pub func paramMsilTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TPrim(TPUnit) -> Some(value = MObject)
+    case _ -> msilTyOf(env, t)
+  }
+}
+
 /// A closed use of a generic interface of the unit (`Holder[Int]`): the CLR interface instantiated by name (D1299).
 func genericIfaceTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
   match mapGet(env.genericIfaces, sym.id) {
@@ -3685,12 +3712,18 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   for a in args {
     match a {
       case TArgIn(v) -> {
-        match v.ty {
-          case TPrim(TPUnit) -> fail(c, "a Unit argument")
-          case _ -> ()
+        // A `Unit` argument is evaluated for its effects and passed as the null the callee's `object` parameter holds (D1311).
+        val unitArg = match v.ty {
+          case TPrim(TPUnit) -> true
+          case _ -> false
+        }
+        if unitArg and (ai < skip or not isUnitParamTy(cl.params[ai - skip])) {
+          fail(c, "a Unit argument")
         }
         lowerExprAhead(c, v, ai)
-        if ai >= skip {
+        if unitArg {
+          emit(c, MLdNull)
+        } else if ai >= skip {
           match msilTyOf(c.env, v.ty) {
             case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
@@ -9021,8 +9054,7 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
     return "a generic function"
   }
   for p in f.params {
-    match msilTyOf(env, p.local.ty) {
-      case Some(MVoid) -> return "a Unit parameter"
+    match paramMsilTy(env, p.local.ty) {
       case Some(_) -> ()
       case None -> return "a parameter of type " + showTyEnv(env, p.local.ty)
     }
@@ -9112,20 +9144,16 @@ pub func lowerTirFunctionAs(
     if byref and isMethod and pi == 0 {
       return Err(error = TirFallback(sym = fn.sym, reason = "an out or inout receiver"))
     }
-    val mt = match msilTyOf(env, p.local.ty) {
+    val mt = match paramMsilTy(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
-    }
-    match mt {
-      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
-      case _ -> ()
     }
     if isMethod and pi == 0 {
       match mt {
         case MClass(_) -> ()
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
       }
-    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) and not (isUnitTy(p.local.ty) and sig.params[if isMethod { pi - 1 } else { pi }] == MVoid) {
       return Err(
         error = TirFallback(
           sym = fn.sym,

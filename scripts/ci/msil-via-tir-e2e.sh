@@ -383,6 +383,9 @@ check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nex
 # An operand that never yields where a value is wanted (D1310): a branch of an `if` or `match`, a `val` initializer, an argument and a
 # condition.  The AST lowering gives the branch the zero value of its type and loses the other branch (#9874); the last call panics.
 check_tir_specified never_join "9 of 9" '7\n4\none\n10\nexit 134\n'
+# `Unit` parameters (D271, D1311): an `object` slot holding null, an argument evaluated for its effects and followed by a null, and a
+# generic function instanced at `Unit`; the AST monomorphiser's copy of the generic stays on the AST path.
+check_fallbacks unit_params 'side\na\n3\nside\nrelayed\n3\nside\n1\nexit 0\n' 'no TIR body'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
