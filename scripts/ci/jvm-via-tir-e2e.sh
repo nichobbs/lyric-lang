@@ -348,6 +348,9 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/sn_census.txt"; then
   echo "::error::samename has a TIR fallback"
   exit 1
 fi
+# Two specialisations of one generic whose body calls another generic, the call's type argument fixed only by the expected type: the second
+# does not take the first's expected types, so its own copy of the callee exists (docs/70 phase 3c part 14).
+check_fixture expectedspec "5 of 5" '2\n'
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
 # The covariant and Never-function conversions are the same value on the JVM (D1198).

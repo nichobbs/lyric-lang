@@ -10676,6 +10676,15 @@ pub func monoFileWithLambdaTypes(
     state.activeSpecSites.add(
       match mapGet(state.specSites, req.specName) { case Some(sites) -> copySitesMono(sites); case None -> newMap() }
     )
+    // The expected types recorded while an earlier specialisation of this generic (or any body of the same origin) was
+    // rewritten are keyed by source spans, which this body shares with every other specialisation of the generic: they are
+    // those specialisations', not this one's (`dialogButton` in `dialogView[Edit.Msg]` took `dialogView[List.Msg]`'s type).
+    val expectedPrefix = specOrigin + "@"
+    for ek in mapKeys(state.expectedAt) {
+      if Str.startsWith(ek, expectedPrefix) {
+        state.expectedAt.remove(ek)
+      }
+    }
     val newBody = rewriteFuncBodyWithRet(state, env, substitutedBody, req.baseDecl.ret)
     state.activeSpecSites.removeAt(state.activeSpecSites.count - 1)
     state.originScope.removeAt(state.originScope.count - 1)
