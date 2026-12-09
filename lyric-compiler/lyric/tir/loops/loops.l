@@ -284,7 +284,7 @@ func loopStmt(c: in LCtx, st: in TStmt): Option[List[TStmt]] {
   match st.kind {
     case TsInvariant(e, t) -> {
       val res: List[TStmt] = newList()
-      res.add(assertStmt(c, e, t, sp))
+      res.add(assertStmt(c, dropQuantifiedConjuncts(e, { -> lNode(c) }), t, sp))
       Some(value = res)
     }
     case TsWhile(label, cond, body) -> {
