@@ -311,6 +311,22 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
   echo "::error::crosspkgvalue has a TIR fallback"
   exit 1
 fi
+# Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
+# variable in `0 ..= 3` panics on both lowerings with the same message (D1281); a sum bound to an unrefined `val` and a negation are
+# not checked.
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.tir.jar" 2> "$work/ra.census.txt" >/dev/null
+cat "$work/ra.census.txt"
+java -jar "$work/ra.ast.jar" > "$work/ra.ast.out" 2> "$work/ra.ast.err" && { echo "::error::rangearith (AST) did not panic"; exit 1; }
+java -jar "$work/ra.tir.jar" > "$work/ra.tir.out" 2> "$work/ra.tir.err" && { echo "::error::rangearith (TIR) did not panic"; exit 1; }
+diff -u "$work/ra.ast.out" "$work/ra.tir.out"
+printf '3\n11\n-2\n' | diff -u - "$work/ra.tir.out"
+grep -q 'RangeViolated' "$work/ra.tir.err" || { echo "::error::rangearith: the panic is not RangeViolated"; cat "$work/ra.tir.err"; exit 1; }
+grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/ra.census.txt" || { echo "::error::rangearith: expected every function lowered from TIR"; exit 1; }
+if grep -q '^  fallback:' "$work/ra.census.txt"; then
+  echo "::error::rangearith has a TIR fallback"
+  exit 1
+fi
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
 # The covariant and Never-function conversions are the same value on the JVM (D1198).
