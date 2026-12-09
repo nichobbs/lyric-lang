@@ -202,6 +202,10 @@ check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
 check_fixture bytes "5 of 5" '450\n27\n20\n249\n150\n250\n'
 # An opaque type of the package: construction and a field read through `$name()` (D1113).
 check_fixture opaques "5 of 5" '7\nb=4\n250\n'
+check_fixture opaqueinout "5 of 5" 'c=3\n'
+check_fixture recordeq "3 of 3" 'true\nfalse\n'
+# `==` at a type parameter met at an instance of a generic record is the built-in comparison, not an equality function (D1264).
+check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 # A function that returns `Never` and calls of one in a branch (D1114).
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
@@ -216,7 +220,7 @@ check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
 check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n42\n'
 # `buffer[T]`: the copy-on-write handle, reads and writes, copies at stores, `for` over the value the loop started with (D1246).
-check_fixture buffers "14 of 14" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
+check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
 # Operators and compound assignments on a distinct type, and a method with an `inout` parameter (D1252).
 check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
 # An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).

@@ -11355,6 +11355,14 @@ pub func codegenPackageWithSigsSeeded(
   // always present.
   fns.add(makeAwaitHelperFunc())
 
+  // The functions only the TIR has (the equality functions of records) are lowered from it: the item loop above walks the AST.
+  if tir.count > 0 {
+    for tf in TirLower.tirOnlyFunctions(tir[0], tirEnv) {
+      fns.add(tf)
+    }
+    drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+  }
+
   if runtimeHelperUsed(usedRuntimeHelpers, tupleClassHelperName()) {
     items.add(LPRecord(rec = buildTupleClassRecord(funcsClass)))
   }
