@@ -224,7 +224,7 @@ check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n4
 check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
 # Operators and compound assignments on a distinct type, and a method with an `inout` parameter (D1252).
 check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
-# An inline range parameter or value over `UInt` compares unsigned, (D1192, D1265).
+# An inline range parameter or value over `UInt` compares unsigned (D1192, D1265).
 check_fixture unsignedparam "3 of 3" '5\n7\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
 check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
@@ -412,6 +412,21 @@ do_tir="$(grep -m1 -E 'Exception|Error' "$work/do.tir.err" | grep -v 'Picked up'
 [ -n "$do_ast" ] && [ "$do_ast" = "$do_tir" ] || { echo "::error::the distinct overflow differs: AST '$do_ast' vs TIR '$do_tir'"; exit 1; }
 echo "distinctoverflow: the range violation panics alike"
 
+# A `UInt` range with bounds above 2^31 compares unsigned (D1265).  The AST path's signed check is wrong for it (#9786), so only the TIR path runs.
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedhigh.l -o "$work/uh.tir.jar" 2> "$work/uh.census.txt" >/dev/null
+grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/uh.census.txt" || {
+  echo "::error::expected every function of unsignedhigh.l to be lowered from TIR"
+  cat "$work/uh.census.txt"
+  exit 1
+}
+java -jar "$work/uh.tir.jar" > "$work/uh.tir.out" 2> "$work/uh.tir.err" || true
+printf '3500000000\n4000000000\n' | diff -u - "$work/uh.tir.out"
+grep -q 'RangeViolated: .* must be in UInt range 3000000000 ..= 4000000000' "$work/uh.tir.err" || {
+  echo "::error::a UInt below a bound above 2^31 did not panic RangeViolated"
+  cat "$work/uh.tir.err"
+  exit 1
+}
+echo "unsignedhigh: bounds above 2^31 compare unsigned"
 # Operators and compound assignments on inline range types lower from TIR (D1267).
 check_fixture rangeops "4 of 4" '9\ntrue\n2\n'
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
