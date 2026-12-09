@@ -216,8 +216,8 @@ grep -q "I0004" "$work/strict_bad.err" && grep -q "copiedCount" "$work/strict_ba
   exit 1
 }
 echo "strict: builds a fully lowered program and refuses a fallback with I0004"
-# An or-pattern whose alternatives bind a name stays on the AST path (D972).
-check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
+# An or-pattern whose alternatives bind a name lowers from TIR: the alternatives store into the same locals (D1276).
+check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
 check_fixture maps "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n1\nhe\nlo\ntrue\nfalse\nexit 0\n'
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
@@ -249,7 +249,7 @@ check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
 # reads of static host constants and fields (D1140).
 check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
 # await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
-check_fallbacks asyncifaces 'msaved\nm4,m5\nexit 0\n' 'an async function'
+check_fixture asyncifaces "4 of 4" 'msaved\nm4,m5\nexit 0\n'
 # operators on Byte (D1143).
 check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
 # `for` over a host collection (the IEnumerable protocol with disposal), with break, continue and return (D1146); the `@externTarget` stubs lower from their TIR types (D1163).
@@ -304,10 +304,9 @@ check_fixture lambdas "13 of 13" '6\nran\n0\n1\n15\n121\n16\n7\n36\n8\n24\nx3y2.
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
 # instance nor its closure class is emitted (D1104).
-check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'an or-pattern that binds'
-# A function value made by one path is called by the other: the functions that match an or-pattern binding a name stay on the AST
-# path (D1104).
-check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
+check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'no TIR body'
+# A function value made by one path is called by the other (D1104); with or-patterns that bind lowered (D1276) every function is on TIR.
+check_fixture lambda_cross "9 of 9" '17\n13\nunit\n2\n2\n2\n102\nexit 0\n'
 # Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions, and the members of the two structs (`DateTime.Year`,
 # `TimeSpan.Minutes`) are called on their address (D1105, D1259).
 check_fixture externtypes "7 of 7" 'kept \n2027\n5\nexit 0\n'
@@ -379,7 +378,9 @@ check_fixture string_list_builtins "5 of 5" 'false 1 true\n0 2 -1\nexit 0\n'
 # which checks it on entry (D1254).
 check_fallbacks never_refined '7\n7\nexit 134\n' 'a refined parameter'
 # A value checked against an inline `Int` range lowers from TIR; a violation panics with the AST path's text (D1254).
-check_fixture range_check "3 of 3" '8080\n10\nexit 134\n'
+check_fixture range_check "4 of 4" 'false\n8080\n10\nexit 134\n'
+# Function values through erased positions (a `List` of them, an `Option` of one, a function over functions, a slice a function value returns) (D1273).
+check_fixture erased_funcs "5 of 5" '3\n5\n-1\n18\n3\nexit 0\n'
 # A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
 check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
 # Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): each type has its own copy
@@ -389,3 +390,7 @@ check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
 dotnet exec "$work/samename.dll" > "$work/samename.out"
 printf '1\nx\n3\nx!!\n' | diff -u - "$work/samename.out"
 echo "samename: output as specified"
+# An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
+check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
+# `==` and `!=` on instances of a generic union are the structural `Object.Equals` of the case classes (D1277).
+check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\n'

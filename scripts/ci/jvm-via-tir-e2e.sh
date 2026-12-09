@@ -152,10 +152,10 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitcapture's `viaLambda` stays on the AST path.
-LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitcapture.l -o "$work/unitcapture.trace.jar" 2> "$work/unitcapture.trace.txt" >/dev/null
-grep -q '^    fallback fn viaLambda: a captured local with no slot' "$work/unitcapture.trace.txt" || {
-  echo "::error::unitcapture: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitgeneric's `Id.apply` stays on the AST path.
+LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
+grep -q '^    fallback fn Id.apply: its descriptor differs' "$work/unitgeneric.trace.txt" || {
+  echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
@@ -202,13 +202,18 @@ check_fixture widen "5 of 5" '201\n200\n4000000000\n250\n'
 check_fixture bytes "5 of 5" '450\n27\n20\n249\n150\n250\n'
 # An opaque type of the package: construction and a field read through `$name()` (D1113).
 check_fixture opaques "5 of 5" '7\nb=4\n250\n'
+check_fixture opaqueinout "5 of 5" 'c=3\n'
+check_fixture recordeq "3 of 3" 'true\nfalse\n'
+# `==` at a type parameter met at an instance of a generic record is the built-in comparison, not an equality function (D1264).
+check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 # A function that returns `Never` and calls of one in a branch (D1114).
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
-# `Unit` locals: no slot, the initializer and assignments run for their effects (D1055).
+# `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
+# value-less local of its own (D1266).
 check_fixture unitlocals "3 of 3" '0\n3\n'
-check_fallbacks unitcapture '1\n' 'a captured local with no slot'
+check_fixture unitcapture "3 of 3" '1\n'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
 check_fallbacks unitgeneric '5\n7\n5\n' 'its descriptor differs from the AST lowering'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
@@ -216,11 +221,11 @@ check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
 check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n42\n'
 # `buffer[T]`: the copy-on-write handle, reads and writes, copies at stores, `for` over the value the loop started with (D1246).
-check_fixture buffers "14 of 14" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
+check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
 # Operators and compound assignments on a distinct type, and a method with an `inout` parameter (D1252).
 check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
-# An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
-check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
+# An inline range parameter or value over `UInt` compares unsigned, (D1192, D1265).
+check_fixture unsignedparam "3 of 3" '5\n7\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
 check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
 # `==` and `!=` of two host values (D1082).
@@ -422,9 +427,9 @@ do_tir="$(grep -m1 -E 'Exception|Error' "$work/do.tir.err" | grep -v 'Picked up'
 [ -n "$do_ast" ] && [ "$do_ast" = "$do_tir" ] || { echo "::error::the distinct overflow differs: AST '$do_ast' vs TIR '$do_tir'"; exit 1; }
 echo "distinctoverflow: the range violation panics alike"
 
-# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unsignedparam` keeps a
-# function on the AST path on purpose (D1192), so strict mode refuses it; `charops` lowers every function and builds.
-if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedparam.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unitgeneric` keeps a
+# function on the AST path (an erased generic method instance, D1193), so strict mode refuses it; `charops` lowers every function and builds.
+if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
   echo "::error::strict mode built a program with a function on the AST path"
   exit 1
 fi

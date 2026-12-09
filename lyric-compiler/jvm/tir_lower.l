@@ -5784,6 +5784,72 @@ func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in I
   }
 }
 
+/// The prefix of the structural-equality function of a record (`Lyric.Tir.Build.buildRecordEqFn`, D888).
+func eqFnPrefix(): String {
+  "__lyric_eq_"
+}
+
+/// Whether `name` is the structural-equality function of a record or of an instance of a generic record.
+func isEqFnName(name: in String): Bool {
+  Str.startsWith(name, eqFnPrefix())
+}
+
+/// The class of the record the equality function `name` of package `pkg` compares, when it is a plain record class of the package with
+/// a layout.  `Tir.Mono` also makes equality functions of the instances of a generic record (`__lyric_eq_Box__Int_412`): the AST
+/// lowering has no class of that name (one `Box` class serves every instance), so those answer `None` and keep the fallback.
+func eqFnRecordClass(lookups: in TirLookups, pkg: in String, name: in String): Option[String] {
+  if not isEqFnName(name) {
+    return None
+  }
+  val prefixLen = eqFnPrefix().length
+  val cls = dottedToPath(pkg) + "/" + Str.substring(name, prefixLen, name.length - prefixLen)
+  match lookups.layout(cls) {
+    case Some(_) -> Some(value = cls)
+    case None -> None
+  }
+}
+
+/// The call of the equality function `Pkg::__lyric_eq_Name(Name,Name)` of a record of the unit's own package: a static method of the
+/// package's class over the record's class (`Pkg/Name`), answering a `boolean`.
+func eqFnCallee(lookups: in TirLookups, n: in TirFnName): Option[TirCallee] {
+  match eqFnRecordClass(lookups, n.pkg, n.name) {
+    case None -> None
+    case Some(cls) -> Some(
+      value = TirCallee(
+        owner = dottedToPath(n.pkg),
+        name = n.name,
+        params = [JRef(className = cls), JRef(className = cls)],
+        ret = JBoolean
+      )
+    )
+  }
+}
+
+/// The functions of the unit that only the TIR has (the equality functions of records, `__lyric_eq_<Record>`), lowered from the unit's
+/// TIR under their own names: the code generator's function list is the AST's, which never had them.  The function of a generic record
+/// and those of its instances are not emitted (`eqFnRecordClass`); one that does not lower is counted with its reason.
+pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFunc] {
+  val res: List[LFunc] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.pkg == env.pkg and not n.isInstance and f.typeParams.count == 0 and f.params.count == 2 and isSome(eqFnRecordClass(env.lookups, env.pkg, n.name)) {
+          match lowerTirFunction(env, f, n.name) {
+            case Err(fb) -> unit.census.fallbacks.add(n.name + ": " + fb.reason)
+            case Ok(lf) -> {
+              unit.census.lowered.add(n.name)
+              res.add(lf)
+            }
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
 /// Every name the AST path may give the instance written `head`: the base, then each type argument in any of its spellings
 /// (`astTypeSpellings`), `__`-separated; `astInstanceName` of the head when an argument has none.
 func astNameVariants(head: in String): List[String] {
@@ -5897,7 +5963,12 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
             }
           }
         }
-        case Some(n) -> if n.pkg == c.env.pkg {
+        case Some(n) -> if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
+          // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
+          // TIR (`tirOnlyFunctions`) as a static method of its package's class.  One of another package's records keeps the fallback,
+          // as nothing here knows that its owner emitted it; one of a generic record's instances has no class (`eqFnRecordClass`).
+          eqFnCallee(c.env.lookups, n)
+        } else if n.pkg == c.env.pkg {
           // A function of the unit that the TIR does not declare (a C function bound with `extern func`) is linked by its name.
           if c.env.declared.containsKey(n.name) {
             if c.env.overloadedFns.containsKey(n.name) and not c.env.overloadedFns.containsKey(n.name + "/" + toString(n.arity)) {
@@ -6115,14 +6186,18 @@ func placeRefClass(
   fieldName: in String,
   placeTy: in JvmType,
   asObject: in Bool = false,
+  viaAccessor: in Bool = false,
 ): String {
+  // `viaAccessor`: the field is of an opaque type of this package, private behind `$name()` and `$name(v)`, so the reference reads and
+  // writes it through them.
   // `asObject`: the callee's parameter is the erased `Lyric$Ref$L` of a generic (`inout x: T`) while the place holds a primitive, so
   // the reference boxes what it reads and unboxes what it is given, as the AST lowering's adapter class does.
   val iface = if asObject { "Lyric/Lyric$Ref$L" } else { refIfaceOf(placeTy) }
   markHelper(c, iface)
   val shape = toString(accessKind) + "|" + typeDescriptor(oType) + "|" + owner + "|" + fieldName + "|" +
     typeDescriptor(placeTy) +
-    (if asObject { "|erased" } else { "" })
+    (if asObject { "|erased" } else { "" }) +
+    (if viaAccessor { "|opaque" } else { "" })
   match mapGet(c.env.emitted.shapes, shape) {
     case Some(existing) -> return existing
     case None -> ()
@@ -6134,7 +6209,12 @@ func placeRefClass(
   g.add(LAload(slot = 0))
   g.add(LGetfield(owner = cls, name = "$o", t = oType))
   if accessKind == 0 {
-    g.add(LGetfield(owner = owner, name = fieldName, t = placeTy))
+    if viaAccessor {
+      val noGetPs: List[JvmType] = newList()
+      g.add(LInvokevirtual(owner = owner, name = "$" + fieldName, params = noGetPs, ret = placeTy))
+    } else {
+      g.add(LGetfield(owner = owner, name = fieldName, t = placeTy))
+    }
   } else {
     g.add(LIconst(v = 0))
     g.add(arrayLoadInsn(placeTy))
@@ -6166,7 +6246,13 @@ func placeRefClass(
     case _ -> ()
   }
   if accessKind == 0 {
-    st.add(LPutfield(owner = owner, name = fieldName, t = placeTy))
+    if viaAccessor {
+      val setFieldPs: List[JvmType] = newList()
+      setFieldPs.add(placeTy)
+      st.add(LInvokevirtual(owner = owner, name = "$" + fieldName, params = setFieldPs, ret = JVoid))
+    } else {
+      st.add(LPutfield(owner = owner, name = fieldName, t = placeTy))
+    }
   } else {
     st.add(arrayStoreInsn(placeTy))
   }
@@ -6267,7 +6353,14 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
       }
     }
     case PlField(recv, f) -> {
-      val info = match recordOf(c, recv.ty, "an out or inout field place") { case Some(i) -> i; case None -> return }
+      val opq = opaqueOf(c, recv.ty)
+      val info = match opq {
+        case Some(i) -> i
+        case None -> match recordOf(c, recv.ty, "an out or inout field place") {
+          case Some(i) -> i
+          case None -> return
+        }
+      }
       if info.applied or f.index < 0 or f.index >= info.fields.count {
         fail(c, "an out or inout argument that is a field of a generic or unknown record")
         return
@@ -6277,7 +6370,7 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
         return
       }
       val recvTy = JRef(className = info.cls)
-      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject)
+      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject, isSome(opq))
       // The record is evaluated first: its expression may branch (a checked index), and a branch cannot meet an uninitialised `new`.
       val recvSlot = allocTemp(c, recvTy)
       lowerExpr(c, recv)
@@ -6520,18 +6613,18 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   }
   for cap in captures {
     val id = cap.local
+    // A `Unit` local (no slot) or parameter (a slot holding null) has no value to carry: the body reads it as a value-less local of its own,
+    // and the closure keeps no field for it.
+    if c.unitLocals.containsKey(id.id) {
+      bodyCtx.unitLocals.add(id.id, true)
+      continue
+    }
     val slotTy = match mapGet(c.slotTys, id.id) {
       case Some(t) -> t
       case None -> {
         fail(c, "a captured local with no slot")
         return
       }
-    }
-    // A `Unit` parameter has a slot (an `Object` holding null) but is a value-less local to the body that reads it: a closure that
-    // captures one keeps the AST path, as one that captures a `Unit` local, which has no slot, does.
-    if c.unitLocals.containsKey(id.id) {
-      fail(c, "a captured Unit local")
-      return
     }
     if c.refParams.containsKey(id.id) {
       fail(c, "a captured out or inout parameter")
@@ -8487,7 +8580,18 @@ func ownerOfFn(env: in TirLowerEnv, sym: in SymbolId): String {
   Str.replace(head, "::", ".")
 }
 
-/// The guard of a range check: the value in `slot` (of type `jt`) lies in the bounds, else the program panics with `message`.
+/// Whether `t` is `UInt` or `ULong`, whose `int` or `long` holds the unsigned bit pattern.
+func isUnsignedPrim(t: in Ty): Bool {
+  match t {
+    case TPrim(TPUInt) -> true
+    case TPrim(TPULong) -> true
+    case _ -> false
+  }
+}
+
+/// The guard of a range check: the value in `slot` (of type `jt`) lies in the bounds, else the program panics with `message`.  With
+/// `unsigned` (a `UInt` or `ULong` range) the value and the bounds are the unsigned bit patterns of the `int` or `long`, compared with
+/// `Integer.compareUnsigned` or `Long.compareUnsigned`.
 func emitRangeGuard(
   c: in LCtx,
   slot: in Int,
@@ -8496,6 +8600,7 @@ func emitRangeGuard(
   hi: in Option[Long],
   inclusive: in Bool,
   message: in String,
+  unsigned: in Bool = false,
 ): Unit {
   val bad = freshLabel(c)
   val ok = freshLabel(c)
@@ -8505,10 +8610,14 @@ func emitRangeGuard(
       match jt {
         case JLong -> {
           emit(c, LLconst(v = l))
-          emit(c, LLcmp)
+          emitLongCompare(c, unsigned)
           emit(c, LIflt(label = bad))
         }
-        case _ -> {
+        case _ -> if unsigned {
+          emit(c, LIconst(v = unsignedIntBits(l)))
+          emitIntCompareUnsigned(c)
+          emit(c, LIflt(label = bad))
+        } else {
           emit(c, LIconst(v = l.toInt()))
           emit(c, LIfIcmplt(label = bad))
         }
@@ -8522,14 +8631,22 @@ func emitRangeGuard(
       match jt {
         case JLong -> {
           emit(c, LLconst(v = h))
-          emit(c, LLcmp)
+          emitLongCompare(c, unsigned)
           if inclusive {
             emit(c, LIfgt(label = bad))
           } else {
             emit(c, LIfge(label = bad))
           }
         }
-        case _ -> {
+        case _ -> if unsigned {
+          emit(c, LIconst(v = unsignedIntBits(h)))
+          emitIntCompareUnsigned(c)
+          if inclusive {
+            emit(c, LIfgt(label = bad))
+          } else {
+            emit(c, LIfge(label = bad))
+          }
+        } else {
           emit(c, LIconst(v = h.toInt()))
           if inclusive {
             emit(c, LIfIcmpgt(label = bad))
@@ -8547,19 +8664,45 @@ func emitRangeGuard(
   emit(c, LLabel(name = ok))
 }
 
+/// The `int` holding the unsigned 32-bit value `v` (0 to 2^32 - 1): the two's-complement pattern, which a checked `toInt` would refuse above 2^31 - 1.
+func unsignedIntBits(v: in Long): Int {
+  if v > 2147483647i64 {
+    (v - 4294967296i64).toInt()
+  } else {
+    v.toInt()
+  }
+}
+
+/// The three-way comparison of the two `long`s on the stack, unsigned for a `ULong`.
+func emitLongCompare(c: in LCtx, unsigned: in Bool): Unit {
+  if unsigned {
+    emit(c, LInvokestatic(owner = "java/lang/Long", name = "compareUnsigned", params = [JLong, JLong], ret = JInt))
+  } else {
+    emit(c, LLcmp)
+  }
+}
+
+/// The three-way unsigned comparison of the two `int`s on the stack.
+func emitIntCompareUnsigned(c: in LCtx): Unit {
+  emit(c, LInvokestatic(owner = "java/lang/Integer", name = "compareUnsigned", params = [JInt, JInt], ret = JInt))
+}
+
 /// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
-/// panic names the subject the checker recorded and the range.  An unsigned or floating range stays on the AST path.
+/// panic names the subject the checker recorded and the range.  A floating range stays on the AST path.
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive) -> {
       val jt = match u {
         case TPrim(TPInt) -> JInt
+        case TPrim(TPUInt) -> JInt
         case TPrim(TPLong) -> JLong
+        case TPrim(TPULong) -> JLong
         case _ -> {
           fail(c, "a range check on " + showTy(c.env, u))
           return
         }
       }
+      val unsigned = isUnsignedPrim(u)
       lowerExpr(c, inner)
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
@@ -8571,7 +8714,8 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
         lo,
         hi,
         inclusive,
-        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
+        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive),
+        unsigned
       )
       emitLoad(c, slot, jt)
     }
@@ -10822,9 +10966,24 @@ pub func lowerTirFunctionWith(
       // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
       // callee's check; the TIR also checks the argument at the call (`CvRangeCheck`), which that caller does not run.
       match p.local.ty {
-        // Only a signed `Int` or `Long` range is guarded here: `UInt` and `ULong` share the `int` and `long` of the signed types but
-        // compare unsigned, which `emitRangeGuard` does not.
+        // `UInt` and `ULong` share the `int` and `long` of the signed types but compare unsigned, which `emitRangeGuard` does for them.
         case TRefined(u, _, _, _) -> match u {
+          case TPrim(TPUInt) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
+          case TPrim(TPULong) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
           case TPrim(TPInt) -> rangeParams.add(
             RangeParam(
               name = p.local.name,
@@ -10873,7 +11032,8 @@ pub func lowerTirFunctionWith(
         inclusive,
         "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name +
           " must be in " +
-          rangeTypeText(c, u, lo, hi, inclusive)
+          rangeTypeText(c, u, lo, hi, inclusive),
+        isUnsignedPrim(u)
       )
       case _ -> ()
     }
