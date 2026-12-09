@@ -210,7 +210,7 @@ check_fixture charops "4 of 4" 'x=k\nA\nB\n'
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fallbacks unitcapture '1\n' 'a captured local with no slot'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
-check_fallbacks unitgeneric '5\n7\n5\n' 'no TIR body'
+check_fallbacks unitgeneric '5\n7\n5\n' 'its descriptor differs from the AST lowering'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
 check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
@@ -244,6 +244,38 @@ check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(v
 # Instances of a generic that is not the first of an overload set, Std.Core's `Option` and `Result` predicates and `unwrapOr`, and
 # `inout` arguments of a method and an `impl` member, and methods overloaded by parameter count (docs/70 phase 4b part 13, D1260).
 check_fixture overloads "14 of 14" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'
+# Functions of one name differing in parameter count, some filled from defaults (docs/70 phase 4b part 13, D1261).
+check_fixture fnoverloads "6 of 6" '6\n3\n6\n3003\n4004\n'
+# `Byte` places passed by reference: `Lyric$Ref$B`, masked on every read (docs/70 phase 4b part 13, D1262).
+check_fixture byrefbyte "4 of 4" '44\n250\n188\n128199\n'
+# Operators derived for a homogeneous numeric record, as an expression, through a bounded generic and as `+=` (docs/70 phase 4b part 13, D1262).
+check_fixture derivedops "3 of 3" '1122\n716\n5\n34\n'
+# `impl[T] I for R[T]` members called directly on an instance (docs/70 phase 4b part 13, D1262).
+check_fixture genericimpl "5 of 5" '8\n7\n10\n13\nbox\n'
+# The value copy of an array of arrays, row by row, to any depth (docs/70 phase 4b part 13, D1262).
+check_fixture arrayrows "2 of 2" '1\n99\n6\n106\n8\n80\n'
+# A primitive place passed to an `inout` parameter of a generic type: the erased `Lyric$Ref$L` that boxes (docs/70 phase 4b part 13, D1262).
+check_fixture erasedref "2 of 2" '9\n20\n43\n6000000000\n'
+# `out` and `inout` arguments of an interface method called through the interface (docs/70 phase 4b part 13, D1262).
+check_fixture ifaceref "4 of 4" '51\nstep\n'
+# Generic opaque types: an `Object` in a descriptor, boxed payload fields and a setter for a `var` field (docs/70 phase 4b part 13, D1262).
+check_fixture genericopaque "4 of 4" '5\n1\nb\n'
+# `==` and `!=` of arrays and tuples, and the wrapping integer operators (docs/70 phase 4b part 13, D1262).
+check_fixture arrayeq "1 of 1" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\n-2147483648\n-2\n-2\n1\n'
+# A binding pattern with a sub-pattern in a `val`, and `==` at a type parameter (docs/70 phase 4b part 13, D1262).
+check_fixture patterneq "5 of 5" '34\n7\n16\ntrue\nfalse\ntrue\n'
+# Distinct and range types over `UInt` and `ULong`: the wrapper class's own unsigned bounds (docs/70 phase 4b part 13, D1262).
+check_fixture unsigneddistinct "2 of 2" 'ok 3000000000\nerr Population.tryFrom: value out of range [1000, 4000000000]\n4000000000\n9000000000000000000\npop 4000000000\n'
+# Instances of a generic function at a function type (`Fn_Int_Int`), and a lambda with a `Unit` parameter (docs/70 phase 4b part 13, D1262).
+check_fixture funcinst "5 of 5" '7\nn=7\n42\n4\n'
+# `List.remove` by value on a `Long`, `assert` without a message and a `match` on a `Byte` (docs/70 phase 4b part 13, D1262).
+check_fixture smallbuiltins "2 of 2" 'true\nfalse\n2\n7\ntrue\nhigh\nmid\nlow\n'
+# A protected type over a value parameter is a class per value (`Ring__V3`) (docs/70 phase 4b part 13, D1262).
+check_fixture protectedvalue "3 of 3" '3\n12\n12\n'
+# A row of an array of arrays passed by reference is the callee's own copy (docs/70 phase 4b part 13, D1262).
+check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
+# An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
+check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
 check_fixture valueeq "7 of 7" 'T\nF\nT\nT\nF\nT\nF\nT\n'
 # Instances of generic functions at an applied type argument (D1039): found under the AST lowering's `name__Msg_Int` spelling.
