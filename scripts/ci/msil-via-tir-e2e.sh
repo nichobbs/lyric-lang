@@ -383,3 +383,5 @@ check_fixture range_check "4 of 4" 'false\n8080\n10\nexit 134\n'
 check_fixture erased_funcs "5 of 5" '3\n5\n-1\n18\n3\nexit 0\n'
 # A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
 check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
+# An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
+check_fixture patterns_misc "5 of 5" '3\n4\n0\nhalf\none\nother\nnoted\n7\nexit 0\n'

@@ -4690,7 +4690,10 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
           case None -> ()
         }
       }
-      case None -> fail(c, "a read of a local with no slot")
+      case None -> match mapGet(c.slotTys, id.id) {
+        case Some(MVoid) -> ()
+        case _ -> fail(c, "a read of a local with no slot")
+      }
     }
   }
 }
@@ -5683,7 +5686,11 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
           return
         }
       }
-      val ix = declareLocal(c, decl.id, t)
+      // The alternatives of an or-pattern bind the same locals: the second alternative stores into the slot the first declared.
+      val ix = match mapGet(c.localIx, decl.id.id) {
+        case Some(prev) -> prev
+        case None -> declareLocal(c, decl.id, t)
+      }
       emit(c, MLdloc(slot = slot))
       emit(c, MStloc(slot = ix))
     }
@@ -5699,6 +5706,11 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         case TLChar(cp) -> emit(c, MLdcI4(v = cp))
         case TLBool(b) -> emit(c, MLdcI4(v = if b { 1 } else { 0 }))
         case TLString(s) -> emit(c, MLdStr(token = c.env.internString(s)))
+        case TLFloat(v) -> match t {
+          case MDouble -> emit(c, MLdcR8(v = v))
+          case MFloat -> emit(c, MLdcR4(v = v))
+          case _ -> fail(c, "a float pattern on " + renderTy(pat.ty))
+        }
         case _ -> fail(c, "a pattern literal")
       }
       match t {
@@ -5706,8 +5718,6 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
           emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
           emit(c, MBrFalse(label = onFail))
         }
-        case MDouble -> fail(c, "a float pattern")
-        case MFloat -> fail(c, "a float pattern")
         case _ -> emit(c, MBrNe(label = onFail))
       }
     }
@@ -5874,10 +5884,6 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       while i < alts.count {
         val last = i == alts.count - 1
         val nextL = freshLabel(c)
-        if hasBinding(alts[i]) {
-          fail(c, "an or-pattern that binds")
-          return
-        }
         lowerPatTest(c, alts[i], slot, t, if last { onFail } else { nextL })
         if not last {
           emit(c, MBr(label = okL))
@@ -6578,8 +6584,11 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             }
           }
           match mt {
+            // A `Unit` binding holds no value: the initializer runs for its effects and a read of the name is nothing.
             case MVoid -> {
-              fail(c, "a Unit local")
+              requireSameTy(c, init.ty, decl.ty, "a let initializer")
+              lowerExpr(c, init)
+              c.slotTys.add(decl.id.id, MVoid)
               return
             }
             case _ -> ()
