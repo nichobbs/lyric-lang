@@ -824,6 +824,24 @@ test "functions-only: a member of a generic record stays one generic member (D94
   assertEqualInt(keptGeneric, 1, "the member is kept generic")
 }
 
+test "functions-only: a generic method of a non-generic impl or record stays one generic member (D1283)" {
+  val m = monoOfWith(
+    "package App\ninterface Mapper {\n  func apply[T](self: in Self, x: in T): T\n}\nrecord Id {\n  n: Int\n  func pick[T](self: in Id, x: in T): T { x }\n}\nimpl Mapper for Id {\n  func apply[T](self: in Id, x: in T): T { x }\n}\nfunc free[T](x: in T): T { x }\nfunc use(i: in Id): Int { i.pick(5) + free(1) }\n",
+    true
+  )
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  assertEqualInt(m.r.diags.count, 0, "no mono diagnostic")
+  assertTrue(hasKey(m, "App::free[Int](T)"), "a generic function of the package is instantiated")
+  var members = 0
+  for f in m.r.pkgs[0].pkg.funcs {
+    if f.typeParams.count > 0 {
+      members = members + 1
+    }
+  }
+  assertEqualInt(members, 2, "the record's method and the impl's member stay generic, the function does not")
+  assertEqualInt(m.r.instances.count, 1, "only the function has an instance")
+}
+
 // D1001: an instance is placed in the package that declares its generic.
 func placedCount(m: in Map[String, PlacedInstances], pkg: in String): Int {
   match mapGet(m, pkg) {

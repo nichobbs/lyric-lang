@@ -12,6 +12,7 @@ package Lyric.Tir.Mono
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -236,6 +237,29 @@ func symKey(c: in MCtx, sym: in SymbolId): String {
   match defPathKeyOf(c.interner, sym) {
     case Some(k) -> k
     case None -> "#" + toString(sym.id)
+  }
+}
+
+/// Whether `d` is a member of a type or an `impl` (`Pkg::Type::name(..)`, `Pkg::Type::$impl(Iface)::name(..)`) and not a function of
+/// its package (`Pkg::name(..)`): the DefPath key has a `::` between the package's and the head's end, where a type argument's
+/// `::` sits inside `[...]` and a parameter's inside `(...)`.
+func isMemberFn(c: in MCtx, d: in TFnDecl): Bool {
+  val key = symKey(c, d.sym)
+  match Str.indexOf(key, "::") {
+    case None -> false
+    case Some(sep) -> {
+      val rest = Str.substring(key, sep + 2)
+      var end = rest.length
+      match Str.indexOf(rest, "[") {
+        case Some(b) -> if b < end { end = b }
+        case None -> ()
+      }
+      match Str.indexOf(rest, "(") {
+        case Some(p) -> if p < end { end = p }
+        case None -> ()
+      }
+      Str.contains(Str.substring(rest, 0, end), "::")
+    }
   }
 }
 
@@ -777,7 +801,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
     case Some(d) -> {
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
-      if c.functionsOnly and (d.ownerParamCount > 0 or anyParam(args)) {
+      if c.functionsOnly and (d.ownerParamCount > 0 or isMemberFn(c, d) or anyParam(args)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)
         }
