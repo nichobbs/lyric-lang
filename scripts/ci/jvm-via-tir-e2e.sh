@@ -449,8 +449,9 @@ echo "unsignedhigh: bounds above 2^31 compare unsigned"
 check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'
-# An operator on a range-typed operand keeps the AST path, which checks `c = c + 1` at the assignment (D1267).
-check_fallbacks rangebinary '9\n18\n' 'an operator on Int range 0 ..= 9'
+# An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
+# at the assignment (D1281; it kept the AST path under D1267).
+check_fixture rangebinary "2 of 2" '9\n18\n'
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null
