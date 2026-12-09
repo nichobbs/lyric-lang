@@ -7914,6 +7914,11 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
     case Some(key) -> match tirTopLevelFn(key) { case Some(_) -> { lowerFnRef(c, e, sym); return }; case None -> () }
     case None -> ()
   }
+  pushGlobalVal(c, sym)
+}
+
+/// Pushes the value of the global `val` (or `config` field) `sym`: an imported one from its class, else one of the unit's package.
+func pushGlobalVal(c: in LCtx, sym: in SymbolId): Unit {
   match importedGlobalOf(c, sym) {
     case Some((owner, name, t)) -> {
       emit(c, LGetstatic(owner = owner, name = name, t = t))
@@ -9536,6 +9541,18 @@ func pushPatLit(c: in LCtx, lit: in TLit, t: in JvmType): Unit {
 func testPatLit(c: in LCtx, lit: in TLit, slot: in Int, t: in JvmType, onFail: in String): Unit {
   emitLoad(c, slot, t)
   pushPatLit(c, lit, t)
+  emitPatEquals(c, t, onFail)
+}
+
+/// `@NAME`: the scrutinee equals the compile-time constant `NAME` (a `val` of the unit or an imported one), compared as a literal is.
+func testPatConst(c: in LCtx, sym: in SymbolId, slot: in Int, t: in JvmType, onFail: in String): Unit {
+  emitLoad(c, slot, t)
+  pushGlobalVal(c, sym)
+  emitPatEquals(c, t, onFail)
+}
+
+/// The two values of type `t` on the stack are equal, else jump to `onFail`.
+func emitPatEquals(c: in LCtx, t: in JvmType, onFail: in String): Unit {
   match t {
     case JRef(_) -> {
       val ps: List[JvmType] = newList()
@@ -9665,6 +9682,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
       }
     }
     case TpLit(lit) -> testPatLit(c, lit, slot, t, onFail)
+    case TpConst(sym) -> testPatConst(c, sym, slot, t, onFail)
     case TpCtor(sym, args) -> lowerCtorPattern(c, pat, sym, args, slot, t, onFail)
     case TpRecord(sym, fields) -> lowerRecordPattern(c, pat, sym, fields, slot, t, onFail)
     case TpRange(lo, hi, inclusive) -> match pat.ty {
@@ -10789,9 +10807,16 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
       endIfNever(c, e)
     }
     case XAssign(place, op, value) -> {
+      // A nested assignment in the value must not take over the subject the outer one's range check names.
+      val outer = mapGet(c.assignSpan, 0)
       val dropAssign = c.assignSpan.remove(0)
       c.assignSpan.add(0, e.span)
       lowerAssign(c, place, op, value)
+      val dropInner = c.assignSpan.remove(0)
+      match outer {
+        case Some(sp) -> c.assignSpan.add(0, sp)
+        case None -> ()
+      }
     }
     case XMatch(scrut, arms, _) -> {
       lowerMatch(c, e, scrut, arms)
