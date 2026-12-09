@@ -226,6 +226,8 @@ check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 
 check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
 # An inline range parameter or value over `UInt` compares unsigned, (D1192, D1265).
 check_fixture unsignedparam "3 of 3" '5\n7\n'
+# `==`, `!=` and the orderings of a distinct type over `Byte` compare the unsigned bytes (D1270).
+check_fixture bytedistinct "4 of 4" 'true\ntrue\ntrue\nfalse\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
 check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
 # `==` and `!=` of two host values (D1082).
