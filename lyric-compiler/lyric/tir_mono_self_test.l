@@ -1538,6 +1538,66 @@ test "each instantiation of a two-parameter invariant type gets its own speciali
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
+test "a carried generic over a generic union, an enum and a distinct type is not held back: the interface records they declare no invariants (D1256)" {
+  val both = libAndAppOf(
+    "package Lib\n\npub union Box[T] {\n  case Full(value: T)\n  case Empty\n}\n\npub enum Colour {\n  case Red\n  case Blue\n}\n\npub type Cents = Int\n\npub func red(): Colour {\n  Red\n}\n\npub func cents(): Cents {\n  Cents(5)\n}\n\npub func makeFull[T](v: in T): Box[T] {\n  Full(value = v)\n}\n\npub func tint[T](b: in Box[T], c: in Colour, n: in Cents): Box[T] {\n  b\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  val b = tint(makeFull(1), red(), cents())\n  0\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val heldBack: List[String] = newList()
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
+  assertEqualInt(heldBack.count, 0, if heldBack.count > 0 { heldBack[0] } else { "not held back" })
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  match instanceBody(both, r, "Lib::tint[Int]") {
+    case Some(_) -> ()
+    case None -> assertTrue(false, "the instance of tint: " + joinStrings(fnKeysOf(both, r), "; "))
+  }
+}
+
+func fnKeysOf(both: in LibApp, r: in MonoResult): List[String] {
+  val res: List[String] = newList()
+  for pb in r.pkgs {
+    for f in pb.pkg.funcs {
+      match defPathKeyOf(both.interner, f.sym) {
+        case Some(k) -> res.add(k)
+        case None -> ()
+      }
+    }
+  }
+  res
+}
+
+func countCopiesIn(pb: in PackageBuild): Int {
+  var n = 0
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> {
+        val w = Walker(
+          pre = { e: TExpr -> None },
+          post = { e: TExpr -> match e.kind { case XArrayCopy(_) -> { n = n + 1 }; case _ -> () }; e },
+          preStmt = { st: TStmt -> None }
+        )
+        val _ = walkExpr(w, b)
+      }
+      case None -> ()
+    }
+  }
+  n
+}
+
+test "buffer copies survive monomorphisation, in a plain function and in an instance of a generic (D1246)" {
+  val m = monoOf(
+    "package App\nimport Std.Buffer\nfunc f(p: in buffer[Int]): Int {\n  var a = p\n  var b = a\n  b[0] = 9\n  a[0]\n}\nfunc g[T](p: in buffer[T]): T {\n  var a = p\n  var b = a\n  a[0]\n}\nfunc h(q: in buffer[Int]): Int {\n  g(q)\n}\n"
+  )
+  assertEqualInt(m.diagnostics, 0, "checks clean")
+  var total = 0
+  for pb in m.r.pkgs {
+    total = total + countCopiesIn(pb)
+  }
+  assertTrue(total >= 4, "f has two copies and the instance of g has two: " + toString(total))
+}
+
 func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
   val n: List[Int] = newList()
   val w = Walker(
