@@ -1,7 +1,7 @@
 //! generators.l - async generators lowered from TIR on dotnet (docs/70 phase 4c, D1091): the MoveNext body of the generator
 //! class comes from TIR, with `yield` in loops, branches, `try`/`finally` and after a `defer` (resumed through the region's own
 //! dispatch), a `break` out of an endless loop, a blocking `await`, and a consumer that stops early so `DisposeAsync` runs the `finally` blocks.
-//! `msil-via-tir-e2e.sh` runs it both ways; the consumers are plain functions whose `for` over a generator stays on the AST path.
+//! `msil-via-tir-e2e.sh` runs it both ways; `main` consumes them with `for`, lowered from TIR (docs/70 phase 4c part 15).
 package GeneratorsViaTirMsil
 
 async func tick(n: Int): Int {

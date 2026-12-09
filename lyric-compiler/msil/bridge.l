@@ -160,7 +160,21 @@ func msilBundleTir(
   val propagated0 = pipeLoopsTir(pipeUnsignedTir(propagated1))
   // `requires:` and `ensures:` become asserts in the body (docs/70 section 7.2, D977), as the AST lowering's elaborator makes
   // them; `contracts` is the build's policy (a release profile turns the clauses off).
-  val elaborated = pipeContractsTir(interner, propagated0, contracts)
+  // Each package follows its own release policy (book chapter 17, section 17.4); the generics of a dependency compiled elsewhere
+  // are specialised into the build's first package (below), so they follow that package's policy, as the AST copies do.
+  val policy: Map[String, Bool] = newMap()
+  val adoptivePolicy = match mapGet(releaseElided, builds[0].pkg.name) { case Some(r) -> r; case None -> false }
+  for pb in propagated0 {
+    if depNames.containsKey(pb.pkg.name) {
+      policy.add(pb.pkg.name, adoptivePolicy)
+    } else {
+      match mapGet(releaseElided, pb.pkg.name) {
+        case Some(r) -> policy.add(pb.pkg.name, r)
+        case None -> ()
+      }
+    }
+  }
+  val elaborated = pipeContractsTir(interner, propagated0, contracts, newList(), policy)
   val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
   // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
@@ -170,7 +184,7 @@ func msilBundleTir(
       interner,
       propagated,
       shown.fns,
-      pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false)
+      pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided)
     )
   } else {
     pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
@@ -214,7 +228,7 @@ func msilBundleTir(
         names = built.names,
         census = census,
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-        contractsElaborated = not (match mapGet(releaseElided, built.pkg.name) { case Some(r) -> r; case None -> false }),
+        contractsElaborated = true,
         checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
         cases = built.cases,
         rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() }
