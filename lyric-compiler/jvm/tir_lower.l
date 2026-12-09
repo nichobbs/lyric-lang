@@ -5614,8 +5614,8 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case _ -> ()
   }
-  // `==`, `!=` and the orderings of two values of a distinct type over `Byte` compare the unsigned values they wrap: `$value()` may leave the
-  // signed JVM `byte`, so each is masked.  Its arithmetic keeps the AST path.
+  // `==` and `!=` of two values of a distinct type over `Byte` compare the unsigned values they wrap: `$value()` may leave the signed JVM
+  // `byte`, so each is masked (the checker allows no ordering on a distinct type, T0033).  Its arithmetic keeps the AST path.
   if compare {
     match distinctByteRep(c, vals[0].ty) {
       case Some(d) -> if tyEq(vals[0].ty, vals[1].ty) {
