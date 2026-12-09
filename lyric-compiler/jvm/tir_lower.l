@@ -1861,6 +1861,8 @@ record LCtx {
   /// The `Unit` locals, by local id.  A `Unit` is a value on the AST path (D271); here it has no slot and nothing to read:
   /// the initializer and each assignment are lowered for their effects, a read leaves nothing, as every `Unit` expression.
   unitLocals: Map[Int, Bool] = newMap()
+  /// The span of the assignment being lowered, under key 0: the subject a range check of a compound assignment's result names.
+  assignSpan: Map[Int, Span] = newMap()
   /// In an async generator's body: the JVM type each `yield` boxes its operand from (the generator class's element type).
   genElem: Option[JvmType] = None
 }
@@ -7912,6 +7914,11 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
     case Some(key) -> match tirTopLevelFn(key) { case Some(_) -> { lowerFnRef(c, e, sym); return }; case None -> () }
     case None -> ()
   }
+  pushGlobalVal(c, sym)
+}
+
+/// Pushes the value of the global `val` (or `config` field) `sym`: an imported one from its class, else one of the unit's package.
+func pushGlobalVal(c: in LCtx, sym: in SymbolId): Unit {
   match importedGlobalOf(c, sym) {
     case Some((owner, name, t)) -> {
       emit(c, LGetstatic(owner = owner, name = name, t = t))
@@ -8260,11 +8267,55 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
     }
     case None -> ()
   }
-  val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
-  requireSameTy(c, value.ty, placeTy, "a compound assignment")
+  // The operator works on the integers a range type is held as; the result is checked against the range below.
+  val k = match primOf(c, unrefined(placeTy), "a compound assignment") { case Some(k) -> k; case None -> return }
+  requireSameTy(c, unrefined(value.ty), unrefined(placeTy), "a compound assignment")
   lowerExpr(c, value)
   val aop = compoundOperator(op)
   lowerArithOp(c, k, aop)
+  checkRangeOfStore(c, placeTy)
+}
+
+/// `t` without an inline range: the type of the integers it is held as.
+func unrefined(t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _) -> u
+    case _ -> t
+  }
+}
+
+/// The result of a compound assignment on a place of an inline range type, on the stack, is checked against the range before it is
+/// stored (the elaborated `var` assignment of the AST path); the panic names the subject the checker recorded for the assignment.
+func checkRangeOfStore(c: in LCtx, placeTy: in Ty): Unit {
+  match placeTy {
+    case TRefined(u, lo, hi, inclusive) -> {
+      val jt = match u {
+        case TPrim(TPInt) -> JInt
+        case TPrim(TPUInt) -> JInt
+        case TPrim(TPLong) -> JLong
+        case TPrim(TPULong) -> JLong
+        case _ -> {
+          fail(c, "a range check on " + showTy(c.env, u))
+          return
+        }
+      }
+      val slot = allocTemp(c, jt)
+      emitStore(c, slot, jt)
+      val subject = match mapGet(c.assignSpan, 0) { case Some(sp) -> rangeSubjectOf(c, sp); case None -> "value" }
+      emitRangeGuard(
+        c,
+        slot,
+        jt,
+        lo,
+        hi,
+        inclusive,
+        "RangeViolated: " + subject + " must be in " + rangeTypeText(c, u, lo, hi, inclusive),
+        isUnsignedPrim(u)
+      )
+      emitLoad(c, slot, jt)
+    }
+    case _ -> ()
+  }
 }
 
 /// `r.f = v` on a `var` field of an opaque type: the setter `$f(v)`, the value boxed when the field holds an `Object`.
@@ -9490,6 +9541,18 @@ func pushPatLit(c: in LCtx, lit: in TLit, t: in JvmType): Unit {
 func testPatLit(c: in LCtx, lit: in TLit, slot: in Int, t: in JvmType, onFail: in String): Unit {
   emitLoad(c, slot, t)
   pushPatLit(c, lit, t)
+  emitPatEquals(c, t, onFail)
+}
+
+/// `@NAME`: the scrutinee equals the compile-time constant `NAME` (a `val` of the unit or an imported one), compared as a literal is.
+func testPatConst(c: in LCtx, sym: in SymbolId, slot: in Int, t: in JvmType, onFail: in String): Unit {
+  emitLoad(c, slot, t)
+  pushGlobalVal(c, sym)
+  emitPatEquals(c, t, onFail)
+}
+
+/// The two values of type `t` on the stack are equal, else jump to `onFail`.
+func emitPatEquals(c: in LCtx, t: in JvmType, onFail: in String): Unit {
   match t {
     case JRef(_) -> {
       val ps: List[JvmType] = newList()
@@ -9619,6 +9682,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in JvmType, onFail:
       }
     }
     case TpLit(lit) -> testPatLit(c, lit, slot, t, onFail)
+    case TpConst(sym) -> testPatConst(c, sym, slot, t, onFail)
     case TpCtor(sym, args) -> lowerCtorPattern(c, pat, sym, args, slot, t, onFail)
     case TpRecord(sym, fields) -> lowerRecordPattern(c, pat, sym, fields, slot, t, onFail)
     case TpRange(lo, hi, inclusive) -> match pat.ty {
@@ -10742,7 +10806,18 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
       lowerBlockFrom(c, e.ty, stmts, 0, tail)
       endIfNever(c, e)
     }
-    case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
+    case XAssign(place, op, value) -> {
+      // A nested assignment in the value must not take over the subject the outer one's range check names.
+      val outer = mapGet(c.assignSpan, 0)
+      val dropAssign = c.assignSpan.remove(0)
+      c.assignSpan.add(0, e.span)
+      lowerAssign(c, place, op, value)
+      val dropInner = c.assignSpan.remove(0)
+      match outer {
+        case Some(sp) -> c.assignSpan.add(0, sp)
+        case None -> ()
+      }
+    }
     case XMatch(scrut, arms, _) -> {
       lowerMatch(c, e, scrut, arms)
       endIfNever(c, e)
