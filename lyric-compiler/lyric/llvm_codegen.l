@@ -7909,7 +7909,7 @@ func registerTirInstanceFns(
                 var astName = bare + tirOverloadMark(names, ii.origin.id)
                 var ok = true
                 for a in ii.args {
-                  match LlvmTir.tirAstTypeKey(names, byInst, home, a) {
+                  match LlvmTir.tirAstTypeKey(names, byInst, unitPkg, a) {
                     case Some(k) -> {
                       astName = astName + "__" + k
                     }
