@@ -26,6 +26,15 @@ func band(x: in Double): String {
   }
 }
 
+// A `Float` scrutinee compares against the literal rounded to binary32 (D155): `0.1` is not the double 0.1.
+func fband(x: in Float): String {
+  match x {
+    case 0.1 -> "tenth"
+    case 0.5 -> "half"
+    case _ -> "other"
+  }
+}
+
 func note(msg: in String): Unit {
   Console.println(msg)
 }
@@ -43,5 +52,8 @@ func main(): Unit {
   Console.println(band(0.5))
   Console.println(band(1.0))
   Console.println(band(2.5))
+  Console.println(fband(0.1))
+  Console.println(fband(0.5))
+  Console.println(fband(0.25))
   Console.println(toString(unitBinding()))
 }
