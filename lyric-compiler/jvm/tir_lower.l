@@ -2963,6 +2963,11 @@ func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
       emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = ps, ret = stringJvm()))
     }
     case None -> match v.ty {
+      // A `Unit` renders as `()`; its expression runs for its effects and leaves no value.
+      case TPrim(TPUnit) -> {
+        lowerExpr(c, v)
+        emit(c, LPushString(s = "()"))
+      }
       // A host object renders through its own `toString()` (`String.valueOf(Object)`, which prints a null the host returned as `null`).
       case TExtern(_) -> match exprJvmTy(c, v) {
         case Some(JRef(_)) -> {
@@ -5276,6 +5281,49 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
         ret = JChar
       )
     )
+    return
+  }
+  // The checked conversions to `Nat` (#7661): a negative value (or a NaN) panics in the package class's helper; a `Byte` or a `Char` is
+  // non-negative by construction.  A `Nat` is a `long`, so `Nat.toInt` truncates as `Long.toInt` does and `Nat.toLong` is the value itself.
+  if vals.count == 1 and Str.endsWith(name, ".toNat") {
+    val recvName = Str.substring(name, 0, name.length - 6)
+    var helper = ""
+    var param = JLong
+    lowerExpr(c, vals[0])
+    if recvName == "Int" {
+      emit(c, LI2l)
+      helper = "__lyricToNat"
+    } else if recvName == "Long" {
+      helper = "__lyricToNat"
+    } else if recvName == "Double" {
+      param = JDouble
+      helper = "__lyricToNatD"
+    } else if recvName == "Float" {
+      emit(c, LF2d)
+      param = JDouble
+      helper = "__lyricToNatD"
+    } else if recvName == "Byte" {
+      maskUnsignedByte(c)
+      emit(c, LI2l)
+    } else if recvName == "Char" {
+      emit(c, LI2l)
+    } else {
+      fail(c, "builtin " + name)
+      return
+    }
+    if helper != "" {
+      markHelper(c, helper)
+      emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = helper, params = [param], ret = JLong))
+    }
+    return
+  }
+  if vals.count == 1 and name == "Nat.toInt" {
+    lowerExpr(c, vals[0])
+    emit(c, LL2i)
+    return
+  }
+  if vals.count == 1 and name == "Nat.toLong" {
+    lowerExpr(c, vals[0])
     return
   }
   // `externAsObject(x)` (D212): every JVM extern type is a reference, so the upcast is the operand itself; a primitive operand (a host
