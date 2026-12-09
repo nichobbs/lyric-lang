@@ -1232,6 +1232,23 @@ if grep -q '^  fallback:' "$work/sn_census.txt"; then
   exit 1
 fi
 
+# Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned (D1281): the native
+# lowering checks only compound assignments itself, so the check comes from the builder's conversion.
+rasrc=scripts/ci/native-via-tir/rangearith.l
+"$lyric_bin" build --target native --via-tir "$rasrc" -o "$work/ra_tir" 2> "$work/ra_census.txt" >/dev/null
+cat "$work/ra_census.txt"
+if "$work/ra_tir" > "$work/ra_tir.out" 2> "$work/ra_tir.err"; then
+  echo "::error::the range arithmetic program did not panic"
+  exit 1
+fi
+printf '3\n11\n-2\n' | diff -u - "$work/ra_tir.out"
+grep -q 'RangeViolated' "$work/ra_tir.err" || { echo "::error::the panic is not RangeViolated"; cat "$work/ra_tir.err"; exit 1; }
+grep -q '^native via-TIR: 4 of 4 functions lowered from TIR' "$work/ra_census.txt" || {
+  echo "::error::expected every function of rangearith.l to be lowered from TIR"
+  exit 1
+}
+echo "range arithmetic: ok"
+
 # Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): the same project as the JVM
 # and dotnet scripts, with the same output.
 smf=scripts/ci/jvm-via-tir/samename/lyric.toml

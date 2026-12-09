@@ -405,3 +405,6 @@ echo "samename: output as specified"
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
 # `==` and `!=` on instances of a generic union are the structural `Object.Equals` of the case classes (D1277).
 check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\n'
+# Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
+# variable in `0 ..= 3` panics (D1281); a sum bound to an unrefined `val` and a negation are not checked.
+check_fallbacks rangearith '3\n11\n-2\nexit 134\n' 'an assignment to a refined place'
