@@ -1,0 +1,7 @@
+# D1261 - The JVM TIR lowering links functions overloaded by parameter count through the counted registry key
+
+**Status:** shipped
+
+Extends D1260 and D1255. A package that declares two functions of one name (`f(x, y = 1)` and `f(x, y = 10, z = 100)`, `k(a, b)` and `k(a, b = 1, c = 2)`) made `Jvm.TirLower` refuse every call of the name: the unit's own functions that are not unique by name are left out of the per-symbol callee table, and `calleeFor` then answered `None` for any name the unit declares. The code generator registers each overload under `<package path>/<name>@<parameter count>` as well as the plain name, so `buildTirLowerEnv` now records the names two functions share and the pairs that share a parameter count (`TirLowerEnv.overloadedFns`), and a call of an overload whose count no other has is linked through `calleeByNameAt`. Two overloads of one count are still refused (the key cannot tell them apart). The count is the declaration's own (`TirFnName.arity`), so a call that fills defaults finds the overload the checker chose, and the existing "defaulted or omitted arguments" check still sees a call whose argument count differs from the descriptor's.
+
+`scripts/ci/jvm-via-tir/fnoverloads.l` (6 of 6 functions from TIR; 3 of 6 before) runs a defaulted call resolved to the fewest-defaults overload and a call supplying every parameter. `default_overload_self_test.l` loses its ten fallbacks and passes on the JVM.
