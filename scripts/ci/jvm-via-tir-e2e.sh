@@ -427,8 +427,10 @@ grep -q 'RangeViolated: .* must be in UInt range 3000000000 ..= 4000000000' "$wo
   exit 1
 }
 echo "unsignedhigh: bounds above 2^31 compare unsigned"
-# Operators and compound assignments on inline range types lower from TIR (D1267).
-check_fixture rangeops "4 of 4" '9\ntrue\n2\n'
+# A compound assignment on a place of an inline range type lowers from TIR (D1267).
+check_fixture rangeops "2 of 2" '2\n3\n'
+# An operator on a range-typed operand keeps the AST path, which checks `c = c + 1` at the assignment (D1267).
+check_fallbacks rangebinary '9\n18\n' 'an operator on Int range 0 ..= 9'
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null

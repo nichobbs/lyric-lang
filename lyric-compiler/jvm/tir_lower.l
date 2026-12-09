@@ -2243,23 +2243,6 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
-    // An inline range type is its integer representation: an operator works on the value and a store checks the range.
-    case TRefined(u, _, _, _) -> match u {
-      case TPrim(k) -> match k {
-        case TPInt -> Some(value = k)
-        case TPLong -> Some(value = k)
-        case TPUInt -> Some(value = k)
-        case TPULong -> Some(value = k)
-        case _ -> {
-          fail(c, what + " on " + showTy(c.env, t))
-          None
-        }
-      }
-      case _ -> {
-        fail(c, what + " on " + showTy(c.env, t))
-        None
-      }
-    }
     case _ -> {
       fail(c, what + " on " + showTy(c.env, t))
       None
@@ -8279,7 +8262,8 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
     }
     case None -> ()
   }
-  val k = match primOf(c, placeTy, "a compound assignment") { case Some(k) -> k; case None -> return }
+  // The operator works on the integers a range type is held as; the result is checked against the range below.
+  val k = match primOf(c, unrefined(placeTy), "a compound assignment") { case Some(k) -> k; case None -> return }
   requireSameTy(c, unrefined(value.ty), unrefined(placeTy), "a compound assignment")
   lowerExpr(c, value)
   val aop = compoundOperator(op)
