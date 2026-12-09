@@ -7252,13 +7252,7 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
   // A function of another package of the bundle, used as a value (`ListLogic.update`), has no function entry in this unit; its key has a
   // parameter list and a val's has not, and a call of it is linked the same way (D1257).
   match keyOfSym(c.env, sym) {
-    case Some(key) -> match tirTopLevelFn(key) {
-      case Some(_) -> {
-        lowerFnRef(c, e, sym)
-        return
-      }
-      case None -> ()
-    }
+    case Some(key) -> match tirTopLevelFn(key) { case Some(_) -> { lowerFnRef(c, e, sym); return }; case None -> () }
     case None -> ()
   }
   match importedGlobalOf(c, sym) {
@@ -10408,9 +10402,7 @@ func wholePathSpelled(unit: in TirUnitInput, candidates: in List[TFnDecl], declN
   for f in candidates {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.isInstance and n.fullName == declName {
-          exact.add(f)
-        }
+        case Some(n) -> if n.isInstance and n.fullName == declName { exact.add(f) }
         case None -> ()
       }
       case None -> ()
@@ -10518,7 +10510,11 @@ pub func tirTryFunction(
   // Several instances answer to the copy's name: two instances at types of one short name (`diff__SessionMsg_Msg` for
   // `Edit.Logic::Msg` and `List.Logic::Msg`).  The copy is the one whose lowered descriptor is the copy's own (D1257); several
   // that agree stay an overloaded function.
-  val found = if found0.count > 1 { sameDescriptor(env, wholePathSpelled(unit, found0, declName), astName, astParams, astRet) } else { found0 }
+  val found = if found0.count > 1 {
+    sameDescriptor(env, wholePathSpelled(unit, found0, declName), astName, astParams, astRet)
+  } else {
+    found0
+  }
   if skippedByEnv(env.pkg, declName) {
     return fallbackOf(unit, declName, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
   }

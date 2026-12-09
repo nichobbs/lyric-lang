@@ -110,7 +110,10 @@ test "an AST copy's name admits each way the AST abbreviates a type argument's p
     "three qualified arguments"
   )
   assertTrue(astNameAdmits(three, "instance__Model__Msg__Effect"), "three short arguments")
-  assertTrue(astNameAdmits(three, "instance__Customers_List_Logic_Model__Msg__Effect"), "arguments abbreviated differently")
+  assertTrue(
+    astNameAdmits(three, "instance__Customers_List_Logic_Model__Msg__Effect"),
+    "arguments abbreviated differently"
+  )
   assertTrue(not astNameAdmits("pick[Int]", "pick__String"), "a different primitive")
   assertTrue(astNameAdmits("pick[Int]", "pick__Int"), "a primitive")
 }
