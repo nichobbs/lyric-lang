@@ -2399,7 +2399,7 @@ pub func pipeMonoTirFunctionsOnlyCarried(
   interner: in DefPathInterner,
   bundle: in List[TirBuild.PackageBuild],
   showFns: in Map[String, SymbolId],
-  carried: in (SymbolId) -> Option[TirBuild.CarriedBody],
+  carried: in (SymbolId, String) -> Option[TirBuild.CarriedBody],
 ): TirMono.MonoResult {
   TirMono.monoBundleCarried(interner, bundle, true, showFns, carried)
 }
@@ -2719,7 +2719,9 @@ func elaborateCarried(
 /// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
 /// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
 /// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
-/// key added to `heldBack`, so the call stays on `generic_carry.l`'s path.
+/// key added to `heldBack`, so the call stays on `generic_carry.l`'s path.  An instance specialised from a carried body lives in
+/// the consumer that first asked for it (D1211), so it follows that consumer's contract policy, as the AST copy does: the clauses
+/// are elaborated with the release policy when `releaseElided` is set or `releaseByConsumer` says so for the asking package.
 pub func pipeCarriedProvider(
   dep: in TirBuild.DepDefaults,
   interner: in DefPathInterner,
@@ -2727,12 +2729,14 @@ pub func pipeCarriedProvider(
   heldBack: in List[String],
   contracts: in Bool = true,
   releaseElided: in Bool = false,
-): (SymbolId) -> Option[TirBuild.CarriedBody] {
+  releaseByConsumer: in Map[String, Bool] = newMap(),
+): (SymbolId, String) -> Option[TirBuild.CarriedBody] {
   val cache = TirBuild.newIfaceCache()
   val nextNode: List[Int] = newList()
   nextNode.add(TirContracts.firstElaboratedNodeId())
-  { sym: SymbolId ->
+  { sym: SymbolId, consumer: String ->
     val none: Option[TirBuild.CarriedBody] = None
+    val release = releaseElided or (match mapGet(releaseByConsumer, consumer) { case Some(r) -> r; case None -> false })
     match defPathKeyOf(interner, sym) {
       case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
         // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
@@ -2744,7 +2748,7 @@ pub func pipeCarriedProvider(
           key,
           b,
           contracts,
-          releaseElided,
+          release,
           nextNode,
           heldBack
         )

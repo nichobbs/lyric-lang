@@ -1249,6 +1249,18 @@ grep -q '^native via-TIR: 4 of 4 functions lowered from TIR' "$work/ra_census.tx
 }
 echo "range arithmetic: ok"
 
+# Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): the same project as the JVM
+# and dotnet scripts, with the same output.
+smf=scripts/ci/jvm-via-tir/samename/lyric.toml
+"$lyric_bin" build --manifest "$smf" --target native --via-tir -o "$work/smn_tir" 2> "$work/smn_census.txt" >/dev/null
+cat "$work/smn_census.txt"
+"$work/smn_tir" > "$work/smn_tir.out"
+printf '1\nx\n3\nx!!\n' | diff -u - "$work/smn_tir.out"
+if grep -q '^  fallback:' "$work/smn_census.txt"; then
+  echo "::error::the samename project has a TIR fallback"
+  exit 1
+fi
+
 # A value-generic array length (D1073): monomorphisation gives every instance a constant length, so the array-fill
 # lowering never meets a non-constant one, and the program lowers entirely from TIR.
 vgsrc=scripts/ci/native-via-tir/valuegenarray.l

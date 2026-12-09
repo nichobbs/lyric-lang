@@ -3587,6 +3587,9 @@ func inferReturnFromName(
       // A type parameter nothing pins is left open: the checker reports it as
       // T0224 (D339, D381), so no `Object` fill stands in for it here and a call
       // whose parameters stay open is not typed (docs/70 section 5.2).
+      if typeParams.count > 0 {
+        adoptCheckedTypeArgsMono(state, typeParams, subst, calleeSpan)
+      }
       if typeParams.count > 0 and not substIsComplete(typeParams, subst) {
         fillCheckedTypeArgsMono(state, typeParams, subst, calleeSpan)
       }
@@ -6592,6 +6595,47 @@ func fillCheckedTypeArgsMono(
   }
 }
 
+// Replace each of `typeParams` this pass bound by the type argument the type checker
+// resolved for the call at `calleeSpan`, when the checker recorded a closed one (#9879).  This
+// pass infers an argument's type from its expression and spells a record constructed through
+// an import alias (`A.Msg(...)`) by its last segment, so `A.Msg` and `B.Msg` both bound `Msg`
+// and one specialisation served both; the checker spells a type by its whole package path
+// whenever the bare name does not denote it at the call.  A binding the checker did not
+// record, or recorded as conflicting, is kept.
+func adoptCheckedTypeArgsMono(
+  state: in MonoState,
+  typeParams: in List[String],
+  subst: in Map[String, TypeExpr],
+  calleeSpan: in Span,
+): Unit {
+  if state.genericCallTypeArgSites.count == 0 or not checkerSitesApplyMono(state) {
+    return
+  }
+  match mapGet(state.genericCallTypeArgSites, recordCopySiteKey(calleeSpan)) {
+    case Some(site) -> {
+      if site.conflicting or site.mentionsVars or site.typeParams.count != typeParams.count {
+        return
+      }
+      var i = 0
+      while i < typeParams.count {
+        if site.typeParams[i] != typeParams[i] {
+          return
+        }
+        i = i + 1
+      }
+      var j = 0
+      while j < typeParams.count {
+        if subst.containsKey(typeParams[j]) {
+          subst.remove(typeParams[j])
+        }
+        subst.add(typeParams[j], site.typeArgs[j])
+        j = j + 1
+      }
+    }
+    case None -> ()
+  }
+}
+
 func singletonStrMono(v: in String): List[String] {
   val xs: List[String] = newList()
   xs.add(v)
@@ -8430,8 +8474,12 @@ func rewriteExprInner(state: in MonoState, env: in Map[String, TypeExpr], expr: 
                         case None -> ()
                       }
                     }
-                    // The type checker's resolved type arguments fill what the
-                    // arguments and the context leave unbound (#7865).
+                    // The type checker's resolved type arguments name the types
+                    // this pass inferred (#9879), and fill what the arguments and
+                    // the context leave unbound (#7865).
+                    if typeParams.count > 0 {
+                      adoptCheckedTypeArgsMono(state, typeParams, subst, fn.span)
+                    }
                     if not substIsComplete(typeParams, subst) {
                       fillCheckedTypeArgsMono(state, typeParams, subst, fn.span)
                     }
