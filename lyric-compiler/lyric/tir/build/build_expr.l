@@ -6411,6 +6411,14 @@ func buildUnderlyingConversion(
     }
     case _ -> return None
   }
+  // `toLong()` called on a range subtype or distinct type over `ULong` keeps the 64-bit pattern (`from(2^64-1).toLong()` is -1), where
+  // the plain `ULong.toLong` of an explicit `.value` is checked: the TIR names the first `ULong.toLongBits` (D1257).
+  val isMethodToLong = match fn.kind { case EMember(_, m) -> m == "toLong"; case _ -> false }
+  if isMethodToLong and tyEq(unwrapped.ty, TPrim(kind = TPULong)) and tyEq(ty, TPrim(kind = TPLong)) {
+    val one: List[TExpr] = newList()
+    one.add(unwrapped)
+    return Some(value = Some(value = mkExpr(e, ty, intrinsicCall(IoBuiltin(name = "ULong.toLongBits"), one))))
+  }
   Some(value = convertValueAs(env, e, unwrapped, ty))
 }
 

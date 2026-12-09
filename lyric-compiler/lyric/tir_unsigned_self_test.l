@@ -98,6 +98,23 @@ test "ULong.toLong becomes a reinterpret and a panic on the top bit" {
   assertEqualInt(c.panics, 1, "one panic")
 }
 
+test "toLong on a range subtype over ULong keeps the bit pattern, on its explicit value it is checked (D1279)" {
+  val keep = lowerOf(
+    "package App\ntype High = ULong range 9223372036854775808u64 ..= 18446744073709551615u64\nfunc f(h: in High): Long { h.toLong() }\n"
+  )
+  assertLowered(keep, "the method on the range subtype")
+  val k = count(keep.pb)
+  assertEqualInt(k.conversions, 1, "the built-in is left as the reinterpretation the backends read")
+  assertEqualInt(k.panics, 0, "no panic")
+  val checked = lowerOf(
+    "package App\ntype High = ULong range 9223372036854775808u64 ..= 18446744073709551615u64\nfunc g(h: in High): Long { h.value.toLong() }\n"
+  )
+  assertLowered(checked, "the method on the explicit value")
+  val c = count(checked.pb)
+  assertEqualInt(c.conversions, 0, "the checked block replaces the built-in")
+  assertEqualInt(c.panics, 1, "and panics above Long.MaxValue")
+}
+
 test "ULong.toDouble and toFloat become the halved correction over a reinterpret" {
   val l = lowerOf(
     "package App\nfunc d(w: in ULong): Double { w.toDouble() }\nfunc g(w: in ULong): Float { w.toFloat() }\n"

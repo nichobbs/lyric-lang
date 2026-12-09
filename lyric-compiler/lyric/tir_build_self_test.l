@@ -5140,6 +5140,27 @@ test "a function records whether it declares annotations, the input of the hidde
   assertEqualInt(public, 1, "exactly the `pub` function is public")
 }
 
+func countBuiltinCalls(b: in TExpr, name: in String): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      match e.kind {
+        case XCall(Intrinsic(IoBuiltin(nm)), _) -> {
+          if nm == name {
+            n.add(1)
+          }
+        }
+        case _ -> ()
+      }
+      e
+    },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+  n.count
+}
+
 func countArrayCopies(b: in TExpr): Int {
   val n: List[Int] = newList()
   val w = Walker(
@@ -5187,6 +5208,29 @@ test "a buffer read out of a var local and stored into another is a copy (D1246)
   assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
   match st.body {
     case Some(b) -> assertEqualInt(countArrayCopies(b), 2, "`var a = p` and `var b = a` each copy the buffer")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "toLong on a range subtype over ULong is the bit-pattern conversion, on a plain ULong the checked one (D1257)" {
+  val st = buildFirstFn(
+    "package App\ntype High = ULong range 9223372036854775808u64 ..= 18446744073709551615u64\nfunc f(h: in High): Long {\n  h.toLong()\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertTrue(
+      countBuiltinCalls(b, "ULong.toLongBits") == 1,
+      "the range subtype's toLong keeps the bit pattern"
+    )
+    case None -> assertTrue(false, "the body builds")
+  }
+  val plain = buildFirstFn("package App\nfunc g(u: in ULong): Long {\n  u.toLong()\n}\n")
+  match plain.body {
+    case Some(b) -> assertTrue(
+      countBuiltinCalls(b, "ULong.toLongBits") == 0,
+      "a plain ULong's toLong stays the checked conversion"
+    )
     case None -> assertTrue(false, "the body builds")
   }
 }
