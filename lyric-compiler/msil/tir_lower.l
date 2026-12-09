@@ -2266,6 +2266,24 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       case _ -> ()
     }
   }
+  // `==` and `!=` on an instance of a generic union (`Option[Int]`) are structural, as on a union of the unit: `Object.Equals` over the `Equals`
+  // override every case class carries.
+  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) {
+    val isGenericUnion = match vals[0].ty {
+      case TNamed(sym, targs) -> targs.count > 0 and match c.env.externOf(sym.id) { case ExGenericUnion(_) -> true; case _ -> false }
+      case _ -> false
+    }
+    if isGenericUnion {
+      lowerExpr(c, vals[0])
+      lowerExprAhead(c, vals[1], 1)
+      emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+      if op == IoNeq {
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      return
+    }
+  }
   // C pointers compare by address (D1162).
   if compare and (op == IoEq or op == IoNeq) {
     match (msilTyOf(c.env, vals[0].ty), msilTyOf(c.env, vals[1].ty)) {
@@ -3394,7 +3412,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
         lowerExprAhead(c, v, ai)
         if ai >= skip {
           match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if not slotTyAgrees(c.env, cl.params[ai - skip], mt) {
+            case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
             }
             case None -> fail(c, "an argument of type " + showTy(c, v.ty))
@@ -3877,6 +3895,8 @@ func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
 func narrowableErasedResult(t: in MsilType): Bool {
   match t {
     case MString -> true
+    case MConcreteList(_) -> true
+    case MConcreteMap(_, _) -> true
     case MGenericInst(_, h, _) -> not isDelegateHead(h)
     case MGenericInstByName(h, _) -> not isDelegateHead(h)
     case _ -> false
@@ -4363,6 +4383,7 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// panics with `RangeViolated: <subject> must be in <range>`, the AST path's text.  The subject is the one the statement gives
 /// (`known`) or the checker recorded for the value's span; a check with neither stays on the AST path, as does a refined `Long` or
 /// `Double` (its bounds are not recorded on the node).  A literal in range needs no check (out of range it is T0015).
+/// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
 func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive) -> {
@@ -4746,7 +4767,10 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
           case None -> ()
         }
       }
-      case None -> fail(c, "a read of a local with no slot")
+      case None -> match mapGet(c.slotTys, id.id) {
+        case Some(MVoid) -> ()
+        case _ -> fail(c, "a read of a local with no slot")
+      }
     }
   }
 }
@@ -5739,7 +5763,20 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
           return
         }
       }
-      val ix = declareLocal(c, decl.id, t)
+      // The alternatives of an or-pattern bind the same locals: the second alternative stores into the slot the first declared.
+      val ix = match mapGet(c.localIx, decl.id.id) {
+        case Some(prev) -> {
+          match mapGet(c.slotTys, decl.id.id) {
+            case Some(st) -> if st != t {
+              fail(c, "an or-pattern whose alternatives bind a local at different types")
+              return
+            }
+            case None -> ()
+          }
+          prev
+        }
+        case None -> declareLocal(c, decl.id, t)
+      }
       emit(c, MLdloc(slot = slot))
       emit(c, MStloc(slot = ix))
     }
@@ -5755,6 +5792,11 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         case TLChar(cp) -> emit(c, MLdcI4(v = cp))
         case TLBool(b) -> emit(c, MLdcI4(v = if b { 1 } else { 0 }))
         case TLString(s) -> emit(c, MLdStr(token = c.env.internString(s)))
+        case TLFloat(v) -> match t {
+          case MDouble -> emit(c, MLdcR8(v = v))
+          case MFloat -> emit(c, MLdcR4(v = v))
+          case _ -> fail(c, "a float pattern on " + renderTy(pat.ty))
+        }
         case _ -> fail(c, "a pattern literal")
       }
       match t {
@@ -5762,8 +5804,6 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
           emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
           emit(c, MBrFalse(label = onFail))
         }
-        case MDouble -> fail(c, "a float pattern")
-        case MFloat -> fail(c, "a float pattern")
         case _ -> emit(c, MBrNe(label = onFail))
       }
     }
@@ -5930,10 +5970,6 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       while i < alts.count {
         val last = i == alts.count - 1
         val nextL = freshLabel(c)
-        if hasBinding(alts[i]) {
-          fail(c, "an or-pattern that binds")
-          return
-        }
         lowerPatTest(c, alts[i], slot, t, if last { onFail } else { nextL })
         if not last {
           emit(c, MBr(label = okL))
@@ -6634,8 +6670,11 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             }
           }
           match mt {
+            // A `Unit` binding holds no value: the initializer runs for its effects and a read of the name is nothing.
             case MVoid -> {
-              fail(c, "a Unit local")
+              requireSameTy(c, init.ty, decl.ty, "a let initializer")
+              lowerExpr(c, init)
+              c.slotTys.add(decl.id.id, MVoid)
               return
             }
             case _ -> ()
@@ -6983,6 +7022,16 @@ func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] 
 /// Whether a value of type `got` is a value of the field, parameter or result type `slot` the AST lowering registered: the same type, or the host class an
 /// `extern type` alias names, which the registry records as the alias's placeholder class and the emitted signature names as the host
 /// class (D1258).
+/// A `List` or `Map` passed to a parameter the callee registered as erased `object` is the same reference (an argument, not a result: an
+/// `object` result the checker types as a `List` is narrowed with a `castclass`).
+func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
+  match (param, got) {
+    case (MObject, MConcreteList(_)) -> true
+    case (MObject, MConcreteMap(_, _)) -> true
+    case _ -> false
+  }
+}
+
 func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
   if slot == got {
     return true
@@ -8299,7 +8348,9 @@ pub func lowerTirFunctionAs(
     case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
     case None -> ()
   }
-  if fn.isAsync {
+  // An `async` method of a record or an `impl` is a plain method on the AST path, its awaits blocking, so the plain lowering covers it when
+  // the result type is the AST lowering's; an async function of the package is a state machine (`lowerTirAsync`).
+  if fn.isAsync and not isMethod {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async function"))
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
