@@ -1218,13 +1218,17 @@ func branchValue(c: in LCtx, x: in TExpr, wantRef: in Bool): Val {
 /// specialised function: a scalar or declared type by its bare name, a generic instance as its
 /// head, `_` and its arguments.  The AST path names a specialisation after how the source spelled
 /// the argument, so this is a guess that the caller checks against the names that exist; None for a
-/// shape it does not cover.
-pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.InstanceInfo], t: in Ty): Option[String] {
+/// shape it does not cover.  A type of a package other than `home`, the package the copy is made in, is
+/// spelled by its whole package path, `.` as `_` (`Std_Core_Option_Int`, #9879, D1280); a type of `home`
+/// keeps its bare name.
+pub func tirAstTypeKey(
+  names: in Map[Int, String], byInst: in Map[Int, TirMono.InstanceInfo], home: in String, t: in Ty
+): Option[String] {
   match t {
     case TPrim(k) -> Some(value = primKindName(k))
     // The AST specialiser spells a length argument `V3` (`Ints.sum__V3`, D169, D173).
     case TLen(n) -> Some(value = "V" + toString(n))
-    case TRefined(u, _, _, _) -> tirAstTypeKey(names, byInst, u)
+    case TRefined(u, _, _, _) -> tirAstTypeKey(names, byInst, home, u)
     case TNamed(sym, args) -> if args.count > 0 {
       None
     } else {
@@ -1232,13 +1236,15 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
         case None -> None
         case Some(key) -> {
           val head = match Str.indexOf(key, "[") { case Some(b) -> Str.substring(key, 0, b); case None -> key }
-          val bare = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, i + 2); case None -> head }
+          val bare0 = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, i + 2); case None -> head }
+          val tpkg = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, 0, i); case None -> "" }
+          val bare = if tpkg.length > 0 and tpkg != home { Str.replace(tpkg, ".", "_") + "_" + bare0 } else { bare0 }
           match mapGet(byInst, sym.id) {
             case None -> Some(value = bare)
             case Some(ii) -> {
               var acc = bare
               for a in ii.args {
-                match tirAstTypeKey(names, byInst, a) {
+                match tirAstTypeKey(names, byInst, home, a) {
                   case Some(k) -> {
                     acc = acc + "_" + k
                   }
@@ -1253,7 +1259,7 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
     }
     // The AST specialiser spells `array[4, Int]` `ArrV4_Int` (`Lyric.Mono.typeExprKey`).
     case TArray(len, el) -> match len {
-      case ALKnown(n) -> match tirAstTypeKey(names, byInst, el) {
+      case ALKnown(n) -> match tirAstTypeKey(names, byInst, home, el) {
         case Some(k) -> Some(value = "ArrV" + toString(n) + "_" + k)
         case None -> None
       }
@@ -1274,7 +1280,7 @@ pub func tirAstTypeKey(names: in Map[Int, String], byInst: in Map[Int, TirMono.I
         }
       }
       for a in h.args {
-        match tirAstTypeKey(names, byInst, a) {
+        match tirAstTypeKey(names, byInst, home, a) {
           case Some(k) -> {
             acc = acc + "_" + k
           }

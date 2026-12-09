@@ -7731,6 +7731,7 @@ func tirAstInstName(
   instNames: in Map[Int, String],
   f: in Tir.TFnDecl,
   ii: in TirMono.InstanceInfo,
+  home: in String,
 ): Option[String] {
   if f.isAsync {
     return None
@@ -7747,7 +7748,7 @@ func tirAstInstName(
   }
   var astName = bare + tirOverloadMark(names, ii.origin.id)
   for a in ii.args {
-    match LlvmTir.tirAstTypeKey(names, byInst, a) {
+    match LlvmTir.tirAstTypeKey(names, byInst, home, a) {
       case Some(k) -> {
         astName = astName + "__" + k
       }
@@ -7882,7 +7883,7 @@ func registerTirInstanceFns(
     match mapGet(byInst, f.sym.id) {
       case None -> ()
       case Some(ii) -> if unitCalls.containsKey(f.sym.id) {
-        match tirAstInstName(names, byInst, inst.names, f, ii) {
+        match tirAstInstName(names, byInst, inst.names, f, ii, unitPkg) {
           case None -> ()
           case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
         }
@@ -7908,7 +7909,7 @@ func registerTirInstanceFns(
                 var astName = bare + tirOverloadMark(names, ii.origin.id)
                 var ok = true
                 for a in ii.args {
-                  match LlvmTir.tirAstTypeKey(names, byInst, a) {
+                  match LlvmTir.tirAstTypeKey(names, byInst, home, a) {
                     case Some(k) -> {
                       astName = astName + "__" + k
                     }
