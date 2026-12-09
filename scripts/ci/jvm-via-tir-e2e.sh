@@ -154,7 +154,7 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
 fi
 # `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitgeneric's `Id.apply` stays on the AST path.
 LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
-grep -q '^    fallback fn Id.apply: its descriptor differs' "$work/unitgeneric.trace.txt" || {
+grep -q '^    fallback fn Id.apply: an overloaded method' "$work/unitgeneric.trace.txt" || {
   echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
@@ -217,7 +217,7 @@ check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fixture unitcapture "3 of 3" '1\n'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
-check_fallbacks unitgeneric '5\n7\n5\n' 'its descriptor differs from the AST lowering'
+check_fallbacks unitgeneric '5\n7\n5\n' 'an overloaded method'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
 check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
