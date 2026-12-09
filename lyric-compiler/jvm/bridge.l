@@ -2009,7 +2009,7 @@ func jvmBundleTirUnits(
       interner,
       elaborated,
       shown.fns,
-      pipeCarriedProvider(depDefaults, interner, true, heldBack)
+      pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided)
     )
   }
   val erased = pipeHoistTriesTir(pipeEraseTir(mono.pkgs))
