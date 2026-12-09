@@ -7758,6 +7758,129 @@ func tirAstInstName(
   Some(value = astName)
 }
 
+/// One pass of `registerTirInstanceFns` over the instances the unit calls: each is named the way `Lyric.Mono` names its AST copy.
+/// `whole`: a type argument of a package other than the unit's is spelled by its whole package path (the checker's recorded
+/// arguments, #9879); otherwise every type is spelled bare (an argument `Lyric.Mono` inferred itself keeps that spelling). An
+/// instance an earlier pass named is left as it is.
+func registerTirInstancePass(
+  sigs: in Map[String, NFuncSig],
+  inst: in LlvmTir.TirUnitInput,
+  names: in Map[Int, String],
+  byInst: in Map[Int, TirMono.InstanceInfo],
+  unitCalls: in Map[Int, Bool],
+  copies: in Map[String, List[String]],
+  intrinsics: in Map[Int, String],
+  fnNames: in Map[Int, String],
+  instFns: in Map[String, Tir.TFnDecl],
+  asyncFns: in Map[Int, String],
+  unitPkg: in String,
+  whole: in Bool,
+): Unit {
+  val home = if whole { unitPkg } else { "" }
+  val nameUses: Map[String, Int] = newMap()
+  for f in inst.pkg.funcs {
+    match mapGet(byInst, f.sym.id) {
+      case None -> ()
+      case Some(ii) -> if unitCalls.containsKey(f.sym.id) {
+        match tirAstInstName(names, byInst, inst.names, f, ii, home) {
+          case None -> ()
+          case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
+        }
+      }
+    }
+  }
+  for f in inst.pkg.funcs {
+    match mapGet(byInst, f.sym.id) {
+      case None -> ()
+      case Some(ii) -> match mapGet(inst.names, f.sym.id) {
+        case None -> ()
+        case Some(key) -> match Str.indexOf(key, "::") {
+          case None -> ()
+          case Some(sep) -> match Str.indexOf(key, "[") {
+            case None -> ()
+            case Some(b) -> if b > sep + 2 and (whole or not (fnNames.containsKey(f.sym.id) or asyncFns.containsKey(f.sym.id))) {
+              val bare = Str.substring(key, sep + 2, b - sep - 2)
+              val ipkg = Str.substring(key, 0, sep)
+              if tirCollectionIntrinsic(ipkg, bare) {
+                intrinsics.add(f.sym.id, bare)
+              }
+              if not Str.contains(bare, "::") {
+                var astName = bare + tirOverloadMark(names, ii.origin.id)
+                var ok = true
+                for a in ii.args {
+                  match LlvmTir.tirAstTypeKey(names, byInst, home, a) {
+                    case Some(k) -> {
+                      astName = astName + "__" + k
+                    }
+                    case None -> {
+                      ok = false
+                    }
+                  }
+                }
+                val uses = match mapGet(nameUses, astName + "/" + f.params.count.toString()) { case Some(c) -> c; case None -> 0 }
+                if uses > 1 or (uses == 1 and not unitCalls.containsKey(f.sym.id)) {
+                  ok = false
+                }
+                if ok {
+                  val suffix = astName + "/" + f.params.count.toString()
+                  val originKey = Str.substring(key, 0, sep) + "." + suffix
+                  val unitKey = unitPkg + "." + suffix
+                  // The AST path puts the copy of another package's generic in the package that
+                  // asks for it, so the copy is looked for by name in every package.  The unit's
+                  // own copy is the one named first: it is reachable from the unit's code, which
+                  // a copy in a pruned package may not be.
+                  val order: List[String] = newList()
+                  if sigs.containsKey(unitKey) {
+                    order.add(unitKey)
+                  }
+                  if originKey != unitKey and sigs.containsKey(originKey) {
+                    order.add(originKey)
+                  }
+                  match mapGet(copies, suffix) {
+                    case Some(ks) -> {
+                      for k2 in ks {
+                        if k2 != unitKey and k2 != originKey {
+                          order.add(k2)
+                        }
+                      }
+                    }
+                    case None -> ()
+                  }
+                  for sk in order {
+                    match mapGet(sigs, sk) {
+                      case Some(sg) -> if f.isAsync {
+                        // An async instance is called through its AST copy's name, and its own TIR body replaces the copy's
+                        // (D1077): the coroutine lowering is the one a non-generic `async func` takes.
+                        if sg.isAsync {
+                          if not asyncFns.containsKey(f.sym.id) {
+                            asyncFns.add(f.sym.id, sg.irName)
+                          }
+                          if not instFns.containsKey(sk) {
+                            instFns.add(sk, f)
+                          }
+                        }
+                      } else if not sg.isAsync {
+                        if not fnNames.containsKey(f.sym.id) {
+                          fnNames.add(f.sym.id, sg.irName)
+                        }
+                        if not instFns.containsKey(sk) {
+                          instFns.add(sk, f)
+                        }
+                      }
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
 /// The instances of generic functions the AST monomorphiser also specialised (`name__Arg`): the IR
 /// name of the AST copy stands for the instance, so a call from TIR reaches it, and the copy is lowered
 /// from the instance's TIR body (`tirTry` finds it by `instFns`).  An instance whose AST copy is not
@@ -7878,107 +8001,8 @@ func registerTirInstanceFns(
       }
     }
   }
-  val nameUses: Map[String, Int] = newMap()
-  for f in inst.pkg.funcs {
-    match mapGet(byInst, f.sym.id) {
-      case None -> ()
-      case Some(ii) -> if unitCalls.containsKey(f.sym.id) {
-        match tirAstInstName(names, byInst, inst.names, f, ii, unitPkg) {
-          case None -> ()
-          case Some(n) -> bumpNameUse(nameUses, n + "/" + f.params.count.toString())
-        }
-      }
-    }
-  }
-  for f in inst.pkg.funcs {
-    match mapGet(byInst, f.sym.id) {
-      case None -> ()
-      case Some(ii) -> match mapGet(inst.names, f.sym.id) {
-        case None -> ()
-        case Some(key) -> match Str.indexOf(key, "::") {
-          case None -> ()
-          case Some(sep) -> match Str.indexOf(key, "[") {
-            case None -> ()
-            case Some(b) -> if b > sep + 2 {
-              val bare = Str.substring(key, sep + 2, b - sep - 2)
-              val ipkg = Str.substring(key, 0, sep)
-              if tirCollectionIntrinsic(ipkg, bare) {
-                intrinsics.add(f.sym.id, bare)
-              }
-              if not Str.contains(bare, "::") {
-                var astName = bare + tirOverloadMark(names, ii.origin.id)
-                var ok = true
-                for a in ii.args {
-                  match LlvmTir.tirAstTypeKey(names, byInst, unitPkg, a) {
-                    case Some(k) -> {
-                      astName = astName + "__" + k
-                    }
-                    case None -> {
-                      ok = false
-                    }
-                  }
-                }
-                val uses = match mapGet(nameUses, astName + "/" + f.params.count.toString()) { case Some(c) -> c; case None -> 0 }
-                if uses > 1 or (uses == 1 and not unitCalls.containsKey(f.sym.id)) {
-                  ok = false
-                }
-                if ok {
-                  val suffix = astName + "/" + f.params.count.toString()
-                  val originKey = Str.substring(key, 0, sep) + "." + suffix
-                  val unitKey = unitPkg + "." + suffix
-                  // The AST path puts the copy of another package's generic in the package that
-                  // asks for it, so the copy is looked for by name in every package.  The unit's
-                  // own copy is the one named first: it is reachable from the unit's code, which
-                  // a copy in a pruned package may not be.
-                  val order: List[String] = newList()
-                  if sigs.containsKey(unitKey) {
-                    order.add(unitKey)
-                  }
-                  if originKey != unitKey and sigs.containsKey(originKey) {
-                    order.add(originKey)
-                  }
-                  match mapGet(copies, suffix) {
-                    case Some(ks) -> {
-                      for k2 in ks {
-                        if k2 != unitKey and k2 != originKey {
-                          order.add(k2)
-                        }
-                      }
-                    }
-                    case None -> ()
-                  }
-                  for sk in order {
-                    match mapGet(sigs, sk) {
-                      case Some(sg) -> if f.isAsync {
-                        // An async instance is called through its AST copy's name, and its own TIR body replaces the copy's
-                        // (D1077): the coroutine lowering is the one a non-generic `async func` takes.
-                        if sg.isAsync {
-                          if not asyncFns.containsKey(f.sym.id) {
-                            asyncFns.add(f.sym.id, sg.irName)
-                          }
-                          if not instFns.containsKey(sk) {
-                            instFns.add(sk, f)
-                          }
-                        }
-                      } else if not sg.isAsync {
-                        if not fnNames.containsKey(f.sym.id) {
-                          fnNames.add(f.sym.id, sg.irName)
-                        }
-                        if not instFns.containsKey(sk) {
-                          instFns.add(sk, f)
-                        }
-                      }
-                      case None -> ()
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+  registerTirInstancePass(sigs, inst, names, byInst, unitCalls, copies, intrinsics, fnNames, instFns, asyncFns, unitPkg, true)
+  registerTirInstancePass(sigs, inst, names, byInst, unitCalls, copies, intrinsics, fnNames, instFns, asyncFns, unitPkg, false)
   // An AST copy whose name the spelling above does not reproduce (`start__in__Ui_Grid__Customer` for `start[Customer]`):
   // an unnamed instance the unit calls takes the one unit-package copy of its generic that no instance claimed, when
   // no other unnamed instance of that name and arity competes for it.

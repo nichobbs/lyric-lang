@@ -1220,7 +1220,7 @@ func branchValue(c: in LCtx, x: in TExpr, wantRef: in Bool): Val {
 /// the argument, so this is a guess that the caller checks against the names that exist; None for a
 /// shape it does not cover.  A type of a package other than `home`, the package the copy is made in, is
 /// spelled by its whole package path, `.` as `_` (`Std_Core_Option_Int`, #9879, D1280); a type of `home`
-/// keeps its bare name.
+/// keeps its bare name; an empty `home` spells every type bare.
 pub func tirAstTypeKey(
   names: in Map[Int, String], byInst: in Map[Int, TirMono.InstanceInfo], home: in String, t: in Ty
 ): Option[String] {
@@ -1238,7 +1238,7 @@ pub func tirAstTypeKey(
           val head = match Str.indexOf(key, "[") { case Some(b) -> Str.substring(key, 0, b); case None -> key }
           val bare0 = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, i + 2); case None -> head }
           val tpkg = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, 0, i); case None -> "" }
-          val bare = if tpkg.length > 0 and tpkg != home { Str.replace(tpkg, ".", "_") + "_" + bare0 } else { bare0 }
+          val bare = if home.length > 0 and tpkg.length > 0 and tpkg != home { Str.replace(tpkg, ".", "_") + "_" + bare0 } else { bare0 }
           match mapGet(byInst, sym.id) {
             case None -> Some(value = bare)
             case Some(ii) -> {
