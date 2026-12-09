@@ -216,8 +216,8 @@ grep -q "I0004" "$work/strict_bad.err" && grep -q "copiedCount" "$work/strict_ba
   exit 1
 }
 echo "strict: builds a fully lowered program and refuses a fallback with I0004"
-# An or-pattern whose alternatives bind a name stays on the AST path (D972).
-check_fallbacks or_binding '5\n10\nexit 0\n' 'an or-pattern that binds'
+# An or-pattern whose alternatives bind a name lowers from TIR: the alternatives store into the same locals (D1276).
+check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
 check_fixture maps "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n1\nhe\nlo\ntrue\nfalse\nexit 0\n'
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
@@ -304,10 +304,9 @@ check_fixture lambdas "13 of 13" '6\nran\n0\n1\n15\n121\n16\n7\n36\n8\n24\nx3y2.
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
 # instance nor its closure class is emitted (D1104).
-check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'an or-pattern that binds'
-# A function value made by one path is called by the other: the functions that match an or-pattern binding a name stay on the AST
-# path (D1104).
-check_fallbacks lambda_cross '17\n13\nunit\n2\n2\n2\n102\nexit 0\n' 'an or-pattern that binds'
+check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'no TIR body'
+# A function value made by one path is called by the other (D1104); with or-patterns that bind lowered (D1276) every function is on TIR.
+check_fixture lambda_cross "9 of 9" '17\n13\nunit\n2\n2\n2\n102\nexit 0\n'
 # Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions, and the members of the two structs (`DateTime.Year`,
 # `TimeSpan.Minutes`) are called on their address (D1105, D1259).
 check_fixture externtypes "7 of 7" 'kept \n2027\n5\nexit 0\n'
