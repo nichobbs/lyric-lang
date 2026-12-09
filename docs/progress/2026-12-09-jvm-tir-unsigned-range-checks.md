@@ -5,3 +5,5 @@ An inline range over `UInt` or `ULong`, as a parameter's entry check and as a ch
 Fixture: `scripts/ci/jvm-via-tir/unsignedparam.l` (3 of 3 from TIR; it had two pinned fallbacks, "a parameter of the inline range type" and "a range check on UInt"). The strict-mode refusal test moves to `unitcapture.l`.
 
 Census (`jvm-via-tir-e2e.sh` corpus): 4 fallbacks before, 2 after (`unitcapture`, `unitgeneric`).
+
+Also in this slice: a lambda that captures a `Unit` local reads it as a value-less local of its own body and keeps no capture field for it (D1266); `unitcapture.l` is 3 of 3 from TIR. Census of the e2e corpus after both: 1 fallback of 665 functions, `unitgeneric`'s `Id.apply` (an erased generic method instance of an `impl`, 3c's instance naming plus a JVM call to the `__spec_` method).
