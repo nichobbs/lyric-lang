@@ -427,6 +427,8 @@ grep -q 'RangeViolated: .* must be in UInt range 3000000000 ..= 4000000000' "$wo
   exit 1
 }
 echo "unsignedhigh: bounds above 2^31 compare unsigned"
+# `.toNat()` (checked), `Nat.toInt`, `Nat.toLong` and `toString` of a `Unit` (D1269).
+check_fixture natconv "6 of 6" '3\n5000000000\neffect\n()\n'
 # Const patterns `@NAME` compare the scrutinee with the named `val` (D1268).
 check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
