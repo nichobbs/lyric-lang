@@ -3745,6 +3745,12 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
               return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = inner)))
             }
+            // A local bound to the result of arithmetic on a range-typed operand holds the underlying type (D1281), where the
+            // checker types its reads as the range: the read is of the type the local holds, checked into the range where
+            // it is passed or assigned.
+            if isRefinedTy(ty) and not isRefinedTy(d.ty) and tyEq(underlyingOfRefined(ty), d.ty) {
+              return Some(value = mkExpr(e, d.ty, XLocal(local = d.id)))
+            }
             return Some(value = mkExpr(e, ty, XLocal(local = d.id)))
           }
           case None -> ()
