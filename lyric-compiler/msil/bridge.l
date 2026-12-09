@@ -131,6 +131,7 @@ func msilBundleTir(
   contracts: in Bool,
   deps: in List[TirBuild.PackageBuild],
   depDefaults: in TirBuild.DepDefaults,
+  rangeSubjects: in Map[String, Map[String, String]],
 ): MsilTirBundle {
   val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
   if builds.count == 0 {
@@ -215,7 +216,8 @@ func msilBundleTir(
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
         contractsElaborated = not (match mapGet(releaseElided, built.pkg.name) { case Some(r) -> r; case None -> false }),
         checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
-        cases = built.cases
+        cases = built.cases,
+        rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() }
       )
     )
     i = i + 1
@@ -687,6 +689,7 @@ pub func compileToMsilWithVersion(
   val singleFileOptsRecvOut: Map[String, String] = newMap()
   val singleFileCallArities: Map[String, Int] = newMap()
   val singleFileCalleeSites: Map[String, String] = newMap()
+  val singleFileRangeSubjects: Map[String, String] = newMap()
   val singleFileTypeArgCallees: Map[String, Bool] = newMap()
   val singleFileGenericItems: List[Item] = newList()
   val singleFileIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
@@ -733,6 +736,7 @@ pub func compileToMsilWithVersion(
     foreignRecvClasses = true,
     methodCallAritiesOut = singleFileCallArities,
     calleeSitesOut = singleFileCalleeSites,
+    rangeSubjectsOut = singleFileRangeSubjects,
     typeArgCalleesOut = singleFileTypeArgCallees,
     genericItemsOut = singleFileGenericItems,
     foreignValueRecordsOut = newList(),
@@ -789,6 +793,8 @@ pub func compileToMsilWithVersion(
     rel.add(singleFileTirOut[0].pkg.name, releaseElides(file.fileAnnotations))
     val declaredNames: Map[String, String] = newMap()
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
+    val singleRange: Map[String, Map[String, String]] = newMap()
+    singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
     val tb = msilBundleTir(
       singleFileTirInterner[0],
       one,
@@ -797,7 +803,8 @@ pub func compileToMsilWithVersion(
       declaredNames,
       contractsEnabled,
       singleDeps,
-      pipeNewDepDefaults()
+      pipeNewDepDefaults(),
+      singleRange
     )
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
@@ -1395,6 +1402,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val perPkgChecked: List[SourceFile] = newList()
   val perPkgIface: List[List[IfaceBuild.IfaceOutcome]] = newList()
   val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
+  val perPkgRange: List[Map[String, String]] = newList()
   val projTirInterner: List[DefPathInterner] = newList()
   if TirLower.viaTirRequested() {
     projTirInterner.add(newDefPathInterner())
@@ -1488,6 +1496,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projOptsRecvOut: Map[String, String] = newMap()
     val projCallArities: Map[String, Int] = newMap()
     val projCalleeSites: Map[String, String] = newMap()
+    val projRangeSubjects: Map[String, String] = newMap()
     val projTypeArgCallees: Map[String, Bool] = newMap()
     val projGenericItems: List[Item] = newList()
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
@@ -1510,6 +1519,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       foreignRecvClasses = true,
       methodCallAritiesOut = projCallArities,
       calleeSitesOut = projCalleeSites,
+      rangeSubjectsOut = projRangeSubjects,
       typeArgCalleesOut = projTypeArgCallees,
       genericItemsOut = projGenericItems,
       foreignValueRecordsOut = newList(),
@@ -1553,6 +1563,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     perPkgChecked.add(pipeWithElaboratedGenerics(checkedForGenerics, projGenericItems))
     perPkgIface.add(projIfaceOut)
     perPkgTir.add(projTirOut)
+    perPkgRange.add(projRangeSubjects)
     perPkgNames.add(pp.name)
 
     ti = ti + 1
@@ -1817,12 +1828,14 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val projTirWrapping: Map[String, Bool] = newMap()
   val projTirReleaseElided: Map[String, Bool] = newMap()
   val projTirDeclared: Map[String, String] = newMap()
+  val projTirRange: Map[String, Map[String, String]] = newMap()
   var tbi = 0
   while tbi < liftedFiles.count {
     if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
       projTirBuilds.add(perPkgTir[tbi][0])
       projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(liftedFiles[tbi].packageDecl.path.segments))
       projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
+      projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
       projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
     }
     tbi = tbi + 1
@@ -1850,7 +1863,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirDeclared,
       contractsEnabled,
       projTirDeps,
-      projDepDefaults
+      projDepDefaults,
+      projTirRange
     )
   } else {
     msilBundleTir(
@@ -1861,7 +1875,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirDeclared,
       contractsEnabled,
       noDeps,
-      projDepDefaults
+      projDepDefaults,
+      projTirRange
     )
   }
   for un in mapKeys(projTirBundle.units) {

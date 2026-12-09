@@ -256,8 +256,8 @@ check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
 check_fixture hostiter "7 of 7" '12\n4\nalpha\nnone\nexit 0\n'
 # `@externTarget` stubs emitted from their TIR types: static, instance and constructor targets, a `Unit` result, an overloaded member (D1163).
 check_fixture externstubs "8 of 8" '9\n1024\nabcd\ntrue\nfalse\n2\nexit 0\n'
-# A stub with a nullable reference result lowers from its TIR types; its caller stays on the AST path until headers come from TIR (D1163).
-check_fallbacks externstubs_nullable 'a/b\nnone\nexit 0\n' 'a call whose result type'
+# A stub with a nullable reference result lowers from its TIR types, and its caller narrows the wrapper's `object` result to the `String` (D1163, D1273).
+check_fixture externstubs_nullable "2 of 2" 'a/b\nnone\nexit 0\n'
 # Instances of generic `@externTarget` functions over a closed generic host class lower from their TIR types; the generic originals and copies the AST middle end makes have no TIR body and are the only fallbacks (D1166).
 check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n' 'an extern stub: no TIR body'
 # An instance whose signature is an extern alias of a `List` host class stays on the AST copy, with its reason (D1166).
@@ -375,6 +375,10 @@ check_fallbacks buffers '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1
 check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
 # `String.normalize`, `String.isNormalized` and `List.indexOf`/`lastIndexOf` (D1244).
 check_fixture string_list_builtins "5 of 5" 'false 1 true\n0 2 -1\nexit 0\n'
-# A `func(): Never` value is an `Action` and a call through it ends the path; a refined `Int` read as its base lowers from TIR while the
-# function that makes the refined value (its range check, `CvRangeCheck`) stays on the AST path (D1253).
-check_fallbacks never_refined '7\n7\nexit 134\n' 'CvRangeCheck'
+# A `func(): Never` value is an `Action` and a call through it ends the path (D1253); a function with a refined parameter stays on the AST path,
+# which checks it on entry (D1254).
+check_fallbacks never_refined '7\n7\nexit 134\n' 'a refined parameter'
+# A value checked against an inline `Int` range lowers from TIR; a violation panics with the AST path's text (D1254).
+check_fixture range_check "3 of 3" '8080\n10\nexit 134\n'
+# A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
+check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'

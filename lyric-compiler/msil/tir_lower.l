@@ -18,6 +18,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Std.Environment as Environment
+import Std.Parse as Parse
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -200,6 +201,8 @@ pub record TirLowerEnv {
   /// A wire's generated static (`bootstrap` or an exposed binding's accessor) by `<package>.<Wire>.<member>/<arity>`, as the code
   /// generator registered it (a closure value, put behind a function for the stage-0 seed, #9682).
   wireMember: (String) -> Option[TirCallee] = { k: String -> None }
+  /// See `TirUnitInput.rangeSubjects`.
+  rangeSubjects: Map[String, String] = newMap()
 }
 
 /// How the lowering handles tasks outside a state machine: a blocking `await` in a plain function and `spawn` (D1090).
@@ -279,6 +282,11 @@ pub record TirGenericRecord {
   arity: Int
   fieldNames: List[String]
   fieldTys: List[MsilType]
+  /// False for a generic record of the standard library (another assembly, reached through its TypeRef `typeRef`, row `typeRefRow`):
+  /// its closed instance is `MGenericInst` and it is built by `MNewobjGenericCase`, as a generic union case of that assembly is.
+  byName: Bool = true
+  typeRef: Int = 0
+  typeRefRow: Int = 0
 }
 
 /// A case of a generic union. `ctorParams` are the constructor's parameter types as the producer declared them (a
@@ -331,6 +339,8 @@ pub record TirUnitInput {
   checkedArith: Bool
   /// Each union's and enum's case symbols in declaration order, by the type's symbol id.
   cases: Map[Int, List[SymbolId]] = newMap()
+  /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
+  rangeSubjects: Map[String, String] = newMap()
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -842,6 +852,46 @@ func cellIdsOf(body: in TExpr): Map[Int, Bool] {
   found
 }
 
+/// What keeps a function with a range refinement on the AST path: the AST lowering checks a refined parameter on entry, a refined
+/// result and every assignment to a refined variable or field with asserts its contract elaborator inserts, which the typed IR (built
+/// before the elaboration) does not carry.  A refined `val` initializer, an argument, an element or a field at construction is a
+/// `CvRangeCheck` node and is lowered (D1254).
+func refinedHazard(fn: in TFnDecl): Option[String] {
+  match fn.ret {
+    case TRefined(_, _, _, _) -> return Some(value = "a refined result")
+    case _ -> ()
+  }
+  for p in fn.params {
+    match p.local.ty {
+      case TRefined(_, _, _, _) -> return Some(value = "a refined parameter")
+      case _ -> ()
+    }
+  }
+  val body = match fn.body { case Some(b) -> b; case None -> return None }
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XAssign(place, _, _) -> match place.ty {
+          case TRefined(_, _, _, _) -> {
+            found.add(true)
+            None
+          }
+          case _ -> None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  if found.count > 0 {
+    Some(value = "an assignment to a refined place")
+  } else {
+    None
+  }
+}
+
 /// Lowers `e` while `n` operands of the enclosing expression are already on the evaluation stack.
 func lowerExprAhead(c: in LCtx, e: in TExpr, n: in Int): Unit {
   c.pending[0] = c.pending[0] + n
@@ -1058,7 +1108,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     }
     case TFunc(ps, ret, isAsync) -> funcValueTy(env, ps, ret, isAsync)
     // A refined `Int` (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is an `Int`: the builder writes
-    // its checks as `CvRangeCheck` nodes, which stay on the AST path.  A refined `Long` or `Double` has no node (its bounds are not
+    // its checks as `CvRangeCheck` nodes, which `lowerRangeCheck` lowers.  A refined `Long` or `Double` has no node (its bounds are not
     // recorded), so a function over one stays on the AST path, which checks it (D1253).
     case TRefined(u, _, _, _) -> match u {
       case TPrim(TPInt) -> msilTyOf(env, u)
@@ -1206,6 +1256,9 @@ func genericRecordTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): 
           case Some(t) -> targs.add(t)
           case None -> return None
         }
+      }
+      if not g.byName {
+        return Some(value = MGenericInst(typeRefCode = g.typeRef, headFqn = g.className, typeArgs = targs))
       }
       Some(value = MGenericInstByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs))
     }
@@ -2117,7 +2170,31 @@ func lowerCompoundOperand(
   }
 }
 
-func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
+/// `x` without the range check the builder wrote around it where the other operand's refined type was wanted: an operator acts on
+/// the values and the AST path checks no operand of one (a comparison with a literal outside the range is how a bound is tested).
+func withoutRangeCheck(x: in TExpr): TExpr {
+  match x.kind {
+    case XConvert(k, inner) -> match k {
+      case CvRangeCheck -> inner
+      case _ -> x
+    }
+    case _ -> x
+  }
+}
+
+/// `t` as the type an operator acts on: a refined number is its underlying type.
+func withoutRefinement(t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _) -> u
+    case _ -> t
+  }
+}
+
+func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
+  val vals: List[TExpr] = newList()
+  for v in vals0 {
+    vals.add(withoutRangeCheck(v))
+  }
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
     return
@@ -2229,7 +2306,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case _ -> ()
     }
   }
-  if not tyEq(vals[0].ty, vals[1].ty) {
+  if not tyEq(withoutRefinement(vals[0].ty), withoutRefinement(vals[1].ty)) {
     fail(c, "an operator on operands of different types: " + showTy(c, vals[0].ty) + " and " + showTy(c, vals[1].ty))
     return
   }
@@ -2829,6 +2906,13 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
         case MGenericInstByName(_, _) -> emit(c, MLdNull)
         case MClassRef(_, _) -> emit(c, MLdNull)
         case MTuple(_) -> emit(c, MLdNull)
+        // A host struct (`DateTime`): the zero value, initialised in a scratch local as the AST lowering's `pushDefaultValueMsil` does.
+        case MValueTypeRef(code, _) -> {
+          val tmp = newLocalRaw(c, t)
+          emit(c, MLdloca(slot = tmp))
+          emit(c, MInitobj(typeToken = 0x01000000 + code / 4))
+          emit(c, MLdloc(slot = tmp))
+        }
         case _ -> fail(c, "the builtin default at type " + msilTypeKey(t))
       }
       case None -> fail(c, "the builtin default at type " + showTy(c, resTy))
@@ -3566,6 +3650,20 @@ func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[
   false
 }
 
+/// Whether the call `e` of `cl` is an unawaited call of an async function: the callee's result is a task of the type the checker gave the call.
+func isImplicitAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
+  val aenv = c.aw[0].env
+  if not aenv.isTask(cl.ret) {
+    return false
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> not aenv.isTask(rt) and
+      (msilTypeKey(aenv.taskResultTy(cl.ret)) == msilTypeKey(rt) or
+        (aenv.taskResultTy(cl.ret) == MObject and narrowableErasedResult(rt)))
+    case None -> false
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -3618,6 +3716,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
         case Some(cl) -> {
+          // A call of an async function inside an async function is awaited in place (the AST lowering's `awaitAsyncCalls`): the
+          // checker gives the call the awaited type, so it lowers as the `await` of itself.
+          if c.aw.count > 0 and not isGenSm(c) and isImplicitAwait(c, e, cl) {
+            lowerAwait(c, e, e)
+            return
+          }
           lowerKnownCall(c, e, cl, args)
           // A call that never returns ends the path: the `throw` after it is never reached, and gives the code after it the
           // empty stack a join point needs.
@@ -3772,6 +3876,7 @@ func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
 /// standard library or of the build), not a scalar, a delegate or a task.
 func narrowableErasedResult(t: in MsilType): Bool {
   match t {
+    case MString -> true
     case MGenericInst(_, h, _) -> not isDelegateHead(h)
     case MGenericInstByName(h, _) -> not isDelegateHead(h)
     case _ -> false
@@ -3802,11 +3907,11 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     case MArray(_) -> ()
     case MTuple(_) -> ()
     // A reference to a closed generic class, a concrete list or map or a host class needs no box (D1148).
-    case MGenericInst(_, h, _) -> if isDelegateHead(h) { fail(c, "a function argument of type " + msilTypeKey(t)) }
-    case MGenericInstByName(h, _) -> if isDelegateHead(h) { fail(c, "a function argument of type " + msilTypeKey(t)) }
+    case MGenericInst(_, _, _) -> ()
+    case MGenericInstByName(_, _) -> ()
     case MConcreteList(_) -> ()
     case MConcreteMap(_, _) -> ()
-    case MClassRef(_, f) -> if isDelegateHead(f) { fail(c, "a function argument of type " + msilTypeKey(t)) }
+    case MClassRef(_, _) -> ()
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
@@ -3815,6 +3920,21 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
 func isDelegateHead(fqn: in String): Bool {
   Str.startsWith(fqn, "System.Func`") or Str.startsWith(fqn, "System.Action") or fqn == "System.Delegate" or
     fqn == "System.MulticastDelegate"
+}
+
+/// Whether a slice of `el` is a genuine CLI array (scalars and strings).
+func isScalarSliceElem(el: in MsilType): Bool {
+  match el {
+    case MInt -> true
+    case MLong -> true
+    case MDouble -> true
+    case MFloat -> true
+    case MBool -> true
+    case MChar -> true
+    case MByte -> true
+    case MString -> true
+    case _ -> false
+  }
 }
 
 /// The `object` on the stack as a value of MSIL type `t`.
@@ -3834,26 +3954,24 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     // The closed generic class, concrete list or map and host class an erased delegate or a tuple carries as an `object`, narrowed back
     // as the AST lowering's `castObjectToMsil` does; a function value keeps its own handling (`castObjectToDelegateMsil`) and stays
     // a fallback (D1148).
-    case MGenericInst(_, headFqn, targs) -> if isDelegateHead(headFqn) {
-      fail(c, "a function result of type " + msilTypeKey(t))
-    } else {
-      emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
-    }
-    case MGenericInstByName(headFqn, targs) -> if isDelegateHead(headFqn) {
-      fail(c, "a function result of type " + msilTypeKey(t))
-    } else {
-      emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
-    }
+    case MGenericInst(_, headFqn, targs) -> emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
+    case MGenericInstByName(headFqn, targs) -> emit(c, MCastclassGeneric(className = headFqn, typeArgs = targs))
     case MConcreteList(el) -> emit(c, MListOp(op = LoCastclass, elemTy = el))
     case MConcreteMap(k, v) -> emit(c, MDictOp(op = DoCastclass, keyTy = k, valTy = v))
-    case MClassRef(code, fqn) -> if isDelegateHead(fqn) {
-      fail(c, "a function result of type " + msilTypeKey(t))
-    } else if fqn != "System.Object" {
+    case MClassRef(code, fqn) -> if fqn != "System.Object" {
       emit(c, MCastclass(typeToken = 0x01000000 + code / 4))
     }
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
     // coercions read: it is not cast to `T[]` here.
-    case MArray(_) -> fail(c, "a slice passed through an erased function value")
+    // A slice of scalars or strings is a genuine array; any other element is the `List`-backed form (D1133) the AST lowering's own
+    // coercions read, which is not narrowed here.
+    case MArray(el) -> if c.pending[0] > 0 or not isScalarSliceElem(el) {
+      fail(c, "a slice passed through an erased function value")
+    } else {
+      val dest = newLocal(c, MArray(elemTy = el))
+      narrowSliceInto(c, el, dest)
+      emit(c, MLdloc(slot = dest))
+    }
     case _ -> fail(c, "a function result of type " + msilTypeKey(t))
   }
 }
@@ -4175,6 +4293,148 @@ func lowerTryFrom(c: in LCtx, e: in TExpr, vals: in List[TExpr]): Unit {
   emit(c, MCall(methodToken = d.tryFromTok))
 }
 
+/// The subject the checker recorded for the value at `sp`: the exact span, else the only recorded one inside it.
+func rangeSubjectOf(c: in LCtx, sp: in Span): Option[String] {
+  match mapGet(c.env.rangeSubjects, spanKey(sp)) {
+    case Some(s) -> return Some(value = s)
+    case None -> ()
+  }
+  var found = ""
+  var n = 0
+  for k in mapKeys(c.env.rangeSubjects) {
+    match Str.indexOf(k, ":") {
+      case Some(i) -> match Parse.parseOptInt(Str.substring(k, 0, i)) {
+        case Some(lo) -> match Parse.parseOptInt(Str.substring(k, i + 1, k.length - i - 1)) {
+          case Some(hi) -> if lo >= sp.startPos.offset and hi <= sp.endPos.offset {
+            match mapGet(c.env.rangeSubjects, k) {
+              case Some(s) -> {
+                found = s
+                n = n + 1
+              }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if n == 1 {
+    Some(value = found)
+  } else {
+    None
+  }
+}
+
+/// The function's name as a violation message names it (`Pkg.f`): its DefPath key without the parameter list, `::` as `.`.
+func rangeOwnerOf(c: in LCtx): String {
+  val key = keyOfSym(c, c.fnSym)
+  val head = match Str.indexOf(key, "(") { case Some(i) -> Str.substring(key, 0, i); case None -> key }
+  Str.replace(head, "::", ".")
+}
+
+/// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
+func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
+  val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
+  val op = if inclusive { "..=" } else { ".." }
+  val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
+  showTy(c, u) + " range " + loText + op + hiText
+}
+
+/// `x` lowered, a value checked against an inline range type (a binding's initializer, a returned value) naming `subject` when
+/// it fails: the AST path checks these positions with the contract elaborator's assert, whose text is `<function> <subject>`.
+func lowerExprChecked(c: in LCtx, x: in TExpr, subject: in String): Unit {
+  match x.kind {
+    case XConvert(k, inner) -> match k {
+      case CvRangeCheck -> lowerRangeCheckAs(c, x, inner, Some(value = rangeOwnerOf(c) + " " + subject))
+      case _ -> lowerExpr(c, x)
+    }
+    case _ -> lowerExpr(c, x)
+  }
+}
+
+func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
+  lowerRangeCheckAs(c, e, inner, None)
+}
+
+/// `inner` checked against the inline `Int` range type of `e`: the value stays as it is when it lies in the range, else the program
+/// panics with `RangeViolated: <subject> must be in <range>`, the AST path's text.  The subject is the one the statement gives
+/// (`known`) or the checker recorded for the value's span; a check with neither stays on the AST path, as does a refined `Long` or
+/// `Double` (its bounds are not recorded on the node).  A literal in range needs no check (out of range it is T0015).
+func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
+  match e.ty {
+    case TRefined(u, lo, hi, inclusive) -> {
+      match u {
+        case TPrim(TPInt) -> ()
+        case _ -> {
+          fail(c, "a range check on " + showTy(c, u))
+          return
+        }
+      }
+      match inner.kind {
+        case XLit(TLInt(v)) -> {
+          val aboveLo = match lo { case Some(l) -> v >= l; case None -> true }
+          val belowHi = match hi { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
+          if aboveLo and belowHi {
+            lowerExpr(c, inner)
+            return
+          }
+        }
+        case _ -> ()
+      }
+      val subject = match known {
+        case Some(s) -> s
+        case None -> {
+          val sp = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
+          match rangeSubjectOf(c, sp) {
+            case Some(s) -> s
+            case None -> {
+              fail(c, "a range check at a position whose subject the checker does not record")
+              return
+            }
+          }
+        }
+      }
+      lowerExpr(c, inner)
+      val slot = newLocal(c, MInt)
+      emit(c, MStloc(slot = slot))
+      val bad = freshLabel(c)
+      val ok = freshLabel(c)
+      match lo {
+        case Some(l) -> {
+          emit(c, MLdloc(slot = slot))
+          emit(c, MLdcI4(v = l.toInt()))
+          emit(c, MClt)
+          emit(c, MBrTrue(label = bad))
+        }
+        case None -> ()
+      }
+      match hi {
+        case Some(h) -> {
+          emit(c, MLdloc(slot = slot))
+          emit(c, MLdcI4(v = h.toInt()))
+          if inclusive {
+            emit(c, MCgt)
+            emit(c, MBrTrue(label = bad))
+          } else {
+            emit(c, MClt)
+            emit(c, MBrFalse(label = bad))
+          }
+        }
+        case None -> ()
+      }
+      emit(c, MBr(label = ok))
+      emit(c, MLabel(id = bad))
+      emitPanicMessage(c, "RangeViolated: " + subject + " must be in " + rangeTypeText(c, u, lo, hi, inclusive))
+      emit(c, MLabel(id = ok))
+      emit(c, MLdloc(slot = slot))
+    }
+    case _ -> fail(c, "a range check to " + showTy(c, e.ty))
+  }
+}
+
 func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): Unit {
   match kind {
     case CvWiden(to) -> {
@@ -4261,6 +4521,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
       case _ -> fail(c, "an unrefine of " + showTy(c, inner.ty))
     }
+    case CvRangeCheck -> lowerRangeCheck(c, e, inner)
     // A reference is its own nullable form (D1160).
     case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
       case (Some(a), Some(b)) -> if a == b {
@@ -4325,6 +4586,12 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         match to {
           case MObject -> emitBoxForErased(c, from)
           case MClassRef(_, "System.Object") -> emitBoxForErased(c, from)
+          // A host class used as its base class or interface (`MemoryStream` as `Stream`): the checker accepted the pair, and a reference
+          // needs no instruction.
+          case MClassRef(_, _) -> match from {
+            case MClassRef(_, _) -> ()
+            case _ -> fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
+          }
           case _ -> fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
         }
       }
@@ -5678,6 +5945,41 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       emit(c, MLabel(id = okL))
       c.dead[0] = false
     }
+    // `@NAME`: the compile-time constant read as a literal (an inlined value) or a static field, compared as a literal pattern is.
+    case TpConst(sym) -> match c.env.externOf(sym.id) {
+      case ExGlobal(v, inl, tok, ty) -> {
+        if ty != t {
+          fail(c, "a constant pattern whose type is not the scrutinee's")
+          return
+        }
+        emit(c, MLdloc(slot = slot))
+        if inl {
+          match t {
+            case MInt -> emit(c, MLdcI4(v = v))
+            case MChar -> emit(c, MLdcI4(v = v))
+            case MBool -> emit(c, MLdcI4(v = v))
+            case MByte -> emit(c, MLdcI4(v = v))
+            case MLong -> emit(c, MLdcI8(v = v.toLong()))
+            case _ -> {
+              fail(c, "a constant pattern on " + renderTy(pat.ty))
+              return
+            }
+          }
+        } else {
+          emit(c, MLdsfld(fieldToken = tok))
+        }
+        match t {
+          case MString -> {
+            emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+            emit(c, MBrFalse(label = onFail))
+          }
+          case MDouble -> fail(c, "a float pattern")
+          case MFloat -> fail(c, "a float pattern")
+          case _ -> emit(c, MBrNe(label = onFail))
+        }
+      }
+      case _ -> fail(c, "a constant pattern the code generator does not know: " + keyOfSym(c, sym))
+    }
     case _ -> fail(c, "a pattern of this kind")
   }
 }
@@ -6339,7 +6641,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             case _ -> ()
           }
           requireSameTy(c, init.ty, decl.ty, "a let initializer")
-          lowerExpr(c, init)
+          lowerExprChecked(c, init, decl.name)
           // Every path of the initializer leaves (a trailing `if` or `match` whose arms all `return`, bound by the contracts
           // pass): there is no value to store, and a store on an empty stack is an invalid program.
           if isDead(c) {
@@ -6390,7 +6692,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       match init {
         case Some(i) -> {
           requireSameTy(c, i.ty, decl.ty, "a var initializer")
-          lowerExpr(c, i)
+          lowerExprChecked(c, i, decl.name)
           if isDead(c) {
             return
           }
@@ -6430,7 +6732,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       match v {
         case Some(x) -> {
           requireSameTy(c, x.ty, c.retTirTy, "a return value")
-          lowerExpr(c, x)
+          lowerExprChecked(c, x, "result")
         }
         case None -> ()
       }
@@ -6812,7 +7114,13 @@ func lowerGenericCaseConstruct(c: in LCtx, e: in TExpr, gc: in TirGenericCase, f
 /// The closed instance of a generic record of the build that the node's type names, and its type arguments.
 func genericRecordInstance(c: in LCtx, t: in Ty, g: in TirGenericRecord, what: in String): Option[List[MsilType]] {
   match msilTyOf(c.env, t) {
-    case Some(MGenericInstByName(head, targs)) -> if head == g.className + "`" + toString(g.arity) {
+    case Some(MGenericInstByName(head, targs)) -> if g.byName and head == g.className + "`" + toString(g.arity) {
+      Some(value = targs)
+    } else {
+      fail(c, what + " of " + g.className + " at the type " + showTy(c, t))
+      None
+    }
+    case Some(MGenericInst(_, head, targs)) -> if not g.byName and head == g.className {
       Some(value = targs)
     } else {
       fail(c, what + " of " + g.className + " at the type " + showTy(c, t))
@@ -6838,10 +7146,14 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
     lowerGenericFieldValue(c, substTypeVars(g.fieldTys[i], targs), v, i)
     i = i + 1
   }
-  emit(
-    c,
-    MNewobjGenericByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs, ctorParams = g.fieldTys)
-  )
+  if g.byName {
+    emit(
+      c,
+      MNewobjGenericByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs, ctorParams = g.fieldTys)
+    )
+  } else {
+    emit(c, MNewobjGenericCase(typeRefRow = g.typeRefRow, typeArgs = targs, ctorParams = g.fieldTys))
+  }
 }
 
 /// `recv.f` on an instance of a generic record of the build: the receiver narrowed to the closed instance, then the field read through
@@ -6864,7 +7176,7 @@ func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, re
     }
   }
   lowerExpr(c, recv)
-  val head = g.className + "`" + toString(g.arity)
+  val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
   emit(c, MCastclassGeneric(className = head, typeArgs = targs))
   emit(
     c,
@@ -7983,6 +8295,10 @@ pub func lowerTirFunctionAs(
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }
+  match refinedHazard(fn) {
+    case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
+    case None -> ()
+  }
   if fn.isAsync {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async function"))
   }
@@ -8313,8 +8629,17 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
     return
   }
   val resTy = a.env.taskResultTy(taskTy)
+  // A task of `object` (a result the callee's registration erases) is narrowed to the closed type the checker gave the await.
+  var awaitNarrow: Option[MsilType] = None
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if rt != resTy { fail(c, "an await whose result type is not the task's"); return }
+    case Some(rt) -> if rt != resTy {
+      if resTy == MObject and narrowableErasedResult(rt) {
+        awaitNarrow = Some(value = rt)
+      } else {
+        fail(c, "an await whose result type is not the task's")
+        return
+      }
+    }
     case None -> {
       fail(c, "an await result of type " + showTy(c, e.ty))
       return
@@ -8382,6 +8707,10 @@ func lowerAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   c.dead[0] = false
   c.insns.add(MLdloca(slot = awLocal))
   a.env.emitGetResult(c.insns, awTy)
+  match awaitNarrow {
+    case Some(rt) -> emitUnboxFromErased(c, rt)
+    case None -> ()
+  }
 }
 
 /// A local that is not part of the program's own variables (an awaiter, the state machine reference): never saved.
@@ -8521,6 +8850,10 @@ func lowerAsyncPass(
   }
   if fn.typeParams.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+  }
+  match refinedHazard(fn) {
+    case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
+    case None -> ()
   }
   val isGen = isSome(aenv.gen)
   if fn.isGenerator != isGen {

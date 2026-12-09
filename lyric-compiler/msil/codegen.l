@@ -37578,7 +37578,8 @@ func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
 
 /// The MSIL type of the extern type `clrFqn` as `typeExprToMsilCtx` gives a parameter or result declared with it (docs/66, D1105),
 /// for the TIR lowering: the `valuetype` of a struct or enum, `object` for a closed generic instantiation, a class reference
-/// otherwise.  `None` for a CLR name no `extern type` of the build declares and for a package of Lyric itself (which the AST
+/// otherwise.  A CLR name no `extern type` declares is a type the checker read off a host member's signature (a property or a result
+/// of another host call): it resolves from the metadata like a declared one.  `None` for a package of Lyric itself (which the AST
 /// lowering resolves through the package's own types).
 func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   match mapGet(cctx.tirHostTypes, clrFqn) {
@@ -37586,16 +37587,6 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
     case None -> ()
   }
   if String.startsWith(clrFqn, "Lyric.") {
-    return None
-  }
-  var declared = false
-  for k in mapKeys(cctx.externTypeNames) {
-    match mapGet(cctx.externTypeNames, k) {
-      case Some(v) -> if v == clrFqn { declared = true }
-      case None -> ()
-    }
-  }
-  if not declared {
     return None
   }
   if String.contains(clrFqn, "[") {
@@ -38356,6 +38347,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         keyOf = unit.keyOf,
         contractsElaborated = unit.contractsElaborated,
         checkedArith = unit.checkedArith,
+        rangeSubjects = unit.rangeSubjects,
         records = records,
         recordFieldTys = recordFieldTys,
         unions = unions,
@@ -38600,7 +38592,13 @@ func classPackageMsil(fqn: in String): String {
 /// types the AST lowering registered (its constructor parameters).  A record of another assembly has no registered constructor
 /// parameters here and is not one.
 func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLower.TirGenericRecord] {
-  val arity = match mapGet(cctx.genericTypeArity, className) { case Some(n) -> n; case None -> return None }
+  // A record of the build (or restored) is a generic TypeDef instantiated by name; one of the standard library is reached through the
+  // TypeRef of its assembly and counts its type parameters in `caseTypeParamCount`.
+  val byName = cctx.genericTypeArity.containsKey(className)
+  val arity = match mapGet(cctx.genericTypeArity, className) {
+    case Some(n) -> n
+    case None -> match mapGet(cctx.caseTypeParamCount, className) { case Some(n) -> n; case None -> return None }
+  }
   val params = match mapGet(cctx.genericCtorParams, className) { case Some(p) -> p; case None -> return None }
   val names: List[String] = newList()
   var i = 0
@@ -38611,7 +38609,23 @@ func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[
     }
     i = i + 1
   }
-  Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
+  if byName {
+    return Some(value = TirLower.TirGenericRecord(className = className, arity = arity, fieldNames = names, fieldTys = params))
+  }
+  match mapGet(cctx.ffiTypeRefs, classPackageMsil(className) + "/" + className) {
+    case Some(row) -> Some(
+      value = TirLower.TirGenericRecord(
+        className = className,
+        arity = arity,
+        fieldNames = names,
+        fieldTys = params,
+        byName = false,
+        typeRef = tdrTypeRef(row),
+        typeRefRow = row
+      )
+    )
+    case None -> None
+  }
 }
 
 /// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
