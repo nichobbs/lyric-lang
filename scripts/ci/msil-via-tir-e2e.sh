@@ -385,3 +385,5 @@ check_fixture erased_funcs "5 of 5" '3\n5\n-1\n18\n3\nexit 0\n'
 check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
 # An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
+# `==` and `!=` on instances of a generic union are the structural `Object.Equals` of the case classes (D1277).
+check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\n'
