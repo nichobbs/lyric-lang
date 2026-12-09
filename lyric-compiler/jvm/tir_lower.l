@@ -10416,8 +10416,9 @@ func wholePathSpelled(unit: in TirUnitInput, candidates: in List[TFnDecl], declN
 }
 
 /// The functions of `candidates`, all answering to one AST copy's name, whose lowered descriptor is `astParams` and `astRet`: the
-/// function the copy stands for when exactly one agrees, `candidates` itself when none or several do (so the caller reports the
-/// ambiguity or the descriptor difference as before).
+/// function the copy stands for when exactly one agrees and every other candidate lowered to a different descriptor, `candidates`
+/// itself otherwise (so the caller reports the ambiguity as before).  A candidate the lowering refuses may be the copy's own
+/// instance, so it keeps a lone agreeing one from being taken: its erased descriptor would agree with any instance.
 func sameDescriptor(
   env: in TirLowerEnv,
   candidates: in List[TFnDecl],
@@ -10426,6 +10427,7 @@ func sameDescriptor(
   astRet: in JvmType,
 ): List[TFnDecl] {
   val agreeing: List[TFnDecl] = newList()
+  var unknown = 0
   for f in candidates {
     match lowerTirFunction(env, f, astName) {
       case Ok(lf) -> {
@@ -10433,10 +10435,12 @@ func sameDescriptor(
           agreeing.add(f)
         }
       }
-      case Err(_) -> ()
+      case Err(_) -> {
+        unknown = unknown + 1
+      }
     }
   }
-  if agreeing.count == 1 {
+  if agreeing.count == 1 and unknown == 0 {
     agreeing
   } else {
     candidates
