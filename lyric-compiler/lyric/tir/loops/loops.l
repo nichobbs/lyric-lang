@@ -100,13 +100,14 @@ record LoopInv {
 }
 
 /// The invariant clauses at the head of a loop body.
-func invariantsOf(body: in TExpr): List[LoopInv] {
+func invariantsOf(c: in LCtx, body: in TExpr): List[LoopInv] {
   val res: List[LoopInv] = newList()
   match body.kind {
     case XBlock(stmts, _) -> {
       for st in stmts {
         match st.kind {
-          case TsInvariant(e, t) -> res.add(LoopInv(expr = e, text = t))
+          // A quantified conjunct has no runtime meaning (docs/08 section 6.3): the clause is checked without it.
+          case TsInvariant(e, t) -> res.add(LoopInv(expr = dropQuantifiedConjuncts(e, { -> lNode(c) }), text = t))
           case _ -> ()
         }
       }
@@ -287,7 +288,7 @@ func loopStmt(c: in LCtx, st: in TStmt): Option[List[TStmt]] {
       Some(value = res)
     }
     case TsWhile(label, cond, body) -> {
-      val invs = invariantsOf(body)
+      val invs = invariantsOf(c, body)
       if invs.count == 0 {
         return None
       }
@@ -323,7 +324,7 @@ func loopStmt(c: in LCtx, st: in TStmt): Option[List[TStmt]] {
       Some(value = res)
     }
     case TsFor(label, pat, iter, body) -> {
-      val invs = invariantsOf(body)
+      val invs = invariantsOf(c, body)
       if invs.count == 0 {
         return None
       }
