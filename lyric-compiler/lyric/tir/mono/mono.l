@@ -79,7 +79,7 @@ func isReplaced(c: in MCtx, en: in TSymEntry): Bool {
 /// Under `MonoFunctionsOnly` only a generic function that is not a member of a generic type is replaced by its instances.
 func isReplacedFunction(c: in MCtx, en: in TSymEntry): Bool {
   match mapGet(c.decls, en.sym.id) {
-    case Some(d) -> d.typeParams.count > 0 and d.ownerParamCount == 0
+    case Some(d) -> d.typeParams.count > 0 and d.ownerParamCount == 0 and not isMemberFn(c, d)
     case None -> false
   }
 }
@@ -635,8 +635,9 @@ func monoBundleCore(
     for f in pb.pkg.funcs {
       if f.typeParams.count == 0 {
         fns.add(mFnDecl(c, noSubst(), f.sym, f))
-      } else if functionsOnly and f.ownerParamCount > 0 {
-        // A member of a generic type stays one generic member (its body is erased, not instantiated).
+      } else if functionsOnly and (f.ownerParamCount > 0 or isMemberFn(c, f)) {
+        // A member of a generic type, or a generic method of a type or an `impl` (one erased method of its class), stays one
+        // generic member (its body is erased, not instantiated).
         fns.add(
           mFnDecl(c, noSubst(), f.sym, f).copy(
             typeParams = f.typeParams,

@@ -154,7 +154,7 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
 fi
 # `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitgeneric's `Id.apply` stays on the AST path.
 LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
-grep -q '^    fallback fn Id.apply: its descriptor differs' "$work/unitgeneric.trace.txt" || {
+grep -q '^    fallback fn Id.apply: an overloaded method' "$work/unitgeneric.trace.txt" || {
   echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
@@ -210,12 +210,16 @@ check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
+# A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
+check_fixture externbytes "2 of 2" '5\n'
+# The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
+check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
 # value-less local of its own (D1266).
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fixture unitcapture "3 of 3" '1\n'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
-check_fallbacks unitgeneric '5\n7\n5\n' 'its descriptor differs from the AST lowering'
+check_fallbacks unitgeneric '5\n7\n5\n' 'an overloaded method'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
 check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
@@ -348,6 +352,9 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/sn_census.txt"; then
   echo "::error::samename has a TIR fallback"
   exit 1
 fi
+# Two specialisations of one generic whose body calls another generic, the call's type argument fixed only by the expected type: the second
+# does not take the first's expected types, so its own copy of the callee exists (docs/70 phase 3c part 14).
+check_fixture expectedspec "5 of 5" '2\n'
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
 # The covariant and Never-function conversions are the same value on the JVM (D1198).
