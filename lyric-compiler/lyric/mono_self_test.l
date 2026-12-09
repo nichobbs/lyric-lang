@@ -3324,3 +3324,98 @@ test "a call only the generic overload of a mixed overload set takes is speciali
     assertTrue(sp.contains("String"), "the generic overload is specialised at String only: " + sp)
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Specialisation names carry each type argument's whole package path (#9879)
+// ─────────────────────────────────────────────────────────────────────────────
+func pathTypeRef(segs: in List[String]): TypeExpr {
+  TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = syntheticSpan())), span = syntheticSpan())
+}
+
+func segsOf3(a: in String, b: in String, c: in String): List[String] {
+  val segs: List[String] = newList()
+  segs.add(a)
+  segs.add(b)
+  segs.add(c)
+  segs
+}
+
+func spanAtOffset(offset: in Int): Span {
+  Span(
+    startPos = Position(offset = offset, line = 9, column = offset + 1),
+    endPos = Position(offset = offset + 3, line = 9, column = offset + 4)
+  )
+}
+
+// Two types of one short name in two packages, named by their whole paths, get two specialisations.
+test "specialisation name carries the whole package path" {
+  val src = "package P\n" + "func box[T](x: in T): Int { 0 }\n" + "func caller(): Int { 0 }\n"
+  val pr = parse(src)
+  val ta: List[TypeArg] = newList()
+  ta.add(TAType(ty = pathTypeRef(segsOf3("Same", "A", "Msg"))))
+  val tb: List[TypeArg] = newList()
+  tb.add(TAType(ty = pathTypeRef(segsOf3("Same", "B", "Msg"))))
+  val both = Expr(
+    kind = EBlock(
+      block = Block(
+        statements = [
+          Statement(kind = SExpr(expr = synthTypeAppCall("box", ta, newList())), span = syntheticSpan()),
+          Statement(kind = SExpr(expr = synthTypeAppCall("box", tb, newList())), span = syntheticSpan())
+        ],
+        span = syntheticSpan()
+      )
+    ),
+    span = syntheticSpan()
+  )
+  val res = monoFile(replaceCallerBody(pr.file, "caller", both))
+  assertTrue(hasFunc(res.file, "box__Same_A_Msg"), "box__Same_A_Msg")
+  assertTrue(hasFunc(res.file, "box__Same_B_Msg"), "box__Same_B_Msg")
+  assertEqualInt(countFuncsWithPrefix(res.file, "box__"), 2, "one copy per type, not one shared copy")
+}
+
+// A type argument this pass infers from a constructor call written through an import alias (`A.Msg(...)`) is spelled
+// `Msg`; the type the checker resolved for the call replaces it, so the copy is named by the whole path.
+test "specialisation name takes the checker's whole-path type argument" {
+  val src = "package P\n" + "record Msg { n: Int }\n" + "func box[T](x: in T): Int { 0 }\n" + "func caller(): Int { 0 }\n"
+  val pr = parse(src)
+  val calleeSpan = spanAtOffset(40)
+  val ctorArgs: List[CallArg] = newList()
+  ctorArgs.add(CANamed(name = "n", value = litIntExpr(1i64), span = syntheticSpan()))
+  val ctor = Expr(kind = ECall(fn = pathExpr("Msg"), args = ctorArgs), span = spanAtOffset(44))
+  val args: List[CallArg] = newList()
+  args.add(CAPositional(expr = ctor))
+  val callee = Expr(kind = EPath(path = ModulePath(segments = singletonStr("box"), span = calleeSpan)), span = calleeSpan)
+  val call = Expr(kind = ECall(fn = callee, args = args), span = spanAtOffset(40))
+  val patched = replaceCallerBody(pr.file, "caller", call)
+
+  val plain = monoFile(patched)
+  assertTrue(hasFunc(plain.file, "box__Msg"), "without a checker site the inferred spelling names the copy")
+
+  val sites: Map[String, GenericCallTypeArgsSite] = newMap()
+  val targs: List[TypeExpr] = newList()
+  targs.add(pathTypeRef(segsOf3("Same", "A", "Msg")))
+  sites.add(
+    recordCopySiteKey(calleeSpan),
+    GenericCallTypeArgsSite(
+      typeParams = singletonStr("T"),
+      typeArgs = targs,
+      rendered = "Same.A.Msg",
+      conflicting = false,
+      mentionsVars = false
+    )
+  )
+  val noImports: List[FunctionDecl] = newList()
+  val noIfaces: List[InterfaceDecl] = newList()
+  val noRecs: List[RecordDecl] = newList()
+  val res = monoFileWithLambdaTypes(
+    patched, noImports, noIfaces, noRecs, newMap(), newMap(), sites, newMap(), newMap(), newMap()
+  )
+  assertTrue(hasFunc(res.file, "box__Same_A_Msg"), "the checker's whole-path argument names the copy")
+  assertTrue(not hasFunc(res.file, "box__Msg"), "no copy under the short name")
+}
+
+func singletonStr(v: in String): List[String] {
+  val xs: List[String] = newList()
+  xs.add(v)
+  xs
+}
