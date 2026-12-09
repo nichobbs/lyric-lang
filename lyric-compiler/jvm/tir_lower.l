@@ -8258,7 +8258,18 @@ func ownerOfFn(env: in TirLowerEnv, sym: in SymbolId): String {
   Str.replace(head, "::", ".")
 }
 
-/// The guard of a range check: the value in `slot` (of type `jt`) lies in the bounds, else the program panics with `message`.
+/// Whether `t` is `UInt` or `ULong`, whose `int` or `long` holds the unsigned bit pattern.
+func isUnsignedPrim(t: in Ty): Bool {
+  match t {
+    case TPrim(TPUInt) -> true
+    case TPrim(TPULong) -> true
+    case _ -> false
+  }
+}
+
+/// The guard of a range check: the value in `slot` (of type `jt`) lies in the bounds, else the program panics with `message`.  With
+/// `unsigned` (a `UInt` or `ULong` range) the value and the bounds are the unsigned bit patterns of the `int` or `long`, compared with
+/// `Integer.compareUnsigned` or `Long.compareUnsigned`.
 func emitRangeGuard(
   c: in LCtx,
   slot: in Int,
@@ -8267,6 +8278,7 @@ func emitRangeGuard(
   hi: in Option[Long],
   inclusive: in Bool,
   message: in String,
+  unsigned: in Bool = false,
 ): Unit {
   val bad = freshLabel(c)
   val ok = freshLabel(c)
@@ -8276,10 +8288,14 @@ func emitRangeGuard(
       match jt {
         case JLong -> {
           emit(c, LLconst(v = l))
-          emit(c, LLcmp)
+          emitLongCompare(c, unsigned)
           emit(c, LIflt(label = bad))
         }
-        case _ -> {
+        case _ -> if unsigned {
+          emit(c, LIconst(v = unsignedIntBits(l)))
+          emitIntCompareUnsigned(c)
+          emit(c, LIflt(label = bad))
+        } else {
           emit(c, LIconst(v = l.toInt()))
           emit(c, LIfIcmplt(label = bad))
         }
@@ -8293,14 +8309,22 @@ func emitRangeGuard(
       match jt {
         case JLong -> {
           emit(c, LLconst(v = h))
-          emit(c, LLcmp)
+          emitLongCompare(c, unsigned)
           if inclusive {
             emit(c, LIfgt(label = bad))
           } else {
             emit(c, LIfge(label = bad))
           }
         }
-        case _ -> {
+        case _ -> if unsigned {
+          emit(c, LIconst(v = unsignedIntBits(h)))
+          emitIntCompareUnsigned(c)
+          if inclusive {
+            emit(c, LIfgt(label = bad))
+          } else {
+            emit(c, LIfge(label = bad))
+          }
+        } else {
           emit(c, LIconst(v = h.toInt()))
           if inclusive {
             emit(c, LIfIcmpgt(label = bad))
@@ -8318,19 +8342,45 @@ func emitRangeGuard(
   emit(c, LLabel(name = ok))
 }
 
+/// The `int` holding the unsigned 32-bit value `v` (0 to 2^32 - 1): the two's-complement pattern, which a checked `toInt` would refuse above 2^31 - 1.
+func unsignedIntBits(v: in Long): Int {
+  if v > 2147483647i64 {
+    (v - 4294967296i64).toInt()
+  } else {
+    v.toInt()
+  }
+}
+
+/// The three-way comparison of the two `long`s on the stack, unsigned for a `ULong`.
+func emitLongCompare(c: in LCtx, unsigned: in Bool): Unit {
+  if unsigned {
+    emit(c, LInvokestatic(owner = "java/lang/Long", name = "compareUnsigned", params = [JLong, JLong], ret = JInt))
+  } else {
+    emit(c, LLcmp)
+  }
+}
+
+/// The three-way unsigned comparison of the two `int`s on the stack.
+func emitIntCompareUnsigned(c: in LCtx): Unit {
+  emit(c, LInvokestatic(owner = "java/lang/Integer", name = "compareUnsigned", params = [JInt, JInt], ret = JInt))
+}
+
 /// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
-/// panic names the subject the checker recorded and the range.  An unsigned or floating range stays on the AST path.
+/// panic names the subject the checker recorded and the range.  A floating range stays on the AST path.
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   match e.ty {
     case TRefined(u, lo, hi, inclusive) -> {
       val jt = match u {
         case TPrim(TPInt) -> JInt
+        case TPrim(TPUInt) -> JInt
         case TPrim(TPLong) -> JLong
+        case TPrim(TPULong) -> JLong
         case _ -> {
           fail(c, "a range check on " + showTy(c.env, u))
           return
         }
       }
+      val unsigned = isUnsignedPrim(u)
       lowerExpr(c, inner)
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
@@ -8342,7 +8392,8 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
         lo,
         hi,
         inclusive,
-        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive)
+        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive),
+        unsigned
       )
       emitLoad(c, slot, jt)
     }
@@ -10593,9 +10644,24 @@ pub func lowerTirFunctionWith(
       // The AST lowering checks an inline range parameter on entry, so a caller that stays on the AST path relies on the
       // callee's check; the TIR also checks the argument at the call (`CvRangeCheck`), which that caller does not run.
       match p.local.ty {
-        // Only a signed `Int` or `Long` range is guarded here: `UInt` and `ULong` share the `int` and `long` of the signed types but
-        // compare unsigned, which `emitRangeGuard` does not.
+        // `UInt` and `ULong` share the `int` and `long` of the signed types but compare unsigned, which `emitRangeGuard` does for them.
         case TRefined(u, _, _, _) -> match u {
+          case TPrim(TPUInt) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
+          case TPrim(TPULong) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
           case TPrim(TPInt) -> rangeParams.add(
             RangeParam(
               name = p.local.name,
@@ -10644,7 +10710,8 @@ pub func lowerTirFunctionWith(
         inclusive,
         "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name +
           " must be in " +
-          rangeTypeText(c, u, lo, hi, inclusive)
+          rangeTypeText(c, u, lo, hi, inclusive),
+        isUnsignedPrim(u)
       )
       case _ -> ()
     }

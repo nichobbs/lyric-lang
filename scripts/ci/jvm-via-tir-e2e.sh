@@ -221,8 +221,8 @@ check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n4
 check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
 # Operators and compound assignments on a distinct type, and a method with an `inout` parameter (D1252).
 check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
-# An inline range parameter over `UInt` keeps the AST path's unsigned entry check (D1192).
-check_fallbacks unsignedparam '5\n' 'a parameter of the inline range type'
+# An inline range parameter or value over `UInt` compares unsigned, (D1192, D1265).
+check_fixture unsignedparam "3 of 3" '5\n7\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
 check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
 # `==` and `!=` of two host values (D1082).
@@ -394,9 +394,9 @@ do_tir="$(grep -m1 -E 'Exception|Error' "$work/do.tir.err" | grep -v 'Picked up'
 [ -n "$do_ast" ] && [ "$do_ast" = "$do_tir" ] || { echo "::error::the distinct overflow differs: AST '$do_ast' vs TIR '$do_tir'"; exit 1; }
 echo "distinctoverflow: the range violation panics alike"
 
-# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unsignedparam` keeps a
-# function on the AST path on purpose (D1192), so strict mode refuses it; `charops` lowers every function and builds.
-if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedparam.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unitcapture` keeps a
+# function on the AST path (a captured `Unit` local, D1055), so strict mode refuses it; `charops` lowers every function and builds.
+if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitcapture.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
   echo "::error::strict mode built a program with a function on the AST path"
   exit 1
 fi
