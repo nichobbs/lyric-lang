@@ -1127,16 +1127,59 @@ pub func tirCensusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Whether the build refuses a function that stays on the AST path (`LYRIC_JVM_TIR_STRICT=1`, D1124): the JVM's counterpart of native's
-/// N0007, which CI sets once the census is zero apart from what waits on the restored-interface form (docs/70 phase 5).
+/// Whether the build refuses a function that stays on the AST path (D1124, on by default since D1308): the JVM's counterpart of native's
+/// N0007.  `LYRIC_JVM_TIR_STRICT=0` opts out, as `--no-via-tir` does for the whole lowering.
 pub func strictTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_JVM_TIR_STRICT", "") == "1"
+  Environment.getVarOrDefault("LYRIC_JVM_TIR_STRICT", "") != "0"
 }
 
-/// A fallback reason strict mode tolerates because the lowering cannot cover the function until phase 5 gives the TIR a body for it:
-/// the instances of generics a restored package declares (`Tir.Mono` has no body to specialise, D1232, D1248).
+/// The fallback reasons strict mode tolerates, each a prefix of the census reason, and the issue that tracks the family (D1308): a
+/// function stays on the AST path for one of these until its lowering lands, and the landing removes the entry.  The census of main's push
+/// run lists no other reason; a reason outside this set is `J0010`.
 func strictTolerated(reason: in String): Bool {
-  reason == "no TIR body"
+  val tolerated: List[String] = newList()
+  // The instances of generics a restored package declares have no body for `Tir.Mono` to specialise (D1232, D1248, docs/70 phase 5).
+  tolerated.add("no TIR body")
+  // #9916: generic function calls and calls of generic functions the code generator does not know.
+  tolerated.add("a call of a generic function")
+  tolerated.add("a call of a function the code generator does not know")
+  // #9917: receivers of generic interfaces and of types with a value argument.
+  tolerated.add("a receiver of ")
+  // #9918: out/inout fields of generic records, captured out/inout parameters and captured locals without a cell.
+  tolerated.add("an out or inout argument that is a field of a generic or unknown record")
+  tolerated.add("a captured out or inout parameter")
+  tolerated.add("a local captured by reference that has no cell")
+  // #9919: nested arrays and buffers, an index of `Long`, slice operators.
+  tolerated.add("a buffer of arrays")
+  tolerated.add("a copy of an array of buffers")
+  tolerated.add("a zero value of array[")
+  tolerated.add("an array index of type Long")
+  tolerated.add("an operator on slice[")
+  // #9920: `ULong.toLong` and range types of `Double` (builder gaps).
+  tolerated.add("builtin ULong.toLong")
+  tolerated.add("a range check on Double")
+  tolerated.add("a parameter of the inline range type Double")
+  // #9931: overloaded functions (the checked wrappers of carried generics).
+  tolerated.add("an overloaded function")
+  // #9933: types and value-generic types of restored packages that have no layout.
+  tolerated.add("a parameter of type ")
+  tolerated.add("an argument of type ")
+  tolerated.add("a local of type ")
+  tolerated.add("a field read of ")
+  // #9934: a call through an interface another package's class holds.
+  tolerated.add("a call through an interface the code generator does not emit")
+  // #9921: representation mismatches at a boundary.
+  tolerated.add("a return value whose type is not the destination's")
+  tolerated.add("an argument whose representation is not the destination's")
+  tolerated.add("a host call whose result is not the Lyric type's representation")
+  tolerated.add("a Unit field")
+  tolerated.add("a String operator with an operand of type String?")
+  for t in tolerated {
+    if Str.startsWith(reason, t) {
+      return true
+    }
+  }
+  false
 }
 
 /// The functions of `label`'s census that stayed on the AST path for a reason strict mode does not tolerate, one line each:

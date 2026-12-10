@@ -5318,7 +5318,7 @@ pub func compileProjectToJarBundledWithRestored(
     )
   }
 
-  // Strict mode (D1124): a function that stayed on the AST path, other than for a reason waiting on phase 5, is a build error.
+  // Strict mode (D1124, default D1308): a function that stayed on the AST path, other than for a tolerated reason, is a build error.
   if TirLower.viaTirRequested() and TirLower.strictTirRequested() {
     val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
     var smi = 0
@@ -5336,7 +5336,7 @@ pub func compileProjectToJarBundledWithRestored(
           sink,
           DiagError,
           "error[J0010]: a function stayed on the AST path under LYRIC_JVM_TIR_STRICT: " + v,
-          "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above"
+          "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above (LYRIC_JVM_TIR_STRICT=0 opts out)"
         )
       }
       return false

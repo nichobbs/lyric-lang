@@ -153,7 +153,8 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   exit 1
 fi
 # `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: a function named in `LYRIC_JVM_VIA_TIR_SKIP` stays on the AST path.
-LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
+# The default would reject the skipped function (D1308), so the build that names it opts out.
+LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
 grep -q '^    fallback fn useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP' "$work/unitgeneric.trace.txt" || {
   echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
@@ -511,9 +512,9 @@ echo "rangeopspanic: the range violation panics alike"
 
 # An array element with a `Long` index passed `inout`, and `==` on slices (D1323).
 check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
-# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  a function named in
+# Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
-if LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
   echo "::error::strict mode built a program with a function on the AST path"
   exit 1
 fi
@@ -522,9 +523,14 @@ grep -q "error\[J0010\]: a function stayed on the AST path under LYRIC_JVM_TIR_S
   cat "$work/strict.bad.log"
   exit 1
 }
-LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/strict.ok.jar" > /dev/null 2>&1 || {
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/strict.ok.jar" > /dev/null 2>&1 || {
   echo "::error::strict mode refused a program every function of which lowers from TIR"
   exit 1
 }
-echo "strict mode: refuses a fallback (J0010), accepts a fully lowered program"
+# Strict mode is the default (D1308); `LYRIC_JVM_TIR_STRICT=0` opts out and the function stays on the AST path.
+LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.off.jar" > /dev/null 2>&1 || {
+  echo "::error::LYRIC_JVM_TIR_STRICT=0 did not opt out of strict mode"
+  exit 1
+}
+echo "strict mode: the default, refuses a fallback (J0010), accepts a fully lowered program, LYRIC_JVM_TIR_STRICT=0 opts out"
 echo "jvm via-TIR e2e: ok"
