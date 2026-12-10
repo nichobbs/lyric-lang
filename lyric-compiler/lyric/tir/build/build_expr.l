@@ -6532,15 +6532,23 @@ func buildToStringMethod(
 /// or a wider number (`return 7` from a function returning `Long`: the widening is a node, as for the tail, and an
 /// integer literal that fits is the literal at the declared type, #9559).  Any other value is returned as built.
 func returnedAsDeclared(env: in BuildEnv, t: in TExpr): TExpr {
-  if env.lambdas.count > 0 or env.retTy.count == 0 or tyEq(t.ty, env.retTy[0]) {
+  // A `return` in a lambda returns from the lambda, so the destination is the innermost lambda's result type (D1321).
+  val dest: Ty = if env.lambdas.count > 0 {
+    env.lambdas[env.lambdas.count - 1].ret
+  } else if env.retTy.count > 0 {
+    env.retTy[0]
+  } else {
     return t
   }
-  match convertValue(env, t, env.retTy[0]) {
+  if tyEq(t.ty, dest) {
+    return t
+  }
+  match convertValue(env, t, dest) {
     case Some(c) -> match c.kind {
       case XConvert(CvUpcast(_), _) -> c
       case XConvert(CvWiden(_), _) -> c
       case XConvert(_, _) -> t
-      case _ -> if tyEq(c.ty, env.retTy[0]) { c } else { t }
+      case _ -> if tyEq(c.ty, dest) { c } else { t }
     }
     case None -> t
   }
