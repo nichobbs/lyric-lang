@@ -4419,6 +4419,10 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         fail(c, "a captured out or inout parameter")
         return
       }
+      case MVoid -> {
+        fail(c, "a captured Unit local")
+        return
+      }
       case _ -> ()
     }
     val fname = "c" + toString(ci)
