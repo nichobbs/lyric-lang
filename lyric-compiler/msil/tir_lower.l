@@ -2633,7 +2633,7 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
   }
   // `==` and `!=` on two `List`s of scalars, strings or unions compare element by element (D172's relation).
   match msilTyOf(c.env, vals[0].ty) {
-    case Some(MConcreteList(el)) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+    case Some(MConcreteList(el)) -> if isHostListTy(vals[0].ty) and tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
       if listElemEqualable(c.env, listElemTyOf(vals[0].ty), el) {
         lowerExpr(c, vals[0])
         lowerExprAhead(c, vals[1], 1)
@@ -4703,6 +4703,14 @@ func isObjectTy(t: in MsilType): Bool {
   match t {
     case MObject -> true
     case MClassRef(_, "System.Object") -> true
+    case _ -> false
+  }
+}
+
+/// Whether `t` is the host `List` a `List[T]` is (an `array[N, T]` is a list as well, with its own equality).
+func isHostListTy(t: in Ty): Bool {
+  match t {
+    case TExtern(host) -> host.name == "System.Collections.Generic.List`1" and host.args.count == 1
     case _ -> false
   }
 }
