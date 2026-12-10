@@ -245,7 +245,7 @@ check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0
 check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
 check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
-check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
+check_fixture hostcalls "9 of 9" '9\n5\nabcd\n5\nc.txt\n2\n0\nQ\nexit 0\n'
 # reads of static host constants and fields (D1140).
 check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
 # await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
@@ -364,8 +364,9 @@ check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nex
 # The members of an `impl` of a non-generic union and calls of them (D1313).
 check_fixture impl_union "4 of 4" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
-# generic interface for a generic record and a generic union; the AST monomorphiser's copy of `readAny` stays on the AST path.
-check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\nexit 0\n' 'no TIR body' 'a lambda in a member of a generic type'
+# generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
+# generic over the type's parameters; the AST monomorphiser's copy of `readAny` stays on the AST path.
+check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\nexit 0\n' 'no TIR body'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).

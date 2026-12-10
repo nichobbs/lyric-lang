@@ -1,6 +1,7 @@
 //! hostcalls.l - calls of host (CLR) members lowered from TIR on dotnet (docs/70 phase 4c, docs/66, D1134): a static method, a
 //! constructor, an instance method, instance and static property reads and writes, each resolved from the host's metadata by the code the AST
-//! lowering's auto-FFI call sites share, with the arguments lowered in place.
+//! lowering's auto-FFI call sites share, with the arguments lowered in place; a `Char` result carries the surrogate guard the plan
+//! names (D1314).
 package HostCallsViaTirMsil
 
 import Std.Core
@@ -13,6 +14,8 @@ extern type Builder = "System.Text.StringBuilder"
 extern type Path = "System.IO.Path"
 
 extern type Env = "System.Environment"
+
+extern type NetChar = "System.Char"
 
 func larger(a: in Int, b: in Int): Int {
   Math.Max(a, b)
@@ -51,6 +54,10 @@ func fileOf(p: in String): String {
   Path.GetFileName(p)
 }
 
+func upper(c: in Char): Char {
+  NetChar.ToUpperInvariant(c)
+}
+
 func main(): Int {
   Console.println(toString(larger(3, 9)))
   Console.println(toString(magnitude(0 - 5)))
@@ -59,5 +66,6 @@ func main(): Int {
   Console.println(fileOf("/a/b/c.txt"))
   Console.println(toString(shortened()))
   Console.println(toString(exitCodeDefault()))
+  Console.println(toString(upper('q')))
   return 0
 }
