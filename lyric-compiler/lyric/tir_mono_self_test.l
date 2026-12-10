@@ -1681,3 +1681,38 @@ func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
   }
   n.count
 }
+
+func ownParamMono(src: in String): Mono {
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  Mono(
+    r = monoBundleFunctionsOnlyOwnParams(cr.symbols.interner, bundle, newMap(), None),
+    built = pb.built,
+    total = pb.total,
+    diagnostics = cr.diagnostics.count,
+    interner = cr.symbols.interner
+  )
+}
+
+test "a member with type parameters of its own gets an instance at closed arguments only under the MSIL policy (D1320)" {
+  val src = "package App\nref record Box[T] {\n  var v: T\n  func mapTo[U](self: in Box[T], f: (T) -> U): Box[U] {\n    Box(v = f(self.v))\n  }\n  func same(self: in Box[T], other: in Box[T]): Bool {\n    self.v == other.v\n  }\n}\nfunc main(): Int {\n  val b = Box(v = 4)\n  val c = b.mapTo({ x: Int -> toString(x) })\n  if b.same(Box(v = 4)) { 1 } else { 0 }\n}\n"
+  val own = ownParamMono(src)
+  var ownInst = 0
+  for k in fnKeys(own) {
+    if k.contains("mapTo[") and k.contains("Int") and k.contains("String") and k.endsWith("/0") {
+      ownInst = ownInst + 1
+    }
+  }
+  assertEqualInt(ownInst, 1, "one instance of mapTo at Int and String: " + joinStrings(fnKeys(own), "; "))
+  val plain = monoOfWith(src, true)
+  var plainInst = 0
+  for k in fnKeys(plain) {
+    if k.contains("mapTo[") {
+      plainInst = plainInst + 1
+    }
+  }
+  assertEqualInt(plainInst, 0, "the JVM policy keeps the member erased: " + joinStrings(fnKeys(plain), "; "))
+}
