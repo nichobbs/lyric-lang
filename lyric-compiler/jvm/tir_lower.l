@@ -6277,6 +6277,41 @@ func argsMatchParams(c: in LCtx, args: in List[TArg], params: in List[JvmType]):
   true
 }
 
+/// Whether `body` writes the local `id`: assigns to it or passes it as an `out` or `inout` argument.
+func bodyWritesLocal(body: in TExpr, id: in Int): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XAssign(place, _, _) -> {
+          match place.kind {
+            case PlLocal(l) -> if l.id == id { found.add(true) }
+            case _ -> ()
+          }
+          None
+        }
+        case XCall(_, args) -> {
+          for a in args {
+            val pl = match a { case TArgOut(p) -> Some(value = p); case TArgInout(p) -> Some(value = p); case TArgIn(_) -> None }
+            match pl {
+              case Some(p) -> match p.kind {
+                case PlLocal(l) -> if l.id == id { found.add(true) }
+                case _ -> ()
+              }
+              case None -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  found.count > 0
+}
+
 /// The locals the body passes as `out` or `inout` arguments, by local id, with the Lyric type of each place.
 func byRefLocalsOf(body: in TExpr): Map[Int, Bool] {
   val found: Map[Int, Bool] = newMap()
@@ -6797,21 +6832,19 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     // through the reference); the closure holds a copy of it, as for any local.  Capturing the place itself stays on the AST path.
     match mapGet(c.refParams, id.id) {
       case Some(elem) -> {
-        match cap.mode {
-          case CmByValue -> {
-            fields.add(LClosureCapture(captureName = fname, captureType = elem))
-            ctorPs.add(elem)
-            emitLocalValue(c, id)
-            emit(bodyCtx, LAload(slot = 0))
-            emit(bodyCtx, LGetfield(owner = cls, name = fname, t = elem))
-            declareLocal(bodyCtx, id, elem)
-            continue
-          }
-          case CmByRef -> {
-            fail(c, "a captured out or inout parameter")
-            return
-          }
+        // The builder marks the capture by reference when the enclosing function writes the parameter later; what the lambda holds is the value
+        // the place had when it was created, as long as the lambda itself never writes it.
+        if bodyWritesLocal(body, id.id) {
+          fail(c, "a captured out or inout parameter")
+          return
         }
+        fields.add(LClosureCapture(captureName = fname, captureType = elem))
+        ctorPs.add(elem)
+        emitLocalValue(c, id)
+        emit(bodyCtx, LAload(slot = 0))
+        emit(bodyCtx, LGetfield(owner = cls, name = fname, t = elem))
+        declareLocal(bodyCtx, id, elem)
+        continue
       }
       case None -> ()
     }

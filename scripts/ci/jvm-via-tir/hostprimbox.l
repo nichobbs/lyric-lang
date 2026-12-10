@@ -1,5 +1,6 @@
 //! hostprimbox.l - a host method answering a primitive, whose extern type is the box class, lowered from TIR on the JVM (docs/70 phase 4b part 16,
 //! D1324): `java.lang.Float.parseFloat` yields a `float` where the Lyric type is the `java.lang.Float` object, so the result is boxed.
+@unsafe_ffi
 package Fixtures.HostPrimBoxViaTir
 
 import Std.Core
