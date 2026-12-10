@@ -3157,7 +3157,7 @@ func numericRecvJvm(name: in String): Option[JvmType] {
     Some(value = JChar)
   } else if name == "Int" or name == "UInt" {
     Some(value = JInt)
-  } else if name == "Long" {
+  } else if name == "Long" or name == "ULong" {
     Some(value = JLong)
   } else if name == "Float" {
     Some(value = JFloat)
@@ -3178,6 +3178,11 @@ func lowerNumericConversion(c: in LCtx, name: in String, v: in TExpr): Bool {
   // `toChar` is checked for the wider types (`__lyricToChar`, handled apart); a `Byte` or a `Char` always is one.
   val charFromNarrow = m == "toChar" and (name == "Byte.toChar" or name == "Char.toChar")
   if not (m == "toInt" or m == "toLong" or m == "toDouble" or m == "toFloat" or m == "toByte" or charFromNarrow) {
+    return false
+  }
+  // A `ULong` receiver reaches here only as the reinterpretation `Lyric.Tir.Unsigned` leaves of `toLong()` on a range or distinct type
+  // over `ULong` (D1279): the 64 bits as they are.  `toDouble` and `toFloat` of a `ULong` are lowered to a corrected block before this.
+  if Str.startsWith(name, "ULong.") and m != "toLong" {
     return false
   }
   lowerExpr(c, v)
