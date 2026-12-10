@@ -1,6 +1,6 @@
-//! unitparam.l - a `Unit` parameter and argument lowered from TIR on dotnet (docs/70 phase 3c part 14, D1284): the parameter is the `object`
+//! unitparam.l - a `Unit` parameter and argument lowered from TIR on the JVM (docs/70 phase 3c part 14, D1284): the parameter is the `object`
 //! of the AST lowering's signature (D271), nothing reads it, and the argument is evaluated for its effects and passed as `null`.
-//! `msil-via-tir-e2e.sh` runs it both ways.
+//! `jvm-via-tir-e2e.sh` runs it both ways.
 package Fixtures.UnitParamCaptureViaTir
 
 import Std.Core
