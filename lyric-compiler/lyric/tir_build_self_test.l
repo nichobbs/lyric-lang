@@ -5330,9 +5330,9 @@ test "the inferred result of a lambda over a range-typed parameter is not range-
 
 test "a comparison of a range-typed operand does not check the other operand into the range (D1307)" {
   val c = censusOf(
-    "package App\nfunc two(): Int range 0 ..= 3 { 2 }\nfunc f(): Bool {\n  val g = { k: Int range 0 ..= 3 -> k * 2 }\n  g(two()) == 4\n}\nfunc h(n: Int range 0 ..= 3): Bool { n < 9 }\n"
+    "package App\nfunc two(): Int range 0 ..= 3 { 2 }\nfunc f(): Bool {\n  val g = { k: Int range 0 ..= 3 -> k * 2 }\n  g(two()) == 4\n}\nfunc h(n: Int range 0 ..= 3): Bool { n < 9 }\nfunc r(n: Int range 0 ..= 3): Bool { 4 == n }\nfunc w(n: Int range 0 ..= 3, m: Long): Bool { m > n.toLong() }\n"
   )
-  assertEqualInt(c.built, 3, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  assertEqualInt(c.built, 5, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
   val ds = verifyPackage(c.pkg, newList())
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
   var checked = 0
