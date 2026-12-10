@@ -395,7 +395,7 @@ check_fixture conv_misc "9 of 9" '65000000000000\n65.5\n65\n3.5\n8\n44\ntrue\ntr
 # `==` and `!=` on lists of scalars, strings and unions (D1319).
 check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
-check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'a generic function'
+check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).
 check_fixture unit_vars "3 of 3" '1\n-1\n10\n3\nexit 0\n'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).

@@ -537,6 +537,10 @@ echo "rangeopspanic: the range violation panics alike"
 
 # An array element with a `Long` index passed `inout`, and `==` on slices (D1323).
 check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
+# A host method answering a primitive for a box-class extern type (D1324), a `Unit` record field (D1325), an `inout` parameter read by a lambda (D1326).
+check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
+check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
+check_fixture captureinout "3 of 3" 'run=15\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
