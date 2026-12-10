@@ -361,6 +361,11 @@ check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 
 # interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
 # the AST monomorphiser's copies of `readAny` stay on the AST path.
 check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n' 'no TIR body'
+# The members of an `impl` of a non-generic union and calls of them (D1313).
+check_fixture impl_union "4 of 4" '3\n16\n32\nexit 0\n'
+# The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
+# generic interface for a generic record and a generic union; the AST monomorphiser's copy of `readAny` stays on the AST path.
+check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\nexit 0\n' 'no TIR body' 'a lambda in a member of a generic type'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
@@ -419,6 +424,6 @@ check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\
 check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
 # A `Unit` parameter is the `object` of the AST lowering's signature that nothing reads, and a `Unit` argument is evaluated for its effects and passed
 # as `null` (D271, D1284).
-check_fixture unitparam "4 of 4" '7\neffect\n7\n3\nexit 0\n'
+check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 # A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'

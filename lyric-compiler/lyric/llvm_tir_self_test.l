@@ -17,6 +17,7 @@ import Std.String as Str
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Mono as TirMono
 import Lyric.LlvmTypes
 import Lyric.LlvmIr
 import Lyric.LlvmTir
@@ -1332,5 +1333,27 @@ test "lowerConstInit: a typed literal is a constant and anything needing an inst
   match lowerConstInit("P", sum) {
     case Some(_) -> assertTrue(false, "an addition needs an instruction, so it is no constant")
     case None -> ()
+  }
+}
+
+// D1280: an AST copy's type argument of a package other than the one the copy is made in is named by its whole package path, one of the
+// copy's own package by its bare name, and an empty `home` spells every type bare (the spelling `Lyric.Mono` keeps for a call the checker
+// recorded no type arguments for).  A caller that passes `""` by mistake would give two types of one short name one copy name.
+test "tirAstTypeKey spells a type of another package by its whole path and an empty home bare" {
+  val names: Map[Int, String] = newMap()
+  names.add(7, "Same.A.Logic::Msg")
+  val byInst: Map[Int, TirMono.InstanceInfo] = newMap()
+  val msg = TNamed(sym = sym(7), args = newList())
+  match tirAstTypeKey(names, byInst, "Same.App", msg) {
+    case Some(k) -> assertEqual(k, "Same_A_Logic_Msg", "another package: the whole path")
+    case None -> assertTrue(false, "a package type has a spelling")
+  }
+  match tirAstTypeKey(names, byInst, "Same.A.Logic", msg) {
+    case Some(k) -> assertEqual(k, "Msg", "the copy's own package: bare")
+    case None -> assertTrue(false, "a package type has a spelling")
+  }
+  match tirAstTypeKey(names, byInst, "", msg) {
+    case Some(k) -> assertEqual(k, "Msg", "an empty home: bare")
+    case None -> assertTrue(false, "a package type has a spelling")
   }
 }
