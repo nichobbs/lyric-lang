@@ -2404,6 +2404,17 @@ pub func pipeMonoTirFunctionsOnlyCarried(
   TirMono.monoBundleCarried(interner, bundle, true, showFns, carried)
 }
 
+/// MSIL's monomorphised TIR (D1320): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is
+/// given) with an instance for each call of a member that has type parameters of its own at closed arguments.
+pub func pipeMonoTirOwnParams(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnlyOwnParams(interner, bundle, showFns, carried)
+}
+
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
 pub func pipeMonoTirFunctionsOnlyShown(
   interner: in DefPathInterner,

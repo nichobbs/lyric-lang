@@ -179,16 +179,12 @@ func msilBundleTir(
   // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
   val carriedHeldBack: List[String] = newList()
-  val mono = if depDefaults.ifaces.count > 0 {
-    pipeMonoTirFunctionsOnlyCarried(
-      interner,
-      propagated,
-      shown.fns,
-      pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided)
-    )
+  val carriedProvider: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if depDefaults.ifaces.count > 0 {
+    Some(value = pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided))
   } else {
-    pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
+    None
   }
+  val mono = pipeMonoTirOwnParams(interner, propagated, shown.fns, carriedProvider)
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
