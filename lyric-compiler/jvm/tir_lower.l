@@ -5637,6 +5637,22 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     return
   }
+  // `==` and `!=` of two slices compare the slices themselves (the same array), as the AST lowering does (#8218).
+  match (vals[0].ty, vals[1].ty, op) {
+    case (TSlice(_), TSlice(_), IoEq) -> {
+      lowerExpr(c, vals[0])
+      lowerExpr(c, vals[1])
+      lowerRefEquality(c, true)
+      return
+    }
+    case (TSlice(_), TSlice(_), IoNeq) -> {
+      lowerExpr(c, vals[0])
+      lowerExpr(c, vals[1])
+      lowerRefEquality(c, false)
+      return
+    }
+    case _ -> ()
+  }
   // `==` and `!=` of two host values is the null-safe `__lyricKeyEq`, as the AST lowering has it (Lyric `==` is value equality).
   match (vals[0].ty, vals[1].ty, op) {
     case (TExtern(_), TExtern(_), IoEq) -> {
@@ -6548,7 +6564,8 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
     }
     case PlGlobal(_) -> fail(c, "a global passed by reference")
     case PlIndex(recv, idx, how) -> {
-      if not isIntTy(idx.ty) {
+      // `lowerArrayIndex` narrows a `Long` or unsigned index with the bounds check, as for a read.
+      if not isArrayIndexTy(idx.ty) {
         fail(c, "an array index of type " + showTy(c.env, idx.ty))
         return
       }
