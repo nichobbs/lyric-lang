@@ -354,6 +354,13 @@ check_fixture asyncs "11 of 11" '10\n10\n9\n4\nbig!\nsmall 2\nchecked\nyes\nchec
 check_fixture asyncs_region "10 of 10" '5\n0\nfinally ran\n3\nafter first await\ndeferred once\n5\ninner deferred\nouter deferred\n5\ncleanup\n6\ncleanup\n3\n205\n7\nexit 0\n'
 # A `defer` whose block awaits (D1089, #9502): the block runs after the region; return, break, continue and a panic continue after it.
 check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 8\n0\nfell off\n30\nsecond declared\nfirst declared\n4\n204\ninner 1\ninner 2\nouter\n2000\ncleanup after panic\ncaught the panic\nexit 0\n'
+# Lambdas in `async func`s (D1298): captures kept across an `await`, a captured `var`, a nested lambda, a `Unit` lambda, a
+# lambda passed on and one in an async generator; the AST lowering's lifted bodies of a function the TIR took are stubs.
+check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 0\n'
+# Generic interfaces and their impls (D1299): a closed interface type as a parameter, calls through it, an `impl` of a generic
+# interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
+# the AST monomorphiser's copies of `readAny` stay on the AST path.
+check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n' 'no TIR body'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).

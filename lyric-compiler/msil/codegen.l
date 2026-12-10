@@ -952,6 +952,9 @@ pub record CodegenCtx {
   /// grown (`tirUnionIndexSize` holds the size it was built at).
   tirUnionIndex: Map[String, String] = newMap()
   tirUnionIndexSize: List[Int] = newList()
+  /// The `async` functions whose state machine the TIR lowering took, as `<pkg>.<name>/<arity>` (D1298): the lambdas lifted out of
+  /// one are built from TIR as closure classes of their own, so the lifted `__lambda_N` bodies stand as stubs.
+  tirAsyncTaken: List[String] = newList()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -35181,13 +35184,18 @@ func tirTryAsyncMsil(
           match mapGet(cctx.smFieldCountPredictions, predKey) {
             case Some(predicted) -> if baseFields + body.fields.count > predicted {
               TirLower.tirNoteAsyncFallback(unit, decl.name, "more state-machine fields than Pass 1 predicted")
+              for cn in body.closures {
+                cctx.tirClosures.remove(cn)
+              }
               None
             } else {
               TirLower.tirCountAsyncLowered(unit, decl.name)
+              cctx.tirAsyncTaken.add(predKey)
               Some(value = body)
             }
             case None -> {
               TirLower.tirCountAsyncLowered(unit, decl.name)
+              cctx.tirAsyncTaken.add(predKey)
               Some(value = body)
             }
           }
@@ -35980,9 +35988,13 @@ func tirTryGeneratorMsil(
           val needed = 4 + decl.params.count + mapKeys(hoisted).count + 1
           if tick < cctx.genFieldCountPredictions.count and needed > cctx.genFieldCountPredictions[tick] {
             TirLower.tirNoteAsyncFallback(unit, decl.name, "more generator fields than Pass 1 predicted")
+            for cn in body.closures {
+              cctx.tirClosures.remove(cn)
+            }
             None
           } else {
             TirLower.tirCountAsyncLowered(unit, decl.name)
+            cctx.tirAsyncTaken.add(pkgName + "." + decl.name + "/" + toString(decl.params.count))
             Some(value = body)
           }
         }
@@ -37606,6 +37618,93 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
 
 /// The parameters of an interface method counting its receiver: the TIR signature has the receiver first whether the
 /// declaration writes `self` or leaves it implicit, while the DefPath key lists only the parameters written (D1106).
+/// Registers the method `name` of the generic type `className` (a record, or the target of an `impl`) as a call through the closed
+/// instantiation of the receiver's type (D1299): its open signature is what the AST lowering registered, under
+/// `<class>/<name>/<parameters besides the receiver>` for a method in a record's body and under `<class>/<name>` for an `impl` member;
+/// the DefPath key lists the receiver where the member writes `self`.  A method declared twice under its name, taking an `out` or
+/// `inout` parameter, returning `Self` or not registered stays on the AST path.
+func genericMethodRegisterMsil(
+  cctx: in CodegenCtx,
+  genericMethods: in Map[Int, TirLower.TirGenericMethod],
+  symId: in Int,
+  className: in String,
+  arity: in Int,
+  name: in String,
+  keyArity: in Int,
+  declaredOnce: in Bool,
+): Unit {
+  if not declaredOnce {
+    return
+  }
+  val bare = className + "/" + name
+  var key = ""
+  var found = -1
+  var n = keyArity - 1
+  while n <= keyArity {
+    if n >= 0 and cctx.methodRetTypes.containsKey(bare + "/" + toString(n)) {
+      if found >= 0 {
+        return
+      }
+      found = n
+      key = bare + "/" + toString(n)
+    }
+    n = n + 1
+  }
+  if found < 0 {
+    var np = 0
+    while cctx.methodParamTypes.containsKey(bare + "#" + toString(np)) {
+      np = np + 1
+    }
+    if np != keyArity - 1 and np != keyArity {
+      return
+    }
+    found = np
+    key = bare
+  }
+  if genericIfaceMethodHasByrefMsil(cctx, key) {
+    return
+  }
+  val mps: List[MsilType] = newList()
+  var i = 0
+  while i < found {
+    match mapGet(cctx.methodParamTypes, key + "#" + toString(i)) {
+      case Some(pt) -> mps.add(pt)
+      case None -> return
+    }
+    i = i + 1
+  }
+  match mapGet(cctx.methodRetTypes, key) {
+    case Some(rt) -> {
+      match mapGet(cctx.methodRetIsSelf, key) {
+        case Some(true) -> {
+          return
+        }
+        case _ -> ()
+      }
+      genericMethods.add(
+        symId,
+        TirLower.TirGenericMethod(className = className, arity = arity, name = name, params = mps, ret = rt)
+      )
+    }
+    case None -> ()
+  }
+}
+
+/// Whether a parameter of the interface method registered under `reg` is `out` or `inout`.
+func genericIfaceMethodHasByrefMsil(cctx: in CodegenCtx, reg: in String): Bool {
+  match mapGet(cctx.methodParamModes, reg) {
+    case Some(ms) -> {
+      for m in ms {
+        if isByrefMode(m) {
+          return true
+        }
+      }
+      false
+    }
+    case None -> false
+  }
+}
+
 func ifaceMethodArity(en: in TSymEntry, keyArity: in Int): Int {
   match en.sig {
     case Some(sg) -> sg.params.count
@@ -38260,6 +38359,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       // The interfaces of the unit that declare methods the TIR names (D970): the class by symbol id, and each
       // method's slot as an instance callee.
       val ifaces: Map[Int, String] = newMap()
+      val genericIfaces: Map[Int, TirLower.TirGenericIface] = newMap()
+      val genericMethods: Map[Int, TirLower.TirGenericMethod] = newMap()
       val typeEntryByKey: Map[String, TSymEntry] = newMap()
       for en in unit.pkg.symbols {
         match en.kind {
@@ -38273,7 +38374,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
             case Some(key) -> match TirLower.tirMethodKey(key) {
               case Some(mn) -> if mn.pkg == pkgName and ifaceMethodArity(en, mn.arity) >= 1 and en.typeParamCount == 0 {
                 match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
-                  case Some(ie) -> if ie.typeParamCount == 0 and not ie.isRecord {
+                  case Some(ie) -> if not ie.isRecord {
                     val nParams = ifaceMethodArity(en, mn.arity)
                     val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(nParams - 1)
                     val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
@@ -38293,9 +38394,18 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                             mi = mi + 1
                           }
                           match mapGet(cctx.methodTokens, reg) {
-                            case Some(tok) -> if mok {
+                            case Some(tok) -> if mok and ie.typeParamCount == 0 {
                               ifaces.add(ie.sym.id, pkgName + "." + mn.owner)
                               callees.add(en.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                            } else if mok and not genericIfaceMethodHasByrefMsil(cctx, reg) {
+                              // A generic interface (D1299): its methods are called through the closed instantiation, so the
+                              // lowering needs the open signature, not the slot's token.
+                              val gi = TirLower.TirGenericIface(className = pkgName + "." + mn.owner, arity = ie.typeParamCount)
+                              genericIfaces.add(ie.sym.id, gi)
+                              genericMethods.add(
+                                en.sym.id,
+                                TirLower.TirGenericMethod(className = gi.className, arity = gi.arity, name = mn.name, params = mps, ret = rt)
+                              )
                             }
                             case None -> ()
                           }
@@ -38371,6 +38481,54 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
               }
             }
             case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      // The methods of the unit's generic records and the members of `impl` blocks of generic targets (D1299): a call goes through
+      // the closed instantiation of the receiver's type, from the open signature the AST lowering registered.
+      val genericMethodCounts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirGenericImplMethodKey(key) {
+            case Some(m) -> {
+              val mk = m.owner + "/" + m.name
+              match mapGet(genericMethodCounts, mk) {
+                case Some(c) -> genericMethodCounts.add(mk, c + 1)
+                case None -> genericMethodCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> {
+            val mn = match TirLower.tirGenericImplMethodKey(key) {
+              case Some(m) -> Some(value = m)
+              case None -> match TirLower.tirMethodKey(key) { case Some(m) -> Some(value = m); case None -> None }
+            }
+            match mn {
+              case Some(m) -> match mapGet(typeEntryByKey, pkgName + "::" + m.owner) {
+                case Some(te) -> if m.pkg == pkgName and te.typeParamCount > 0 and te.isRecord and f.typeParams.count == f.ownerParamCount {
+                  val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name) { case Some(c) -> c; case None -> 1 }
+                  genericMethodRegisterMsil(
+                    cctx,
+                    genericMethods,
+                    f.sym.id,
+                    pkgName + "." + m.owner,
+                    te.typeParamCount,
+                    m.name,
+                    m.arity,
+                    declared == 1
+                  )
+                }
+                case None -> ()
+              }
+              case None -> ()
+            }
           }
           case None -> ()
         }
@@ -38471,6 +38629,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        genericIfaces = genericIfaces,
+        genericMethods = genericMethods,
         genLoops = tirGenLoopEnvMsil(cctx),
         tasks = Some(
           value = TirLower.TirTaskEnv(
@@ -39496,6 +39656,26 @@ pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in S
 }
 
 func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
+  // A lambda lifted out of an `async` function whose state machine the TIR lowering took is built there as a closure class of its
+  // own (D1104), so its lifted body is never called (D1298): the AST lowering of the enclosing function did not register the
+  // lambda's captures, which this body would need.  The method stays, as the rows `addPackageTokens` predicted need it.
+  if String.startsWith(decl.name, "__lambda_") {
+    val owner = lambdaOwnerOfMsil(decl.annotations)
+    if owner.length > 0 and cctx.tirAsyncTaken.contains(pkgName + "." + owner) {
+      val stub: List[MInsn] = newList()
+      stub.add(MRet)
+      return MFunc(
+        flags = 0x0016,
+        name = decl.name,
+        params = newList(),
+        paramNames = newList(),
+        ret = MVoid,
+        insns = stub,
+        maxStack = 1,
+        locals = newList()
+      )
+    }
+  }
   val className = pkgName
   // Generic-function type parameters (#2557).  When non-empty, a `slice[T]` /
   // bare-`T` parameter, return, and local must use the erased List-backed
@@ -46862,6 +47042,52 @@ func withLiftedLambdaOriginMsil(item: in Item, origin: in String): Item {
 // class (#8284): its arguments name the type parameters the class declares.
 func closureHostAnnotationNameMsil(): String = "__lyric_closure_host"
 
+// The annotation naming the `async` function a lambda was lifted out of (D1298): `name/arity`, the key of
+// `CodegenCtx.tirAsyncTaken` without its package.
+func lambdaOwnerAnnotationNameMsil(): String = "__lyric_lambda_owner"
+
+// The owner `liftLambdasMsil` recorded on a lifted lambda, or "".
+func lambdaOwnerOfMsil(anns: in List[Annotation]): String {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == lambdaOwnerAnnotationNameMsil() {
+      for arg in a.args {
+        match arg {
+          case ALiteral(v, _) -> match v { case AVString(str, _) -> return str; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+  }
+  ""
+}
+
+// `item` (a lifted lambda) annotated with the `async` function it was lifted out of.
+func withLambdaOwnerMsil(item: in Item, owner: in String): Item {
+  match item.kind {
+    case IFunc(fd) -> {
+      val anns: List[Annotation] = newList()
+      for a in fd.annotations {
+        anns.add(a)
+      }
+      val segs: List[String] = newList()
+      segs.add(lambdaOwnerAnnotationNameMsil())
+      val args: List[AnnotationArg] = newList()
+      args.add(ALiteral(value = AVString(value = owner, span = fd.span), span = fd.span))
+      anns.add(Annotation(name = ModulePath(segments = segs, span = fd.span), args = args, span = fd.span))
+      item.copy(kind = IFunc(decl = fd.copy(annotations = anns)))
+    }
+    case _ -> item
+  }
+}
+
+// The key `CodegenCtx.tirAsyncTaken` holds for a top-level function `item`, for the lambdas lifted out of an `async` one.
+func asyncLambdaOwnerOfItemMsil(item: in Item): String {
+  match item.kind {
+    case IFunc(fd) -> if fd.isAsync { fd.name + "/" + toString(fd.params.count) } else { "" }
+    case _ -> ""
+  }
+}
+
 // The type parameters a lambda lifted out of `item` is hosted over: those of a
 // member of a type with type parameters, in the order the member's own
 // lowering binds them as `!0..!n` (`bindGenericSelfMsil` through
@@ -46925,6 +47151,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
   val deferred: List[Block] = newList()
   val synthOrigins: List[String] = newList()
   val synthHosts: List[List[String]] = newList()
+  val synthOwners: List[String] = newList()
 
   // Walk every top-level item's body, collecting direct lambdas.
   // Each ELambda body is pushed to `deferred` rather than recursed into.
@@ -46939,6 +47166,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     while synthHosts.count < synths.count {
       synthHosts.add(itemHost)
     }
+    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, asyncLambdaOwnerOfItemMsil(file.items[i]))
     i = i + 1
   }
 
@@ -46960,6 +47188,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     while synthHosts.count < synths.count {
       synthHosts.add(parentHost)
     }
+    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, if di < synthOwners.count { synthOwners[di] } else { "" })
     di = di + 1
   }
 
@@ -46980,7 +47209,9 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     val origin = if k < synthOrigins.count { synthOrigins[k] } else { "" }
     val withOrigin = if origin.length > 0 { withLiftedLambdaOriginMsil(synths[k], origin) } else { synths[k] }
     val host = if k < synthHosts.count { synthHosts[k] } else { newList() }
-    newItems.add(if host.count > 0 { withClosureHostMsil(withOrigin, host) } else { withOrigin })
+    val owner = if k < synthOwners.count { synthOwners[k] } else { "" }
+    val withOwner = if owner.length > 0 { withLambdaOwnerMsil(withOrigin, owner) } else { withOrigin }
+    newItems.add(if host.count > 0 { withClosureHostMsil(withOwner, host) } else { withOwner })
     k = k + 1
   }
 

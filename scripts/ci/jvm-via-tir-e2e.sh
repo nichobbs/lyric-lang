@@ -152,9 +152,9 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: unitgeneric's `Id.apply` stays on the AST path.
-LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
-grep -q '^    fallback fn Id.apply: an overloaded method' "$work/unitgeneric.trace.txt" || {
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: a function named in `LYRIC_JVM_VIA_TIR_SKIP` stays on the AST path.
+LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
+grep -q '^    fallback fn useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP' "$work/unitgeneric.trace.txt" || {
   echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
 }
@@ -210,6 +210,8 @@ check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
+# A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
+check_fixture externbytes "2 of 2" '5\n'
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
 check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
@@ -217,7 +219,7 @@ check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 check_fixture unitlocals "3 of 3" '0\n3\n'
 check_fixture unitcapture "3 of 3" '1\n'
 # A `Unit` parameter and argument, a generic method called through an interface, a typed array read from a generic record (D1193).
-check_fallbacks unitgeneric '5\n7\n5\n' 'an overloaded method'
+check_fixture unitgeneric "5 of 5" '5\n7\n5\n'
 # A `for` over the call of an async generator, closing the iterator on every exit (D1194).
 check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-1\n'
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
@@ -495,9 +497,9 @@ case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *)
 [ "$rp_ast" = "$rp_tir" ] || { echo "::error::the range panics differ: AST '$rp_ast' vs TIR '$rp_tir'"; exit 1; }
 echo "rangeopspanic: the range violation panics alike"
 
-# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  `unitgeneric` keeps a
-# function on the AST path (an erased generic method instance, D1193), so strict mode refuses it; `charops` lowers every function and builds.
-if LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  a function named in
+# `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
+if LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
   echo "::error::strict mode built a program with a function on the AST path"
   exit 1
 fi
