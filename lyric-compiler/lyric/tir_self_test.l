@@ -49,9 +49,30 @@ test "a named type equals its symbol at the same arguments" {
 
 test "a refinement is not its underlying type" {
   val r09 = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = true, loF = None, hiF = None)
-  val r09b = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = true, loF = None, hiF = None)
-  val r010 = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(10i64), hiInclusive = true, loF = None, hiF = None)
-  val r09x = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = false, loF = None, hiF = None)
+  val r09b = TRefined(
+    underlying = tyInt(),
+    lo = Some(0i64),
+    hi = Some(9i64),
+    hiInclusive = true,
+    loF = None,
+    hiF = None
+  )
+  val r010 = TRefined(
+    underlying = tyInt(),
+    lo = Some(0i64),
+    hi = Some(10i64),
+    hiInclusive = true,
+    loF = None,
+    hiF = None
+  )
+  val r09x = TRefined(
+    underlying = tyInt(),
+    lo = Some(0i64),
+    hi = Some(9i64),
+    hiInclusive = false,
+    loF = None,
+    hiF = None
+  )
   assertTrue(tyEq(r09, r09b), "same bounds")
   assertFalse(tyEq(r09, r010), "different upper bound")
   assertFalse(tyEq(r09, r09x), "different inclusivity")
@@ -59,10 +80,38 @@ test "a refinement is not its underlying type" {
 }
 
 test "a floating range compares and renders by its floating bounds (D1327)" {
-  val a = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = Some(0.0), hiF = Some(1.0))
-  val b = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = Some(0.0), hiF = Some(1.0))
-  val c = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = Some(0.0), hiF = Some(2.0))
-  val open = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = None, hiF = None)
+  val a = TRefined(
+    underlying = TPrim(kind = TPDouble),
+    lo = None,
+    hi = None,
+    hiInclusive = true,
+    loF = Some(0.0),
+    hiF = Some(1.0)
+  )
+  val b = TRefined(
+    underlying = TPrim(kind = TPDouble),
+    lo = None,
+    hi = None,
+    hiInclusive = true,
+    loF = Some(0.0),
+    hiF = Some(1.0)
+  )
+  val c = TRefined(
+    underlying = TPrim(kind = TPDouble),
+    lo = None,
+    hi = None,
+    hiInclusive = true,
+    loF = Some(0.0),
+    hiF = Some(2.0)
+  )
+  val open = TRefined(
+    underlying = TPrim(kind = TPDouble),
+    lo = None,
+    hi = None,
+    hiInclusive = true,
+    loF = None,
+    hiF = None
+  )
   assertTrue(tyEq(a, b), "same floating bounds")
   assertFalse(tyEq(a, c), "different upper bound")
   assertFalse(tyEq(a, open), "an unbounded range is another type")

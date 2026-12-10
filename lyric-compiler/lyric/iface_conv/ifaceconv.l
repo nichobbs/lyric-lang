@@ -135,11 +135,7 @@ pub func tyOf(bc: in BuildCtx, frames: in List[ConvFrame], selfTy: in Option[Ty]
     case TyUser(id, name, args) -> userTy(bc, frames, selfTy, id, name, args, what)
     case TyRefined(underlying, lo, hi, hiInclusive, src) -> {
       val base = tyOf(bc, frames, selfTy, underlying, what)
-      val isFloat = match base {
-        case TPrim(TPDouble) -> true
-        case TPrim(TPFloat) -> true
-        case _ -> false
-      }
+      val isFloat = match base { case TPrim(TPDouble) -> true; case TPrim(TPFloat) -> true; case _ -> false }
       val isSingle = match base { case TPrim(TPFloat) -> true; case _ -> false }
       if isFloat {
         TRefined(

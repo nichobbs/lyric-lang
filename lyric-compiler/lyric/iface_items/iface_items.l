@@ -137,7 +137,13 @@ func rangeOfFloat(lo: in Option[Double], hi: in Option[Double], hiInclusive: in 
 }
 
 /// The range of a `TRefined`'s bounds: floating bounds when it has any, integer ones otherwise.
-func rangeOfBounds(lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, loF: in Option[Double], hiF: in Option[Double]): RangeBound {
+func rangeOfBounds(
+  lo: in Option[Long],
+  hi: in Option[Long],
+  hiInclusive: in Bool,
+  loF: in Option[Double],
+  hiF: in Option[Double],
+): RangeBound {
   match loF {
     case Some(_) -> rangeOfFloat(loF, hiF, hiInclusive)
     case None -> match hiF {
@@ -712,7 +718,15 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
       case IfDAlias(_, underlying) -> {
         val base = match underlying { case TirT.TRefined(u, _, _, _, _, _) -> u; case _ -> underlying }
         val range = match underlying {
-          case TirT.TRefined(_, lo, hi, hiInclusive, loF, hiF) -> Some(value = rangeOfBounds(lo, hi, hiInclusive, loF, hiF))
+          case TirT.TRefined(_, lo, hi, hiInclusive, loF, hiF) -> Some(
+            value = rangeOfBounds(
+              lo,
+              hi,
+              hiInclusive,
+              loF,
+              hiF
+            )
+          )
           case _ -> None
         }
         Some(

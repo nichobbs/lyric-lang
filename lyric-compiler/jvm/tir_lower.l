@@ -11409,7 +11409,8 @@ pub func lowerTirFunctionWith(
   for rp in rangeParams {
     match rp.ty {
       case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
-        val message = "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name + " must be in " + rangeTextOf(c, rp.ty)
+        val message = "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name + " must be in " +
+          rangeTextOf(c, rp.ty)
         if isFloatingPrim(u) {
           emitFloatRangeGuard(c, rp.slot, rp.jt, loF, hiF, inclusive, message)
         } else {

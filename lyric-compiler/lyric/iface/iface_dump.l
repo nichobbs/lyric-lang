@@ -82,9 +82,19 @@ pub func tyText(it: in DefPathInterner, t: in Ty): String {
     }
     case TParam(owner, index) -> "param " + symText(it, owner) + "#" + toString(index)
     case TRefined(u, lo, hi, inc, lf, hf) -> tyText(it, u) + " range " +
-      (match lf { case Some(d) -> "bits:" + toString(Math.doubleToBits(d)); case None -> optLongText(lo) }) +
+      (
+        match lf {
+          case Some(d) -> "bits:" + toString(Math.doubleToBits(d))
+          case None -> optLongText(lo)
+        }
+      ) +
       (if inc then " ..= " else " ..< ") +
-      (match hf { case Some(d) -> "bits:" + toString(Math.doubleToBits(d)); case None -> optLongText(hi) })
+      (
+        match hf {
+          case Some(d) -> "bits:" + toString(Math.doubleToBits(d))
+          case None -> optLongText(hi)
+        }
+      )
     case TLen(n) -> "len " + toString(n)
     case TNever -> "Never"
     case TException -> "Exception"

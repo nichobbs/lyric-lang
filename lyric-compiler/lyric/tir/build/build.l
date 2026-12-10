@@ -238,7 +238,9 @@ func paramIndex(ctx: in TyConvCtx, name: in String, owner: in String): Option[In
 
 /// An inline range type over `x`: an integer range keeps its `Long` bounds; a range over `Double` or `Float` carries the bounds
 /// as `Double`s read from the type as written (`Double range 0.0 ..= 1.0`), never as `Long`s (D1327).
-pub func refinedTy(x: in TirT.Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, src: in TypeExpr): TirT.Ty {
+pub func refinedTy(
+  x: in TirT.Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, src: in TypeExpr
+): TirT.Ty {
   val isFloat = match x {
     case TirT.TPrim(TirT.TPDouble) -> true
     case TirT.TPrim(TirT.TPFloat) -> true
@@ -359,7 +361,13 @@ pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
     }
     case TyRefined(underlying, lo, hi, hiInclusive, src) -> match tyOfType(ctx, underlying) {
       case Ok(x) -> Ok(
-        value = refinedTy(x, lo, hi, hiInclusive, src)
+        value = refinedTy(
+          x,
+          lo,
+          hi,
+          hiInclusive,
+          src
+        )
       )
       case Err(e) -> Err(error = e)
     }

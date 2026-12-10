@@ -1936,7 +1936,14 @@ test "a binding annotated with the enclosing type parameter builds" {
 }
 
 test "conversions are derived from the two types alone" {
-  val age = TirT.TRefined(underlying = tyInt(), lo = Some(value = 0i64), hi = Some(value = 150i64), hiInclusive = true, loF = None, hiF = None)
+  val age = TirT.TRefined(
+    underlying = tyInt(),
+    lo = Some(value = 0i64),
+    hi = Some(value = 150i64),
+    hiInclusive = true,
+    loF = None,
+    hiF = None
+  )
   assertTrue(
     match convKindOf(tyInt(), age) { case Some(CvRangeCheck) -> true; case _ -> false },
     "an Int into a range subtype is checked"
@@ -5359,7 +5366,15 @@ test "a return in a lambda widens its operand to the lambda's result type (D1321
     case Some(b) -> {
       val ws = newWalker(
         { x: TExpr -> None },
-        { x: TExpr -> match x.kind { case XConvert(CvWiden(_), _) -> { widenedReturns = widenedReturns + 1; x }; case _ -> x } }
+        { x: TExpr ->
+          match x.kind {
+            case XConvert(CvWiden(_), _) -> {
+              widenedReturns = widenedReturns + 1
+              x
+            }
+            case _ -> x
+          }
+        }
       )
       walkExpr(ws, b)
     }
@@ -5374,7 +5389,15 @@ func rangeCheckTypes(e: in TExpr): List[String] {
   val found: List[String] = newList()
   val w = newWalker(
     { x: TExpr -> None },
-    { x: TExpr -> match x.kind { case XConvert(CvRangeCheck, _) -> { found.add(renderTy(x.ty)); x }; case _ -> x } }
+    { x: TExpr ->
+      match x.kind {
+        case XConvert(CvRangeCheck, _) -> {
+          found.add(renderTy(x.ty))
+          x
+        }
+        case _ -> x
+      }
+    }
   )
   walkExpr(w, e)
   found

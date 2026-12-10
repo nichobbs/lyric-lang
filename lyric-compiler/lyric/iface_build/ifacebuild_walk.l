@@ -419,8 +419,18 @@ func refinedOf(bc: in BuildCtx, base: in Ty, rb: in RangeBound, what: in String)
   if tyIsFloatValue(base) {
     val single = tyIsSingleValue(base)
     match rb {
-      case RBClosed(lo, hi) -> mkRefinedFloat(base, boundDouble(bc, lo, single, what), boundDouble(bc, hi, single, what), true)
-      case RBHalfOpen(lo, hi, _) -> mkRefinedFloat(base, boundDouble(bc, lo, single, what), boundDouble(bc, hi, single, what), false)
+      case RBClosed(lo, hi) -> mkRefinedFloat(
+        base,
+        boundDouble(bc, lo, single, what),
+        boundDouble(bc, hi, single, what),
+        true
+      )
+      case RBHalfOpen(lo, hi, _) -> mkRefinedFloat(
+        base,
+        boundDouble(bc, lo, single, what),
+        boundDouble(bc, hi, single, what),
+        false
+      )
       case RBLowerOpen(hi) -> mkRefinedFloat(base, None, boundDouble(bc, hi, single, what), true)
       case RBUpperOpen(lo) -> mkRefinedFloat(base, boundDouble(bc, lo, single, what), None, false)
     }

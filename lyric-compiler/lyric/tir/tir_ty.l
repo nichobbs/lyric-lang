@@ -314,11 +314,24 @@ pub func tyEq(a: in Ty, b: in Ty): Bool {
     case TNamed(s1, a1) -> match b { case TNamed(s2, a2) -> symbolIdEq(s1, s2) and tyListEq(a1, a2); case _ -> false }
     case TParam(o1, i1) -> match b { case TParam(o2, i2) -> symbolIdEq(o1, o2) and i1 == i2; case _ -> false }
     case TRefined(u1, lo1, hi1, inc1, lf1, hf1) -> match b {
-      case TRefined(u2, lo2, hi2, inc2, lf2, hf2) -> tyEq(u1, u2) and optLongEq(lo1, lo2) and
-        optLongEq(hi1, hi2) and
+      case TRefined(u2, lo2, hi2, inc2, lf2, hf2) -> tyEq(u1, u2) and
+        optLongEq(
+          lo1,
+          lo2
+        ) and
+        optLongEq(
+          hi1,
+          hi2
+        ) and
         inc1 == inc2 and
-        optDoubleEq(lf1, lf2) and
-        optDoubleEq(hf1, hf2)
+        optDoubleEq(
+          lf1,
+          lf2
+        ) and
+        optDoubleEq(
+          hf1,
+          hf2
+        )
       case _ -> false
     }
     case TLen(n) -> match b { case TLen(m) -> n == m; case _ -> false }
@@ -356,7 +369,11 @@ pub func renderFloatBound(v: in Double): String {
     }
     i = i + 1
   }
-  if plain { s + ".0" } else { s }
+  if plain {
+    s + ".0"
+  } else {
+    s
+  }
 }
 
 func renderOptDouble(o: in Option[Double], dflt: in String): String {
@@ -406,9 +423,19 @@ pub func renderTy(t: in Ty): String {
     }
     case TParam(o, i) -> "param(#" + toString(o.id) + ", " + toString(i) + ")"
     case TRefined(u, lo, hi, inc, lf, hf) -> renderTy(u) + " range " +
-      (match lf { case Some(_) -> renderOptDouble(lf, "MIN"); case None -> renderOptLong(lo, "MIN") }) +
+      (
+        match lf {
+          case Some(_) -> renderOptDouble(lf, "MIN")
+          case None -> renderOptLong(lo, "MIN")
+        }
+      ) +
       (if inc { " ..= " } else { " .. " }) +
-      (match hf { case Some(_) -> renderOptDouble(hf, "MAX"); case None -> renderOptLong(hi, "MAX") })
+      (
+        match hf {
+          case Some(_) -> renderOptDouble(hf, "MAX")
+          case None -> renderOptLong(hi, "MAX")
+        }
+      )
     case TLen(n) -> toString(n)
     case TNever -> "Never"
     case TException -> "Exception"

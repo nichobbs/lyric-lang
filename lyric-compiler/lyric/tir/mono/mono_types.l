@@ -316,9 +316,25 @@ func tyKey(c: in MCtx, t: in Ty): String {
     case TNamed(s, args) -> if args.count == 0 { symKey(c, s) } else { symKey(c, s) + "[" + tyKeys(c, args) + "]" }
     case TParam(o, i) -> "param(" + symKey(c, o) + "," + toString(i) + ")"
     case TRefined(u, lo, hi, inc, lf, hf) -> tyKey(c, u) + " range " +
-      (match lf { case Some(v) -> toString(v); case None -> match lo { case Some(v) -> toString(v); case None -> "MIN" } }) +
+      (
+        match lf {
+          case Some(v) -> toString(v)
+          case None -> match lo {
+            case Some(v) -> toString(v)
+            case None -> "MIN"
+          }
+        }
+      ) +
       (if inc { "..=" } else { ".." }) +
-      (match hf { case Some(v) -> toString(v); case None -> match hi { case Some(v) -> toString(v); case None -> "MAX" } })
+      (
+        match hf {
+          case Some(v) -> toString(v)
+          case None -> match hi {
+            case Some(v) -> toString(v)
+            case None -> "MAX"
+          }
+        }
+      )
     case TLen(n) -> toString(n)
     case TNever -> "Never"
     case TException -> "Exception"
@@ -416,7 +432,14 @@ func sTy(s: in Subst, t: in Ty): Ty {
     case TSlice(e) -> TSlice(element = sTy(s, e))
     case TNamed(sym, args) -> TNamed(sym = sym, args = sTys(s, args))
     case TParam(o, i) -> if symbolIdEq(o, s.owner) and i >= 0 and i < s.args.count { s.args[i] } else { t }
-    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(underlying = sTy(s, u), lo = lo, hi = hi, hiInclusive = inc, loF = lf, hiF = hf)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = sTy(s, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
@@ -459,7 +482,14 @@ func iTy(c: in MCtx, t: in Ty): Ty {
       }
     }
     case TParam(_, _) -> t
-    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(underlying = iTy(c, u), lo = lo, hi = hi, hiInclusive = inc, loF = lf, hiF = hf)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = iTy(c, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
@@ -496,7 +526,14 @@ func uTy(c: in MCtx, t: in Ty): Ty {
       TNamed(sym = sym, args = uTys(c, args))
     }
     case TParam(_, _) -> t
-    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(underlying = uTy(c, u), lo = lo, hi = hi, hiInclusive = inc, loF = lf, hiF = hf)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = uTy(c, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
