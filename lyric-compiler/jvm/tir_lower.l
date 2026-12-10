@@ -1149,14 +1149,11 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("an out or inout argument that is a field of a generic or unknown record")
   tolerated.add("a captured out or inout parameter")
   tolerated.add("a local captured by reference that has no cell")
-  // #9919: nested arrays and buffers, an index of `Long`, slice operators.
+  // #9919: nested arrays and buffers.
   tolerated.add("a buffer of arrays")
   tolerated.add("a copy of an array of buffers")
   tolerated.add("a zero value of array[")
-  tolerated.add("an array index of type Long")
-  tolerated.add("an operator on slice[")
-  // #9920: `ULong.toLong` and range types of `Double` (builder gaps).
-  tolerated.add("builtin ULong.toLong")
+  // #9920: range types of `Double` (a builder gap).
   tolerated.add("a range check on Double")
   tolerated.add("a parameter of the inline range type Double")
   // #9931: overloaded functions (the checked wrappers of carried generics).
@@ -1172,7 +1169,6 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("a return value whose type is not the destination's")
   tolerated.add("an argument whose representation is not the destination's")
   tolerated.add("a host call whose result is not the Lyric type's representation")
-  tolerated.add("a Unit field")
   tolerated.add("a String operator with an operand of type String?")
   for t in tolerated {
     if Str.startsWith(reason, t) {
@@ -4680,6 +4676,13 @@ func lowerBufferWrite(
   emit(c, LPop)
 }
 
+func isRefJvm(t: in JvmType): Bool {
+  match t {
+    case JRef(_) -> true
+    case _ -> false
+  }
+}
+
 /// Whether the place `e` is, or goes through, an element of a buffer: a write to it must make that buffer's storage private first.
 func throughBuffer(e: in TExpr): Bool {
   match e.kind {
@@ -6336,6 +6339,41 @@ func argsMatchParams(c: in LCtx, args: in List[TArg], params: in List[JvmType]):
   true
 }
 
+/// Whether `body` writes the local `id`: assigns to it or passes it as an `out` or `inout` argument.
+func bodyWritesLocal(body: in TExpr, id: in Int): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XAssign(place, _, _) -> {
+          match place.kind {
+            case PlLocal(l) -> if l.id == id { found.add(true) }
+            case _ -> ()
+          }
+          None
+        }
+        case XCall(_, args) -> {
+          for a in args {
+            val pl = match a { case TArgOut(p) -> Some(value = p); case TArgInout(p) -> Some(value = p); case TArgIn(_) -> None }
+            match pl {
+              case Some(p) -> match p.kind {
+                case PlLocal(l) -> if l.id == id { found.add(true) }
+                case _ -> ()
+              }
+              case None -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  found.count > 0
+}
+
 /// The locals the body passes as `out` or `inout` arguments, by local id, with the Lyric type of each place.
 func byRefLocalsOf(body: in TExpr): Map[Int, Bool] {
   val found: Map[Int, Bool] = newMap()
@@ -6852,11 +6890,27 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         return
       }
     }
-    if c.refParams.containsKey(id.id) {
-      fail(c, "a captured out or inout parameter")
-      return
-    }
     val fname = "c" + toString(id.id)
+    // An `out` or `inout` parameter captured by value is the value the place holds when the closure is created (`emitLocalValue` reads it
+    // through the reference); the closure holds a copy of it, as for any local.  Capturing the place itself stays on the AST path.
+    match mapGet(c.refParams, id.id) {
+      case Some(elem) -> {
+        // The builder marks the capture by reference when the enclosing function writes the parameter later; what the lambda holds is the value
+        // the place had when it was created, as long as the lambda itself never writes it.
+        if bodyWritesLocal(body, id.id) {
+          fail(c, "a captured out or inout parameter")
+          return
+        }
+        fields.add(LClosureCapture(captureName = fname, captureType = elem))
+        ctorPs.add(elem)
+        emitLocalValue(c, id)
+        emit(bodyCtx, LAload(slot = 0))
+        emit(bodyCtx, LGetfield(owner = cls, name = fname, t = elem))
+        declareLocal(bodyCtx, id, elem)
+        continue
+      }
+      case None -> ()
+    }
     match cap.mode {
       case CmByRef -> {
         if not c.cells.containsKey(id.id) {
@@ -7149,6 +7203,12 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       case Some(want) -> if typeDescriptor(want) != typeDescriptor(hm.ret) {
         match (want, hm.ret) {
           case (JRef(_), JRef(_)) -> ()
+          // An extern type bound to a box class (`java.lang.Float`) is the type of a host method that answers the primitive: the result is
+          // boxed, as the AST path's upcast does (D359).
+          case (JRef(_), _) -> match boxOf(hm.ret) {
+            case Some(b) -> emit(c, b)
+            case None -> fail(c, "a host call whose result is not the Lyric type's representation")
+          }
           case _ -> fail(c, "a host call whose result is not the Lyric type's representation")
         }
       }
@@ -7918,15 +7978,9 @@ func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in 
   match exprJvmTy(c, value) {
     case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
     case Some(vt) -> {
-      match vt {
-        case JVoid -> {
-          fail(c, "a Unit field")
-          return
-        }
-        case _ -> ()
-      }
       lowerExpr(c, value)
-      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it.
+      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it, and the one `Unit` value is a `null`
+      // there (`adaptTo`, D271).
       match (boxOf(vt), isObjectJvm(slotTy)) {
         case (Some(bx), true) -> emit(c, bx)
         case _ -> adaptTo(c, vt, slotTy, "a field value")
@@ -9072,7 +9126,9 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
           // A generic host member's erased `Object` result that the checker instantiated at a scalar (`Map<String, Long>.get`): the
           // host boxed it, so it is checked and unboxed as the AST lowering's `coerceArgTo` does.
-          case _ -> if isObjectJvm(from) and isSome(unboxOf(to)) {
+          // A host result that is a box object (`java.lang.Float`, which D1324 boxed from the primitive the method answers) read as the
+          // Lyric scalar is unboxed the same way.
+          case _ -> if (isObjectJvm(from) or isRefJvm(from)) and isSome(unboxOf(to)) {
             emitUnerase(c, to)
           } else if typeDescriptor(from) != typeDescriptor(to) {
             fail(c, "a host result converted from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
