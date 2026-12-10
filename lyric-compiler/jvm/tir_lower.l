@@ -5128,6 +5128,25 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     }
     return
   }
+  // `.value` and `.error` of the builtin `Result` and `.value` of `Option` (`result.isOk implies result.value >= 0`): the field of the case
+  // class the receiver is, read as an erased slot and unerased to the node's type, as the AST lowering's accessor does (D1306).
+  if vals.count == 1 and (name == "Result.value" or name == "Result.error" or name == "Option.value") {
+    val caseCls = if name == "Result.value" {
+      "Std/Core/Result$Ok"
+    } else if name == "Result.error" {
+      "Std/Core/Result$Err"
+    } else {
+      "Std/Core/Option$Some"
+    }
+    lowerExpr(c, vals[0])
+    emit(c, LCheckcast(className = caseCls))
+    emit(c, LGetfield(owner = caseCls, name = if name == "Result.error" { "error" } else { "value" }, t = objectJvm()))
+    match jvmTyOf(c.env, resTy) {
+      case Some(jt) -> emitUnerase(c, jt)
+      case None -> fail(c, "the payload of " + name + " of type " + showTy(c.env, resTy))
+    }
+    return
+  }
   if (name == "Exception.message" or name == "Exception.typeName") and vals.count == 1 {
     lowerExceptionMember(c, if name == "Exception.message" { "message" } else { "typeName" }, vals[0])
     return
