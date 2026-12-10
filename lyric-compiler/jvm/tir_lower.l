@@ -4637,6 +4637,13 @@ func lowerBufferWrite(
   emit(c, LPop)
 }
 
+func isRefJvm(t: in JvmType): Bool {
+  match t {
+    case JRef(_) -> true
+    case _ -> false
+  }
+}
+
 /// Whether the place `e` is, or goes through, an element of a buffer: a write to it must make that buffer's storage private first.
 func throughBuffer(e: in TExpr): Bool {
   match e.kind {
@@ -9063,7 +9070,9 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
           // A generic host member's erased `Object` result that the checker instantiated at a scalar (`Map<String, Long>.get`): the
           // host boxed it, so it is checked and unboxed as the AST lowering's `coerceArgTo` does.
-          case _ -> if isObjectJvm(from) and isSome(unboxOf(to)) {
+          // A host result that is a box object (`java.lang.Float`, which D1324 boxed from the primitive the method answers) read as the
+          // Lyric scalar is unboxed the same way.
+          case _ -> if (isObjectJvm(from) or isRefJvm(from)) and isSome(unboxOf(to)) {
             emitUnerase(c, to)
           } else if typeDescriptor(from) != typeDescriptor(to) {
             fail(c, "a host result converted from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
