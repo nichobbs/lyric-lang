@@ -478,6 +478,8 @@ check_fixture rangeops "2 of 2" '2\n3\n'
 # An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
 # at the assignment (D1281; it kept the AST path under D1267).
 check_fixture rangebinary "2 of 2" '9\n18\n'
+# Comparisons on operands of an inline integer range type (D1305).
+check_fixture rangecmp "5 of 5" 'true\ntrue\nfalse\n6\n3\n'
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null

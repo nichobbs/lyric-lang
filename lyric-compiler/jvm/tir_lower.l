@@ -2253,6 +2253,18 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
+    // An operand of an integer range type is the underlying integer: the range is checked where a value is assigned to a range-typed
+    // place, and the builder types arithmetic on such an operand as the underlying type (D1281), so the operator needs no check of its own.
+    case TRefined(u, _, _, _) -> match u {
+      case TPrim(TPInt) -> primOf(c, u, what)
+      case TPrim(TPLong) -> primOf(c, u, what)
+      case TPrim(TPUInt) -> primOf(c, u, what)
+      case TPrim(TPULong) -> primOf(c, u, what)
+      case _ -> {
+        fail(c, what + " on " + showTy(c.env, t))
+        None
+      }
+    }
     case _ -> {
       fail(c, what + " on " + showTy(c.env, t))
       None
