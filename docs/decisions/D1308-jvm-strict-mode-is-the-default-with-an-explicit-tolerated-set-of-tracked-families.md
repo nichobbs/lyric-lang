@@ -17,6 +17,7 @@ D1304 plans three stages: strict by default, deletion of the AST body lowering (
 - #9919 buffers of arrays, nested array zero values, an index of `Long`, slice operators;
 - #9920 `ULong.toLong` and `Double` range types (builder gaps);
 - #9921 representation mismatches of returns, arguments, host results, `Unit` fields and `String?` operands.
+- #9931 overloaded functions (the checked wrappers of carried generics), #9933 types and value-generic types of restored packages with no layout, #9934 a call through an interface of another package: these three came from the cross-package CI jobs of the PR, which the census does not cover.
 
 The families the census listed that earlier changes cleared (range comparisons D1305, `Result.value`/`Option.value` D1306) are not tolerated. A landing removes its prefix from the list.
 

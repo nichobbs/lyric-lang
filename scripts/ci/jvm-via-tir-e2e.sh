@@ -153,6 +153,7 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   exit 1
 fi
 # `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: a function named in `LYRIC_JVM_VIA_TIR_SKIP` stays on the AST path.
+# The default would reject the skipped function (D1308), so the build that names it opts out.
 LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
 grep -q '^    fallback fn useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP' "$work/unitgeneric.trace.txt" || {
   echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"

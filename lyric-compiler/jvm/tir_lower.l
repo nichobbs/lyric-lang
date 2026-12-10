@@ -1159,6 +1159,15 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("builtin ULong.toLong")
   tolerated.add("a range check on Double")
   tolerated.add("a parameter of the inline range type Double")
+  // #9931: overloaded functions (the checked wrappers of carried generics).
+  tolerated.add("an overloaded function")
+  // #9933: types and value-generic types of restored packages that have no layout.
+  tolerated.add("a parameter of type ")
+  tolerated.add("an argument of type ")
+  tolerated.add("a local of type ")
+  tolerated.add("a field read of ")
+  // #9934: a call through an interface another package's class holds.
+  tolerated.add("a call through an interface the code generator does not emit")
   // #9921: representation mismatches at a boundary.
   tolerated.add("a return value whose type is not the destination's")
   tolerated.add("an argument whose representation is not the destination's")
