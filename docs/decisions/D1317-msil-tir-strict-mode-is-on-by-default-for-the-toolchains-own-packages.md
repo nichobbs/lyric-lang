@@ -12,6 +12,8 @@ D1207 made a function the TIR lowering refuses an error under `LYRIC_MSIL_TIR_ST
 - A fallback under strict mode is `I0004` unless `TirLower.strictTolerated` names its reason. The tolerated reasons are `no TIR body` (the AST specialisation copies and their stubs, until the function list is the TIR's, D1304 stage 3) and the host-kernel shapes of the standard library that have no MSIL type yet: an extern stub whose TIR types differ from the AST lowering's or that names a type with none (`ValueTask`, host arrays, bracket-suffixed extern aliases), a lambda for a typed host delegate, a slice of host classes, a `Func` the host types by its own parameters, a C callback userdata slot, `==` on a host `List`, and the `internal` accessors of `Std.Tls` a per-package build of a sibling kernel cannot see.
 - Each tolerated family, and each family the corpus census still has in user packages, is listed in #9923 with the work that retires it; a family leaves the list in the change that lowers it, and the default extends to the rest of the corpus when the list is empty.
 
+- The deferred review suggestion of part 16 is folded in: `CodegenCtx.tirAsyncTaken` is a map, so the test of a lifted lambda's owner is a lookup.
+
 ## Verification
 
 `msil-via-tir-e2e.sh`: the same program under a `Lyric.` package name is refused with `I0004` naming `copiedCount`, builds with `LYRIC_MSIL_TIR_STRICT=0`, and builds as before under a package of its own. The compiler and standard library closure and the standard library bundle build with strict mode on.
