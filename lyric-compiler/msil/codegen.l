@@ -38796,7 +38796,7 @@ func tirTryRecordMethodMsil(
   generics: in List[String],
   astFn: in MFunc,
 ): MFunc {
-  if not TirLower.viaTirRequested() or generics.count > 0 {
+  if not TirLower.viaTirRequested() {
     return astFn
   }
   match mapGet(cctx.tirUnits, pkgName) {
@@ -39199,7 +39199,7 @@ func tirTryImplMethodMsil(
   generics: in List[String],
   astFn: in MFunc,
 ): MFunc {
-  if not TirLower.viaTirRequested() or generics.count > 0 {
+  if not TirLower.viaTirRequested() {
     return astFn
   }
   match mapGet(cctx.tirUnits, pkgName) {
