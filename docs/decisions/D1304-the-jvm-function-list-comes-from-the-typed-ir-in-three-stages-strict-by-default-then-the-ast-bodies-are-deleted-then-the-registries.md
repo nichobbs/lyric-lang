@@ -18,6 +18,12 @@ Three stages, each its own change and decision, in this order. A stage lands onl
 
 The inversion is the same: strict default, deletion of the AST bodies, then registries from TIR. Nothing backend-specific goes in `Lyric.Pipeline`: it gets the walk (`pipeFunctionList(bundle)`: the `TFnDecl`s of a package in a stable order, each with its `DefPath` key, owner kind and whether it is an instance, a carried body, a hidden export or TIR-only), which both bridges consume in stage 3. Stages 1 and 2 need nothing shared beyond the census rule.
 
+### Constraints from MSIL (4c part 16)
+
+- The walk is computable before codegen: MSIL assigns every `MethodDef` row up front (`addPackageTokens`), so the order is stable and includes `Tir.Mono`'s instances (placed in the consumer's `__TirInstances` class); the lifted-lambda stubs' rows go away with the AST.
+- Each entry carries its package, `DefPath` key, owner kind (type member, impl member, top-level), the `isInstance`, carried and hidden flags, and the member's `ownerParamCount` (MSIL treats the owner's parameters as class `!i`, D1312).
+- The AST registry layer (layout, signatures) stays the source of types until stage 3.
+
 ## What this does not decide
 
 The JVM's `Lyric.Mono` is kept for the dotnet AST path until MSIL's own deletion; stage 2 removes only its use on the JVM. Phase 5 (the contract metadata and generic carry replaced by package interfaces) is outside this decision.
