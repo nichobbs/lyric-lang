@@ -491,6 +491,8 @@ check_fixture rangeops "2 of 2" '2\n3\n'
 check_fixture rangebinary "2 of 2" '9\n18\n'
 # Comparisons on operands of an inline integer range type (D1305).
 check_fixture rangecmp "7 of 7" 'true\ntrue\nfalse\n6\n3\ntrue\n'
+# `==` and `!=` on `String?` operands are `Objects.equals` (D1328), so a host call's string result compares with another without a fallback.
+check_fixture nullablestrings "4 of 4" 'yes\nno\nyes\nno\nno\nyes\n'
 # Inline range types over `Double` and `Float`: the bounds are floating on the typed IR (D1327), so the checks lower from TIR on a parameter, a
 # binding and a compound assignment.
 check_fixture doublerange "6 of 6" '0.25\n0.5\n50\n-1.5\n1.25\n0.999\n1\n'

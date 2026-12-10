@@ -5634,9 +5634,51 @@ func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
   }
 }
 
+/// Whether `t` is `String?`: a host call's string result, or a value declared nullable.
+func isNullableStringTy(t: in Ty): Bool {
+  match t {
+    case TNullable(inner) -> isStringTy(inner)
+    case _ -> false
+  }
+}
+
+/// `==` and `!=` where an operand is `String?` and the other a `String` or `String?`: `java.util.Objects.equals`, which treats `null` as
+/// equal to itself and to nothing else.  False when the operands are not of that shape or the operator is an ordering, which stay on the AST path.
+func lowerNullableStringEquality(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp): Bool {
+  if vals.count != 2 {
+    return false
+  }
+  val l = vals[0].ty
+  val r = vals[1].ty
+  val oneNullable = isNullableStringTy(l) or isNullableStringTy(r)
+  val bothStrings = (isStringTy(l) or isNullableStringTy(l)) and (isStringTy(r) or isNullableStringTy(r))
+  if not (oneNullable and bothStrings) {
+    return false
+  }
+  val negate = match op {
+    case IoEq -> false
+    case IoNeq -> true
+    case _ -> return false
+  }
+  lowerExpr(c, vals[0])
+  lowerExpr(c, vals[1])
+  emit(
+    c,
+    LInvokestatic(owner = "java/util/Objects", name = "equals", params = [objectJvm(), objectJvm()], ret = JBoolean)
+  )
+  if negate {
+    emit(c, LIconst(v = 1))
+    emit(c, LIxor)
+  }
+  true
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
+    return
+  }
+  if compare and lowerNullableStringEquality(c, vals, op) {
     return
   }
   if isStringTy(vals[0].ty) {
