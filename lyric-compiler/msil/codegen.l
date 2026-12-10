@@ -27638,6 +27638,8 @@ func insnStackDelta(insn: in MInsn): Int {
     case MNewobjGenericByName(_, _, _) -> 1
     case MBox(_) -> 0
     case MUnboxAny(_) -> 0
+    case MBoxTypeVar(_) -> 0
+    case MUnboxAnyTypeVar(_) -> 0
     case MNewarr(_) -> 0
     case MStelemRef -> -3
     case MStelem(_) -> -3
@@ -37823,14 +37825,14 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
 
 /// The plan of a read of a static host member that is no method call (`q.kind` 7): a property getter, a literal constant or a
 /// static field, resolved by the code the AST lowering reads `Alias.Member` with (`tryExternStaticMemberReadMsil`).  A `Char`
-/// result is declined (its surrogate guard needs a function context).
+/// result carries its surrogate guard in the plan (`hostCallPlanOf`).
 func hostStaticReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
   val tail: List[MInsn] = newList()
   val noFctx: Option[FuncCtx] = None
   match tryExternStaticMemberReadMsil(cctx, noFctx, tail, q.clrFqn, q.name) {
     case Some(rt) -> {
       val noCoercions: List[List[MInsn]] = newList()
-      hostCallPlanOf(noFctx, noCoercions, tail, rt)
+      hostCallPlanOf(cctx, noFctx, noCoercions, tail, rt)
     }
     case None -> None
   }
@@ -37870,7 +37872,7 @@ func hostFieldReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[Hos
           tail.add(MLdfld(fieldToken = 0x0A000000 + frRow))
           val noCoercions: List[List[MInsn]] = newList()
           val noFctx: Option[FuncCtx] = None
-          hostCallPlanOf(noFctx, noCoercions, tail, widenNarrowPrimResult(tail, fty))
+          hostCallPlanOf(cctx, noFctx, noCoercions, tail, widenNarrowPrimResult(tail, fty))
         }
       }
     }
@@ -38564,6 +38566,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           boxChar = boxTypeRef(cctx, MChar),
           boxUInt = boxTypeRefUnsignedMsil(cctx, MInt),
           boxULong = boxTypeRefUnsignedMsil(cctx, MLong),
+          boxNativeInt = boxTypeRef(cctx, MNativeInt),
+          gcAlloc = gcHandleMemberTokMsil(cctx, "Alloc"),
+          gcToIntPtr = gcHandleMemberTokMsil(cctx, "ToIntPtr"),
+          gcFromIntPtr = gcHandleMemberTokMsil(cctx, "FromIntPtr"),
+          gcFree = gcHandleMemberTokMsil(cctx, "Free"),
+          gcHandleTy = gcHandleTyMsil(cctx),
           invariantCulture = cctx.tokInvariantCulture,
           doubleToStringInv = cctx.tokDoubleToStringInv,
           singleToStringInv = cctx.tokSingleToStringInv,
@@ -48679,6 +48687,7 @@ func planResolvedAutoFfi(
         tail.add(MCall(methodToken = tok))
       }
       hostCallPlanOf(
+        cctx,
         fctxOpt,
         coercions,
         tail,
@@ -48688,14 +48697,27 @@ func planResolvedAutoFfi(
   }
 }
 
-// The plan of a call whose tail is built; declined for a `Char` result with no function context (the surrogate guard needs one).
+// The plan of a call whose tail is built.  With no function context the surrogate guard of a `Char` result cannot be emitted here (it
+// needs a label), so the plan carries the constructor and message the guard throws with and the TIR lowering emits it (D1314).
 func hostCallPlanOf(
-  fctxOpt: in Option[FuncCtx], coercions: in List[List[MInsn]], tail: in List[MInsn], ret: in MsilType
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  coercions: in List[List[MInsn]],
+  tail: in List[MInsn],
+  ret: in MsilType,
 ): Option[HostCallPlan] {
   match fctxOpt {
     case Some(_) -> Some(value = HostCallPlan(coercions = coercions, tail = tail, ret = ret))
     case None -> match ret {
-      case MChar -> None
+      case MChar -> Some(
+        value = HostCallPlan(
+          coercions = coercions,
+          tail = tail,
+          ret = ret,
+          charGuardCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
+          charGuardMsg = ctxInternUs(cctx.lctx, autoFfiSurrogateCharMessage())
+        )
+      )
       case _ -> Some(value = HostCallPlan(coercions = coercions, tail = tail, ret = ret))
     }
   }
@@ -48780,6 +48802,7 @@ func planResolvedInstanceAutoFfi(
         tail.add(MCallvirt(methodToken = tok))
       }
       hostCallPlanOf(
+        cctx,
         fctxOpt,
         coercions,
         tail,

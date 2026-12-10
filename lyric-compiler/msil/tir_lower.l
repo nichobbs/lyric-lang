@@ -137,6 +137,15 @@ pub record TirTokens {
   /// The TypeRefs of `System.UInt32` and `System.UInt64`, which an unsigned value is boxed as to render it (`toString`, `println`).
   boxUInt: Int = 0
   boxULong: Int = 0
+  /// The TypeRef of `System.IntPtr`, which a `NativePtr[T]` (a `native int`) is boxed as through the erased delegate ABI.
+  boxNativeInt: Int = 0
+  /// `GCHandle.Alloc(object)`, `GCHandle.ToIntPtr`, `GCHandle.FromIntPtr` and `GCHandle.Free`, and the handle's value type: the C callback
+  /// intrinsics `nativeKeepCallback` and `nativeReleaseCallback` pin a closure for C and free it (D229).
+  gcAlloc: Int = 0
+  gcToIntPtr: Int = 0
+  gcFromIntPtr: Int = 0
+  gcFree: Int = 0
+  gcHandleTy: MsilType = MObject
 }
 
 /// A distinct or range subtype as the code generator laid it out (`lowerMDistinctType`): a sealed class wrapping one `value`
@@ -199,6 +208,9 @@ pub record TirLowerEnv {
   /// The generic declarations whose parameters a member being lowered is written over (`TParam(owner, i)` is the CLR type parameter
   /// `!i` for these owners), set around the lowering of a member of a generic type (D1312).
   genericOwners: List[Int] = newList()
+  /// The number of type parameters the owner declares (`ownerParamCount` of the member), as a one-element list when a member of a generic
+  /// type is being lowered and empty otherwise: the closure and cell classes the member's lambdas need are generic over them (D1314).
+  genericArity: List[Int] = newList()
   /// The unit's generic interfaces by symbol id, and the methods of generic types and of their `impl` blocks by method symbol id (D1299).
   genericIfaces: Map[Int, TirGenericIface] = newMap()
   genericMethods: Map[Int, TirGenericMethod] = newMap()
@@ -1327,7 +1339,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case _ -> None
     }
     // A type parameter of the generic type or `impl` the member being lowered belongs to is the CLR type parameter of the class.
-    case TParam(owner, index) -> if index >= 0 and env.genericOwners.contains(owner.id) {
+    case TParam(owner, index) -> if index >= 0 and index < ownerArity(env) and env.genericOwners.contains(owner.id) {
       Some(value = MTypeVar(index = index))
     } else {
       None
@@ -1780,7 +1792,7 @@ func declareVar(c: in LCtx, id: in LocalId, t: in MsilType): Int {
     return declareLocal(c, id, t)
   }
   val cls = cellClassFor(c, t)
-  val ix = newLocal(c, MClass(className = cls))
+  val ix = newLocal(c, closureTyOf(c.env, cls))
   c.localIx.add(id.id, ix)
   c.slotTys.add(id.id, t)
   c.lam.cells.add(id.id, cls)
@@ -1793,10 +1805,10 @@ func storeDeclared(c: in LCtx, id: in LocalId, ix: in Int): Unit {
     case Some(cls) -> {
       val tmp = newLocal(c, match mapGet(c.slotTys, id.id) { case Some(t) -> t; case None -> MObject })
       emit(c, MStloc(slot = tmp))
-      emit(c, MNewobjByName(className = cls))
+      emitClosureNew(c, cls)
       emit(c, MDup)
       emit(c, MLdloc(slot = tmp))
-      emit(c, MStfldByName(ownerFqn = cls, fieldName = "v"))
+      emitClosureFieldStore(c, cls, "v")
       emit(c, MStloc(slot = ix))
     }
     case None -> emit(c, MStloc(slot = ix))
@@ -1806,7 +1818,8 @@ func storeDeclared(c: in LCtx, id: in LocalId, ix: in Int): Unit {
 /// The class of the heap cells that hold a captured `var` of MSIL type `t`: one field `v`.  One class per type of the
 /// package, registered in the build's closure table.
 func cellClassFor(c: in LCtx, t: in MsilType): String {
-  val key = c.env.pkg + "|" + msilTypeKey(t)
+  val arity = ownerArity(c.env)
+  val key = c.env.pkg + "|" + (if arity > 0 { toString(arity) + "|" } else { "" }) + msilTypeKey(t)
   match mapGet(c.env.cellClasses, key) {
     case Some(name) -> name
     case None -> {
@@ -1823,11 +1836,144 @@ func cellClassFor(c: in LCtx, t: in MsilType): String {
           fields = fields,
           methods = newList(),
           useDefaultCtor = true,
-          generics = newList()
+          generics = ownerGenericNames(arity)
         )
       )
       name
     }
+  }
+}
+
+/// The type parameters a closure or cell class declares when the member that needs it belongs to a generic type of `n` parameters
+/// (the AST lowering hosts such a lambda in a closure class generic over the same parameters, #8284); none otherwise.
+func ownerGenericNames(n: in Int): List[String] {
+  val names: List[String] = newList()
+  var i = 0
+  while i < n {
+    names.add("T" + toString(i))
+    i = i + 1
+  }
+  names
+}
+
+func ownerOpenArgs(n: in Int): List[MsilType] {
+  val args: List[MsilType] = newList()
+  var i = 0
+  while i < n {
+    args.add(MTypeVar(index = i))
+    i = i + 1
+  }
+  args
+}
+
+/// The number of parameters of the generic type the member being lowered belongs to, 0 for any other function.
+func ownerArity(env: in TirLowerEnv): Int {
+  if env.genericArity.count > 0 {
+    env.genericArity[0]
+  } else {
+    0
+  }
+}
+
+/// The arity of a closure or cell class the build registered, 0 for a plain one.
+func closureArityOf(env: in TirLowerEnv, cls: in String): Int {
+  match mapGet(env.closures, cls) {
+    case Some(r) -> r.generics.count
+    case None -> 0
+  }
+}
+
+/// The CLR name of a closure or cell class: with the arity suffix a generic TypeDef has.
+func closureHeadOf(cls: in String, arity: in Int): String {
+  if arity > 0 {
+    cls + "`" + toString(arity)
+  } else {
+    cls
+  }
+}
+
+/// The type of a reference to a closure or cell class from inside the member that hosts it: the open instantiation `Cls<!0..>`
+/// when the class is generic.
+func closureTyOf(env: in TirLowerEnv, cls: in String): MsilType {
+  val n = closureArityOf(env, cls)
+  if n > 0 {
+    MGenericInstByName(headFqn = closureHeadOf(cls, n), typeArgs = ownerOpenArgs(n))
+  } else {
+    MClass(className = cls)
+  }
+}
+
+func closureFieldTy(env: in TirLowerEnv, cls: in String, field: in String): MsilType {
+  match mapGet(env.closures, cls) {
+    case Some(r) -> {
+      for f in r.fields {
+        if f.name == field {
+          return f.fieldType
+        }
+      }
+      MObject
+    }
+    case None -> MObject
+  }
+}
+
+func emitClosureNew(c: in LCtx, cls: in String): Unit {
+  val n = closureArityOf(c.env, cls)
+  if n > 0 {
+    emit(c, MNewobjGenericByName(headFqn = closureHeadOf(cls, n), typeArgs = ownerOpenArgs(n), ctorParams = newList()))
+  } else {
+    emit(c, MNewobjByName(className = cls))
+  }
+}
+
+func emitClosureFieldStore(c: in LCtx, cls: in String, field: in String): Unit {
+  val n = closureArityOf(c.env, cls)
+  if n > 0 {
+    emit(
+      c,
+      MStfldGeneric(
+        baseClassName = closureHeadOf(cls, n),
+        typeArgs = ownerOpenArgs(n),
+        fieldName = field,
+        fieldMsilType = closureFieldTy(c.env, cls, field)
+      )
+    )
+  } else {
+    emit(c, MStfldByName(ownerFqn = cls, fieldName = field))
+  }
+}
+
+func emitClosureFieldLoad(c: in LCtx, cls: in String, field: in String): Unit {
+  val n = closureArityOf(c.env, cls)
+  if n > 0 {
+    emit(
+      c,
+      MLdfldGeneric(
+        baseClassName = closureHeadOf(cls, n),
+        typeArgs = ownerOpenArgs(n),
+        fieldName = field,
+        fieldMsilType = closureFieldTy(c.env, cls, field)
+      )
+    )
+  } else {
+    emit(c, MLdfldByName(ownerFqn = cls, fieldName = field))
+  }
+}
+
+func emitClosureFieldAddr(c: in LCtx, cls: in String, field: in String): Unit {
+  val n = closureArityOf(c.env, cls)
+  if n > 0 {
+    emit(
+      c,
+      MLdfldaGeneric(
+        baseClassName = closureHeadOf(cls, n),
+        typeArgs = ownerOpenArgs(n),
+        fieldName = field,
+        fieldMsilType = closureFieldTy(c.env, cls, field)
+      )
+    )
+  } else {
+    emit(c, MLdfldaByName(ownerFqn = cls, fieldName = field))
   }
 }
 
@@ -2450,6 +2596,27 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       }
       case _ -> ()
     }
+  }
+  // `==` and `!=` on a host value type of the same type (a host enum such as `SslPolicyErrors`, a `Guid`) are `Object.Equals` over the two
+  // boxed values, as the AST lowering compares them.
+  val hostValue = match msilTyOf(c.env, vals[0].ty) {
+    case Some(MValueTypeRef(code, fqn)) -> Some(value = MValueTypeRef(typeRefCode = code, clrFqn = fqn))
+    case _ -> None
+  }
+  match hostValue {
+    case Some(vt) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+      lowerExpr(c, vals[0])
+      emitBoxForErased(c, vt)
+      lowerExprAhead(c, vals[1], 1)
+      emitBoxForErased(c, vt)
+      emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+      if op == IoNeq {
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      return
+    }
+    case None -> ()
   }
   // `==` and `!=` on a union of the unit are structural: `Object.Equals` over the `Equals` override every case class carries, as
   // the AST lowering compares them (D1136).
@@ -3221,6 +3388,36 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     emit(c, MConvI)
     return
   }
+  // C callbacks (D229): the closure pinned by a `GCHandle` whose `native int` form is the userdata C holds, and freed by its release.
+  if name == "nativeKeepCallback" and vals.count == 1 and c.env.tokens.gcAlloc != 0 {
+    lowerExpr(c, vals[0])
+    emit(c, MCall(methodToken = c.env.tokens.gcAlloc))
+    emit(c, MCall(methodToken = c.env.tokens.gcToIntPtr))
+    return
+  }
+  if name == "nativeReleaseCallback" and vals.count == 1 and c.env.tokens.gcAlloc != 0 {
+    lowerExpr(c, vals[0])
+    emit(c, MCall(methodToken = c.env.tokens.gcFromIntPtr))
+    val handle = newLocal(c, c.env.tokens.gcHandleTy)
+    emit(c, MStloc(slot = handle))
+    emit(c, MLdloca(slot = handle))
+    emit(c, MCall(methodToken = c.env.tokens.gcFree))
+    return
+  }
+  // The byte at `p + offset` and its store, through a `native int` address (D161; `ldind.u1` keeps a `Byte` unsigned).
+  if (name == "nativeLoadByte" and vals.count == 2) or (name == "nativeStoreByte" and vals.count == 3) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MConvI)
+    emit(c, MAdd)
+    if name == "nativeLoadByte" {
+      emit(c, MLdind(ty = MByte))
+    } else {
+      lowerExprAhead(c, vals[2], 1)
+      emit(c, MStind(ty = MByte))
+    }
+    return
+  }
   // `default()`: the zero value of the node's type, a number or `null` (the AST lowering's, D1121).
   if name == "default" and vals.count == 0 {
     match msilTyOf(c.env, resTy) {
@@ -3587,7 +3784,7 @@ func lowerByrefArg(
           case Some(ix) -> match mapGet(c.lam.cells, id.id) {
             case Some(cls) -> {
               emit(c, MLdloc(slot = ix))
-              emit(c, MLdfldaByName(ownerFqn = cls, fieldName = "v"))
+              emitClosureFieldAddr(c, cls, "v")
             }
             case None -> emit(c, MLdloca(slot = ix))
           }
@@ -3859,7 +4056,10 @@ func lowerTryGetValue(c: in LCtx, args: in List[TArg]): Bool {
 /// `key` names one, whether or not it lowered.
 func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[TArg]): Bool {
   // The key carries the parameter types of the overload: `Std.Core::isSome(Option[T])`.
-  val key = match Str.indexOf(fullKey, "(") { case Some(i) -> Str.substring(fullKey, 0, i); case None -> fullKey }
+  val headKey = match Str.indexOf(fullKey, "(") { case Some(i) -> Str.substring(fullKey, 0, i); case None -> fullKey }
+  // An instance of the generic (`Std.Collections::mapGet[Int,Bool]`, made by `Tir.Mono` where the standard library is part of the
+  // build) is the same operation at its closed types.
+  val key = match Str.indexOf(headKey, "[") { case Some(i) -> Str.substring(headKey, 0, i); case None -> headKey }
   if key == "Std.CollectionsHost::tryGetValue" and args.count == 3 {
     return lowerTryGetValue(c, args)
   }
@@ -4070,7 +4270,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           case None -> ()
         }
       }
-      if typeArgs.count > 0 and lowerStdGeneric(c, e, keyOfSym(c, sym), args) {
+      if (typeArgs.count > 0 or Str.contains(keyHead(keyOfSym(c, sym)), "[")) and lowerStdGeneric(c, e, keyOfSym(c, sym), args) {
         return
       }
       if typeArgs.count > 0 {
@@ -4248,6 +4448,14 @@ func lowerGenericDirectCall(
   }
 }
 
+/// The key of a function without its parameter list: `Pkg::name[Targs]` of `Pkg::name[Targs](Params)`.
+func keyHead(key: in String): String {
+  match Str.indexOf(key, "(") {
+    case Some(i) -> Str.substring(key, 0, i)
+    case None -> key
+  }
+}
+
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
@@ -4279,7 +4487,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
           fail(c, "a Unit argument of a host call")
           return
         }
-        case Some(t) -> tys.add(t)
+        case Some(t) -> tys.add(hostPrimitive(t))
         case None -> {
           fail(c, "a host call argument of type " + showTy(c, v.ty))
           return
@@ -4321,7 +4529,9 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     return
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if rt != plan.ret {
+    // A reference the host returns where the AST lowering's signature says `object` (a `Task[T]`, whose MSIL type is erased) is the same
+    // reference: no conversion is needed to widen it.
+    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) {
       fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(rt))
       return
     }
@@ -4356,6 +4566,60 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
   }
   for ins in plan.tail {
     emit(c, ins)
+  }
+  if plan.charGuardCtor != 0 {
+    emitSurrogateGuard(c, plan.charGuardCtor, plan.charGuardMsg)
+  }
+}
+
+/// With a `Char` (an int32 code unit) on the stack, throws `new <exception>(message)` when it lies in the surrogate range U+D800..U+DFFF
+/// and leaves it on the stack otherwise: one unsigned compare, `(uint)(c - 0xD800) < 0x800`, as the AST lowering's guard of a host `Char` result.
+func emitSurrogateGuard(c: in LCtx, ctor: in Int, msgTok: in Int): Unit {
+  val ok = freshLabel(c)
+  emit(c, MDup)
+  emit(c, MLdcI4(v = 55296))
+  emit(c, MSub)
+  emit(c, MLdcI4(v = 2048))
+  emit(c, MClt_Un)
+  emit(c, MBrFalse(label = ok))
+  emit(c, MLdStr(token = msgTok))
+  emit(c, MNewobj(ctorToken = ctor))
+  emit(c, MThrow)
+  emit(c, MLabel(id = ok))
+}
+
+/// The primitive a host alias of one stands for: an argument the checker typed `extern System.Single` is the `Float` it converts from, and the
+/// resolver scores overloads by primitives (the AST lowering passes the `Float` itself).
+func hostPrimitive(t: in MsilType): MsilType {
+  match t {
+    case MValueTypeRef(_, "System.Single") -> MFloat
+    case MValueTypeRef(_, "System.Double") -> MDouble
+    case _ -> t
+  }
+}
+
+/// Whether `t` is the root type `object`, written as the language's own or as the host's `System.Object`.
+func isObjectTy(t: in MsilType): Bool {
+  match t {
+    case MObject -> true
+    case MClassRef(_, "System.Object") -> true
+    case _ -> false
+  }
+}
+
+/// Whether the MSIL type `t` is a reference the host hands back (a class, a closed generic class, a string, an array), which widens to
+/// `object` without a conversion.
+func isHostReference(t: in MsilType): Bool {
+  match t {
+    case MString -> true
+    case MClassRef(_, _) -> true
+    case MGenericInst(_, _, _) -> true
+    case MGenericInstByName(_, _) -> true
+    case MClass(_) -> true
+    case MArray(_) -> true
+    case MConcreteList(_) -> true
+    case MConcreteMap(_, _) -> true
+    case _ -> false
   }
 }
 
@@ -4410,6 +4674,12 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     case MConcreteList(_) -> ()
     case MConcreteMap(_, _) -> ()
     case MClassRef(_, _) -> ()
+    // The parameter of the generic type the member belongs to: a real box when it is instantiated with a value type, a no-op for a
+    // reference type (the AST lowering's `boxIfNeededMsil`).
+    case MTypeVar(i) -> emit(c, MBoxTypeVar(index = i))
+    // A host struct or enum is boxed with its own TypeRef.
+    case MValueTypeRef(code, _) -> emit(c, MBox(typeToken = 0x01000000 + code / 4))
+    case MNativeInt -> emit(c, MBox(typeToken = c.env.tokens.boxNativeInt))
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
@@ -4457,6 +4727,9 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MConcreteList(el) -> emit(c, MListOp(op = LoCastclass, elemTy = el))
     case MConcreteMap(k, v) -> emit(c, MDictOp(op = DoCastclass, keyTy = k, valTy = v))
     case MClassRef(code, fqn) -> if fqn != "System.Object" { emit(c, MCastclass(typeToken = 0x01000000 + code / 4)) }
+    case MTypeVar(i) -> emit(c, MUnboxAnyTypeVar(index = i))
+    case MValueTypeRef(code, _) -> emit(c, MUnboxAny(typeToken = 0x01000000 + code / 4))
+    case MNativeInt -> emit(c, MUnboxAny(typeToken = c.env.tokens.boxNativeInt))
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
     // coercions read: it is not cast to `T[]` here.
     // A slice of scalars or strings is a genuine array; any other element is the `List`-backed form (D1133) the AST lowering's own
@@ -4541,12 +4814,9 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
 /// enclosing function holds as well.  The delegate is built over the closure instance: `newobj` the class, store each
 /// capture, `ldftn Invoke`, `newobj` the `Func` or `Action`.
 func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
-  // The closure and cell classes are not generic, so they cannot hold a value of the type parameter of the class the member belongs to
-  // (the AST lowering hosts such a lambda in a closure class generic over the same parameters, #8284).
-  if c.env.genericOwners.count > 0 {
-    fail(c, "a lambda in a member of a generic type")
-    return
-  }
+  // In a member of a generic type the closure class is generic over the owner's parameters, as the AST lowering hosts such a lambda
+  // (#8284): a capture or a parameter of type `T` is a field or a local of type `!i`, and the class is built at `!0..` inside the member.
+  val arity = ownerArity(c.env)
   val fnRet = match e.ty {
     case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
     case _ -> {
@@ -4571,6 +4841,8 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   val ord = c.lam.next[0]
   c.lam.next[0] = ord + 1
   val cls = c.env.pkg + ".__TirLambda_" + toString(c.fnSym.id) + "_" + toString(ord)
+  val head = closureHeadOf(cls, arity)
+  val openArgs = ownerOpenArgs(arity)
   val isVoidRet = match retMt { case MVoid -> true; case _ -> false }
   val boxRet: List[MsilType] = newList()
   match retMt {
@@ -4627,7 +4899,11 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   }
   // The captures: the closure is built where the lambda is, so its fields are stored after `newobj` and `dup`.
   val fields: List[MField] = newList()
-  emit(c, MNewobjByName(className = cls))
+  if arity > 0 {
+    emit(c, MNewobjGenericByName(headFqn = head, typeArgs = openArgs, ctorParams = newList()))
+  } else {
+    emit(c, MNewobjByName(className = cls))
+  }
   var ci = 0
   for cap in captures {
     val id = cap.local
@@ -4656,12 +4932,13 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         match cap.mode {
           case CmByRef -> {
             // The cell itself: both bodies read and write through it.
-            fields.add(MField(flags = 0x0006, name = fname, fieldType = MClass(className = cellCls)))
+            val cellTy = closureTyOf(c.env, cellCls)
+            fields.add(MField(flags = 0x0006, name = fname, fieldType = cellTy))
             emit(c, MLdloc(slot = match mapGet(c.localIx, id.id) { case Some(ix) -> ix; case None -> 0 }))
-            emit(c, MStfldByName(ownerFqn = cls, fieldName = fname))
+            emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, cellTy)
             emit(bc, MLdarg(slot = 0))
-            emit(bc, MLdfldByName(ownerFqn = cls, fieldName = fname))
-            val ix = newLocal(bc, MClass(className = cellCls))
+            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, cellTy)
+            val ix = newLocal(bc, cellTy)
             emit(bc, MStloc(slot = ix))
             bc.localIx.add(id.id, ix)
             bc.slotTys.add(id.id, lt)
@@ -4670,9 +4947,9 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
           case CmByValue -> {
             fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
             loadLocal(c, id)
-            emit(c, MStfldByName(ownerFqn = cls, fieldName = fname))
+            emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, lt)
             emit(bc, MLdarg(slot = 0))
-            emit(bc, MLdfldByName(ownerFqn = cls, fieldName = fname))
+            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, lt)
             val ix = declareLocal(bc, id, lt)
             emit(bc, MStloc(slot = ix))
           }
@@ -4688,9 +4965,9 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         }
         fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
         loadLocal(c, id)
-        emit(c, MStfldByName(ownerFqn = cls, fieldName = fname))
+        emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, lt)
         emit(bc, MLdarg(slot = 0))
-        emit(bc, MLdfldByName(ownerFqn = cls, fieldName = fname))
+        emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, lt)
         val ix = declareLocal(bc, id, lt)
         emit(bc, MStloc(slot = ix))
       }
@@ -4722,13 +4999,60 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
       fields = fields,
       methods = methods,
       useDefaultCtor = true,
-      generics = newList()
+      generics = ownerGenericNames(arity)
     )
   )
-  emit(c, MLdftnByName(className = cls, methodName = "Invoke"))
+  if arity > 0 {
+    emit(
+      c,
+      MLdftnGeneric(
+        baseClassName = head,
+        typeArgs = openArgs,
+        methodName = "Invoke",
+        paramTypes = objs,
+        retType = if isVoidRet { MVoid } else { MObject }
+      )
+    )
+  } else {
+    emit(c, MLdftnByName(className = cls, methodName = "Invoke"))
+  }
   val isUnit = match retMt { case MVoid -> true; case _ -> false }
   val ctor = if isUnit { c.env.tokens.actionCtor[params.count] } else { c.env.tokens.funcCtor[params.count] }
   emit(c, MNewobj(ctorToken = ctor))
+}
+
+/// A field of the closure class of the lambda being lowered, which is not in `closures` yet: through the open instantiation when the
+/// class is generic over the owner's parameters.
+func emitLambdaFieldStore(
+  c: in LCtx,
+  cls: in String,
+  arity: in Int,
+  head: in String,
+  openArgs: in List[MsilType],
+  field: in String,
+  ty: in MsilType,
+): Unit {
+  if arity > 0 {
+    emit(c, MStfldGeneric(baseClassName = head, typeArgs = openArgs, fieldName = field, fieldMsilType = ty))
+  } else {
+    emit(c, MStfldByName(ownerFqn = cls, fieldName = field))
+  }
+}
+
+func emitLambdaFieldLoad(
+  c: in LCtx,
+  cls: in String,
+  arity: in Int,
+  head: in String,
+  openArgs: in List[MsilType],
+  field: in String,
+  ty: in MsilType,
+): Unit {
+  if arity > 0 {
+    emit(c, MLdfldGeneric(baseClassName = head, typeArgs = openArgs, fieldName = field, fieldMsilType = ty))
+  } else {
+    emit(c, MLdfldByName(ownerFqn = cls, fieldName = field))
+  }
 }
 
 /// The name of a conversion kind, for the fallback report.
@@ -5070,6 +5394,15 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         match from {
           case MObject -> emitUnboxFromErased(c, to)
           case MClassRef(_, "System.Object") -> emitUnboxFromErased(c, to)
+          // A host enum is its underlying integer on the evaluation stack: `Int` takes it with a `conv.i4` (the AST lowering's
+          // `widenNarrowPrimResult`), and the host's own `Single` and `Double` are the `Float` and `Double` they are.
+          case MValueTypeRef(_, fqn) -> if to == MInt {
+            emit(c, MConvI4)
+          } else if (fqn == "System.Single" and to == MFloat) or (fqn == "System.Double" and to == MDouble) {
+            ()
+          } else {
+            fail(c, "a host result converted from " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+          }
           case _ -> fail(c, "a host result converted from " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
         }
       }
@@ -5096,10 +5429,18 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         match to {
           case MObject -> emitBoxForErased(c, from)
           case MClassRef(_, "System.Object") -> emitBoxForErased(c, from)
+          // A `Float` or `Double` passed as the host's own `Single` or `Double`: the same stack value.
+          case MValueTypeRef(_, fqn) -> if (fqn == "System.Single" and from == MFloat) or (fqn == "System.Double" and from == MDouble) {
+            ()
+          } else {
+            fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
+          }
           // A host class used as its base class or interface (`MemoryStream` as `Stream`): the checker accepted the pair, and a reference
           // needs no instruction.
           case MClassRef(_, _) -> match from {
             case MClassRef(_, _) -> ()
+            // A closed generic host class as its non-generic base (`Task<T>` as `Task`).
+            case MGenericInst(_, _, _) -> ()
             case _ -> fail(
               c,
               "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty)
@@ -5264,7 +5605,7 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
       case Some(ix) -> {
         emit(c, MLdloc(slot = ix))
         match mapGet(c.lam.cells, id.id) {
-          case Some(cls) -> emit(c, MLdfldByName(ownerFqn = cls, fieldName = "v"))
+          case Some(cls) -> emitClosureFieldLoad(c, cls, "v")
           case None -> ()
         }
       }
@@ -5297,11 +5638,14 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
           emit(c, MStloc(slot = tmp))
           emit(c, MLdloc(slot = ix))
           emit(c, MLdloc(slot = tmp))
-          emit(c, MStfldByName(ownerFqn = cls, fieldName = "v"))
+          emitClosureFieldStore(c, cls, "v")
         }
         case None -> emit(c, MStloc(slot = ix))
       }
-      case None -> fail(c, "an assignment to a local with no slot")
+      case None -> match mapGet(c.slotTys, id.id) {
+        case Some(MVoid) -> ()
+        case _ -> fail(c, "an assignment to a local with no slot")
+      }
     }
   }
 }
@@ -7231,8 +7575,17 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
       }
       match mt {
+        // A `Unit` `var` (the builder declares one for a `try` or `match` that yields `Unit`) holds no value: the initializer runs for
+        // its effects, a read of the name is nothing and an assignment stores nothing.
         case MVoid -> {
-          fail(c, "a Unit local")
+          match init {
+            case Some(i) -> {
+              requireSameTy(c, i.ty, decl.ty, "a var initializer")
+              lowerExpr(c, i)
+            }
+            case None -> ()
+          }
+          c.slotTys.add(decl.id.id, MVoid)
           return
         }
         case _ -> ()
@@ -7252,7 +7605,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
           val ix = declareVar(c, decl.id, mt)
           match mapGet(c.lam.cells, decl.id.id) {
             case Some(cls) -> {
-              emit(c, MNewobjByName(className = cls))
+              emitClosureNew(c, cls)
               emit(c, MStloc(slot = ix))
             }
             case None -> ()
@@ -8591,9 +8944,18 @@ func lowerForList(
       emit(c, MListOp(op = LoGetItem, elemTy = el))
       emit(c, MStloc(slot = ix))
     }
+    // An irrefutable tuple or record pattern: the element into a local, then the pattern's bindings.
     case _ -> {
-      fail(c, "a for loop pattern")
-      return
+      if not irrefutable(pat) {
+        fail(c, "a for loop pattern")
+        return
+      }
+      val tmp = newLocal(c, el)
+      emit(c, MLdloc(slot = listSlot))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emit(c, MStloc(slot = tmp))
+      lowerPatTest(c, pat, tmp, el, freshLabel(c))
     }
   }
   lowerExpr(c, body)
@@ -9106,7 +9468,18 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
 pub func lowerTirFunctionAs(
   env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool
 ): Result[TirBody, TirFallback] {
+  // The owner state is saved and restored, not cleared: a lowering started while another is open (a lambda body, a nested member) must
+  // leave the outer one's owners in place.
+  val savedOwners: List[Int] = newList()
+  for o in env.genericOwners {
+    savedOwners.add(o)
+  }
+  val savedArity: List[Int] = newList()
+  for a in env.genericArity {
+    savedArity.add(a)
+  }
   env.genericOwners.clear()
+  env.genericArity.clear()
   // A member of a generic type or `impl` with no type parameters of its own is written over the owner's: its receiver names them.
   if isMethod and fn.ownerParamCount > 0 and fn.typeParams.count == fn.ownerParamCount and fn.params.count > 0 {
     match fn.params[0].local.ty {
@@ -9117,12 +9490,22 @@ pub func lowerTirFunctionAs(
             case _ -> ()
           }
         }
+        if env.genericOwners.count > 0 {
+          env.genericArity.add(fn.ownerParamCount)
+        }
       }
       case _ -> ()
     }
   }
   val r = lowerTirFunctionInner(env, fn, sig, isMethod)
   env.genericOwners.clear()
+  env.genericArity.clear()
+  for o in savedOwners {
+    env.genericOwners.add(o)
+  }
+  for a in savedArity {
+    env.genericArity.add(a)
+  }
   r
 }
 
@@ -9157,7 +9540,8 @@ func lowerTirFunctionInner(
     case Some(t) -> t
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
-  if retTy != sig.ret {
+  // A reference result the AST lowering registers as `object` (a nullable `String` of an extern stub, a host `Task`) is the same reference.
+  if retTy != sig.ret and not (sig.ret == MObject and isHostReference(retTy)) {
     return Err(
       error = TirFallback(
         sym = fn.sym,
@@ -9224,6 +9608,17 @@ func lowerTirFunctionInner(
           )
         )
       }
+    } else if not byref and sig.params[if isMethod { pi - 1 } else { pi }] == MObject and narrowableErasedResult(mt) {
+      // A reference the AST lowering registers as `object` (a `List` of tuples, a closed generic class): narrowed to the TIR type in a local
+      // the body reads in place of the argument.
+      emit(c, MLdarg(slot = pi))
+      emitUnboxFromErased(c, mt)
+      val ix = newLocal(c, mt)
+      emit(c, MStloc(slot = ix))
+      c.localIx.add(p.local.id.id, ix)
+      c.slotTys.add(p.local.id.id, mt)
+      pi = pi + 1
+      continue
     } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
       return Err(
         error = TirFallback(
