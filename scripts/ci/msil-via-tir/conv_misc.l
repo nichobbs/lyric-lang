@@ -1,14 +1,11 @@
 //! conv_misc.l - the conversion methods of `Char` and `Byte` and the bitwise methods of a host enum, lowered from TIR on dotnet (docs/70
 //! phase 4c part 17, D1316): `Char.toLong`, `Char.toDouble`, `Char.toByte`, `Byte.toDouble`, `Byte.toFloat`, `Double.toByte` and
-//! `Float.toByte` (a floating-point receiver truncates to `Int` first and wraps modulo 256), `a.or(b)` and `a.shl(n)` on `BindingFlags`, and `toString` of a
-//! host value type.  `msil-via-tir-e2e.sh` runs it both ways.
+//! `Float.toByte` (a floating-point receiver truncates to `Int` first and wraps modulo 256), `a.or(b)` and `a.shl(n)` on `BindingFlags`.  `msil-via-tir-e2e.sh` runs it both ways.
 package ConvMiscViaTirMsil
 
 import Std.Core
 
 extern type Flags = "System.Reflection.BindingFlags"
-
-extern type Dow = "System.DayOfWeek"
 
 func charLong(c: in Char): Long {
   c.toLong() * 1000000000000
@@ -51,6 +48,5 @@ func main(): Int {
   println(toString(doubleByte(300.9)))
   println(toString(publicStatic() == Flags.Static.or(Flags.Public)))
   println(toString(shifted() == Flags.Public))
-  println(toString(Dow.Friday))
   0
 }

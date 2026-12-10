@@ -2861,17 +2861,6 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
     }
     case None -> ()
   }
-  // A host value type (a `Guid`, a `DateTime`, an enum) renders through `Object.ToString()` of its box.
-  match msilTyOf(c.env, v.ty) {
-    // A `DateTime` renders as the ISO-8601 round-trip form (`ToString("o")`, #2184), which the AST lowering has a path of its own for.
-    case Some(MValueTypeRef(code, fqn)) -> if fqn != "System.DateTime" {
-      lowerExpr(c, v)
-      emitBoxForErased(c, MValueTypeRef(typeRefCode = code, clrFqn = fqn))
-      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
-      return
-    }
-    case _ -> ()
-  }
   val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
   lowerExpr(c, v)
   match k {
