@@ -822,6 +822,10 @@ pub union MInsn {
   // stdlib union case classes (e.g. `Option_Some<Keyword>`) where the type arg
   // is a TypeDef that isn't in the table during codegen Phase 3.
   case MCastclassGeneric(className: String, typeArgs: List[MsilType])
+  // `box !n` / `unbox.any !n` for the type parameter `n` of the enclosing generic class: the TypeSpec of the bare VAR is built at
+  // lowering time, so the TIR lowering (which holds no token for it) can pass a `T` value through an erased `object` slot (D1314).
+  case MBoxTypeVar(index: Int)
+  case MUnboxAnyTypeVar(index: Int)
   // ldfld on a field of a generic type instantiation.  TypeSpec, TypeSpec-
   // parented MemberRef, AND the FIELD signature blob itself are all built at
   // lowering time (Phase 5) so all TypeDefs are available.  `fieldMsilType`
@@ -2707,6 +2711,18 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
         }
       }
       emitIsinst(mb, tok)
+    }
+    case MBoxTypeVar(idx) -> {
+      val w = bufNew()
+      bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
+      bufU1(w, idx)
+      emitBox(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_box_if_needed_var_" + toString(idx), bufToList(w)))
+    }
+    case MUnboxAnyTypeVar(idx) -> {
+      val w = bufNew()
+      bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
+      bufU1(w, idx)
+      emitUnbox_Any(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_cast_obj_var_" + toString(idx), bufToList(w)))
     }
     case MCastclassGeneric(name, typeArgs) -> {
       // Build a closed GENERICINST TypeSpec and emit `castclass TypeSpec`.
@@ -6610,4 +6626,8 @@ pub record HostCallPlan {
   coercions: List[List[MInsn]]
   tail: List[MInsn]
   ret: MsilType
+  /// For a `Char` result planned with no function context: the `OverflowException(string)` constructor and the user-string token of the
+  /// message the surrogate guard throws with (0 when the plan needs no guard); the lowering that owns the labels emits the guard.
+  charGuardCtor: Int = 0
+  charGuardMsg: Int = 0
 }
