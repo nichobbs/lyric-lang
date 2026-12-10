@@ -8316,8 +8316,27 @@ func buildLambda(
   env.lambdas.removeAt(env.lambdas.count - 1)
   popScope(env)
   val b = match built { case Some(x) -> x; case None -> return None }
-  val conv = match coerceBranch(env, b, ls.ret) { case Some(c) -> c; case None -> return None }
+  // A lambda's result is not range-checked (the AST path checks bindings, arguments and returns of declared functions, not what a lambda
+  // yields): the checker gives the inferred result of `{ k: Int range 0 ..= 3 -> k * 2 }` the range type of `k`, and the body is the
+  // underlying `Int`, which a `CvRangeCheck` would panic on (D1285).
+  val conv = if isRefinedTy(ls.ret) and tyEq(b.ty, underlyingOfRefined(ls.ret)) {
+    retypeResult(b, ls.ret)
+  } else {
+    match coerceBranch(env, b, ls.ret) { case Some(c) -> c; case None -> return None }
+  }
   Some(value = mkExpr(e, ty, XLambda(params = decls, captures = frame.caps, body = conv)))
+}
+
+/// `b` read as of type `ty`, a representation-equal range type of its own type, with no check: a block and its tail are retyped so the
+/// verifier finds them of one type.
+func retypeResult(b: in TExpr, ty: in Ty): TExpr {
+  match b.kind {
+    case XBlock(stmts, tail) -> match tail {
+      case Some(t) -> b.copy(ty = ty, kind = XBlock(stmts = stmts, tail = Some(value = retypeResult(t, ty))))
+      case None -> b.copy(ty = ty)
+    }
+    case _ -> b.copy(ty = ty)
+  }
 }
 
 record LambdaSig {
