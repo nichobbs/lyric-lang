@@ -365,7 +365,7 @@ check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nex
 check_fixture impl_union "4 of 4" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
 # generic interface for a generic record and a generic union; the AST monomorphiser's copy of `readAny` stays on the AST path.
-check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\nexit 0\n' 'no TIR body'
+check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\nexit 0\n' 'no TIR body' 'a lambda in a member of a generic type'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).

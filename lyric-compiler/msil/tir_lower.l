@@ -4541,6 +4541,12 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
 /// enclosing function holds as well.  The delegate is built over the closure instance: `newobj` the class, store each
 /// capture, `ldftn Invoke`, `newobj` the `Func` or `Action`.
 func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
+  // The closure and cell classes are not generic, so they cannot hold a value of the type parameter of the class the member belongs to
+  // (the AST lowering hosts such a lambda in a closure class generic over the same parameters, #8284).
+  if c.env.genericOwners.count > 0 {
+    fail(c, "a lambda in a member of a generic type")
+    return
+  }
   val fnRet = match e.ty {
     case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
     case _ -> {

@@ -16,6 +16,11 @@ ref record Box[T] {
 
   func peek(self: in Box[T]): T = self.v
 
+  func again(self: in Box[T]): T {
+    val same = { x: T -> x }
+    same(self.v)
+  }
+
   func swap(self: in Box[T], x: in T): T {
     val prev = self.v
     self.v = x
@@ -56,5 +61,6 @@ func main(): Int {
   val w: Wrap[Int] = Two(a = 8, b = 9)
   val rw: Int = readAny(w)
   println(toString(rw))
+  println(toString(i.again()))
   0
 }

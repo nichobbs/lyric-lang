@@ -9,3 +9,7 @@ The callee table of the typed-IR lowering listed the members of `impl` blocks on
 ## Verification
 
 `scripts/ci/msil-via-tir/impl_union.l` (4 of 4 functions from TIR, identical output on both builds); `generic_interface_self_test.l` (a union with a default method) lowers more of its functions.
+
+## Correction to D1312
+
+D1312's members lowered a lambda in their body into the typed-IR lowering's closure and cell classes, which are not generic and so cannot hold a value of the class's type parameter (`generic_closure_self_test.l` caught it: invalid program, illegal field type). A lambda in a member of a generic type now makes the member a counted fallback (`a lambda in a member of a generic type`); the AST lowering hosts it in a closure class generic over the same parameters (#8284). `generic_members.l` pins the fallback (`Box.again`).
