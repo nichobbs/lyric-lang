@@ -954,7 +954,7 @@ pub record CodegenCtx {
   tirUnionIndexSize: List[Int] = newList()
   /// The `async` functions whose state machine the TIR lowering took, as `<pkg>.<name>/<arity>` (D1298): the lambdas lifted out of
   /// one are built from TIR as closure classes of their own, so the lifted `__lambda_N` bodies stand as stubs.
-  tirAsyncTaken: List[String] = newList()
+  tirAsyncTaken: Map[String, Bool] = newMap()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -20135,6 +20135,14 @@ func actionTypeOfArityMsil(arity: in Int): MsilType {
   MGenericInstByName(headFqn = "System.Action`" + toString(arity), typeArgs = targs)
 }
 
+/// Records that the TIR lowering took the async function `key` (`<package>.<name>/<arity>`): a map, not a list, so the test of a lifted
+/// lambda's owner is a lookup.
+func markAsyncTakenMsil(cctx: in CodegenCtx, key: in String): Unit {
+  if not cctx.tirAsyncTaken.containsKey(key) {
+    cctx.tirAsyncTaken.add(key, true)
+  }
+}
+
 // Push `p + offset` as a `native int` for `nativeLoadByte`/`nativeStoreByte`.
 func nativeByteAddressMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn], args: in List[CallArg]): Unit {
   lowerExprMsil(cctx, fctx, insns, callArgExpr(args[0]))
@@ -35192,12 +35200,12 @@ func tirTryAsyncMsil(
               None
             } else {
               TirLower.tirCountAsyncLowered(unit, decl.name)
-              cctx.tirAsyncTaken.add(predKey)
+              markAsyncTakenMsil(cctx, predKey)
               Some(value = body)
             }
             case None -> {
               TirLower.tirCountAsyncLowered(unit, decl.name)
-              cctx.tirAsyncTaken.add(predKey)
+              markAsyncTakenMsil(cctx, predKey)
               Some(value = body)
             }
           }
@@ -35996,7 +36004,7 @@ func tirTryGeneratorMsil(
             None
           } else {
             TirLower.tirCountAsyncLowered(unit, decl.name)
-            cctx.tirAsyncTaken.add(pkgName + "." + decl.name + "/" + toString(decl.params.count))
+            markAsyncTakenMsil(cctx, pkgName + "." + decl.name + "/" + toString(decl.params.count))
             Some(value = body)
           }
         }
@@ -39677,7 +39685,7 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
   // lambda's captures, which this body would need.  The method stays, as the rows `addPackageTokens` predicted need it.
   if String.startsWith(decl.name, "__lambda_") {
     val owner = lambdaOwnerOfMsil(decl.annotations)
-    if owner.length > 0 and cctx.tirAsyncTaken.contains(pkgName + "." + owner) {
+    if owner.length > 0 and cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) {
       val stub: List[MInsn] = newList()
       stub.add(MRet)
       return MFunc(

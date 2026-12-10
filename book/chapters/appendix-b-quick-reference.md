@@ -1124,7 +1124,11 @@ lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the fu
                                        # LYRIC_MSIL_TIR_CENSUS_FILE=<path> writes that report (with the
                                        # per-function lines) to <path>.<millis>-<nanos>.<tag> instead of
                                        # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
-                                       # the files of every build a job ran (D1165)
+                                       # the files of every build a job ran (D1165);
+                                       # LYRIC_MSIL_TIR_STRICT makes a function the typed IR refuses the error
+                                       # I0004 instead of an AST fallback: on by default for the toolchain's own
+                                       # packages (Std.*, Lyric.*, Msil.*, Jvm.*, D1317), =1 for every package,
+                                       # =0 off
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
                                        # module-level val (docs/60). Repeatable. Substituted before
                                        # type-check as a String literal (no source re-parse). An

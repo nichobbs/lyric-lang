@@ -216,6 +216,27 @@ grep -q "I0004" "$work/strict_bad.err" && grep -q "copiedCount" "$work/strict_ba
   exit 1
 }
 echo "strict: builds a fully lowered program and refuses a fallback with I0004"
+# Strict mode is on by default for the toolchain's own packages (D1317): the same program under a `Lyric.` package name is refused, builds with
+# `LYRIC_MSIL_TIR_STRICT=0`, and builds under a package of its own as before.
+sed 's/^package FallbacksViaTirMsil/package Lyric.StrictDefaultFixture/' scripts/ci/msil-via-tir/fallbacks.l > "$work/strict_default.l"
+if "$lyric_bin" build --target dotnet "$work/strict_default.l" -o "$work/strict_default.dll" > /dev/null 2> "$work/strict_default.err"; then
+  echo "::error::a toolchain package with a fallback built without LYRIC_MSIL_TIR_STRICT=0"
+  exit 1
+fi
+grep -q "I0004" "$work/strict_default.err" && grep -q "copiedCount" "$work/strict_default.err" || {
+  cat "$work/strict_default.err"
+  echo "::error::strict mode by default did not report I0004 for copiedCount"
+  exit 1
+}
+LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet "$work/strict_default.l" -o "$work/strict_default_off.dll" > /dev/null 2>&1 || {
+  echo "::error::LYRIC_MSIL_TIR_STRICT=0 did not turn strict mode off"
+  exit 1
+}
+"$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/fallbacks.l -o "$work/strict_other.dll" > /dev/null 2>&1 || {
+  echo "::error::a program outside the toolchain's packages was refused by default"
+  exit 1
+}
+echo "strict by default: refuses a fallback in a toolchain package, off with LYRIC_MSIL_TIR_STRICT=0, not applied to other packages"
 # An or-pattern whose alternatives bind a name lowers from TIR: the alternatives store into the same locals (D1276).
 check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
