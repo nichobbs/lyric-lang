@@ -509,6 +509,10 @@ case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *)
 [ "$rp_ast" = "$rp_tir" ] || { echo "::error::the range panics differ: AST '$rp_ast' vs TIR '$rp_tir'"; exit 1; }
 echo "rangeopspanic: the range violation panics alike"
 
+# A host method answering a primitive for a box-class extern type (D1324), a `Unit` record field (D1325), an `inout` parameter read by a lambda (D1326).
+check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
+check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
+check_fixture captureinout "3 of 3" 'run=15\n'
 # Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then

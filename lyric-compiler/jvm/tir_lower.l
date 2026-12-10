@@ -6792,11 +6792,29 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         return
       }
     }
-    if c.refParams.containsKey(id.id) {
-      fail(c, "a captured out or inout parameter")
-      return
-    }
     val fname = "c" + toString(id.id)
+    // An `out` or `inout` parameter captured by value is the value the place holds when the closure is created (`emitLocalValue` reads it
+    // through the reference); the closure holds a copy of it, as for any local.  Capturing the place itself stays on the AST path.
+    match mapGet(c.refParams, id.id) {
+      case Some(elem) -> {
+        match cap.mode {
+          case CmByValue -> {
+            fields.add(LClosureCapture(captureName = fname, captureType = elem))
+            ctorPs.add(elem)
+            emitLocalValue(c, id)
+            emit(bodyCtx, LAload(slot = 0))
+            emit(bodyCtx, LGetfield(owner = cls, name = fname, t = elem))
+            declareLocal(bodyCtx, id, elem)
+            continue
+          }
+          case CmByRef -> {
+            fail(c, "a captured out or inout parameter")
+            return
+          }
+        }
+      }
+      case None -> ()
+    }
     match cap.mode {
       case CmByRef -> {
         if not c.cells.containsKey(id.id) {
@@ -7089,6 +7107,12 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       case Some(want) -> if typeDescriptor(want) != typeDescriptor(hm.ret) {
         match (want, hm.ret) {
           case (JRef(_), JRef(_)) -> ()
+          // An extern type bound to a box class (`java.lang.Float`) is the type of a host method that answers the primitive: the result is
+          // boxed, as the AST path's upcast does (D359).
+          case (JRef(_), _) -> match boxOf(hm.ret) {
+            case Some(b) -> emit(c, b)
+            case None -> fail(c, "a host call whose result is not the Lyric type's representation")
+          }
           case _ -> fail(c, "a host call whose result is not the Lyric type's representation")
         }
       }
@@ -7858,15 +7882,9 @@ func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in 
   match exprJvmTy(c, value) {
     case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
     case Some(vt) -> {
-      match vt {
-        case JVoid -> {
-          fail(c, "a Unit field")
-          return
-        }
-        case _ -> ()
-      }
       lowerExpr(c, value)
-      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it.
+      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it, and the one `Unit` value is a `null`
+      // there (`adaptTo`, D271).
       match (boxOf(vt), isObjectJvm(slotTy)) {
         case (Some(bx), true) -> emit(c, bx)
         case _ -> adaptTo(c, vt, slotTy, "a field value")
