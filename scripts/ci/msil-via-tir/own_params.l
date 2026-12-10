@@ -21,7 +21,7 @@ func main(): Int {
   val d = c.mapTo({ s: String -> s.length })
   println(toString(d.v))
   println(b.pairWith("k"))
-  println(c.pairWith(true))
+  println(c.pairWith(7))
   println(c.pairWith(3))
   0
 }

@@ -798,7 +798,8 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
 /// on, `d` has type parameters of its own beside its owner's, and every argument is closed.
 func instancesOwnParams(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Bool {
   c.ownParamInstances and d.typeParams.count > d.ownerParamCount and d.typeParams.count == args.count and
-    (d.ownerParamCount > 0 or isMemberFn(c, d)) and not anyParam(args)
+    (d.ownerParamCount > 0 or isMemberFn(c, d)) and
+    not anyParam(args)
 }
 
 /// The instance a call of `sym` at `args` names, or `None` when the call stays as written: no type
