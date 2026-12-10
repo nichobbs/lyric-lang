@@ -5283,3 +5283,47 @@ test "a value-generic array declared without an initializer is filled with its z
     case None -> assertTrue(false, "the body builds")
   }
 }
+
+func hasRangeCheck(e: in TExpr): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { x: TExpr -> None },
+    { x: TExpr -> match x.kind { case XConvert(CvRangeCheck, _) -> { found.add(true); x }; case _ -> x } }
+  )
+  walkExpr(w, e)
+  found.count > 0
+}
+
+test "the inferred result of a lambda over a range-typed parameter is not range-checked (D1285)" {
+  val c = censusOf(
+    "package App\nfunc f(): Int {\n  val g = { k: Int range 0 ..= 3 -> k * 2 }\n  val n: Int range 0 ..= 3 = 2\n  g(n)\n}\n"
+  )
+  assertEqualInt(c.built, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  var lambdaChecked = false
+  var lambdas = 0
+  val w = newWalker(
+    { x: TExpr ->
+      match x.kind {
+        case XLambda(_, _, body) -> {
+          lambdas = lambdas + 1
+          if hasRangeCheck(body) {
+            lambdaChecked = true
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { x: TExpr -> x }
+  )
+  match c.pkg.funcs[0].body {
+    case Some(b) -> {
+      walkExpr(w, b)
+    }
+    case None -> assertTrue(false, "a body")
+  }
+  assertEqualInt(lambdas, 1, "one lambda")
+  assertTrue(not lambdaChecked, "the lambda's result carries no range check")
+}
