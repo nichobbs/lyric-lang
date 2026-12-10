@@ -473,7 +473,7 @@ func isToolchainPackage(pkg: in String): Bool {
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
 /// host-kernel shapes of the standard library that name a host type the MSIL lowering has no type for (docs/66, docs/50): extern stubs over
 /// `ValueTask`, bracket-suffixed extern aliases and host arrays, a lambda for a typed host delegate, a slice of host classes, a `Func` the host
-/// types by its own parameters, a C callback userdata slot, `==` on a host `List`, and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
+/// types by its own parameters, a C callback userdata slot, and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or Str.startsWith(reason, "an extern stub") or
     Str.startsWith(reason, "a lambda of type func(extern") or
@@ -481,7 +481,6 @@ pub func strictTolerated(reason: in String): Bool {
     Str.startsWith(reason, "a call result of type slice[extern") or
     Str.startsWith(reason, "an argument whose type GN") or
     Str.startsWith(reason, "a conversion: another kind of func(") or
-    Str.startsWith(reason, "an operator on extern System.Collections.Generic.List") or
     Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
 }
 
@@ -2632,6 +2631,24 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       case _ -> ()
     }
   }
+  // `==` and `!=` on two `List`s of scalars, strings or unions compare element by element (D172's relation).
+  match msilTyOf(c.env, vals[0].ty) {
+    case Some(MConcreteList(el)) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+      if listElemEqualable(c.env, listElemTyOf(vals[0].ty), el) {
+        lowerExpr(c, vals[0])
+        lowerExprAhead(c, vals[1], 1)
+        lowerListEq(c, el)
+        if op == IoNeq {
+          emit(c, MLdcI4(v = 1))
+          emit(c, MXor)
+        }
+      } else {
+        fail(c, "an operator on a List of " + msilTypeKey(el))
+      }
+      return
+    }
+    case _ -> ()
+  }
   // `==` and `!=` on values of the type parameter of the enclosing generic type are `Object.Equals` over the two boxed values (a real box for a
   // value-type instantiation, a no-op for a reference type), as the AST lowering compares them.
   match msilTyOf(c.env, vals[0].ty) {
@@ -4688,6 +4705,82 @@ func isObjectTy(t: in MsilType): Bool {
     case MClassRef(_, "System.Object") -> true
     case _ -> false
   }
+}
+
+/// The element type of a `List` type, or `Unit` for any other.
+func listElemTyOf(t: in Ty): Ty {
+  match t {
+    case TExtern(host) -> if host.args.count == 1 { host.args[0] } else { tyUnit() }
+    case _ -> tyUnit()
+  }
+}
+
+/// Whether a `List` of `el` (MSIL type) / `elTy` (TIR type) compares by element through `Object.Equals` of the boxed elements: scalars (not
+/// floating point, whose `Equals` differs from `==` at `NaN`), strings and the unions of the unit or of another package, whose case classes
+/// override `Equals` structurally (D1136).
+func listElemEqualable(env: in TirLowerEnv, elTy: in Ty, el: in MsilType): Bool {
+  match el {
+    case MInt -> true
+    case MLong -> true
+    case MBool -> true
+    case MChar -> true
+    case MByte -> true
+    case MString -> true
+    case MClass(_) -> match elTy {
+      case TNamed(sym, targs) -> targs.count == 0 and isSome(unionClassOf(env, sym.id))
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// `a == b` on two `List`s of `el` on the stack: the same count and, element by element, `Object.Equals` of the boxed elements.
+func lowerListEq(c: in LCtx, el: in MsilType): Unit {
+  val lt = MConcreteList(elemTy = el)
+  val lb = newLocal(c, lt)
+  val la = newLocal(c, lt)
+  val idx = newLocal(c, MInt)
+  val n = newLocal(c, MInt)
+  val head = freshLabel(c)
+  val done = freshLabel(c)
+  val fail = freshLabel(c)
+  val over = freshLabel(c)
+  emit(c, MStloc(slot = lb))
+  emit(c, MStloc(slot = la))
+  emit(c, MLdloc(slot = la))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MStloc(slot = n))
+  emit(c, MLdloc(slot = n))
+  emit(c, MLdloc(slot = lb))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MBrNe(label = fail))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = idx))
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdloc(slot = n))
+  emit(c, MBrGe(label = done))
+  emit(c, MLdloc(slot = la))
+  emit(c, MLdloc(slot = idx))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  emitBoxForErased(c, el)
+  emit(c, MLdloc(slot = lb))
+  emit(c, MLdloc(slot = idx))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  emitBoxForErased(c, el)
+  emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+  emit(c, MBrFalse(label = fail))
+  emit(c, MLdloc(slot = idx))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = idx))
+  emit(c, MBr(label = head))
+  emit(c, MLabel(id = done))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MBr(label = over))
+  emit(c, MLabel(id = fail))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MLabel(id = over))
 }
 
 /// Whether the MSIL type `t` is a reference the host hands back (a class, a closed generic class, a string, an array), which widens to
