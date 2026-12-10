@@ -11,6 +11,7 @@
          script, workflow or Makefile names the framework. -->
     <PinnedDotnetVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../global.json')), '"version"\s*:\s*"(\d+\.\d+)').Groups.get_Item(1).Value)</PinnedDotnetVersion>
     <TargetFramework>net$(PinnedDotnetVersion)</TargetFramework>
+    <SystemTextJsonVersion>11.0.1</SystemTextJsonVersion>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AssemblyName>lyric</AssemblyName>
     <RootNamespace>Lyric.Cli.Aot</RootNamespace>
@@ -71,7 +72,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.Text.Json" Version="$(PinnedDotnetVersion).0" />
+    <!-- System.Text.Json is a servicing package that ships patches
+         independently of the SDK, so its version is NOT "<major>.<minor>.0"
+         derived from global.json: 11.0.0 became GHSA-jhxf-6qff-p2jg (NU1903,
+         an error here) and 11.0.1 is the first patched release.  Raise
+         SystemTextJsonVersion when an advisory names a newer patch; it must
+         stay within the pinned major (scripts/ci/check-dotnet-version.sh). -->
+    <PackageReference Include="System.Text.Json" Version="$(SystemTextJsonVersion)" />
     <!-- Explicit ILCompiler reference.  The version MUST equal the
          ILCompiler the pinned SDK ships with: an SDK's Native AOT publish
          targets only produce the PrivateSdkAssemblies item group for their
