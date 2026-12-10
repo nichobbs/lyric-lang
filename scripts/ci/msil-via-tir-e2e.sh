@@ -245,7 +245,7 @@ check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0
 check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
 check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
-check_fixture hostcalls "9 of 9" '9\n5\nabcd\n5\nc.txt\n2\n0\nQ\nexit 0\n'
+check_fixture hostcalls "13 of 13" '9\n5\nabcd\n5\nc.txt\n2\n0\nQ\nunset\n1069547520\n1.5\n0\nexit 0\n'
 # reads of static host constants and fields (D1140).
 check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
 # await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
@@ -278,7 +278,7 @@ check_fixture slicepending "4 of 4" '326\n1013\n26\nexit 0\n'
 # the `Unit` payload of a generic case bound by a pattern (D1161).
 check_fixture unitpayload "4 of 4" 'ok\nbad!\nexit 0\n'
 # `NativePtr[T]` is a `native int` (D1162).
-check_fixture nativeptr "5 of 5" 'true\nexit 0\n'
+check_fixture nativeptr "6 of 6" 'true\ntrue\nexit 0\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'
@@ -367,6 +367,10 @@ check_fixture impl_union "4 of 4" '3\n16\n32\nexit 0\n'
 # generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
 # generic over the type's parameters; the AST monomorphiser's copy of `readAny` stays on the AST path.
 check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\nexit 0\n' 'no TIR body'
+# A `List` of tuples as a parameter and a result, which the AST lowering registers as `object` (D1315, #9738).
+check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
+# A `var` of type `Unit` (D1315).
+check_fixture unit_vars "3 of 3" '1\n-1\n10\n3\nexit 0\n'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).

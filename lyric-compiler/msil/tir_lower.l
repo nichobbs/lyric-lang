@@ -137,6 +137,8 @@ pub record TirTokens {
   /// The TypeRefs of `System.UInt32` and `System.UInt64`, which an unsigned value is boxed as to render it (`toString`, `println`).
   boxUInt: Int = 0
   boxULong: Int = 0
+  /// The TypeRef of `System.IntPtr`, which a `NativePtr[T]` (a `native int`) is boxed as through the erased delegate ABI.
+  boxNativeInt: Int = 0
 }
 
 /// A distinct or range subtype as the code generator laid it out (`lowerMDistinctType`): a sealed class wrapping one `value`
@@ -3358,6 +3360,20 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     emit(c, MConvI)
     return
   }
+  // The byte at `p + offset` and its store, through a `native int` address (D161; `ldind.u1` keeps a `Byte` unsigned).
+  if (name == "nativeLoadByte" and vals.count == 2) or (name == "nativeStoreByte" and vals.count == 3) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MConvI)
+    emit(c, MAdd)
+    if name == "nativeLoadByte" {
+      emit(c, MLdind(ty = MByte))
+    } else {
+      lowerExprAhead(c, vals[2], 1)
+      emit(c, MStind(ty = MByte))
+    }
+    return
+  }
   // `default()`: the zero value of the node's type, a number or `null` (the AST lowering's, D1121).
   if name == "default" and vals.count == 0 {
     match msilTyOf(c.env, resTy) {
@@ -3996,7 +4012,10 @@ func lowerTryGetValue(c: in LCtx, args: in List[TArg]): Bool {
 /// `key` names one, whether or not it lowered.
 func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[TArg]): Bool {
   // The key carries the parameter types of the overload: `Std.Core::isSome(Option[T])`.
-  val key = match Str.indexOf(fullKey, "(") { case Some(i) -> Str.substring(fullKey, 0, i); case None -> fullKey }
+  val headKey = match Str.indexOf(fullKey, "(") { case Some(i) -> Str.substring(fullKey, 0, i); case None -> fullKey }
+  // An instance of the generic (`Std.Collections::mapGet[Int,Bool]`, made by `Tir.Mono` where the standard library is part of the
+  // build) is the same operation at its closed types.
+  val key = match Str.indexOf(headKey, "[") { case Some(i) -> Str.substring(headKey, 0, i); case None -> headKey }
   if key == "Std.CollectionsHost::tryGetValue" and args.count == 3 {
     return lowerTryGetValue(c, args)
   }
@@ -4207,7 +4226,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           case None -> ()
         }
       }
-      if typeArgs.count > 0 and lowerStdGeneric(c, e, keyOfSym(c, sym), args) {
+      if (typeArgs.count > 0 or Str.contains(keyHead(keyOfSym(c, sym)), "[")) and lowerStdGeneric(c, e, keyOfSym(c, sym), args) {
         return
       }
       if typeArgs.count > 0 {
@@ -4385,6 +4404,14 @@ func lowerGenericDirectCall(
   }
 }
 
+/// The key of a function without its parameter list: `Pkg::name[Targs]` of `Pkg::name[Targs](Params)`.
+func keyHead(key: in String): String {
+  match Str.indexOf(key, "(") {
+    case Some(i) -> Str.substring(key, 0, i)
+    case None -> key
+  }
+}
+
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
@@ -4416,7 +4443,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
           fail(c, "a Unit argument of a host call")
           return
         }
-        case Some(t) -> tys.add(t)
+        case Some(t) -> tys.add(hostPrimitive(t))
         case None -> {
           fail(c, "a host call argument of type " + showTy(c, v.ty))
           return
@@ -4460,7 +4487,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
   match msilTyOf(c.env, e.ty) {
     // A reference the host returns where the AST lowering's signature says `object` (a `Task[T]`, whose MSIL type is erased) is the same
     // reference: no conversion is needed to widen it.
-    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) {
+    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) {
       fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(rt))
       return
     }
@@ -4517,6 +4544,25 @@ func emitSurrogateGuard(c: in LCtx, ctor: in Int, msgTok: in Int): Unit {
   emit(c, MLabel(id = ok))
 }
 
+/// The primitive a host alias of one stands for: an argument the checker typed `extern System.Single` is the `Float` it converts from, and the
+/// resolver scores overloads by primitives (the AST lowering passes the `Float` itself).
+func hostPrimitive(t: in MsilType): MsilType {
+  match t {
+    case MValueTypeRef(_, "System.Single") -> MFloat
+    case MValueTypeRef(_, "System.Double") -> MDouble
+    case _ -> t
+  }
+}
+
+/// Whether `t` is the root type `object`, written as the language's own or as the host's `System.Object`.
+func isObjectTy(t: in MsilType): Bool {
+  match t {
+    case MObject -> true
+    case MClassRef(_, "System.Object") -> true
+    case _ -> false
+  }
+}
+
 /// Whether the MSIL type `t` is a reference the host hands back (a class, a closed generic class, a string, an array), which widens to
 /// `object` without a conversion.
 func isHostReference(t: in MsilType): Bool {
@@ -4527,6 +4573,8 @@ func isHostReference(t: in MsilType): Bool {
     case MGenericInstByName(_, _) -> true
     case MClass(_) -> true
     case MArray(_) -> true
+    case MConcreteList(_) -> true
+    case MConcreteMap(_, _) -> true
     case _ -> false
   }
 }
@@ -4585,6 +4633,9 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     // The parameter of the generic type the member belongs to: a real box when it is instantiated with a value type, a no-op for a
     // reference type (the AST lowering's `boxIfNeededMsil`).
     case MTypeVar(i) -> emit(c, MBoxTypeVar(index = i))
+    // A host struct or enum is boxed with its own TypeRef.
+    case MValueTypeRef(code, _) -> emit(c, MBox(typeToken = 0x01000000 + code / 4))
+    case MNativeInt -> emit(c, MBox(typeToken = c.env.tokens.boxNativeInt))
     case _ -> fail(c, "a function argument of type " + msilTypeKey(t))
   }
 }
@@ -4633,6 +4684,8 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MConcreteMap(k, v) -> emit(c, MDictOp(op = DoCastclass, keyTy = k, valTy = v))
     case MClassRef(code, fqn) -> if fqn != "System.Object" { emit(c, MCastclass(typeToken = 0x01000000 + code / 4)) }
     case MTypeVar(i) -> emit(c, MUnboxAnyTypeVar(index = i))
+    case MValueTypeRef(code, _) -> emit(c, MUnboxAny(typeToken = 0x01000000 + code / 4))
+    case MNativeInt -> emit(c, MUnboxAny(typeToken = c.env.tokens.boxNativeInt))
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
     // coercions read: it is not cast to `T[]` here.
     // A slice of scalars or strings is a genuine array; any other element is the `List`-backed form (D1133) the AST lowering's own
@@ -5297,6 +5350,15 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         match from {
           case MObject -> emitUnboxFromErased(c, to)
           case MClassRef(_, "System.Object") -> emitUnboxFromErased(c, to)
+          // A host enum is its underlying integer on the evaluation stack: `Int` takes it with a `conv.i4` (the AST lowering's
+          // `widenNarrowPrimResult`), and the host's own `Single` and `Double` are the `Float` and `Double` they are.
+          case MValueTypeRef(_, fqn) -> if to == MInt {
+            emit(c, MConvI4)
+          } else if (fqn == "System.Single" and to == MFloat) or (fqn == "System.Double" and to == MDouble) {
+            ()
+          } else {
+            fail(c, "a host result converted from " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
+          }
           case _ -> fail(c, "a host result converted from " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
         }
       }
@@ -5323,10 +5385,18 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         match to {
           case MObject -> emitBoxForErased(c, from)
           case MClassRef(_, "System.Object") -> emitBoxForErased(c, from)
+          // A `Float` or `Double` passed as the host's own `Single` or `Double`: the same stack value.
+          case MValueTypeRef(_, fqn) -> if (fqn == "System.Single" and from == MFloat) or (fqn == "System.Double" and from == MDouble) {
+            ()
+          } else {
+            fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
+          }
           // A host class used as its base class or interface (`MemoryStream` as `Stream`): the checker accepted the pair, and a reference
           // needs no instruction.
           case MClassRef(_, _) -> match from {
             case MClassRef(_, _) -> ()
+            // A closed generic host class as its non-generic base (`Task<T>` as `Task`).
+            case MGenericInst(_, _, _) -> ()
             case _ -> fail(
               c,
               "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty)
@@ -5528,7 +5598,10 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
         }
         case None -> emit(c, MStloc(slot = ix))
       }
-      case None -> fail(c, "an assignment to a local with no slot")
+      case None -> match mapGet(c.slotTys, id.id) {
+        case Some(MVoid) -> ()
+        case _ -> fail(c, "an assignment to a local with no slot")
+      }
     }
   }
 }
@@ -7458,8 +7531,17 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
       }
       match mt {
+        // A `Unit` `var` (the builder declares one for a `try` or `match` that yields `Unit`) holds no value: the initializer runs for
+        // its effects, a read of the name is nothing and an assignment stores nothing.
         case MVoid -> {
-          fail(c, "a Unit local")
+          match init {
+            case Some(i) -> {
+              requireSameTy(c, i.ty, decl.ty, "a var initializer")
+              lowerExpr(c, i)
+            }
+            case None -> ()
+          }
+          c.slotTys.add(decl.id.id, MVoid)
           return
         }
         case _ -> ()
@@ -8818,9 +8900,18 @@ func lowerForList(
       emit(c, MListOp(op = LoGetItem, elemTy = el))
       emit(c, MStloc(slot = ix))
     }
+    // An irrefutable tuple or record pattern: the element into a local, then the pattern's bindings.
     case _ -> {
-      fail(c, "a for loop pattern")
-      return
+      if not irrefutable(pat) {
+        fail(c, "a for loop pattern")
+        return
+      }
+      val tmp = newLocal(c, el)
+      emit(c, MLdloc(slot = listSlot))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emit(c, MStloc(slot = tmp))
+      lowerPatTest(c, pat, tmp, el, freshLabel(c))
     }
   }
   lowerExpr(c, body)
@@ -9405,7 +9496,8 @@ func lowerTirFunctionInner(
     case Some(t) -> t
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
-  if retTy != sig.ret {
+  // A reference result the AST lowering registers as `object` (a nullable `String` of an extern stub, a host `Task`) is the same reference.
+  if retTy != sig.ret and not (sig.ret == MObject and isHostReference(retTy)) {
     return Err(
       error = TirFallback(
         sym = fn.sym,
@@ -9472,6 +9564,17 @@ func lowerTirFunctionInner(
           )
         )
       }
+    } else if not byref and sig.params[if isMethod { pi - 1 } else { pi }] == MObject and narrowableErasedResult(mt) {
+      // A reference the AST lowering registers as `object` (a `List` of tuples, a closed generic class): narrowed to the TIR type in a local
+      // the body reads in place of the argument.
+      emit(c, MLdarg(slot = pi))
+      emitUnboxFromErased(c, mt)
+      val ix = newLocal(c, mt)
+      emit(c, MStloc(slot = ix))
+      c.localIx.add(p.local.id.id, ix)
+      c.slotTys.add(p.local.id.id, mt)
+      pi = pi + 1
+      continue
     } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
       return Err(
         error = TirFallback(
