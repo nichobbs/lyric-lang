@@ -66,7 +66,7 @@ test "a floating range compares and renders by its floating bounds (D1327)" {
   assertTrue(tyEq(a, b), "same floating bounds")
   assertFalse(tyEq(a, c), "different upper bound")
   assertFalse(tyEq(a, open), "an unbounded range is another type")
-  assertEq(renderTy(a), "Double range 0.0 ..= 1.0", "rendered")
+  assertEqual(renderTy(a), "Double range 0.0 ..= 1.0", "rendered")
 }
 
 test "function types compare modes, results and asyncness" {

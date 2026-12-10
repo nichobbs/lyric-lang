@@ -344,10 +344,25 @@ func renderTyList(xs: in List[Ty]): String {
   s
 }
 
+/// A floating bound as the source spells it: `toString` prints `0` for `0.0`, a range type's text keeps the `.0` (`Double range 0.0 ..= 1.0`).
+pub func renderFloatBound(v: in Double): String {
+  val s = toString(v)
+  var plain = true
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if ch == '.' or ch == 'E' or ch == 'e' or ch == 'N' or ch == 'I' {
+      plain = false
+    }
+    i = i + 1
+  }
+  if plain { s + ".0" } else { s }
+}
+
 func renderOptDouble(o: in Option[Double], dflt: in String): String {
   match o {
     case None -> dflt
-    case Some(v) -> toString(v)
+    case Some(v) -> renderFloatBound(v)
   }
 }
 

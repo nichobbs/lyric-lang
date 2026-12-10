@@ -5390,9 +5390,9 @@ test "a range over Double carries floating bounds, a negated and an open end amo
     case Some(b) -> {
       val tys = rangeCheckTypes(b)
       assertEqualInt(tys.count, 3, "one check per binding")
-      assertEq(tys[0], "Double range 0.0 ..= 1.0", "closed")
-      assertEq(tys[1], "Double range -1.5 .. 2.5", "negated lower bound, half-open")
-      assertEq(tys[2], "Double range 0.5 ..= MAX", "open upper end")
+      assertEqual(tys[0], "Double range 0.0 ..= 1.0", "closed")
+      assertEqual(tys[1], "Double range -1.5 .. 2.5", "negated lower bound, half-open")
+      assertEqual(tys[2], "Double range 0.5 ..= MAX", "open upper end")
     }
     case None -> assertTrue(false, "the body builds")
   }
@@ -5408,8 +5408,8 @@ test "an integer range keeps its Long bounds and a Float range is rounded to bin
     case Some(b) -> {
       val tys = rangeCheckTypes(b)
       assertEqualInt(tys.count, 2, "one check per binding")
-      assertEq(tys[0], "Int range 0 ..= 9", "the integer range")
-      assertEq(tys[1], "Float range 0.0 ..= 0.10000000149011612", "0.1 as a binary32 value")
+      assertEqual(tys[0], "Int range 0 ..= 9", "the integer range")
+      assertEqual(tys[1], "Float range 0.0 ..= 0.10000000149011612", "0.1 as a binary32 value")
     }
     case None -> assertTrue(false, "the body builds")
   }

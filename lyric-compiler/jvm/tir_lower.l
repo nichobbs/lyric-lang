@@ -8837,9 +8837,9 @@ func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long
 
 /// The range type of a floating range as the source spells it: `Double range 0.0 ..= 1.0`.
 func rangeTypeTextF(c: in LCtx, u: in Ty, lo: in Option[Double], hi: in Option[Double], inclusive: in Bool): String {
-  val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
+  val loText = match lo { case Some(l) -> renderFloatBound(l) + " "; case None -> "" }
   val op = if inclusive { "..=" } else { ".." }
-  val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
+  val hiText = match hi { case Some(h) -> " " + renderFloatBound(h); case None -> "" }
   showTy(c.env, u) + " range " + loText + op + hiText
 }
 

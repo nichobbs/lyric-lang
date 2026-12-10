@@ -37,7 +37,8 @@ func climb(n: in Int): Double {
 func main(): Unit {
   Console.println(toString(halve(0.5)))
   Console.println(toString(halve(1.0)))
-  Console.println(toString(scale(25.0)))
+  val quarter: Float = 25.0
+  Console.println(toString(scale(quarter)))
   Console.println(toString(bound(-1.5)))
   Console.println(toString(bound(1.25)))
   Console.println(toString(halfOpen(0.999)))
