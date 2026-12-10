@@ -727,6 +727,19 @@ func rangeBoundValue(env: in BuildEnv, e: in Expr): Option[TLit] {
   }
 }
 
+/// Whether `iop` is one of the six comparison operators.
+func isCompareIntrinsic(iop: in IntrinsicOp): Bool {
+  match iop {
+    case IoEq -> true
+    case IoNeq -> true
+    case IoLt -> true
+    case IoLte -> true
+    case IoGt -> true
+    case IoGte -> true
+    case _ -> false
+  }
+}
+
 /// Whether `iop` is one of the arithmetic operators whose result on a range-typed operand is of the underlying type.
 func isArithIntrinsic(iop: in IntrinsicOp): Bool {
   match iop {
@@ -3867,7 +3880,15 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               )
             )
             case None -> match intrinsicOfBinop(op) {
-              case Some(iop) -> if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
+              case Some(iop) -> if isCompareIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty)) and isPrimTy(underlyingOfRefined(lt.ty)) and isPrimTy(underlyingOfRefined(rt.ty)) {
+                // A comparison of a range-typed operand compares the underlying values and checks nothing: the other operand
+                // (`f(two()) == 4`) is not converted into the range, which would panic on a value outside it (D1307).
+                val two: List[TExpr] = newList()
+                val pair = unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                two.add(pair[0])
+                two.add(pair[1])
+                Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
+              } else if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
                 val two: List[TExpr] = newList()
                 // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
                 // in the range until it is checked into one, where it is assigned, returned or passed (D1281).

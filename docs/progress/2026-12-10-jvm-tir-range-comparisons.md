@@ -1,0 +1,3 @@
+# JVM on TIR: comparisons on operands of an integer range type (docs/70 phase 4b part 15, D1305)
+
+A comparison on a range-typed integer operand (`c == 0`, `c > 1`) lowers from TIR; arithmetic on a range-typed lambda parameter stays on the AST path until the builder types a lambda's inferred result as the underlying type (peeling it made `range_refinement_self_test` fail with `RangeViolated`). Pinned by `scripts/ci/jvm-via-tir/rangecmp.l`: 5 of 5 functions from TIR, 3 of 5 before. Clears the comparison rows of the census of main's push run (`range_refinement_self_test`, `Grpc.serverConfigProblem`).

@@ -5327,3 +5327,22 @@ test "the inferred result of a lambda over a range-typed parameter is not range-
   assertEqualInt(lambdas, 1, "one lambda")
   assertTrue(not lambdaChecked, "the lambda's result carries no range check")
 }
+
+test "a comparison of a range-typed operand does not check the other operand into the range (D1307)" {
+  val c = censusOf(
+    "package App\nfunc two(): Int range 0 ..= 3 { 2 }\nfunc f(): Bool {\n  val g = { k: Int range 0 ..= 3 -> k * 2 }\n  g(two()) == 4\n}\nfunc h(n: Int range 0 ..= 3): Bool { n < 9 }\n"
+  )
+  assertEqualInt(c.built, 3, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  var checked = 0
+  var i = 1
+  while i < c.pkg.funcs.count {
+    match c.pkg.funcs[i].body {
+      case Some(b) -> if hasRangeCheck(b) { checked = checked + 1 }
+      case None -> ()
+    }
+    i = i + 1
+  }
+  assertEqualInt(checked, 0, "no comparison carries a range check")
+}
