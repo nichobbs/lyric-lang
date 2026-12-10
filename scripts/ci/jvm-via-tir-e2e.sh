@@ -509,6 +509,8 @@ case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *)
 [ "$rp_ast" = "$rp_tir" ] || { echo "::error::the range panics differ: AST '$rp_ast' vs TIR '$rp_tir'"; exit 1; }
 echo "rangeopspanic: the range violation panics alike"
 
+# An array element with a `Long` index passed `inout`, and `==` on slices (D1323).
+check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
 # A host method answering a primitive for a box-class extern type (D1324), a `Unit` record field (D1325), an `inout` parameter read by a lambda (D1326).
 check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
 check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
