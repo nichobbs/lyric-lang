@@ -442,20 +442,55 @@ pub func censusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207; the analogue of native's D909 and D1073): a function that has a TIR body and that the lowering
-/// refuses fails the build, naming the function and the construct, instead of staying on the AST path.  Off by default, so a program
-/// the lowering cannot yet cover still builds.
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317; the analogue of native's D909 and D1073): a function that has a TIR body and that the
+/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  `=1` turns it on for
+/// every package and `=0` off; unset, it is on for the toolchain's own packages (`strictFor`).
 pub func strictRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") == "1"
 }
 
-/// The fallbacks of the census that strict mode refuses: every one but the functions the TIR has no body for (the instances the AST
-/// path monomorphises and the stubs of those, which `Tir.Mono` will name when the code generator is driven from its instances).
+/// Whether strict mode applies to the package `pkg`: the switch if it is set, else whether `pkg` is one of the toolchain's own packages, the
+/// compiler (`Lyric.*`, `Msil.*`, `Jvm.*`) and the standard library (`Std.*`) without their tests (D1317).  A program of another package keeps
+/// the AST fallback until the census of the whole corpus is clean.
+pub func strictFor(pkg: in String): Bool {
+  val v = Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "")
+  if v == "0" {
+    false
+  } else if v == "1" {
+    true
+  } else {
+    isToolchainPackage(pkg)
+  }
+}
+
+func isToolchainPackage(pkg: in String): Bool {
+  val own = Str.startsWith(pkg, "Std.") or Str.startsWith(pkg, "Lyric.") or Str.startsWith(pkg, "Msil.") or
+    Str.startsWith(pkg, "Jvm.")
+  own and not Str.contains(pkg, "SelfTest") and not Str.endsWith(pkg, "Tests") and not Str.contains(pkg, ".Tests")
+}
+
+/// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
+/// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
+/// host-kernel shapes of the standard library that name a host type the MSIL lowering has no type for (docs/66, docs/50): extern stubs over
+/// `ValueTask`, bracket-suffixed extern aliases and host arrays, a lambda for a typed host delegate, a slice of host classes, a `Func` the host
+/// types by its own parameters, a C callback userdata slot, `==` on a host `List`, and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
+pub func strictTolerated(reason: in String): Bool {
+  reason == "no TIR body" or Str.startsWith(reason, "an extern stub") or
+    Str.startsWith(reason, "a lambda of type func(extern") or
+    Str.startsWith(reason, "a local of type slice[extern") or
+    Str.startsWith(reason, "a call result of type slice[extern") or
+    Str.startsWith(reason, "an argument whose type GN") or
+    Str.startsWith(reason, "a conversion: another kind of func(") or
+    Str.startsWith(reason, "an operator on extern System.Collections.Generic.List") or
+    Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
+}
+
+/// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
 pub func strictFailures(c: in TirCensus): List[String] {
   val refused: List[String] = newList()
   for f in c.fallbacks {
     val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
-    if reason != "no TIR body" and not Str.startsWith(reason, "an extern stub: no TIR body") {
+    if not strictTolerated(reason) {
       refused.add(f)
     }
   }
@@ -2597,6 +2632,23 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       case _ -> ()
     }
   }
+  // `==` and `!=` on values of the type parameter of the enclosing generic type are `Object.Equals` over the two boxed values (a real box for a
+  // value-type instantiation, a no-op for a reference type), as the AST lowering compares them.
+  match msilTyOf(c.env, vals[0].ty) {
+    case Some(MTypeVar(i)) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+      lowerExpr(c, vals[0])
+      emit(c, MBoxTypeVar(index = i))
+      lowerExprAhead(c, vals[1], 1)
+      emit(c, MBoxTypeVar(index = i))
+      emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+      if op == IoNeq {
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      return
+    }
+    case _ -> ()
+  }
   // `==` and `!=` on a host value type of the same type (a host enum such as `SslPolicyErrors`, a `Guid`) are `Object.Equals` over the two
   // boxed values, as the AST lowering compares them.
   val hostValue = match msilTyOf(c.env, vals[0].ty) {
@@ -2806,15 +2858,15 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
 /// The instruction of a numeric conversion method (`x.toLong()`), as the AST lowering emits it.
 /// The instruction of an `Int` or `Long` bitwise method (`and`, `or`, `xor`, `shl`, `shr`).
 func bitwiseBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.and" or name == "Long.and" or name == "UInt.and" or name == "ULong.and" {
+  if name == "Int.and" or name == "Long.and" or name == "UInt.and" or name == "ULong.and" or name == "hostEnum.and" {
     Some(value = MAnd)
-  } else if name == "Int.or" or name == "Long.or" or name == "UInt.or" or name == "ULong.or" {
+  } else if name == "Int.or" or name == "Long.or" or name == "UInt.or" or name == "ULong.or" or name == "hostEnum.or" {
     Some(value = MOr)
-  } else if name == "Int.xor" or name == "Long.xor" or name == "UInt.xor" or name == "ULong.xor" {
+  } else if name == "Int.xor" or name == "Long.xor" or name == "UInt.xor" or name == "ULong.xor" or name == "hostEnum.xor" {
     Some(value = MXor)
-  } else if name == "Int.shl" or name == "Long.shl" or name == "UInt.shl" or name == "ULong.shl" {
+  } else if name == "Int.shl" or name == "Long.shl" or name == "UInt.shl" or name == "ULong.shl" or name == "hostEnum.shl" {
     Some(value = MShl)
-  } else if name == "Int.shr" or name == "Long.shr" {
+  } else if name == "Int.shr" or name == "Long.shr" or name == "hostEnum.shr" {
     Some(value = MShr)
   } else if name == "UInt.shr" or name == "ULong.shr" {
     // An unsigned receiver shifts logically (docs/01 section 5).
@@ -2825,15 +2877,15 @@ func bitwiseBuiltin(name: in String): Option[MInsn] {
 }
 
 func convBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" {
+  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" or name == "Char.toLong" {
     Some(value = MConvI8)
-  } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" {
+  } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" or name == "Byte.toDouble" or name == "Char.toDouble" {
     Some(value = MConvR8)
-  } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" {
+  } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" or name == "Byte.toFloat" {
     Some(value = MConvR4)
   } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" or name == "Char.toInt" {
     Some(value = MConvI4)
-  } else if name == "Int.toByte" or name == "Long.toByte" {
+  } else if name == "Int.toByte" or name == "Long.toByte" or name == "Char.toByte" {
     // Wraps modulo 256, as the AST lowering's `conv.u1` does.
     Some(value = MConvU1)
   } else if name == "UInt.toULong" or name == "Byte.toULong" {
@@ -2860,6 +2912,27 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
       return
     }
     case None -> ()
+  }
+  // A value of the type parameter of the enclosing generic type: boxed through its VAR TypeSpec and rendered by `Object.ToString()`, `()` for
+  // a `null`, as the AST lowering does.
+  match msilTyOf(c.env, v.ty) {
+    case Some(MTypeVar(i)) -> {
+      lowerExpr(c, v)
+      emit(c, MBoxTypeVar(index = i))
+      val nonNull = freshLabel(c)
+      val after = freshLabel(c)
+      emit(c, MDup)
+      emit(c, MBrTrue(label = nonNull))
+      emit(c, MPop)
+      emit(c, MLdStr(token = c.env.internString("()")))
+      emit(c, MBr(label = after))
+      emit(c, MLabel(id = nonNull))
+      c.dead[0] = false
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+      emit(c, MLabel(id = after))
+      return
+    }
+    case _ -> ()
   }
   val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
   lowerExpr(c, v)
@@ -3596,6 +3669,14 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
         }
       )
     )
+    return
+  }
+  // A floating-point receiver truncates to `Int` first and then wraps modulo 256 (`conv.u1` straight from a float is unspecified outside
+  // 0..255): the AST lowering's `toByte`.
+  if (name == "Double.toByte" or name == "Float.toByte") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, MConvI4)
+    emit(c, MConvU1)
     return
   }
   if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
@@ -4590,6 +4671,8 @@ func emitSurrogateGuard(c: in LCtx, ctor: in Int, msgTok: in Int): Unit {
 
 /// The primitive a host alias of one stands for: an argument the checker typed `extern System.Single` is the `Float` it converts from, and the
 /// resolver scores overloads by primitives (the AST lowering passes the `Float` itself).
+/// Only `System.Single` and `System.Double` are mapped: they are the host spellings the checker gives a `Float` or `Double` passed to a host
+/// member; another host alias reaches the overload resolver as the host type it is, and a signature it does not score declines (safe).
 func hostPrimitive(t: in MsilType): MsilType {
   match t {
     case MValueTypeRef(_, "System.Single") -> MFloat
@@ -4637,6 +4720,7 @@ func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
 func narrowableErasedResult(t: in MsilType): Bool {
   match t {
     case MString -> true
+    case MClass(_) -> true
     case MConcreteList(_) -> true
     case MConcreteMap(_, _) -> true
     case MGenericInst(_, h, _) -> not isDelegateHead(h)
@@ -5642,6 +5726,7 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
         }
         case None -> emit(c, MStloc(slot = ix))
       }
+      // A `Unit` `var` has no slot (`TsVar`): the value of an assignment to it is `Unit`, which leaves nothing on the stack to store.
       case None -> match mapGet(c.slotTys, id.id) {
         case Some(MVoid) -> ()
         case _ -> fail(c, "an assignment to a local with no slot")
@@ -7896,6 +7981,8 @@ func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
   match (param, got) {
     case (MObject, MConcreteList(_)) -> true
     case (MObject, MConcreteMap(_, _)) -> true
+    // A class passed to the `object` parameter the AST lowering registers for a `Self` in a non-receiver position of an `impl` method.
+    case (MObject, MClass(_)) -> true
     case _ -> false
   }
 }

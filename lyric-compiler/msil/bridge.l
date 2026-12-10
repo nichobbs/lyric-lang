@@ -426,8 +426,8 @@ func declaresGenericFunction(f: in SourceFile): Bool {
 
 /// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): each function the TIR lowering refused, other than the ones the TIR has no body for, is the
 /// error `I0004` naming the function and the construct, and fails the build.
-func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCensus): Unit {
-  if not (TirLower.viaTirRequested() and TirLower.strictRequested()) {
+func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: in TirLower.TirCensus): Unit {
+  if not (TirLower.viaTirRequested() and TirLower.strictFor(label)) {
     return
   }
   val p = Position(offset = 0, line = 0, column = 0)
@@ -435,7 +435,7 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCen
     cctx.diagnostics.add(
       errorDiagnostic(
         "I0004",
-        "the TIR lowering refused " + f + " (LYRIC_MSIL_TIR_STRICT=1 turns the AST fallback off; see docs/70 phase 4c)",
+        "the TIR lowering refused " + f + " (strict mode, LYRIC_MSIL_TIR_STRICT=0 turns it off; see docs/70 phase 4c)",
         Span(startPos = p, endPos = p)
       )
     )
@@ -928,7 +928,7 @@ pub func compileToMsilWithVersion(
   if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
-  addTirStrictDiagnosticsMsil(cctx, singleFileCensus)
+  addTirStrictDiagnosticsMsil(cctx, segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -1920,7 +1920,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
-    addTirStrictDiagnosticsMsil(cctx, tirCensus)
+    addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0

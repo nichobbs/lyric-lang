@@ -5346,3 +5346,24 @@ test "a comparison of a range-typed operand does not check the other operand int
   }
   assertEqualInt(checked, 0, "no comparison carries a range check")
 }
+
+test "a return in a lambda widens its operand to the lambda's result type (D1321)" {
+  val c = censusOf(
+    "package App\nfunc f(): Long {\n  val g: (Int) -> Long = { n -> if n > 0 { return n }; return 0 }\n  g(3)\n}\n"
+  )
+  assertEqualInt(c.built, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  var widenedReturns = 0
+  match c.pkg.funcs[0].body {
+    case Some(b) -> {
+      val ws = newWalker(
+        { x: TExpr -> None },
+        { x: TExpr -> match x.kind { case XConvert(CvWiden(_), _) -> { widenedReturns = widenedReturns + 1; x }; case _ -> x } }
+      )
+      walkExpr(ws, b)
+    }
+    case None -> assertTrue(false, "a body")
+  }
+  assertTrue(widenedReturns >= 1, "the returned Int is widened to the lambda's Long")
+}
