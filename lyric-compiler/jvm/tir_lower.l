@@ -2236,6 +2236,20 @@ func emitReturn(c: in LCtx, t: in JvmType): Unit {
   }
 }
 
+/// `t` as its underlying integer type when it is an `Int`, `Long`, `UInt` or `ULong` range type; `t` otherwise.
+func unrefinedInt(t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _) -> match u {
+      case TPrim(TPInt) -> u
+      case TPrim(TPLong) -> u
+      case TPrim(TPUInt) -> u
+      case TPrim(TPULong) -> u
+      case _ -> t
+    }
+    case _ -> t
+  }
+}
+
 /// The primitive kind of a type the slice computes with, or `None` (and a failure).
 func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
   match t {
@@ -5696,7 +5710,10 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       case None -> ()
     }
   }
-  val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
+  // A comparison of operands of an integer range type compares the underlying integers: its result is a `Bool`, so no range is left to
+  // check.  The builder already gives arithmetic on such an operand the underlying type (D1281), so it needs no peeling here (D1305).
+  val operandTy = if compare { unrefinedInt(vals[0].ty) } else { vals[0].ty }
+  val k = match primOf(c, operandTy, "an operator") { case Some(k) -> k; case None -> return }
   // The builder types a conversion method of a distinct value (`id.toLong()`) from its context, so a node's type can differ from the
   // value the lowering leaves on the stack; such an operand keeps the function on the AST path.
   for v in vals {
