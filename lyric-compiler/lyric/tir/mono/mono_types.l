@@ -156,6 +156,10 @@ record MCtx {
   /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
   /// interfaces over them stay as declared with their applications intact.
   functionsOnly: Bool = false
+  /// Under `functionsOnly`, a call of a member with type parameters of its own, at closed owner and own arguments, gets a
+  /// monomorphised instance (D1320): a closed generic such as `Box[U]` is its own class on MSIL, so the member's erased body
+  /// cannot serve it.  The member itself stays for the interface dispatch that needs an erased one.
+  var ownParamInstances: Bool = false
   /// The renderer of each structured type a builtin `toString` is asked for in an instance, by `tyKey` (D1093): the
   /// pipeline's input to the pass.
   showFns: Map[String, SymbolId] = newMap()
@@ -790,6 +794,14 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
   }
 }
 
+/// Whether the call of the member `d` at `args` is instantiated although the policy keeps members erased (D1320): the mode is
+/// on, `d` has type parameters of its own beside its owner's, and every argument is closed.
+func instancesOwnParams(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Bool {
+  c.ownParamInstances and d.typeParams.count > d.ownerParamCount and d.typeParams.count == args.count and
+    (d.ownerParamCount > 0 or isMemberFn(c, d)) and
+    not anyParam(args)
+}
+
 /// The instance a call of `sym` at `args` names, or `None` when the call stays as written: no type
 /// arguments, a function the bundle has no declaration of (its body did not build), or arguments
 /// that are not closed.
@@ -801,7 +813,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
     case Some(d) -> {
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
-      if c.functionsOnly and (d.ownerParamCount > 0 or isMemberFn(c, d) or anyParam(args)) {
+      if c.functionsOnly and not instancesOwnParams(c, d, args) and (d.ownerParamCount > 0 or isMemberFn(c, d) or anyParam(args)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)
         }
