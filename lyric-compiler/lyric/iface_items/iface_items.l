@@ -115,6 +115,38 @@ func intExpr(v: in Long): Expr {
   Expr(kind = ELiteral(lit = LInt(value = v, suffix = NoIntSuffix, raw = "")), span = sp())
 }
 
+func floatExpr(v: in Double): Expr {
+  Expr(kind = ELiteral(lit = LFloat(value = v, suffix = NoFloatSuffix, raw = toString(v))), span = sp())
+}
+
+func rangeOfFloat(lo: in Option[Double], hi: in Option[Double], hiInclusive: in Bool): RangeBound {
+  match lo {
+    case Some(l) -> match hi {
+      case Some(h) -> if hiInclusive {
+        RBClosed(lo = floatExpr(l), hi = floatExpr(h))
+      } else {
+        RBHalfOpen(lo = floatExpr(l), hi = floatExpr(h), bareDotDot = false)
+      }
+      case None -> RBUpperOpen(lo = floatExpr(l))
+    }
+    case None -> match hi {
+      case Some(h) -> RBLowerOpen(hi = floatExpr(h))
+      case None -> RBUpperOpen(lo = floatExpr(0.0))
+    }
+  }
+}
+
+/// The range of a `TRefined`'s bounds: floating bounds when it has any, integer ones otherwise.
+func rangeOfBounds(lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, loF: in Option[Double], hiF: in Option[Double]): RangeBound {
+  match loF {
+    case Some(_) -> rangeOfFloat(loF, hiF, hiInclusive)
+    case None -> match hiF {
+      case Some(_) -> rangeOfFloat(loF, hiF, hiInclusive)
+      case None -> rangeOf(lo, hi, hiInclusive)
+    }
+  }
+}
+
 func rangeOf(lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool): RangeBound {
   match lo {
     case Some(l) -> match hi {
@@ -190,9 +222,9 @@ func tyExpr(c: in ItemsCtx, t: in Ty): TypeExpr {
       }
     }
     case TParam(owner, index) -> refTy(paramName(c, owner, index))
-    case TirT.TRefined(underlying, lo, hi, hiInclusive) -> {
+    case TirT.TRefined(underlying, lo, hi, hiInclusive, loF, hiF) -> {
       val base = match tyExpr(c, underlying).kind { case TRef(p) -> p; case _ -> pathOf("?") }
-      TypeExpr(kind = Px.TRefined(underlying = base, range = rangeOf(lo, hi, hiInclusive)), span = sp())
+      TypeExpr(kind = Px.TRefined(underlying = base, range = rangeOfBounds(lo, hi, hiInclusive, loF, hiF)), span = sp())
     }
     case TLen(n) -> refTy(toString(n))
     case TirT.TNever -> TypeExpr(kind = Px.TNever, span = sp())
@@ -678,9 +710,9 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
     }
     case IfKDistinct -> match d.detail {
       case IfDAlias(_, underlying) -> {
-        val base = match underlying { case TirT.TRefined(u, _, _, _) -> u; case _ -> underlying }
+        val base = match underlying { case TirT.TRefined(u, _, _, _, _, _) -> u; case _ -> underlying }
         val range = match underlying {
-          case TirT.TRefined(_, lo, hi, hiInclusive) -> Some(value = rangeOf(lo, hi, hiInclusive))
+          case TirT.TRefined(_, lo, hi, hiInclusive, loF, hiF) -> Some(value = rangeOfBounds(lo, hi, hiInclusive, loF, hiF))
           case _ -> None
         }
         Some(

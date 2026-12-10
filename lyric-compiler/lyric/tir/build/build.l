@@ -239,7 +239,30 @@ func paramIndex(ctx: in TyConvCtx, name: in String, owner: in String): Option[In
 /// The `Lyric.Tir` type of the checker's `t`, or the I0002 message saying why
 /// it has none: a `TyError`, a `TyInfer` the call did not solve, or a
 /// `TyParam` whose binder the builder has not registered.
-pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
+pub /// An inline range type over `x`: an integer range keeps its `Long` bounds; a range over `Double` or `Float` carries the bounds
+/// as `Double`s read from the type as written (`Double range 0.0 ..= 1.0`), never as `Long`s (D1327).
+pub func refinedTy(x: in TirT.Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, src: in TypeExpr): TirT.Ty {
+  val isFloat = match x {
+    case TirT.TPrim(TirT.TPDouble) -> true
+    case TirT.TPrim(TirT.TPFloat) -> true
+    case _ -> false
+  }
+  val isSingle = match x { case TirT.TPrim(TirT.TPFloat) -> true; case _ -> false }
+  if isFloat {
+    TirT.TRefined(
+      underlying = x,
+      lo = None,
+      hi = None,
+      hiInclusive = hiInclusive,
+      loF = refinedLoDouble(src, isSingle),
+      hiF = refinedHiDouble(src, isSingle)
+    )
+  } else {
+    TirT.TRefined(underlying = x, lo = lo, hi = hi, hiInclusive = hiInclusive, loF = None, hiF = None)
+  }
+}
+
+func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
   match t {
     case TyPrim(p) -> Ok(value = primOf(p))
     case TyTuple(elems) -> match convList(ctx, elems) {
@@ -334,14 +357,9 @@ pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
         case None -> Ok(value = TNamed(sym = id, args = xs))
       }
     }
-    case TyRefined(underlying, lo, hi, hiInclusive, _) -> match tyOfType(ctx, underlying) {
+    case TyRefined(underlying, lo, hi, hiInclusive, src) -> match tyOfType(ctx, underlying) {
       case Ok(x) -> Ok(
-        value = TirT.TRefined(
-          underlying = x,
-          lo = lo,
-          hi = hi,
-          hiInclusive = hiInclusive
-        )
+        value = refinedTy(x, lo, hi, hiInclusive, src)
       )
       case Err(e) -> Err(error = e)
     }

@@ -405,12 +405,32 @@ func boundLong(bc: in BuildCtx, e: in Expr, what: in String): Option[Long] {
   }
 }
 
+func boundDouble(bc: in BuildCtx, e: in Expr, single: in Bool, what: in String): Option[Double] {
+  val b = foldLiteralBound(e)
+  if b.ok {
+    Some(value = if single { b.f32 } else { b.d })
+  } else {
+    buildFail(bc, what + ": a range bound that is not a numeric literal cannot be recorded")
+    None
+  }
+}
+
 func refinedOf(bc: in BuildCtx, base: in Ty, rb: in RangeBound, what: in String): Ty {
-  match rb {
-    case RBClosed(lo, hi) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), true)
-    case RBHalfOpen(lo, hi, _) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), false)
-    case RBLowerOpen(hi) -> mkRefined(base, None, boundLong(bc, hi, what), true)
-    case RBUpperOpen(lo) -> mkRefined(base, boundLong(bc, lo, what), None, false)
+  if tyIsFloatValue(base) {
+    val single = tyIsSingleValue(base)
+    match rb {
+      case RBClosed(lo, hi) -> mkRefinedFloat(base, boundDouble(bc, lo, single, what), boundDouble(bc, hi, single, what), true)
+      case RBHalfOpen(lo, hi, _) -> mkRefinedFloat(base, boundDouble(bc, lo, single, what), boundDouble(bc, hi, single, what), false)
+      case RBLowerOpen(hi) -> mkRefinedFloat(base, None, boundDouble(bc, hi, single, what), true)
+      case RBUpperOpen(lo) -> mkRefinedFloat(base, boundDouble(bc, lo, single, what), None, false)
+    }
+  } else {
+    match rb {
+      case RBClosed(lo, hi) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), true)
+      case RBHalfOpen(lo, hi, _) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), false)
+      case RBLowerOpen(hi) -> mkRefined(base, None, boundLong(bc, hi, what), true)
+      case RBUpperOpen(lo) -> mkRefined(base, boundLong(bc, lo, what), None, false)
+    }
   }
 }
 

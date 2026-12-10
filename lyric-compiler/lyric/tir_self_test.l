@@ -48,14 +48,25 @@ test "a named type equals its symbol at the same arguments" {
 }
 
 test "a refinement is not its underlying type" {
-  val r09 = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = true)
-  val r09b = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = true)
-  val r010 = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(10i64), hiInclusive = true)
-  val r09x = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = false)
+  val r09 = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = true, loF = None, hiF = None)
+  val r09b = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = true, loF = None, hiF = None)
+  val r010 = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(10i64), hiInclusive = true, loF = None, hiF = None)
+  val r09x = TRefined(underlying = tyInt(), lo = Some(0i64), hi = Some(9i64), hiInclusive = false, loF = None, hiF = None)
   assertTrue(tyEq(r09, r09b), "same bounds")
   assertFalse(tyEq(r09, r010), "different upper bound")
   assertFalse(tyEq(r09, r09x), "different inclusivity")
   assertFalse(tyEq(r09, tyInt()), "needs an explicit CvUnrefine")
+}
+
+test "a floating range compares and renders by its floating bounds (D1327)" {
+  val a = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = Some(0.0), hiF = Some(1.0))
+  val b = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = Some(0.0), hiF = Some(1.0))
+  val c = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = Some(0.0), hiF = Some(2.0))
+  val open = TRefined(underlying = TPrim(kind = TPDouble), lo = None, hi = None, hiInclusive = true, loF = None, hiF = None)
+  assertTrue(tyEq(a, b), "same floating bounds")
+  assertFalse(tyEq(a, c), "different upper bound")
+  assertFalse(tyEq(a, open), "an unbounded range is another type")
+  assertEq(renderTy(a), "Double range 0.0 ..= 1.0", "rendered")
 }
 
 test "function types compare modes, results and asyncness" {
@@ -120,7 +131,7 @@ test "types render for diagnostics" {
   assertEqual(renderTy(TArray(len = ALKnown(3), element = tyInt())), "array[3, Int]", "array")
   assertEqual(renderTy(TNever), "Never", "never")
   assertEqual(
-    renderTy(TRefined(underlying = tyInt(), lo = Some(0i64), hi = None, hiInclusive = true)),
+    renderTy(TRefined(underlying = tyInt(), lo = Some(0i64), hi = None, hiInclusive = true, loF = None, hiF = None)),
     "Int range 0 ..= MAX",
     "refined"
   )

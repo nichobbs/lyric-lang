@@ -1936,7 +1936,7 @@ test "a binding annotated with the enclosing type parameter builds" {
 }
 
 test "conversions are derived from the two types alone" {
-  val age = TirT.TRefined(underlying = tyInt(), lo = Some(value = 0i64), hi = Some(value = 150i64), hiInclusive = true)
+  val age = TirT.TRefined(underlying = tyInt(), lo = Some(value = 0i64), hi = Some(value = 150i64), hiInclusive = true, loF = None, hiF = None)
   assertTrue(
     match convKindOf(tyInt(), age) { case Some(CvRangeCheck) -> true; case _ -> false },
     "an Int into a range subtype is checked"
@@ -5366,4 +5366,51 @@ test "a return in a lambda widens its operand to the lambda's result type (D1321
     case None -> assertTrue(false, "a body")
   }
   assertTrue(widenedReturns >= 1, "the returned Int is widened to the lambda's Long")
+}
+
+// ─── Floating range bounds (docs/70 §6.2, D1327) ─────────────────────────────
+/// The `Double`/`Float` range checks of `e`: the rendering of the type each `CvRangeCheck` node produces.
+func rangeCheckTypes(e: in TExpr): List[String] {
+  val found: List[String] = newList()
+  val w = newWalker(
+    { x: TExpr -> None },
+    { x: TExpr -> match x.kind { case XConvert(CvRangeCheck, _) -> { found.add(renderTy(x.ty)); x }; case _ -> x } }
+  )
+  walkExpr(w, e)
+  found
+}
+
+test "a range over Double carries floating bounds, a negated and an open end among them (D1327)" {
+  val r = buildFirstFn(
+    "package App\nfunc f(x: Double): Double {\n  val a: Double range 0.0 ..= 1.0 = x\n  val b: Double range -1.5 .. 2.5 = x\n  val c: Double range 0.5 .. = x\n  a + b + c\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> {
+      val tys = rangeCheckTypes(b)
+      assertEqualInt(tys.count, 3, "one check per binding")
+      assertEq(tys[0], "Double range 0.0 ..= 1.0", "closed")
+      assertEq(tys[1], "Double range -1.5 .. 2.5", "negated lower bound, half-open")
+      assertEq(tys[2], "Double range 0.5 ..= MAX", "open upper end")
+    }
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "an integer range keeps its Long bounds and a Float range is rounded to binary32 (D1327)" {
+  val r = buildFirstFn(
+    "package App\nfunc f(x: Int, y: Float): Int {\n  val a: Int range 0 ..= 9 = x\n  val b: Float range 0.0 ..= 0.1 = y\n  a\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> {
+      val tys = rangeCheckTypes(b)
+      assertEqualInt(tys.count, 2, "one check per binding")
+      assertEq(tys[0], "Int range 0 ..= 9", "the integer range")
+      assertEq(tys[1], "Float range 0.0 ..= 0.10000000149011612", "0.1 as a binary32 value")
+    }
+    case None -> assertTrue(false, "the body builds")
+  }
 }

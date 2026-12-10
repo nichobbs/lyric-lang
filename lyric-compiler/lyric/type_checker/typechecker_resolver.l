@@ -339,6 +339,56 @@ pub func exprLiteralLong(e: in Expr): Option[Long] {
   }
 }
 
+/// The value of a literal bound, negation and parentheses folded, as a `Double`: the bounds of a `Double` or `Float` range type
+/// (`Double range 0.0 ..= 1.0`, `Float range -1.5 ..= 1.5`).  An integer literal is read as the float it denotes; with `single` the
+/// bound is the value rounded to binary32, which a `Float` range checks against (D155).
+pub func exprLiteralDouble(e: in Expr, single: in Bool): Option[Double] {
+  val b = foldLiteralBound(e)
+  if not b.ok {
+    None
+  } else if single {
+    Some(value = b.f32)
+  } else {
+    Some(value = b.d)
+  }
+}
+
+/// The lower bound of a floating range as a `Double`, absent for an open end.
+pub func rangeLoDouble(rb: in RangeBound, single: in Bool): Option[Double] {
+  match rb {
+    case RBClosed(lo, _) -> exprLiteralDouble(lo, single)
+    case RBHalfOpen(lo, _, _) -> exprLiteralDouble(lo, single)
+    case RBLowerOpen(_) -> None
+    case RBUpperOpen(lo) -> exprLiteralDouble(lo, single)
+  }
+}
+
+/// The upper bound of a floating range as a `Double`, absent for an open end.
+pub func rangeHiDouble(rb: in RangeBound, single: in Bool): Option[Double] {
+  match rb {
+    case RBClosed(_, hi) -> exprLiteralDouble(hi, single)
+    case RBHalfOpen(_, hi, _) -> exprLiteralDouble(hi, single)
+    case RBLowerOpen(hi) -> exprLiteralDouble(hi, single)
+    case RBUpperOpen(_) -> None
+  }
+}
+
+/// The lower bound of the inline range type spelled by `src` as a `Double`; absent when `src` is no range or the end is open.
+pub func refinedLoDouble(src: in TypeExpr, single: in Bool): Option[Double] {
+  match src.kind {
+    case TRefined(_, rb) -> rangeLoDouble(rb, single)
+    case _ -> None
+  }
+}
+
+/// The upper bound of the inline range type spelled by `src` as a `Double`.
+pub func refinedHiDouble(src: in TypeExpr, single: in Bool): Option[Double] {
+  match src.kind {
+    case TRefined(_, rb) -> rangeHiDouble(rb, single)
+    case _ -> None
+  }
+}
+
 func unsignedLiteralTypeName(e: in Expr): Option[String] {
   match e.kind {
     case EParen(inner) -> unsignedLiteralTypeName(inner)
