@@ -37616,8 +37616,6 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   Some(value = ty)
 }
 
-/// The parameters of an interface method counting its receiver: the TIR signature has the receiver first whether the
-/// declaration writes `self` or leaves it implicit, while the DefPath key lists only the parameters written (D1106).
 /// Registers the method `name` of the generic type `className` (a record, or the target of an `impl`) as a call through the closed
 /// instantiation of the receiver's type (D1299): its open signature is what the AST lowering registered, under
 /// `<class>/<name>/<parameters besides the receiver>` for a method in a record's body and under `<class>/<name>` for an `impl` member;
@@ -37705,6 +37703,8 @@ func genericIfaceMethodHasByrefMsil(cctx: in CodegenCtx, reg: in String): Bool {
   }
 }
 
+/// The parameters of an interface method counting its receiver: the TIR signature has the receiver first whether the
+/// declaration writes `self` or leaves it implicit, while the DefPath key lists only the parameters written (D1106).
 func ifaceMethodArity(en: in TSymEntry, keyArity: in Int): Int {
   match en.sig {
     case Some(sg) -> sg.params.count

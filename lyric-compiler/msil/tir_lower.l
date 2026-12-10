@@ -1360,7 +1360,6 @@ func genericUnionTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
   }
 }
 
-/// The MSIL type of an instance of a generic record of the build, when the symbol is one and every argument has an MSIL type.
 /// A closed use of a generic interface of the unit (`Holder[Int]`): the CLR interface instantiated by name (D1299).
 func genericIfaceTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
   match mapGet(env.genericIfaces, sym.id) {
@@ -1381,6 +1380,7 @@ func genericIfaceTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
   }
 }
 
+/// The MSIL type of an instance of a generic record of the build, when the symbol is one and every argument has an MSIL type.
 func genericRecordTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
   match env.externOf(sym.id) {
     case ExGenericRecord(g) -> {
