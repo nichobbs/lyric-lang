@@ -1681,6 +1681,7 @@ func countCallsOf(both: in LibApp, f: in TFnDecl, namePrefix: in String): Int {
   }
   n.count
 }
+
 func entryFor(l: in List[PackageFnList], pkg: in String, frag: in String): Option[FnListEntry] {
   for p in l {
     if p.pkg == pkg {

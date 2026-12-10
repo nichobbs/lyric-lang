@@ -72,16 +72,16 @@ func lastTopLevelSep(key: in String): Int {
 func keyMemberName(key: in String): String {
   val sep = lastTopLevelSep(key)
   val rest = if sep < 0 { key } else { Str.substring(key, sep + 2) }
-  var end = rest.length
+  var stop = rest.length
   match Str.indexOf(rest, "[") {
-    case Some(b) -> if b < end { end = b }
+    case Some(b) -> if b < stop { stop = b }
     case None -> ()
   }
   match Str.indexOf(rest, "(") {
-    case Some(p) -> if p < end { end = p }
+    case Some(p) -> if p < stop { stop = p }
     case None -> ()
   }
-  Str.substring(rest, 0, end)
+  Str.substring(rest, 0, stop)
 }
 
 /// Where the function with DefPath `key` of package `pkg` is declared: a function of the package has one top-level `::` (the
@@ -184,10 +184,12 @@ func addPlaced(
   into: in List[FnListEntry],
 ): Unit {
   match mapGet(placed, home) {
-    case Some(p) -> for f in p.funcs {
-      match mapGet(instanceIds, f.sym.id) {
-        case Some(origin) -> into.add(fnEntry(interner, home, f, true, r.carriedHome.containsKey(origin), false))
-        case None -> into.add(fnEntry(interner, home, f, false, false, true))
+    case Some(p) -> {
+      for f in p.funcs {
+        match mapGet(instanceIds, f.sym.id) {
+          case Some(origin) -> into.add(fnEntry(interner, home, f, true, r.carriedHome.containsKey(origin), false))
+          case None -> into.add(fnEntry(interner, home, f, false, false, true))
+        }
       }
     }
     case None -> ()
