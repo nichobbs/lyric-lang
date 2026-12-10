@@ -4107,19 +4107,13 @@ func iterableElemOf(t: in Ty): Option[Ty] {
   }
 }
 
-/// `iterableElemOf`, and for a `java.lang.Iterable` that names no element type (an `extern type Iterable = "java.lang.Iterable"`) the
-/// type the loop's pattern binds.
+/// `iterableElemOf`, and for a host class the checker accepted as the iterable of a `for` (a raw `ArrayList`, a `Path`, a `List` or a
+/// `Collection` whose element type the loop's pattern binds, D1303) the type the loop's pattern binds: the checker walked the class's
+/// `Iterable` signature to give the pattern its type, so the loop is the `Iterator` protocol with that element.
 func iterableElemOfLoop(t: in Ty, pat: in TPat): Option[Ty] {
   match iterableElemOf(t) {
     case Some(e) -> Some(value = e)
-    case None -> match t {
-      case TExtern(h) -> if hostClassOf(h.name) == "java/lang/Iterable" and h.args.count == 0 {
-        Some(value = pat.ty)
-      } else {
-        None
-      }
-      case _ -> None
-    }
+    case None -> match t { case TExtern(_) -> Some(value = pat.ty); case _ -> None }
   }
 }
 
