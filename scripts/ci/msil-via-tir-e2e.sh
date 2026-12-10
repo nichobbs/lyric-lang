@@ -398,6 +398,8 @@ check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nex
 check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).
 check_fixture unit_vars "3 of 3" '1\n-1\n10\n3\nexit 0\n'
+# An `async` function with a `Unit` parameter: the AST lowering emits invalid IL for the state machine (an `object` field read as a value); a `Unit` parameter has no local from TIR (D1333).
+check_tir_correct async_unit "3 of 3" '5\nexit 0\n'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
