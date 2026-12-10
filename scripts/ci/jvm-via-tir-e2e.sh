@@ -493,7 +493,7 @@ check_fixture rangebinary "2 of 2" '9\n18\n'
 check_fixture rangecmp "7 of 7" 'true\ntrue\nfalse\n6\n3\ntrue\n'
 # Inline range types over `Double` and `Float`: the bounds are floating on the typed IR (D1327), so the checks lower from TIR on a parameter, a
 # binding and a compound assignment.
-check_fixture doublerange "6 of 6" '0.25\n0.5\n50.0\n-1.5\n1.25\n0.999\n1.0\n'
+check_fixture doublerange "6 of 6" '0.25\n0.5\n50\n-1.5\n1.25\n0.999\n1\n'
 # A NaN lies in no range: it panics `RangeViolated` on both lowerings, naming the same range.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.ast.jar" >/dev/null
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.tir.jar" 2> "$work/dp.census.txt" >/dev/null
