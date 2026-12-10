@@ -1,3 +1,3 @@
 # JVM on TIR: comparisons on operands of an integer range type (docs/70 phase 4b part 15, D1305)
 
-`primOf` peels an integer range type, so `c == 0` and `c > 1` on a range-typed operand lower from TIR; arithmetic already did (D1281). Pinned by `scripts/ci/jvm-via-tir/rangecmp.l`: 5 of 5 functions from TIR, 3 of 5 before. Clears the 9 `an operator on Int range` rows of the census of main's push run (`range_refinement_self_test`, `Grpc.serverConfigProblem`).
+A comparison on a range-typed integer operand (`c == 0`, `c > 1`) lowers from TIR; arithmetic on a range-typed lambda parameter stays on the AST path until the builder types a lambda's inferred result as the underlying type (peeling it made `range_refinement_self_test` fail with `RangeViolated`). Pinned by `scripts/ci/jvm-via-tir/rangecmp.l`: 5 of 5 functions from TIR, 3 of 5 before. Clears the comparison rows of the census of main's push run (`range_refinement_self_test`, `Grpc.serverConfigProblem`).
