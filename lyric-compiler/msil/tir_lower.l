@@ -476,7 +476,8 @@ func isToolchainPackage(pkg: in String): Bool {
 /// types by its own parameters, a C callback userdata slot, the erased member of a type that has type parameters of its own, which stays beside the
 /// instances every call uses (D1320; one method of its class, and `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
 pub func strictTolerated(reason: in String): Bool {
-  reason == "no TIR body" or reason == "a generic function" or Str.startsWith(reason, "an extern stub") or
+  reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
+    Str.startsWith(reason, "an extern stub") or
     Str.startsWith(reason, "a lambda of type func(extern") or
     Str.startsWith(reason, "a local of type slice[extern") or
     Str.startsWith(reason, "a call result of type slice[extern") or
@@ -9629,10 +9630,21 @@ pub func tirParamByRefs(f: in TFnDecl): List[Bool] {
   r
 }
 
+/// Why a function with type parameters is not lowered: the erased member of a generic type that has type parameters of its own stays
+/// beside the instances every call uses (D1320), which strict mode tolerates; any other generic function is an instance `Tir.Mono`
+/// should have made.
+func genericFnReason(f: in TFnDecl): String {
+  if f.ownerParamCount > 0 and f.typeParams.count > f.ownerParamCount {
+    "an erased member with type parameters of its own"
+  } else {
+    "a generic function"
+  }
+}
+
 /// Why the instance `f` cannot be given a header from its TIR types: `""` when it can.
 pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
   if f.typeParams.count > 0 {
-    return "a generic function"
+    return genericFnReason(f)
   }
   for p in f.params {
     match msilTyOf(env, p.local.ty) {
@@ -9706,7 +9718,7 @@ func lowerTirFunctionInner(
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
   }
   if fn.typeParams.count > 0 and env.genericOwners.count == 0 {
-    return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+    return Err(error = TirFallback(sym = fn.sym, reason = genericFnReason(fn)))
   }
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
@@ -10325,7 +10337,7 @@ func lowerAsyncPass(
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
   }
   if fn.typeParams.count > 0 {
-    return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+    return Err(error = TirFallback(sym = fn.sym, reason = genericFnReason(fn)))
   }
   match refinedHazard(fn) {
     case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
