@@ -1,0 +1,3 @@
+# JVM on TIR: a lambda's `return` widens, the `ULong.toLong` reinterpretation lowers (docs/70 phase 4b part 16, D1321, D1322)
+
+Two long-tail families of #9921 and #9920. The builder converts the operand of a `return` in a lambda to the lambda's result type (it only did so for a function's), and the JVM's numeric-conversion table accepts the `ULong.toLong` reinterpretation `Lyric.Tir.Unsigned` leaves for range and distinct types over `ULong`. Census before: `function_value_typing_self_test` 16 of 17, `range_subtype_self_test` 57 of 60, `unsigned_literal_max_self_test` 14 of 15; fixtures `lamreturn.l` and `ulongbits.l`.
