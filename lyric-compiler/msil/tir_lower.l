@@ -442,20 +442,55 @@ pub func censusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207; the analogue of native's D909 and D1073): a function that has a TIR body and that the lowering
-/// refuses fails the build, naming the function and the construct, instead of staying on the AST path.  Off by default, so a program
-/// the lowering cannot yet cover still builds.
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317; the analogue of native's D909 and D1073): a function that has a TIR body and that the
+/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  `=1` turns it on for
+/// every package and `=0` off; unset, it is on for the toolchain's own packages (`strictFor`).
 pub func strictRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") == "1"
 }
 
-/// The fallbacks of the census that strict mode refuses: every one but the functions the TIR has no body for (the instances the AST
-/// path monomorphises and the stubs of those, which `Tir.Mono` will name when the code generator is driven from its instances).
+/// Whether strict mode applies to the package `pkg`: the switch if it is set, else whether `pkg` is one of the toolchain's own packages, the
+/// compiler (`Lyric.*`, `Msil.*`, `Jvm.*`) and the standard library (`Std.*`) without their tests (D1317).  A program of another package keeps
+/// the AST fallback until the census of the whole corpus is clean.
+pub func strictFor(pkg: in String): Bool {
+  val v = Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "")
+  if v == "0" {
+    false
+  } else if v == "1" {
+    true
+  } else {
+    isToolchainPackage(pkg)
+  }
+}
+
+func isToolchainPackage(pkg: in String): Bool {
+  val own = Str.startsWith(pkg, "Std.") or Str.startsWith(pkg, "Lyric.") or Str.startsWith(pkg, "Msil.") or
+    Str.startsWith(pkg, "Jvm.")
+  own and not Str.contains(pkg, "SelfTest") and not Str.endsWith(pkg, "Tests") and not Str.contains(pkg, ".Tests")
+}
+
+/// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
+/// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
+/// host-kernel shapes of the standard library that name a host type the MSIL lowering has no type for (docs/66, docs/50): extern stubs over
+/// `ValueTask`, bracket-suffixed extern aliases and host arrays, a lambda for a typed host delegate, a slice of host classes, a `Func` the host
+/// types by its own parameters, a C callback userdata slot, `==` on a host `List`, and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
+pub func strictTolerated(reason: in String): Bool {
+  reason == "no TIR body" or Str.startsWith(reason, "an extern stub") or
+    Str.startsWith(reason, "a lambda of type func(extern") or
+    Str.startsWith(reason, "a local of type slice[extern") or
+    Str.startsWith(reason, "a call result of type slice[extern") or
+    Str.startsWith(reason, "an argument whose type GN") or
+    Str.startsWith(reason, "a conversion: another kind of func(") or
+    Str.startsWith(reason, "an operator on extern System.Collections.Generic.List") or
+    Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
+}
+
+/// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
 pub func strictFailures(c: in TirCensus): List[String] {
   val refused: List[String] = newList()
   for f in c.fallbacks {
     val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
-    if reason != "no TIR body" and not Str.startsWith(reason, "an extern stub: no TIR body") {
+    if not strictTolerated(reason) {
       refused.add(f)
     }
   }
