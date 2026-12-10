@@ -286,7 +286,7 @@ check_fixture patterneq "5 of 5" '34\n7\n16\ntrue\nfalse\ntrue\n'
 # Distinct and range types over `UInt` and `ULong`: the wrapper class's own unsigned bounds (docs/70 phase 4b part 13, D1262).
 check_fixture unsigneddistinct "2 of 2" 'ok 3000000000\nerr Population.tryFrom: value out of range [1000, 4000000000]\n4000000000\n9000000000000000000\npop 4000000000\n'
 # `toLong()` on a range type over `ULong` is its 64-bit pattern, on a plain `ULong` it is checked (D1322).
-check_fixture ulongbits "3 of 3" '-1\n7\n'
+check_fixture ulongbits "3 of 3" 'bits=-1\nchecked=7\n'
 # A `return` in a lambda widens to the lambda's result type (D1321).
 check_fixture lamreturn "2 of 2" '6000000000\n'
 # Instances of a generic function at a function type (`Fn_Int_Int`), and a lambda with a `Unit` parameter (docs/70 phase 4b part 13, D1262).

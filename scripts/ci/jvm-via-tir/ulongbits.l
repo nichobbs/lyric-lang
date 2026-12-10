@@ -16,6 +16,6 @@ func checked(w: in ULong): Long {
 }
 
 func main(): Unit {
-  Console.println(toString(bits(HighHalf.from(18446744073709551615u64))))
-  Console.println(toString(checked(7u64)))
+  Console.println("bits=" + toString(bits(HighHalf.from(18446744073709551615u64))))
+  Console.println("checked=" + toString(checked(7u64)))
 }
