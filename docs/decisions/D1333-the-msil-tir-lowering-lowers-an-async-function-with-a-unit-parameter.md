@@ -12,4 +12,4 @@ The state machine's field of a `Unit` parameter (an `object`, D271) has no local
 
 ## Verification
 
-`scripts/ci/msil-via-tir/async_unit.l` (`check_tir_correct`): the AST build faults with an `InvalidProgramException`, the via-TIR build lowers every function and prints 5.
+`scripts/ci/msil-via-tir/async_unit.l`: the AST build faults with an `InvalidProgramException`, the via-TIR build lowers the state machine and prints 5; the function that calls it with a `Unit` argument stays on the AST path (a result-type check in the call lowering that does not recognise the callee), a follow-up.
