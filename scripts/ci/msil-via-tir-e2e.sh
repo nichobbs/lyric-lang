@@ -361,6 +361,8 @@ check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 
 # interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
 # the AST monomorphiser's copies of `readAny` stay on the AST path.
 check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n' 'no TIR body'
+# The members of an `impl` of a non-generic union and calls of them (D1313).
+check_fixture impl_union "4 of 4" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
 # generic interface for a generic record and a generic union; the AST monomorphiser's copy of `readAny` stays on the AST path.
 check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\nexit 0\n' 'no TIR body'
