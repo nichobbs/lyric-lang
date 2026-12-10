@@ -416,4 +416,9 @@ check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\not
 check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\n'
 # Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
 # variable in `0 ..= 3` panics (D1281); a sum bound to an unrefined `val` and a negation are not checked.
-check_fallbacks rangearith '3\n11\n-2\nexit 134\n' 'an assignment to a refined place'
+check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
+# A `Unit` parameter is the `object` of the AST lowering's signature that nothing reads, and a `Unit` argument is evaluated for its effects and passed
+# as `null` (D271, D1284).
+check_fixture unitparam "4 of 4" '7\neffect\n7\n3\nexit 0\n'
+# A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
+check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
