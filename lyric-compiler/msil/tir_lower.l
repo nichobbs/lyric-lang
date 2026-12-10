@@ -2632,6 +2632,23 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       case _ -> ()
     }
   }
+  // `==` and `!=` on values of the type parameter of the enclosing generic type are `Object.Equals` over the two boxed values (a real box for a
+  // value-type instantiation, a no-op for a reference type), as the AST lowering compares them.
+  match msilTyOf(c.env, vals[0].ty) {
+    case Some(MTypeVar(i)) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+      lowerExpr(c, vals[0])
+      emit(c, MBoxTypeVar(index = i))
+      lowerExprAhead(c, vals[1], 1)
+      emit(c, MBoxTypeVar(index = i))
+      emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+      if op == IoNeq {
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      return
+    }
+    case _ -> ()
+  }
   // `==` and `!=` on a host value type of the same type (a host enum such as `SslPolicyErrors`, a `Guid`) are `Object.Equals` over the two
   // boxed values, as the AST lowering compares them.
   val hostValue = match msilTyOf(c.env, vals[0].ty) {
@@ -2895,6 +2912,27 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
       return
     }
     case None -> ()
+  }
+  // A value of the type parameter of the enclosing generic type: boxed through its VAR TypeSpec and rendered by `Object.ToString()`, `()` for
+  // a `null`, as the AST lowering does.
+  match msilTyOf(c.env, v.ty) {
+    case Some(MTypeVar(i)) -> {
+      lowerExpr(c, v)
+      emit(c, MBoxTypeVar(index = i))
+      val nonNull = freshLabel(c)
+      val after = freshLabel(c)
+      emit(c, MDup)
+      emit(c, MBrTrue(label = nonNull))
+      emit(c, MPop)
+      emit(c, MLdStr(token = c.env.internString("()")))
+      emit(c, MBr(label = after))
+      emit(c, MLabel(id = nonNull))
+      c.dead[0] = false
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+      emit(c, MLabel(id = after))
+      return
+    }
+    case _ -> ()
   }
   val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
   lowerExpr(c, v)
