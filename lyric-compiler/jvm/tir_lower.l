@@ -5642,7 +5642,7 @@ func isNullableStringTy(t: in Ty): Bool {
   }
 }
 
-/// `==` and `!=` where an operand is `String?` and the other a `String` or `String?`: `java.util.Objects.equals`, which treats `null` as
+/// `==` and `!=` where an operand is `String?` (the checker admits the other only as `String?` too): `java.util.Objects.equals`, which treats `null` as
 /// equal to itself and to nothing else.  False when the operands are not of that shape or the operator is an ordering, which stay on the AST path.
 func lowerNullableStringEquality(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp): Bool {
   if vals.count != 2 {

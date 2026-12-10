@@ -1,16 +1,18 @@
-//! nullablestrings.l - `==` and `!=` where an operand is a `String?` lower from TIR as `java.util.Objects.equals` (D1328): a `null` equals
-//! itself and no string, and two strings compare by value.
+//! nullablestrings.l - `==` and `!=` on two `String?` operands (a host call's string result) lower from TIR as `java.util.Objects.equals`
+//! (D1328): an absent value equals itself and no present one, two present strings compare by value.
 package NullableStringsViaTir
 
 import Std.Core
 import Std.Console as Console
 
-func same(a: in String?, b: in String?): Bool {
-  a == b
+extern type JSystem = "java.lang.System"
+
+func same(a: in String, b: in String): Bool {
+  JSystem.getProperty(a) == JSystem.getProperty(b)
 }
 
-func differ(a: in String?, b: in String): Bool {
-  a != b
+func differ(a: in String, b: in String): Bool {
+  JSystem.getProperty(a) != JSystem.getProperty(b)
 }
 
 func show(b: in Bool): String {
@@ -18,11 +20,10 @@ func show(b: in Bool): String {
 }
 
 func main(): Unit {
-  val none: String? = null
-  Console.println(show(same("x", "x")))
-  Console.println(show(same("x", "y")))
-  Console.println(show(same(none, none)))
-  Console.println(show(same(none, "x")))
-  Console.println(show(differ("x", "x")))
-  Console.println(show(differ(none, "x")))
+  Console.println(show(same("java.version", "java.version")))
+  Console.println(show(same("java.version", "java.vendor")))
+  Console.println(show(same("no.such.property.a", "no.such.property.b")))
+  Console.println(show(same("java.version", "no.such.property.a")))
+  Console.println(show(differ("java.version", "java.version")))
+  Console.println(show(differ("no.such.property.a", "java.version")))
 }

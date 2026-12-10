@@ -8,8 +8,8 @@ The JVM TIR lowering handled `==` and `!=` between two `String`s, but an operand
 
 ## Decision
 
-`==` and `!=` where one operand is `String?` and the other a `String` or `String?` lower as `java.util.Objects.equals` (negated for `!=`): `null` equals itself and no string, two strings compare by value. Orderings and `+` on a `String?` stay as they were.
+`==` and `!=` on two `String?` operands (the checker admits no other mix) lower as `java.util.Objects.equals` (negated for `!=`): `null` equals itself and no string, two strings compare by value. Orderings and `+` on a `String?` stay as they were.
 
 ## Verification
 
-`scripts/ci/jvm-via-tir/nullablestrings.l` (4 of 4 functions from TIR, output identical to the AST path) and the `jvm_host_static_shapes` case of `tir-builder-shapes-e2e.sh`, run against a build of this change.
+`scripts/ci/jvm-via-tir/nullablestrings.l` (two `System.getProperty` results compared, 4 of 4 functions from TIR, output identical to the AST path) and the `jvm_host_static_shapes` case of `tir-builder-shapes-e2e.sh`, run against a build of this change.
