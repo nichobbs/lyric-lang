@@ -12,4 +12,4 @@ The place lowering of an indexed `out`/`inout` argument accepts every index type
 
 ## Verification
 
-`scripts/ci/jvm-via-tir/longindexslice.l`: 4 of 4 functions from TIR, output identical to the AST path. `inout_array_element_self_test` and `fixed_array_self_test` lose those two fallbacks.
+`scripts/ci/jvm-via-tir/longindexslice.l`: 5 of 5 functions from TIR, output identical to the AST path. `inout_array_element_self_test` and `fixed_array_self_test` lose those two fallbacks.
