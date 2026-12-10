@@ -907,6 +907,8 @@ record LCtx {
   aw: List[AwState]
   /// Lambdas, closures and heap cells (D1104).
   lam: LamState
+  /// The name of each `var` of the function by local id: the subject of a range check at an assignment to it.
+  localNames: Map[Int, String] = newMap()
 }
 
 /// What lowering lambdas needs beyond the function's own tables.  `next` and `records` are shared by a function and the
@@ -958,6 +960,30 @@ func cellIdsOf(body: in TExpr): Map[Int, Bool] {
   found
 }
 
+/// The name of each `var` declared in `body` by local id.
+func varNamesOf(body: in TExpr): Map[Int, String] {
+  val names: Map[Int, String] = newMap()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XBlock(stmts, _) -> {
+          for st in stmts {
+            match st.kind {
+              case TsVar(decl, _) -> names.add(decl.id.id, decl.name)
+              case _ -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  names
+}
+
 /// What keeps a function with a range refinement on the AST path: the AST lowering checks a refined parameter on entry, a refined
 /// result and every assignment to a refined variable or field with asserts its contract elaborator inserts, which the typed IR (built
 /// before the elaboration) does not carry.  A refined `val` initializer, an argument, an element or a field at construction is a
@@ -978,9 +1004,20 @@ func refinedHazard(fn: in TFnDecl): Option[String] {
   val w = newWalker(
     { e: TExpr ->
       match e.kind {
-        case XAssign(place, _, _) -> match place.ty {
+        case XAssign(place, op, value) -> match place.ty {
           case TRefined(_, _, _, _) -> {
-            found.add(true)
+            // A plain assignment of a value the builder checked into the range (`CvRangeCheck`, D1281) lowers; a compound one, or
+            // a value of the range type already, keeps the AST path's check at every assignment.
+            val checked = match op {
+              case AkSet -> match value.kind {
+                case XConvert(k, _) -> match k { case CvRangeCheck -> true; case _ -> false }
+                case _ -> false
+              }
+              case _ -> false
+            }
+            if not checked {
+              found.add(true)
+            }
             None
           }
           case _ -> None
@@ -3663,6 +3700,16 @@ func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, arg
   }
 }
 
+/// Whether `t` is how the AST lowering registers the parameter of type `Unit`: its header makes the slot an `object` (the value is the
+/// `null` of D271), its registered signature keeps the type's own `void`.
+func isUnitSlotTy(t: in MsilType): Bool {
+  match t {
+    case MVoid -> true
+    case MObject -> true
+    case _ -> false
+  }
+}
+
 /// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
 /// unchecked), each of the callee's parameter type, then the call.
 func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
@@ -3688,16 +3735,27 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     match a {
       case TArgIn(v) -> {
         match v.ty {
-          case TPrim(TPUnit) -> fail(c, "a Unit argument")
-          case _ -> ()
-        }
-        lowerExprAhead(c, v, ai)
-        if ai >= skip {
-          match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
-              fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
+          case TPrim(TPUnit) -> {
+            // A `Unit` argument is evaluated for its effects and passed as the `null` of the `object` parameter (D271).
+            if ai < skip or not isUnitSlotTy(cl.params[ai - skip]) {
+              fail(c, "a Unit argument for a parameter that is not an object")
+              return
             }
-            case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+            lowerExprAhead(c, v, ai)
+            if not isDead(c) {
+              emit(c, MLdNull)
+            }
+          }
+          case _ -> {
+            lowerExprAhead(c, v, ai)
+            if ai >= skip {
+              match msilTyOf(c.env, v.ty) {
+                case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
+                  fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
+                }
+                case None -> fail(c, "an argument of type " + showTy(c, v.ty))
+              }
+            }
           }
         }
       }
@@ -4534,7 +4592,8 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     inFinally = [0],
     pending = [0],
     aw = newList(),
-    lam = lamStateInside(c.lam, body, boxRet)
+    lam = lamStateInside(c.lam, body, boxRet),
+    localNames = c.localNames
   )
   val objs: List[MsilType] = newList()
   var pi = 0
@@ -4576,6 +4635,10 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     match lt {
       case MByRef(_) -> {
         fail(c, "a captured out or inout parameter")
+        return
+      }
+      case MVoid -> {
+        fail(c, "a captured Unit local")
         return
       }
       case _ -> ()
@@ -5056,6 +5119,15 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         c,
         "a conversion: CvNeverFn of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty)
       )
+    }
+    // A value that never exists (`val n = None?; n.length`, an arm that returns or panics at a join) is made by no instruction: the
+    // operand ends the path, and the join takes its stack shape from the arms that reach it (D1284).
+    case CvFromNever -> {
+      lowerExpr(c, inner)
+      if not isDead(c) {
+        emit(c, MLdNull)
+        emit(c, MThrow)
+      }
     }
     case _ -> fail(c, "a conversion: " + convKindName(kind) + " of " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
   }
@@ -6064,7 +6136,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       requireSameTy(c, value.ty, place.ty, "an assignment")
       match op {
         case AkSet -> {
-          lowerExpr(c, value)
+          // A value checked into a range names the variable it is assigned to (the AST path's `<function> <variable> must be in ..`).
+          match mapGet(c.localNames, id.id) {
+            case Some(name) -> lowerExprChecked(c, value, name)
+            case None -> lowerExpr(c, value)
+          }
           if isDead(c) {
             return
           }
@@ -9108,7 +9184,8 @@ func lowerTirFunctionInner(
     inFinally = [0],
     pending = [0],
     aw = newList(),
-    lam = lamStateFor(body)
+    lam = lamStateFor(body),
+    localNames = varNamesOf(body)
   )
   var pi = 0
   for p in fn.params {
@@ -9120,15 +9197,26 @@ func lowerTirFunctionInner(
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
-    match mt {
-      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
-      case _ -> ()
+    // A `Unit` parameter is an `object` of the signature (D271) that nothing reads: a read of a `Unit` local leaves nothing.
+    val unitParam = match mt { case MVoid -> true; case _ -> false }
+    if unitParam and (byref or (isMethod and pi == 0)) {
+      return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter that is not passed by value"))
     }
     if isMethod and pi == 0 {
       match mt {
         case MClass(_) -> ()
         case MGenericInstByName(_, _) -> ()
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
+      }
+    } else if unitParam {
+      if not isUnitSlotTy(sig.params[if isMethod { pi - 1 } else { pi }]) {
+        return Err(
+          error = TirFallback(
+            sym = fn.sym,
+            reason = "a Unit parameter that the AST lowering gives the type " +
+              msilTypeKey(sig.params[if isMethod { pi - 1 } else { pi }])
+          )
+        )
       }
     } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
       return Err(
@@ -9141,7 +9229,7 @@ func lowerTirFunctionInner(
     }
     c.params.add(p.local.id.id, pi)
     // An `out` or `inout` parameter is a managed pointer to the caller's place (D183): its slot type is the pointer.
-    c.slotTys.add(p.local.id.id, if byref { MByRef(inner = mt) } else { mt })
+    c.slotTys.add(p.local.id.id, if byref { MByRef(inner = mt) } else if unitParam { MObject } else { mt })
     pi = pi + 1
   }
   finishBody(c, body)
@@ -9177,6 +9265,17 @@ func finishBody(c: in LCtx, body: in TExpr): Unit {
   }
   if not isDead(c) {
     emitRet(c)
+  } else if c.insns.count > 0 {
+    // A body whose end is dead code (the rest of an expression after a value that never exists, D1284) must not fall off the end of the
+    // method: the last instruction is a terminator.
+    match c.insns[c.insns.count - 1] {
+      case MRet -> ()
+      case MThrow -> ()
+      case _ -> {
+        emit(c, MLdNull)
+        emit(c, MThrow)
+      }
+    }
   }
   if c.epilogue[0] >= 0 {
     emit(c, MLabel(id = c.epilogue[0]))
