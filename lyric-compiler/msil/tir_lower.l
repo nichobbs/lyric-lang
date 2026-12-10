@@ -196,6 +196,9 @@ pub record TirLowerEnv {
   enumCases: Map[Int, Int] = newMap()
   /// The unit's non-generic interfaces (symbol id to class).
   ifaces: Map[Int, String] = newMap()
+  /// The generic declarations whose parameters a member being lowered is written over (`TParam(owner, i)` is the CLR type parameter
+  /// `!i` for these owners), set around the lowering of a member of a generic type (D1312).
+  genericOwners: List[Int] = newList()
   /// The unit's generic interfaces by symbol id, and the methods of generic types and of their `impl` blocks by method symbol id (D1299).
   genericIfaces: Map[Int, TirGenericIface] = newMap()
   genericMethods: Map[Int, TirGenericMethod] = newMap()
@@ -1322,6 +1325,12 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       )
       case Some(MClassRef(code, f)) -> Some(value = MClassRef(typeRefCode = code, clrFqn = f))
       case _ -> None
+    }
+    // A type parameter of the generic type or `impl` the member being lowered belongs to is the CLR type parameter of the class.
+    case TParam(owner, index) -> if index >= 0 and env.genericOwners.contains(owner.id) {
+      Some(value = MTypeVar(index = index))
+    } else {
+      None
     }
     case _ -> msilOfTy(t)
   }
@@ -4532,6 +4541,12 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
 /// enclosing function holds as well.  The delegate is built over the closure instance: `newobj` the class, store each
 /// capture, `ldftn Invoke`, `newobj` the `Func` or `Action`.
 func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
+  // The closure and cell classes are not generic, so they cannot hold a value of the type parameter of the class the member belongs to
+  // (the AST lowering hosts such a lambda in a closure class generic over the same parameters, #8284).
+  if c.env.genericOwners.count > 0 {
+    fail(c, "a lambda in a member of a generic type")
+    return
+  }
   val fnRet = match e.ty {
     case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
     case _ -> {
@@ -9091,11 +9106,34 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
 pub func lowerTirFunctionAs(
   env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool
 ): Result[TirBody, TirFallback] {
+  env.genericOwners.clear()
+  // A member of a generic type or `impl` with no type parameters of its own is written over the owner's: its receiver names them.
+  if isMethod and fn.ownerParamCount > 0 and fn.typeParams.count == fn.ownerParamCount and fn.params.count > 0 {
+    match fn.params[0].local.ty {
+      case TNamed(_, rargs) -> {
+        for a in rargs {
+          match a {
+            case TParam(o, _) -> env.genericOwners.add(o.id)
+            case _ -> ()
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  val r = lowerTirFunctionInner(env, fn, sig, isMethod)
+  env.genericOwners.clear()
+  r
+}
+
+func lowerTirFunctionInner(
+  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool
+): Result[TirBody, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
   }
-  if fn.typeParams.count > 0 {
+  if fn.typeParams.count > 0 and env.genericOwners.count == 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
   }
   if fn.isGenerator {
@@ -9173,6 +9211,7 @@ pub func lowerTirFunctionAs(
     if isMethod and pi == 0 {
       match mt {
         case MClass(_) -> ()
+        case MGenericInstByName(_, _) -> ()
         case _ -> return Err(error = TirFallback(sym = fn.sym, reason = "a receiver that is not a class"))
       }
     } else if unitParam {
@@ -9980,6 +10019,17 @@ pub func tirTryImplMethod(
   tryMethodWith(unit, env, owner, declName, sig, true)
 }
 
+/// The member key `key` names: an `impl` member of a type of the build (generic or not), or a method declared in a type's body.
+func memberKeyOf(key: in String, isImpl: in Bool): Option[TirMethodName] {
+  if not isImpl {
+    return tirMethodKey(key)
+  }
+  match tirImplMethodKey(key) {
+    case Some(m) -> Some(value = m)
+    case None -> tirGenericImplMethodKey(key)
+  }
+}
+
 func tryMethodWith(
   unit: in TirUnitInput,
   env: in TirLowerEnv,
@@ -9992,7 +10042,7 @@ func tryMethodWith(
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match (if isImpl { tirImplMethodKey(key) } else { tirMethodKey(key) }) {
+      case Some(key) -> match memberKeyOf(key, isImpl) {
         case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
           found.add(f)
         }

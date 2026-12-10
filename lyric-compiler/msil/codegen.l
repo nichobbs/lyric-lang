@@ -38313,6 +38313,14 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         }
       }
       val recordClasses: Map[String, Bool] = newMap()
+      // The classes of the unit's non-generic unions: the targets of `impl` blocks whose members are called on them (D1313).
+      val unionClassNames: Map[String, Bool] = newMap()
+      for uk in mapKeys(unions) {
+        match mapGet(unions, uk) {
+          case Some(cn) -> unionClassNames.add(cn, true)
+          case None -> ()
+        }
+      }
       for rk in mapKeys(records) {
         match mapGet(records, rk) {
           case Some(r) -> recordClasses.add(r.className, true)
@@ -38444,7 +38452,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirImplMethodKey(key) {
-            case Some(mn) -> if mn.pkg == pkgName and recordClasses.containsKey(pkgName + "." + mn.owner) {
+            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner)) {
               val reg = pkgName + "." + mn.owner + "/" + mn.name
               val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
               // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
@@ -38796,7 +38804,7 @@ func tirTryRecordMethodMsil(
   generics: in List[String],
   astFn: in MFunc,
 ): MFunc {
-  if not TirLower.viaTirRequested() or generics.count > 0 {
+  if not TirLower.viaTirRequested() {
     return astFn
   }
   match mapGet(cctx.tirUnits, pkgName) {
@@ -39199,7 +39207,7 @@ func tirTryImplMethodMsil(
   generics: in List[String],
   astFn: in MFunc,
 ): MFunc {
-  if not TirLower.viaTirRequested() or generics.count > 0 {
+  if not TirLower.viaTirRequested() {
     return astFn
   }
   match mapGet(cctx.tirUnits, pkgName) {
