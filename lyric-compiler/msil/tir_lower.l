@@ -4671,6 +4671,8 @@ func emitSurrogateGuard(c: in LCtx, ctor: in Int, msgTok: in Int): Unit {
 
 /// The primitive a host alias of one stands for: an argument the checker typed `extern System.Single` is the `Float` it converts from, and the
 /// resolver scores overloads by primitives (the AST lowering passes the `Float` itself).
+/// Only `System.Single` and `System.Double` are mapped: they are the host spellings the checker gives a `Float` or `Double` passed to a host
+/// member; another host alias reaches the overload resolver as the host type it is, and a signature it does not score declines (safe).
 func hostPrimitive(t: in MsilType): MsilType {
   match t {
     case MValueTypeRef(_, "System.Single") -> MFloat
@@ -5724,6 +5726,7 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
         }
         case None -> emit(c, MStloc(slot = ix))
       }
+      // A `Unit` `var` has no slot (`TsVar`): the value of an assignment to it is `Unit`, which leaves nothing on the stack to store.
       case None -> match mapGet(c.slotTys, id.id) {
         case Some(MVoid) -> ()
         case _ -> fail(c, "an assignment to a local with no slot")
