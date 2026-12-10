@@ -19,6 +19,8 @@ extern type NetChar = "System.Char"
 
 extern type Bits = "System.BitConverter"
 
+extern type Dow = "System.DayOfWeek"
+
 extern type UInfo = "System.Globalization.CharUnicodeInfo"
 
 func larger(a: in Int, b: in Int): Int {
@@ -78,6 +80,14 @@ func category(c: in Char): Int {
   UInfo.GetUnicodeCategory(c)
 }
 
+func daysDiffer(): Bool {
+  Dow.Sunday != Dow.Monday
+}
+
+func sameDay(): Bool {
+  Dow.Sunday == Dow.Sunday
+}
+
 func main(): Int {
   Console.println(toString(larger(3, 9)))
   Console.println(toString(magnitude(0 - 5)))
@@ -91,5 +101,7 @@ func main(): Int {
   Console.println(toString(floatBits(1.5)))
   Console.println(toString(bitsFloat(1069547520)))
   Console.println(toString(category('A')))
+  Console.println(toString(daysDiffer()))
+  Console.println(toString(sameDay()))
   return 0
 }

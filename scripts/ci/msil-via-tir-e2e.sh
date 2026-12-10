@@ -245,7 +245,7 @@ check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0
 check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
 check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
-check_fixture hostcalls "13 of 13" '9\n5\nabcd\n5\nc.txt\n2\n0\nQ\nunset\n1069547520\n1.5\n0\nexit 0\n'
+check_fixture hostcalls "15 of 15" '9\n5\nabcd\n5\nc.txt\n2\n0\nQ\nunset\n1069547520\n1.5\n0\ntrue\ntrue\nexit 0\n'
 # reads of static host constants and fields (D1140).
 check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
 # await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.

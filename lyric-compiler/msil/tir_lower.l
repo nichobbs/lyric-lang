@@ -139,6 +139,13 @@ pub record TirTokens {
   boxULong: Int = 0
   /// The TypeRef of `System.IntPtr`, which a `NativePtr[T]` (a `native int`) is boxed as through the erased delegate ABI.
   boxNativeInt: Int = 0
+  /// `GCHandle.Alloc(object)`, `GCHandle.ToIntPtr`, `GCHandle.FromIntPtr` and `GCHandle.Free`, and the handle's value type: the C callback
+  /// intrinsics `nativeKeepCallback` and `nativeReleaseCallback` pin a closure for C and free it (D229).
+  gcAlloc: Int = 0
+  gcToIntPtr: Int = 0
+  gcFromIntPtr: Int = 0
+  gcFree: Int = 0
+  gcHandleTy: MsilType = MObject
 }
 
 /// A distinct or range subtype as the code generator laid it out (`lowerMDistinctType`): a sealed class wrapping one `value`
@@ -2590,6 +2597,27 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       case _ -> ()
     }
   }
+  // `==` and `!=` on a host value type of the same type (a host enum such as `SslPolicyErrors`, a `Guid`) are `Object.Equals` over the two
+  // boxed values, as the AST lowering compares them.
+  val hostValue = match msilTyOf(c.env, vals[0].ty) {
+    case Some(MValueTypeRef(code, fqn)) -> Some(value = MValueTypeRef(typeRefCode = code, clrFqn = fqn))
+    case _ -> None
+  }
+  match hostValue {
+    case Some(vt) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+      lowerExpr(c, vals[0])
+      emitBoxForErased(c, vt)
+      lowerExprAhead(c, vals[1], 1)
+      emitBoxForErased(c, vt)
+      emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+      if op == IoNeq {
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      return
+    }
+    case None -> ()
+  }
   // `==` and `!=` on a union of the unit are structural: `Object.Equals` over the `Equals` override every case class carries, as
   // the AST lowering compares them (D1136).
   val isUnion = match vals[0].ty {
@@ -3358,6 +3386,22 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   if name == "nativeNullPtr" and vals.count == 0 {
     emit(c, MLdcI4(v = 0))
     emit(c, MConvI)
+    return
+  }
+  // C callbacks (D229): the closure pinned by a `GCHandle` whose `native int` form is the userdata C holds, and freed by its release.
+  if name == "nativeKeepCallback" and vals.count == 1 and c.env.tokens.gcAlloc != 0 {
+    lowerExpr(c, vals[0])
+    emit(c, MCall(methodToken = c.env.tokens.gcAlloc))
+    emit(c, MCall(methodToken = c.env.tokens.gcToIntPtr))
+    return
+  }
+  if name == "nativeReleaseCallback" and vals.count == 1 and c.env.tokens.gcAlloc != 0 {
+    lowerExpr(c, vals[0])
+    emit(c, MCall(methodToken = c.env.tokens.gcFromIntPtr))
+    val handle = newLocal(c, c.env.tokens.gcHandleTy)
+    emit(c, MStloc(slot = handle))
+    emit(c, MLdloca(slot = handle))
+    emit(c, MCall(methodToken = c.env.tokens.gcFree))
     return
   }
   // The byte at `p + offset` and its store, through a `native int` address (D161; `ldind.u1` keeps a `Byte` unsigned).
