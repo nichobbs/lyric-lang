@@ -505,6 +505,8 @@ case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *)
 [ "$rp_ast" = "$rp_tir" ] || { echo "::error::the range panics differ: AST '$rp_ast' vs TIR '$rp_tir'"; exit 1; }
 echo "rangeopspanic: the range violation panics alike"
 
+# An array element with a `Long` index passed `inout`, and `==` on slices (D1323).
+check_fixture longindexslice "4 of 4" 'index=11\nsame=true\nother=true\n'
 # Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
