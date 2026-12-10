@@ -307,6 +307,9 @@ record MonoState {
   /// type parameter that appears only in the return type (`stay[M, E](m)`,
   /// `heading[Msg](...)`) is inferred from context.
   expectedAt: Map[String, TypeExpr]
+  /// The keys added to `expectedAt`, in order: a specialisation of a generic body drops the ones its own rewrite added once it is
+  /// done, since every specialisation of the body shares its source spans.
+  expectedKeys: List[String]
   /// Declared return type of each enclosing function/lambda being
   /// rewritten, innermost last (`None` for an unannotated lambda).
   returnTEs: List[Option[TypeExpr]]
@@ -456,6 +459,7 @@ func newMonoState(
     ctorCandidates = ctorCandidates,
     qualifiedGenNames = qualifiedGenNames,
     expectedAt = newMap(),
+    expectedKeys = newList(),
     returnTEs = newList(),
     originScope = singletonStrMono(""),
     copySites = copySites,
@@ -6651,6 +6655,7 @@ func markExpectedMono(state: in MonoState, e: in Expr, te: in TypeExpr): Unit {
       val k = spanKeyMono(state, e.span)
       if k.length > 0 and not state.expectedAt.containsKey(k) {
         state.expectedAt.add(k, te)
+        state.expectedKeys.add(k)
       }
     }
     case EParen(inner) -> markExpectedMono(state, inner, te)
@@ -10676,16 +10681,15 @@ pub func monoFileWithLambdaTypes(
     state.activeSpecSites.add(
       match mapGet(state.specSites, req.specName) { case Some(sites) -> copySitesMono(sites); case None -> newMap() }
     )
-    // The expected types recorded while an earlier specialisation of this generic (or any body of the same origin) was
-    // rewritten are keyed by source spans, which this body shares with every other specialisation of the generic: they are
-    // those specialisations', not this one's (`dialogButton` in `dialogView[Edit.Msg]` took `dialogView[List.Msg]`'s type).
-    val expectedPrefix = specOrigin + "@"
-    for ek in mapKeys(state.expectedAt) {
-      if Str.startsWith(ek, expectedPrefix) {
-        state.expectedAt.remove(ek)
-      }
-    }
+    // The expected types this body records are keyed by source spans, which every specialisation of the generic shares: they are this
+    // specialisation's alone, so they go once it is rewritten (`dialogButton` in `dialogView[Edit.Msg]` took `dialogView[List.Msg]`'s
+    // type).  Only the keys the rewrite added are visited.
+    val expectedStart = state.expectedKeys.count
     val newBody = rewriteFuncBodyWithRet(state, env, substitutedBody, req.baseDecl.ret)
+    while state.expectedKeys.count > expectedStart {
+      state.expectedAt.remove(state.expectedKeys[state.expectedKeys.count - 1])
+      state.expectedKeys.removeAt(state.expectedKeys.count - 1)
+    }
     state.activeSpecSites.removeAt(state.activeSpecSites.count - 1)
     state.originScope.removeAt(state.originScope.count - 1)
     val finalDecl = FunctionDecl(

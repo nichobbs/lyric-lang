@@ -424,6 +424,6 @@ check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\
 check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
 # A `Unit` parameter is the `object` of the AST lowering's signature that nothing reads, and a `Unit` argument is evaluated for its effects and passed
 # as `null` (D271, D1284).
-check_fixture unitparam "4 of 4" '7\neffect\n7\n3\nexit 0\n'
+check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 # A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
