@@ -11684,15 +11684,24 @@ pub func tirTryMethod(
   if found.count == 0 {
     return fallbackOf(unit, label, "no TIR body")
   }
-  if found.count > 1 {
+  // A generic method of a type or an `impl` stays one generic member (`Tir.Mono` under the functions-only policy, D1283) beside the
+  // instances a call through an interface asked for; the AST lowering emits the one erased method, whose body is the generic member's.
+  val typeParamFns: List[TFnDecl] = newList()
+  for f in found {
+    if f.typeParams.count > 0 {
+      typeParamFns.add(f)
+    }
+  }
+  val chosen = if found.count > 1 and typeParamFns.count == 1 { typeParamFns } else { found }
+  if chosen.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
   // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package
   // interface of another package) and marks a member whose clauses it could not read.
-  if isImpl and not found[0].inheritsKnown {
+  if isImpl and not chosen[0].inheritsKnown {
     return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
-  match lowerTirFunctionWith(env, found[0], astName, true, astParams, Some(value = astRet)) {
+  match lowerTirFunctionWith(env, chosen[0], astName, true, astParams, Some(value = astRet)) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
