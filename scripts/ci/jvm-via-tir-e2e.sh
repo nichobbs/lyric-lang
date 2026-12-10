@@ -288,7 +288,7 @@ check_fixture unsigneddistinct "2 of 2" 'ok 3000000000\nerr Population.tryFrom: 
 # `toLong()` on a range type over `ULong` is its 64-bit pattern, on a plain `ULong` it is checked (D1322).
 check_fixture ulongbits "3 of 3" '-1\n7\n'
 # A `return` in a lambda widens to the lambda's result type (D1321).
-check_fixture lamreturn "3 of 3" '6000000000\n'
+check_fixture lamreturn "2 of 2" '6000000000\n'
 # Instances of a generic function at a function type (`Fn_Int_Int`), and a lambda with a `Unit` parameter (docs/70 phase 4b part 13, D1262).
 check_fixture funcinst "5 of 5" '7\nn=7\n42\n4\n'
 # `List.remove` by value on a `Long`, `assert` without a message and a `match` on a `Byte` (docs/70 phase 4b part 13, D1262).
