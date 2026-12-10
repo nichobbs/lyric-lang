@@ -5212,7 +5212,7 @@ test "a buffer read out of a var local and stored into another is a copy (D1246)
   }
 }
 
-test "toLong on a range subtype over ULong is the bit-pattern conversion, on a plain ULong the checked one (D1257)" {
+test "toLong on a range subtype over ULong is the bit-pattern conversion, on a plain ULong the checked one (D1279)" {
   val st = buildFirstFn(
     "package App\ntype High = ULong range 9223372036854775808u64 ..= 18446744073709551615u64\nfunc f(h: in High): Long {\n  h.toLong()\n}\n"
   )
