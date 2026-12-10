@@ -2806,15 +2806,15 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
 /// The instruction of a numeric conversion method (`x.toLong()`), as the AST lowering emits it.
 /// The instruction of an `Int` or `Long` bitwise method (`and`, `or`, `xor`, `shl`, `shr`).
 func bitwiseBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.and" or name == "Long.and" or name == "UInt.and" or name == "ULong.and" {
+  if name == "Int.and" or name == "Long.and" or name == "UInt.and" or name == "ULong.and" or name == "hostEnum.and" {
     Some(value = MAnd)
-  } else if name == "Int.or" or name == "Long.or" or name == "UInt.or" or name == "ULong.or" {
+  } else if name == "Int.or" or name == "Long.or" or name == "UInt.or" or name == "ULong.or" or name == "hostEnum.or" {
     Some(value = MOr)
-  } else if name == "Int.xor" or name == "Long.xor" or name == "UInt.xor" or name == "ULong.xor" {
+  } else if name == "Int.xor" or name == "Long.xor" or name == "UInt.xor" or name == "ULong.xor" or name == "hostEnum.xor" {
     Some(value = MXor)
-  } else if name == "Int.shl" or name == "Long.shl" or name == "UInt.shl" or name == "ULong.shl" {
+  } else if name == "Int.shl" or name == "Long.shl" or name == "UInt.shl" or name == "ULong.shl" or name == "hostEnum.shl" {
     Some(value = MShl)
-  } else if name == "Int.shr" or name == "Long.shr" {
+  } else if name == "Int.shr" or name == "Long.shr" or name == "hostEnum.shr" {
     Some(value = MShr)
   } else if name == "UInt.shr" or name == "ULong.shr" {
     // An unsigned receiver shifts logically (docs/01 section 5).
@@ -2825,15 +2825,15 @@ func bitwiseBuiltin(name: in String): Option[MInsn] {
 }
 
 func convBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" {
+  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" or name == "Char.toLong" {
     Some(value = MConvI8)
-  } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" {
+  } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" or name == "Byte.toDouble" or name == "Char.toDouble" {
     Some(value = MConvR8)
-  } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" {
+  } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" or name == "Byte.toFloat" {
     Some(value = MConvR4)
   } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" or name == "Char.toInt" {
     Some(value = MConvI4)
-  } else if name == "Int.toByte" or name == "Long.toByte" {
+  } else if name == "Int.toByte" or name == "Long.toByte" or name == "Char.toByte" {
     // Wraps modulo 256, as the AST lowering's `conv.u1` does.
     Some(value = MConvU1)
   } else if name == "UInt.toULong" or name == "Byte.toULong" {
@@ -2860,6 +2860,17 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
       return
     }
     case None -> ()
+  }
+  // A host value type (a `Guid`, a `DateTime`, an enum) renders through `Object.ToString()` of its box.
+  match msilTyOf(c.env, v.ty) {
+    // A `DateTime` renders as the ISO-8601 round-trip form (`ToString("o")`, #2184), which the AST lowering has a path of its own for.
+    case Some(MValueTypeRef(code, fqn)) -> if fqn != "System.DateTime" {
+      lowerExpr(c, v)
+      emitBoxForErased(c, MValueTypeRef(typeRefCode = code, clrFqn = fqn))
+      emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+      return
+    }
+    case _ -> ()
   }
   val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
   lowerExpr(c, v)
@@ -3596,6 +3607,14 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
         }
       )
     )
+    return
+  }
+  // A floating-point receiver truncates to `Int` first and then wraps modulo 256 (`conv.u1` straight from a float is unspecified outside
+  // 0..255): the AST lowering's `toByte`.
+  if (name == "Double.toByte" or name == "Float.toByte") and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, MConvI4)
+    emit(c, MConvU1)
     return
   }
   if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
@@ -4637,6 +4656,7 @@ func hostValueReceiver(recvTy: in Option[MsilType]): Bool {
 func narrowableErasedResult(t: in MsilType): Bool {
   match t {
     case MString -> true
+    case MClass(_) -> true
     case MConcreteList(_) -> true
     case MConcreteMap(_, _) -> true
     case MGenericInst(_, h, _) -> not isDelegateHead(h)
@@ -7896,6 +7916,8 @@ func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
   match (param, got) {
     case (MObject, MConcreteList(_)) -> true
     case (MObject, MConcreteMap(_, _)) -> true
+    // A class passed to the `object` parameter the AST lowering registers for a `Self` in a non-receiver position of an `impl` method.
+    case (MObject, MClass(_)) -> true
     case _ -> false
   }
 }
