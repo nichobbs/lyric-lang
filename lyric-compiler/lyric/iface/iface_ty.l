@@ -118,6 +118,17 @@ func putOptLong(w: in IfaceWriter, v: in Option[Long]) {
   }
 }
 
+/// A floating bound is its IEEE 754 bit pattern, so a read gives back the exact value (format 12, D1327).
+func putOptDouble(w: in IfaceWriter, v: in Option[Double]) {
+  match v {
+    case None -> putBool(w, false)
+    case Some(d) -> {
+      putBool(w, true)
+      putLong(w, Math.doubleToBits(d))
+    }
+  }
+}
+
 pub func putTy(w: in IfaceWriter, it: in DefPathInterner, t: in Ty) {
   match t {
     case TPrim(k) -> {
@@ -172,12 +183,16 @@ pub func putTy(w: in IfaceWriter, it: in DefPathInterner, t: in Ty) {
       putSym(w, it, owner)
       putU(w, index + 1)
     }
-    case TRefined(underlying, lo, hi, hiInclusive) -> {
+    case TRefined(underlying, lo, hi, hiInclusive, loF, hiF) -> {
       putU(w, 8)
       putTy(w, it, underlying)
       putOptLong(w, lo)
       putOptLong(w, hi)
       putBool(w, hiInclusive)
+      if w.version >= 12 {
+        putOptDouble(w, loF)
+        putOptDouble(w, hiF)
+      }
     }
     case TLen(n) -> {
       putU(w, 9)
@@ -207,6 +222,14 @@ func readTys(r: in IfaceReader, it: in DefPathInterner): List[Ty] {
 func readOptLong(r: in IfaceReader): Option[Long] {
   if readBool(r) {
     Some(value = readLong(r))
+  } else {
+    None
+  }
+}
+
+func readOptDouble(r: in IfaceReader): Option[Double] {
+  if readBool(r) {
+    Some(value = Math.doubleFromBits(readLong(r)))
   } else {
     None
   }
@@ -285,7 +308,10 @@ func readTyBody(r: in IfaceReader, it: in DefPathInterner): Ty {
       val u = readTy(r, it)
       val lo = readOptLong(r)
       val hi = readOptLong(r)
-      TRefined(underlying = u, lo = lo, hi = hi, hiInclusive = readBool(r))
+      val inc = readBool(r)
+      val loF = if r.version >= 12 { readOptDouble(r) } else { None }
+      val hiF = if r.version >= 12 { readOptDouble(r) } else { None }
+      TRefined(underlying = u, lo = lo, hi = hi, hiInclusive = inc, loF = loF, hiF = hiF)
     }
     case 9 -> TLen(n = readU(r))
     case 10 -> TNever

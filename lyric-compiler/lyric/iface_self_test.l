@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 11)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 12)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
@@ -425,14 +425,43 @@ func tyCases(it: in DefPathInterner): List[Ty] {
   ts.add(TParam(owner = owner(it, "T", "Box"), index = 0))
   ts.add(tySelfOf(owner(it, "T", "Show")))
   ts.add(
-    TRefined(underlying = TPrim(kind = TPInt), lo = Some(value = -5i64), hi = Some(value = 150i64), hiInclusive = true)
+    TRefined(
+      underlying = TPrim(kind = TPInt),
+      lo = Some(value = -5i64),
+      hi = Some(value = 150i64),
+      hiInclusive = true,
+      loF = None,
+      hiF = None
+    )
   )
   ts.add(
     TRefined(
       underlying = TPrim(kind = TPLong),
       lo = None,
       hi = Some(value = -9223372036854775807i64),
-      hiInclusive = false
+      hiInclusive = false,
+      loF = None,
+      hiF = None
+    )
+  )
+  ts.add(
+    TRefined(
+      underlying = TPrim(kind = TPDouble),
+      lo = None,
+      hi = None,
+      hiInclusive = true,
+      loF = Some(value = -0.5),
+      hiF = Some(value = 1.5)
+    )
+  )
+  ts.add(
+    TRefined(
+      underlying = TPrim(kind = TPFloat),
+      lo = None,
+      hi = None,
+      hiInclusive = false,
+      loF = Some(value = 0.0),
+      hiF = None
     )
   )
   ts.add(TLen(n = 0))
@@ -453,7 +482,7 @@ test "every form of Ty round trips through another interner" {
     assertEqual(roundTrip(oneDecl(valueOf(t)), it), "", "type case " + toString(n))
     n = n + 1
   }
-  assertEqualInt(n, 23, "all type cases ran")
+  assertEqualInt(n, 25, "all type cases ran")
 }
 
 test "types are written by DefPath, so ids need not match between compilations" {
@@ -540,7 +569,9 @@ test "records, cases, aliases, values and extern types round trip" {
             underlying = TPrim(kind = TPInt),
             lo = Some(value = 0i64),
             hi = Some(value = 150i64),
-            hiInclusive = true
+            hiInclusive = true,
+            loF = None,
+            hiF = None
           )
         )
       ),
@@ -959,7 +990,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 8 to 11 are read, 12 is not" {
+test "format versions 8 to 12 are read, 13 is not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -971,9 +1002,9 @@ test "format versions 8 to 11 are read, 12 is not" {
     }
     case Err(e) -> assertTrue(false, e)
   }
-  val v12 = Iface(header = i.header.copy(formatVersion = 12), decls = i.decls, reexports = newList())
-  match encodeIface(v12, it) {
-    case Ok(_) -> assertTrue(false, "version 12 is not written")
+  val v13 = Iface(header = i.header.copy(formatVersion = 13), decls = i.decls, reexports = newList())
+  match encodeIface(v13, it) {
+    case Ok(_) -> assertTrue(false, "version 13 is not written")
     case Err(_) -> ()
   }
 }

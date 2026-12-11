@@ -17,6 +17,18 @@ trap 'rm -rf "$WORK"' EXIT
 export NuGetAudit=false
 fail=0
 
+# Runs the program a case built.  A build that failed leaves no jar, and `java -jar` on a missing file exits 1, which reads as the
+# program's own exit code: say that the build produced nothing and print the build log's first errors (exit status 125).
+run_built_jar() {
+  local name="$1"
+  if [[ ! -f "$WORK/$name.jar" ]]; then
+    echo "FAIL ($name): the build produced no jar; the build log's first errors:" >&2
+    grep -m3 -E "error" "$WORK/$name.log" >&2 || true
+    return 125
+  fi
+  (cd "$WORK" && java -jar "$name.jar" >/dev/null 2>&1)
+}
+
 # check NAME EXIT_CODE <<< source
 check() {
   local name="$1" want="$2" src="$WORK/$1.l" log="$WORK/$1.log"
@@ -978,7 +990,7 @@ if [[ -z "$jline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census .*: 0 diagnostic" "$WORK/jvm_host_chain.log"; then
   echo "FAIL (jvm_host_chain): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_chain.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_chain; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_chain): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_chain"; fi
 fi
 # A host array result (`readAllBytes()`) is the checker's slice, not a plain host class, so a chain on a
@@ -1102,7 +1114,7 @@ if [[ -z "$sline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census \[.*jvm_host_static_shapes.l\]: 0 diagnostic" "$WORK/jvm_host_static_shapes.log"; then
   echo "FAIL (jvm_host_static_shapes): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_static_shapes.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_static_shapes; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_static_shapes): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_static_shapes"; fi
 fi
 # Host overloads of one arity that differ in their result, chosen by the argument types where the checker
@@ -1196,7 +1208,7 @@ if [[ -z "$oline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census \[.*jvm_host_overload_shapes.l\]: 0 diagnostic" "$WORK/jvm_host_overload_shapes.log"; then
   echo "FAIL (jvm_host_overload_shapes): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_overload_shapes.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_overload_shapes; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_overload_shapes): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_overload_shapes"; fi
 fi
 # A call on a restored package's concrete type takes the default of the `impl` method it resolves to,
@@ -1454,7 +1466,7 @@ if [[ -z "$jline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census \[.*jvm_host_local_receiver.l\]: 0 diagnostic" "$WORK/jvm_host_local_receiver.log"; then
   echo "FAIL (jvm_host_local_receiver): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_local_receiver.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_local_receiver; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_local_receiver): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_local_receiver"; fi
 fi
 # A `Std.*` package sees the `internal` functions of another `Std.*` package (`Std.Tls`'s `rawHandle`
@@ -1800,7 +1812,7 @@ if [[ -z "$kline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
    ! grep -q "^I0003 census \[.*jvm_host_kernel_shapes.l\]: 0 diagnostic" "$WORK/jvm_host_kernel_shapes.log"; then
   echo "FAIL (jvm_host_kernel_shapes): not every body built, or the verifier rejected one"; grep -E "first error|I0003" "$WORK/jvm_host_kernel_shapes.log" | head -4; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_kernel_shapes.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_kernel_shapes; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_kernel_shapes): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_kernel_shapes"; fi
 fi
 # `format1`-`format4` take their arguments of any type, as `println` does (the checker types their

@@ -1228,7 +1228,7 @@ pub func tirAstTypeKey(
     case TPrim(k) -> Some(value = primKindName(k))
     // The AST specialiser spells a length argument `V3` (`Ints.sum__V3`, D169, D173).
     case TLen(n) -> Some(value = "V" + toString(n))
-    case TRefined(u, _, _, _) -> tirAstTypeKey(names, byInst, home, u)
+    case TRefined(u, _, _, _, _, _) -> tirAstTypeKey(names, byInst, home, u)
     case TNamed(sym, args) -> if args.count > 0 {
       None
     } else {
@@ -1300,7 +1300,7 @@ pub func tirAstTypeKey(
 pub func tirInstArgN(known: in Map[Int, NType], t: in Ty): Option[NType] {
   match t {
     case TPrim(k) -> Some(value = primN(k))
-    case TRefined(u, _, _, _) -> tirInstArgN(known, u)
+    case TRefined(u, _, _, _, _, _) -> tirInstArgN(known, u)
     case TNamed(sym, args) -> if args.count == 0 { mapGet(known, sym.id) } else { None }
     case _ -> None
   }
@@ -1327,7 +1327,7 @@ func primN(k: in TPrimKind): NType {
 func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
   match t {
     case TPrim(k) -> Some(value = primN(k))
-    case TRefined(u, _, _, _) -> tyToN(env, u)
+    case TRefined(u, _, _, _, _, _) -> tyToN(env, u)
     case TNever -> Some(value = NVoid)
     case TNamed(sym, args) -> if sym.id == -1 and args.count == 1 {
       taskType(env, args[0])
@@ -2036,7 +2036,7 @@ func tupleLayout(env: in TirLowerEnv, t: in Ty): Option[TirRecLayout] {
 func isFloatTy(t: in Ty): Bool {
   match t {
     case TPrim(k) -> match k { case TPFloat -> true; case TPDouble -> true; case _ -> false }
-    case TRefined(u, _, _, _) -> isFloatTy(u)
+    case TRefined(u, _, _, _, _, _) -> isFloatTy(u)
     case _ -> false
   }
 }
@@ -2044,7 +2044,7 @@ func isFloatTy(t: in Ty): Bool {
 func isUnsignedTy(t: in Ty): Bool {
   match t {
     case TPrim(k) -> match k { case TPByte -> true; case TPUInt -> true; case TPULong -> true; case _ -> false }
-    case TRefined(u, _, _, _) -> isUnsignedTy(u)
+    case TRefined(u, _, _, _, _, _) -> isUnsignedTy(u)
     case _ -> false
   }
 }
@@ -2272,7 +2272,7 @@ func distinctOutOfRange(c: in LCtx, d: in TirDistinct, v: in Val): NValue {
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
   val v = borrow(c, lowerExpr(c, inner))
   match e.ty {
-    case TRefined(_, _, _, _) -> checkRangeValue(
+    case TRefined(_, _, _, _, _, _) -> checkRangeValue(
       c,
       e.ty,
       v,
@@ -2290,7 +2290,7 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
 /// subject the checker recorded at `sp`.
 func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
   match ty {
-    case TRefined(u, lo, hi, inclusive) -> {
+    case TRefined(u, lo, hi, inclusive, _, _) -> {
       if isFloatTy(u) {
         return unsupported(c, "a range check on " + renderTy(u))
       }
@@ -6121,7 +6121,7 @@ func indexProvenInRange(c: in LCtx, idx: in TExpr, n: in Int): Bool {
         case None -> false
       }
       case CvUnrefine -> match inner.ty {
-        case TRefined(_, lo, hi, hiInclusive) -> match lo {
+        case TRefined(_, lo, hi, hiInclusive, _, _) -> match lo {
           case Some(l) -> match hi {
             case Some(h) -> l >=
               0i64 and
@@ -8764,7 +8764,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       case PlIndex(_, _, how) -> match how {
         case IkArray -> ()
         case _ -> match place.ty {
-          case TRefined(_, _, _, _) -> return unsupported(c, "a compound assignment to an element of a range type")
+          case TRefined(_, _, _, _, _, _) -> return unsupported(c, "a compound assignment to an element of a range type")
           case _ -> ()
         }
       }
