@@ -398,24 +398,10 @@ check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nex
 check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).
 check_fixture unit_vars "3 of 3" '1\n-1\n10\n3\nexit 0\n'
-# An `async` function with a `Unit` parameter: the AST lowering emits invalid IL for the state machine (an `object` field read as a value); the state machine of a `Unit` parameter's function has no local for it from TIR (D1333); the calls with a `Unit` argument stay on the AST path (a result-type check, tracked in the PR).
-build_and_run async_unit ast
-grep -q "InvalidProgramException" "$work/async_unit.ast.err" || {
-  echo "::error::async_unit: the AST build was expected to fault with an InvalidProgramException"
-  exit 1
-}
-build_and_run async_unit tir
-cat "$work/async_unit.tir.census.txt"
-grep -q "^msil via-TIR: 2 of 3 functions lowered from TIR" "$work/async_unit.tir.census.txt" || {
-  echo "::error::async_unit: expected the census '2 of 3 functions lowered from TIR'"
-  exit 1
-}
-grep -q "^  fallback: a call whose result type" "$work/async_unit.tir.census.txt" || {
-  echo "::error::async_unit: expected the caller's fallback for a call with a Unit argument"
-  exit 1
-}
-printf '5\nexit 0\n' | diff -u - "$work/async_unit.tir.out"
-echo "async_unit: AST build faults, the state machine is lowered from TIR, the callers stay on the AST path"
+# An `async` function with a `Unit` parameter: the AST lowering emits invalid IL for the state machine (an `object` field read as a value); a `Unit` parameter has no local from TIR (D1333); the plain function that calls it blocks on the task (D1334).
+check_tir_correct async_unit "3 of 3" '5\nexit 0\n'
+# A call of an async function in a plain function blocks on its task, as the AST lowering does (D1334).
+check_fixture async_plain "3 of 3" '4\n9\n8\nexit 0\n'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
