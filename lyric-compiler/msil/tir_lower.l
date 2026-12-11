@@ -310,6 +310,11 @@ pub union TirExtern {
   case ExGenericUnion(layout: TirGenericUnion)
   case ExGenericCase(layout: TirGenericCase)
   case ExGenericRecord(layout: TirGenericRecord)
+  /// A method of a generic record or interface of another package (restored or of the build), called through the closed instantiation
+  /// of the receiver's type (D1347).
+  case ExGenericMethod(method: TirGenericMethod)
+  /// A generic interface of a restored package, closed over its arguments as a unit's own is (D1348).
+  case ExGenericIface(layout: TirGenericIface)
   case ExNone
 }
 
@@ -1454,7 +1459,14 @@ func genericUnionTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): O
 /// The MSIL type of an instance of a generic record of the build, when the symbol is one and every argument has an MSIL type.
 /// A closed use of a generic interface of the unit (`Holder[Int]`): the CLR interface instantiated by name (D1299).
 func genericIfaceTy(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[MsilType] {
-  match mapGet(env.genericIfaces, sym.id) {
+  val own: Option[TirGenericIface] = match mapGet(env.genericIfaces, sym.id) {
+    case Some(g) -> Some(value = g)
+    case None -> match env.externOf(sym.id) {
+      case ExGenericIface(g) -> Some(value = g)
+      case _ -> None
+    }
+  }
+  match own {
     case None -> None
     case Some(g) -> {
       if g.arity != args.count {
@@ -4416,6 +4428,15 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         }
       }
       if typeArgs.count > 0 {
+        match c.env.externOf(sym.id) {
+          case ExGenericMethod(gm) -> {
+            lowerGenericDirectCall(c, e, gm, typeArgs, args)
+            return
+          }
+          case _ -> ()
+        }
+      }
+      if typeArgs.count > 0 {
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
       }
@@ -4456,10 +4477,14 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       if ifaceArgs.count > 0 {
         match mapGet(c.env.genericMethods, method.id) {
           case Some(gm) -> lowerGenericMethodCall(c, e, gm, ifaceArgs, args)
-          case None -> fail(
-            c,
-            "a call of a generic interface method the code generator does not know: " + keyOfSym(c, method)
-          )
+          case None -> match c.env.externOf(method.id) {
+            case ExGenericMethod(gm) -> lowerGenericMethodCall(c, e, gm, ifaceArgs, args)
+            case _ -> fail(
+              c,
+              "a call of a generic interface method the code generator does not know: " +
+                keyOfSym(c, method)
+            )
+          }
         }
         return
       }
@@ -8546,8 +8571,78 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
 
 /// `base.copy(f = v, ...)`: `base` is evaluated once, then the updates in source order, then the record is built from the
 /// updated values and the other fields of `base`.
+/// `base.copy(f = v, ...)` of an instance of a generic record: the closed instance's fields read through TypeSpec-parented MemberRefs
+/// (as `lowerGenericRecordField` does), the updated ones taken from the new values, then `newobj` of the closed instance (D1349).  A
+/// field that may hold an `array[N, T]` or a `buffer[T]` has value semantics a plain read does not give, so a record with a list field stays on
+/// the AST path.
+func lowerGenericRecordCopy(
+  c: in LCtx,
+  e: in TExpr,
+  g: in TirGenericRecord,
+  base: in TExpr,
+  updates: in List[TFieldUpdate],
+): Unit {
+  val targs = match genericRecordInstance(c, e.ty, g, "a copy") { case Some(a) -> a; case None -> return }
+  val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
+  val baseTy = match msilTyOf(c.env, base.ty) { case Some(t) -> t; case None -> return }
+  for ft in g.fieldTys {
+    match substTypeVars(ft, targs) {
+      case MConcreteList(_) -> {
+        fail(c, "a copy of a record whose list field may be an array")
+        return
+      }
+      case _ -> ()
+    }
+  }
+  val baseSlot = newLocal(c, baseTy)
+  lowerExpr(c, base)
+  emit(c, MStloc(slot = baseSlot))
+  val slots: Map[Int, Int] = newMap()
+  for u in updates {
+    if u.field.index < 0 or u.field.index >= g.fieldTys.count or g.fieldNames[u.field.index] != u.field.name {
+      fail(c, "a copy of a field that the code generator does not know")
+      return
+    }
+    val want = substTypeVars(g.fieldTys[u.field.index], targs)
+    val slot = newLocal(c, want)
+    lowerGenericFieldValue(c, want, u.value, 0)
+    emit(c, MStloc(slot = slot))
+    slots.add(u.field.index, slot)
+  }
+  var i = 0
+  while i < g.fieldTys.count {
+    match mapGet(slots, i) {
+      case Some(slot) -> emit(c, MLdloc(slot = slot))
+      case None -> {
+        emit(c, MLdloc(slot = baseSlot))
+        emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+        emit(
+          c,
+          MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = g.fieldNames[i], fieldMsilType = g.fieldTys[i])
+        )
+      }
+    }
+    i = i + 1
+  }
+  if g.byName {
+    emit(
+      c,
+      MNewobjGenericByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs, ctorParams = g.fieldTys)
+    )
+  } else {
+    emit(c, MNewobjGenericCase(typeRefRow = g.typeRefRow, typeArgs = targs, ctorParams = g.fieldTys))
+  }
+}
+
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
   val sym = match base.ty { case TNamed(s, _) -> s; case _ -> { fail(c, "a copy of " + showTy(c, base.ty)); return } }
+  match c.env.externOf(sym.id) {
+    case ExGenericRecord(g) -> {
+      lowerGenericRecordCopy(c, e, g, base, updates)
+      return
+    }
+    case _ -> ()
+  }
   val r = match recordOf(c, sym, "a copy") { case Some(r) -> r; case None -> return }
   val baseTy = match msilTyOf(c.env, base.ty) { case Some(t) -> t; case None -> return }
   val baseSlot = newLocal(c, baseTy)
