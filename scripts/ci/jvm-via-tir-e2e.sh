@@ -604,6 +604,20 @@ check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
 check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
 check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
 check_fixture captureinout "3 of 3" 'run=15\n'
+# A member of a generic record of another package called at two instantiations in one function (#9952, D1351): the member's declared
+# signature is recorded from its declaration, not from the first call, so the second call verifies and lowers from TIR.
+tif=scripts/ci/jvm-via-tir/twoinst/lyric.toml
+"$lyric_bin" build --manifest "$tif" --target jvm --no-via-tir -o "$work/ti_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$tif" --target jvm --via-tir -o "$work/ti_tir.jar" 2> "$work/ti_census.txt" >/dev/null
+cat "$work/ti_census.txt"
+java -jar "$work/ti_ast.jar" > "$work/ti_ast.out" 2>/dev/null
+java -jar "$work/ti_tir.jar" > "$work/ti_tir.out" 2>/dev/null
+diff -u "$work/ti_ast.out" "$work/ti_tir.out"
+printf '3\nq\n' | diff -u - "$work/ti_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/ti_census.txt"; then
+  echo "::error::twoinst has a TIR fallback"
+  exit 1
+fi
 # A method call on a union receiver (`invokeinterface` on the union's base) and a protected type over a type and a value parameter (D1339).
 check_fixture unionrecv "3 of 3" 'doubled=18\nsize=5\n'
 check_fixture spawncell "2 of 2" 'spawned=8\n'
