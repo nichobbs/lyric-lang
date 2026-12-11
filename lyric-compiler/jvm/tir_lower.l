@@ -1143,27 +1143,19 @@ func strictTolerated(reason: in String): Bool {
   // #9916: generic function calls and calls of generic functions the code generator does not know.
   tolerated.add("a call of a generic function")
   tolerated.add("a call of a function the code generator does not know")
-  // #9917: receivers of generic interfaces and of types with a value argument.
-  tolerated.add("a receiver of ")
-  // #9918: out/inout fields of generic records, captured out/inout parameters and captured locals without a cell.
-  tolerated.add("an out or inout argument that is a field of a generic or unknown record")
-  tolerated.add("a captured out or inout parameter")
-  tolerated.add("a local captured by reference that has no cell")
   // #9919: nested arrays and buffers.
   tolerated.add("a zero value of array[")
   // #9931: overloaded functions (the checked wrappers of carried generics).
   tolerated.add("an overloaded function")
   // #9921: representation mismatches at a boundary.
-  tolerated.add("a return value whose type is not the destination's")
-  tolerated.add("an argument whose representation is not the destination's")
   tolerated.add("a host call whose result is not the Lyric type's representation")
-  tolerated.add("a String operator with an operand of type String?")
   for t in tolerated {
     if Str.startsWith(reason, t) {
       return true
     }
   }
-  false
+  // #9933: a receiver of a restored package's type that has no layout.
+  Str.contains(reason, ", which has no layout")
 }
 
 /// The functions of `label`'s census that stayed on the AST path for a reason strict mode does not tolerate, one line each:
@@ -1657,15 +1649,28 @@ func exprJvmTy(c: in LCtx, e: in TExpr): Option[JvmType] {
 /// Whether `t` is applied to a value argument (`Ring[3]`).
 /// The class of a protected type applied to one value argument (`Ring[3]`): the AST lowering emits one class per value, `Ring__V3`.
 func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[String] {
-  if args.count != 1 or isDeclaredRecord(env, sym) {
+  if args.count == 0 or isDeclaredRecord(env, sym) {
     return None
   }
-  match args[0] {
-    case TLen(n) -> match recordClassOf(env, sym) {
+  // The one value argument names the class; a type argument beside it (`Slots[String, 2]`) is erased in the class's members.
+  var len: Option[Int] = None
+  for a in args {
+    match a {
+      case TLen(n) -> {
+        if isSome(len) {
+          return None
+        }
+        len = Some(value = n)
+      }
+      case _ -> ()
+    }
+  }
+  match len {
+    case Some(n) -> match recordClassOf(env, sym) {
       case Some(cls) -> Some(value = cls + "__V" + toString(n))
       case None -> None
     }
-    case _ -> None
+    case None -> None
   }
 }
 
@@ -1817,7 +1822,8 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
     }
     // A slice of a primitive is an `Object[]` of boxed elements (D991, D1024), and a host `byte[]` / `int[]` is the typed array: the
     // slice crossing into a host signature is copied into one, and a typed array coming back is boxed into a slice.
-    case (JArray(JRef(cls)), JArray(el)) -> if cls == "java/lang/Object" and isPrimArrayElem(el) {
+    // A host class's array (`Callback[]`) is wanted from a slice of its elements the same way: a copy through the element class's cast.
+    case (JArray(JRef(cls)), JArray(el)) -> if cls == "java/lang/Object" and (isPrimArrayElem(el) or isClassElem(el)) {
       emitUnboxHostArray(c, el)
       return
     }
@@ -1839,7 +1845,11 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
       case JArray(_) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
       case _ -> fail(c, what + " of a primitive where a reference is stored")
     }
-    case _ -> fail(c, what + " whose representation is not the destination's")
+    case _ -> fail(
+      c,
+      what + " whose representation is not the destination's: " + typeDescriptor(from) + " for " +
+        typeDescriptor(to)
+    )
   }
 }
 
@@ -1931,7 +1941,7 @@ record LoopLabels {
 /// and is a fallback, never a guess.
 func requireSameTy(c: in LCtx, actual: in Ty, expected: in Ty, what: in String): Unit {
   if not tyEq(actual, expected) {
-    fail(c, what + " whose type is not the destination's")
+    fail(c, what + " whose type is not the destination's: " + showTy(c.env, actual) + " for " + showTy(c.env, expected))
   }
 }
 
@@ -3884,6 +3894,14 @@ func emitBoxHostArray(c: in LCtx, el: in JvmType): Unit {
 
 /// A slice (an `Object[]`) on the stack as the host array `el[]` a host method takes: a copy, so a host that writes into the
 /// array does not change the slice (the AST lowering's marshalling copies too).  An `Object[]` parameter takes the slice as it is.
+/// A reference element that is a class other than `Object` (the element of a host `Callback[]`).
+func isClassElem(el: in JvmType): Bool {
+  match el {
+    case JRef(cls) -> cls != "java/lang/Object"
+    case _ -> false
+  }
+}
+
 func emitUnboxHostArray(c: in LCtx, el: in JvmType): Unit {
   val ub = unboxOf(el)
   var refCls = ""
@@ -5698,6 +5716,22 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   if compare and lowerNullableStringEquality(c, vals, op) {
     return
   }
+  // `+` with a `String?` operand appends the text `null` for an absent one, as `StringBuilder.append(String)` does on the AST path.
+  match op {
+    case IoAdd -> if (isNullableStringTy(vals[0].ty) or isNullableStringTy(vals[1].ty)) and (isStringTy(vals[0].ty) or isNullableStringTy(vals[0].ty)) and (isStringTy(vals[1].ty) or isNullableStringTy(vals[1].ty)) {
+      var oi = 0
+      while oi < 2 {
+        lowerExpr(c, vals[oi])
+        if isNullableStringTy(vals[oi].ty) {
+          emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [objectJvm()], ret = stringJvm()))
+        }
+        oi = oi + 1
+      }
+      concatStrings(c)
+      return
+    }
+    case _ -> ()
+  }
   if isStringTy(vals[0].ty) {
     if not isStringTy(vals[1].ty) {
       // `s + c` appends the character: `String.valueOf(char)`, then the concatenation.
@@ -6506,6 +6540,7 @@ func placeRefClass(
   placeTy: in JvmType,
   asObject: in Bool = false,
   viaAccessor: in Bool = false,
+  erasedField: in Bool = false,
 ): String {
   // `viaAccessor`: the field is of an opaque type of this package, private behind `$name()` and `$name(v)`, so the reference reads and
   // writes it through them.
@@ -6516,7 +6551,8 @@ func placeRefClass(
   val shape = toString(accessKind) + "|" + typeDescriptor(oType) + "|" + owner + "|" + fieldName + "|" +
     typeDescriptor(placeTy) +
     (if asObject { "|erased" } else { "" }) +
-    (if viaAccessor { "|opaque" } else { "" })
+    (if viaAccessor { "|opaque" } else { "" }) +
+    (if erasedField { "|efield" } else { "" })
   match mapGet(c.env.emitted.shapes, shape) {
     case Some(existing) -> return existing
     case None -> ()
@@ -6531,6 +6567,22 @@ func placeRefClass(
     if viaAccessor {
       val noGetPs: List[JvmType] = newList()
       g.add(LInvokevirtual(owner = owner, name = "$" + fieldName, params = noGetPs, ret = placeTy))
+    } else if erasedField {
+      // A field of a generic record holds the erased `Object`; a reference to it at a concrete type unboxes what it reads.
+      g.add(LGetfield(owner = owner, name = fieldName, t = objectJvm()))
+      if not asObject {
+        match unboxOf(placeTy) {
+          case Some((boxCls, ub)) -> {
+            g.add(LCheckcast(className = boxCls))
+            g.add(ub)
+          }
+          case None -> match placeTy {
+            case JRef(pc) -> if pc != "java/lang/Object" { g.add(LCheckcast(className = pc)) }
+            case JArray(_) -> g.add(LCheckcast(className = typeDescriptor(placeTy)))
+            case _ -> ()
+          }
+        }
+      }
     } else {
       g.add(LGetfield(owner = owner, name = fieldName, t = placeTy))
     }
@@ -6538,7 +6590,7 @@ func placeRefClass(
     g.add(LIconst(v = 0))
     g.add(arrayLoadInsn(placeTy))
   }
-  if asObject {
+  if asObject and not erasedField {
     match boxOf(placeTy) {
       case Some(bx) -> g.add(bx)
       case None -> ()
@@ -6552,17 +6604,27 @@ func placeRefClass(
     st.add(LIconst(v = 0))
   }
   st.add(loadInsnFor(1, valTy))
-  match (asObject, unboxOf(placeTy)) {
-    case (true, Some((boxCls, ub))) -> {
-      st.add(LCheckcast(className = boxCls))
-      st.add(ub)
+  if erasedField {
+    // The field is an `Object`: a value at a concrete type is boxed (a reference at the erased type is stored as it is).
+    if not asObject {
+      match boxOf(placeTy) {
+        case Some(bx) -> st.add(bx)
+        case None -> ()
+      }
     }
-    case _ -> ()
-  }
-  match placeTy {
-    case JRef(pc) -> if pc != "java/lang/Object" { st.add(LCheckcast(className = pc)) }
-    case JArray(_) -> st.add(LCheckcast(className = typeDescriptor(placeTy)))
-    case _ -> ()
+  } else {
+    match (asObject, unboxOf(placeTy)) {
+      case (true, Some((boxCls, ub))) -> {
+        st.add(LCheckcast(className = boxCls))
+        st.add(ub)
+      }
+      case _ -> ()
+    }
+    match placeTy {
+      case JRef(pc) -> if pc != "java/lang/Object" { st.add(LCheckcast(className = pc)) }
+      case JArray(_) -> st.add(LCheckcast(className = typeDescriptor(placeTy)))
+      case _ -> ()
+    }
   }
   if accessKind == 0 {
     if viaAccessor {
@@ -6570,7 +6632,7 @@ func placeRefClass(
       setFieldPs.add(placeTy)
       st.add(LInvokevirtual(owner = owner, name = "$" + fieldName, params = setFieldPs, ret = JVoid))
     } else {
-      st.add(LPutfield(owner = owner, name = fieldName, t = placeTy))
+      st.add(LPutfield(owner = owner, name = fieldName, t = if erasedField { objectJvm() } else { placeTy }))
     }
   } else {
     st.add(arrayStoreInsn(placeTy))
@@ -6680,19 +6742,30 @@ func lowerPlaceRef(c: in LCtx, pl: in TPlace, paramTy: in JvmType, backs: in Lis
           case None -> return
         }
       }
-      if info.applied or f.index < 0 or f.index >= info.fields.count {
+      if f.index < 0 or f.index >= info.fields.count {
         fail(c, "an out or inout argument that is a field of a generic or unknown record")
         return
       }
-      if typeDescriptor(info.fields[f.index].ty) != typeDescriptor(placeTy) {
+      // A field of a generic record's application is the erased `Object` whatever the type argument is.
+      val erasedField = info.applied and isSome(opq) == false and
+        typeDescriptor(info.fields[f.index].ty) == typeDescriptor(objectJvm()) and
+        typeDescriptor(placeTy) != typeDescriptor(objectJvm())
+      if info.applied and not erasedField and typeDescriptor(info.fields[f.index].ty) != typeDescriptor(placeTy) {
+        fail(c, "an out or inout argument that is a field of a generic or unknown record")
+        return
+      }
+      if not info.applied and typeDescriptor(info.fields[f.index].ty) != typeDescriptor(placeTy) {
         fail(c, "an out or inout field whose layout type is not its type")
         return
       }
       val recvTy = JRef(className = info.cls)
-      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject, isSome(opq))
+      val cls = placeRefClass(c, 0, recvTy, info.cls, f.name, placeTy, asObject, isSome(opq), erasedField)
       // The record is evaluated first: its expression may branch (a checked index), and a branch cannot meet an uninitialised `new`.
       val recvSlot = allocTemp(c, recvTy)
       lowerExpr(c, recv)
+      if info.applied {
+        emit(c, LCheckcast(className = info.cls))
+      }
       emitStore(c, recvSlot, recvTy)
       emit(c, LNew(className = cls))
       emit(c, LDup)
@@ -7628,21 +7701,28 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                   // A method call's receiver has the class of the method's owner: the checker types it so, and a value used as
                   // an interface goes through `Callee.Interface`, so no receiver is coerced here.  A receiver of another class
                   // (a generic record's, which is `Object`) is a fallback until the erasure pass covers it.
-                  match recordOf(c, v.ty, "a receiver") {
-                    case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
-                      callOwner = info.cls
-                    } else if info.cls != cl.owner {
-                      fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
-                    } else if info.applied {
-                      // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
-                      // the AST path, not the one class `cl.owner` names.
-                      if hasLenArg(v.ty) {
-                        fail(c, "a receiver of a type with a value argument: " + showTy(c.env, v.ty))
-                      } else {
-                        emit(c, LCheckcast(className = cl.owner))
-                      }
+                  match unionRecvClass(c, v.ty) {
+                    case Some(base) -> if base != cl.owner {
+                      fail(c, "a receiver of class " + base + " for a method of " + cl.owner)
+                    } else if not onlyLenArgsOf(v.ty) {
+                      emit(c, LCheckcast(className = cl.owner))
                     }
-                    case None -> ()
+                    case None -> match recordOf(c, v.ty, "a receiver") {
+                      case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
+                        callOwner = info.cls
+                      } else if info.cls != cl.owner {
+                        fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
+                      } else if info.applied {
+                        // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
+                        // the AST path, not the one class `cl.owner` names.
+                        if hasLenArg(v.ty) {
+                          fail(c, "a receiver of a type with a value argument: " + showTy(c.env, v.ty))
+                        } else {
+                          emit(c, LCheckcast(className = cl.owner))
+                        }
+                      }
+                      case None -> ()
+                    }
                   }
                 }
               }
@@ -7659,7 +7739,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             }
             ai = ai + 1
           }
-          if cl.isInstance {
+          if cl.isInstance and cl.isInterface {
+            var slots = 1
+            for p in cl.params {
+              slots = slots + (if isWide(p) { 2 } else { 1 })
+            }
+            emit(c, LInvokeinterface(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret, argCount = slots))
+          } else if cl.isInstance {
             emit(c, LInvokevirtual(owner = callOwner, name = cl.name, params = cl.params, ret = cl.ret))
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
@@ -7970,6 +8056,23 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
       fail(c, what + " of " + showTy(c.env, t))
       None
     }
+  }
+}
+
+/// The base class of the union a receiver of type `t` is a value of (`Pkg/Union`, an interface of the code generator's), the class a method
+/// of the union's `impl` is owned by.
+func unionRecvClass(c: in LCtx, t: in Ty): Option[String] {
+  match t {
+    case TNamed(sym, _) -> unionBaseOf(c.env, sym)
+    case _ -> None
+  }
+}
+
+/// Whether every type argument of `t` is a value (an array length): a union over type arguments is an `Object` on the stack.
+func onlyLenArgsOf(t: in Ty): Bool {
+  match t {
+    case TNamed(_, args) -> onlyLenArgs(args)
+    case _ -> true
   }
 }
 
@@ -10599,6 +10702,10 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
     targets = newMap(),
     lambdaRet = Some(value = resTy)
   )
+  // A `var` declared in the operand and written by a closure inside it lives in a cell, as in a lambda's body.
+  for id in mapKeys(byRefLocalsOf(inner)) {
+    bodyCtx.cellIds.add(id, true)
+  }
   val fields: List[LClosureCapture] = newList()
   val ctorPs: List[JvmType] = newList()
   val seen: Map[Int, Bool] = newMap()
@@ -11122,10 +11229,20 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     case TsReturn(v) -> {
       match v {
         case Some(x) -> {
-          requireSameTy(c, x.ty, c.retTirTy, "a return value")
+          // A value that never completes (a `match` whose every arm returns) leaves nothing to return.
+          val diverges = match x.ty { case TNever -> true; case _ -> false }
+          if not diverges {
+            requireSameTy(c, x.ty, c.retTirTy, "a return value")
+          }
           lowerExpr(c, x)
-          returnThroughFins(c, x.ty)
-          emitResult(c, hasValue(x.ty), x.ty)
+          if diverges {
+            if c.failures.count == 0 and not endsInJump(c) {
+              emitUnreachable(c)
+            }
+          } else {
+            returnThroughFins(c, x.ty)
+            emitResult(c, hasValue(x.ty), x.ty)
+          }
         }
         case None -> {
           replayFins(c, 0)
