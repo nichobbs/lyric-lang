@@ -241,6 +241,8 @@ pub record TirLowerEnv {
   /// The `.ctor(object, native int)` token of a typed host delegate (a closed `Func`/`Action` or a named delegate) as the AST lowering builds it
   /// for a lambda passed to an extern stub (D122, D1353); 0 for a type that is no delegate.
   delegateCtor: (MsilType) -> Int = { t: MsilType -> 0 }
+  /// The MethodDef token the code generator registered under a function's qualified name (`<package>.<name>`), 0 for none: the trampolines of C callbacks.
+  funcToken: (String) -> Int = { n: String -> 0 }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
   /// The tokens of a `for` over an async generator (a record of one closure, built by a function for the stage-0 seed, #9682).
@@ -481,14 +483,13 @@ func isToolchainPackage(pkg: in String): Bool {
 
 /// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
-/// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): a C callback userdata slot, the erased
+/// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): the erased
 /// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
 /// `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel
 /// cannot see (the bundle build does).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
     reason == "an extern stub: no TIR body" or
-    Str.startsWith(reason, "a conversion: another kind of func(") or
     Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
 }
 
@@ -4058,6 +4059,68 @@ func isUnitSlotTy(t: in MsilType): Bool {
   }
 }
 
+/// An argument of a call of a C binding that is a closure converted to the callback type (`CvCallback`) or a userdata pointer spelled as the other
+/// slot type (`CvUserdataSlot`), or `false` when it is neither.  The closure is evaluated for its effects and replaced by the address of the binding's
+/// trampoline for that parameter, `__lyric_cbt_<binding>_<index>`, an `UnmanagedCallersOnly` method the pipeline's `pipeCBindingsToFuncs` adds and
+/// the code generator emits (D229), as the AST lowering's `__lyric_cb_fnptr` does; the userdata pointer is the same `native int` (D1358).
+func lowerCallbackArg(c: in LCtx, e: in TExpr, v: in TExpr, ai: in Int, pins: in List[Int]): Bool {
+  match v.kind {
+    case XConvert(kind, inner) -> match kind {
+      case CvUserdataSlot -> {
+        lowerExprAhead(c, inner, ai)
+        true
+      }
+      // A closure passed as the userdata pointer is pinned by a `GCHandle` for the call, its `native int` form the pointer; the handle is left in a local
+      // the call frees afterwards (`__lyric_cb_ud` and `__lyric_cb_call` of the AST lowering).
+      case CvClosureAsPointer -> {
+        if c.env.tokens.gcAlloc == 0 {
+          fail(c, "a closure passed as a pointer without the GCHandle members")
+          return true
+        }
+        val pin = newLocal(c, MNativeInt)
+        lowerExprAhead(c, inner, ai)
+        if not isDead(c) {
+          emit(c, MCall(methodToken = c.env.tokens.gcAlloc))
+          emit(c, MCall(methodToken = c.env.tokens.gcToIntPtr))
+          emit(c, MDup)
+          emit(c, MStloc(slot = pin))
+          pins.add(pin)
+        }
+        true
+      }
+      case CvCallback -> {
+        val name = match e.kind {
+          case XCall(callee, _) -> match callee {
+            case Direct(sym, _) -> match tirTopLevelFn(keyOfSym(c, sym)) {
+              case Some(n) -> n.name
+              case None -> ""
+            }
+            case _ -> ""
+          }
+          case _ -> ""
+        }
+        if name == "" {
+          fail(c, "a callback argument of a call that is not a call of a top-level C binding")
+          return true
+        }
+        val tok = c.env.funcToken(c.env.pkg + ".__lyric_cbt_" + name + "_" + toString(ai))
+        if tok == 0 {
+          fail(c, "a callback argument with no trampoline for " + name + " parameter " + toString(ai))
+          return true
+        }
+        lowerExprAhead(c, inner, ai)
+        if not isDead(c) {
+          popValue(c, inner.ty)
+          emit(c, MLdftn(methodToken = tok))
+        }
+        true
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 /// Whether the argument `v` is a lambda for a parameter the host types as a delegate.
 func takesTypedDelegate(param: in MsilType, v: in TExpr): Bool {
   match v.kind {
@@ -4095,6 +4158,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     return
   }
   val wbs: List[ElemWriteBack] = newList()
+  val pins: List[Int] = newList()
   var ai = 0
   for a in args {
     match a {
@@ -4112,7 +4176,9 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
             }
           }
           case _ -> {
-            if ai >= skip and takesTypedDelegate(cl.params[ai - skip], v) {
+            if ai >= skip and lowerCallbackArg(c, e, v, ai, pins) {
+              // A closure converted to a C callback, or a userdata pointer in the other spelling (D1358).
+            } else if ai >= skip and takesTypedDelegate(cl.params[ai - skip], v) {
               // A lambda for a parameter the host types as a delegate is built as that delegate (D1353).
               lowerTypedDelegateArg(c, v, ai, cl.params[ai - skip])
             } else {
@@ -4157,6 +4223,18 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   match narrow {
     case Some(rt) -> emitUnboxFromErased(c, rt)
     case None -> ()
+  }
+  for pin in pins {
+    val skip = freshLabel(c)
+    emit(c, MLdloc(slot = pin))
+    emit(c, MBrFalse(label = skip))
+    emit(c, MLdloc(slot = pin))
+    emit(c, MCall(methodToken = c.env.tokens.gcFromIntPtr))
+    val handle = newLocal(c, c.env.tokens.gcHandleTy)
+    emit(c, MStloc(slot = handle))
+    emit(c, MLdloca(slot = handle))
+    emit(c, MCall(methodToken = c.env.tokens.gcFree))
+    emit(c, MLabel(id = skip))
   }
   for wb in wbs {
     emit(c, MLdloc(slot = wb.recvSlot))
