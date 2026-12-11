@@ -749,10 +749,7 @@ func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
         if n <= 0 or n > 256 {
           return None
         }
-        val elemOk = match el {
-          case TNamed(_, _) -> true
-          case _ -> false
-        }
+        val elemOk = match el { case TNamed(_, _) -> true; case _ -> false }
         if not elemOk {
           return None
         }
@@ -930,6 +927,7 @@ func mFnDecl(c: in MCtx, s: in Subst, sym: in SymbolId, d: in TFnDecl): TFnDecl 
     externTarget = d.externTarget,
     externHint = d.externHint,
     isPublic = d.isPublic,
+    isInternal = d.isInternal,
     annotated = d.annotated,
     invariants = mExprs(c, s, d.invariants),
     invariantTexts = d.invariantTexts,

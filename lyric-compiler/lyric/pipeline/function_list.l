@@ -32,7 +32,7 @@ pub record FnListEntry {
   ownerKind: FnOwnerKind
   /// The leading type parameters of `decl` that belong to the owner (`TFnDecl.ownerParamCount`).
   ownerParamCount: Int
-  /// A top-level function that is not `pub`: emitted public under its normal name and marked as a hidden export so a carried body
+  /// A top-level function that is not `pub` or `internal`: emitted public under its normal name and marked as a hidden export so a carried body
   /// in another unit can call it (D1222, D1205).  Not `main`, a `__` helper, an annotated, async or extern function.
   hidden: Bool
   /// An instance `Tir.Mono` made of a generic function, or a member with type parameters of its own (D1320).
@@ -84,7 +84,8 @@ func keyMemberName(key: in String): String {
   Str.substring(rest, 0, stop)
 }
 
-/// Where the function with DefPath `key` of package `pkg` is declared: a function of the package has one top-level `::` (the
+/// Where the function with DefPath `key` of package `pkg` is declared (a package's own prefix is the key up to its first top-level `::`,
+/// dotted names included, so `sep <= pkg.length` is a function of the package itself): a function of the package has one top-level `::` (the
 /// package's), a member two, the owner's key being the text before the last.
 func ownerKindOf(pkg: in String, key: in String): FnOwnerKind {
   val sep = lastTopLevelSep(key)
@@ -101,7 +102,7 @@ func ownerKindOf(pkg: in String, key: in String): FnOwnerKind {
 
 func isHiddenExport(kind: in FnOwnerKind, name: in String, d: in Tir.TFnDecl): Bool {
   match kind {
-    case FokTopLevel -> not (d.isPublic or name == "main" or Str.startsWith(name, "__") or d.annotated or d.isAsync or d.externTarget != "")
+    case FokTopLevel -> not (d.isPublic or d.isInternal or name == "main" or Str.startsWith(name, "__") or d.annotated or d.isAsync or d.externTarget != "")
     case _ -> false
   }
 }
@@ -160,8 +161,9 @@ pub func pipeFunctionList(interner: in DefPathInterner, r: in TirMono.MonoResult
       }
     }
   }
-  // The instances of a generic no package of the bundle declares (a carried one's consumer is a package of the bundle; this holds
-  // the rest) and the functions the pass added without an instance row.
+  // What `instancesByPackage` placed outside the bundle's own packages: the instances of a generic no package of the bundle declares (a
+  // carried one's consumer is a package of the bundle; this holds the rest) and the instances package's own entries, among them the
+  // functions the pass added without an instance row (`tirOnly`).
   val rest: List[FnListEntry] = newList()
   for home in mapKeys(placed) {
     if not seen.containsKey(home) and home != TirMono.instancesPackageName() {
