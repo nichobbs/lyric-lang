@@ -301,6 +301,7 @@ check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
 # A member of a generic record calls a free generic at the record's parameter: Tir.Mono's erased instance (`ident[param(Box,0)]`), emitted
 # from the TIR under `__erased_...`; only the AST path's dead copies stay (docs/70 phase 4b part 19, D1360).
 check_fallbacks erasedinst '7\nhi\n2\n3\n' "no TIR body"
+# 8 of 11: the 3 left are the AST path's dead specialised copies (`no TIR body`); update with them.
 grep -q "^jvm via-TIR: 8 of 11 functions lowered from TIR" "$work/erasedinst.census.txt" || {
   echo "::error::erasedinst: expected 8 of 11 functions lowered from TIR"
   exit 1
@@ -560,6 +561,8 @@ grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/dp.census.txt" 
   echo "::error::expected every function of doublerangepanic.l to be lowered from TIR"
   exit 1
 }
+# Zero-filled arrays of an enum, of a record with an enum field and of `ref record`s: written out as nodes under the JVM policy (D1362).
+check_fixture arrayzeros "1 of 1" 'true\ntrue\n0\n5\n0\n'
 # The `Float` form: a NaN lies in no range either (D1327).
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.ast.jar" >/dev/null
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.tir.jar" 2> "$work/fp.census.txt" >/dev/null

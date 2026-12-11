@@ -6146,6 +6146,8 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
+        // The instance branch is first: an equality function is never an instance, so the two do not overlap.  `matchedInstances` is
+        // complete here because this runs after the unit's AST functions have each been lowered.
         case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and (isErasedInstance(n) or (not env.overloadedFns.containsKey(n.base) and not unit.census.matchedInstances.containsKey(f.sym.id) and not hasAstCopy(env, n, f.params.count))) {
           match lowerTirFunction(env, f, erasedInstanceName(n)) {
             case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
@@ -6268,9 +6270,6 @@ func instanceCalleeAmong(
   best
 }
 
-/// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
-/// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
-/// parameter count must agree with the key's).
 /// An instance `Tir.Mono` made of a free generic at the type parameters of a generic type's member (`ident[param(Pkg::Box,0)]`, D1360):
 /// the erased copy that member's body calls.  The AST path never had one, so the unit emits it from the TIR under `erasedInstanceName`.
 func isErasedInstance(n: in TirFnName): Bool {
@@ -6333,6 +6332,9 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
   }
 }
 
+/// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
+/// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
+/// parameter count must agree with the key's).
 func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   match mapGet(c.env.callees, sym.id) {
     case Some(cl) -> Some(value = cl)
