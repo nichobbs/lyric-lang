@@ -389,6 +389,22 @@ pub func refinedHiDouble(src: in TypeExpr, single: in Bool): Option[Double] {
   }
 }
 
+/// The lower bound as written in the inline range type spelled by `src`, when it has one.
+pub func refinedLowerExpr(src: in TypeExpr): Option[Expr] {
+  match src.kind {
+    case TRefined(_, rb) -> rangeLowerExpr(rb)
+    case _ -> None
+  }
+}
+
+/// The upper bound as written in the inline range type spelled by `src`, when it has one.
+pub func refinedUpperExpr(src: in TypeExpr): Option[Expr] {
+  match src.kind {
+    case TRefined(_, rb) -> rangeUpperExpr(rb)
+    case _ -> None
+  }
+}
+
 func unsignedLiteralTypeName(e: in Expr): Option[String] {
   match e.kind {
     case EParen(inner) -> unsignedLiteralTypeName(inner)

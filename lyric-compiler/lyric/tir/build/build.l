@@ -236,28 +236,69 @@ func paramIndex(ctx: in TyConvCtx, name: in String, owner: in String): Option[In
   }
 }
 
-/// An inline range type over `x`: an integer range keeps its `Long` bounds; a range over `Double` or `Float` carries the bounds
-/// as `Double`s read from the type as written (`Double range 0.0 ..= 1.0`), never as `Long`s (D1327).
+/// The integer bound the checker left absent (`None`) for a bound written as a named constant or a constant expression
+/// (`Int range 0 ..= maxSteps`): its folded value, so the range check the builder writes is not weaker than the source.  A bound that is
+/// absent in the source, or that does not fold, stays absent.
+func foldedIntBound(tbl: in SymbolTable, folded: in Option[Long], written: in Option[Expr]): Option[Long] {
+  match folded {
+    case Some(_) -> folded
+    case None -> match written {
+      case None -> None
+      case Some(e) -> match tryFoldInt(tbl, e) {
+        case FoldOk(v) -> Some(value = v)
+        case FoldErr(_) -> None
+      }
+    }
+  }
+}
+
+/// The floating bound written as `written`: its value when it is a literal, `None` when the end is open, and an I0002 message for a
+/// bound that is a named constant or an expression, which the builder cannot record (the check would be dropped).
+func floatBound(written: in Option[Expr], single: in Bool): Result[Option[Double], String] {
+  match written {
+    case None -> Ok(value = None)
+    case Some(e) -> match exprLiteralDouble(e, single) {
+      case Some(v) -> Ok(value = Some(value = v))
+      case None -> Err(error = "a range over Double or Float whose bound is not a literal")
+    }
+  }
+}
+
+/// An inline range type over `x`: an integer range keeps its `Long` bounds (a bound written as a named constant is folded); a range over
+/// `Double` or `Float` carries the bounds as `Double`s read from the type as written (`Double range 0.0 ..= 1.0`), never as `Long`s
+/// (D1327).
 pub func refinedTy(
-  x: in TirT.Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, src: in TypeExpr
-): TirT.Ty {
+  tbl: in SymbolTable, x: in TirT.Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, src: in TypeExpr
+): Result[TirT.Ty, String] {
   val isFloat = match x {
     case TirT.TPrim(TirT.TPDouble) -> true
     case TirT.TPrim(TirT.TPFloat) -> true
     case _ -> false
   }
   val isSingle = match x { case TirT.TPrim(TirT.TPFloat) -> true; case _ -> false }
+  val lowerExpr = refinedLowerExpr(src)
+  val upperExpr = refinedUpperExpr(src)
   if isFloat {
-    TirT.TRefined(
-      underlying = x,
-      lo = None,
-      hi = None,
-      hiInclusive = hiInclusive,
-      loF = refinedLoDouble(src, isSingle),
-      hiF = refinedHiDouble(src, isSingle)
-    )
+    match floatBound(lowerExpr, isSingle) {
+      case Err(e) -> Err(error = e)
+      case Ok(loF) -> match floatBound(upperExpr, isSingle) {
+        case Err(e) -> Err(error = e)
+        case Ok(hiF) -> Ok(
+          value = TirT.TRefined(underlying = x, lo = None, hi = None, hiInclusive = hiInclusive, loF = loF, hiF = hiF)
+        )
+      }
+    }
   } else {
-    TirT.TRefined(underlying = x, lo = lo, hi = hi, hiInclusive = hiInclusive, loF = None, hiF = None)
+    Ok(
+      value = TirT.TRefined(
+        underlying = x,
+        lo = foldedIntBound(tbl, lo, lowerExpr),
+        hi = foldedIntBound(tbl, hi, upperExpr),
+        hiInclusive = hiInclusive,
+        loF = None,
+        hiF = None
+      )
+    )
   }
 }
 
@@ -360,15 +401,7 @@ pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
       }
     }
     case TyRefined(underlying, lo, hi, hiInclusive, src) -> match tyOfType(ctx, underlying) {
-      case Ok(x) -> Ok(
-        value = refinedTy(
-          x,
-          lo,
-          hi,
-          hiInclusive,
-          src
-        )
-      )
+      case Ok(x) -> refinedTy(ctx.tbl, x, lo, hi, hiInclusive, src)
       case Err(e) -> Err(error = e)
     }
     case TySelf -> match ctx.selfIface {

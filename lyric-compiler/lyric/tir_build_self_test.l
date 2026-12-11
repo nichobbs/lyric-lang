@@ -5437,3 +5437,19 @@ test "an integer range keeps its Long bounds and a Float range is rounded to bin
     case None -> assertTrue(false, "the body builds")
   }
 }
+
+test "a range bound written as a named constant is folded into the range type, not dropped (D1335)" {
+  val r = buildFirstFn(
+    "package App\nval maxSteps: Int = 3\nfunc f(x: Int): Int {\n  val a: Int range 0 ..= maxSteps = x\n  a\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> {
+      val tys = rangeCheckTypes(b)
+      assertEqualInt(tys.count, 1, "one check")
+      assertEqual(tys[0], "Int range 0 ..= 3", "the named bound is 3")
+    }
+    case None -> assertTrue(false, "the body builds")
+  }
+}
