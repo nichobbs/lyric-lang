@@ -31343,7 +31343,9 @@ record ExternStub {
 
 /// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
 /// (as `externTargetBracketGenericInstMsil` gives the AST's), otherwise the general mapping.
-func externParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+func externParamTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
   match t {
     case TExtern(host) -> if host.args.count == 0 {
       match bracketGenericInstOfFqnMsil(cctx, host.name) {
@@ -31351,7 +31353,7 @@ func externParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t
         case None -> TirLower.msilTyOf(env, t)
       }
     } else {
-      externGenericParamTyOfTirMsil(cctx, env, t)
+      externGenericParamTyOfTirMsil(cctx, env, aliases, t)
     }
     case _ -> TirLower.msilTyOf(env, t)
   }
@@ -31359,8 +31361,13 @@ func externParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t
 
 /// A bracket-suffixed extern alias the checker keeps with its arguments (`List<SslApplicationProtocol>`, `IEnumerable<string>`):
 /// where the lowering erases it to `object`, the closed `GENERICINST` the AST lowering gives (D1105, #6029); every other type as `msilTyOf`.
-func externGenericParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+func externGenericParamTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
   val plain = TirLower.msilTyOf(env, t)
+  if not aliases {
+    return plain
+  }
   val erased = match plain { case Some(MObject) -> true; case Some(MConcreteList(_)) -> true; case _ -> false }
   if not erased {
     return plain
@@ -31433,17 +31440,19 @@ func declaresBracketAliasMsil(cctx: in CodegenCtx, fqn: in String): Bool {
 
 /// The MSIL type of an `@externTarget` result of TIR type `t`: a `ValueTask<T>` alias as `resolveValueTaskGenericMsilType`
 /// gives the AST's, then as a parameter.
-func externRetTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+func externRetTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
   match t {
     case TExtern(host) -> if host.args.count == 0 {
       match valueTaskTypeOfFqnMsil(cctx, host.name) {
         case Some(v) -> Some(value = v)
-        case None -> externParamTyOfTirMsil(cctx, env, t)
+        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
       }
     } else {
-      externParamTyOfTirMsil(cctx, env, t)
+      externParamTyOfTirMsil(cctx, env, aliases, t)
     }
-    case _ -> externParamTyOfTirMsil(cctx, env, t)
+    case _ -> externParamTyOfTirMsil(cctx, env, aliases, t)
   }
 }
 
@@ -31453,7 +31462,11 @@ func externRetTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: 
 /// bracket-suffixed extern alias a closed `GENERICINST`, a `ValueTask<T>` result its closed type.  A generic stub, an
 /// `async` delegate and a type with no MSIL type stay on the AST front half.
 func externStubOfTirMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, fn: in TFnDecl, name: in String
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  fn: in TFnDecl,
+  name: in String,
+  aliases: in Bool,
 ): Result[ExternStub, String] {
   if fn.externTarget == "" {
     return Err(error = "not an @externTarget function")
@@ -31489,7 +31502,7 @@ func externStubOfTirMsil(
     }
   }
   val param0Ty = if fn.params.count > 0 and fnArity[0] < 0 {
-    match externParamTyOfTirMsil(cctx, env, fn.params[0].local.ty) {
+    match externParamTyOfTirMsil(cctx, env, aliases, fn.params[0].local.ty) {
       case Some(t) -> t
       case None -> return Err(error = "a parameter type with no MSIL type")
     }
@@ -31500,7 +31513,7 @@ func externStubOfTirMsil(
   // type is `ffiRetTy` below.
   val retTy = match fn.ret {
     case TNullable(_) -> MObject
-    case _ -> match externRetTyOfTirMsil(cctx, env, fn.ret) {
+    case _ -> match externRetTyOfTirMsil(cctx, env, aliases, fn.ret) {
       case Some(t) -> t
       case None -> return Err(error = "a result type with no MSIL type")
     }
@@ -31529,7 +31542,7 @@ func externStubOfTirMsil(
             case None -> return Err(error = "a function-typed parameter with a type that has no MSIL type")
           }
         }
-        val innerRetTy = match externRetTyOfTirMsil(cctx, env, r) {
+        val innerRetTy = match externRetTyOfTirMsil(cctx, env, aliases, r) {
           case Some(t) -> t
           case None -> return Err(error = "a function-typed parameter with a result that has no MSIL type")
         }
@@ -31545,7 +31558,7 @@ func externStubOfTirMsil(
           }
         }
       }
-      case _ -> match externParamTyOfTirMsil(cctx, env, p.local.ty) {
+      case _ -> match externParamTyOfTirMsil(cctx, env, aliases, p.local.ty) {
         case Some(t) -> t
         case None -> return Err(error = "a parameter type with no MSIL type")
       }
@@ -31557,7 +31570,7 @@ func externStubOfTirMsil(
     pi = pi + 1
   }
   val ffiRetTy = match fn.ret {
-    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, env, inner) {
+    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, env, aliases, inner) {
       case Some(t) -> t
       case None -> return Err(error = "a nullable result with no MSIL type")
     }
@@ -31640,7 +31653,7 @@ func externStubViaTirMsil(
           TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
           astStub
         }
-        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name) {
+        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name, true) {
           case Err(why) -> {
             TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
             astStub
@@ -39629,7 +39642,7 @@ pub func tirInstancesMsil(
               if f.externTarget != "" {
                 // An instance of a generic `@externTarget` function: its header is the one the AST lowering gives a wrapper
                 // and its body the host call, emitted from the stub its TIR types describe (D1166).
-                match externStubOfTirMsil(cctx, env, f, k) {
+                match externStubOfTirMsil(cctx, env, f, k, false) {
                   case Err(sWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + sWhy)
                   case Ok(stub) -> match (if externHasTypedCollectionMsil(env, f) { Err(error = "a parameter or result that is a List or Dictionary host type") } else { externInstanceHeaderMsil(env, f, stub) }) {
                     case Err(hWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + hWhy)
