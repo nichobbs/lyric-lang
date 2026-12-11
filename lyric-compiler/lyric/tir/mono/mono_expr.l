@@ -636,6 +636,9 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
   if depth > 8 {
     return None
   }
+  if depth == 0 {
+    c.zeroBudget[0] = maxExpandedArrayNodes()
+  }
   match ty {
     case TPrim(k) -> match k {
       case TPString -> Some(value = zeroLit(c, ty, sp, TLString(text = "")))
@@ -709,6 +712,25 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
         }
       }
     }
+    // An array field of a record, or the array a distinct type wraps, under the policy that expands zero arrays: the zero array as a node
+    // of its own (a primitive element keeps `XZeroValue`, which the backend makes as a typed array; any other is written out).
+    case TArray(len, el) -> {
+      if not c.expandArrayZeros {
+        return None
+      }
+      match el {
+        case TPrim(k) -> match k {
+          case TPString -> ()
+          case TPUnit -> return None
+          case _ -> return Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XZeroValue(ty = ty)))
+        }
+        case _ -> ()
+      }
+      match expandedArrayZeroAt(c, ty, sp, depth + 1) {
+        case Some(row) -> Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XListLit(elems = row)))
+        case None -> None
+      }
+    }
     case _ -> None
   }
 }
@@ -736,29 +758,50 @@ func paramDefaultAt(c: in MCtx, s: in Subst, e: in TExpr): Option[TExpr] {
   }
 }
 
+/// The longest `array[N, T]` whose zero is written out as `N` nodes, and the most nodes a nested one may write (one row of a 256 by 256
+/// array is already as large as the former limit).
+func maxExpandedArrayLen(): Int = 256
+
+func maxExpandedArrayNodes(): Int = 4096
+
 /// The `N` zero elements of the `array[N, T]` `t` when the policy expands them (`MCtx.expandArrayZeros`): `T` a record or a distinct
-/// type whose zero `zeroExpr` writes as ordinary nodes, and `N` small enough to write out.  None leaves the zero value
-/// as it is.
+/// type whose zero `zeroExpr` writes as ordinary nodes, or an array of such written the same way (`array[2, array[3, Cell]]`, each
+/// row a list literal of its own), and `N` small enough to write out.  None leaves the zero value as it is.
 func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
   if not c.expandArrayZeros {
+    return None
+  }
+  c.zeroBudget[0] = maxExpandedArrayNodes()
+  expandedArrayZeroAt(c, t, sp, 0)
+}
+
+/// `depth` is how many arrays and records the zero value is already inside (a record whose array field holds the record again
+/// stops at `zeroExpr`'s limit), and `MCtx.zeroBudget` the elements all of them together may still write: each array takes its `N`
+/// from it before writing its elements, so nested arrays and record fields share one `maxExpandedArrayNodes`.
+func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[List[TExpr]] {
+  if depth > 8 {
     return None
   }
   match t {
     case TArray(len, el) -> match len {
       case ALKnown(n) -> {
-        if n <= 0 or n > 256 {
+        if n <= 0 or n > maxExpandedArrayLen() or n > c.zeroBudget[0] {
           return None
         }
-        val elemOk = match el { case TNamed(_, _) -> true; case _ -> false }
-        if not elemOk {
-          return None
-        }
+        c.zeroBudget[0] = c.zeroBudget[0] - n
         val elems: List[TExpr] = newList()
         var i = 0
         while i < n {
-          match zeroExpr(c, el, sp, 0) {
-            case Some(z) -> elems.add(z)
-            case None -> return None
+          match el {
+            case TNamed(_, _) -> match zeroExpr(c, el, sp, depth + 1) {
+              case Some(z) -> elems.add(z)
+              case None -> return None
+            }
+            case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, depth + 1) {
+              case Some(row) -> elems.add(TExpr(id = freshNode(c), ty = el, span = sp, kind = XListLit(elems = row)))
+              case None -> return None
+            }
+            case _ -> return None
           }
           i = i + 1
         }

@@ -168,6 +168,9 @@ record MCtx {
   /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
   /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
   var erasedArgInstances: Bool = false
+  /// The elements the zero values being expanded may still write (D1359): one budget for a whole zero value, however many arrays and
+  /// records it passes through.
+  zeroBudget: List[Int] = [0]
   /// The renderer of each structured type a builtin `toString` is asked for in an instance, by `tyKey` (D1093): the
   /// pipeline's input to the pass.
   showFns: Map[String, SymbolId] = newMap()
