@@ -11,3 +11,5 @@ Census, before and after:
 Also folded in (D1361): a floating range is keyed by `doubleToBits`, the interface writer refuses a floating bound below format 12, and `floatrangepanic.l` pins the `Float` range panic.
 
 D1362 (#9919): the zero value of an enum is its first case, so `array[N, Mode]` and a record with an enum field are written out under the JVM policy; `arrayzeros.l` is 1 of 1 from TIR (0 of 1 before) and `fixed_array_self_test` 61 of 61. Still open in #9919: arrays longer than 256 elements or wider than the 4096-node budget, and element types with no `zeroExpr`.
+
+D1367 (#9916): the instances of a generic `impl` member are not overloads of it for the callee lookup, so `l.id(8)` on `impl Echo for Label { func id[V](...) }` lowers; `implgenericmember.l` is 3 of 3 from TIR (2 of 3 before), and `generic_interface_self_test` (49 of 49) and `interface_method_generic_self_test` (24 of 24) lose their last "a call of a function the code generator does not know".
