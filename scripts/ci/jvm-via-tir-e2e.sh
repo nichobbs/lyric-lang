@@ -613,7 +613,7 @@ if grep -q 'an overloaded function' "$work/ct.err"; then
   echo "::error::carrytank has an overloaded-function fallback"
   exit 1
 fi
-grep -q '^ok 1' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
+grep -q '^# pass  1$' "$work/ct.out" && grep -q '^# fail  0$' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
 echo "carrytank: tests pass, no overloaded-function fallback"
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.

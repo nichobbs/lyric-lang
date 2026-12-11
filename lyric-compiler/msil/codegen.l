@@ -38950,7 +38950,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         case None -> if isExternUnionMsil(cctx, className) {
                           TirLower.ExUnion(className = className)
                         } else if cctx.genericIfaceArity.containsKey(className) {
-                          genericIfaceOfRestoredMsil(cctx, className)
+                          genericIfaceByFqnMsil(cctx, className)
                         } else {
                           // A module-level `val`: an inlined literal, or a static field of the package's class.
                           val constKey = tn.pkg + "/" + tn.name
@@ -39033,7 +39033,7 @@ func tirTryRecordMethodMsil(
 }
 
 /// A generic interface of a restored package, as a closed use of it needs it (D1348).
-func genericIfaceOfRestoredMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
+func genericIfaceByFqnMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
   match mapGet(cctx.genericIfaceArity, className) {
     case Some(arity) -> TirLower.ExGenericIface(layout = TirLower.TirGenericIface(className = className, arity = arity))
     case None -> TirLower.ExNone
@@ -39234,6 +39234,8 @@ func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
           genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true)
           match mapGet(one, 0) {
             case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
+            // A method of a generic owner the registration cannot express (declared twice, `out`/`inout`, `Self` result) stays on the AST
+            // path: the non-generic search below would only find a plain MemberRef on the open type.
             case None -> return TirLower.ExNone
           }
         }
@@ -39694,7 +39696,7 @@ pub func tirInstancesMsil(
   val cands: List[TirInstCand] = newList()
   for home in homes {
     // An instance homed at a package the build does not emit is counted in the census of the build's first unit, so the report
-    // (and strict mode) shows it: it is never silently dropped (D1350).
+    // (and strict mode) shows it: it is never silently dropped (D1352).
     val census = match mapGet(cctx.tirUnits, home) {
       case Some(u) -> u.census
       case None -> {
