@@ -400,6 +400,8 @@ check_fixture extern_alias "4 of 4" '2\nexit 0\n'
 check_fixture host_slices "7 of 7" '0\ntrue\n2\n0\n2\nexit 0\n'
 # A slice of `System.Object` is a genuine `object[]` at a host call, as a literal and as a parameter: `MethodBase.Invoke` and `String.Join` (D1353).
 check_fixture host_object_slice "6 of 6" '0\n2\nSystem.Object|System.Object\ninvoked\n1\nexit 0\n'
+# An extern stub whose result is a `ValueTask<T>` alias takes the closed generic value type from TIR (D1343).
+check_fixture valuetask_stub "2 of 2" 'stub declared\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
 check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).

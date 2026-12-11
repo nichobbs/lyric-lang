@@ -31450,7 +31450,14 @@ func externRetTyOfTirMsil(
         case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
       }
     } else {
-      externParamTyOfTirMsil(cctx, env, aliases, t)
+      // A `ValueTask<T>` alias the checker keeps with its argument (`ValueTask<Stream>`): the closed type of its bracket-suffixed name.
+      match hostBracketFqn(t) {
+        case Some(fqn) -> match valueTaskTypeOfFqnMsil(cctx, fqn) {
+          case Some(v) -> Some(value = v)
+          case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+        }
+        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+      }
     }
     case _ -> externParamTyOfTirMsil(cctx, env, aliases, t)
   }
