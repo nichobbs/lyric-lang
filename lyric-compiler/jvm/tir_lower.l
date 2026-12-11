@@ -1015,7 +1015,36 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   }
   val dup: Map[String, Bool] = newMap()
   val seen: Map[String, Bool] = newMap()
+  // A generic member stays one erased method, and the instances `Tir.Mono` made of it for a call through an interface
+  // (`Label::$impl[Int](Echo)::id(Label,V)`) read as members of the same name: they are that method, not overloads of it.
+  val genericMemberNames: Map[String, Bool] = newMap()
+  val instanceIds: Map[Int, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(k) -> match tirMethodKey(k) {
+        case Some(m) -> if f.typeParams.count > 0 {
+          genericMemberNames.add(m.pkg + "::" + m.owner + "::" + m.name + "/" + toString(m.arity), true)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(k) -> match tirMethodKey(k) {
+        case Some(m) -> if f.typeParams.count == 0 and genericMemberNames.containsKey(m.pkg + "::" + m.owner + "::" + m.name + "/" + toString(m.arity)) {
+          instanceIds.add(f.sym.id, true)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   for id in mapKeys(unit.names) {
+    if instanceIds.containsKey(id) {
+      continue
+    }
     match mapGet(unit.names, id) {
       case Some(k) -> match tirMethodKey(k) {
         case Some(m) -> {
