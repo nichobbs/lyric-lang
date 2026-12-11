@@ -9270,8 +9270,6 @@ func emitSliceCopy(
   emit(c, MCall(methodToken = c.env.tokens.arrayCopy))
 }
 
-/// The slice builtins `append`, `concat` and `slice`: each makes a fresh array, so a slice value is never aliased, and
-/// `slice(start, end)` panics unless `0 <= start <= end <= length`, with the AST lowering's message.  True when `name` is one.
 /// `append` and `toList` of a slice whose elements are classes, held as the AST lowering's `List<object>` behind a `T[]`-typed signature (D1133): `append` is
 /// a fresh `List<object>` of the elements and the new one, `toList` a fresh `List<T>` of them (D1355).  `false` for any other receiver or member.
 func lowerSliceListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
@@ -9331,6 +9329,8 @@ func lowerSliceListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): B
   true
 }
 
+/// The slice builtins `append`, `concat` and `slice`: each makes a fresh array, so a slice value is never aliased, and
+/// `slice(start, end)` panics unless `0 <= start <= end <= length`, with the AST lowering's message.  True when `name` is one.
 func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   if not Str.startsWith(name, "slice.") or vals.count == 0 {
     return false
