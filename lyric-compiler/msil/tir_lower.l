@@ -476,7 +476,8 @@ func isToolchainPackage(pkg: in String): Bool {
 /// types by its own parameters, a C callback userdata slot, the erased member of a type that has type parameters of its own, which stays beside the
 /// instances every call uses (D1320; one method of its class, and `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
 pub func strictTolerated(reason: in String): Bool {
-  reason == "no TIR body" or reason == "a generic function" or Str.startsWith(reason, "an extern stub") or
+  reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
+    Str.startsWith(reason, "an extern stub") or
     Str.startsWith(reason, "a lambda of type func(extern") or
     Str.startsWith(reason, "a local of type slice[extern") or
     Str.startsWith(reason, "a call result of type slice[extern") or
@@ -1037,12 +1038,12 @@ func varNamesOf(body: in TExpr): Map[Int, String] {
 /// `CvRangeCheck` node and is lowered (D1254).
 func refinedHazard(fn: in TFnDecl): Option[String] {
   match fn.ret {
-    case TRefined(_, _, _, _) -> return Some(value = "a refined result")
+    case TRefined(_, _, _, _, _, _) -> return Some(value = "a refined result")
     case _ -> ()
   }
   for p in fn.params {
     match p.local.ty {
-      case TRefined(_, _, _, _) -> return Some(value = "a refined parameter")
+      case TRefined(_, _, _, _, _, _) -> return Some(value = "a refined parameter")
       case _ -> ()
     }
   }
@@ -1052,7 +1053,7 @@ func refinedHazard(fn: in TFnDecl): Option[String] {
     { e: TExpr ->
       match e.kind {
         case XAssign(place, op, value) -> match place.ty {
-          case TRefined(_, _, _, _) -> {
+          case TRefined(_, _, _, _, _, _) -> {
             // A plain assignment of a value the builder checked into the range (`CvRangeCheck`, D1281) lowers; a compound one, or
             // a value of the range type already, keeps the AST path's check at every assignment.
             val checked = match op {
@@ -1303,7 +1304,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     // A refined `Int` (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is an `Int`: the builder writes
     // its checks as `CvRangeCheck` nodes, which `lowerRangeCheck` lowers.  A refined `Long` or `Double` has no node (its bounds are not
     // recorded), so a function over one stays on the AST path, which checks it (D1253).
-    case TRefined(u, _, _, _) -> match u { case TPrim(TPInt) -> msilTyOf(env, u); case _ -> None }
+    case TRefined(u, _, _, _, _, _) -> match u { case TPrim(TPInt) -> msilTyOf(env, u); case _ -> None }
     case TTuple(els) -> {
       val tys: List[MsilType] = newList()
       for el in els {
@@ -1796,7 +1797,7 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
-    case TRefined(u, _, _, _) -> match u {
+    case TRefined(u, _, _, _, _, _) -> match u {
       case TPrim(TPInt) -> primOf(c, u, what)
       case _ -> {
         fail(c, what + " on " + showTy(c, t))
@@ -2576,7 +2577,7 @@ func withoutRangeCheck(x: in TExpr): TExpr {
 /// `t` as the type an operator acts on: a refined number is its underlying type.
 func withoutRefinement(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> u
+    case TRefined(u, _, _, _, _, _) -> u
     case _ -> t
   }
 }
@@ -4323,6 +4324,23 @@ func isImplicitAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
   }
 }
 
+/// Whether the call `e` of `cl`, outside a state machine, is an unawaited call of an async function: the callee's result is a task of the
+/// type the checker gave the call (D1090).
+func isImplicitBlockingAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
+  val te = match c.env.tasks { case Some(t) -> t; case None -> return false }
+  if not te.isTask(cl.ret) {
+    return false
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> not te.isTask(rt) and
+      (
+        msilTypeKey(te.taskResultTy(cl.ret)) == msilTypeKey(rt) or
+          (te.taskResultTy(cl.ret) == MObject and narrowableErasedResult(rt))
+      )
+    case None -> false
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -4397,6 +4415,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           // checker gives the call the awaited type, so it lowers as the `await` of itself.
           if c.aw.count > 0 and not isGenSm(c) and isImplicitAwait(c, e, cl) {
             lowerAwait(c, e, e)
+            return
+          }
+          // A call of an async function in a plain function (or an async generator) blocks on the task, as the AST lowering does.
+          if (c.aw.count == 0 or isGenSm(c)) and isImplicitBlockingAwait(c, e, cl) {
+            lowerBlockingAwait(c, e, e)
             return
           }
           lowerKnownCall(c, e, cl, args)
@@ -5384,7 +5407,7 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
 func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
   match e.ty {
-    case TRefined(u, lo, hi, inclusive) -> {
+    case TRefined(u, lo, hi, inclusive, _, _) -> {
       match u {
         case TPrim(TPInt) -> ()
         case _ -> {
@@ -9629,10 +9652,21 @@ pub func tirParamByRefs(f: in TFnDecl): List[Bool] {
   r
 }
 
+/// Why a function with type parameters is not lowered: the erased member of a generic type that has type parameters of its own stays
+/// beside the instances every call uses (D1320), which strict mode tolerates; any other generic function is an instance `Tir.Mono`
+/// should have made.
+func genericFnReason(f: in TFnDecl): String {
+  if f.ownerParamCount > 0 and f.typeParams.count > f.ownerParamCount {
+    "an erased member with type parameters of its own"
+  } else {
+    "a generic function"
+  }
+}
+
 /// Why the instance `f` cannot be given a header from its TIR types: `""` when it can.
 pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
   if f.typeParams.count > 0 {
-    return "a generic function"
+    return genericFnReason(f)
   }
   for p in f.params {
     match msilTyOf(env, p.local.ty) {
@@ -9706,7 +9740,7 @@ func lowerTirFunctionInner(
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
   }
   if fn.typeParams.count > 0 and env.genericOwners.count == 0 {
-    return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+    return Err(error = TirFallback(sym = fn.sym, reason = genericFnReason(fn)))
   }
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
@@ -10325,7 +10359,7 @@ func lowerAsyncPass(
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
   }
   if fn.typeParams.count > 0 {
-    return Err(error = TirFallback(sym = fn.sym, reason = "a generic function"))
+    return Err(error = TirFallback(sym = fn.sym, reason = genericFnReason(fn)))
   }
   match refinedHazard(fn) {
     case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
@@ -10396,9 +10430,19 @@ func lowerAsyncPass(
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
-    match mt {
-      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
-      case _ -> ()
+    // A `Unit` parameter is an `object` field of the state machine (D271) that nothing reads: no local, nothing to reload.
+    val unitParam = match mt { case MVoid -> true; case _ -> false }
+    if unitParam {
+      if not isUnitSlotTy(aenv.paramTys[pi]) {
+        return Err(
+          error = TirFallback(
+            sym = fn.sym,
+            reason = "a Unit parameter that the AST lowering gives the type " + msilTypeKey(aenv.paramTys[pi])
+          )
+        )
+      }
+      pi = pi + 1
+      continue
     }
     if mt != aenv.paramTys[pi] {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))

@@ -236,6 +236,108 @@ func paramIndex(ctx: in TyConvCtx, name: in String, owner: in String): Option[In
   }
 }
 
+/// The integer bound the checker left absent (`None`) for a bound written as a named constant or a constant expression
+/// (`Int range 0 ..= maxSteps`): its folded value, so the range check the builder writes is not weaker than the source.  A bound that is
+/// absent in the source stays absent; one that does not fold is an I0002 message, so the function keeps the AST path, which asserts the
+/// expression, instead of lowering with the check dropped.
+func foldedIntBound(tbl: in SymbolTable, folded: in Option[Long], written: in Option[Expr]): Result[Option[Long], String] {
+  match folded {
+    case Some(_) -> Ok(value = folded)
+    case None -> match written {
+      case None -> Ok(value = None)
+      case Some(e) -> match tryFoldInt(tbl, e) {
+        case FoldOk(v) -> Ok(value = Some(value = v))
+        case FoldErr(_) -> match foldNamedBound(tbl, e) {
+          case Some(v) -> Ok(value = Some(value = v))
+          case None -> Err(error = "a range bound that is not a literal and does not fold")
+        }
+      }
+    }
+  }
+}
+
+/// A bound that is the name of one constant or `val` of the table: its initializer, folded in the package that declares it.  The
+/// checker's own lookup reads names through the file it is checking, which is gone once the package is checked.
+func foldNamedBound(tbl: in SymbolTable, e: in Expr): Option[Long] {
+  match e.kind {
+    case EPath(path) -> {
+      if path.segments.count != 1 {
+        return None
+      }
+      val found: List[Symbol] = newList()
+      for sym in symTableTryFindAllNamed(tbl, path.segments[0]) {
+        match sym.kind {
+          case DKConst(_) -> found.add(sym)
+          case DKVal(_) -> found.add(sym)
+          case _ -> ()
+        }
+      }
+      if found.count != 1 {
+        return None
+      }
+      val init = match found[0].kind {
+        case DKConst(cd) -> cd.init
+        case DKVal(vd) -> vd.init
+        case _ -> return None
+      }
+      match tryFoldIntInPackage(tbl, found[0].originPackage, init) {
+        case FoldOk(v) -> Some(value = v)
+        case FoldErr(_) -> None
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// The floating bound written as `written`: its value when it is a literal, `None` when the end is open, and an I0002 message for a
+/// bound that is a named constant or an expression, which the builder cannot record (the check would be dropped).
+func floatBound(written: in Option[Expr], single: in Bool): Result[Option[Double], String] {
+  match written {
+    case None -> Ok(value = None)
+    case Some(e) -> match exprLiteralDouble(e, single) {
+      case Some(v) -> Ok(value = Some(value = v))
+      case None -> Err(error = "a range over Double or Float whose bound is not a literal")
+    }
+  }
+}
+
+/// An inline range type over `x`: an integer range keeps its `Long` bounds (a bound written as a named constant is folded); a range over
+/// `Double` or `Float` carries the bounds as `Double`s read from the type as written (`Double range 0.0 ..= 1.0`), never as `Long`s
+/// (D1327).
+pub func refinedTy(
+  tbl: in SymbolTable, x: in TirT.Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, src: in TypeExpr
+): Result[TirT.Ty, String] {
+  val isFloat = match x {
+    case TirT.TPrim(TirT.TPDouble) -> true
+    case TirT.TPrim(TirT.TPFloat) -> true
+    case _ -> false
+  }
+  val isSingle = match x { case TirT.TPrim(TirT.TPFloat) -> true; case _ -> false }
+  val lowerExpr = refinedLowerExpr(src)
+  val upperExpr = refinedUpperExpr(src)
+  if isFloat {
+    match floatBound(lowerExpr, isSingle) {
+      case Err(e) -> Err(error = e)
+      case Ok(loF) -> match floatBound(upperExpr, isSingle) {
+        case Err(e) -> Err(error = e)
+        case Ok(hiF) -> Ok(
+          value = TirT.TRefined(underlying = x, lo = None, hi = None, hiInclusive = hiInclusive, loF = loF, hiF = hiF)
+        )
+      }
+    }
+  } else {
+    match foldedIntBound(tbl, lo, lowerExpr) {
+      case Err(e) -> Err(error = e)
+      case Ok(loI) -> match foldedIntBound(tbl, hi, upperExpr) {
+        case Err(e) -> Err(error = e)
+        case Ok(hiI) -> Ok(
+          value = TirT.TRefined(underlying = x, lo = loI, hi = hiI, hiInclusive = hiInclusive, loF = None, hiF = None)
+        )
+      }
+    }
+  }
+}
+
 /// The `Lyric.Tir` type of the checker's `t`, or the I0002 message saying why
 /// it has none: a `TyError`, a `TyInfer` the call did not solve, or a
 /// `TyParam` whose binder the builder has not registered.
@@ -334,15 +436,8 @@ pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
         case None -> Ok(value = TNamed(sym = id, args = xs))
       }
     }
-    case TyRefined(underlying, lo, hi, hiInclusive, _) -> match tyOfType(ctx, underlying) {
-      case Ok(x) -> Ok(
-        value = TirT.TRefined(
-          underlying = x,
-          lo = lo,
-          hi = hi,
-          hiInclusive = hiInclusive
-        )
-      )
+    case TyRefined(underlying, lo, hi, hiInclusive, src) -> match tyOfType(ctx, underlying) {
+      case Ok(x) -> refinedTy(ctx.tbl, x, lo, hi, hiInclusive, src)
       case Err(e) -> Err(error = e)
     }
     case TySelf -> match ctx.selfIface {

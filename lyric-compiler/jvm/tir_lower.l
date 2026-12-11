@@ -1149,16 +1149,10 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("an out or inout argument that is a field of a generic or unknown record")
   tolerated.add("a captured out or inout parameter")
   tolerated.add("a local captured by reference that has no cell")
-  // #9919: nested arrays and buffers, an index of `Long`, slice operators.
+  // #9919: nested arrays and buffers.
   tolerated.add("a buffer of arrays")
   tolerated.add("a copy of an array of buffers")
   tolerated.add("a zero value of array[")
-  tolerated.add("an array index of type Long")
-  tolerated.add("an operator on slice[")
-  // #9920: `ULong.toLong` and range types of `Double` (builder gaps).
-  tolerated.add("builtin ULong.toLong")
-  tolerated.add("a range check on Double")
-  tolerated.add("a parameter of the inline range type Double")
   // #9931: overloaded functions (the checked wrappers of carried generics).
   tolerated.add("an overloaded function")
   // #9933: types and value-generic types of restored packages that have no layout.
@@ -1172,7 +1166,6 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("a return value whose type is not the destination's")
   tolerated.add("an argument whose representation is not the destination's")
   tolerated.add("a host call whose result is not the Lyric type's representation")
-  tolerated.add("a Unit field")
   tolerated.add("a String operator with an operand of type String?")
   for t in tolerated {
     if Str.startsWith(reason, t) {
@@ -1634,7 +1627,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
       Some(value = JRef(className = hostClassOf(h.name)))
     }
     // A range subtype is its underlying numeric type; the check sits in the `CvRangeCheck` nodes.
-    case TRefined(u, _, _, _) -> jvmTyOf(env, u)
+    case TRefined(u, _, _, _, _, _) -> jvmTyOf(env, u)
     // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
     case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
     // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`.
@@ -2282,7 +2275,7 @@ func emitReturn(c: in LCtx, t: in JvmType): Unit {
 /// `t` as its underlying integer type when it is an `Int`, `Long`, `UInt` or `ULong` range type; `t` otherwise.
 func unrefinedInt(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> match u {
+    case TRefined(u, _, _, _, _, _) -> match u {
       case TPrim(TPInt) -> u
       case TPrim(TPLong) -> u
       case TPrim(TPUInt) -> u
@@ -2959,7 +2952,7 @@ func scalarToStringParam(t: in Ty): Option[JvmType] {
 /// The scalar an inline range type is represented as; any other type as it is.
 func scalarRepresentation(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> scalarRepresentation(u)
+    case TRefined(u, _, _, _, _, _) -> scalarRepresentation(u)
     case _ -> t
   }
 }
@@ -4680,6 +4673,13 @@ func lowerBufferWrite(
   emit(c, LPop)
 }
 
+func isRefJvm(t: in JvmType): Bool {
+  match t {
+    case JRef(_) -> true
+    case _ -> false
+  }
+}
+
 /// Whether the place `e` is, or goes through, an element of a buffer: a write to it must make that buffer's storage private first.
 func throughBuffer(e: in TExpr): Bool {
   match e.kind {
@@ -5634,9 +5634,51 @@ func isValueEqualityTy(c: in LCtx, t: in Ty): Bool {
   }
 }
 
+/// Whether `t` is `String?`: a host call's string result, or a value declared nullable.
+func isNullableStringTy(t: in Ty): Bool {
+  match t {
+    case TNullable(inner) -> isStringTy(inner)
+    case _ -> false
+  }
+}
+
+/// `==` and `!=` where an operand is `String?` (the checker admits the other only as `String?` too): `java.util.Objects.equals`, which treats `null` as
+/// equal to itself and to nothing else.  False when the operands are not of that shape or the operator is an ordering, which stay on the AST path.
+func lowerNullableStringEquality(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp): Bool {
+  if vals.count != 2 {
+    return false
+  }
+  val l = vals[0].ty
+  val r = vals[1].ty
+  val oneNullable = isNullableStringTy(l) or isNullableStringTy(r)
+  val bothStrings = (isStringTy(l) or isNullableStringTy(l)) and (isStringTy(r) or isNullableStringTy(r))
+  if not (oneNullable and bothStrings) {
+    return false
+  }
+  val negate = match op {
+    case IoEq -> false
+    case IoNeq -> true
+    case _ -> return false
+  }
+  lowerExpr(c, vals[0])
+  lowerExpr(c, vals[1])
+  emit(
+    c,
+    LInvokestatic(owner = "java/util/Objects", name = "equals", params = [objectJvm(), objectJvm()], ret = JBoolean)
+  )
+  if negate {
+    emit(c, LIconst(v = 1))
+    emit(c, LIxor)
+  }
+  true
+}
+
 func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   if vals.count != 2 {
     fail(c, "a malformed binary operator")
+    return
+  }
+  if compare and lowerNullableStringEquality(c, vals, op) {
     return
   }
   if isStringTy(vals[0].ty) {
@@ -6336,6 +6378,41 @@ func argsMatchParams(c: in LCtx, args: in List[TArg], params: in List[JvmType]):
   true
 }
 
+/// Whether `body` writes the local `id`: assigns to it or passes it as an `out` or `inout` argument.
+func bodyWritesLocal(body: in TExpr, id: in Int): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XAssign(place, _, _) -> {
+          match place.kind {
+            case PlLocal(l) -> if l.id == id { found.add(true) }
+            case _ -> ()
+          }
+          None
+        }
+        case XCall(_, args) -> {
+          for a in args {
+            val pl = match a { case TArgOut(p) -> Some(value = p); case TArgInout(p) -> Some(value = p); case TArgIn(_) -> None }
+            match pl {
+              case Some(p) -> match p.kind {
+                case PlLocal(l) -> if l.id == id { found.add(true) }
+                case _ -> ()
+              }
+              case None -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  found.count > 0
+}
+
 /// The locals the body passes as `out` or `inout` arguments, by local id, with the Lyric type of each place.
 func byRefLocalsOf(body: in TExpr): Map[Int, Bool] {
   val found: Map[Int, Bool] = newMap()
@@ -6852,11 +6929,27 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         return
       }
     }
-    if c.refParams.containsKey(id.id) {
-      fail(c, "a captured out or inout parameter")
-      return
-    }
     val fname = "c" + toString(id.id)
+    // An `out` or `inout` parameter captured by value is the value the place holds when the closure is created (`emitLocalValue` reads it
+    // through the reference); the closure holds a copy of it, as for any local.  Capturing the place itself stays on the AST path.
+    match mapGet(c.refParams, id.id) {
+      case Some(elem) -> {
+        // The builder marks the capture by reference when the enclosing function writes the parameter later; what the lambda holds is the value
+        // the place had when it was created, as long as the lambda itself never writes it.
+        if bodyWritesLocal(body, id.id) {
+          fail(c, "a captured out or inout parameter")
+          return
+        }
+        fields.add(LClosureCapture(captureName = fname, captureType = elem))
+        ctorPs.add(elem)
+        emitLocalValue(c, id)
+        emit(bodyCtx, LAload(slot = 0))
+        emit(bodyCtx, LGetfield(owner = cls, name = fname, t = elem))
+        declareLocal(bodyCtx, id, elem)
+        continue
+      }
+      case None -> ()
+    }
     match cap.mode {
       case CmByRef -> {
         if not c.cells.containsKey(id.id) {
@@ -7149,6 +7242,12 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       case Some(want) -> if typeDescriptor(want) != typeDescriptor(hm.ret) {
         match (want, hm.ret) {
           case (JRef(_), JRef(_)) -> ()
+          // An extern type bound to a box class (`java.lang.Float`) is the type of a host method that answers the primitive: the result is
+          // boxed, as the AST path's upcast does (D359).
+          case (JRef(_), _) -> match boxOf(hm.ret) {
+            case Some(b) -> emit(c, b)
+            case None -> fail(c, "a host call whose result is not the Lyric type's representation")
+          }
           case _ -> fail(c, "a host call whose result is not the Lyric type's representation")
         }
       }
@@ -7918,15 +8017,9 @@ func spillFieldValue(c: in LCtx, value: in TExpr, slotTy: in JvmType, slots: in 
   match exprJvmTy(c, value) {
     case None -> fail(c, "a field value of type " + showTy(c.env, value.ty))
     case Some(vt) -> {
-      match vt {
-        case JVoid -> {
-          fail(c, "a Unit field")
-          return
-        }
-        case _ -> ()
-      }
       lowerExpr(c, value)
-      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it.
+      // A field of an opaque generic's type parameter holds an `Object`: a primitive is boxed into it, and the one `Unit` value is a `null`
+      // there (`adaptTo`, D271).
       match (boxOf(vt), isObjectJvm(slotTy)) {
         case (Some(bx), true) -> emit(c, bx)
         case _ -> adaptTo(c, vt, slotTy, "a field value")
@@ -8518,7 +8611,7 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
 /// `t` without an inline range: the type of the integers it is held as.
 func unrefined(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> u
+    case TRefined(u, _, _, _, _, _) -> u
     case _ -> t
   }
 }
@@ -8527,12 +8620,14 @@ func unrefined(t: in Ty): Ty {
 /// stored (the elaborated `var` assignment of the AST path); the panic names the subject the checker recorded for the assignment.
 func checkRangeOfStore(c: in LCtx, placeTy: in Ty): Unit {
   match placeTy {
-    case TRefined(u, lo, hi, inclusive) -> {
+    case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
       val jt = match u {
         case TPrim(TPInt) -> JInt
         case TPrim(TPUInt) -> JInt
         case TPrim(TPLong) -> JLong
         case TPrim(TPULong) -> JLong
+        case TPrim(TPDouble) -> JDouble
+        case TPrim(TPFloat) -> JFloat
         case _ -> {
           fail(c, "a range check on " + showTy(c.env, u))
           return
@@ -8541,16 +8636,12 @@ func checkRangeOfStore(c: in LCtx, placeTy: in Ty): Unit {
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
       val subject = match mapGet(c.assignSpan, 0) { case Some(sp) -> rangeSubjectOf(c, sp); case None -> "value" }
-      emitRangeGuard(
-        c,
-        slot,
-        jt,
-        lo,
-        hi,
-        inclusive,
-        "RangeViolated: " + subject + " must be in " + rangeTypeText(c, u, lo, hi, inclusive),
-        isUnsignedPrim(u)
-      )
+      val message = "RangeViolated: " + subject + " must be in " + rangeTextOf(c, placeTy)
+      if isFloatingPrim(u) {
+        emitFloatRangeGuard(c, slot, jt, loF, hiF, inclusive, message)
+      } else {
+        emitRangeGuard(c, slot, jt, lo, hi, inclusive, message, isUnsignedPrim(u))
+      }
       emitLoad(c, slot, jt)
     }
     case _ -> ()
@@ -8831,12 +8922,84 @@ func rangeSubjectOf(c: in LCtx, sp: in Span): String {
   }
 }
 
-/// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
+/// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`, `Double range 0.0 ..= 1.0`.
 func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
   val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
   val op = if inclusive { "..=" } else { ".." }
   val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
   showTy(c.env, u) + " range " + loText + op + hiText
+}
+
+/// The range type of a floating range as the source spells it: `Double range 0.0 ..= 1.0`.
+func rangeTypeTextF(c: in LCtx, u: in Ty, lo: in Option[Double], hi: in Option[Double], inclusive: in Bool): String {
+  val loText = match lo { case Some(l) -> renderFloatBound(l) + " "; case None -> "" }
+  val op = if inclusive { "..=" } else { ".." }
+  val hiText = match hi { case Some(h) -> " " + renderFloatBound(h); case None -> "" }
+  showTy(c.env, u) + " range " + loText + op + hiText
+}
+
+/// Whether `t` is `Double` or `Float`, whose range bounds are floating (`TRefined.loF`/`hiF`).
+func isFloatingPrim(t: in Ty): Bool {
+  match t {
+    case TPrim(TPDouble) -> true
+    case TPrim(TPFloat) -> true
+    case _ -> false
+  }
+}
+
+/// The text of the range of the `TRefined` type `t` whatever its bounds' family; empty for any other type.
+func rangeTextOf(c: in LCtx, t: in Ty): String {
+  match t {
+    case TRefined(u, lo, hi, inclusive, loF, hiF) -> if isFloatingPrim(u) {
+      rangeTypeTextF(c, u, loF, hiF, inclusive)
+    } else {
+      rangeTypeText(c, u, lo, hi, inclusive)
+    }
+    case _ -> ""
+  }
+}
+
+/// The guard of a floating range check: the value in `slot` (a `double` or `float`) lies in `loF ..= hiF` (or `..< hiF`), else the program
+/// panics with `message`.  A NaN fails the check (as the AST path's `v >= lo and v <= hi` does): `dcmpl`/`fcmpl` answer -1 for it on the lower
+/// bound, `dcmpg`/`fcmpg` answer 1 on the upper one.
+func emitFloatRangeGuard(
+  c: in LCtx,
+  slot: in Int,
+  jt: in JvmType,
+  loF: in Option[Double],
+  hiF: in Option[Double],
+  inclusive: in Bool,
+  message: in String,
+): Unit {
+  val bad = freshLabel(c)
+  val ok = freshLabel(c)
+  val single = match jt { case JFloat -> true; case _ -> false }
+  match loF {
+    case Some(l) -> {
+      emitLoad(c, slot, jt)
+      emit(c, if single { LFconst(v = l) } else { LDconst(v = l) })
+      emit(c, if single { LFcmpl } else { LDcmpl })
+      emit(c, LIflt(label = bad))
+    }
+    case None -> ()
+  }
+  match hiF {
+    case Some(h) -> {
+      emitLoad(c, slot, jt)
+      emit(c, if single { LFconst(v = h) } else { LDconst(v = h) })
+      emit(c, if single { LFcmpg } else { LDcmpg })
+      if inclusive {
+        emit(c, LIfgt(label = bad))
+      } else {
+        emit(c, LIfge(label = bad))
+      }
+    }
+    case None -> ()
+  }
+  emit(c, LGoto(label = ok))
+  emit(c, LLabel(name = bad))
+  emitPanicMessage(c, message)
+  emit(c, LLabel(name = ok))
 }
 
 /// An `in` parameter of an inline range type, checked on entry.
@@ -8963,38 +9126,47 @@ func emitIntCompareUnsigned(c: in LCtx): Unit {
 }
 
 /// `inner` checked against the inline range type of `e`: the value stays as it is when it lies in the range, else the
-/// panic names the subject the checker recorded and the range.  A floating range stays on the AST path.
+/// panic names the subject the checker recorded and the range.
 func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   match e.ty {
-    case TRefined(u, lo, hi, inclusive) -> {
+    case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
       val jt = match u {
         case TPrim(TPInt) -> JInt
         case TPrim(TPUInt) -> JInt
         case TPrim(TPLong) -> JLong
         case TPrim(TPULong) -> JLong
+        case TPrim(TPDouble) -> JDouble
+        case TPrim(TPFloat) -> JFloat
         case _ -> {
           fail(c, "a range check on " + showTy(c.env, u))
           return
         }
       }
-      val unsigned = isUnsignedPrim(u)
       lowerExpr(c, inner)
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
       val subjectSpan = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
-      emitRangeGuard(
-        c,
-        slot,
-        jt,
-        lo,
-        hi,
-        inclusive,
-        "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTypeText(c, u, lo, hi, inclusive),
-        unsigned
-      )
+      val message = "RangeViolated: " + rangeSubjectOf(c, subjectSpan) + " must be in " + rangeTextOf(c, e.ty)
+      if isFloatingPrim(u) {
+        emitFloatRangeGuard(c, slot, jt, loF, hiF, inclusive, message)
+      } else {
+        emitRangeGuard(c, slot, jt, lo, hi, inclusive, message, isUnsignedPrim(u))
+      }
       emitLoad(c, slot, jt)
     }
     case _ -> fail(c, "a range check to " + showTy(c.env, e.ty))
+  }
+}
+
+/// Whether a host result of JVM type `from` is read as the primitive `to` by unboxing: an `Object` (a generic member's erased result) or
+/// the box class of `to` itself (`java.lang.Float` for a `Float`).  Any other class is not a box of that primitive and stays a mismatch.
+func isBoxOrObjectFor(from: in JvmType, to: in JvmType): Bool {
+  match unboxOf(to) {
+    case None -> false
+    case Some((boxClass, _)) -> match from {
+      case JRef(className) -> className == "java/lang/Object" or className == boxClass
+      case _ -> false
+    }
   }
 }
 
@@ -9072,7 +9244,9 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           case (JRef(_), JRef(_)) -> adaptTo(c, from, to, "a host result")
           // A generic host member's erased `Object` result that the checker instantiated at a scalar (`Map<String, Long>.get`): the
           // host boxed it, so it is checked and unboxed as the AST lowering's `coerceArgTo` does.
-          case _ -> if isObjectJvm(from) and isSome(unboxOf(to)) {
+          // A host result that is a box object (`java.lang.Float`, which D1324 boxed from the primitive the method answers) read as the
+          // Lyric scalar is unboxed the same way.
+          case _ -> if isBoxOrObjectFor(from, to) {
             emitUnerase(c, to)
           } else if typeDescriptor(from) != typeDescriptor(to) {
             fail(c, "a host result converted from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
@@ -11217,7 +11391,7 @@ pub func lowerTirFunctionWith(
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
     // An `out` or `inout` parameter of an inline range type is checked as it enters and leaves, which the entry guard below does not do.
     match p.local.ty {
-      case TRefined(_, _, _, _) -> if isRef {
+      case TRefined(_, _, _, _, _, _) -> if isRef {
         return Err(
           error = TirFallback(
             sym = fn.sym,
@@ -11271,7 +11445,7 @@ pub func lowerTirFunctionWith(
       // callee's check; the TIR also checks the argument at the call (`CvRangeCheck`), which that caller does not run.
       match p.local.ty {
         // `UInt` and `ULong` share the `int` and `long` of the signed types but compare unsigned, which `emitRangeGuard` does for them.
-        case TRefined(u, _, _, _) -> match u {
+        case TRefined(u, _, _, _, _, _) -> match u {
           case TPrim(TPUInt) -> rangeParams.add(
             RangeParam(
               name = p.local.name,
@@ -11304,6 +11478,22 @@ pub func lowerTirFunctionWith(
               ty = p.local.ty
             )
           )
+          case TPrim(TPDouble) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
+          case TPrim(TPFloat) -> rangeParams.add(
+            RangeParam(
+              name = p.local.name,
+              slot = slot,
+              jt = jt,
+              ty = p.local.ty
+            )
+          )
           case _ -> return Err(
             error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
           )
@@ -11327,18 +11517,15 @@ pub func lowerTirFunctionWith(
   }
   for rp in rangeParams {
     match rp.ty {
-      case TRefined(u, lo, hi, inclusive) -> emitRangeGuard(
-        c,
-        rp.slot,
-        rp.jt,
-        lo,
-        hi,
-        inclusive,
-        "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name +
-          " must be in " +
-          rangeTypeText(c, u, lo, hi, inclusive),
-        isUnsignedPrim(u)
-      )
+      case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
+        val message = "RangeViolated: " + ownerOfFn(env, fn.sym) + " parameter " + rp.name + " must be in " +
+          rangeTextOf(c, rp.ty)
+        if isFloatingPrim(u) {
+          emitFloatRangeGuard(c, rp.slot, rp.jt, loF, hiF, inclusive, message)
+        } else {
+          emitRangeGuard(c, rp.slot, rp.jt, lo, hi, inclusive, message, isUnsignedPrim(u))
+        }
+      }
       case _ -> ()
     }
   }
@@ -11443,7 +11630,7 @@ pub func lowerTirGeneratorBody(
       case _ -> ()
     }
     match p.local.ty {
-      case TRefined(_, _, _, _) -> return Err(
+      case TRefined(_, _, _, _, _, _) -> return Err(
         error = TirFallback(sym = fn.sym, reason = "a parameter of the inline range type " + showTy(env, p.local.ty))
       )
       case _ -> ()

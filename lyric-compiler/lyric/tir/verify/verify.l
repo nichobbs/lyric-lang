@@ -124,11 +124,13 @@ func substTy(t: in Ty, subs: in List[Subst], selfTy: in Option[Ty]): Ty {
       }
       t
     }
-    case TRefined(u, lo, hi, inc) -> TRefined(
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
       underlying = substTy(u, subs, selfTy),
       lo = lo,
       hi = hi,
-      hiInclusive = inc
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
     )
     case TLen(_) -> t
     case TNever -> t
@@ -221,7 +223,7 @@ func checkTy(c: in Ctx, id: in NodeId, t: in Ty, what: in String): Unit {
     case TParam(o, i) -> if not paramInScope(c, o, i) {
       report(c, id, "closed-type", what + ": parameter " + toString(i) + " of #" + toString(o.id) + " is not in scope")
     }
-    case TRefined(u, _, _, _) -> checkTy(c, id, u, what)
+    case TRefined(u, _, _, _, _, _) -> checkTy(c, id, u, what)
     case TLen(_) -> {
     }
     case TNever -> {
@@ -1149,7 +1151,7 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
       // against a range (D1015), so its operand is the unrefined type.
       val want = match op {
         case AkSet -> place.ty
-        case _ -> match place.ty { case TRefined(u, _, _, _) -> u; case t -> t }
+        case _ -> match place.ty { case TRefined(u, _, _, _, _, _) -> u; case t -> t }
       }
       expectTy(c, e.id, value.ty, want, "assign-type", "assigned value")
       expectTy(c, e.id, e.ty, tyUnit(), "assign-type", "assignment result")

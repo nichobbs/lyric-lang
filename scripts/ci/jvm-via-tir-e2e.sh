@@ -491,6 +491,42 @@ check_fixture rangeops "2 of 2" '2\n3\n'
 check_fixture rangebinary "2 of 2" '9\n18\n'
 # Comparisons on operands of an inline integer range type (D1305).
 check_fixture rangecmp "7 of 7" 'true\ntrue\nfalse\n6\n3\ntrue\n'
+# `==` and `!=` on `String?` operands are `Objects.equals` (D1328), so a host call's string result compares with another without a fallback.
+check_fixture nullablestrings "4 of 4" 'yes\nno\nno\nyes\n'
+# An absent `String?` equals itself and no present string; the AST path's `equals` throws on it, so only the TIR path runs.
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/nullablestringsabsent.l -o "$work/nsa.tir.jar" 2> "$work/nsa.census.txt" >/dev/null
+cat "$work/nsa.census.txt"
+java -jar "$work/nsa.tir.jar" > "$work/nsa.tir.out"
+printf 'yes\nno\nno\nyes\nno\n' | diff -u - "$work/nsa.tir.out"
+grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/nsa.census.txt" || {
+  echo "::error::expected every function of nullablestringsabsent.l to be lowered from TIR"
+  exit 1
+}
+# Inline range types over `Double` and `Float`: the bounds are floating on the typed IR (D1327), so the checks lower from TIR on a parameter, a
+# binding and a compound assignment.
+check_fixture doublerange "6 of 6" '0.25\n0.5\n50\n-1.5\n1.25\n0.999\n1\n'
+# A NaN lies in no range: it panics `RangeViolated` on both lowerings, naming the same range.
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.tir.jar" 2> "$work/dp.census.txt" >/dev/null
+cat "$work/dp.census.txt"
+java -jar "$work/dp.ast.jar" > "$work/dp.ast.out" 2> "$work/dp.ast.err" && { echo "::error::doublerangepanic (AST) did not panic"; exit 1; }
+java -jar "$work/dp.tir.jar" > "$work/dp.tir.out" 2> "$work/dp.tir.err" && { echo "::error::doublerangepanic (TIR) did not panic"; exit 1; }
+diff -u "$work/dp.ast.out" "$work/dp.tir.out"
+printf '0.75\n' | diff -u - "$work/dp.tir.out"
+grep -q 'RangeViolated: .* must be in Double range 0.0 ..= 1.0' "$work/dp.tir.err" || {
+  echo "::error::doublerangepanic: the TIR panic is not RangeViolated for Double range 0.0 ..= 1.0"
+  cat "$work/dp.tir.err"
+  exit 1
+}
+grep -q 'RangeViolated: .* must be in Double range 0.0 ..= 1.0' "$work/dp.ast.err" || {
+  echo "::error::doublerangepanic: the AST panic is not RangeViolated for Double range 0.0 ..= 1.0"
+  cat "$work/dp.ast.err"
+  exit 1
+}
+grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/dp.census.txt" || {
+  echo "::error::expected every function of doublerangepanic.l to be lowered from TIR"
+  exit 1
+}
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null
@@ -512,6 +548,10 @@ echo "rangeopspanic: the range violation panics alike"
 
 # An array element with a `Long` index passed `inout`, and `==` on slices (D1323).
 check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
+# A host method answering a primitive for a box-class extern type (D1324), a `Unit` record field (D1325), an `inout` parameter read by a lambda (D1326).
+check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
+check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
+check_fixture captureinout "3 of 3" 'run=15\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then

@@ -394,10 +394,16 @@ check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
 check_fixture conv_misc "9 of 9" '65000000000000\n65.5\n65\n3.5\n8\n44\ntrue\ntrue\nexit 0\n'
 # `==` and `!=` on lists of scalars, strings and unions (D1319).
 check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nexit 0\n'
+# Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
+check_fixture extern_alias "4 of 4" '2\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
-check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'a generic function'
+check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).
 check_fixture unit_vars "3 of 3" '1\n-1\n10\n3\nexit 0\n'
+# An `async` function with a `Unit` parameter: the AST lowering emits invalid IL for the state machine (an `object` field read as a value); a `Unit` parameter has no local from TIR (D1333); the plain function that calls it blocks on the task (D1334).
+check_tir_correct async_unit "3 of 3" '5\nexit 0\n'
+# A call of an async function in a plain function blocks on its task, as the AST lowering does (D1334).
+check_fixture async_plain "3 of 3" '4\n9\n8\nexit 0\n'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
