@@ -504,7 +504,7 @@ check_fixture bufarrays "6 of 6" '5950\n2781\n'
 # The zero value of an `array[N, T]` of records or distinct types is written out as ordinary nodes by `Tir.Mono` (D1338).
 check_fixture zerorecs "3 of 3" '540\n7\n'
 # The zero value of an array of arrays of records, and the 256-element limit of the nodes `Tir.Mono` writes out (D1341).
-check_fixture zeronested "3 of 3" 'nested=5\nedge=7\n'
+check_fixture zeronested "5 of 5" 'nested=5\nedge=7\nbuckets=5\nrows=7\n'
 check_fallbacks zerobound 'big=7\n' 'a zero value of array\[257,'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'

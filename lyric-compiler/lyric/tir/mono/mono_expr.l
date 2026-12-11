@@ -709,6 +709,25 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
         }
       }
     }
+    // An array field of a record, or the array a distinct type wraps, under the policy that expands zero arrays: the zero array as a node
+    // of its own (a primitive element keeps `XZeroValue`, which the backend makes as a typed array; any other is written out).
+    case TArray(len, el) -> {
+      if not c.expandArrayZeros {
+        return None
+      }
+      match el {
+        case TPrim(k) -> match k {
+          case TPString -> ()
+          case TPUnit -> return None
+          case _ -> return Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XZeroValue(ty = ty)))
+        }
+        case _ -> ()
+      }
+      match expandedArrayZeroAt(c, ty, sp, maxExpandedArrayNodes()) {
+        case Some(row) -> Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XListLit(elems = row)))
+        case None -> None
+      }
+    }
     case _ -> None
   }
 }
