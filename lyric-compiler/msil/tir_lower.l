@@ -8552,7 +8552,7 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
 
 /// `recv.f = value` on an instance of a generic record of the build: the receiver narrowed to the closed instance, then the field
 /// written through a TypeSpec-parented MemberRef with the field's declared (open) type, as the read is (`MStfldGeneric`, #7663).
-/// A compound assignment stays on the AST path.
+/// A compound assignment reads the field first (D1364).
 func lowerGenericRecordFieldSet(
   c: in LCtx,
   g: in TirGenericRecord,
@@ -8561,13 +8561,6 @@ func lowerGenericRecordFieldSet(
   op: in AssignKind,
   value: in TExpr,
 ): Unit {
-  match op {
-    case AkSet -> ()
-    case _ -> {
-      fail(c, "a compound assignment to a field of a generic record")
-      return
-    }
-  }
   val targs = match genericRecordInstance(c, recv.ty, g, "a field assignment") {
     case Some(a) -> a
     case None -> return
@@ -8590,7 +8583,37 @@ func lowerGenericRecordFieldSet(
   lowerExpr(c, recv)
   val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
   emit(c, MCastclassGeneric(className = head, typeArgs = targs))
-  lowerExprAhead(c, value, 1)
+  match op {
+    case AkSet -> lowerExprAhead(c, value, 1)
+    case _ -> {
+      // `recv.f op= value`: the receiver is on the stack twice, once for the read of the field and once for the store.  Only a number
+      // (the value's own type, no distinct or range wrapper) and `String +=` are lowered here; a field of the type parameter's type
+      // is read at the closed type of the instance, as a plain read is.
+      val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+      if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
+        fail(c, "a compound assignment on " + showTy(c, value.ty))
+        return
+      }
+      val iop = match op {
+        case AkAdd -> IoAdd
+        case AkSub -> IoSub
+        case AkMul -> IoMul
+        case AkDiv -> IoDiv
+        case _ -> IoMod
+      }
+      emit(c, MDup)
+      emit(
+        c,
+        MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
+      )
+      lowerExprAhead(c, value, 2)
+      if k == TPString {
+        emit(c, MCall(methodToken = c.env.tokens.concat2))
+      } else {
+        lowerArith(c, k, iop)
+      }
+    }
+  }
   emit(
     c,
     MStfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
