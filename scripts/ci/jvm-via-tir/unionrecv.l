@@ -16,10 +16,7 @@ union Shape {
 }
 
 impl Sized for Shape {
-  func size(self: in Shape): Int = match self {
-    case Circle(r) -> r
-    case Sq(s) -> s * s
-  }
+  func size(self: in Shape): Int = match self { case Circle(r) -> r; case Sq(s) -> s * s }
 }
 
 func main(): Unit {

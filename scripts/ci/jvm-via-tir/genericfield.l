@@ -1,6 +1,7 @@
 //! genericfield.l - an `out` or `inout` argument that is a field of a generic record, lowered from TIR on the JVM (docs/70 phase 4b part 18, D1339):
 //! the field holds the erased `Object`, and the reference to it at `Int` or `String` boxes what it is given and unboxes what it reads.
 package Fixtures.GenericFieldViaTir
+
 import Std.Core
 import Std.Console as Console
 

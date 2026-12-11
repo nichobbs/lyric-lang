@@ -14,10 +14,7 @@ union Shape {
 }
 
 func pick(n: in Int): Int {
-  return match n {
-    case 0 -> { return 10 }
-    case _ -> { return n * 2 }
-  }
+  return match n { case 0 -> { return 10 }; case _ -> { return n * 2 } }
 }
 
 func main(): Unit {

@@ -1155,8 +1155,6 @@ func strictTolerated(reason: in String): Bool {
   // #9934: a call through an interface another package's class holds.
   tolerated.add("a call through an interface the code generator does not emit")
   // #9921: representation mismatches at a boundary.
-  tolerated.add("a return value whose type is not the destination's")
-  tolerated.add("an argument whose representation is not the destination's")
   tolerated.add("a host call whose result is not the Lyric type's representation")
   for t in tolerated {
     if Str.startsWith(reason, t) {
@@ -1854,7 +1852,11 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
       case JArray(_) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
       case _ -> fail(c, what + " of a primitive where a reference is stored")
     }
-    case _ -> fail(c, what + " whose representation is not the destination's: " + typeDescriptor(from) + " for " + typeDescriptor(to))
+    case _ -> fail(
+      c,
+      what + " whose representation is not the destination's: " + typeDescriptor(from) + " for " +
+        typeDescriptor(to)
+    )
   }
 }
 
@@ -5723,9 +5725,7 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
   }
   // `+` with a `String?` operand appends the text `null` for an absent one, as `StringBuilder.append(String)` does on the AST path.
   match op {
-    case IoAdd -> if (isNullableStringTy(vals[0].ty) or isNullableStringTy(vals[1].ty)) and
-      (isStringTy(vals[0].ty) or isNullableStringTy(vals[0].ty)) and
-      (isStringTy(vals[1].ty) or isNullableStringTy(vals[1].ty)) {
+    case IoAdd -> if (isNullableStringTy(vals[0].ty) or isNullableStringTy(vals[1].ty)) and (isStringTy(vals[0].ty) or isNullableStringTy(vals[0].ty)) and (isStringTy(vals[1].ty) or isNullableStringTy(vals[1].ty)) {
       var oi = 0
       while oi < 2 {
         lowerExpr(c, vals[oi])
@@ -7715,21 +7715,21 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                       emit(c, LCheckcast(className = cl.owner))
                     }
                     case None -> match recordOf(c, v.ty, "a receiver") {
-                    case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
-                      callOwner = info.cls
-                    } else if info.cls != cl.owner {
-                      fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
-                    } else if info.applied {
-                      // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
-                      // the AST path, not the one class `cl.owner` names.
-                      if hasLenArg(v.ty) {
-                        fail(c, "a receiver of a type with a value argument: " + showTy(c.env, v.ty))
-                      } else {
-                        emit(c, LCheckcast(className = cl.owner))
+                      case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
+                        callOwner = info.cls
+                      } else if info.cls != cl.owner {
+                        fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
+                      } else if info.applied {
+                        // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
+                        // the AST path, not the one class `cl.owner` names.
+                        if hasLenArg(v.ty) {
+                          fail(c, "a receiver of a type with a value argument: " + showTy(c.env, v.ty))
+                        } else {
+                          emit(c, LCheckcast(className = cl.owner))
+                        }
                       }
+                      case None -> ()
                     }
-                    case None -> ()
-                  }
                   }
                 }
               }
