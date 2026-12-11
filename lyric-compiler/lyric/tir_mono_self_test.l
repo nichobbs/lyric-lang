@@ -1715,6 +1715,7 @@ test "a member with type parameters of its own gets an instance at closed argume
     }
   }
   assertEqualInt(plainInst, 0, "the JVM policy keeps the member erased: " + joinStrings(fnKeys(plain), "; "))
+}
 
 func entryFor(l: in List[PackageFnList], pkg: in String, frag: in String): Option[FnListEntry] {
   for p in l {
