@@ -912,13 +912,23 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     }
   }
   val counts: Map[String, Int] = newMap()
+  // Instances that share a head (`CarryLib::__lyric_checked_Tank[String]`) are one function under the AST lowering's name: a carried
+  // generic reaches the declaring package's own checker and the checker the consumer writes for its boundary (D1371), two syms of
+  // one name and one instantiation, so they are counted once and every call of either links to the one copy.
+  val seenHeads: Map[String, Bool] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
         case Some(n) -> if n.pkg == unitPkg or not ownNames.containsKey(n.name) {
-          match mapGet(counts, n.name) {
-            case Some(k) -> counts.add(n.name, k + 1)
-            case None -> counts.add(n.name, 1)
+          val dup = n.isInstance and n.head != "" and seenHeads.containsKey(n.head + "/" + toString(n.arity))
+          if n.isInstance and n.head != "" {
+            seenHeads.add(n.head + "/" + toString(n.arity), true)
+          }
+          if not dup {
+            match mapGet(counts, n.name) {
+              case Some(k) -> counts.add(n.name, k + 1)
+              case None -> counts.add(n.name, 1)
+            }
           }
         }
         case None -> ()
@@ -1145,8 +1155,6 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("a call of a function the code generator does not know")
   // #9919: nested arrays and buffers.
   tolerated.add("a zero value of array[")
-  // #9931: overloaded functions (the checked wrappers of carried generics).
-  tolerated.add("an overloaded function")
   // #9921: representation mismatches at a boundary.
   tolerated.add("a host call whose result is not the Lyric type's representation")
   for t in tolerated {
@@ -11948,6 +11956,45 @@ func traceNoBodyCandidates(unit: in TirUnitInput, declName: in String, arity: in
   }
 }
 
+/// Of several instances that share one head and arity (the same generic at the same type arguments, written under two keys), the first
+/// in key order; `fns` unchanged when they do not all share one, or when one is not an instance (D1371).
+func oneOfSameHead(unit: in TirUnitInput, fns: in List[TFnDecl]): List[TFnDecl] {
+  if fns.count < 2 {
+    return fns
+  }
+  var head = ""
+  var first: Option[TFnDecl] = None
+  var firstKey = ""
+  for f in fns {
+    val key = match mapGet(unit.names, f.sym.id) { case Some(k) -> k; case None -> return fns }
+    match tirTopLevelFn(key) {
+      case Some(n) -> {
+        if not n.isInstance or n.head == "" {
+          return fns
+        }
+        if head == "" {
+          head = n.head + "/" + toString(n.arity)
+        } else if head != n.head + "/" + toString(n.arity) {
+          return fns
+        }
+        if not isSome(first) or key < firstKey {
+          first = Some(value = f)
+          firstKey = key
+        }
+      }
+      case None -> return fns
+    }
+  }
+  match first {
+    case Some(f) -> {
+      val one: List[TFnDecl] = newList()
+      one.add(f)
+      one
+    }
+    case None -> fns
+  }
+}
+
 /// `LYRIC_JVM_VIA_TIR_SKIP=a,b` keeps the named functions on the AST path, to bisect a difference between the two paths:
 /// an entry is a function's name (`concat`), `<package>.<name>` or `<package>.` (the whole package).
 func skippedByEnv(pkg: in String, name: in String): Bool {
@@ -12029,11 +12076,12 @@ pub func tirTryFunction(
   // Several instances answer to the copy's name: two instances at types of one short name (`diff__SessionMsg_Msg` for
   // `Edit.Logic::Msg` and `List.Logic::Msg`).  The copy is the one whose lowered descriptor is the copy's own (D1257); several
   // that agree stay an overloaded function.
-  val found = if found0.count > 1 {
+  val found1 = if found0.count > 1 {
     sameDescriptor(env, wholePathSpelled(unit, found0, declName), astName, astParams, astRet)
   } else {
     found0
   }
+  val found = oneOfSameHead(unit, found1)
   if skippedByEnv(env.pkg, declName) {
     return fallbackOf(unit, declName, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
   }
@@ -12050,6 +12098,11 @@ pub func tirTryFunction(
     return fallbackOf(unit, declName, "no TIR body")
   }
   if found.count > 1 {
+    if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" {
+      for f in found {
+        Console.error("    overload trace: " + declName + " ~ " + (match mapGet(unit.names, f.sym.id) { case Some(k) -> k; case None -> "#" + toString(f.sym.id) }))
+      }
+    }
     return fallbackOf(unit, declName, "an overloaded function")
   }
   match lowerTirFunction(env, found[0], astName) {

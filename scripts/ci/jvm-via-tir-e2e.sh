@@ -579,6 +579,25 @@ check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
 check_fixture returnmatch "4 of 4" 'same=true\ndiffer=true\npick=10,8\n'
 check_fixture slicehostclass "1 of 1" 'tag=9\n'
 check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
+# A carried generic over a generic invariant type, called from the application and from its test package (#9931, D1371): the declaring
+# package's own checker and the one the consumer writes for its boundary are one instance under one AST name, so the checker is no
+# longer "an overloaded function" in either unit.  The library is built first, so the application reads its interface.
+ctd=scripts/ci/jvm-via-tir/carrytank
+rm -rf "$work/ct"
+cp -r "$ctd" "$work/ct"
+"$lyric_bin" build --manifest "$work/ct/lib/lyric.toml" --target jvm >/dev/null
+LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" test --manifest "$work/ct/app/lyric.toml" --target jvm > "$work/ct.out" 2> "$work/ct.err" || {
+  cat "$work/ct.out" "$work/ct.err"
+  echo "::error::carrytank: the tests failed"
+  exit 1
+}
+if grep -q 'an overloaded function' "$work/ct.err"; then
+  grep 'an overloaded function' "$work/ct.err"
+  echo "::error::carrytank has an overloaded-function fallback"
+  exit 1
+fi
+grep -q '^ok 1' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
+echo "carrytank: tests pass, no overloaded-function fallback"
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
