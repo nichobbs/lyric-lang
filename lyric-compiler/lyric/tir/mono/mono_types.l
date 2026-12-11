@@ -166,7 +166,7 @@ record MCtx {
   var expandArrayZeros: Bool = false
   /// The elements the zero values being expanded may still write (D1359): one budget for a whole zero value, however many arrays and
   /// records it passes through.
-  var zeroBudget: Int = 0
+  zeroBudget: List[Int] = [0]
   /// The renderer of each structured type a builtin `toString` is asked for in an instance, by `tyKey` (D1093): the
   /// pipeline's input to the pass.
   showFns: Map[String, SymbolId] = newMap()

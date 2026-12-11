@@ -637,7 +637,7 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
     return None
   }
   if depth == 0 {
-    c.zeroBudget = maxExpandedArrayNodes()
+    c.zeroBudget[0] = maxExpandedArrayNodes()
   }
   match ty {
     case TPrim(k) -> match k {
@@ -771,7 +771,7 @@ func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
   if not c.expandArrayZeros {
     return None
   }
-  c.zeroBudget = maxExpandedArrayNodes()
+  c.zeroBudget[0] = maxExpandedArrayNodes()
   expandedArrayZeroAt(c, t, sp, 0)
 }
 
@@ -785,10 +785,10 @@ func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Opti
   match t {
     case TArray(len, el) -> match len {
       case ALKnown(n) -> {
-        if n <= 0 or n > maxExpandedArrayLen() or n > c.zeroBudget {
+        if n <= 0 or n > maxExpandedArrayLen() or n > c.zeroBudget[0] {
           return None
         }
-        c.zeroBudget = c.zeroBudget - n
+        c.zeroBudget[0] = c.zeroBudget[0] - n
         val elems: List[TExpr] = newList()
         var i = 0
         while i < n {
