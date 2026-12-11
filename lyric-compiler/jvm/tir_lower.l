@@ -6122,6 +6122,11 @@ func eqFnCallee(lookups: in TirLookups, n: in TirFnName): Option[TirCallee] {
   }
 }
 
+/// Whether the AST path registered a copy of the instance `n` of the unit's package, which a call of it links to.
+func hasAstCopy(env: in TirLowerEnv, n: in TirFnName, argCount: in Int): Bool {
+  isSome(instanceCalleeAmong(env.lookups, dottedToPath(n.pkg) + "/", n, argCount, env.sharedInstanceNames.containsKey(n.name)))
+}
+
 /// The functions of the unit that only the TIR has (the equality functions of records, `__lyric_eq_<Record>`), lowered from the unit's
 /// TIR under their own names: the code generator's function list is the AST's, which never had them.  The function of a generic record
 /// and those of its instances are not emitted (`eqFnRecordClass`); one that does not lower is counted with its reason.
@@ -6130,7 +6135,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and isErasedInstance(n) and f.typeParams.count == 0 and isSome(f.body) {
+        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and (isErasedInstance(n) or (not env.overloadedFns.containsKey(n.base) and not hasAstCopy(env, n, f.params.count))) {
           match lowerTirFunction(env, f, erasedInstanceName(n)) {
             case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
             case Ok(lf) -> {
@@ -6297,7 +6302,27 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName): Option
   }
 }
 
+/// The callee of `sym`: the function the AST path registered under its name, else, for an instance of a generic the AST path made no copy
+/// of (a call in the operand of a `?`, an instance of another package's generic: `Tir.Mono` made it for the TIR alone), the instance
+/// the unit that declares the generic emits from the typed IR (`tirOnlyFunctions`, D1360).
 func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+  match calleeForAst(c, sym, argCount) {
+    case Some(cl) -> Some(value = cl)
+    case None -> match keyOfSym(c.env, sym) {
+      case Some(key) -> match tirTopLevelFn(key) {
+        case Some(n) -> if n.isInstance and not isErasedInstance(n) and not c.env.overloadedFns.containsKey(n.base) {
+          erasedInstanceCallee(c, sym, n)
+        } else {
+          None
+        }
+        case None -> None
+      }
+      case None -> None
+    }
+  }
+}
+
+func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   match mapGet(c.env.callees, sym.id) {
     case Some(cl) -> Some(value = cl)
     case None -> match keyOfSym(c.env, sym) {
