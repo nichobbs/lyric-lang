@@ -1606,6 +1606,13 @@ func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       // A slice of slices: each element is the slice it is behind the `object` the `List` holds, a genuine array for a scalar or
       // `String` element and the `List`-backed form for any other.
       case Some(MArray(inner)) -> Some(value = MArray(elemTy = inner))
+      // A host class (`Task`, `Assembly`): a slice of it is the same erased form, `T[]` in the signature (docs/66).  `System.Object` is not
+      // one: a call of a host member over `object[]` (`String.Join`) faults at run time from TIR, so a slice of it stays on the AST path.
+      case Some(MClassRef(code, f)) -> if f == "System.Object" {
+        None
+      } else {
+        Some(value = MClassRef(typeRefCode = code, clrFqn = f))
+      }
       // An `array[N, T]` is a `List<T>`: a slice of arrays holds each as the `List` it is.
       case Some(MConcreteList(inner)) -> Some(value = MConcreteList(elemTy = inner))
       // A closed generic union or record (`Option[Int]`) is a reference like any class.
