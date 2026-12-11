@@ -1871,10 +1871,7 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
 /// against the range (T0015) and the builder written no check node for it.
 func requireSameTyOrLiteral(c: in LCtx, x: in TExpr, expected: in Ty, what: in String): Unit {
   match x.kind {
-    case XLit(_) -> match expected {
-      case TRefined(u, _, _, _, _, _) -> if tyEq(x.ty, u) { return }
-      case _ -> ()
-    }
+    case XLit(_) -> match expected { case TRefined(u, _, _, _, _, _) -> if tyEq(x.ty, u) { return }; case _ -> () }
     case _ -> ()
   }
   requireSameTy(c, x.ty, expected, what)
@@ -3452,8 +3449,7 @@ func lowerMonadAccessor(c: in LCtx, resTy: in Ty, name: in String, recv: in TExp
 }
 
 func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
-  if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) or lowerSliceBuiltin(c, name, vals) or
-    lowerSliceListBuiltin(c, name, vals) {
+  if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) or lowerSliceBuiltin(c, name, vals) or lowerSliceListBuiltin(c, name, vals) {
     return
   }
   if lowerWrappingBuiltin(c, name, vals) or lowerSetBuiltin(c, resTy, name, vals) {
@@ -8737,16 +8733,16 @@ func lowerGenericRecordFieldSet(
   op: in AssignKind,
   value: in TExpr,
 ): Unit {
-  match op {
-    case AkSet -> ()
-    case _ -> {
-      fail(c, "a compound assignment to a field of a generic record")
-      return
-    }
-  }
   val targs = match genericRecordInstance(c, recv.ty, g, "a field assignment") {
     case Some(a) -> a
     case None -> return
+  }
+  match op {
+    case AkSet -> ()
+    case _ -> {
+      lowerGenericRecordCompound(c, g, recv, f, op, value, targs)
+      return
+    }
   }
   if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
     fail(c, "a field assignment to " + f.name + " that the code generator does not know")
@@ -8767,6 +8763,88 @@ func lowerGenericRecordFieldSet(
   val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
   emit(c, MCastclassGeneric(className = head, typeArgs = targs))
   lowerExprAhead(c, value, 1)
+  emit(
+    c,
+    MStfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
+  )
+}
+
+/// `recv.f += v` (and `-=`, `*=`, `/=`, `%=`) on a field of a generic record: the receiver closed and held in a local, the field read through the closed
+/// instantiation, the operation, the field written back (D1357).
+func lowerGenericRecordCompound(
+  c: in LCtx,
+  g: in TirGenericRecord,
+  recv: in TExpr,
+  f: in FieldRef,
+  op: in AssignKind,
+  value: in TExpr,
+  targs: in List[MsilType],
+): Unit {
+  if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
+    fail(c, "a field assignment to " + f.name + " that the code generator does not know")
+    return
+  }
+  val want = substTypeVars(g.fieldTys[f.index], targs)
+  val dist = distinctOfTy(c, value.ty)
+  val k = match dist {
+    case Some(d) -> match distinctPrimKind(d) {
+      case Some(k) -> k
+      case None -> {
+        fail(c, "a compound assignment on " + showTy(c, value.ty))
+        return
+      }
+    }
+    case None -> match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+  }
+  if k == TPBool or k == TPChar or (isSome(dist) and k == TPString) {
+    fail(c, "a compound assignment on " + showTy(c, value.ty))
+    return
+  }
+  match msilTyOf(c.env, value.ty) {
+    case Some(t) -> if not slotTyAgrees(c.env, want, t) {
+      fail(c, "a compound assignment whose type is not the field's")
+      return
+    }
+    case None -> return
+  }
+  val recvMt = match msilTyOf(c.env, recv.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a compound assignment through a receiver of type " + showTy(c, recv.ty))
+      return
+    }
+  }
+  val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
+  val tmp = newLocal(c, recvMt)
+  lowerExpr(c, recv)
+  emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+  emit(c, MStloc(slot = tmp))
+  emit(c, MLdloc(slot = tmp))
+  emit(c, MLdloc(slot = tmp))
+  emit(
+    c,
+    MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
+  )
+  val iop = match op {
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case _ -> IoMod
+  }
+  match k {
+    case TPString -> match op {
+      case AkAdd -> {
+        lowerExprAhead(c, value, 2)
+        emit(c, MCall(methodToken = c.env.tokens.concat2))
+      }
+      case _ -> {
+        fail(c, "a compound assignment on String")
+        return
+      }
+    }
+    case _ -> lowerCompoundOperand(c, dist, value, 2, k, iop)
+  }
   emit(
     c,
     MStfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
@@ -10512,10 +10590,7 @@ func registerResultChecks(c: in LCtx, e: in TExpr): Unit {
         registerResultChecks(c, a.body)
       }
     }
-    case XBlock(_, tail) -> match tail {
-      case Some(t) -> registerResultChecks(c, t)
-      case None -> ()
-    }
+    case XBlock(_, tail) -> match tail { case Some(t) -> registerResultChecks(c, t); case None -> () }
     case XUnsafe(b) -> registerResultChecks(c, b)
     case _ -> ()
   }

@@ -350,6 +350,8 @@ check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello
 check_fixture builtins2 "9 of 9" '4\n-1\n3\n-1\n65\n7\np,q,\n7\n0.5\nfine\ntoo big: 5\nexit 0\n'
 # `Result.value`, `Result.error` and `Option.value`, `hashCode`, `Char.toFloat`, `Nat` and `append`/`toList` of a slice of records (D1355).
 check_fixture builtins_monad_nat "22 of 22" '3\n2/x\n2\n5\nbad\n9\ns\ntrue\n42\n7\n-1\ntrue\n12\n7\n65\n65\n5\nnegative\n8\nexit 0\n'
+# Compound assignment to a field of a generic record (D1357).
+check_fixture generic_compound "2 of 2" '15\n107\nhi!\n12\n2\nexit 0\n'
 # An `in` parameter and a result of an inline range type: the entry check, the result check at tail, `if`, `match` and `return` positions, and the panic text (D1356); the `__lyric_range_N` helpers of the AST path have no TIR body.
 check_fallbacks refined_params '25\n2\n6\n3\n3\n2\n5\n3\nexit 134\n' 'no TIR body'
 check_fixture refined_param_bad "2 of 2" '49\nexit 134\n'
