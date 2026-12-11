@@ -394,6 +394,8 @@ check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
 check_fixture conv_misc "9 of 9" '65000000000000\n65.5\n65\n3.5\n8\n44\ntrue\ntrue\nexit 0\n'
 # `==` and `!=` on lists of scalars, strings and unions (D1319).
 check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nexit 0\n'
+# A slice of a host class (`Task[]`, `Assembly[]`): a local, a `toArray()` result, a host call's parameter and result, `length` and a `for` (D1342).
+check_fixture host_slices "7 of 7" '0\ntrue\n2\n0\n2\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
 check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).
