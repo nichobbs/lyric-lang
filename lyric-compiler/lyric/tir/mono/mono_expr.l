@@ -636,6 +636,9 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
   if depth > 8 {
     return None
   }
+  if depth == 0 {
+    c.zeroBudget = maxExpandedArrayNodes()
+  }
   match ty {
     case TPrim(k) -> match k {
       case TPString -> Some(value = zeroLit(c, ty, sp, TLString(text = "")))
@@ -723,7 +726,7 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
         }
         case _ -> ()
       }
-      match expandedArrayZeroAt(c, ty, sp, maxExpandedArrayNodes()) {
+      match expandedArrayZeroAt(c, ty, sp, depth + 1) {
         case Some(row) -> Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XListLit(elems = row)))
         case None -> None
       }
@@ -768,26 +771,33 @@ func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
   if not c.expandArrayZeros {
     return None
   }
-  expandedArrayZeroAt(c, t, sp, maxExpandedArrayNodes())
+  c.zeroBudget = maxExpandedArrayNodes()
+  expandedArrayZeroAt(c, t, sp, 0)
 }
 
-/// `budget` is the number of elements still allowed: a nested array gives each of its `n` rows `budget / n`, so the whole stays within `maxExpandedArrayNodes`.
-func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, budget: in Int): Option[List[TExpr]] {
+/// `depth` is how many arrays and records the zero value is already inside (a record whose array field holds the record again
+/// stops at `zeroExpr`'s limit), and `MCtx.zeroBudget` the elements all of them together may still write: each array takes its `N`
+/// from it before writing its elements, so nested arrays and record fields share one `maxExpandedArrayNodes`.
+func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[List[TExpr]] {
+  if depth > 8 {
+    return None
+  }
   match t {
     case TArray(len, el) -> match len {
       case ALKnown(n) -> {
-        if n <= 0 or n > maxExpandedArrayLen() or n > budget {
+        if n <= 0 or n > maxExpandedArrayLen() or n > c.zeroBudget {
           return None
         }
+        c.zeroBudget = c.zeroBudget - n
         val elems: List[TExpr] = newList()
         var i = 0
         while i < n {
           match el {
-            case TNamed(_, _) -> match zeroExpr(c, el, sp, 0) {
+            case TNamed(_, _) -> match zeroExpr(c, el, sp, depth + 1) {
               case Some(z) -> elems.add(z)
               case None -> return None
             }
-            case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, budget / n) {
+            case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, depth + 1) {
               case Some(row) -> elems.add(TExpr(id = freshNode(c), ty = el, span = sp, kind = XListLit(elems = row)))
               case None -> return None
             }

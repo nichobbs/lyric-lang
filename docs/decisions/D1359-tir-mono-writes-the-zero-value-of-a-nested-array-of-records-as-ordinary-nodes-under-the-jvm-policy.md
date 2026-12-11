@@ -8,7 +8,7 @@
 
 ## Decision
 
-Under the JVM policy (`MCtx.expandArrayZeros`) the element of the expanded array may be an array: each row is an `XListLit` of its own, typed as the row, built by the same function. The limits are named: `maxExpandedArrayLen` (256, each dimension) and `maxExpandedArrayNodes` (4096 elements in all, shared out among the rows). An array over either limit, an element type with no `zeroExpr`, or another policy keeps the zero value as it is; `strictTolerated` keeps `a zero value of array[` for those.
+Under the JVM policy (`MCtx.expandArrayZeros`) the element of the expanded array may be an array: each row is an `XListLit` of its own, typed as the row, built by the same function. The limits are named: `maxExpandedArrayLen` (256, each dimension) and `maxExpandedArrayNodes` (4096 elements in all, one budget shared by the whole zero value; a depth limit of 8 stops a record that holds an array of itself). An array over either limit, an element type with no `zeroExpr`, or another policy keeps the zero value as it is; `strictTolerated` keeps `a zero value of array[` for those.
 
 Likewise the zero of a record whose field is an array (`ref record Bucket { hits: array[2, Int] }`) and of a distinct type over an array (`type Row = array[2, Int]`): `zeroExpr` writes the field's or wrapped array's zero as `XZeroValue` for a primitive element and as a list literal otherwise, under the same policy.
 
