@@ -1,4 +1,4 @@
-# D1341: `Tir.Mono` writes the zero value of a nested array of records as ordinary nodes under the JVM policy (docs/70 phase 4b part 18)
+# D1359: `Tir.Mono` writes the zero value of a nested array of records as ordinary nodes under the JVM policy (docs/70 phase 4b part 18)
 
 **Status:** accepted; implemented. Extends D1338 and #9919.
 

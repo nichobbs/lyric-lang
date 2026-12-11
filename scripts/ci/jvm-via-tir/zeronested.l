@@ -1,4 +1,4 @@
-//! zeronested.l - the zero value of an array of arrays of records, of records with an array field and of a distinct type over an array, lowered from TIR on the JVM (docs/70 phase 4b part 18, D1341): `Tir.Mono`
+//! zeronested.l - the zero value of an array of arrays of records, of records with an array field and of a distinct type over an array, lowered from TIR on the JVM (docs/70 phase 4b part 18, D1359): `Tir.Mono`
 //! writes each row as a list literal of its own, and the longest array it writes out is 256 (an `array[256, Cell]` lowers).
 package Fixtures.ZeroNestedViaTir
 

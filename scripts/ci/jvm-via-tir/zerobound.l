@@ -1,4 +1,4 @@
-//! zerobound.l - the zero value of an `array[257, Cell]` stays on the AST path (docs/70 phase 4b part 18, D1341): `Tir.Mono` writes out at
+//! zerobound.l - the zero value of an `array[257, Cell]` stays on the AST path (docs/70 phase 4b part 18, D1359): `Tir.Mono` writes out at
 //! most 256 elements (the longest list literal it makes), so a longer one is the fallback of #9919 until the lowering builds it with a loop.
 package Fixtures.ZeroBoundViaTir
 
