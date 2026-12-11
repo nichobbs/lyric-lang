@@ -10408,9 +10408,19 @@ func lowerAsyncPass(
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTyEnv(env, p.local.ty)))
     }
-    match mt {
-      case MVoid -> return Err(error = TirFallback(sym = fn.sym, reason = "a Unit parameter"))
-      case _ -> ()
+    // A `Unit` parameter is an `object` field of the state machine (D271) that nothing reads: no local, nothing to reload.
+    val unitParam = match mt { case MVoid -> true; case _ -> false }
+    if unitParam {
+      if not isUnitSlotTy(aenv.paramTys[pi]) {
+        return Err(
+          error = TirFallback(
+            sym = fn.sym,
+            reason = "a Unit parameter that the AST lowering gives the type " + msilTypeKey(aenv.paramTys[pi])
+          )
+        )
+      }
+      pi = pi + 1
+      continue
     }
     if mt != aenv.paramTys[pi] {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
