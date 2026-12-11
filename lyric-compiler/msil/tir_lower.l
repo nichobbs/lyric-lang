@@ -243,6 +243,9 @@ pub record TirLowerEnv {
   /// metadata with the AST lowering's own resolution (D1134); `None` when it resolves nothing or needs more than the plan can
   /// express (a generic method, a value-type receiver, a `Char` result, a default that needs a scratch local).
   hostCall: (HostCallQuery) -> Option[HostCallPlan] = { q: HostCallQuery -> None }
+  /// The `.ctor(object, native int)` token of a typed host delegate (a closed `Func`/`Action` or a named delegate) as the AST lowering builds it
+  /// for a lambda passed to an extern stub (D122, D1353); 0 for a type that is no delegate.
+  delegateCtor: (MsilType) -> Int = { t: MsilType -> 0 }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
   /// The tokens of a `for` over an async generator (a record of one closure, built by a function for the stage-0 seed, #9682).
@@ -483,17 +486,13 @@ func isToolchainPackage(pkg: in String): Bool {
 
 /// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
-/// host-kernel shapes of the standard library that name a host type the MSIL lowering has no type for (docs/66, docs/50): extern stubs over
-/// `ValueTask`, bracket-suffixed extern aliases and host arrays, a lambda for a typed host delegate, a slice of host classes, a `Func` the host
-/// types by its own parameters, a C callback userdata slot, the erased member of a type that has type parameters of its own, which stays beside the
-/// instances every call uses (D1320; one method of its class, and `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
+/// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): a C callback userdata slot, the erased
+/// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
+/// `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel
+/// cannot see (the bundle build does).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    Str.startsWith(reason, "an extern stub") or
-    Str.startsWith(reason, "a lambda of type func(extern") or
-    Str.startsWith(reason, "a local of type slice[extern") or
-    Str.startsWith(reason, "a call result of type slice[extern") or
-    Str.startsWith(reason, "an argument whose type GN") or
+    reason == "an extern stub: no TIR body" or
     Str.startsWith(reason, "a conversion: another kind of func(") or
     Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
 }
@@ -1358,11 +1357,25 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         } else if host.name == hostArrayName() and host.args.count == 1 {
           // A host array of a scalar or `String` element is the CLR array a slice of that element is (D1147).
           match msilTyOf(env, host.args[0]) {
-            case Some(el) -> if sliceElemHasArrayTokenMsil(el) { Some(value = MArray(elemTy = el)) } else { None }
+            case Some(el) -> if sliceElemHasArrayTokenMsil(el) {
+              Some(value = MArray(elemTy = el))
+            } else {
+              match el {
+                // An array of a host class is the `T[]` a slice of the class is.
+                case MClassRef(_, _) -> Some(value = MArray(elemTy = el))
+                case _ -> None
+              }
+            }
             case None -> None
           }
         } else if host.args.count == 0 {
           env.hostTy(host.name)
+        } else if (host.name == valueTaskName() or host.name == "System.Threading.Tasks.ValueTask") and host.args.count == 1 {
+          // `ValueTask<T>` of a host class is the closed value type the AST lowering gives its result (`valueTaskTypeOfFqnMsil`, D1353).
+          match host.args[0] {
+            case TExtern(a) -> if a.args.count == 0 { env.hostTy(valueTaskName() + "[" + a.name + "]") } else { None }
+            case _ -> None
+          }
         } else {
           // A generic host class (`ConcurrentDictionary`2` over its arguments) is `object` where the AST lowering holds a value
           // of it, its type arguments erased (D1166); a host struct keeps its own type and has none here.
@@ -1633,11 +1646,7 @@ func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(MArray(inner)) -> Some(value = MArray(elemTy = inner))
       // A host class (`Task`, `Assembly`): a slice of it is the same erased form, `T[]` in the signature (docs/66).  `System.Object` is not
       // one: a call of a host member over `object[]` (`String.Join`) faults at run time from TIR, so a slice of it stays on the AST path.
-      case Some(MClassRef(code, f)) -> if f == "System.Object" {
-        None
-      } else {
-        Some(value = MClassRef(typeRefCode = code, clrFqn = f))
-      }
+      case Some(MClassRef(code, f)) -> Some(value = MClassRef(typeRefCode = code, clrFqn = f))
       // An `array[N, T]` is a `List<T>`: a slice of arrays holds each as the `List` it is.
       case Some(MConcreteList(inner)) -> Some(value = MConcreteList(elemTy = inner))
       // A closed generic union or record (`Option[Int]`) is a reference like any class.
@@ -3569,6 +3578,18 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     emit(c, MConvI)
     return
   }
+  // `externAsObject(x)` (D212): the extern operand as the CLR root object; a host struct is boxed, a reference needs no code.
+  if name == "externAsObject" and vals.count == 1 {
+    match msilTyOf(c.env, vals[0].ty) {
+      case Some(MVoid) -> fail(c, "externAsObject of a Unit")
+      case Some(t) -> {
+        lowerExpr(c, vals[0])
+        emitBoxForErased(c, t)
+      }
+      case None -> fail(c, "externAsObject of type " + showTy(c, vals[0].ty))
+    }
+    return
+  }
   // C callbacks (D229): the closure pinned by a `GCHandle` whose `native int` form is the userdata C holds, and freed by its release.
   if name == "nativeKeepCallback" and vals.count == 1 and c.env.tokens.gcAlloc != 0 {
     lowerExpr(c, vals[0])
@@ -4096,6 +4117,23 @@ func isUnitSlotTy(t: in MsilType): Bool {
   }
 }
 
+/// Whether the argument `v` is a lambda for a parameter the host types as a delegate.
+func takesTypedDelegate(param: in MsilType, v: in TExpr): Bool {
+  match v.kind {
+    case XLambda(_, _, _) -> isTypedDelegateTy(param)
+    case _ -> false
+  }
+}
+
+func lowerTypedDelegateArg(c: in LCtx, v: in TExpr, ai: in Int, delegate: in MsilType): Unit {
+  c.pending[0] = c.pending[0] + ai
+  match v.kind {
+    case XLambda(ps, caps, body) -> lowerLambdaAs(c, v, ps, caps, body, Some(value = delegate))
+    case _ -> ()
+  }
+  c.pending[0] = c.pending[0] - ai
+}
+
 /// A call of a callee the code generator registered: the arguments in order (the receiver of an instance callee first,
 /// unchecked), each of the callee's parameter type, then the call.
 func lowerKnownCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
@@ -4133,13 +4171,18 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
             }
           }
           case _ -> {
-            lowerExprAhead(c, v, ai)
-            if ai >= skip {
-              match msilTyOf(c.env, v.ty) {
-                case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
-                  fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
+            if ai >= skip and takesTypedDelegate(cl.params[ai - skip], v) {
+              // A lambda for a parameter the host types as a delegate is built as that delegate (D1353).
+              lowerTypedDelegateArg(c, v, ai, cl.params[ai - skip])
+            } else {
+              lowerExprAhead(c, v, ai)
+              if ai >= skip {
+                match msilTyOf(c.env, v.ty) {
+                  case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
+                    fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
+                  }
+                  case None -> fail(c, "an argument of type " + showTy(c, v.ty))
                 }
-                case None -> fail(c, "an argument of type " + showTy(c, v.ty))
               }
             }
           }
@@ -5125,6 +5168,50 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
 /// enclosing function holds as well.  The delegate is built over the closure instance: `newobj` the class, store each
 /// capture, `ldftn Invoke`, `newobj` the `Func` or `Action`.
 func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: in List[Capture], body: in TExpr): Unit {
+  lowerLambdaAs(c, e, params, captures, body, None)
+}
+
+/// The parameter and result types of the `Invoke` of a closed `Func` or `Action` type, when `d` is one.
+func delegateSigOf(d: in MsilType): Option[List[MsilType]] {
+  match d {
+    case MClass(n) -> if n == "System.Action" { Some(value = newList()) } else { None }
+    case MGenericInst(_, h, targs) -> {
+      if Str.startsWith(h, "System.Action`") {
+        Some(value = targs)
+      } else if Str.startsWith(h, "System.Func`") and targs.count > 0 {
+        Some(value = targs)
+      } else {
+        None
+      }
+    }
+    case _ -> None
+  }
+}
+
+func valueTaskName(): String = "System.Threading.Tasks.ValueTask`1"
+
+/// Whether `d` is a typed host delegate the lambda passed for it is built as (`Func`/`Action` over host types, or a named delegate).
+func isTypedDelegateTy(d: in MsilType): Bool {
+  match d {
+    case MClass(n) -> n == "System.Action"
+    case MGenericInst(_, _, _) -> true
+    case MClassRef(_, _) -> true
+    case _ -> false
+  }
+}
+
+/// A lambda built as the typed delegate `delegate` (D1353): the `Invoke` of its closure class has the parameter and result types of the lambda itself
+/// (no boxing) and the delegate is the closed type the host member declares, as the AST lowering builds a lambda passed to an extern stub.  With `None`
+/// the delegate is the erased `Func<object, ...>` of docs/52.
+func lowerLambdaAs(
+  c: in LCtx,
+  e: in TExpr,
+  params: in List[LocalDecl],
+  captures: in List[Capture],
+  body: in TExpr,
+  delegate: in Option[MsilType],
+): Unit {
+  val typed = match delegate { case Some(_) -> true; case None -> false }
   // In a member of a generic type the closure class is generic over the owner's parameters, as the AST lowering hosts such a lambda
   // (#8284): a capture or a parameter of type `T` is a field or a local of type `!i`, and the class is built at `!0..` inside the member.
   val arity = ownerArity(c.env)
@@ -5137,10 +5224,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   }
   match msilTyOf(c.env, e.ty) {
     case Some(_) -> ()
-    case None -> {
-      fail(c, "a lambda of type " + showTy(c, e.ty))
-      return
-    }
+    case None -> if not typed { fail(c, "a lambda of type " + showTy(c, e.ty)); return }
   }
   val retMt = match msilTyOf(c.env, fnRet) {
     case Some(t) -> t
@@ -5158,7 +5242,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   val boxRet: List[MsilType] = newList()
   match retMt {
     case MVoid -> ()
-    case _ -> boxRet.add(retMt)
+    case _ -> if not typed { boxRet.add(retMt) }
   }
   val bc = LCtx(
     env = c.env,
@@ -5186,8 +5270,8 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   )
   val objs: List[MsilType] = newList()
   var pi = 0
+  val paramMts: List[MsilType] = newList()
   for p in params {
-    objs.add(MObject)
     val mt = match msilTyOf(c.env, p.ty) {
       case Some(t) -> t
       case None -> {
@@ -5202,11 +5286,41 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
       }
       case _ -> ()
     }
+    paramMts.add(mt)
+    objs.add(if typed { mt } else { MObject })
     emit(bc, MLdarg(slot = pi + 1))
-    emitUnboxFromErased(bc, mt)
+    if not typed {
+      emitUnboxFromErased(bc, mt)
+    }
     val ix = declareLocal(bc, p.id, mt)
     emit(bc, MStloc(slot = ix))
     pi = pi + 1
+  }
+  match delegate {
+    case Some(d) -> {
+      // A closed `Func`/`Action` has the lambda's own parameter and result types; a named delegate's `Invoke` is not read here.
+      match delegateSigOf(d) {
+        case Some(sig) -> {
+          val want: List[MsilType] = newList()
+          for t in paramMts {
+            want.add(t)
+          }
+          if not isVoidRet {
+            want.add(retMt)
+          }
+          if sig != want {
+            fail(
+              c,
+              "a lambda whose parameter or result types are not the delegate's: " + msilTypeKeysOf(want) + " against " +
+                msilTypeKeysOf(sig)
+            )
+            return
+          }
+        }
+        case None -> ()
+      }
+    }
+    case None -> ()
   }
   // The captures: the closure is built where the lambda is, so its fields are stored after `newobj` and `dup`.
   val fields: List[MField] = newList()
@@ -5294,7 +5408,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     flags = 0x0086,
     name = "Invoke",
     params = objs,
-    ret = if isVoidRet { MVoid } else { MObject },
+    ret = if isVoidRet { MVoid } else if typed { retMt } else { MObject },
     insns = bc.insns,
     maxStack = 8,
     locals = bc.locals,
@@ -5321,15 +5435,37 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
         typeArgs = openArgs,
         methodName = "Invoke",
         paramTypes = objs,
-        retType = if isVoidRet { MVoid } else { MObject }
+        retType = if isVoidRet { MVoid } else if typed { retMt } else { MObject }
       )
     )
   } else {
     emit(c, MLdftnByName(className = cls, methodName = "Invoke"))
   }
   val isUnit = match retMt { case MVoid -> true; case _ -> false }
-  val ctor = if isUnit { c.env.tokens.actionCtor[params.count] } else { c.env.tokens.funcCtor[params.count] }
+  val ctor = lambdaDelegateCtor(c, delegate, isUnit, params.count)
   emit(c, MNewobj(ctorToken = ctor))
+}
+
+func msilTypeKeysOf(ts: in List[MsilType]): String {
+  var names = ""
+  for t in ts {
+    names = names + (if names == "" { "" } else { ", " }) + msilTypeKey(t)
+  }
+  names
+}
+
+/// The delegate constructor of a lambda: the typed delegate's when it is built as one, else the erased `Func` or `Action` of its arity.
+func lambdaDelegateCtor(c: in LCtx, delegate: in Option[MsilType], isUnit: in Bool, nparams: in Int): Int {
+  match delegate {
+    case Some(d) -> {
+      val tok = c.env.delegateCtor(d)
+      if tok == 0 {
+        fail(c, "a typed delegate with no constructor: " + msilTypeKey(d))
+      }
+      tok
+    }
+    case None -> if isUnit { c.env.tokens.actionCtor[nparams] } else { c.env.tokens.funcCtor[nparams] }
+  }
 }
 
 /// A field of the closure class of the lambda being lowered, which is not in `closures` yet: through the open instantiation when the
@@ -8630,10 +8766,8 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   emit(c, MLdfld(fieldToken = r.fields[f.index].token))
 }
 
-/// `base.copy(f = v, ...)`: `base` is evaluated once, then the updates in source order, then the record is built from the
-/// updated values and the other fields of `base`.
 /// `base.copy(f = v, ...)` of an instance of a generic record: the closed instance's fields read through TypeSpec-parented MemberRefs
-/// (as `lowerGenericRecordField` does), the updated ones taken from the new values, then `newobj` of the closed instance (D1349).  A
+/// (as `lowerGenericRecordField` does), the updated ones taken from the new values, then `newobj` of the closed instance (D1348).  A
 /// field that may hold an `array[N, T]` or a `buffer[T]` has value semantics a plain read does not give, so a record with a list field stays on
 /// the AST path.
 func lowerGenericRecordCopy(
@@ -8695,6 +8829,8 @@ func lowerGenericRecordCopy(
   }
 }
 
+/// `base.copy(f = v, ...)`: `base` is evaluated once, then the updates in source order, then the record is built from the
+/// updated values and the other fields of `base`.
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
   val sym = match base.ty { case TNamed(s, _) -> s; case _ -> { fail(c, "a copy of " + showTy(c, base.ty)); return } }
   match c.env.externOf(sym.id) {
@@ -9116,6 +9252,18 @@ func lowerListLit(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
         return
       }
       case None -> match sliceListElemTy(c.env, e.ty) {
+        case Some(MClassRef(code, f)) -> {
+          // A host class (`Task`, `Object`) is passed to host members as a genuine `T[]`: a `List<T>` built element by element, then `ToArray()`.
+          val el = MClassRef(typeRefCode = code, clrFqn = f)
+          emit(c, MListOp(op = LoCtor, elemTy = el))
+          for v in elems {
+            emit(c, MDup)
+            lowerElem(c, el, v, 2)
+            emit(c, MListOp(op = LoAdd, elemTy = el))
+          }
+          emit(c, MListOp(op = LoToArray, elemTy = el))
+          return
+        }
         case Some(el) -> {
           emit(c, MListOp(op = LoCtor, elemTy = MObject))
           for v in elems {
