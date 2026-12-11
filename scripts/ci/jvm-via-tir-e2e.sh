@@ -492,7 +492,16 @@ check_fixture rangebinary "2 of 2" '9\n18\n'
 # Comparisons on operands of an inline integer range type (D1305).
 check_fixture rangecmp "7 of 7" 'true\ntrue\nfalse\n6\n3\ntrue\n'
 # `==` and `!=` on `String?` operands are `Objects.equals` (D1328), so a host call's string result compares with another without a fallback.
-check_fixture nullablestrings "4 of 4" 'yes\nno\nyes\nno\nno\nyes\n'
+check_fixture nullablestrings "4 of 4" 'yes\nno\nno\nyes\n'
+# An absent `String?` equals itself and no present string; the AST path's `equals` throws on it, so only the TIR path runs.
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/nullablestringsabsent.l -o "$work/nsa.tir.jar" 2> "$work/nsa.census.txt" >/dev/null
+cat "$work/nsa.census.txt"
+java -jar "$work/nsa.tir.jar" > "$work/nsa.tir.out"
+printf 'yes\nno\nno\nyes\nno\n' | diff -u - "$work/nsa.tir.out"
+grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/nsa.census.txt" || {
+  echo "::error::expected every function of nullablestringsabsent.l to be lowered from TIR"
+  exit 1
+}
 # Inline range types over `Double` and `Float`: the bounds are floating on the typed IR (D1327), so the checks lower from TIR on a parameter, a
 # binding and a compound assignment.
 check_fixture doublerange "6 of 6" '0.25\n0.5\n50\n-1.5\n1.25\n0.999\n1\n'

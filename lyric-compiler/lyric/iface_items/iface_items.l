@@ -131,6 +131,7 @@ func rangeOfFloat(lo: in Option[Double], hi: in Option[Double], hiInclusive: in 
     }
     case None -> match hi {
       case Some(h) -> RBLowerOpen(hi = floatExpr(h))
+      // Neither end: not a type a well-formed interface records (an open `Double range` has no source form); `0.0 ..` is the least range that parses.
       case None -> RBUpperOpen(lo = floatExpr(0.0))
     }
   }
