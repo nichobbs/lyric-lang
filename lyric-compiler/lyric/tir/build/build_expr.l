@@ -754,7 +754,7 @@ func isArithIntrinsic(iop: in IntrinsicOp): Bool {
 
 func isRefinedTy(t: in Ty): Bool {
   match t {
-    case TRefined(_, _, _, _) -> true
+    case TRefined(_, _, _, _, _, _) -> true
     case _ -> false
   }
 }
@@ -762,7 +762,7 @@ func isRefinedTy(t: in Ty): Bool {
 /// The underlying type of a range type (through nested refinements); any other type as it is.
 func underlyingOfRefined(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> underlyingOfRefined(u)
+    case TRefined(u, _, _, _, _, _) -> underlyingOfRefined(u)
     case _ -> t
   }
 }
@@ -770,7 +770,7 @@ func underlyingOfRefined(t: in Ty): Ty {
 /// `t` read as its underlying type when it is range-typed.
 func unrefineOperand(env: in BuildEnv, t: in TExpr): TExpr {
   match t.ty {
-    case TRefined(u, _, _, _) -> unrefineOperand(env, convertNode(env, t, u, CvUnrefine))
+    case TRefined(u, _, _, _, _, _) -> unrefineOperand(env, convertNode(env, t, u, CvUnrefine))
     case _ -> t
   }
 }
@@ -2261,7 +2261,7 @@ func openConvMethodTy(env: in BuildEnv, e: in Expr): Option[Ty] {
   match exprOrOpenTy(env, recv) {
     case Some(rt) -> match rt {
       case TPrim(p) -> if isNumericPrimKind(p) { Some(value = TPrim(kind = k)) } else { None }
-      case TRefined(_, _, _, _) -> Some(value = TPrim(kind = k))
+      case TRefined(_, _, _, _, _, _) -> Some(value = TPrim(kind = k))
       case TNamed(did, targs) -> if targs.count == 0 and isDistinctSym(env, did) {
         Some(value = TPrim(kind = k))
       } else {
@@ -6444,7 +6444,7 @@ func buildUnderlyingConversion(
   }
   val recv = match buildExpr(env, recvE) { case Some(t) -> t; case None -> return Some(value = None) }
   val unwrapped: TExpr = match recv.ty {
-    case TRefined(u, _, _, _) -> TExpr(
+    case TRefined(u, _, _, _, _, _) -> TExpr(
       id = freshNodeId(env),
       ty = u,
       span = recv.span,
@@ -6674,7 +6674,7 @@ func buildDistinctFactory(
   val tbl = env.ctx.tbl
   var distinctId: Option[SymbolId] = None
   val uty = match target {
-    case TRefined(u, _, _, _) -> u
+    case TRefined(u, _, _, _, _, _) -> u
     case TNamed(did, targs) -> {
       if targs.count != 0 {
         return None
@@ -8228,7 +8228,7 @@ func isIntPrimTy(t: in Ty): Bool {
 /// when it is neither.
 func unwrapIndexOperand(env: in BuildEnv, t: in TExpr): TExpr {
   match t.ty {
-    case TRefined(u, _, _, _) -> unwrapIndexOperand(env, convertNode(env, t, u, CvUnrefine))
+    case TRefined(u, _, _, _, _, _) -> unwrapIndexOperand(env, convertNode(env, t, u, CvUnrefine))
     case TNamed(did, targs) -> {
       if targs.count != 0 {
         return t
@@ -8528,7 +8528,7 @@ func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp,
   // operator applies to the place's underlying type.
   val operandTy = match op {
     case AssEq -> place.ty
-    case _ -> match place.ty { case TRefined(u, _, _, _) -> u; case t -> t }
+    case _ -> match place.ty { case TRefined(u, _, _, _, _, _) -> u; case t -> t }
   }
   val v = match coerceArg(env, appended, operandTy) { case Some(c) -> c; case None -> return None }
   Some(value = mkExpr(e, tyUnit(), XAssign(place = place, op = assignKindOf(op), value = v)))
@@ -8551,11 +8551,11 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
   }
   match to {
     case TNullable(inner) -> if tyEq(from, inner) { return Some(value = CvLiftNullable) }
-    case TRefined(u, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck) }
+    case TRefined(u, _, _, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck) }
     case _ -> ()
   }
   match from {
-    case TRefined(u, _, _, _) -> if tyEq(u, to) { return Some(value = CvUnrefine) }
+    case TRefined(u, _, _, _, _, _) -> if tyEq(u, to) { return Some(value = CvUnrefine) }
     case _ -> ()
   }
   None
@@ -9426,7 +9426,7 @@ func isWidenablePrim(t: in Ty): Bool {
       case TPFloat -> true
       case _ -> false
     }
-    case TRefined(_, _, _, _) -> true
+    case TRefined(_, _, _, _, _, _) -> true
     case _ -> false
   }
 }

@@ -638,7 +638,7 @@ func tyMentionsParam(t: in Ty): Bool {
     case TArray(_, e) -> tyMentionsParam(e)
     case TSlice(e) -> tyMentionsParam(e)
     case TNamed(_, args) -> tysMentionParam(args)
-    case TRefined(u, _, _, _) -> tyMentionsParam(u)
+    case TRefined(u, _, _, _, _, _) -> tyMentionsParam(u)
     case TExtern(h) -> tysMentionParam(h.args)
     case _ -> false
   }
