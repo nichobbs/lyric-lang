@@ -6477,7 +6477,7 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
           }
         }
         case Some(n) -> if isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
-          erasedInstanceCallee(c, sym, n)
+          erasedInstanceCallee(c, sym, n, dottedToPath(n.pkg))
         } else if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
           // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
           // TIR (`tirOnlyFunctions`) as a static method of its package's class.  One of another package's records keeps the fallback,
