@@ -634,6 +634,7 @@ func monoBundleCore(
   val c = newMCtx(interner, bundle, functionsOnly)
   c.ownParamInstances = ownParams
   c.expandArrayZeros = functionsOnly and not ownParams
+  c.erasedArgInstances = functionsOnly and not ownParams
   match carried {
     case Some(p) -> c.carried.add(p)
     case None -> ()

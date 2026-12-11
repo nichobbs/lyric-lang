@@ -6130,7 +6130,15 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and not n.isInstance and f.typeParams.count == 0 and f.params.count == 2 and isSome(eqFnRecordClass(env.lookups, env.pkg, n.name)) {
+        case Some(n) -> if n.pkg == env.pkg and isErasedInstance(n) and f.typeParams.count == 0 {
+          match lowerTirFunction(env, f, erasedInstanceName(n)) {
+            case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
+            case Ok(lf) -> {
+              unit.census.lowered.add(n.head)
+              res.add(lf)
+            }
+          }
+        } else if n.pkg == env.pkg and not n.isInstance and f.typeParams.count == 0 and f.params.count == 2 and isSome(eqFnRecordClass(env.lookups, env.pkg, n.name)) {
           match lowerTirFunction(env, f, n.name) {
             case Err(fb) -> unit.census.fallbacks.add(n.name + ": " + fb.reason)
             case Ok(lf) -> {
@@ -6247,6 +6255,48 @@ func instanceCalleeAmong(
 /// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
 /// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
 /// parameter count must agree with the key's).
+/// An instance `Tir.Mono` made of a free generic at the type parameters of a generic type's member (`ident[param(Pkg::Box,0)]`, D1360):
+/// the erased copy that member's body calls.  The AST path never had one, so the unit emits it from the TIR under `erasedInstanceName`.
+func isErasedInstance(n: in TirFnName): Bool {
+  n.isInstance and Str.contains(n.head, "param(")
+}
+
+/// The JVM method name of an erased instance: its whole key's head with every character outside `[A-Za-z0-9]` written `_`, so two
+/// owners' parameters (`param(Pkg::Box,0)`, `param(Pkg::Other,0)`) give two names.
+func erasedInstanceName(n: in TirFnName): String {
+  var res = "__erased_"
+  var i = 0
+  while i < n.head.length {
+    res = res + (if isAlnumChar(n.head[i]) { Str.substring(n.head, i, 1) } else { "_" })
+    i = i + 1
+  }
+  res
+}
+
+/// How the instance `sym` of an erased instance of the unit's own package is called: a static method of the package's class, typed from
+/// its signature.  A signature with a by-reference parameter or a type with no JVM form has no callee (the call keeps its fallback).
+func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName): Option[TirCallee] {
+  val sig = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.sig { case Some(sg) -> sg; case None -> return None }
+    case None -> return None
+  }
+  val ps: List[JvmType] = newList()
+  for p in sig.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> return None
+    }
+    match jvmTyOf(c.env, p.ty) {
+      case Some(t) -> ps.add(t)
+      case None -> return None
+    }
+  }
+  match jvmTyOf(c.env, sig.ret) {
+    case Some(r) -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = erasedInstanceName(n), params = ps, ret = r))
+    case None -> None
+  }
+}
+
 func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   match mapGet(c.env.callees, sym.id) {
     case Some(cl) -> Some(value = cl)
@@ -6281,7 +6331,9 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
             }
           }
         }
-        case Some(n) -> if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
+        case Some(n) -> if n.pkg == c.env.pkg and isErasedInstance(n) {
+          erasedInstanceCallee(c, sym, n)
+        } else if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
           // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
           // TIR (`tirOnlyFunctions`) as a static method of its package's class.  One of another package's records keeps the fallback,
           // as nothing here knows that its owner emitted it; one of a generic record's instances has no class (`eqFnRecordClass`).
