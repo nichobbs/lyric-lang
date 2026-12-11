@@ -1196,7 +1196,12 @@ test "a carried generic that calls another carried generic instantiates both, an
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
   val placed = instancesByPackage(r)
-  assertEqualInt(placedCount(placed, "App"), 1, "the instance of the generic main calls is in App, the consumer")
+  assertEqualInt(
+    placedCount(placed, "App"),
+    2,
+    "the instance of the generic main calls and the one it reaches are in App, the consumer (D1349)"
+  )
+  assertEqualInt(placedCount(placed, "Lib"), 0, "nothing is homed in Lib, which the build does not emit")
 }
 
 test "a provider is asked once for a generic it has no body for" {
@@ -1329,6 +1334,24 @@ test "a carried body that calls a hidden generic helper is specialised with the 
   assertEqualInt(memberInstanceCount(both, r, "Lib::inner[Int]"), 1, "the hidden generic helper: " + insts)
   val v = verifyMonoBundle(r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "the generic helper a carried instance reaches is placed in the consumer, not in its declaring package (D1349)" {
+  val both = libAndAppOf(
+    "package Lib\n\nfunc inner[S](x: in S, f: in (S) -> Int): Int {\n  f(x)\n}\n\npub func outer[S](x: in S, f: in (S) -> Int): Int {\n  inner(x, f)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  outer(5, { n: Int -> n - 5 })\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  val placed = instancesByPackage(r)
+  assertEqualInt(
+    placedCount(placed, "App"),
+    2,
+    "outer[Int] and the helper inner[Int] it reaches are both in App, the consumer"
+  )
+  assertEqualInt(placedCount(placed, "Lib"), 0, "nothing is homed in Lib, which the build does not emit")
 }
 
 func carriedViaPipeline(

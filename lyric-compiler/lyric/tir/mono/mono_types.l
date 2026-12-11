@@ -744,6 +744,15 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)
   c.instList.add(InstanceInfo(origin = d.sym, args = args, inst = inst))
+  // A generic the body of this instance reaches from a restored package is asked for on behalf of the package the instance lives in:
+  // the consumer that first asked for a carried generic, else the package that declares the generic (D1349).
+  val homeOfOrigin = match mapGet(c.carriedHome, d.sym.id) {
+    case Some(h) -> h
+    case None -> match mapGet(c.fnPkg, d.sym.id) { case Some(p) -> p; case None -> "" }
+  }
+  if homeOfOrigin != "" {
+    c.fnPkg.add(inst.id, homeOfOrigin)
+  }
   val pend = Pending(origin = d, args = args, inst = inst)
   c.work.add(pend)
   val sub = Subst(owner = substOwnerOf(c, d), args = args, fresh = false)

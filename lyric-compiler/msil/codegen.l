@@ -825,6 +825,9 @@ pub record CodegenCtx {
   // than erasing to `MObject`; construction / field / match sites route through
   // the by-name generic instructions accordingly.
   genericTypeArity: Map[String, Int]
+  // The generic interfaces of restored packages by FQN, with their arity (D1348): a closed use of one is the CLR generic interface
+  // instantiated by name, as `genericTypeArity` has it for a restored record.
+  restoredGenericIfaces: Map[String, Int]
   // FQNs of the generic opaque types lowered as generic classes (#8187): a
   // generic `opaque type` is rewritten to the equivalent
   // generic record before codegen (`reifyGenericOpaquesMsil`) so it shares the
@@ -2595,6 +2598,7 @@ pub func newCodegenCtx(
     typeScopeOrigin = newList(),
     caseTypeParamCount = newMap(),
     genericTypeArity = newMap(),
+    restoredGenericIfaces = newMap(),
     reifiedOpaqueFqns = newMap(),
     genericCtorParams = newMap(),
     restoredArtifacts = restoredArtifacts,
@@ -38897,6 +38901,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         case Some(g) -> TirLower.ExGenericUnion(layout = g)
                         case None -> if isExternUnionMsil(cctx, className) {
                           TirLower.ExUnion(className = className)
+                        } else if cctx.restoredGenericIfaces.containsKey(className) {
+                          genericIfaceOfRestoredMsil(cctx, className)
                         } else {
                           // A module-level `val`: an inlined literal, or a static field of the package's class.
                           val constKey = tn.pkg + "/" + tn.name
@@ -38975,6 +38981,14 @@ func tirTryRecordMethodMsil(
         )
       }
     }
+  }
+}
+
+/// A generic interface of a restored package, as a closed use of it needs it (D1348).
+func genericIfaceOfRestoredMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
+  match mapGet(cctx.restoredGenericIfaces, className) {
+    case Some(arity) -> TirLower.ExGenericIface(layout = TirLower.TirGenericIface(className = className, arity = arity))
+    case None -> TirLower.ExNone
   }
 }
 
@@ -39160,6 +39174,19 @@ func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   match TirLower.tirMethodKey(key) {
     case None -> TirLower.ExNone
     case Some(mn) -> {
+      // A method of a generic record or interface is called through the closed instantiation of the receiver's type, from the open
+      // signature the AST lowering registered for it (D1299, D1347).
+      match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
+        case Some(arity) -> {
+          val one: Map[Int, TirLower.TirGenericMethod] = newMap()
+          genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true)
+          match mapGet(one, 0) {
+            case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
+            case None -> return TirLower.ExNone
+          }
+        }
+        case None -> ()
+      }
       var found: List[TirLower.TirCallee] = newList()
       var tryCount = mn.arity - 1
       while tryCount <= mn.arity {
@@ -53502,6 +53529,9 @@ func registerRestoredInterface(cctx: in CodegenCtx, packageName: in String, decl
     ctxAddTypeRef(cctx.lctx, packageName, decl.name + "`" + toString(ifaceGenerics.count), asmRefRow)
     if not cctx.genericTypeArity.containsKey(ifaceFqn) {
       cctx.genericTypeArity.add(ifaceFqn, ifaceGenerics.count)
+    }
+    if not cctx.restoredGenericIfaces.containsKey(ifaceFqn) {
+      cctx.restoredGenericIfaces.add(ifaceFqn, ifaceGenerics.count)
     }
   }
   var mi = 0
