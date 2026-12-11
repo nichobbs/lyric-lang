@@ -1,0 +1,9 @@
+# JVM on TIR: erased instances of free generics, and instances the AST path made no copy of (docs/70 phase 4b part 19, D1360)
+
+A member of a generic type is one erased member of its class, and the free generics it calls had no instance under the JVM policy: `Tir.Mono` left `ident[T]` generic at the owner's parameter and tainted the caller, so `Box.echo`, `Box.twice` and the generic members of the compiler self-tests stayed on the AST path ("a call of a generic function"). With `MCtx.erasedArgInstances` (JVM policy only) the call has an instance at `param(Pkg::Box,0)`, and `Jvm.TirLower.tirOnlyFunctions` emits it from the typed IR as `__erased_<head>`; a call resolves to it from the instance's own signature (`erasedInstanceCallee`). The same emission covers a closed instance the AST path never made a copy of (a call in the operand of `?`, an instance of another package's generic), which is the family "a call of a function the code generator does not know" for free generics. Decision: D1360.
+
+Census, before and after:
+
+- `scripts/ci/jvm-via-tir/erasedinst.l`: 1 of 7 functions from TIR before, 8 of 11 after (the 3 left are the AST path's dead specialised copies, `no TIR body`); output identical to the AST build.
+- `generic_member_calls_self_test`: the `ident` and `pair` fallbacks of `Box.echo`, `Box.twice` and `Other.echo` are gone (24 of 27, the rest `no TIR body`); `generic_member_calls_std_self_test` and `generic_member_stdlib_native_self_test` lose the `Std.Core::mapOption` fallback; `propagate_ctor_operand_self_test` lowers 80 of 80 (four `pass[String]` fallbacks before).
+- Still open in the family: the members of an `impl` that have type parameters of their own (`$impl(Echo)::id(Label,V)`, `$impl(Mapper)::map(R,U)`), one function in each of `generic_interface_self_test` and `interface_method_generic_self_test`; #9916 stays open for them, and `strictTolerated` keeps both reasons until the census of main shows none.

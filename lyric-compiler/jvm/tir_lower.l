@@ -6124,7 +6124,15 @@ func eqFnCallee(lookups: in TirLookups, n: in TirFnName): Option[TirCallee] {
 
 /// Whether the AST path registered a copy of the instance `n` of the unit's package, which a call of it links to.
 func hasAstCopy(env: in TirLowerEnv, n: in TirFnName, argCount: in Int): Bool {
-  isSome(instanceCalleeAmong(env.lookups, dottedToPath(n.pkg) + "/", n, argCount, env.sharedInstanceNames.containsKey(n.name)))
+  isSome(
+    instanceCalleeAmong(
+      env.lookups,
+      dottedToPath(n.pkg) + "/",
+      n,
+      argCount,
+      env.sharedInstanceNames.containsKey(n.name)
+    )
+  )
 }
 
 /// The functions of the unit that only the TIR has (the equality functions of records, `__lyric_eq_<Record>`), lowered from the unit's
