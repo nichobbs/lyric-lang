@@ -298,6 +298,17 @@ check_fixture smallbuiltins "2 of 2" 'true\nfalse\n2\n7\ntrue\nhigh\nmid\nlow\n'
 check_fixture protectedvalue "3 of 3" '3\n12\n12\n'
 # A row of an array of arrays passed by reference is the callee's own copy (docs/70 phase 4b part 13, D1262).
 check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
+# A member of a generic record calls a free generic at the record's parameter: Tir.Mono's erased instance (`ident[param(Box,0)]`), emitted
+# from the TIR under `__erased_...`; only the AST path's dead copies stay (docs/70 phase 4b part 19, D1360).
+check_fallbacks erasedinst '7\nhi\n2\n3\n' "no TIR body"
+grep -q "^jvm via-TIR: 8 of 11 functions lowered from TIR" "$work/erasedinst.census.txt" || {
+  echo "::error::erasedinst: expected 8 of 11 functions lowered from TIR"
+  exit 1
+}
+if grep -q "a call of a generic function" "$work/erasedinst.census.txt"; then
+  echo "::error::erasedinst: a call of a generic function stayed on the AST path"
+  exit 1
+fi
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).

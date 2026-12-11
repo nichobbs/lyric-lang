@@ -6273,8 +6273,8 @@ func erasedInstanceName(n: in TirFnName): String {
   res
 }
 
-/// How the instance `sym` of an erased instance of the unit's own package is called: a static method of the package's class, typed from
-/// its signature.  A signature with a by-reference parameter or a type with no JVM form has no callee (the call keeps its fallback).
+/// How the erased instance `sym` is called: a static method of the class of the package that declares the generic (that package's unit emits it,
+/// `tirOnlyFunctions`), typed from its signature, which every unit holds (the instances' symbols are merged into each).  A signature with a by-reference parameter or a type with no JVM form has no callee (the call keeps its fallback).
 func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName): Option[TirCallee] {
   val sig = match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.sig { case Some(sg) -> sg; case None -> return None }
@@ -6331,7 +6331,7 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
             }
           }
         }
-        case Some(n) -> if n.pkg == c.env.pkg and isErasedInstance(n) {
+        case Some(n) -> if isErasedInstance(n) {
           erasedInstanceCallee(c, sym, n)
         } else if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
           // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
