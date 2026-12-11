@@ -7802,14 +7802,15 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         // Interfaces are emitted as real JVM interfaces; a consumer's
         // interface-typed binding (`bucket: StorageBucket` in a test module)
         // otherwise carries the in-package guess.
+        // Keyed by the package as well, so the TIR lowering can tell that a class is an interface (D993); a generic interface is
+        // one too (a parameter of type `Holder[Int]` and a call through it, which the descriptor spells `Object`, docs/70 phase 5b).
+        if not into.containsKey("~ifaceK~" + pkgDotted + "." + decl.name) {
+          into.add("~ifaceK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
+        }
         match decl.generics {
           case None -> {
             if not into.containsKey(decl.name) {
               into.add(decl.name, pkgDotted + "." + decl.name)
-            }
-            // Keyed by the package as well, so the TIR lowering can tell that a class is an interface (D993).
-            if not into.containsKey("~ifaceK~" + pkgDotted + "." + decl.name) {
-              into.add("~ifaceK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
             }
           }
           // A generic interface erases in every signature (a bare reference to one is `Object`),

@@ -1147,13 +1147,6 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("a zero value of array[")
   // #9931: overloaded functions (the checked wrappers of carried generics).
   tolerated.add("an overloaded function")
-  // #9933: types and value-generic types of restored packages that have no layout.
-  tolerated.add("a parameter of type ")
-  tolerated.add("an argument of type ")
-  tolerated.add("a local of type ")
-  tolerated.add("a field read of ")
-  // #9934: a call through an interface another package's class holds.
-  tolerated.add("a call through an interface the code generator does not emit")
   // #9921: representation mismatches at a boundary.
   tolerated.add("a host call whose result is not the Lyric type's representation")
   for t in tolerated {
@@ -8089,17 +8082,15 @@ record RecInfo {
   applied: Bool
 }
 
-/// The layout of an opaque type of this package: its fields are private behind `$name()` accessors and its constructor takes
-/// them in order, so a construction and a field read lower like a record's, through the accessor.  An opaque type of another
-/// package keeps the fallback (its constructor is package-private).
+/// The layout of an opaque type: its fields are private behind public `$name()` accessors and its constructor, public too, takes
+/// them in order, so a construction and a field read lower like a record's, through the accessor.  The type may be another
+/// package's: an instance of one of its generics, specialised in the consumer, reads and writes the fields as the declaring
+/// package would (D173); the checker has already enforced who may name them.
 func opaqueOf(c: in LCtx, t: in Ty): Option[RecInfo] {
   match t {
     case TNamed(sym, args) -> match opaqueClassOf(c.env, sym) {
       case None -> None
       case Some(cls) -> {
-        if not Str.startsWith(cls, dottedToPath(c.env.pkg) + "/") {
-          return None
-        }
         match c.env.lookups.layout(cls) {
           case None -> None
           case Some(fields) -> Some(value = RecInfo(cls = cls, fields = fields, applied = not onlyLenArgs(args)))

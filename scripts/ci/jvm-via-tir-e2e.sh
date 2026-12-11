@@ -330,6 +330,21 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
   echo "::error::crosspkgvalue has a TIR fallback"
   exit 1
 fi
+# A generic interface and a value-generic opaque type of another package (docs/70 phase 5b part 4, #9933, #9934): a parameter, argument and
+# call through `Holder[Int]` (a default method included) and a field read of `Win[2]` in the consumer's instance of `Win.sum` are lowered from
+# TIR, with the classes and descriptors the declaring package emits.  Outputs are identical to the AST path's and every function is lowered.
+rgf=scripts/ci/jvm-via-tir/restoredgeneric/lyric.toml
+"$lyric_bin" build --manifest "$rgf" --target jvm --no-via-tir -o "$work/rg_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$rgf" --target jvm --via-tir -o "$work/rg_tir.jar" 2> "$work/rg_census.txt" >/dev/null
+cat "$work/rg_census.txt"
+java -jar "$work/rg_ast.jar" > "$work/rg_ast.out" 2>/dev/null
+java -jar "$work/rg_tir.jar" > "$work/rg_tir.out" 2>/dev/null
+diff -u "$work/rg_ast.out" "$work/rg_tir.out"
+printf '3\n4\n9\nz\n9\n' | diff -u - "$work/rg_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/rg_census.txt"; then
+  echo "::error::restoredgeneric has a TIR fallback"
+  exit 1
+fi
 # Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
 # variable in `0 ..= 3` panics on both lowerings with the same message (D1281); a sum bound to an unrefined `val` and a negation are
 # not checked.
