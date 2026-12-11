@@ -15,4 +15,4 @@
 
 ## Verification
 
-`scripts/ci/jvm-via-tir/bufarrays.l` (4 of 4 functions from TIR, output identical to the AST path: a write through a buffer of arrays and an array of buffers copy-on-write at both levels) and `buffer_self_test` on `--target jvm`.
+`scripts/ci/jvm-via-tir/bufarrays.l` (6 of 6 functions from TIR, output identical to the AST path: a write through a buffer of arrays and an array of buffers copy-on-write at both levels) and `buffer_self_test` on `--target jvm`.
