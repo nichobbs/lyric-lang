@@ -298,6 +298,18 @@ check_fixture smallbuiltins "2 of 2" 'true\nfalse\n2\n7\ntrue\nhigh\nmid\nlow\n'
 check_fixture protectedvalue "3 of 3" '3\n12\n12\n'
 # A row of an array of arrays passed by reference is the callee's own copy (docs/70 phase 4b part 13, D1262).
 check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
+# A member of a generic record calls a free generic at the record's parameter: Tir.Mono's erased instance (`ident[param(Box,0)]`), emitted
+# from the TIR under `__erased_...`; only the AST path's dead copies stay (docs/70 phase 4b part 19, D1360).
+check_fallbacks erasedinst '7\nhi\n2\n3\n' "no TIR body"
+# 8 of 11: the 3 left are the AST path's dead specialised copies (`no TIR body`); update with them.
+grep -q "^jvm via-TIR: 8 of 11 functions lowered from TIR" "$work/erasedinst.census.txt" || {
+  echo "::error::erasedinst: expected 8 of 11 functions lowered from TIR"
+  exit 1
+}
+if grep -q "a call of a generic function" "$work/erasedinst.census.txt"; then
+  echo "::error::erasedinst: a call of a generic function stayed on the AST path"
+  exit 1
+fi
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
@@ -547,6 +559,27 @@ grep -q 'RangeViolated: .* must be in Double range 0.0 ..= 1.0' "$work/dp.ast.er
 }
 grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/dp.census.txt" || {
   echo "::error::expected every function of doublerangepanic.l to be lowered from TIR"
+  exit 1
+}
+# Zero-filled arrays of an enum, of a record with an enum field and of `ref record`s: written out as nodes under the JVM policy (D1362).
+check_fixture arrayzeros "1 of 1" 'true\ntrue\n0\n5\n0\n'
+# The `Float` form: a NaN lies in no range either (D1327).
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.tir.jar" 2> "$work/fp.census.txt" >/dev/null
+cat "$work/fp.census.txt"
+java -jar "$work/fp.ast.jar" > "$work/fp.ast.out" 2> "$work/fp.ast.err" && { echo "::error::floatrangepanic (AST) did not panic"; exit 1; }
+java -jar "$work/fp.tir.jar" > "$work/fp.tir.out" 2> "$work/fp.tir.err" && { echo "::error::floatrangepanic (TIR) did not panic"; exit 1; }
+diff -u "$work/fp.ast.out" "$work/fp.tir.out"
+printf '0.75\n' | diff -u - "$work/fp.tir.out"
+for side in ast tir; do
+  grep -q 'RangeViolated: .* must be in Float range 0.0 ..= 1.0' "$work/fp.$side.err" || {
+    echo "::error::floatrangepanic: the $side panic is not RangeViolated for Float range 0.0 ..= 1.0"
+    cat "$work/fp.$side.err"
+    exit 1
+  }
+done
+grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/fp.census.txt" || {
+  echo "::error::expected every function of floatrangepanic.l to be lowered from TIR"
   exit 1
 }
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
