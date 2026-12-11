@@ -571,6 +571,20 @@ check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
 check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
 check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
 check_fixture captureinout "3 of 3" 'run=15\n'
+# A member of a generic record of another package called at two instantiations in one function (#9952, D1351): the member's declared
+# signature is recorded from its declaration, not from the first call, so the second call verifies and lowers from TIR.
+tif=scripts/ci/jvm-via-tir/twoinst/lyric.toml
+"$lyric_bin" build --manifest "$tif" --target jvm --no-via-tir -o "$work/ti_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$tif" --target jvm --via-tir -o "$work/ti_tir.jar" 2> "$work/ti_census.txt" >/dev/null
+cat "$work/ti_census.txt"
+java -jar "$work/ti_ast.jar" > "$work/ti_ast.out" 2>/dev/null
+java -jar "$work/ti_tir.jar" > "$work/ti_tir.out" 2>/dev/null
+diff -u "$work/ti_ast.out" "$work/ti_tir.out"
+printf '3\nq\n' | diff -u - "$work/ti_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/ti_census.txt"; then
+  echo "::error::twoinst has a TIR fallback"
+  exit 1
+fi
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then

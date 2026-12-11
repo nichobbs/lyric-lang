@@ -39651,7 +39651,22 @@ pub func tirInstancesMsil(
   val homes = sortedNamesMsil(mapKeys(byHome))
   val cands: List[TirInstCand] = newList()
   for home in homes {
-    val census = match mapGet(cctx.tirUnits, home) { case Some(u) -> u.census; case None -> instUnit.census }
+    // An instance homed at a package the build does not emit is counted in the census of the build's first unit, so the report
+    // (and strict mode) shows it: it is never silently dropped (D1350).
+    val census = match mapGet(cctx.tirUnits, home) {
+      case Some(u) -> u.census
+      case None -> {
+        val unitNames = sortedNamesMsil(mapKeys(cctx.tirUnits))
+        if unitNames.count > 0 {
+          match mapGet(cctx.tirUnits, unitNames[0]) {
+            case Some(u0) -> u0.census
+            case None -> instUnit.census
+          }
+        } else {
+          instUnit.census
+        }
+      }
+    }
     match mapGet(envs, home) {
       case None -> {
         match mapGet(byHome, home) {

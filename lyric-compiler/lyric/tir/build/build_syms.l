@@ -249,6 +249,49 @@ func noteGenericIfaceMethodSym(
   }
 }
 
+/// Record the member `sym` of the generic type `ownerId` that a call on a `Box[Int]` value resolves to, from the member's declaration:
+/// its signature over the owner's parameters (owned by `sym`, as the calls' type arguments are laid out, D579) and its own.  `site.sig`
+/// is already instantiated at the receiver's arguments and would make the first call's arguments the member's declared signature,
+/// which every later call at other arguments then fails to verify against (#9952).  A member the declaration lookup does not find
+/// leaves no entry, and the caller records it from the call as before.
+func noteGenericOwnerMethodSym(
+  env: in BuildEnv,
+  sym: in SymbolId,
+  ownerId: in SymbolId,
+  memberName: in String,
+  site: in MethodCallSite,
+  recvMode: in Option[ParamMode],
+  kind: in TSymKind,
+): Unit {
+  if env.syms.containsKey(sym.id) {
+    return
+  }
+  var found: Option[MethodEntry] = None
+  for en in symTableMethodSigs(env.ctx.tbl, ownerId, memberName) {
+    if sameSpan(en.sig.span, site.sig.span) {
+      found = Some(value = en)
+    }
+  }
+  val entry = match found { case Some(en) -> en; case None -> return }
+  if entry.ownerGenerics.count == 0 {
+    return
+  }
+  val ownerArgs: List[Type] = newList()
+  for g in entry.ownerGenerics {
+    ownerArgs.add(TyParam(name = g, owner = entry.ownerName))
+  }
+  val openRecv: Type = TyUser(id = ownerId, name = entry.ownerName, args = ownerArgs)
+  noteFuncSymN(
+    env,
+    sym,
+    entry.sig,
+    Some(value = openRecv),
+    recvMode,
+    kind,
+    entry.ownerGenerics.count + entry.sig.generics.count
+  )
+}
+
 /// The names of the `var` fields of the record or non-generic protected type `sid` (a plain field is
 /// immutable, language reference §3.4), read from its declaration.  Every field of a `foreign record` is
 /// writable in place (T0180 judges the write, language reference §3.4).  Any other symbol has none.

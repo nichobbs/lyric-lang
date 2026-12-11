@@ -8569,10 +8569,8 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   emit(c, MLdfld(fieldToken = r.fields[f.index].token))
 }
 
-/// `base.copy(f = v, ...)`: `base` is evaluated once, then the updates in source order, then the record is built from the
-/// updated values and the other fields of `base`.
 /// `base.copy(f = v, ...)` of an instance of a generic record: the closed instance's fields read through TypeSpec-parented MemberRefs
-/// (as `lowerGenericRecordField` does), the updated ones taken from the new values, then `newobj` of the closed instance (D1349).  A
+/// (as `lowerGenericRecordField` does), the updated ones taken from the new values, then `newobj` of the closed instance (D1348).  A
 /// field that may hold an `array[N, T]` or a `buffer[T]` has value semantics a plain read does not give, so a record with a list field stays on
 /// the AST path.
 func lowerGenericRecordCopy(
@@ -8634,6 +8632,8 @@ func lowerGenericRecordCopy(
   }
 }
 
+/// `base.copy(f = v, ...)`: `base` is evaluated once, then the updates in source order, then the record is built from the
+/// updated values and the other fields of `base`.
 func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldUpdate]): Unit {
   val sym = match base.ty { case TNamed(s, _) -> s; case _ -> { fail(c, "a copy of " + showTy(c, base.ty)); return } }
   match c.env.externOf(sym.id) {
