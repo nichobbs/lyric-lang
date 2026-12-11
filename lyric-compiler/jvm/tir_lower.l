@@ -6130,7 +6130,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and isErasedInstance(n) and f.typeParams.count == 0 {
+        case Some(n) -> if n.pkg == env.pkg and isErasedInstance(n) and f.typeParams.count == 0 and isSome(f.body) {
           match lowerTirFunction(env, f, erasedInstanceName(n)) {
             case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
             case Ok(lf) -> {
