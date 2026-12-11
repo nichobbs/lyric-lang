@@ -207,6 +207,7 @@ func msilBundleTir(
       case None -> ()
     }
   }
+  val fnList = pipeFunctionList(interner, mono)
   var i = 0
   while i < own {
     val built = pkgs[i]
@@ -215,6 +216,7 @@ func msilBundleTir(
       continue
     }
     val census = TirLower.newTirCensus().copy(instArgs = instArgs)
+    val hiddenFns = hiddenFunctionsOf(interner, fnList, built.pkg.name)
     val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
     res.censuses.add(declaredName, census)
     res.units.add(
@@ -227,7 +229,8 @@ func msilBundleTir(
         contractsElaborated = true,
         checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
         cases = built.cases,
-        rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() }
+        rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() },
+        hiddenFns = hiddenFns
       )
     )
     i = i + 1
@@ -285,6 +288,28 @@ func msilBundleTir(
       ),
       byHome = res.byHome
     )
+  }
+  res
+}
+
+/// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
+/// finds a declaration by); instances are not listed.
+func hiddenFunctionsOf(interner: in DefPathInterner, lists: in List[PackageFnList], pkg: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for pl in lists {
+    if pl.pkg == pkg {
+      for e in pl.fns {
+        if not e.isInstance and not e.tirOnly {
+          match e.ownerKind {
+            case FokTopLevel -> match TirLower.tirTopLevelFn(e.key) {
+              case Some(n) -> res.add(n.name + "/" + toString(e.decl.params.count), e.hidden)
+              case None -> ()
+            }
+            case _ -> ()
+          }
+        }
+      }
+    }
   }
   res
 }

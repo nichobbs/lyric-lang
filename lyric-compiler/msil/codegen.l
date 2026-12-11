@@ -5136,7 +5136,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // Note: SM and generator class MethodDef rows are now counted inline in
   // Pass 1 above (source order), so no separate post-pass bulk advance is needed.
   // The `LyricHiddenAttribute` constructor of a package with a hidden export precedes the package's functions (D1205).
-  if packageHasHiddenExportMsil(file) {
+  if packageHasHiddenExportMsil(cctx, pkgName, file) {
     methodDefRow = methodDefRow + 1
   }
   if hasValCctor {
@@ -49820,20 +49820,41 @@ func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
   not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
 }
 
+/// Whether `decl` is a hidden export: with the TIR lowering requested, what the function list says of the function (`hiddenFns`, D1331),
+/// else the AST rule; a function on which the two disagree is a census fallback, so strict mode names it.
+func hiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl): Bool {
+  val byAst = hiddenExportDeclMsil(decl)
+  if not TirLower.viaTirRequested() {
+    return byAst
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> byAst
+    case Some(unit) -> match mapGet(unit.hiddenFns, decl.name + "/" + toString(decl.params.count)) {
+      case Some(byTir) -> {
+        if byTir != byAst {
+          unit.census.fallbacks.add(decl.name + ": a hidden export on which the function list and the AST rule disagree")
+        }
+        byTir
+      }
+      case None -> byAst
+    }
+  }
+}
+
 /// Whether `file` has a hidden export: the package then carries `LyricHiddenAttribute`, a class and a constructor row the token
 /// pre-pass counts ahead of the package's functions.
-func packageHasHiddenExportMsil(file: in SourceFile): Bool {
+func packageHasHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, file: in SourceFile): Bool {
   for item in file.items {
     match item.kind {
-      case IFunc(decl) -> if hiddenExportDeclMsil(decl) { return true }
+      case IFunc(decl) -> if hiddenExportMsil(cctx, pkgName, decl) { return true }
       case _ -> ()
     }
   }
   false
 }
 
-func markHiddenExportMsil(decl: in FunctionDecl, f: in MFunc): MFunc {
-  if not hiddenExportDeclMsil(decl) {
+func markHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl, f: in MFunc): MFunc {
+  if not hiddenExportMsil(cctx, pkgName, decl) {
     return f
   }
   MFunc(
@@ -51503,7 +51524,9 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             )
           }
         } else {
-          fns.add(markHiddenExportMsil(decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))))
+          fns.add(
+            markHiddenExportMsil(cctx, pkgName, decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName)))
+          )
         }
         if isMainFuncMsil(decl) {
           hasMain = true
@@ -51975,7 +51998,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   }
 
   // The `[LyricHidden]` attribute class precedes the functions it marks (D1205).
-  if packageHasHiddenExportMsil(file) {
+  if packageHasHiddenExportMsil(cctx, pkgName, file) {
     items.add(MPRecord(lyricHiddenAttributeMsil(cctx, pkgName)))
   }
 

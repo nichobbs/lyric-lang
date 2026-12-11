@@ -421,6 +421,8 @@ pub record TirUnitInput {
   cases: Map[Int, List[SymbolId]] = newMap()
   /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
   rangeSubjects: Map[String, String] = newMap()
+  /// Whether each top-level function of the package is a hidden export, by `name/arity`: what `Lyric.Pipeline.pipeFunctionList` says (D1331).
+  hiddenFns: Map[String, Bool] = newMap()
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
