@@ -1038,12 +1038,12 @@ func varNamesOf(body: in TExpr): Map[Int, String] {
 /// `CvRangeCheck` node and is lowered (D1254).
 func refinedHazard(fn: in TFnDecl): Option[String] {
   match fn.ret {
-    case TRefined(_, _, _, _) -> return Some(value = "a refined result")
+    case TRefined(_, _, _, _, _, _) -> return Some(value = "a refined result")
     case _ -> ()
   }
   for p in fn.params {
     match p.local.ty {
-      case TRefined(_, _, _, _) -> return Some(value = "a refined parameter")
+      case TRefined(_, _, _, _, _, _) -> return Some(value = "a refined parameter")
       case _ -> ()
     }
   }
@@ -1053,7 +1053,7 @@ func refinedHazard(fn: in TFnDecl): Option[String] {
     { e: TExpr ->
       match e.kind {
         case XAssign(place, op, value) -> match place.ty {
-          case TRefined(_, _, _, _) -> {
+          case TRefined(_, _, _, _, _, _) -> {
             // A plain assignment of a value the builder checked into the range (`CvRangeCheck`, D1281) lowers; a compound one, or
             // a value of the range type already, keeps the AST path's check at every assignment.
             val checked = match op {
@@ -1304,7 +1304,7 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     // A refined `Int` (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is an `Int`: the builder writes
     // its checks as `CvRangeCheck` nodes, which `lowerRangeCheck` lowers.  A refined `Long` or `Double` has no node (its bounds are not
     // recorded), so a function over one stays on the AST path, which checks it (D1253).
-    case TRefined(u, _, _, _) -> match u { case TPrim(TPInt) -> msilTyOf(env, u); case _ -> None }
+    case TRefined(u, _, _, _, _, _) -> match u { case TPrim(TPInt) -> msilTyOf(env, u); case _ -> None }
     case TTuple(els) -> {
       val tys: List[MsilType] = newList()
       for el in els {
@@ -1797,7 +1797,7 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
         None
       }
     }
-    case TRefined(u, _, _, _) -> match u {
+    case TRefined(u, _, _, _, _, _) -> match u {
       case TPrim(TPInt) -> primOf(c, u, what)
       case _ -> {
         fail(c, what + " on " + showTy(c, t))
@@ -2577,7 +2577,7 @@ func withoutRangeCheck(x: in TExpr): TExpr {
 /// `t` as the type an operator acts on: a refined number is its underlying type.
 func withoutRefinement(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> u
+    case TRefined(u, _, _, _, _, _) -> u
     case _ -> t
   }
 }
@@ -5407,7 +5407,7 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
 func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
   match e.ty {
-    case TRefined(u, lo, hi, inclusive) -> {
+    case TRefined(u, lo, hi, inclusive, _, _) -> {
       match u {
         case TPrim(TPInt) -> ()
         case _ -> {
