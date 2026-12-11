@@ -4324,6 +4324,23 @@ func isImplicitAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
   }
 }
 
+/// Whether the call `e` of `cl`, outside a state machine, is an unawaited call of an async function: the callee's result is a task of the
+/// type the checker gave the call (D1090).
+func isImplicitBlockingAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
+  val te = match c.env.tasks { case Some(t) -> t; case None -> return false }
+  if not te.isTask(cl.ret) {
+    return false
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> not te.isTask(rt) and
+      (
+        msilTypeKey(te.taskResultTy(cl.ret)) == msilTypeKey(rt) or
+          (te.taskResultTy(cl.ret) == MObject and narrowableErasedResult(rt))
+      )
+    case None -> false
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -4398,6 +4415,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           // checker gives the call the awaited type, so it lowers as the `await` of itself.
           if c.aw.count > 0 and not isGenSm(c) and isImplicitAwait(c, e, cl) {
             lowerAwait(c, e, e)
+            return
+          }
+          // A call of an async function in a plain function (or an async generator) blocks on the task, as the AST lowering does.
+          if (c.aw.count == 0 or isGenSm(c)) and isImplicitBlockingAwait(c, e, cl) {
+            lowerBlockingAwait(c, e, e)
             return
           }
           lowerKnownCall(c, e, cl, args)
