@@ -1150,8 +1150,6 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("a captured out or inout parameter")
   tolerated.add("a local captured by reference that has no cell")
   // #9919: nested arrays and buffers.
-  tolerated.add("a buffer of arrays")
-  tolerated.add("a copy of an array of buffers")
   tolerated.add("a zero value of array[")
   // #9931: overloaded functions (the checked wrappers of carried generics).
   tolerated.add("an overloaded function")
@@ -4366,6 +4364,58 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
   emitArrayCopyOnStack(c, inner.ty)
 }
 
+/// The list on the stack replaced by a fresh list of copies of its elements, each of type `elemTy`: an array is copied as
+/// `emitArrayCopyOnStack` copies it (D179: a row is a value), a buffer handle is shared as `emitBufferShare` does, so the storage of
+/// each is copied when either holder writes (D226).
+func emitListCopyEach(c: in LCtx, elemTy: in Ty): Unit {
+  val elemJvm = match jvmTyOf(c.env, elemTy) {
+    case Some(j) -> j
+    case None -> {
+      fail(c, "a copy of an array of " + showTy(c.env, elemTy))
+      return
+    }
+  }
+  val listTy = JRef(className = "java/util/ArrayList")
+  val src = allocTemp(c, listTy)
+  val dst = allocTemp(c, listTy)
+  val idx = allocTemp(c, JInt)
+  emitStore(c, src, listTy)
+  emit(c, LNew(className = "java/util/ArrayList"))
+  emit(c, LDup)
+  emitLoad(c, src, listTy)
+  listCall(c, "size", newList(), JInt)
+  emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+  emitStore(c, dst, listTy)
+  emit(c, LIconst(v = 0))
+  emitStore(c, idx, JInt)
+  val top = freshLabel(c)
+  val done = freshLabel(c)
+  emit(c, LLabel(name = top))
+  emitLoad(c, idx, JInt)
+  emitLoad(c, src, listTy)
+  listCall(c, "size", newList(), JInt)
+  emit(c, LIfIcmpge(label = done))
+  emitLoad(c, dst, listTy)
+  emitLoad(c, src, listTy)
+  emitLoad(c, idx, JInt)
+  listCall(c, "get", [JInt], objectJvm())
+  emitUnerase(c, elemJvm)
+  if isBufferTy(elemTy) {
+    emitBufferShare(c, elemTy)
+  } else {
+    emitArrayCopyOnStack(c, elemTy)
+  }
+  listCall(c, "add", [objectJvm()], JBoolean)
+  emit(c, LPop)
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIadd)
+  emitStore(c, idx, JInt)
+  emit(c, LGoto(label = top))
+  emit(c, LLabel(name = done))
+  emitLoad(c, dst, listTy)
+}
+
 /// The array of type `t` on the stack replaced by a fresh copy of it: a primitive array has no identity, so one `Arrays.copyOf` is the
 /// whole value copy; an array held as a list is copied shallowly, as native does (`lyric_list_copy`), and a nested array would need its
 /// elements copied in turn, which stays on the AST path.
@@ -4376,57 +4426,16 @@ func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
   }
   // An array of buffers must share each buffer in turn (D226), which stays on the AST path.
   match t {
-    case TArray(_, el) -> if isBufferTy(el) { fail(c, "a copy of an array of buffers"); return }
+    case TArray(_, el) -> if isBufferTy(el) {
+      emitListCopyEach(c, el)
+      return
+    }
     case _ -> ()
   }
   match primArrayElemOf(t) {
     case None -> match t {
       // An array of arrays is copied row by row (D179: a row is a value), each row as an array of its own type is.
-      case TArray(_, TArray(rowLen, rowEl)) -> {
-        val rowTy = TArray(len = rowLen, element = rowEl)
-        val rowJvm = match jvmTyOf(c.env, rowTy) {
-          case Some(j) -> j
-          case None -> {
-            fail(c, "a copy of an array of " + showTy(c.env, rowTy))
-            return
-          }
-        }
-        val listTy = JRef(className = "java/util/ArrayList")
-        val src = allocTemp(c, listTy)
-        val dst = allocTemp(c, listTy)
-        val idx = allocTemp(c, JInt)
-        emitStore(c, src, listTy)
-        emit(c, LNew(className = "java/util/ArrayList"))
-        emit(c, LDup)
-        emitLoad(c, src, listTy)
-        listCall(c, "size", newList(), JInt)
-        emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
-        emitStore(c, dst, listTy)
-        emit(c, LIconst(v = 0))
-        emitStore(c, idx, JInt)
-        val top = freshLabel(c)
-        val done = freshLabel(c)
-        emit(c, LLabel(name = top))
-        emitLoad(c, idx, JInt)
-        emitLoad(c, src, listTy)
-        listCall(c, "size", newList(), JInt)
-        emit(c, LIfIcmpge(label = done))
-        emitLoad(c, dst, listTy)
-        emitLoad(c, src, listTy)
-        emitLoad(c, idx, JInt)
-        listCall(c, "get", [JInt], objectJvm())
-        emitUnerase(c, rowJvm)
-        emitArrayCopyOnStack(c, rowTy)
-        listCall(c, "add", [objectJvm()], JBoolean)
-        emit(c, LPop)
-        emitLoad(c, idx, JInt)
-        emit(c, LIconst(v = 1))
-        emit(c, LIadd)
-        emitStore(c, idx, JInt)
-        emit(c, LGoto(label = top))
-        emit(c, LLabel(name = done))
-        emitLoad(c, dst, listTy)
-      }
+      case TArray(_, TArray(rowLen, rowEl)) -> emitListCopyEach(c, TArray(len = rowLen, element = rowEl))
       case TArray(_, _) -> {
         val listTy = JRef(className = "java/util/ArrayList")
         val src = allocTemp(c, listTy)
@@ -4465,11 +4474,8 @@ func bufferElemJvm(c: in LCtx, t: in Ty): Option[JvmType] {
   match bufferElemOf(t) {
     case Some(el) -> {
       match el {
-        // A buffer of arrays copies its nested arrays on the first write to either level (D226): the AST lowering keeps those.
-        case TArray(_, _) -> {
-          fail(c, "a buffer of arrays")
-          None
-        }
+        // A buffer of arrays copies its nested arrays when its storage is made private (`emitBufferUnique`, D226).
+        case TArray(_, _) -> jvmTyOf(c.env, el)
         case TNamed(_, _) -> jvmTyOf(c.env, el)
         case _ -> jvmTyOf(c.env, el)
       }
@@ -4525,28 +4531,46 @@ func emitBufferShare(c: in LCtx, t: in Ty): Unit {
 }
 
 /// Before a write: a handle marked as shared (a second slot) takes a private copy of its storage and drops the mark.  The handle is in
-/// `handle`.
-func emitBufferUnique(c: in LCtx, handle: in Int): Unit {
+/// `handle`, a buffer of type `t`; when its elements are arrays each is copied too, since a write reaches the row it holds (D226).
+func emitBufferUnique(c: in LCtx, handle: in Int, t: in Ty): Unit {
   val done = freshLabel(c)
   emitLoad(c, handle, listJvm())
   listCall(c, "size", newList(), JInt)
   emit(c, LIconst(v = 1))
   emit(c, LIfIcmple(label = done))
-  emitLoad(c, handle, listJvm())
-  emit(c, LIconst(v = 0))
-  emit(c, LNew(className = "java/util/ArrayList"))
-  emit(c, LDup)
-  emitLoad(c, handle, listJvm())
-  emitBufferStorage(c)
-  emit(
-    c,
-    LInvokespecial(
-      owner = "java/util/ArrayList",
-      name = "<init>",
-      params = [JRef(className = "java/util/Collection")],
-      ret = JVoid
-    )
-  )
+  val rowTy = match bufferElemOf(t) {
+    case Some(TArray(len, el)) -> Some(value = TArray(len = len, element = el))
+    case _ -> None
+  }
+  match rowTy {
+    case Some(row) -> {
+      val fresh = allocTemp(c, listJvm())
+      emitLoad(c, handle, listJvm())
+      emitBufferStorage(c)
+      emitListCopyEach(c, row)
+      emitStore(c, fresh, listJvm())
+      emitLoad(c, handle, listJvm())
+      emit(c, LIconst(v = 0))
+      emitLoad(c, fresh, listJvm())
+    }
+    case None -> {
+      emitLoad(c, handle, listJvm())
+      emit(c, LIconst(v = 0))
+      emit(c, LNew(className = "java/util/ArrayList"))
+      emit(c, LDup)
+      emitLoad(c, handle, listJvm())
+      emitBufferStorage(c)
+      emit(
+        c,
+        LInvokespecial(
+          owner = "java/util/ArrayList",
+          name = "<init>",
+          params = [JRef(className = "java/util/Collection")],
+          ret = JVoid
+        )
+      )
+    }
+  }
   listCall(c, "set", [JInt, objectJvm()], objectJvm())
   emit(c, LPop)
   emitLoad(c, handle, listJvm())
@@ -4648,7 +4672,7 @@ func lowerBufferWrite(
   emitStore(c, i, JInt)
   // The builder writes the operand as a value for the erased slot (`CvErase`); the arithmetic wants it as it is.
   val operand = spillValue(c, match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value })
-  emitBufferUnique(c, handle)
+  emitBufferUnique(c, handle, recv.ty)
   emitLoad(c, handle, listJvm())
   emitBufferStorage(c)
   emitStore(c, store, listJvm())
@@ -9626,10 +9650,64 @@ func lowerListCompound(
   emit(c, LPop)
 }
 
+/// Whether an index is a literal or a local, which evaluates the same twice.
+func isSimpleIndexExpr(idx: in TExpr): Bool {
+  match idx.kind {
+    case XLit(_) -> true
+    case XLocal(_) -> true
+    case _ -> false
+  }
+}
+
+/// Whether `e` reads a place with no side effect, so evaluating it twice is the same as once: a local, a global, or a field or an
+/// array element of one.
+func isPurePlaceRead(e: in TExpr): Bool {
+  match e.kind {
+    case XLocal(_) -> true
+    case XGlobal(_, _) -> true
+    case XField(recv, _) -> isPurePlaceRead(recv)
+    case XIndex(recv, idx, how) -> match how {
+      case IkBuffer -> false
+      case _ -> isPurePlaceRead(recv) and isSimpleIndexExpr(idx)
+    }
+    case _ -> false
+  }
+}
+
+/// A write to an element of an array that is itself an element of a buffer (`rows[0][1] = v`): the buffer's storage is made private
+/// first, copying its arrays with it (D226), so the write reaches only this handle's row.  The row is then read from the private
+/// storage as the write's receiver is lowered.  False, with nothing emitted, for a shape this does not cover (a field of the element,
+/// a buffer expression with a side effect).
+func makeBufferElementPrivate(c: in LCtx, recv: in TExpr): Bool {
+  match recv.kind {
+    case XIndex(buf, _, how) -> match how {
+      case IkBuffer -> {
+        if not isPurePlaceRead(buf) {
+          return false
+        }
+        match recv.ty {
+          case TArray(_, _) -> ()
+          case _ -> return false
+        }
+        val handle = allocTemp(c, listJvm())
+        lowerExpr(c, buf)
+        emitStore(c, handle, listJvm())
+        emitBufferUnique(c, handle, buf.ty)
+        true
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   // A write through an element of a buffer would have to make the buffer's storage private first (D226).
   match place.kind {
-    case PlIndex(recv, _, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
+    case PlIndex(recv, _, _) -> if throughBuffer(recv) and not makeBufferElementPrivate(c, recv) {
+      fail(c, "a write through an element of a buffer")
+      return
+    }
     case PlField(recv, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
     case _ -> ()
   }
