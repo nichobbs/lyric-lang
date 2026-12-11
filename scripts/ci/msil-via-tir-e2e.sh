@@ -283,8 +283,8 @@ check_fixture externstubs_nullable "2 of 2" 'a/b\nnone\nexit 0\n'
 check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n' 'an extern stub: no TIR body'
 # An instance whose signature is an extern alias of a `List` host class stays on the AST copy, with its reason (D1166).
 check_fallbacks externgeneric_list '3\nexit 0\n' 'a parameter or result that is a List or Dictionary host type'
-# A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller stays on the AST path (D1163).
-check_fallbacks externdelegates 'worker ran\njoined\nexit 0\n' 'an argument whose type'
+# A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller is built as that delegate, a closed `Func` or a named delegate over host types (D1353).
+check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).
@@ -400,8 +400,12 @@ check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
 # A slice of a host class (`Task[]`, `Assembly[]`): a local, a `toArray()` result, a host call's parameter and result, `length` and a `for` (D1342).
 check_fixture host_slices "7 of 7" '0\ntrue\n2\n0\n2\nexit 0\n'
+# A slice of `System.Object` is a genuine `object[]` at a host call, as a literal and as a parameter: `MethodBase.Invoke` through a stub and through a member call (D1353).
+check_fixture host_object_slice "5 of 5" '0\n2\ninvoked\n1\nexit 0\n'
 # An extern stub whose result is a `ValueTask<T>` alias takes the closed generic value type from TIR (D1343).
 check_fixture valuetask_stub "2 of 2" 'stub declared\nexit 0\n'
+# A lambda for a host delegate over host types whose result is a `ValueTask<T>` is built as the closed delegate (`SocketsHttpHandler.ConnectCallback`, D1353).
+check_fixture host_delegate_valuetask "6 of 6" 'callback set\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
 check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).

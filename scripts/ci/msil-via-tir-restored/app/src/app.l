@@ -17,6 +17,8 @@ func main(): Int {
   val b: Box[Int] = wrap(3)
   println(toString(b.get()))
   println(toString(unwrap(b.replace(7))))
+  val s: Box[String] = Box(v = "q")
+  println(s.get())
   val ib = IntBox(v = 4)
   println(toString(readIt(ib)))
   println(toString(bump(ib)))

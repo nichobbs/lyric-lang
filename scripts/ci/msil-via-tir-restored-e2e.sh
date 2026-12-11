@@ -10,7 +10,8 @@
 #     the construction checker of a type with an invariant (`newTank`) is specialised in the
 #     consumer together with the helper.
 # The output equals the AST lowering's and the specified one, and the census lists no fallback other
-# than the AST middle end's own copies of the generics (`no TIR body`).
+# than the AST middle end's own copies of the generics (`no TIR body`).  A generic interface of another
+# package of the same build (D1350) is checked the same way.
 #
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/msil-via-tir-restored-e2e.sh
 # ---------------------------------------------------------------------------
@@ -41,9 +42,32 @@ for mode in ast tir; do
 done
 cat "$work/tir.census.txt"
 diff -u "$work/ast.out" "$work/tir.out"
-printf '3\n7\n4\n5\n9\n6\n' | diff -u - "$work/tir.out"
+printf '3\n7\nq\n4\n5\n9\n6\n' | diff -u - "$work/tir.out"
 if grep '^  fallback:' "$work/tir.census.txt" | grep -v 'no TIR body'; then
   echo "::error::the application has a TIR fallback other than the AST middle end's copies"
+  exit 1
+fi
+
+# A generic interface declared in another package of the same build (D1350).
+cd "$work/p"
+cp -r "$REPO_ROOT/scripts/ci/msil-via-tir-bundle-generics" "$work/bg"
+for mode in ast tir; do
+  flag="--no-via-tir"
+  [ "$mode" = tir ] && flag="--via-tir"
+  mkdir -p "$work/bg-$mode"
+  "$lyric_bin" build --manifest "$work/bg/lyric.toml" --target dotnet "$flag" -o "$work/bg-$mode/BundleGenerics.dll" \
+    2> "$work/bg-$mode.census.txt" >/dev/null || {
+    cat "$work/bg-$mode.census.txt"
+    echo "::error::the bundle $mode build failed"
+    exit 1
+  }
+  (cd "$work/bg-$mode" && dotnet exec BundleGenerics.dll > "$work/bg-$mode.out")
+done
+cat "$work/bg-tir.census.txt"
+diff -u "$work/bg-ast.out" "$work/bg-tir.out"
+printf '4\n5\n9\n' | diff -u - "$work/bg-tir.out"
+if grep '^  fallback:' "$work/bg-tir.census.txt" | grep -v 'no TIR body'; then
+  echo "::error::the two-package build has a TIR fallback other than the AST middle end's copies"
   exit 1
 fi
 echo "msil via-TIR restored generics e2e: ok"
