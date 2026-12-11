@@ -501,6 +501,8 @@ echo "unsignedhigh: bounds above 2^31 compare unsigned"
 check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
 # A buffer nested with an array copies on the first write to either level (D226, D1337).
 check_fixture bufarrays "6 of 6" '5950\n2781\n'
+# The zero value of an `array[N, T]` of records or distinct types is written out as ordinary nodes by `Tir.Mono` (D1338).
+check_fixture zerorecs "3 of 3" '540\n7\n'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'
 # An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
