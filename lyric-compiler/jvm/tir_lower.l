@@ -1143,12 +1143,6 @@ func strictTolerated(reason: in String): Bool {
   // #9916: generic function calls and calls of generic functions the code generator does not know.
   tolerated.add("a call of a generic function")
   tolerated.add("a call of a function the code generator does not know")
-  // #9917: receivers of generic interfaces and of types with a value argument.
-  tolerated.add("a receiver of ")
-  // #9918: out/inout fields of generic records, captured out/inout parameters and captured locals without a cell.
-  tolerated.add("an out or inout argument that is a field of a generic or unknown record")
-  tolerated.add("a captured out or inout parameter")
-  tolerated.add("a local captured by reference that has no cell")
   // #9919: nested arrays and buffers.
   tolerated.add("a zero value of array[")
   // #9931: overloaded functions (the checked wrappers of carried generics).
@@ -1164,13 +1158,13 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("a return value whose type is not the destination's")
   tolerated.add("an argument whose representation is not the destination's")
   tolerated.add("a host call whose result is not the Lyric type's representation")
-  tolerated.add("a String operator with an operand of type String?")
   for t in tolerated {
     if Str.startsWith(reason, t) {
       return true
     }
   }
-  false
+  // #9933: a receiver of a restored package's type that has no layout.
+  Str.contains(reason, ", which has no layout")
 }
 
 /// The functions of `label`'s census that stayed on the AST path for a reason strict mode does not tolerate, one line each:
