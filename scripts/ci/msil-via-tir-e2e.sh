@@ -394,6 +394,8 @@ check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
 check_fixture conv_misc "9 of 9" '65000000000000\n65.5\n65\n3.5\n8\n44\ntrue\ntrue\nexit 0\n'
 # `==` and `!=` on lists of scalars, strings and unions (D1319).
 check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nexit 0\n'
+# Refined `Long`, `Double` and `Float` locals: the range check (a `Long` or `Double` bound, a negative bound, an exclusive upper bound) and the panic text; the last call violates a `Double` range (D1344).
+check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\n'
 # Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
 # A slice of a host class (`Task[]`, `Assembly[]`): a local, a `toArray()` result, a host call's parameter and result, `length` and a `for` (D1342).
