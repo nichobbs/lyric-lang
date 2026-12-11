@@ -199,6 +199,9 @@ pub record TirCensus {
   /// The `@externTarget` functions, whose wrapper the code generator emits from the declaration (it names a host member
   /// and has no expression to lower): neither lowered from TIR nor a fallback.
   externs: List[String] = newList()
+  /// The instances (by symbol id) an AST copy was matched to: the AST path made a copy of them, so the unit does not emit them again from the
+  /// typed IR (`tirOnlyFunctions`, D1360).
+  matchedInstances: Map[Int, Bool] = newMap()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -6143,7 +6146,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and (isErasedInstance(n) or (not env.overloadedFns.containsKey(n.base) and not hasAstCopy(env, n, f.params.count))) {
+        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and (isErasedInstance(n) or (not env.overloadedFns.containsKey(n.base) and not unit.census.matchedInstances.containsKey(f.sym.id) and not hasAstCopy(env, n, f.params.count))) {
           match lowerTirFunction(env, f, erasedInstanceName(n)) {
             case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
             case Ok(lf) -> {
@@ -12137,6 +12140,7 @@ pub func tirTryFunction(
   if found.count > 1 {
     return fallbackOf(unit, declName, "an overloaded function")
   }
+  unit.census.matchedInstances.add(found[0].sym.id, true)
   match lowerTirFunction(env, found[0], astName) {
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(lf) -> {
