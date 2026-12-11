@@ -19,6 +19,7 @@ func startThread(t: in Thread): Unit = ()
 func joinThread(t: in Thread): Unit = ()
 
 extern type NetTask = "System.Threading.Tasks.Task"
+
 extern type NetMatch = "System.Text.RegularExpressions.Match"
 
 @externTarget("System.Threading.Tasks.Task.FromResult")

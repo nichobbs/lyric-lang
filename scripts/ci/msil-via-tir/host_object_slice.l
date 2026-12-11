@@ -1,7 +1,9 @@
 package HostObjectSliceFixture
 
 extern type NetObject = "System.Object"
+
 extern type NetType = "System.Type"
+
 extern type NetMethod = "System.Reflection.MethodInfo"
 
 @externTarget("System.Type.GetType")

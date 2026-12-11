@@ -37920,7 +37920,9 @@ func delegateCtorTokMsil(cctx: in CodegenCtx, t: in MsilType): Int {
   }
 }
 
-func typedGenericDelegateCtorTokMsil(cctx: in CodegenCtx, t: in MsilType, head: in String, targs: in List[MsilType]): Int {
+func typedGenericDelegateCtorTokMsil(
+  cctx: in CodegenCtx, t: in MsilType, head: in String, targs: in List[MsilType]
+): Int {
   if head.startsWith("System.Action`") {
     buildActionNTypedCtorTok(cctx, targs.count, targs)
   } else if head.startsWith("System.Func`") and targs.count > 0 {

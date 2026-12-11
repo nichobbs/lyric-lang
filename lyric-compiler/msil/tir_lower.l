@@ -5138,10 +5138,7 @@ func lowerLambdaAs(
   }
   match msilTyOf(c.env, e.ty) {
     case Some(_) -> ()
-    case None -> if not typed {
-      fail(c, "a lambda of type " + showTy(c, e.ty))
-      return
-    }
+    case None -> if not typed { fail(c, "a lambda of type " + showTy(c, e.ty)); return }
   }
   val retMt = match msilTyOf(c.env, fnRet) {
     case Some(t) -> t
@@ -5226,7 +5223,11 @@ func lowerLambdaAs(
             want.add(retMt)
           }
           if sig != want {
-            fail(c, "a lambda whose parameter or result types are not the delegate's: " + msilTypeKeysOf(want) + " against " + msilTypeKeysOf(sig))
+            fail(
+              c,
+              "a lambda whose parameter or result types are not the delegate's: " + msilTypeKeysOf(want) + " against " +
+                msilTypeKeysOf(sig)
+            )
             return
           }
         }
