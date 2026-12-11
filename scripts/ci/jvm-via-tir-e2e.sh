@@ -549,6 +549,8 @@ grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/dp.census.txt" 
   echo "::error::expected every function of doublerangepanic.l to be lowered from TIR"
   exit 1
 }
+# A generic `impl` member called directly and through its interface: the instances a call through the interface asked for are not overloads of it (D1367).
+check_fixture implgenericmember "3 of 3" '8\nz\n3a\n'
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null
