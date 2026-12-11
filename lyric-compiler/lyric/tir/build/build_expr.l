@@ -10438,19 +10438,30 @@ func buildMethodCall(
       match fn.kind { case EMember(_, mname) -> mname; case _ -> "" },
       site
     )
-    case None -> noteFuncSymN(
-      env,
-      sym,
-      site.sig,
-      Some(value = recvTyDecl),
-      if isEntry or isImplMember or (isSome(ifaceSym) and not isSome(site.sig.recvMode)) {
+    case None -> {
+      val noteMode: Option[ParamMode] = if isEntry or isImplMember or (isSome(ifaceSym) and not isSome(site.sig.recvMode)) {
         Some(value = PMIn)
       } else {
         site.sig.recvMode
-      },
-      if isEntry { TSkEntry } else if isSome(ifaceSym) { TSkInterfaceMethod } else { TSkFunc },
-      inst.tyArgs.count
-    )
+      }
+      val noteKind: TSymKind = if isEntry { TSkEntry } else if isSome(ifaceSym) { TSkInterfaceMethod } else { TSkFunc }
+      // A member of a generic type is recorded from its declaration, not from this call's instantiation (#9952).
+      if not isSome(ifaceSym) and inst.tyArgs.count > site.sig.generics.count {
+        match recvTyDecl {
+          case TyUser(oid, _, _) -> noteGenericOwnerMethodSym(
+            env,
+            sym,
+            oid,
+            match fn.kind { case EMember(_, mname) -> mname; case _ -> "" },
+            site,
+            noteMode,
+            noteKind
+          )
+          case _ -> ()
+        }
+      }
+      noteFuncSymN(env, sym, site.sig, Some(value = recvTyDecl), noteMode, noteKind, inst.tyArgs.count)
+    }
   }
   Some(value = withPrelude(env, e, stmts, mkExpr(e, ty, XCall(callee = callee, args = all))))
 }
