@@ -766,6 +766,8 @@ func paramDefaultAt(c: in MCtx, s: in Subst, e: in TExpr): Option[TExpr] {
 
 /// The first case of the enum `sym`, its zero value (D1362), under the policy that expands zero arrays: the JVM holds an array of enums as a
 /// list and has no zero element of its own.  A union or enum with a payload, or a generic one, has no zero here.
+/// The flag is the JVM policy's switch for every zero value written as nodes (it is not specific to arrays): on MSIL and native `T.default()` at an
+/// enum stays the built-in, which those backends lower themselves.
 func enumZeroCase(c: in MCtx, sym: in SymbolId, en: in TSymEntry): Option[SymbolId] {
   if not c.expandArrayZeros or en.typeParamCount > 0 or en.isRecord {
     return None

@@ -6148,7 +6148,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
       case Some(key) -> match tirTopLevelFn(key) {
         // The instance branch is first: an equality function is never an instance, so the two do not overlap.  `matchedInstances` is
         // complete here because this runs after the unit's AST functions have each been lowered.
-        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and (isErasedInstance(n) or (not env.overloadedFns.containsKey(n.base) and not unit.census.matchedInstances.containsKey(f.sym.id) and not hasAstCopy(env, n, f.params.count))) {
+        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and ((isErasedInstance(n) and not instanceMentionsForeignPackage(n)) or (emitsClosedInstance(env, n, f.params.count) and not unit.census.matchedInstances.containsKey(f.sym.id))) {
           match lowerTirFunction(env, f, erasedInstanceName(n)) {
             case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
             case Ok(lf) -> {
@@ -6312,29 +6312,85 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName): Option
   }
 }
 
-/// The callee of `sym`: the function the AST path registered under its name, else, for an instance of a generic the AST path made no copy
-/// of (a call in the operand of a `?`, an instance of another package's generic: `Tir.Mono` made it for the TIR alone), the instance
-/// the unit that declares the generic emits from the typed IR (`tirOnlyFunctions`, D1360).
+/// The callee of `sym` the AST path registered, or the erased instance `Tir.Mono` made at a member's type parameters (D1360).
 func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
-  match calleeForAst(c, sym, argCount) {
-    case Some(cl) -> Some(value = cl)
-    case None -> match keyOfSym(c.env, sym) {
-      case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.isInstance and not isErasedInstance(n) and not c.env.overloadedFns.containsKey(n.base) {
-          erasedInstanceCallee(c, sym, n)
-        } else {
-          None
-        }
-        case None -> None
+  calleeForAst(c, sym, argCount)
+}
+
+/// Whether `n`'s key mentions a type of a package other than its own (`Storage::StorageBucket` in `unwrapResult[Storage::StorageBucket,...]`):
+/// the declaring unit cannot lower such an instance, whose AST copy lives in the package of the call.  A `param(...)` is not a type of a package.
+func instanceMentionsForeignPackage(n: in TirFnName): Bool {
+  var text = ""
+  var depth = 0
+  var i = 0
+  while i < n.head.length {
+    if depth == 0 and Str.startsWith(Str.substring(n.head, i), "param(") {
+      depth = 1
+      i = i + 6
+    } else if depth > 0 {
+      if n.head[i] == '(' {
+        depth = depth + 1
+      } else if n.head[i] == ')' {
+        depth = depth - 1
       }
+      i = i + 1
+    } else {
+      text = text + Str.substring(n.head, i, 1)
+      i = i + 1
+    }
+  }
+  for tok in splitOnDelimiters(text) {
+    match Str.indexOf(tok, "::") {
+      case Some(ix) -> if Str.substring(tok, 0, ix) != n.pkg {
+        return true
+      }
+      case None -> ()
+    }
+  }
+  false
+}
+
+/// `s` split at every character that cannot be part of a qualified type name.
+func splitOnDelimiters(s: in String): List[String] {
+  val parts: List[String] = newList()
+  var cur = ""
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if isAlnumChar(ch) or ch == ':' or ch == '.' or ch == '_' {
+      cur = cur + Str.substring(s, i, 1)
+    } else {
+      if cur.length > 0 {
+        parts.add(cur)
+      }
+      cur = ""
+    }
+    i = i + 1
+  }
+  if cur.length > 0 {
+    parts.add(cur)
+  }
+  parts
+}
+
+/// Whether the unit of `n`'s package emits the instance `n` from the typed IR although it is not erased: a closed instance of its own
+/// package's generic that no AST copy stands for (a call in the operand of a `?`) and that names no other package's type (D1360).
+func emitsClosedInstance(env: in TirLowerEnv, n: in TirFnName, argCount: in Int): Bool {
+  n.isInstance and not isErasedInstance(n) and n.pkg == env.pkg and not env.overloadedFns.containsKey(n.base) and
+    not instanceMentionsForeignPackage(n) and not hasAstCopy(env, n, argCount)
+}
+
+/// The closed instance of the unit's own package that no AST copy stands for, called when every other lookup failed.
+func closedInstanceFallback(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+  match keyOfSym(c.env, sym) {
+    case Some(key) -> match tirTopLevelFn(key) {
+      case Some(n) -> if emitsClosedInstance(c.env, n, argCount) { erasedInstanceCallee(c, sym, n) } else { None }
       case None -> None
     }
+    case None -> None
   }
 }
 
-/// How the function `sym` is invoked: the unit's own functions from the table built with the unit, a function of another
-/// package by its DefPath key through the code generator's registry (the registry holds one signature per name, so the
-/// parameter count must agree with the key's).
 func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   match mapGet(c.env.callees, sym.id) {
     case Some(cl) -> Some(value = cl)
@@ -6369,7 +6425,7 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
             }
           }
         }
-        case Some(n) -> if isErasedInstance(n) {
+        case Some(n) -> if isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
           erasedInstanceCallee(c, sym, n)
         } else if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
           // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
@@ -7745,7 +7801,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       val known = match calleeFor(c, sym, args.count) {
         case Some(cl) -> Some(value = cl)
-        case None -> overloadInstanceCallee(c, sym, args)
+        case None -> match overloadInstanceCallee(c, sym, args) {
+          case Some(cl) -> Some(value = cl)
+          case None -> closedInstanceFallback(c, sym, args.count)
+        }
       }
       match known {
         case None -> fail(
