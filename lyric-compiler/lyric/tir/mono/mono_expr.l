@@ -736,32 +736,42 @@ func paramDefaultAt(c: in MCtx, s: in Subst, e: in TExpr): Option[TExpr] {
   }
 }
 
+/// The longest `array[N, T]` whose zero is written out as `N` nodes, and the most nodes a nested one may write (one row of a 256 by 256
+/// array is already as large as the former limit).
+func maxExpandedArrayLen(): Int = 256
+
+func maxExpandedArrayNodes(): Int = 4096
+
 /// The `N` zero elements of the `array[N, T]` `t` when the policy expands them (`MCtx.expandArrayZeros`): `T` a record or a distinct
-/// type whose zero `zeroExpr` writes as ordinary nodes, and `N` small enough to write out.  None leaves the zero value
-/// as it is.
+/// type whose zero `zeroExpr` writes as ordinary nodes, or an array of such written the same way (`array[2, array[3, Cell]]`, each
+/// row a list literal of its own), and `N` small enough to write out.  None leaves the zero value as it is.
 func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
   if not c.expandArrayZeros {
     return None
   }
+  expandedArrayZeroAt(c, t, sp, maxExpandedArrayNodes())
+}
+
+func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, budget: in Int): Option[List[TExpr]] {
   match t {
     case TArray(len, el) -> match len {
       case ALKnown(n) -> {
-        if n <= 0 or n > 256 {
-          return None
-        }
-        val elemOk = match el {
-          case TNamed(_, _) -> true
-          case _ -> false
-        }
-        if not elemOk {
+        if n <= 0 or n > maxExpandedArrayLen() or n > budget {
           return None
         }
         val elems: List[TExpr] = newList()
         var i = 0
         while i < n {
-          match zeroExpr(c, el, sp, 0) {
-            case Some(z) -> elems.add(z)
-            case None -> return None
+          match el {
+            case TNamed(_, _) -> match zeroExpr(c, el, sp, 0) {
+              case Some(z) -> elems.add(z)
+              case None -> return None
+            }
+            case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, budget / n) {
+              case Some(row) -> elems.add(TExpr(id = freshNode(c), ty = el, span = sp, kind = XListLit(elems = row)))
+              case None -> return None
+            }
+            case _ -> return None
           }
           i = i + 1
         }
