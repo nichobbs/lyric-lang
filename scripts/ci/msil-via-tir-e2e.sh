@@ -396,6 +396,8 @@ check_fixture conv_misc "9 of 9" '65000000000000\n65.5\n65\n3.5\n8\n44\ntrue\ntr
 check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nexit 0\n'
 # Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
+# An extern stub whose result is a `ValueTask<T>` alias takes the closed generic value type from TIR (D1343).
+check_fixture valuetask_stub "2 of 2" 'stub declared\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
 check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
 # A `var` of type `Unit` (D1315).
