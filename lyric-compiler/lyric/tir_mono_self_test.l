@@ -1815,3 +1815,47 @@ test "the function list holds a package's functions with their owner and hidden 
   assertEqualInt(instances, 1, "one instance, ident at Int")
   assertTrue(firstInstanceIndex > lastOwnIndex, "instances follow the package's own functions")
 }
+
+func isImplMember(k: in FnOwnerKind): Bool {
+  match k {
+    case FokImplMember(_) -> true
+    case _ -> false
+  }
+}
+
+test "the function list marks a member of an impl and a function the pass added without an instance row (D1331)" {
+  val impls = monoOfWith(
+    "package App\ninterface Holder[T] { func get(self: in Self): T }\nrecord IntBox { v: Int }\nimpl Holder[Int] for IntBox { func get(self: in IntBox): Int = self.v }\nfunc main(): Int = 0\n",
+    true
+  )
+  val l = pipeFunctionList(impls.interner, impls.r)
+  var implMembers = 0
+  for p in l {
+    for e in p.fns {
+      if isImplMember(e.ownerKind) {
+        implMembers = implMembers + 1
+        assertFalse(e.hidden, "an impl member is never a hidden export")
+      }
+    }
+  }
+  assertTrue(implMembers > 0, "the impl's member is listed as an impl member")
+  val eq = monoOfWith(
+    "package App\nrecord P { x: Int, y: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) { 1 } else { 0 }\n}\n",
+    true
+  )
+  val le = pipeFunctionList(eq.interner, eq.r)
+  var tirOnlyFns = 0
+  for p in le {
+    for e in p.fns {
+      if e.tirOnly {
+        tirOnlyFns = tirOnlyFns + 1
+        assertFalse(e.hidden, "a function the pass added is never a hidden export")
+        assertFalse(e.isInstance, "and is not an instance")
+      }
+    }
+  }
+  assertTrue(
+    tirOnlyFns > 0,
+    "the structural equality of P an instance of `same` calls is a function the source never had"
+  )
+}

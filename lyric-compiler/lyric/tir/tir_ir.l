@@ -423,6 +423,9 @@ pub record TFnDecl {
   /// Declared `pub`: a public function is an invariant boundary (docs/08 §7.1), where a value of a type
   /// that declares `invariant:` clauses is checked as it crosses (D507).
   isPublic: Bool = false
+  /// Declared `internal`: visible to the whole package and the hidden-export rule does not mark it (D1345); `isPublic` stays false, so it is
+  /// not an invariant boundary.
+  isInternal: Bool = false
   /// The declaration carries at least one annotation.  With `isPublic` and the name this is all the hidden-export rule of the
   /// JVM and MSIL backends reads (a non-`pub` function other than `main`, a `__` helper or an annotated one, D1222), so a backend
   /// without the AST can decide it from the TIR declaration alone (D1233).
