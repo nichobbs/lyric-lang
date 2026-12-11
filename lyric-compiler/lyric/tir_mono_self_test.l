@@ -1196,7 +1196,12 @@ test "a carried generic that calls another carried generic instantiates both, an
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
   assertEqualInt(verifyMonoBundle(r).failures.count, 0, "the output verifies")
   val placed = instancesByPackage(r)
-  assertEqualInt(placedCount(placed, "App"), 1, "the instance of the generic main calls is in App, the consumer")
+  assertEqualInt(
+    placedCount(placed, "App"),
+    2,
+    "the instance of the generic main calls and the one it reaches are in App, the consumer (D1349)"
+  )
+  assertEqualInt(placedCount(placed, "Lib"), 0, "nothing is homed in Lib, which the build does not emit")
 }
 
 test "a provider is asked once for a generic it has no body for" {
@@ -1329,6 +1334,24 @@ test "a carried body that calls a hidden generic helper is specialised with the 
   assertEqualInt(memberInstanceCount(both, r, "Lib::inner[Int]"), 1, "the hidden generic helper: " + insts)
   val v = verifyMonoBundle(r)
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
+}
+
+test "the generic helper a carried instance reaches is placed in the consumer, not in its declaring package (D1349)" {
+  val both = libAndAppOf(
+    "package Lib\n\nfunc inner[S](x: in S, f: in (S) -> Int): Int {\n  f(x)\n}\n\npub func outer[S](x: in S, f: in (S) -> Int): Int {\n  inner(x, f)\n}\n",
+    "package App\nimport Lib\nfunc main(): Int {\n  outer(5, { n: Int -> n - 5 })\n}\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedFromInterface(both))
+  assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
+  val placed = instancesByPackage(r)
+  assertEqualInt(
+    placedCount(placed, "App"),
+    2,
+    "outer[Int] and the helper inner[Int] it reaches are both in App, the consumer"
+  )
+  assertEqualInt(placedCount(placed, "Lib"), 0, "nothing is homed in Lib, which the build does not emit")
 }
 
 func carriedViaPipeline(
@@ -1791,4 +1814,48 @@ test "the function list holds a package's functions with their owner and hidden 
   }
   assertEqualInt(instances, 1, "one instance, ident at Int")
   assertTrue(firstInstanceIndex > lastOwnIndex, "instances follow the package's own functions")
+}
+
+func isImplMember(k: in FnOwnerKind): Bool {
+  match k {
+    case FokImplMember(_) -> true
+    case _ -> false
+  }
+}
+
+test "the function list marks a member of an impl and a function the pass added without an instance row (D1331)" {
+  val impls = monoOfWith(
+    "package App\ninterface Holder[T] { func get(self: in Self): T }\nrecord IntBox { v: Int }\nimpl Holder[Int] for IntBox { func get(self: in IntBox): Int = self.v }\nfunc main(): Int = 0\n",
+    true
+  )
+  val l = pipeFunctionList(impls.interner, impls.r)
+  var implMembers = 0
+  for p in l {
+    for e in p.fns {
+      if isImplMember(e.ownerKind) {
+        implMembers = implMembers + 1
+        assertFalse(e.hidden, "an impl member is never a hidden export")
+      }
+    }
+  }
+  assertTrue(implMembers > 0, "the impl's member is listed as an impl member")
+  val eq = monoOfWith(
+    "package App\nrecord P { x: Int, y: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) { 1 } else { 0 }\n}\n",
+    true
+  )
+  val le = pipeFunctionList(eq.interner, eq.r)
+  var tirOnlyFns = 0
+  for p in le {
+    for e in p.fns {
+      if e.tirOnly {
+        tirOnlyFns = tirOnlyFns + 1
+        assertFalse(e.hidden, "a function the pass added is never a hidden export")
+        assertFalse(e.isInstance, "and is not an instance")
+      }
+    }
+  }
+  assertTrue(
+    tirOnlyFns > 0,
+    "the structural equality of P an instance of `same` calls is a function the source never had"
+  )
 }

@@ -3893,7 +3893,11 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
                 // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
                 // in the range until it is checked into one, where it is assigned, returned or passed (D1281).
                 val arith = isArithIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty))
-                val pair = if arith { unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt)) } else { unifyPrimOperands(env, lt, rt) }
+                val pair = if arith {
+                  unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                } else {
+                  unifyPrimOperands(env, lt, rt)
+                }
                 two.add(pair[0])
                 two.add(pair[1])
                 Some(value = mkExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
@@ -5666,6 +5670,7 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           postcondTexts = c.postTexts,
           isPublic = env.memberPublic.count > 0 or
             (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
+          isInternal = match fn.visibility { case Some(VisInternal(_)) -> true; case _ -> false },
           annotated = fn.annotations.count > 0,
           invariants = c.invs,
           invariantTexts = c.invTexts,
@@ -8351,7 +8356,10 @@ func buildLambda(
   val conv = if isRefinedTy(ls.ret) and tyEq(b.ty, underlyingOfRefined(ls.ret)) {
     retypeResult(b, ls.ret)
   } else {
-    match coerceBranch(env, b, ls.ret) { case Some(c) -> c; case None -> return None }
+    match coerceBranch(env, b, ls.ret) {
+      case Some(c) -> c
+      case None -> return None
+    }
   }
   Some(value = mkExpr(e, ty, XLambda(params = decls, captures = frame.caps, body = conv)))
 }
@@ -8361,7 +8369,13 @@ func buildLambda(
 func retypeResult(b: in TExpr, ty: in Ty): TExpr {
   match b.kind {
     case XBlock(stmts, tail) -> match tail {
-      case Some(t) -> b.copy(ty = ty, kind = XBlock(stmts = stmts, tail = Some(value = retypeResult(t, ty))))
+      case Some(t) -> b.copy(
+        ty = ty,
+        kind = XBlock(
+          stmts = stmts,
+          tail = Some(value = retypeResult(t, ty))
+        )
+      )
       case None -> b.copy(ty = ty)
     }
     case _ -> b.copy(ty = ty)
