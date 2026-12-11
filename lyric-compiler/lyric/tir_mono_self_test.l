@@ -901,6 +901,25 @@ test "an instance of a generic of the same package is placed in it, and nothing 
   assertEqualInt(total, instancesOf(m).pkg.funcs.count, "every instance function is placed once")
 }
 
+test "a member of a generic record that calls a free generic has an instance at the record's parameter under the JVM policy (D1360)" {
+  val m = monoOfWith(
+    "package App\nfunc ident[A](x: A): A = x\nrecord Box[T] {\n  v: T\n  func echo(self: in Box[T]): T = ident(self.v)\n}\nfunc main(): Int { 0 }\n",
+    true
+  )
+  assertClean(m, "a member calling a generic at the owner's parameter")
+  var erased = 0
+  var closed = 0
+  for k in fnKeys(m) {
+    if k.contains("ident[param(App::Box,0)]") {
+      erased = erased + 1
+    } else if k.contains("ident[") {
+      closed = closed + 1
+    }
+  }
+  assertEqualInt(erased, 1, "one instance at the parameter: " + joinStrings(fnKeys(m), "; "))
+  assertEqualInt(closed, 0, "no other instance")
+}
+
 test "a module value's initialiser is monomorphised with the package (D1035)" {
   val m = monoOf("package App\nfunc ident[T](x: T): T = x\nval ANSWER: Int = ident(42)\nfunc main(): Int { ANSWER }\n")
   assertClean(m, "a module value that calls a generic")

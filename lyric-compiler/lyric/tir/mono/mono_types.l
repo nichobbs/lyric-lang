@@ -13,6 +13,7 @@ package Lyric.Tir.Mono
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Math as Math
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -164,6 +165,10 @@ record MCtx {
   /// distinct types is written as a list of `N` ordinary zero expressions (D1338): the JVM holds such an array as a list
   /// and has no element zero of its own.  MSIL and native lower the zero value as it is.
   var expandArrayZeros: Bool = false
+  /// Under the JVM's policy, a call of a free generic function from a member of a generic type (one erased member whose `T` is the
+  /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
+  /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
+  var erasedArgInstances: Bool = false
   /// The elements the zero values being expanded may still write (D1359): one budget for a whole zero value, however many arrays and
   /// records it passes through.
   zeroBudget: List[Int] = [0]
@@ -325,7 +330,7 @@ func tyKey(c: in MCtx, t: in Ty): String {
     case TRefined(u, lo, hi, inc, lf, hf) -> tyKey(c, u) + " range " +
       (
         match lf {
-          case Some(v) -> toString(v)
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
           case None -> match lo {
             case Some(v) -> toString(v)
             case None -> "MIN"
@@ -335,7 +340,7 @@ func tyKey(c: in MCtx, t: in Ty): String {
       (if inc { "..=" } else { ".." }) +
       (
         match hf {
-          case Some(v) -> toString(v)
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
           case None -> match hi {
             case Some(v) -> toString(v)
             case None -> "MAX"
@@ -866,7 +871,8 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
     case Some(d) -> {
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
-      if c.functionsOnly and not instancesOwnParams(c, d, args) and (d.ownerParamCount > 0 or isMemberFn(c, d) or anyParam(args)) {
+      val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
+      if c.functionsOnly and not instancesOwnParams(c, d, args) and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)
         }
@@ -883,7 +889,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
         )
         return None
       }
-      if anyParam(args) {
+      if anyParam(args) and not erasedOk {
         addDiag(c, "I0007", "a call of " + symKey(c, sym) + " has type arguments that are not closed", Some(value = sym))
         return None
       }
