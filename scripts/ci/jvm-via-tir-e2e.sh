@@ -484,6 +484,8 @@ grep -q 'RangeViolated: .* must be in UInt range 3000000000 ..= 4000000000' "$wo
 echo "unsignedhigh: bounds above 2^31 compare unsigned"
 # Const patterns `@NAME` compare the scrutinee with the named `val` (D1268).
 check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
+# A buffer nested with an array copies on the first write to either level (D226, D1337).
+check_fixture bufarrays "6 of 6" '5950\n2781\n'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'
 # An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
