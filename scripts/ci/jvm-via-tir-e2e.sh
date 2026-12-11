@@ -571,6 +571,14 @@ check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
 check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
 check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
 check_fixture captureinout "3 of 3" 'run=15\n'
+# A method call on a union receiver (`invokeinterface` on the union's base) and a protected type over a type and a value parameter (D1339).
+check_fixture unionrecv "3 of 3" 'doubled=18\nsize=5\n'
+check_fixture spawncell "2 of 2" 'spawned=8\n'
+check_fixture genericfield "5 of 5" 'v=6\ns=set\n'
+check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
+check_fixture returnmatch "4 of 4" 'same=true\ndiffer=true\npick=10,8\n'
+check_fixture slicehostclass "1 of 1" 'tag=9\n'
+check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
