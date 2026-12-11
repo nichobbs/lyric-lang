@@ -1309,7 +1309,13 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     // A refined `Int` (`Int range 1 ..= 65535`, the type a bounds check or a range-typed read gives) is an `Int`: the builder writes
     // its checks as `CvRangeCheck` nodes, which `lowerRangeCheck` lowers.  A refined `Long` or `Double` has no node (its bounds are not
     // recorded), so a function over one stays on the AST path, which checks it (D1253).
-    case TRefined(u, _, _, _, _, _) -> match u { case TPrim(TPInt) -> msilTyOf(env, u); case _ -> None }
+    case TRefined(u, _, _, _, _, _) -> match u {
+      case TPrim(TPInt) -> msilTyOf(env, u)
+      case TPrim(TPLong) -> msilTyOf(env, u)
+      case TPrim(TPDouble) -> msilTyOf(env, u)
+      case TPrim(TPFloat) -> msilTyOf(env, u)
+      case _ -> None
+    }
     case TTuple(els) -> {
       val tys: List[MsilType] = newList()
       for el in els {
@@ -1818,6 +1824,9 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
     }
     case TRefined(u, _, _, _, _, _) -> match u {
       case TPrim(TPInt) -> primOf(c, u, what)
+      case TPrim(TPLong) -> primOf(c, u, what)
+      case TPrim(TPDouble) -> primOf(c, u, what)
+      case TPrim(TPFloat) -> primOf(c, u, what)
       case _ -> {
         fail(c, what + " on " + showTy(c, t))
         None
@@ -5439,16 +5448,18 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
 func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
   match e.ty {
-    case TRefined(u, lo, hi, inclusive, _, _) -> {
-      match u {
-        case TPrim(TPInt) -> ()
-        case _ -> {
-          fail(c, "a range check on " + showTy(c, u))
-          return
-        }
+    case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
+      val kind = match u { case TPrim(k) -> k; case _ -> { fail(c, "a range check on " + showTy(c, u)); return } }
+      val isFloating = match kind { case TPDouble -> true; case TPFloat -> true; case _ -> false }
+      val isLong = match kind { case TPLong -> true; case _ -> false }
+      val isFloat32 = match kind { case TPFloat -> true; case _ -> false }
+      val isInt = match kind { case TPInt -> true; case _ -> false }
+      if not (isFloating or isLong or isInt) {
+        fail(c, "a range check on " + showTy(c, u))
+        return
       }
       match inner.kind {
-        case XLit(TLInt(v)) -> {
+        case XLit(TLInt(v)) -> if isInt or isLong {
           val aboveLo = match lo { case Some(l) -> v >= l; case None -> true }
           val belowHi = match hi { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
           if aboveLo and belowHi {
@@ -5472,40 +5483,119 @@ func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Optio
         }
       }
       lowerExpr(c, inner)
-      val slot = newLocal(c, MInt)
+      val slotTy = if isFloating { if isFloat32 { MFloat } else { MDouble } } else if isLong { MLong } else { MInt }
+      val slot = newLocal(c, slotTy)
       emit(c, MStloc(slot = slot))
       val bad = freshLabel(c)
       val ok = freshLabel(c)
-      match lo {
-        case Some(l) -> {
-          emit(c, MLdloc(slot = slot))
-          emit(c, MLdcI4(v = l.toInt()))
-          emit(c, MClt)
-          emit(c, MBrTrue(label = bad))
-        }
-        case None -> ()
-      }
-      match hi {
-        case Some(h) -> {
-          emit(c, MLdloc(slot = slot))
-          emit(c, MLdcI4(v = h.toInt()))
-          if inclusive {
-            emit(c, MCgt)
-            emit(c, MBrTrue(label = bad))
-          } else {
+      if isFloating {
+        emitFloatRangeBounds(c, slot, isFloat32, loF, hiF, inclusive, bad)
+      } else {
+        match lo {
+          case Some(l) -> {
+            emit(c, MLdloc(slot = slot))
+            emit(c, if isLong { MLdcI8(v = l) } else { MLdcI4(v = l.toInt()) })
             emit(c, MClt)
-            emit(c, MBrFalse(label = bad))
+            emit(c, MBrTrue(label = bad))
           }
+          case None -> ()
         }
-        case None -> ()
+        match hi {
+          case Some(h) -> {
+            emit(c, MLdloc(slot = slot))
+            emit(c, if isLong { MLdcI8(v = h) } else { MLdcI4(v = h.toInt()) })
+            if inclusive {
+              emit(c, MCgt)
+              emit(c, MBrTrue(label = bad))
+            } else {
+              emit(c, MClt)
+              emit(c, MBrFalse(label = bad))
+            }
+          }
+          case None -> ()
+        }
       }
       emit(c, MBr(label = ok))
       emit(c, MLabel(id = bad))
-      emitPanicMessage(c, "RangeViolated: " + subject + " must be in " + rangeTypeText(c, u, lo, hi, inclusive))
+      val rangeText = if isFloating {
+        floatRangeTypeText(c, u, loF, hiF, inclusive)
+      } else {
+        rangeTypeText(c, u, lo, hi, inclusive)
+      }
+      emitPanicMessage(c, "RangeViolated: " + subject + " must be in " + rangeText)
       emit(c, MLabel(id = ok))
       emit(c, MLdloc(slot = slot))
     }
     case _ -> fail(c, "a range check to " + showTy(c, e.ty))
+  }
+}
+
+/// The bound checks of a `Double` or `Float` range: the AST path tests `v >= lo and v <= hi`, which is false for a NaN, so each
+/// comparison is built from the ordered `cgt`, `clt` and `ceq` (all false for a NaN) and a NaN falls to `bad`.  `isFloat`: the value
+/// and the bounds are binary32.
+func emitFloatRangeBounds(
+  c: in LCtx,
+  slot: in Int,
+  isFloat: in Bool,
+  loF: in Option[Double],
+  hiF: in Option[Double],
+  inclusive: in Bool,
+  bad: in Int,
+): Unit {
+  match loF {
+    case Some(l) -> {
+      val lowOk = freshLabel(c)
+      emit(c, MLdloc(slot = slot))
+      emit(c, if isFloat { MLdcR4(v = l) } else { MLdcR8(v = l) })
+      emit(c, MCgt)
+      emit(c, MBrTrue(label = lowOk))
+      emit(c, MLdloc(slot = slot))
+      emit(c, if isFloat { MLdcR4(v = l) } else { MLdcR8(v = l) })
+      emit(c, MCeq)
+      emit(c, MBrFalse(label = bad))
+      emit(c, MLabel(id = lowOk))
+    }
+    case None -> ()
+  }
+  match hiF {
+    case Some(h) -> {
+      emit(c, MLdloc(slot = slot))
+      emit(c, if isFloat { MLdcR4(v = h) } else { MLdcR8(v = h) })
+      emit(c, MClt)
+      if inclusive {
+        val highOk = freshLabel(c)
+        emit(c, MBrTrue(label = highOk))
+        emit(c, MLdloc(slot = slot))
+        emit(c, if isFloat { MLdcR4(v = h) } else { MLdcR8(v = h) })
+        emit(c, MCeq)
+        emit(c, MBrFalse(label = bad))
+        emit(c, MLabel(id = highOk))
+      } else {
+        emit(c, MBrFalse(label = bad))
+      }
+    }
+    case None -> ()
+  }
+}
+
+/// `Double range 0.0 ..= 1.0`: the type's text in a range-violation message.  The bounds are the folded values (a `Float` bound is the
+/// binary32 value's text), so a bound written other than as `toString` of its value prints differently from the AST path (D1327).
+func floatRangeTypeText(
+  c: in LCtx, u: in Ty, loF: in Option[Double], hiF: in Option[Double], inclusive: in Bool
+): String {
+  val loText = match loF { case Some(l) -> floatBoundText(l) + " "; case None -> "" }
+  val op = if inclusive { "..=" } else { ".." }
+  val hiText = match hiF { case Some(h) -> " " + floatBoundText(h); case None -> "" }
+  showTy(c, u) + " range " + loText + op + hiText
+}
+
+/// A floating bound as the source writes a plain one: an integral value keeps its `.0` (`toString` on this target prints `1`).
+func floatBoundText(v: in Double): String {
+  val t = toString(v)
+  if Str.contains(t, ".") or Str.contains(t, "E") or Str.contains(t, "e") or Str.contains(t, "N") or Str.contains(t, "I") {
+    t
+  } else {
+    t + ".0"
   }
 }
 
