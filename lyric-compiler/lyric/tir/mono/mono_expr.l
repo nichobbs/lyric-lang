@@ -736,6 +736,43 @@ func paramDefaultAt(c: in MCtx, s: in Subst, e: in TExpr): Option[TExpr] {
   }
 }
 
+/// The `N` zero elements of the `array[N, T]` `t` when the policy expands them (`MCtx.expandArrayZeros`): `T` a record or a distinct
+/// type whose zero `zeroExpr` writes as ordinary nodes, and `N` small enough to write out.  None leaves the zero value
+/// as it is.
+func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
+  if not c.expandArrayZeros {
+    return None
+  }
+  match t {
+    case TArray(len, el) -> match len {
+      case ALKnown(n) -> {
+        if n <= 0 or n > 256 {
+          return None
+        }
+        val elemOk = match el {
+          case TNamed(_, _) -> true
+          case _ -> false
+        }
+        if not elemOk {
+          return None
+        }
+        val elems: List[TExpr] = newList()
+        var i = 0
+        while i < n {
+          match zeroExpr(c, el, sp, 0) {
+            case Some(z) -> elems.add(z)
+            case None -> return None
+          }
+          i = i + 1
+        }
+        Some(value = elems)
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
 func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
   match paramDefaultAt(c, s, e) {
     case Some(z) -> return z
@@ -780,7 +817,13 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       XCopy(base = mExpr(c, s, base), updates = us)
     }
     case XArrayCopy(inner) -> XArrayCopy(inner = mExpr(c, s, inner))
-    case XZeroValue(ty) -> XZeroValue(ty = mTy(c, s, ty))
+    case XZeroValue(ty) -> {
+      val zt = mTy(c, s, ty)
+      match expandedArrayZero(c, zt, e.span) {
+        case Some(elems) -> XListLit(elems = elems)
+        case None -> XZeroValue(ty = zt)
+      }
+    }
     case XIndex(recv, idx, how) -> XIndex(
       recv = mExpr(c, s, recv),
       idx = mExpr(c, s, idx),
