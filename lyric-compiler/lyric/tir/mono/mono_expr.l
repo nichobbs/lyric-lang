@@ -771,6 +771,7 @@ func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
   expandedArrayZeroAt(c, t, sp, maxExpandedArrayNodes())
 }
 
+/// `budget` is the number of elements still allowed: a nested array gives each of its `n` rows `budget / n`, so the whole stays within `maxExpandedArrayNodes`.
 func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, budget: in Int): Option[List[TExpr]] {
   match t {
     case TArray(len, el) -> match len {
