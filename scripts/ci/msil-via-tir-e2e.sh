@@ -400,6 +400,8 @@ check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
 # `toString` of a host value type: a `DateTime` in the ISO round-trip form (D1363).
 check_fixture host_tostring "2 of 2" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\nexit 0\n'
+# Compound assignment to a field of a generic record: a read of the closed field, the operator, a store (D1364).
+check_fixture generic_field_compound "4 of 4" '2\n15\nhi!\nexit 0\n'
 # A slice of a host class (`Task[]`, `Assembly[]`): a local, a `toArray()` result, a host call's parameter and result, `length` and a `for` (D1342).
 check_fixture host_slices "7 of 7" '0\ntrue\n2\n0\n2\nexit 0\n'
 # A slice of `System.Object` is a genuine `object[]` at a host call, as a literal and as a parameter: `MethodBase.Invoke` through a stub and through a member call (D1353).
