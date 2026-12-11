@@ -1716,3 +1716,79 @@ test "a member with type parameters of its own gets an instance at closed argume
   }
   assertEqualInt(plainInst, 0, "the JVM policy keeps the member erased: " + joinStrings(fnKeys(plain), "; "))
 }
+
+func entryFor(l: in List[PackageFnList], pkg: in String, frag: in String): Option[FnListEntry] {
+  for p in l {
+    if p.pkg == pkg {
+      for e in p.fns {
+        if e.key.contains(frag) {
+          return Some(value = e)
+        }
+      }
+    }
+  }
+  None
+}
+
+func isTopLevel(k: in FnOwnerKind): Bool {
+  match k {
+    case FokTopLevel -> true
+    case _ -> false
+  }
+}
+
+func isTypeMember(k: in FnOwnerKind): Bool {
+  match k {
+    case FokTypeMember(_) -> true
+    case _ -> false
+  }
+}
+
+test "the function list holds a package's functions with their owner and hidden flags, instances after them (D1304 stage 3)" {
+  val m = monoOfWith(
+    "package App\nref record Box[T] {\n  var v: T\n  func get(self: in Box[T]): T {\n    self.v\n  }\n}\nfunc ident[T](x: T): T = x\nfunc helper(x: Int): Int = x\nfunc main(): Int {\n  ident(helper(1))\n}\n",
+    true
+  )
+  val l = pipeFunctionList(m.interner, m.r)
+  match entryFor(l, "App", "::helper(") {
+    case Some(e) -> {
+      assertTrue(e.hidden, "a non-pub top-level function is a hidden export")
+      assertTrue(isTopLevel(e.ownerKind), "helper is top level")
+      assertFalse(e.isInstance, "helper is not an instance")
+    }
+    case None -> assertTrue(false, "helper is listed")
+  }
+  match entryFor(l, "App", "::main(") {
+    case Some(e) -> assertFalse(e.hidden, "main is not a hidden export")
+    case None -> assertTrue(false, "main is listed")
+  }
+  match entryFor(l, "App", "::Box::get(") {
+    case Some(e) -> {
+      assertTrue(isTypeMember(e.ownerKind), "a record's method is a type member")
+      assertEqualInt(e.ownerParamCount, 1, "the member's owner parameter count")
+      assertFalse(e.hidden, "a member is never a hidden export")
+    }
+    case None -> assertTrue(false, "Box.get is listed")
+  }
+  var instances = 0
+  var lastOwnIndex = -1
+  var firstInstanceIndex = -1
+  var idx = 0
+  for p in l {
+    if p.pkg == "App" {
+      for e in p.fns {
+        if e.isInstance {
+          instances = instances + 1
+          if firstInstanceIndex < 0 {
+            firstInstanceIndex = idx
+          }
+        } else {
+          lastOwnIndex = idx
+        }
+        idx = idx + 1
+      }
+    }
+  }
+  assertEqualInt(instances, 1, "one instance, ident at Int")
+  assertTrue(firstInstanceIndex > lastOwnIndex, "instances follow the package's own functions")
+}
