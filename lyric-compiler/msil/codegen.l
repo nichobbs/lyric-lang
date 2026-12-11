@@ -31351,10 +31351,84 @@ func externParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t
         case None -> TirLower.msilTyOf(env, t)
       }
     } else {
-      TirLower.msilTyOf(env, t)
+      externGenericParamTyOfTirMsil(cctx, env, t)
     }
     case _ -> TirLower.msilTyOf(env, t)
   }
+}
+
+/// A bracket-suffixed extern alias the checker keeps with its arguments (`List<SslApplicationProtocol>`, `IEnumerable<string>`):
+/// where the lowering erases it to `object`, the closed `GENERICINST` the AST lowering gives (D1105, #6029); every other type as `msilTyOf`.
+func externGenericParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+  val plain = TirLower.msilTyOf(env, t)
+  val erased = match plain { case Some(MObject) -> true; case Some(MConcreteList(_)) -> true; case _ -> false }
+  if not erased {
+    return plain
+  }
+  match hostBracketFqn(t) {
+    case Some(fqn) -> {
+      if not declaresBracketAliasMsil(cctx, fqn) {
+        return plain
+      }
+      match bracketGenericInstOfFqnMsil(cctx, fqn) {
+        case Some(g) -> Some(value = g)
+        case None -> plain
+      }
+    }
+    case None -> plain
+  }
+}
+
+/// The bracket-suffixed CLR name of `t` (`System.Collections.Generic.List`1[System.Net.Security.SslApplicationProtocol]`): an extern
+/// type's name with its arguments, a primitive as its BCL type; `None` for any other argument.
+func hostBracketFqn(t: in Ty): Option[String] {
+  match t {
+    case TExtern(host) -> {
+      if host.args.count == 0 {
+        return Some(value = host.name)
+      }
+      // The checker's host name has no arity suffix (`List`, not `List`1`): the CLR name does.
+      val head = if String.contains(host.name, "`") { host.name } else { host.name + "`" + toString(host.args.count) }
+      var acc = head + "["
+      var i = 0
+      while i < host.args.count {
+        match hostBracketFqn(host.args[i]) {
+          case Some(a) -> {
+            if i > 0 {
+              acc = acc + ","
+            }
+            acc = acc + a
+          }
+          case None -> return None
+        }
+        i = i + 1
+      }
+      Some(value = acc + "]")
+    }
+    case TPrim(k) -> match k {
+      case TPString -> Some(value = "System.String")
+      case TPInt -> Some(value = "System.Int32")
+      case TPLong -> Some(value = "System.Int64")
+      case TPBool -> Some(value = "System.Boolean")
+      case TPDouble -> Some(value = "System.Double")
+      case TPChar -> Some(value = "System.Char")
+      case TPByte -> Some(value = "System.Byte")
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether an `extern type` of the program declares exactly the bracket-suffixed CLR name `fqn`: a bracket-suffixed alias, as opposed to
+/// an application of a generic extern type (`AsyncLocal[T]` at `CancellationToken`), which the AST lowering keeps `object`.
+func declaresBracketAliasMsil(cctx: in CodegenCtx, fqn: in String): Bool {
+  for k in mapKeys(cctx.externTypeNames) {
+    match mapGet(cctx.externTypeNames, k) {
+      case Some(v) -> if v == fqn { return true }
+      case None -> ()
+    }
+  }
+  false
 }
 
 /// The MSIL type of an `@externTarget` result of TIR type `t`: a `ValueTask<T>` alias as `resolveValueTaskGenericMsilType`
@@ -31514,6 +31588,41 @@ func externStubsAgree(a: in ExternStub, b: in ExternStub): Bool {
     a.ffiRetTy == b.ffiRetTy
 }
 
+/// The first part in which two stubs differ, named with both values: what the census prints for a stub that stays on the AST path.
+func externStubDiff(tirStub: in ExternStub, astStub: in ExternStub): String {
+  if tirStub.defParamTys != astStub.defParamTys {
+    return "the header parameter types " + joinMsilTypeKeys(tirStub.defParamTys) + " against " +
+      joinMsilTypeKeys(astStub.defParamTys)
+  }
+  if tirStub.paramTypes != astStub.paramTypes {
+    return "the call parameter types " + joinMsilTypeKeys(tirStub.paramTypes) + " against " +
+      joinMsilTypeKeys(astStub.paramTypes)
+  }
+  if tirStub.retTy != astStub.retTy {
+    return "the result type " + msilTypeKey(tirStub.retTy) + " against " + msilTypeKey(astStub.retTy)
+  }
+  if tirStub.ffiRetTy != astStub.ffiRetTy {
+    return "the member's result type " + msilTypeKey(tirStub.ffiRetTy) + " against " + msilTypeKey(astStub.ffiRetTy)
+  }
+  if tirStub.byref != astStub.byref {
+    return "the by-reference flags"
+  }
+  "the target, hint or async flag"
+}
+
+func joinMsilTypeKeys(ts: in List[MsilType]): String {
+  var acc = "("
+  var first = true
+  for t in ts {
+    if not first {
+      acc = acc + ", "
+    }
+    first = false
+    acc = acc + msilTypeKey(t)
+  }
+  acc + ")"
+}
+
 /// The stub to emit for `decl`: with the TIR lowering requested, the one read from the function's `TFnDecl` when it agrees
 /// with `astStub`, the AST front half's (counted with its reason) otherwise.  Counts the function in its unit's census.
 func externStubViaTirMsil(
@@ -31540,7 +31649,11 @@ func externStubViaTirMsil(
             TirLower.tirCountStubLowered(unit, decl.name)
             tirStub
           } else {
-            TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub whose TIR types differ from the AST lowering's")
+            TirLower.tirNoteStubFallback(
+              unit,
+              decl.name,
+              "an extern stub whose TIR types differ from the AST lowering's: " + externStubDiff(tirStub, astStub)
+            )
             astStub
           }
         }
