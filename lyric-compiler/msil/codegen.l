@@ -37754,6 +37754,13 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   if String.startsWith(clrFqn, "Lyric.") {
     return None
   }
+  match valueTaskTypeOfFqnMsil(cctx, clrFqn) {
+    case Some(vt) -> {
+      cctx.tirHostTypes.add(clrFqn, vt)
+      return Some(value = vt)
+    }
+    case None -> ()
+  }
   if String.contains(clrFqn, "[") {
     cctx.tirHostTypes.add(clrFqn, MObject)
     return Some(value = MObject)
@@ -37910,6 +37917,40 @@ func wireMemberMsil(cctx: in CodegenCtx, key: in String): Option[TirLower.TirCal
   val ps = match mapGet(cctx.funcParamTypes, key) { case Some(p) -> p; case None -> return None }
   val rt = match mapGet(cctx.funcRetTypes, key) { case Some(r) -> r; case None -> return None }
   Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+}
+
+/// The `.ctor(object, native int)` token of a typed host delegate a lambda passed to an extern stub is built as (D1353): a closed `Action`/`Func`
+/// over real types or a named delegate, as the AST lowering builds it; 0 for a type that is none.
+func delegateCtorTokMsil(cctx: in CodegenCtx, t: in MsilType): Int {
+  match t {
+    case MClass(n) -> if n == "System.Action" { cctx.tokActionCtor } else { 0 }
+    case MGenericInst(_, h, targs) -> typedGenericDelegateCtorTokMsil(cctx, t, h, targs)
+    case MClassRef(_, _) -> buildNamedDelegateCtorTok(cctx, t)
+    case _ -> 0
+  }
+}
+
+func typedGenericDelegateCtorTokMsil(
+  cctx: in CodegenCtx, t: in MsilType, head: in String, targs: in List[MsilType]
+): Int {
+  if head.startsWith("System.Action`") {
+    buildActionNTypedCtorTok(cctx, targs.count, targs)
+  } else if head.startsWith("System.Func`") and targs.count > 0 {
+    val n = targs.count - 1
+    val ps: List[MsilType] = newList()
+    var i = 0
+    while i < n {
+      ps.add(targs[i])
+      i = i + 1
+    }
+    buildFuncNTypedCtorTok(cctx, n, ps, targs[n])
+  } else {
+    buildNamedDelegateCtorTok(cctx, t)
+  }
+}
+
+func delegateCtorResolverMsil(cctx: in CodegenCtx): (MsilType) -> Int {
+  { t: MsilType -> delegateCtorTokMsil(cctx, t) }
 }
 
 /// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
@@ -38822,6 +38863,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         closures = cctx.tirClosures,
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
+        delegateCtor = delegateCtorResolverMsil(cctx),
         distinct = distinctResolverMsil(cctx),
         wireMember = wireMemberResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
