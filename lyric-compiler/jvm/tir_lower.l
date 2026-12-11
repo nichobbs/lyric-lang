@@ -1831,7 +1831,8 @@ func adaptTo(c: in LCtx, from: in JvmType, to: in JvmType, what: in String): Uni
     }
     // A slice of a primitive is an `Object[]` of boxed elements (D991, D1024), and a host `byte[]` / `int[]` is the typed array: the
     // slice crossing into a host signature is copied into one, and a typed array coming back is boxed into a slice.
-    case (JArray(JRef(cls)), JArray(el)) -> if cls == "java/lang/Object" and isPrimArrayElem(el) {
+    // A host class's array (`Callback[]`) is wanted from a slice of its elements the same way: a copy through the element class's cast.
+    case (JArray(JRef(cls)), JArray(el)) -> if cls == "java/lang/Object" and (isPrimArrayElem(el) or isClassElem(el)) {
       emitUnboxHostArray(c, el)
       return
     }
@@ -3898,6 +3899,14 @@ func emitBoxHostArray(c: in LCtx, el: in JvmType): Unit {
 
 /// A slice (an `Object[]`) on the stack as the host array `el[]` a host method takes: a copy, so a host that writes into the
 /// array does not change the slice (the AST lowering's marshalling copies too).  An `Object[]` parameter takes the slice as it is.
+/// A reference element that is a class other than `Object` (the element of a host `Callback[]`).
+func isClassElem(el: in JvmType): Bool {
+  match el {
+    case JRef(cls) -> cls != "java/lang/Object"
+    case _ -> false
+  }
+}
+
 func emitUnboxHostArray(c: in LCtx, el: in JvmType): Unit {
   val ub = unboxOf(el)
   var refCls = ""
@@ -11229,10 +11238,20 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
     case TsReturn(v) -> {
       match v {
         case Some(x) -> {
-          requireSameTy(c, x.ty, c.retTirTy, "a return value")
+          // A value that never completes (a `match` whose every arm returns) leaves nothing to return.
+          val diverges = match x.ty { case TNever -> true; case _ -> false }
+          if not diverges {
+            requireSameTy(c, x.ty, c.retTirTy, "a return value")
+          }
           lowerExpr(c, x)
-          returnThroughFins(c, x.ty)
-          emitResult(c, hasValue(x.ty), x.ty)
+          if diverges {
+            if c.failures.count == 0 and not endsInJump(c) {
+              emitUnreachable(c)
+            }
+          } else {
+            returnThroughFins(c, x.ty)
+            emitResult(c, hasValue(x.ty), x.ty)
+          }
         }
         case None -> {
           replayFins(c, 0)
