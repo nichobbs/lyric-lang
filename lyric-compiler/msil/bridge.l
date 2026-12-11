@@ -293,7 +293,8 @@ func msilBundleTir(
 }
 
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
-/// finds a declaration by); instances are not listed.
+/// finds a declaration by); instances are not listed.  Two functions of one name and arity cannot share a package (T0001 reports
+/// the second as a duplicate; overloads differ in arity), so a key names one function.
 func hiddenFunctionsOf(interner: in DefPathInterner, lists: in List[PackageFnList], pkg: in String): Map[String, Bool] {
   val res: Map[String, Bool] = newMap()
   for pl in lists {
