@@ -37953,6 +37953,11 @@ func delegateCtorResolverMsil(cctx: in CodegenCtx): (MsilType) -> Int {
   { t: MsilType -> delegateCtorTokMsil(cctx, t) }
 }
 
+/// `lowerBuiltinMonadAccessorMsil` as a function value for the TIR lowering (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func monadAccessorResolverMsil(cctx: in CodegenCtx): (List[MInsn], MsilType, String) -> Option[MsilType] {
+  { insns: List[MInsn], recv: MsilType, member: String -> lowerBuiltinMonadAccessorMsil(cctx, insns, recv, member) }
+}
+
 /// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
 func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[HostCallPlan] {
   { q: HostCallQuery -> hostCallPlanMsil(cctx, q) }
@@ -38753,6 +38758,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           objGetType = cctx.tokObjGetType,
           typeGetName = cctx.tokTypeGetName,
           objToString = cctx.tokObjToString,
+          objGetHashCode = cctx.tokObjGetHashCode,
           boxInt = boxTypeRef(cctx, MInt),
           boxLong = boxTypeRef(cctx, MLong),
           boxChar = boxTypeRef(cctx, MChar),
@@ -38864,6 +38870,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
         delegateCtor = delegateCtorResolverMsil(cctx),
+        monadAccessor = monadAccessorResolverMsil(cctx),
         distinct = distinctResolverMsil(cctx),
         wireMember = wireMemberResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,

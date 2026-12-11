@@ -59,6 +59,8 @@ pub record TirTokens {
   objGetType: Int
   typeGetName: Int
   objToString: Int
+  /// `Object.GetHashCode()`: the `hashCode` builtin of a value (boxed when it is a scalar).
+  objGetHashCode: Int
   boxInt: Int
   boxLong: Int
   boxChar: Int
@@ -241,6 +243,9 @@ pub record TirLowerEnv {
   /// The `.ctor(object, native int)` token of a typed host delegate (a closed `Func`/`Action` or a named delegate) as the AST lowering builds it
   /// for a lambda passed to an extern stub (D122, D1353); 0 for a type that is no delegate.
   delegateCtor: (MsilType) -> Int = { t: MsilType -> 0 }
+  /// The read of the case a `Result` or `Option` receiver on the stack must be (`.value`, `.error`) as the code generator lowers it for the AST path: appends the
+  /// instructions to the list and answers the type left on the stack, `None` for a receiver or member it does not know (D1355).
+  monadAccessor: (List[MInsn], MsilType, String) -> Option[MsilType] = { ins: List[MInsn], t: MsilType, m: String -> None }
   /// The task operations of the code generator (D1090); `None` leaves `await` outside a state machine and `spawn` on the AST path.
   tasks: Option[TirTaskEnv] = None
   /// The tokens of a `for` over an async generator (a record of one closure, built by a function for the stage-0 seed, #9682).
@@ -1042,14 +1047,22 @@ func varNamesOf(body: in TExpr): Map[Int, String] {
 /// result and every assignment to a refined variable or field with asserts its contract elaborator inserts, which the typed IR (built
 /// before the elaboration) does not carry.  A refined `val` initializer, an argument, an element or a field at construction is a
 /// `CvRangeCheck` node and is lowered (D1254).
-func refinedHazard(fn: in TFnDecl): Option[String] {
-  match fn.ret {
-    case TRefined(_, _, _, _, _, _) -> return Some(value = "a refined result")
-    case _ -> ()
+func refinedHazard(fn: in TFnDecl, checksEntryAndResult: in Bool = false): Option[String] {
+  if not checksEntryAndResult {
+    match fn.ret {
+      case TRefined(_, _, _, _, _, _) -> return Some(value = "a refined result")
+      case _ -> ()
+    }
   }
   for p in fn.params {
     match p.local.ty {
-      case TRefined(_, _, _, _, _, _) -> return Some(value = "a refined parameter")
+      case TRefined(_, _, _, _, _, _) -> {
+        // The plain lowering checks an `in` parameter on entry (`emitParamRangeGuards`); an `out` or `inout` one is checked as it leaves too.
+        val isIn = match p.mode { case TMIn -> true; case _ -> false }
+        if not (checksEntryAndResult and isIn) {
+          return Some(value = "a refined parameter")
+        }
+      }
       case _ -> ()
     }
   }
@@ -1779,6 +1792,8 @@ pub func msilOfTy(t: in Ty): Option[MsilType] {
       case TPBool -> Some(value = MBool)
       case TPInt -> Some(value = MInt)
       case TPLong -> Some(value = MLong)
+      // `Nat` is an `int64` whose invariant (non-negative) the AST lowering checks at the conversions that make one, not at the operators (D1355).
+      case TPNat -> Some(value = MLong)
       // `UInt` and `ULong` erase to the signed slots, as the AST lowering has them (#6756); the unsigned operations are chosen
       // from the TIR type.
       case TPUInt -> Some(value = MInt)
@@ -1828,6 +1843,8 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
       case TPChar -> Some(value = k)
       case TPString -> Some(value = k)
       case TPByte -> Some(value = k)
+      // A `Nat` is operated on as the `Long` it is held as.
+      case TPNat -> Some(value = TPLong)
       case _ -> {
         fail(c, what + " on " + renderTy(t))
         None
@@ -1847,6 +1864,37 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
       fail(c, what + " on " + showTy(c, t))
       None
     }
+  }
+}
+
+/// `requireSameTy` for a value flowing into a range type: a literal of the underlying type is as good as the range type, the checker having checked it
+/// against the range (T0015) and the builder written no check node for it.
+func requireSameTyOrLiteral(c: in LCtx, x: in TExpr, expected: in Ty, what: in String): Unit {
+  match x.kind {
+    case XLit(_) -> match expected {
+      case TRefined(u, _, _, _, _, _) -> if tyEq(x.ty, u) { return }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
+  requireSameTy(c, x.ty, expected, what)
+}
+
+/// An argument of a call.  A range check the builder wrote around it that names no subject (the checker records none for a plain call argument) is not
+/// emitted: the callee checks the parameter on entry (`emitParamRangeGuards`), which is the only check the AST lowering's caller has.
+func lowerCallArg(c: in LCtx, v: in TExpr, ai: in Int): Unit {
+  match v.kind {
+    case XConvert(k, inner) -> match k {
+      case CvRangeCheck -> {
+        val sp = if c.env.rangeSubjects.containsKey(spanKey(v.span)) { v.span } else { inner.span }
+        match rangeSubjectOf(c, sp) {
+          case Some(_) -> lowerExprAhead(c, v, ai)
+          case None -> lowerExprAhead(c, inner, ai)
+        }
+      }
+      case _ -> lowerExprAhead(c, v, ai)
+    }
+    case _ -> lowerExprAhead(c, v, ai)
   }
 }
 
@@ -2935,13 +2983,13 @@ func bitwiseBuiltin(name: in String): Option[MInsn] {
 }
 
 func convBuiltin(name: in String): Option[MInsn] {
-  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" or name == "Char.toLong" {
+  if name == "Int.toLong" or name == "Double.toLong" or name == "Float.toLong" or name == "Byte.toLong" or name == "Char.toLong" or name == "Nat.toLong" {
     Some(value = MConvI8)
-  } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" or name == "Byte.toDouble" or name == "Char.toDouble" {
+  } else if name == "Int.toDouble" or name == "Long.toDouble" or name == "Float.toDouble" or name == "Byte.toDouble" or name == "Char.toDouble" or name == "Nat.toDouble" {
     Some(value = MConvR8)
-  } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" or name == "Byte.toFloat" {
+  } else if name == "Int.toFloat" or name == "Long.toFloat" or name == "Double.toFloat" or name == "Byte.toFloat" or name == "Char.toFloat" or name == "Nat.toFloat" {
     Some(value = MConvR4)
-  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" or name == "Char.toInt" {
+  } else if name == "Long.toInt" or name == "Double.toInt" or name == "Float.toInt" or name == "Char.toInt" or name == "Nat.toInt" {
     Some(value = MConvI4)
   } else if name == "Int.toByte" or name == "Long.toByte" or name == "Char.toByte" {
     // Wraps modulo 256, as the AST lowering's `conv.u1` does.
@@ -3215,6 +3263,49 @@ func lowerSetBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TE
   false
 }
 
+/// `.toNat()` on a numeric receiver, as the AST lowering does it (`emitCheckedToNatMsil`): a `Byte` or `Char` widens; an `Int` or `Long` must be
+/// non-negative and a `Double` (a `Float` is widened first) greater than `-1.0` (it is truncated toward zero, NaN failing), else the program throws
+/// `OverflowException`.  The receiver is on the stack.
+func lowerToNat(c: in LCtx, recv: in String): Unit {
+  if recv == "Byte" or recv == "Char" {
+    emit(c, MConvI8)
+    return
+  }
+  if c.env.tokens.overflowCtor == 0 or not (recv == "Int" or recv == "Long" or recv == "Double" or recv == "Float") {
+    fail(c, "the builtin " + recv + ".toNat")
+    return
+  }
+  val msg = c.env.internString(toNatRangeMessage())
+  val ok = freshLabel(c)
+  val bad = freshLabel(c)
+  if recv == "Float" {
+    emit(c, MConvR8)
+  }
+  emit(c, MDup)
+  if recv == "Double" or recv == "Float" {
+    emit(c, MLdcR8(v = 0.0 - 1.0))
+    emit(c, MCgt)
+    emit(c, MBrFalse(label = bad))
+  } else if recv == "Long" {
+    emit(c, MLdcI8(v = 0i64))
+    emit(c, MClt)
+    emit(c, MBrTrue(label = bad))
+  } else {
+    emit(c, MLdcI4(v = 0))
+    emit(c, MClt)
+    emit(c, MBrTrue(label = bad))
+  }
+  emit(c, MBr(label = ok))
+  emit(c, MLabel(id = bad))
+  emit(c, MLdStr(token = msg))
+  emit(c, MNewobj(ctorToken = c.env.tokens.overflowCtor))
+  emit(c, MThrow)
+  emit(c, MLabel(id = ok))
+  if recv != "Long" {
+    emit(c, MConvI8)
+  }
+}
+
 /// `.toChar()` on a numeric receiver, as the AST lowering does it (`emitCheckedToCharMsil`): a `Byte` or `Char` is always a valid
 /// BMP scalar; an `Int`, `Long` or `Double` (a `Float` is widened to a `Double` first) is range-checked (a `Double` truncated toward
 /// zero, NaN failing) and then surrogate-checked, throwing `OverflowException`.  The receiver is on the stack.
@@ -3332,8 +3423,37 @@ func lowerWrappingBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bo
   true
 }
 
+func lowerMonadAccessor(c: in LCtx, resTy: in Ty, name: in String, recv: in TExpr): Unit {
+  val member = match Str.indexOf(name, ".") { case Some(i) -> Str.substring(name, i + 1); case None -> name }
+  val rt = match msilTyOf(c.env, recv.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "the builtin " + name + " of " + showTy(c, recv.ty))
+      return
+    }
+  }
+  val want = match msilTyOf(c.env, resTy) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "the builtin " + name + " with a result of type " + showTy(c, resTy))
+      return
+    }
+  }
+  lowerExpr(c, recv)
+  if isDead(c) {
+    return
+  }
+  match c.env.monadAccessor(c.insns, rt, member) {
+    case Some(got) -> if got != want {
+      fail(c, "the builtin " + name + " whose payload " + msilTypeKey(got) + " is not the node's " + msilTypeKey(want))
+    }
+    case None -> fail(c, "the builtin " + name + " on " + msilTypeKey(rt))
+  }
+}
+
 func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr]): Unit {
-  if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) or lowerSliceBuiltin(c, name, vals) {
+  if lowerListBuiltin(c, name, vals) or lowerMapBuiltin(c, name, vals) or lowerSliceBuiltin(c, name, vals) or
+    lowerSliceListBuiltin(c, name, vals) {
     return
   }
   if lowerWrappingBuiltin(c, name, vals) or lowerSetBuiltin(c, resTy, name, vals) {
@@ -3381,6 +3501,11 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     lowerExpr(c, vals[0])
     lowerExprAhead(c, vals[1], 1)
     emit(c, MCallvirt(methodToken = c.env.tokens.stringGetChars))
+    return
+  }
+  if vals.count == 1 and Str.endsWith(name, ".toNat") {
+    lowerExpr(c, vals[0])
+    lowerToNat(c, Str.substring(name, 0, name.length - 6))
     return
   }
   if vals.count == 1 and Str.endsWith(name, ".toChar") {
@@ -3747,6 +3872,25 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     lowerExpr(c, vals[0])
     emit(c, MConvI4)
     emit(c, MConvU1)
+    return
+  }
+  // `r.value` and `r.error` of a `Result` and `o.value` of an `Option`: the receiver cast to the case it must be and the payload read (a receiver of the other
+  // case is an `InvalidCastException`, as on the AST path, where the contract guards the access with `isOk` or `isSome`).
+  if (name == "Result.value" or name == "Result.error" or name == "Option.value") and vals.count == 1 {
+    lowerMonadAccessor(c, resTy, name, vals[0])
+    return
+  }
+  // `hashCode(x)`: `Object.GetHashCode()` of the value, boxed when it is a scalar.
+  if name == "hashCode" and vals.count == 1 {
+    match msilTyOf(c.env, vals[0].ty) {
+      case Some(MVoid) -> fail(c, "the builtin hashCode of a Unit")
+      case Some(mt) -> {
+        lowerExpr(c, vals[0])
+        emitBoxForErased(c, mt)
+        emit(c, MCallvirt(methodToken = c.env.tokens.objGetHashCode))
+      }
+      case None -> fail(c, "the builtin hashCode of " + showTy(c, vals[0].ty))
+    }
     return
   }
   if name == "String.contains" and vals.count == 2 and isStringTy(vals[0].ty) and isStringTy(vals[1].ty) {
@@ -4116,7 +4260,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
               // A lambda for a parameter the host types as a delegate is built as that delegate (D1353).
               lowerTypedDelegateArg(c, v, ai, cl.params[ai - skip])
             } else {
-              lowerExprAhead(c, v, ai)
+              lowerCallArg(c, v, ai)
               if ai >= skip {
                 match msilTyOf(c.env, v.ty) {
                   case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
@@ -5579,13 +5723,10 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   lowerRangeCheckAs(c, e, inner, None)
 }
 
-/// `inner` checked against the inline `Int` range type of `e`: the value stays as it is when it lies in the range, else the program
-/// panics with `RangeViolated: <subject> must be in <range>`, the AST path's text.  The subject is the one the statement gives
-/// (`known`) or the checker recorded for the value's span; a check with neither stays on the AST path, as does a refined `Long` or
-/// `Double` (its bounds are not recorded on the node).  A literal in range needs no check (out of range it is T0015).
-/// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
-func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
-  match e.ty {
+/// The guard of an inline range type: the value in local `slot` (of the type `refinedTy`'s underlying `Int`, `Long`, `Double` or `Float`) lies in the
+/// range, else the program panics with `RangeViolated: <subject> must be in <range>`, the AST path's text.
+func emitRangeGuardOnSlot(c: in LCtx, slot: in Int, refinedTy: in Ty, subject: in String): Unit {
+  match refinedTy {
     case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
       val kind = match u { case TPrim(k) -> k; case _ -> { fail(c, "a range check on " + showTy(c, u)); return } }
       val isFloating = match kind { case TPDouble -> true; case TPFloat -> true; case _ -> false }
@@ -5596,34 +5737,6 @@ func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Optio
         fail(c, "a range check on " + showTy(c, u))
         return
       }
-      match inner.kind {
-        case XLit(TLInt(v)) -> if isInt or isLong {
-          val aboveLo = match lo { case Some(l) -> v >= l; case None -> true }
-          val belowHi = match hi { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
-          if aboveLo and belowHi {
-            lowerExpr(c, inner)
-            return
-          }
-        }
-        case _ -> ()
-      }
-      val subject = match known {
-        case Some(s) -> s
-        case None -> {
-          val sp = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
-          match rangeSubjectOf(c, sp) {
-            case Some(s) -> s
-            case None -> {
-              fail(c, "a range check at a position whose subject the checker does not record")
-              return
-            }
-          }
-        }
-      }
-      lowerExpr(c, inner)
-      val slotTy = if isFloating { if isFloat32 { MFloat } else { MDouble } } else if isLong { MLong } else { MInt }
-      val slot = newLocal(c, slotTy)
-      emit(c, MStloc(slot = slot))
       val bad = freshLabel(c)
       val ok = freshLabel(c)
       if isFloating {
@@ -5662,6 +5775,69 @@ func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Optio
       }
       emitPanicMessage(c, "RangeViolated: " + subject + " must be in " + rangeText)
       emit(c, MLabel(id = ok))
+    }
+    case _ -> fail(c, "a range check to " + showTy(c, refinedTy))
+  }
+}
+
+/// `inner` checked against the inline `Int` range type of `e`: the value stays as it is when it lies in the range, else the program
+/// panics with `RangeViolated: <subject> must be in <range>`, the AST path's text.  The subject is the one the statement gives
+/// (`known`) or the checker recorded for the value's span; a check with neither stays on the AST path, as does a refined `Long` or
+/// `Double` (its bounds are not recorded on the node).  A literal in range needs no check (out of range it is T0015).
+/// A refined `Int`'s bounds are `Int` literals, so the `toInt` conversions below do not truncate.
+func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Option[String]): Unit {
+  match e.ty {
+    case TRefined(u, lo, hi, inclusive, loF, hiF) -> {
+      val kind = match u { case TPrim(k) -> k; case _ -> { fail(c, "a range check on " + showTy(c, u)); return } }
+      val isFloating = match kind { case TPDouble -> true; case TPFloat -> true; case _ -> false }
+      val isLong = match kind { case TPLong -> true; case _ -> false }
+      val isFloat32 = match kind { case TPFloat -> true; case _ -> false }
+      val isInt = match kind { case TPInt -> true; case _ -> false }
+      if not (isFloating or isLong or isInt) {
+        fail(c, "a range check on " + showTy(c, u))
+        return
+      }
+      match inner.kind {
+        case XLit(TLInt(v)) -> if isInt or isLong {
+          val aboveLo = match lo { case Some(l) -> v >= l; case None -> true }
+          val belowHi = match hi { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
+          if aboveLo and belowHi {
+            lowerExpr(c, inner)
+            return
+          }
+        }
+        // A floating literal in its range needs no check either (out of range it is T0015).
+        case XLit(TLFloat(v)) -> if isFloating {
+          val aboveLo = match loF { case Some(l) -> v >= l; case None -> true }
+          val belowHi = match hiF { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
+          if aboveLo and belowHi {
+            lowerExpr(c, inner)
+            return
+          }
+        }
+        case _ -> ()
+      }
+      val subject = match known {
+        case Some(s) -> s
+        case None -> match mapGet(c.env.rangeSubjects, resultCheckKey(c, e)) {
+          case Some(s) -> s
+          case None -> {
+            val sp = if c.env.rangeSubjects.containsKey(spanKey(e.span)) { e.span } else { inner.span }
+            match rangeSubjectOf(c, sp) {
+              case Some(s) -> s
+              case None -> {
+                fail(c, "a range check at a position whose subject the checker does not record")
+                return
+              }
+            }
+          }
+        }
+      }
+      lowerExpr(c, inner)
+      val slotTy = if isFloating { if isFloat32 { MFloat } else { MDouble } } else if isLong { MLong } else { MInt }
+      val slot = newLocal(c, slotTy)
+      emit(c, MStloc(slot = slot))
+      emitRangeGuardOnSlot(c, slot, e.ty, subject)
       emit(c, MLdloc(slot = slot))
     }
     case _ -> fail(c, "a range check to " + showTy(c, e.ty))
@@ -5824,6 +6000,11 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       case _ -> fail(c, "an unrefine of " + showTy(c, inner.ty))
     }
     case CvRangeCheck -> lowerRangeCheck(c, e, inner)
+    // A `Long` taken as a `Nat` (the argument of a `Nat`-backed `from`): checked as `.toNat()` is (D1355).
+    case CvLongToNat -> {
+      lowerExpr(c, inner)
+      lowerToNat(c, "Long")
+    }
     // A reference is its own nullable form (D1160).
     case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
       case (Some(a), Some(b)) -> if a == b {
@@ -8102,7 +8283,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       val inRegion = c.tryDepth[0] > 0
       match v {
         case Some(x) -> {
-          requireSameTy(c, x.ty, c.retTirTy, "a return value")
+          requireSameTyOrLiteral(c, x, c.retTirTy, "a return value")
           lowerExprChecked(c, x, "result")
         }
         case None -> ()
@@ -8983,6 +9164,65 @@ func emitSliceCopy(
 
 /// The slice builtins `append`, `concat` and `slice`: each makes a fresh array, so a slice value is never aliased, and
 /// `slice(start, end)` panics unless `0 <= start <= end <= length`, with the AST lowering's message.  True when `name` is one.
+/// `append` and `toList` of a slice whose elements are classes, held as the AST lowering's `List<object>` behind a `T[]`-typed signature (D1133): `append` is
+/// a fresh `List<object>` of the elements and the new one, `toList` a fresh `List<T>` of them (D1355).  `false` for any other receiver or member.
+func lowerSliceListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
+  if not Str.startsWith(name, "slice.") or vals.count == 0 {
+    return false
+  }
+  val el = match sliceListElemTy(c.env, vals[0].ty) { case Some(el) -> el; case None -> return false }
+  val m = Str.substring(name, 6)
+  val isAppend = m == "append" and vals.count == 2
+  val isToList = m == "toList" and vals.count == 1
+  if not (isAppend or isToList) {
+    return false
+  }
+  val listTy = if isAppend { MConcreteList(elemTy = MObject) } else { MConcreteList(elemTy = el) }
+  val src = newLocal(c, MObject)
+  val fresh = newLocal(c, listTy)
+  val len = newLocal(c, MInt)
+  val i = newLocal(c, MInt)
+  val head = freshLabel(c)
+  val done = freshLabel(c)
+  lowerExpr(c, vals[0])
+  emit(c, MStloc(slot = src))
+  emit(c, MLdloc(slot = src))
+  emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+  emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
+  emit(c, MStloc(slot = len))
+  emit(c, MListOp(op = LoCtor, elemTy = if isAppend { MObject } else { el }))
+  emit(c, MStloc(slot = fresh))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = i))
+  emitBackLabel(c, head)
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdloc(slot = len))
+  emit(c, MBrGe(label = done))
+  emit(c, MLdloc(slot = fresh))
+  emit(c, MLdloc(slot = src))
+  emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+  emit(c, MLdloc(slot = i))
+  emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
+  if isToList {
+    emitListSliceElem(c, el)
+  }
+  emit(c, MListOp(op = LoAdd, elemTy = if isAppend { MObject } else { el }))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = i))
+  emit(c, MBr(label = head))
+  target(c, head)
+  emit(c, MLabel(id = done))
+  if isAppend {
+    emit(c, MLdloc(slot = fresh))
+    lowerElem(c, el, vals[1], 1)
+    emit(c, MListOp(op = LoAdd, elemTy = MObject))
+  }
+  emit(c, MLdloc(slot = fresh))
+  true
+}
+
 func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
   if not Str.startsWith(name, "slice.") or vals.count == 0 {
     return false
@@ -10087,7 +10327,7 @@ func lowerTirFunctionInner(
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }
-  match refinedHazard(fn) {
+  match refinedHazard(fn, true) {
     case Some(why) -> return Err(error = TirFallback(sym = fn.sym, reason = why))
     case None -> ()
   }
@@ -10198,6 +10438,11 @@ func lowerTirFunctionInner(
     c.slotTys.add(p.local.id.id, if byref { MByRef(inner = mt) } else if unitParam { MObject } else { mt })
     pi = pi + 1
   }
+  emitParamRangeGuards(c, fn)
+  match fn.ret {
+    case TRefined(_, _, _, _, _, _) -> registerResultChecks(c, body)
+    case _ -> ()
+  }
   finishBody(c, body)
   if c.failures.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
@@ -10209,6 +10454,71 @@ func lowerTirFunctionInner(
     c.env.closures.add(r.className, r)
   }
   Ok(value = TirBody(insns = c.insns, locals = c.locals))
+}
+
+/// The entry checks of the inline range parameters of the function, in declaration order and before the body, as the AST lowering's contract elaborator
+/// writes them: `RangeViolated: <function> parameter <name> must be in <range>` (D1356).
+func emitParamRangeGuards(c: in LCtx, fn: in TFnDecl): Unit {
+  for p in fn.params {
+    match p.local.ty {
+      case TRefined(u, _, _, _, _, _) -> {
+        val isIn = match p.mode { case TMIn -> true; case _ -> false }
+        if isIn {
+          match mapGet(c.params, p.local.id.id) {
+            case Some(ix) -> match msilTyOf(c.env, u) {
+              case Some(mt) -> {
+                val tmp = newLocal(c, mt)
+                emit(c, MLdarg(slot = ix))
+                emit(c, MStloc(slot = tmp))
+                emitRangeGuardOnSlot(c, tmp, p.local.ty, rangeOwnerOf(c) + " parameter " + p.local.name)
+              }
+              case None -> fail(c, "a range parameter of type " + showTy(c, p.local.ty))
+            }
+            case None -> fail(c, "a range parameter with no slot")
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
+/// The key under which the subject of the check at a result position is recorded: a range check there reads `<function> result`, not a subject the
+/// checker recorded for the span.
+func resultCheckKey(c: in LCtx, e: in TExpr): String = "tail:" + toString(c.fnSym.id) + ":" + toString(e.id)
+
+/// Records `<function> result` as the subject of the range checks the builder wrote at the value positions of the body's tail: the tail itself and, through
+/// `if`, `match`, blocks and `unsafe`, the values of its branches (an explicit `return` names it itself).
+func registerResultChecks(c: in LCtx, e: in TExpr): Unit {
+  match e.kind {
+    case XConvert(k, _) -> match k {
+      case CvRangeCheck -> {
+        val key = resultCheckKey(c, e)
+        if not c.env.rangeSubjects.containsKey(key) {
+          c.env.rangeSubjects.add(key, rangeOwnerOf(c) + " result")
+        }
+      }
+      case _ -> ()
+    }
+    case XIf(_, t, el) -> {
+      registerResultChecks(c, t)
+      match el {
+        case Some(x) -> registerResultChecks(c, x)
+        case None -> ()
+      }
+    }
+    case XMatch(_, arms, _) -> {
+      for a in arms {
+        registerResultChecks(c, a.body)
+      }
+    }
+    case XBlock(_, tail) -> match tail {
+      case Some(t) -> registerResultChecks(c, t)
+      case None -> ()
+    }
+    case XUnsafe(b) -> registerResultChecks(c, b)
+    case _ -> ()
+  }
 }
 
 /// Returns the value on the stack: a lambda boxes it as the `object` its erased delegate returns (D1104).
@@ -10224,7 +10534,7 @@ func emitRet(c: in LCtx): Unit {
 func finishBody(c: in LCtx, body: in TExpr): Unit {
   lowerExpr(c, body)
   if hasValue(body.ty) {
-    requireSameTy(c, body.ty, c.retTirTy, "a result")
+    requireSameTyOrLiteral(c, body, c.retTirTy, "a result")
   }
   if c.failures.count > 0 {
     return
