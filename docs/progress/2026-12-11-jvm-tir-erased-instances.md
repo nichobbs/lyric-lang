@@ -7,3 +7,5 @@ Census, before and after:
 - `scripts/ci/jvm-via-tir/erasedinst.l`: 1 of 7 functions from TIR before, 8 of 11 after (the 3 left are the AST path's dead specialised copies, `no TIR body`); output identical to the AST build.
 - `generic_member_calls_self_test`: the `ident` and `pair` fallbacks of `Box.echo`, `Box.twice` and `Other.echo` are gone (24 of 27, the rest `no TIR body`); `generic_member_calls_std_self_test` and `generic_member_stdlib_native_self_test` lose the `Std.Core::mapOption` fallback; `propagate_ctor_operand_self_test` lowers 80 of 80 (four `pass[String]` fallbacks before).
 - Still open in the family: the members of an `impl` that have type parameters of their own (`$impl(Echo)::id(Label,V)`, `$impl(Mapper)::map(R,U)`), one function in each of `generic_interface_self_test` and `interface_method_generic_self_test`; #9916 stays open for them, and `strictTolerated` keeps both reasons until the census of main shows none.
+
+Also folded in (D1361): a floating range is keyed by `doubleToBits`, the interface writer refuses a floating bound below format 12, and `floatrangepanic.l` pins the `Float` range panic.

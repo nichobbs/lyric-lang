@@ -560,6 +560,25 @@ grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/dp.census.txt" 
   echo "::error::expected every function of doublerangepanic.l to be lowered from TIR"
   exit 1
 }
+# The `Float` form: a NaN lies in no range either (D1327).
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.tir.jar" 2> "$work/fp.census.txt" >/dev/null
+cat "$work/fp.census.txt"
+java -jar "$work/fp.ast.jar" > "$work/fp.ast.out" 2> "$work/fp.ast.err" && { echo "::error::floatrangepanic (AST) did not panic"; exit 1; }
+java -jar "$work/fp.tir.jar" > "$work/fp.tir.out" 2> "$work/fp.tir.err" && { echo "::error::floatrangepanic (TIR) did not panic"; exit 1; }
+diff -u "$work/fp.ast.out" "$work/fp.tir.out"
+printf '0.75\n' | diff -u - "$work/fp.tir.out"
+for side in ast tir; do
+  grep -q 'RangeViolated: .* must be in Float range 0.0 ..= 1.0' "$work/fp.$side.err" || {
+    echo "::error::floatrangepanic: the $side panic is not RangeViolated for Float range 0.0 ..= 1.0"
+    cat "$work/fp.$side.err"
+    exit 1
+  }
+done
+grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/fp.census.txt" || {
+  echo "::error::expected every function of floatrangepanic.l to be lowered from TIR"
+  exit 1
+}
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null

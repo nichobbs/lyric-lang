@@ -13,6 +13,7 @@ package Lyric.Tir.Mono
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Math as Math
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -329,7 +330,7 @@ func tyKey(c: in MCtx, t: in Ty): String {
     case TRefined(u, lo, hi, inc, lf, hf) -> tyKey(c, u) + " range " +
       (
         match lf {
-          case Some(v) -> toString(v)
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
           case None -> match lo {
             case Some(v) -> toString(v)
             case None -> "MIN"
@@ -339,7 +340,7 @@ func tyKey(c: in MCtx, t: in Ty): String {
       (if inc { "..=" } else { ".." }) +
       (
         match hf {
-          case Some(v) -> toString(v)
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
           case None -> match hi {
             case Some(v) -> toString(v)
             case None -> "MAX"
