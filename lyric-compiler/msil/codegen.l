@@ -37744,6 +37744,13 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   if String.startsWith(clrFqn, "Lyric.") {
     return None
   }
+  match valueTaskTypeOfFqnMsil(cctx, clrFqn) {
+    case Some(vt) -> {
+      cctx.tirHostTypes.add(clrFqn, vt)
+      return Some(value = vt)
+    }
+    case None -> ()
+  }
   if String.contains(clrFqn, "[") {
     cctx.tirHostTypes.add(clrFqn, MObject)
     return Some(value = MObject)

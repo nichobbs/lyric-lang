@@ -474,17 +474,13 @@ func isToolchainPackage(pkg: in String): Bool {
 
 /// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
-/// host-kernel shapes of the standard library that name a host type the MSIL lowering has no type for (docs/66, docs/50): extern stubs over
-/// `ValueTask`, bracket-suffixed extern aliases and host arrays, a lambda for a typed host delegate, a slice of host classes, a `Func` the host
-/// types by its own parameters, a C callback userdata slot, the erased member of a type that has type parameters of its own, which stays beside the
-/// instances every call uses (D1320; one method of its class, and `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel cannot see (the bundle build does).
+/// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): a C callback userdata slot, the erased
+/// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
+/// `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel
+/// cannot see (the bundle build does).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    Str.startsWith(reason, "an extern stub") or
-    Str.startsWith(reason, "a lambda of type func(extern") or
-    Str.startsWith(reason, "a local of type slice[extern") or
-    Str.startsWith(reason, "a call result of type slice[extern") or
-    Str.startsWith(reason, "an argument whose type GN") or
+    reason == "an extern stub: no TIR body" or
     Str.startsWith(reason, "a conversion: another kind of func(") or
     Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
 }
@@ -1356,6 +1352,12 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           }
         } else if host.args.count == 0 {
           env.hostTy(host.name)
+        } else if (host.name == valueTaskName() or host.name == "System.Threading.Tasks.ValueTask") and host.args.count == 1 {
+          // `ValueTask<T>` of a host class is the closed value type the AST lowering gives its result (`valueTaskTypeOfFqnMsil`, D1353).
+          match host.args[0] {
+            case TExtern(a) -> if a.args.count == 0 { env.hostTy(valueTaskName() + "[" + a.name + "]") } else { None }
+            case _ -> None
+          }
         } else {
           // A generic host class (`ConcurrentDictionary`2` over its arguments) is `object` where the AST lowering holds a value
           // of it, its type arguments erased (D1166); a host struct keeps its own type and has none here.
@@ -5090,6 +5092,8 @@ func delegateSigOf(d: in MsilType): Option[List[MsilType]] {
     case _ -> None
   }
 }
+
+func valueTaskName(): String = "System.Threading.Tasks.ValueTask`1"
 
 /// Whether `d` is a typed host delegate the lambda passed for it is built as (`Func`/`Action` over host types, or a named delegate).
 func isTypedDelegateTy(d: in MsilType): Bool {

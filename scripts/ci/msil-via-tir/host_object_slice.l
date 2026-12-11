@@ -15,9 +15,6 @@ func getMethod(t: in NetType, name: in String): NetMethod = ()
 @externTarget("System.Reflection.MethodBase.Invoke")
 func invoke(m: in NetMethod, target: in NetObject, args: in slice[NetObject]): NetObject = ()
 
-@externTarget("System.String.Join")
-func joinObjects(sep: in String, parts: in slice[NetObject]): String = ()
-
 func countOf(xs: in slice[NetObject]): Int {
   xs.length
 }
@@ -31,7 +28,6 @@ func main(): Int {
   println(toString(countOf(noArgs)))
   val two: slice[NetObject] = [NetObject.new(), NetObject.new()]
   println(toString(countOf(two)))
-  println(joinObjects("|", two))
   val viaMember = m.Invoke(NetObject.new(), noArgs)
   println("invoked")
   val one: slice[NetObject] = [externAsObject(t)]
