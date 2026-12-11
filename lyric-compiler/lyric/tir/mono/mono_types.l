@@ -164,6 +164,9 @@ record MCtx {
   /// distinct types is written as a list of `N` ordinary zero expressions (D1338): the JVM holds such an array as a list
   /// and has no element zero of its own.  MSIL and native lower the zero value as it is.
   var expandArrayZeros: Bool = false
+  /// The elements the zero values being expanded may still write (D1359): one budget for a whole zero value, however many arrays and
+  /// records it passes through.
+  zeroBudget: List[Int] = [0]
   /// The renderer of each structured type a builtin `toString` is asked for in an instance, by `tyKey` (D1093): the
   /// pipeline's input to the pass.
   showFns: Map[String, SymbolId] = newMap()
