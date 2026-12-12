@@ -501,3 +501,6 @@ check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 # An unawaited call of an async function in an async function is made an explicit `await` by the typed IR builder, so the await-hoist pass moves the
 # operands ahead of it off the evaluation stack (`"<" + label(5) + ">"`, D1377).
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
+# An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
+# `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
+check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'

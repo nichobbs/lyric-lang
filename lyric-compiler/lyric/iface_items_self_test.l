@@ -102,3 +102,7 @@ test "a reader that does not use bodies ignores the method declarations under a 
     "generic impls"
   )
 }
+
+test "a marker bound is rebuilt as the marker, not as its reserved key (D1310)" {
+  same("package P\n\npub func sub2[T](a: in T, b: in T): T where T: Sub {\n  a - b\n}\n", "marker bound")
+}

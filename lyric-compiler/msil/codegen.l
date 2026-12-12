@@ -965,6 +965,12 @@ pub record CodegenCtx {
   /// The `async` functions whose state machine the TIR lowering took, as `<pkg>.<name>/<arity>` (D1298): the lambdas lifted out of
   /// one are built from TIR as closure classes of their own, so the lifted `__lambda_N` bodies stand as stubs.
   tirAsyncTaken: Map[String, Bool] = newMap()
+  /// The instances `Tir.Mono` made of `async` generics (D1378): each is the MoveNext body of the AST copy of the generic that has its
+  /// types, and a call of it is a call of that copy's kickoff.  `asyncInstBySym` has the position of each by its symbol, and
+  /// `asyncInstCopy` the AST copy (`<pkg>.<name>/<arity>`) each was joined to, once found.
+  asyncInstances: List[AsyncInstMsil] = newList()
+  asyncInstBySym: Map[Int, Int] = newMap()
+  asyncInstCopy: Map[Int, String] = newMap()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -35318,6 +35324,22 @@ func awaiterInitobjTokenMsil(cctx: in CodegenCtx, resT: in MsilType): Int {
   }
 }
 
+/// The TIR body of the state machine of `decl`: its own declaration, or, for the AST copy of an async generic, the instance `Tir.Mono`
+/// made with its types (D1378).
+func tirLowerAsyncBodyMsil(
+  cctx: in CodegenCtx,
+  unit: in TirLower.TirUnitInput,
+  env: in TirLower.TirLowerEnv,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  aenv: in TirLower.TirAsyncEnv,
+): Option[TirLower.TirAsyncBody] {
+  match asyncInstOfCopyMsil(cctx, decl, pkgName) {
+    case Some(inst) -> TirLower.tirTryAsyncInstance(unit, env, inst.fn, decl.name, aenv)
+    case None -> TirLower.tirTryAsync(unit, env, decl.name, decl.params.count, aenv)
+  }
+}
+
 /// The MoveNext body of `decl` lowered from the package's TIR (docs/70 phase 4c, D1087), when the TIR covers it and the state
 /// machine it needs fits in the field count Pass 1 predicted for the class (`baseFields` are the fields it already has).
 func tirTryAsyncMsil(
@@ -35360,7 +35382,7 @@ func tirTryAsyncMsil(
           MCallAwaitUnsafeOnCompleted(smFqn = smFqn, atmbMrRow = atmbMrRow, awaiterMsilTy = t)
         }
       )
-      match TirLower.tirTryAsync(unit, env, decl.name, decl.params.count, aenv) {
+      match tirLowerAsyncBodyMsil(cctx, unit, env, decl, pkgName, aenv) {
         case None -> None
         case Some(body) -> {
           val predKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
@@ -38929,6 +38951,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         cellClasses = cctx.tirCellClasses,
         externAliases = cctx.externTypeNames,
         externOf = { id: Int ->
+          match asyncInstCalleeMsil(cctx, id) {
+            case Some(acl) -> TirLower.ExCallee(target = acl)
+            case None ->
           match unit.keyOf(id) {
             case Some(key) -> match TirLower.tirTopLevelFn(key) {
               case Some(n) -> {
@@ -39048,6 +39073,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
               }
             }
             case None -> TirLower.ExNone
+          }
           }
         }
       )
@@ -39695,6 +39721,118 @@ func externInstanceBodyMsil(
 
 /// A `Tir.Mono` instance of a generic function that may be emitted from TIR alone (docs/70 phase 4c, D975): its home
 /// package, its method name and the signature the TIR types give it.
+/// An instance of an `async` generic function `Tir.Mono` made (D1378): its typed declaration, the package that declares the generic
+/// and the generic's name (the AST copies are named `<generic>__<type arguments>`).
+pub record AsyncInstMsil {
+  fn: TFnDecl
+  home: String
+  genericName: String
+}
+
+/// The name of the generic an instance key (`Pkg::name[Int](V)`) belongs to.
+func asyncInstGenericName(key: in String): String {
+  match String.indexOf(key, "::") {
+    case None -> ""
+    case Some(i) -> {
+      val rest = String.substring(key, i + 2, key.length - i - 2)
+      match String.indexOf(rest, "[") {
+        case Some(j) -> String.substring(rest, 0, j)
+        case None -> ""
+      }
+    }
+  }
+}
+
+/// The AST copy of the generic that has the types of the async instance `inst`, as `<pkg>.<name>/<arity>`: named `<generic>__...`, of the
+/// same arity, with the instance's parameter types and a result that is a task of its result.  `None` when none or more than one
+/// copy has them (the instance then stays on the AST path).
+func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[String] {
+  val unit = match mapGet(cctx.tirUnits, inst.home) { case Some(u) -> u; case None -> return None }
+  val env = tirEnvMsil(cctx, unit, inst.home)
+  val want: List[String] = newList()
+  for p in inst.fn.params {
+    match TirLower.msilTyOf(env, p.local.ty) {
+      case Some(t) -> want.add(msilTypeKey(t))
+      case None -> return None
+    }
+  }
+  val wantRet = match TirLower.msilTyOf(env, inst.fn.ret) { case Some(t) -> t; case None -> return None }
+  val prefix = inst.home + "." + inst.genericName + "__"
+  val suffix = "/" + toString(inst.fn.params.count)
+  var found: Option[String] = None
+  var count = 0
+  for k in mapKeys(cctx.funcTokens) {
+    if String.startsWith(k, prefix) and String.endsWith(k, suffix) {
+      match mapGet(cctx.funcParamTypes, k) {
+        case Some(ps) -> match mapGet(cctx.funcRetTypes, k) {
+          case Some(rt) -> if ps.count == want.count and isTaskTypeMsil(cctx, rt) {
+            var same = true
+            var i = 0
+            while i < ps.count {
+              if msilTypeKey(ps[i]) != want[i] {
+                same = false
+              }
+              i = i + 1
+            }
+            val res = taskResultType(rt)
+            if same and (msilTypeKey(res) == msilTypeKey(wantRet) or (res == MVoid and (wantRet == MVoid or wantRet == MObject))) {
+              found = Some(value = k)
+              count = count + 1
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  if count == 1 { found } else { None }
+}
+
+/// The callee of a call of the async instance with symbol `id`: the kickoff of the AST copy it was joined to.
+func asyncInstCalleeMsil(cctx: in CodegenCtx, id: in Int): Option[TirLower.TirCallee] {
+  val idx = match mapGet(cctx.asyncInstBySym, id) { case Some(i) -> i; case None -> return None }
+  val key = match mapGet(cctx.asyncInstCopy, id) {
+    case Some(k) -> k
+    case None -> match asyncInstCopyKeyMsil(cctx, cctx.asyncInstances[idx]) {
+      case Some(k) -> {
+        cctx.asyncInstCopy.add(id, k)
+        k
+      }
+      case None -> return None
+    }
+  }
+  match mapGet(cctx.funcTokens, key) {
+    case Some(tok) -> match mapGet(cctx.funcParamTypes, key) {
+      case Some(ps) -> match mapGet(cctx.funcRetTypes, key) {
+        case Some(rt) -> Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+        case None -> None
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
+/// The async instance whose AST copy is the function `decl` of `pkgName`, when there is exactly one.
+func asyncInstOfCopyMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Option[AsyncInstMsil] {
+  val key = pkgName + "." + decl.name + "/" + toString(decl.params.count)
+  var found: Option[AsyncInstMsil] = None
+  var count = 0
+  for inst in cctx.asyncInstances {
+    if inst.home == pkgName and String.startsWith(decl.name, inst.genericName + "__") {
+      match asyncInstCopyKeyMsil(cctx, inst) {
+        case Some(k) -> if k == key {
+          found = Some(value = inst)
+          count = count + 1
+        }
+        case None -> ()
+      }
+    }
+  }
+  if count == 1 { found } else { None }
+}
+
 record TirInstCand {
   fn: TFnDecl
   home: String
@@ -39834,6 +39972,14 @@ pub func tirInstancesMsil(
               // fallbacks.  A call site the lowering cannot inline fails by itself, with `a call of a function the code
               // generator does not know`.
               if inlinedCollectionHelperMsil(k) {
+                ord = ord + 1
+                continue
+              }
+              // An instance of an `async` generic is the MoveNext body of the AST copy of the generic that has its types and a call of it is a
+              // call of that copy's kickoff, so it has no method of its own (D1378).
+              if f.isAsync and not f.isGenerator and f.externTarget == "" and asyncInstGenericName(k) != "" {
+                cctx.asyncInstBySym.add(f.sym.id, cctx.asyncInstances.count)
+                cctx.asyncInstances.add(AsyncInstMsil(fn = f, home = home, genericName = asyncInstGenericName(k)))
                 ord = ord + 1
                 continue
               }
@@ -52789,11 +52935,15 @@ func registerRestoredFunc(
   fn: in FunctionDecl,
   taskReturningFuncs: in Map[String, Bool],
 ): Unit {
-  // Only `pub` functions surface in the foreign DLL with a public
-  // method; `internal` functions are emitted with internal accessibility
-  // and a cross-assembly MemberRef pointing at them would fail to
-  // resolve at runtime.
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+  // A `pub` function surfaces in the foreign DLL as a public method.  Every top-level function is emitted `Public | Static` (D1205), but
+  // an `internal` one is a binding target of no consumer: the checker shows it to the other standard-library packages only (D432), which
+  // is the one case registered here (a per-package build of a sibling kernel, `registerStdlibFunc` has the same rule); any other
+  // package's are not.
+  val isPub = match fn.visibility {
+    case Some(VisPub(_)) -> true
+    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
+    case _ -> false
+  }
   if not isPub {
     return
   }
@@ -55650,7 +55800,10 @@ func splitDottedName(name: in String): List[String] {
 // On resolution error, inherits `registerRestoredFunc`'s policy: the
 // unresolvable slot degrades to MObject in the encoded signature (#2821).
 func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow: in Int, fn: in FunctionDecl): Unit {
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+  // An `internal` function of a standard-library package is registered like a `pub` one: the checker shows it to the other
+  // standard-library packages only (D432), and its method is `Public | Static` on the package's class (D1205), so a sibling
+  // kernel's per-package assembly reaches `Std.Tls`'s raw-handle accessors through a MemberRef.
+  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case Some(VisInternal(_)) -> true; case _ -> false }
   if not isPub {
     return
   }
