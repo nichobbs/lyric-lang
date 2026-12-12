@@ -5311,7 +5311,11 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     // coercions read: it is not cast to `T[]` here.
     // A slice of scalars or strings is a genuine array; any other element is the `List`-backed form (D1133) the AST lowering's own
     // coercions read, which is not narrowed here.
-    case MArray(el) -> if c.pending[0] > 0 or not isScalarSliceElem(el) {
+    // A slice of records, unions and other classes is left as it is: it is the AST lowering's `List<object>` form behind a `T[]`-typed
+    // signature, which `castObjectToMsil` does not narrow either (D1133).
+    case MArray(el) -> if not isScalarSliceElem(el) {
+      ()
+    } else if c.pending[0] > 0 {
       fail(c, "a slice passed through an erased function value")
     } else {
       val dest = newLocal(c, MArray(elemTy = el))

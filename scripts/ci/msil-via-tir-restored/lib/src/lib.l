@@ -40,3 +40,24 @@ func drain[T](t: in Tank[T], n: in Int): Tank[T] {
 pub func consume[T](t: in Tank[T], n: in Int): Tank[T] {
   drain(t, n)
 }
+
+pub record Out[M] {
+  model: M
+  n: Int
+}
+
+pub interface Sink {
+  func send(self: in Self, s: in String): Unit
+}
+
+pub func emitOut[M](o: in Out[M], sink: in Sink): Unit {
+  if o.n > 0 {
+    sink.send("n=" + toString(o.n))
+  }
+}
+
+pub func runBoth[M](m: in M, sink: in Sink, f: in (M) -> Int): Int {
+  val start = { s: Sink -> { -> val o: Out[M] = Out(model = m, n = f(m)); emitOut(o, s); f(m) } }
+  val g = start(sink)
+  g()
+}
