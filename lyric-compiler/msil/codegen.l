@@ -38521,6 +38521,21 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case None -> ()
         }
       }
+      // A record with a field whose default is not a literal is not marked `isRecord` by the builder (its zero is the
+      // backend's), so `records` leaves it out; it still has a class whose methods and `impl` members are called on it.
+      for en in unit.pkg.symbols {
+        if en.fields.count > 0 and en.typeParamCount == 0 {
+          match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName and cctx.recordCtorTokens.containsKey(pkgName + "." + tn.name) {
+                recordClasses.add(pkgName + "." + tn.name, true)
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirMethodKey(key) {
