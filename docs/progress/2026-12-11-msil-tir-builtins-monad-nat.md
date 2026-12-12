@@ -1,0 +1,3 @@
+# MSIL on TIR: monad accessors, `hashCode`, `Nat` and slice-of-records builtins (docs/70 phase 4c part 18, D1355)
+
+`Result.value`, `Result.error`, `Option.value`, `hashCode`, `Char.toFloat`, the `Nat` type with its conversions (`toNat` checked, `toInt` and the widenings plain), and `append` and `toList` of a slice of records lower from TIR; the corpus census names no function of these shapes any more. Pinned by `scripts/ci/msil-via-tir/builtins_monad_nat.l`. Still on the AST path from #9923's builtin list: `slice.toArray` of a slice, `toString` of host value types (`DateTime`, `Guid`, culture-invariant `Decimal`).
