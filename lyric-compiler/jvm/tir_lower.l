@@ -1158,8 +1158,6 @@ func strictTolerated(reason: in String): Bool {
   tolerated.add("a call of a function the code generator does not know")
   // #9919: nested arrays and buffers.
   tolerated.add("a zero value of array[")
-  // #9921: representation mismatches at a boundary.
-  tolerated.add("a host call whose result is not the Lyric type's representation")
   for t in tolerated {
     if Str.startsWith(reason, t) {
       return true
@@ -9435,6 +9433,13 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 
 /// Whether a host result of JVM type `from` is read as the primitive `to` by unboxing: an `Object` (a generic member's erased result) or
 /// the box class of `to` itself (`java.lang.Float` for a `Float`).  Any other class is not a box of that primitive and stays a mismatch.
+func isShortBoxToInt(from: in JvmType, to: in JvmType): Bool {
+  match (from, to) {
+    case (JRef(className), JInt) -> className == "java/lang/Short"
+    case _ -> false
+  }
+}
+
 func isBoxOrObjectFor(from: in JvmType, to: in JvmType): Bool {
   match unboxOf(to) {
     case None -> false
@@ -9521,7 +9526,11 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           // host boxed it, so it is checked and unboxed as the AST lowering's `coerceArgTo` does.
           // A host result that is a box object (`java.lang.Float`, which D1324 boxed from the primitive the method answers) read as the
           // Lyric scalar is unboxed the same way.
-          case _ -> if isBoxOrObjectFor(from, to) {
+          case _ -> if isShortBoxToInt(from, to) {
+            // A host method that answers a `short` has its result boxed to `java.lang.Short` (D1324); the Lyric `Int` is the widened value.
+            val noParams: List[JvmType] = newList()
+            emit(c, LInvokevirtual(owner = "java/lang/Short", name = "shortValue", params = noParams, ret = JShort))
+          } else if isBoxOrObjectFor(from, to) {
             emitUnerase(c, to)
           } else if typeDescriptor(from) != typeDescriptor(to) {
             fail(c, "a host result converted from " + showTy(c.env, inner.ty) + " to " + showTy(c.env, e.ty))
