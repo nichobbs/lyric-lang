@@ -945,6 +945,9 @@ pub record CodegenCtx {
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
+  /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
+  /// protected type, which register a constructor token too.
+  plainRecordClasses: Map[String, Bool] = newMap()
   /// The closure and cell classes of the lambdas the TIR lowering made, by class name, and the cell class of each type (D1104):
   /// every package's `TirLowerEnv` shares them, and `drainLambdaClosureRecordsMsil` emits them.
   tirClosures: Map[String, MRecord] = newMap()
@@ -4217,6 +4220,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
         }
         cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
+        cctx.plainRecordClasses.add(className, true)
         methodDefRow = methodDefRow + 1
         var mi = 0
         while mi < decl.members.count {
@@ -4391,6 +4395,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
         }
         cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
+        cctx.plainRecordClasses.add(className, true)
         methodDefRow = methodDefRow + 1
         var mi = 0
         while mi < decl.members.count {
@@ -38530,6 +38535,21 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case None -> ()
         }
       }
+      // A record with a field whose default is not a literal is not marked `isRecord` by the builder (its zero is the
+      // backend's), so `records` leaves it out; it still has a class whose methods and `impl` members are called on it.
+      for en in unit.pkg.symbols {
+        if en.fields.count > 0 and en.typeParamCount == 0 {
+          match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName and cctx.plainRecordClasses.containsKey(pkgName + "." + tn.name) {
+                recordClasses.add(pkgName + "." + tn.name, true)
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirMethodKey(key) {
@@ -52701,12 +52721,10 @@ func registerRestoredFunc(
   fn: in FunctionDecl,
   taskReturningFuncs: in Map[String, Bool],
 ): Unit {
-  // Only `pub` functions surface in the foreign DLL with a public
-  // method; `internal` functions are emitted with internal accessibility
-  // and a cross-assembly MemberRef pointing at them would fail to
-  // resolve at runtime.
-  // A standard-library package built per package is restored for its siblings: its `internal` functions are registered too
-  // (see `registerStdlibFunc`); any other package's are not.
+  // A `pub` function surfaces in the foreign DLL as a public method.  Every top-level function is emitted `Public | Static` (D1205), but
+  // an `internal` one is a binding target of no consumer: the checker shows it to the other standard-library packages only (D432), which
+  // is the one case registered here (a per-package build of a sibling kernel, `registerStdlibFunc` has the same rule); any other
+  // package's are not.
   val isPub = match fn.visibility {
     case Some(VisPub(_)) -> true
     case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
