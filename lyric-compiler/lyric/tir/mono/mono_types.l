@@ -158,6 +158,8 @@ record MCtx {
   outImplMethods: List[ImplMethodInst] = newList()
   /// How many entries of `work` have been produced, in slot 0.
   workDone: List[Int] = newList()
+  /// The span of the call that first demanded each instance, by the instance's symbol id (M0007 names it).
+  demandSpans: Map[Int, Span] = newMap()
   /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
   /// interfaces over them stay as declared with their applications intact.
   functionsOnly: Bool = false
@@ -838,6 +840,9 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)
   c.instList.add(InstanceInfo(origin = d.sym, args = args, inst = inst))
+  if c.curSpan.count > 0 {
+    c.demandSpans.add(inst.id, c.curSpan[0])
+  }
   // A generic the body of this instance reaches from a restored package is asked for on behalf of the package the instance lives in:
   // the consumer that first asked for a carried generic, else the package that declares the generic (D1349).
   val homeOfOrigin = match mapGet(c.carriedHome, d.sym.id) {

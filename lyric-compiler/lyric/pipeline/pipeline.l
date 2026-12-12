@@ -2397,16 +2397,6 @@ pub func pipeMonoDiagnostics(r: in TirMono.MonoResult): List[Diagnostic] {
   res
 }
 
-/// `pipeMonoDiagnostics` reported into `sink`: whether the build must stop.
-pub func pipeGateMonoDiags(sink: in DiagSink, r: in TirMono.MonoResult): Bool {
-  val ds = pipeMonoDiagnostics(r)
-  if ds.count == 0 {
-    return false
-  }
-  val noFiles: List[String] = newList()
-  gateTo(sink, "", noFiles, ds)
-}
-
 /// `pipeMonoTir` given the structural renderers `pipeShowHelpersTir` wrote (D1093).
 pub func pipeMonoTirShown(
   interner: in DefPathInterner,
