@@ -805,7 +805,8 @@ func primitiveHoldsMarker(name: in String, marker: in String): Bool {
   if marker == "Equals" or marker == "Hash" or marker == "Compare" or marker == "Default" {
     return true
   }
-  val numeric = name == "Int" or name == "Long" or name == "Byte" or name == "UInt" or name == "ULong" or name == "Float" or
+  val numeric = name == "Int" or name == "Long" or name == "Byte" or name == "UInt" or name == "ULong" or
+    name == "Float" or
     name == "Double"
   if marker == "Add" {
     return numeric or name == "String"

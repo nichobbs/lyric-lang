@@ -5662,7 +5662,8 @@ pub func markerKeyPrefix(): String {
 
 /// The vocabulary of `Lyric.Mono.isKnownMarker` and the type checker's derive markers.
 pub func isMarkerName(name: in String): Bool {
-  name == "Add" or name == "Sub" or name == "Mul" or name == "Div" or name == "Mod" or name == "Compare" or name == "Hash" or
+  name == "Add" or name == "Sub" or name == "Mul" or name == "Div" or name == "Mod" or name == "Compare" or
+    name == "Hash" or
     name == "Equals" or
     name == "Default"
 }

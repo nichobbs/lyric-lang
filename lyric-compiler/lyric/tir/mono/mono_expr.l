@@ -672,9 +672,7 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
           }
           case None -> {
             match enumZeroCase(c, sym, en) {
-              case Some(first) -> return Some(
-                value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XConstruct(sym = first, fields = newList()))
-              )
+              case Some(first) -> return Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XConstruct(sym = first, fields = newList())))
               case None -> ()
             }
             // A record with a field whose default is an expression is not marked `isRecord`; its built defaults
@@ -832,12 +830,16 @@ func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Opti
         var i = 0
         while i < n {
           match el {
-            case TNamed(_, _) -> match zeroExpr(c, el, sp, depth + 1) {
-              case Some(z) -> elems.add(z)
-              case None -> return None
-            }
+            case TNamed(_, _) -> match zeroExpr(c, el, sp, depth + 1) { case Some(z) -> elems.add(z); case None -> return None }
             case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, depth + 1) {
-              case Some(row) -> elems.add(TExpr(id = freshNode(c), ty = el, span = sp, kind = XListLit(elems = row)))
+              case Some(row) -> elems.add(
+                TExpr(
+                  id = freshNode(c),
+                  ty = el,
+                  span = sp,
+                  kind = XListLit(elems = row)
+                )
+              )
               case None -> return None
             }
             case _ -> return None
