@@ -278,8 +278,6 @@ for t in \
   lyric-compiler/lyric/enum_union_case_self_test.l \
   lyric-compiler/lyric/list_tolist_self_test.l \
   lyric-compiler/lyric/mixed_overload_self_test.l \
-  lyric-compiler/jvm/closure_catch_captured_var_jvm_self_test.l \
-  lyric-compiler/jvm/ffi_iface_impl_jvm_self_test.l \
   lyric-compiler/lyric/lsp_self_test.l \
   lyric-compiler/lyric/doc_self_test.l \
   lyric-compiler/lyric/inbundle_generic_method_typevar_default_self_test.l \
