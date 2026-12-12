@@ -81,6 +81,7 @@ for t in \
   lyric-compiler/lyric/native_stdlib_cache_self_test.l \
   lyric-compiler/lyric/derives_self_test.l \
   lyric-compiler/lyric/mono_self_test.l \
+  lyric-compiler/lyric/mono_result_audit_self_test.l \
   lyric-compiler/lyric/result_generic_specialization_self_test.l \
   lyric-compiler/lyric/alias_impl_self_test.l \
   lyric-compiler/lyric/protected_iface_impl_self_test.l \

@@ -517,7 +517,8 @@ check_fixture bufarrays "6 of 6" '5950\n2781\n'
 check_fixture zerorecs "3 of 3" '540\n7\n'
 # The zero value of an array of arrays of records, and the 256-element limit of the nodes `Tir.Mono` writes out (D1359).
 check_fixture zeronested "5 of 5" 'nested=5\nedge=7\nbuckets=5\nrows=7\n'
-check_fallbacks zerobound 'big=7\nwide=3\n' 'a zero value of array\[257,' 'a zero value of array\[256,'
+# An array longer than 256 elements, or wider than the 4096 nodes `Tir.Mono` writes out, is filled by a loop (D1370).
+check_fixture zerobound "3 of 3" 'big=7\nwide=3\n'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'
 # An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
@@ -634,9 +635,9 @@ check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
 # A host method that answers a `short` is widened to an `Int` (D1372): `Short.parseShort`, `Short.shortValue`.
 check_fixture hostshort "3 of 3" '12\n-7\n41\n'
 # An operator on a host `short` result and an `Int` (D1373): the host operand is widened in the builder.
-check_fixture hostshortop "3 of 3" '42\ntrue\nfalse\n15\n'
+check_fixture hostshortop "4 of 4" '42\ntrue\nfalse\n15\n'
 # A host overload chosen from a `Float` argument (D1374): the `float` overload is the exact fit, not the widening to `double`.
-check_fixture hostfloat "5 of 5" '2.5\n1.5\n3\n2.5\n3\n'
+check_fixture hostfloat "6 of 6" '2.5\n1.5\n3\n2.5\n3\n'
 # A carried generic over a generic invariant type, called from the application and from its test package (#9931, D1371): the declaring
 # package's own checker and the one the consumer writes for its boundary are one instance under one AST name, so the checker is no
 # longer "an overloaded function" in either unit.  The library is built first, so the application reads its interface.

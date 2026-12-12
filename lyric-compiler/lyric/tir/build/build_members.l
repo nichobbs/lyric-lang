@@ -786,6 +786,8 @@ pub func buildPackageInvariants(ctx: in TyConvCtx, tbl: in SymbolTable, file: in
       case IUnion(d) -> noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, newList())
       case IEnum(d) -> noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, None, newList())
       case IDistinctType(d) -> noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, newList())
+      // An interface declares no invariant either: a carried generic whose signature names one (`sink: in Sink`) is not held back.
+      case IInterface(d) -> noteTypeInvariants(ctx, tbl, counter, acc, pkg, d.name, d.generics, newList())
       case IFunc(fn) -> if fn.name.startsWith("__lyric_checked_") and fn.params.count == 1 {
         noteCheckerInvariants(ctx, tbl, counter, acc, pkg, fn)
       }
