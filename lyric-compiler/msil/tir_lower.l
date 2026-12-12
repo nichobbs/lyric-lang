@@ -121,6 +121,11 @@ pub record TirTokens {
   /// checked narrowing to `Char` throws (D-progress-1006).
   overflowCtor: Int = 0
   toCharRangeMsg: String = ""
+  /// `DateTime.ToString(string)` (the ISO "o" form of `toString(DateTime)`, #2184), the `IFormattable` type and its
+  /// `ToString(string, IFormatProvider)`, which render a host value type in the invariant culture (#7902).
+  dateTimeToStringO: Int = 0
+  iformattableType: Int = 0
+  iformattableToString: Int = 0
   /// The TypeSpec tokens of `T[]` for the element types of a slice array, in the order of `arraySpecIndex`.
   arraySpecs: List[Int]
   /// The enumerator protocol of a `for` over a host collection (D1146): `castclass IEnumerable`, `IEnumerable.GetEnumerator`,
@@ -3037,6 +3042,13 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
     }
     case _ -> ()
   }
+  match v.ty {
+    case TExtern(_) -> {
+      lowerHostValueToString(c, v)
+      return
+    }
+    case _ -> ()
+  }
   val k = match primOf(c, v.ty, "toString") { case Some(k) -> k; case None -> return }
   lowerExpr(c, v)
   match k {
@@ -3100,8 +3112,55 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
       emit(c, MCall(methodToken = c.env.tokens.invariantCulture))
       emit(c, MCall(methodToken = c.env.tokens.singleToStringInv))
     }
-    case _ -> fail(c, "toString of " + renderTy(v.ty))
+    case _ -> lowerHostValueToString(c, v)
   }
+}
+
+/// `toString` of a host value type, as the AST lowering renders it (`emitStackValueToStringMsil`): a `DateTime` in the ISO round-trip
+/// form (`ToString("o")`), any other host value type through `IFormattable.ToString(null, InvariantCulture)` when it has one, so that a
+/// `Decimal` reads the same under every culture, and `Object.ToString()` otherwise.
+func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
+  val t = match msilTyOf(c.env, v.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "toString of " + renderTy(v.ty))
+      return
+    }
+  }
+  val isDateTime = match t {
+    case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"
+    case MClassRef(_, fqn) -> fqn == "System.DateTime"
+    case _ -> false
+  }
+  val isValue = match t { case MValueTypeRef(_, _) -> true; case _ -> false }
+  if not (isDateTime or isValue) or c.env.tokens.dateTimeToStringO == 0 or c.env.tokens.iformattableType == 0 {
+    fail(c, "toString of " + renderTy(v.ty))
+    return
+  }
+  lowerExpr(c, v)
+  if isDateTime {
+    val slot = newLocal(c, t)
+    emit(c, MStloc(slot = slot))
+    emit(c, MLdloca(slot = slot))
+    emit(c, MLdStr(token = c.env.internString("o")))
+    emit(c, MCall(methodToken = c.env.tokens.dateTimeToStringO))
+    return
+  }
+  emitBoxForErased(c, t)
+  val fmt = freshLabel(c)
+  val after = freshLabel(c)
+  emit(c, MDup)
+  emit(c, MIsinst(typeToken = c.env.tokens.iformattableType))
+  emit(c, MBrTrue(label = fmt))
+  emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+  emit(c, MBr(label = after))
+  emit(c, MLabel(id = fmt))
+  c.dead[0] = false
+  emit(c, MCastclass(typeToken = c.env.tokens.iformattableType))
+  emit(c, MLdNull)
+  emit(c, MCall(methodToken = c.env.tokens.invariantCulture))
+  emit(c, MCallvirt(methodToken = c.env.tokens.iformattableToString))
+  emit(c, MLabel(id = after))
 }
 
 /// The `List` members the builder records by name (`List.count`, `List.add`, ...): the `List<T>` calls of the AST lowering.
