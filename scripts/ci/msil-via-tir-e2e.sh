@@ -477,3 +477,5 @@ check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
 check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 # A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
+# A host overload chosen from a `Float` argument (D1374): the `Single` overload is the exact fit, not the widening to `Double`.
+check_fixture host_float "5 of 5" '2.5\n1.5\n2.5\n3\nexit 0\n'

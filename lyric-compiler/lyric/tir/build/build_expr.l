@@ -6897,6 +6897,27 @@ pub func hostResultIsCallType(host: in Ty, callTy: in Ty): Bool {
   }
 }
 
+/// Whether the host parameter is the JVM's `float` (the signature names it `java.lang.Float`) and the argument is a Lyric
+/// `Float`: the JVM's `Float` is 32 bits, so the argument is the parameter and ranks as an exact fit, above the
+/// widening to the `double` overload (`Math.abs(x)` over a `Float`, #9970).
+func isJvmFloatParamFor(elem: in ExternIterElem, arg: in Ty): Bool {
+  val isFloatArg = match arg { case TPrim(TPFloat) -> true; case _ -> false }
+  match elem {
+    case EIEHost(h, _) -> isFloatArg and h == "java.lang.Float"
+    case _ -> false
+  }
+}
+
+/// Whether a Lyric `Float` is passed for the CLR's `Single` parameter: the narrowing is the representation, so it ranks as an
+/// exact fit, above the widening to the `double` overload (`Math.Abs(x)` over a `Float`, #9970).
+func isFloatForHostSingle(arg: in Ty, p: in Ty): Bool {
+  val isFloatArg = match arg { case TPrim(TPFloat) -> true; case _ -> false }
+  match p {
+    case TExtern(h) -> isFloatArg and h.name == "System.Single"
+    case _ -> false
+  }
+}
+
 /// An overload that fits the argument types: its parameters and how well.
 /// The score below every overload fit (a fit scores `matches * 256 - omitted`, which is negative for a
 /// zero-argument call to an all-optional overload).
@@ -7041,7 +7062,8 @@ func scoreOverload(
     }
   }
   while i < argTys.count {
-    val p = match hostElemTyM(sig.params[i], targs, margs, argTys[i]) { case Some(t) -> t; case None -> return None }
+    val p0 = match hostElemTyM(sig.params[i], targs, margs, argTys[i]) { case Some(t) -> t; case None -> return None }
+    val p = if isJvmFloatParamFor(sig.params[i], argTys[i]) { argTys[i] } else { p0 }
     if tyEq(p, argTys[i]) {
       score = score + 2
     } else {
@@ -7060,7 +7082,11 @@ func scoreOverload(
               score = score + 1
             }
             case None -> match hostBoxKind(argTys[i], p) {
-              case Some(_) -> if ownElementArray(argTys[i], p) { score = score + 1 }
+              case Some(_) -> if ownElementArray(argTys[i], p) {
+                score = score + 1
+              } else if isFloatForHostSingle(argTys[i], p) {
+                score = score + 2
+              }
               case None -> return None
             }
           }
