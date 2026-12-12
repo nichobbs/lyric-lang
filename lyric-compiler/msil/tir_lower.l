@@ -488,13 +488,11 @@ func isToolchainPackage(pkg: in String): Bool {
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
 /// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): a C callback userdata slot, the erased
 /// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
-/// `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel
-/// cannot see (the bundle build does).
+/// `Box[U]` is its own class, so TIR cannot lower it).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
     reason == "an extern stub: no TIR body" or
-    Str.startsWith(reason, "a conversion: another kind of func(") or
-    Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
+    Str.startsWith(reason, "a conversion: another kind of func(")
 }
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
