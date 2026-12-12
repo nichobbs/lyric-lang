@@ -8614,6 +8614,17 @@ func convertValue(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] {
     case Some(c) -> return Some(value = c)
     case None -> ()
   }
+  // A float literal (or its negation) where a `Float range` is expected is a `Float` literal, range-checked
+  // (`probability(0.75)`): the literal retyped as above, then the check the underlying `Float` takes.
+  match ty {
+    case TRefined(TPrim(TPFloat), _, _, _, _, _) -> if isDoubleLiteral(t) {
+      match convertValue(env, t, TPrim(kind = TPFloat)) {
+        case Some(c) -> return Some(value = convertNode(env, c, ty, CvRangeCheck))
+        case None -> ()
+      }
+    }
+    case _ -> ()
+  }
   // An integer literal where another integer type is expected and its value is in that type's range
   // (`takeList(b, 3)` with `b: Byte` fixing `T`) is a literal of that type, as the checker accepts it.
   match t.kind {
@@ -9199,6 +9210,26 @@ func coerceArg(env: in BuildEnv, t: in TExpr, pty: in Ty): Option[TExpr] {
       )
       None
     }
+  }
+}
+
+/// Whether `t` is a `Double` literal or the negation of one.
+func isDoubleLiteral(t: in TExpr): Bool {
+  match t.ty {
+    case TPrim(TPDouble) -> ()
+    case _ -> return false
+  }
+  match t.kind {
+    case XLit(TLFloat(_)) -> true
+    case XCall(Intrinsic(IoNeg), cargs) -> if cargs.count == 1 {
+      match cargs[0] {
+        case TArgIn(inner) -> match inner.kind { case XLit(TLFloat(_)) -> true; case _ -> false }
+        case _ -> false
+      }
+    } else {
+      false
+    }
+    case _ -> false
   }
 }
 
