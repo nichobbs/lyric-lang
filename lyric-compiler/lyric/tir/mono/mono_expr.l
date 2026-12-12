@@ -732,10 +732,7 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
         }
         case _ -> ()
       }
-      match expandedArrayZeroAt(c, ty, sp, depth + 1) {
-        case Some(row) -> Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XListLit(elems = row)))
-        case None -> None
-      }
+      wholeArrayZero(c, ty, sp, depth + 1)
     }
     case _ -> None
   }
@@ -817,6 +814,55 @@ func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
 /// `depth` is how many arrays and records the zero value is already inside (a record whose array field holds the record again
 /// stops at `zeroExpr`'s limit), and `MCtx.zeroBudget` the elements all of them together may still write: each array takes its `N`
 /// from it before writing its elements, so nested arrays and record fields share one `maxExpandedArrayNodes`.
+func wholeArrayZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TExpr] {
+  match expandedArrayZeroAt(c, t, sp, depth) {
+    case Some(row) -> Some(value = TExpr(id = freshNode(c), ty = t, span = sp, kind = XListLit(elems = row)))
+    case None -> arrayFillZero(c, t, sp, depth)
+  }
+}
+
+/// The zero value of an `array[N, T]` too long or too wide to write out element by element (D1370): the builtin `arrayFill(N, zero)`, whose second
+/// operand is the zero of ONE element and which the JVM lowering evaluates `N` times in a loop, so each element is a fresh value.  `T` is a
+/// record, distinct type or enum (`zeroExpr`), or an array of such; an array of primitives stays `XZeroValue` (a typed Java array).
+func arrayFillZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TExpr] {
+  if not c.expandArrayZeros or depth > 8 {
+    return None
+  }
+  match t {
+    case TArray(len, el) -> match len {
+      case ALKnown(n) -> {
+        if n <= 0 {
+          return None
+        }
+        val elemZero: Option[TExpr] = match el {
+          case TNamed(_, _) -> zeroExpr(c, el, sp, depth + 1)
+          case TArray(_, inner) -> match inner {
+            case TPrim(_) -> None
+            case _ -> wholeArrayZero(c, el, sp, depth + 1)
+          }
+          case _ -> None
+        }
+        match elemZero {
+          case Some(z) -> Some(
+            value = TExpr(
+              id = freshNode(c),
+              ty = t,
+              span = sp,
+              kind = XCall(
+                callee = Intrinsic(op = IoBuiltin(name = "arrayFill")),
+                args = [TArgIn(value = zeroLit(c, tyInt(), sp, TLInt(value = n.toLong()))), TArgIn(value = z)]
+              )
+            )
+          )
+          case None -> None
+        }
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
 func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[List[TExpr]] {
   if depth > 8 {
     return None
@@ -836,8 +882,8 @@ func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Opti
               case Some(z) -> elems.add(z)
               case None -> return None
             }
-            case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, depth + 1) {
-              case Some(row) -> elems.add(TExpr(id = freshNode(c), ty = el, span = sp, kind = XListLit(elems = row)))
+            case TArray(_, _) -> match wholeArrayZero(c, el, sp, depth + 1) {
+              case Some(row) -> elems.add(row)
               case None -> return None
             }
             case _ -> return None
@@ -900,7 +946,10 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       val zt = mTy(c, s, ty)
       match expandedArrayZero(c, zt, e.span) {
         case Some(elems) -> XListLit(elems = elems)
-        case None -> XZeroValue(ty = zt)
+        case None -> match arrayFillZero(c, zt, e.span, 0) {
+          case Some(fill) -> fill.kind
+          case None -> XZeroValue(ty = zt)
+        }
       }
     }
     case XIndex(recv, idx, how) -> XIndex(
