@@ -403,10 +403,13 @@ check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nex
 check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\n'
 # Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
-# A slice of records through an erased function value (`h` passed as a delegate, called with a `slice[Entry]`): the `List`-backed value is left as it is (D1366).
-check_fixture erased_slice "3 of 3" '3\nexit 0\n'
-# `toString` of a host value type: a `DateTime` in the ISO round-trip form (D1363).
-check_fixture host_tostring "2 of 2" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\nexit 0\n'
+# A slice of records or unions through an erased function value, as a parameter and as a result: the `List`-backed value is left as it is (D1366).
+check_fixture erased_slice "7 of 7" '3\n1\n2\nexit 0\n'
+# A scalar slice an erased function value returns is copied into a genuine array, which needs an empty evaluation stack: with an operand pending
+# (`1 + g(7).length`) the function stays on the AST path (D1366).
+check_fallbacks erased_scalar_slice_pending '3\nexit 0\n' "a slice passed through an erased function value"
+# `toString` of a host value type: a `DateTime` in the ISO round-trip form and a `Decimal` through `IFormattable` with the invariant culture (D1363).
+check_fixture host_tostring "3 of 3" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\n1234.50\nexit 0\n'
 # `assert(cond)` with no message panics with "assertion failed"; with a message, that message (D1365).
 check_fixture assert_plain "3 of 3" '2\n3\nexit 134\n'
 # Compound assignment to a field of a generic record: a read of the closed field, the operator, a store (D1364).
