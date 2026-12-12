@@ -181,6 +181,8 @@ check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue
 check_fixture unsigned_conv "9 of 9" '3000000000\n3000000000\n200\n255\n-1294967296\n187500000\n9223372036854775808\ntrue\nexit 0\n'
 # The checked `ULong.toLong` (D278), `ULong.toDouble`, and `UInt.toLong`/`toDouble` zero-extended, over `Tir.Unsigned`'s `CvReinterpret` blocks (docs/70 phase 4c part 11); the last call panics.
 check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 134\n'
+# Module-level values whose initialiser is a call are `__val_init_<name>()` methods the `.cctor` calls, in source order, lowered from TIR (docs/70 phase 4c part 19, D1346).
+check_fixture module_vals "8 of 8" '10,15,25,1\n4\nfirstsecondthirdplain\nexit 1\n'
 # Range patterns over `UInt` and `ULong` past the sign bit, `Byte.toLong` and `toString` of a `Byte` (docs/70 phase 4c part 11).
 check_fixture unsigned_ranges "4 of 4" '1\n2\n3\n3\n1\n2\n3\n200\n255\nexit 0\n'
 # Distinct and range subtypes: `from` (a range violation throws), the unwrap and `tryFrom` (docs/70 phase 4c part 10); the last call violates the range.

@@ -43170,7 +43170,7 @@ pub func lowerUnionMsil(cctx: in CodegenCtx, decl: in UnionDecl, pkgName: in Str
 // §11. Band-2 helpers — aspect weaver, protected types, wire blocks.
 // ─────────────────────────────────────────────────────────────────────────────
 // Check whether an annotation list contains an annotation with the given head name.
-func hasAnnotationMsil(anns: in List[Annotation], headName: in String): Bool {
+pub func hasAnnotationMsil(anns: in List[Annotation], headName: in String): Bool {
   var i = 0
   while i < anns.count {
     val segs = anns[i].name.segments
