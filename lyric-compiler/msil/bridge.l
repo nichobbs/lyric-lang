@@ -312,15 +312,23 @@ func valInitName(name: in String): String {
 /// that holds the initialiser, placed just before the value.  The method is an ordinary function to everything after this point: it
 /// has a predicted row, a header and a body the typed IR lowers (`msilBundleTir` adds its `TFnDecl` from the `TModuleVal`), and the
 /// AST lowering is its fallback, so the `.cctor` only calls it, in the value's own position (source order is unchanged).  An
-/// `@asyncLocal` value, a pattern binding and a value without a declared type keep their initialiser in the `.cctor`.
+/// `@asyncLocal` value, a pattern binding, a value whose checked declaration carries no type (the checker types an unannotated value, so
+/// that is rare) and a value whose method name a function of the file already has keep their initialiser in the `.cctor`.
 func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
+  val taken: Map[String, Bool] = newMap()
+  for it0 in file.items {
+    match it0.kind {
+      case IFunc(d0) -> taken.add(d0.name, true)
+      case _ -> ()
+    }
+  }
   val items: List[Item] = newList()
   for it in file.items {
     match it.kind {
       case IVal(decl) -> {
         val callInit = match decl.init.kind { case ECall(_, _) -> true; case _ -> false }
         val named = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "" }
-        if callInit and named.length > 0 and isSome(decl.ty) and not hasAnnotationMsil(it.annotations, "asyncLocal") {
+        if callInit and named.length > 0 and isSome(decl.ty) and not hasAnnotationMsil(it.annotations, "asyncLocal") and not taken.containsKey(valInitName(named)) {
           val fname = valInitName(named)
           val noAnns: List[Annotation] = newList()
           val noDocs: List[DocComment] = newList()
@@ -410,6 +418,13 @@ func valInitFuncsOf(
     fns.add(moduleValAsFn(v).copy(sym = sym))
   }
   pkg.copy(funcs = fns)
+}
+
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19): strict packages lower every function from the typed
+/// IR, and `LYRIC_MSIL_SKIP_AST_MONO=1` turns it on until the whole corpus is checked.
+func skipAstMonoMsil(label: in String): Bool {
+  TirEnv.getVarOrDefault("LYRIC_MSIL_SKIP_AST_MONO", "") == "1" and
+    pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictFor(label))
 }
 
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
@@ -1664,6 +1679,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
+      skipAstMono = skipAstMonoMsil(pp.label),
       genericInterfaces = true,
       carriedHiddenEmitted = true,
       carriedFunctionsOnly = true,
@@ -2071,6 +2087,10 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val tirCensus = match mapGet(projTirBundle.censuses, tirPkgName) {
       case Some(cs) -> cs
       case None -> TirLower.newTirCensus()
+    }
+    cctx.deadAstBodies.clear()
+    if skipAstMonoMsil(parsedPkgs[ci].label) {
+      cctx.deadAstBodies.add(true)
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
