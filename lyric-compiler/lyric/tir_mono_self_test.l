@@ -315,6 +315,54 @@ test "polymorphic recursion ends with a diagnostic" {
   assertTrue(seen, "M0010 names the runaway instantiation")
 }
 
+func monoHas(m: in Mono, code: in String): Bool {
+  match monoDiagOf(m, code) {
+    case Some(_) -> true
+    case None -> false
+  }
+}
+
+func monoDiagOf(m: in Mono, code: in String): Option[MonoDiag] {
+  for d in m.r.diags {
+    if d.code == code {
+      return Some(value = d)
+    }
+  }
+  None
+}
+
+test "an instance whose primitive argument lacks a where-bound marker is M0001 at the call (as Lyric.Mono reports it)" {
+  val m = monoOf(
+    "package App\nfunc sub2[T](a: in T, b: in T): T where T: Sub { a - b }\nfunc outer[T](a: in T, b: in T): T where T: Add { sub2(a, b) }\nfunc main(): Int { val s = outer(\"a\", \"b\")\n  0 }\n"
+  )
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  match monoDiagOf(m, "M0001") {
+    case Some(d) -> {
+      assertEqual(
+        d.message,
+        "generic call 'sub2': type argument 'T = String' does not satisfy 'where T: Sub'",
+        "the message of Lyric.Mono"
+      )
+      match d.span {
+        case Some(sp) -> {
+          assertEqualInt(sp.startPos.line, 3, "the line of the inner call")
+          assertEqualInt(sp.startPos.column, 51, "the column of the inner call")
+        }
+        case None -> assertTrue(false, "the call's position")
+      }
+    }
+    case None -> assertTrue(false, "M0001 is reported")
+  }
+}
+
+test "an instance whose primitive argument holds every marker is not M0001" {
+  val m = monoOf(
+    "package App\nfunc sub2[T](a: in T, b: in T): T where T: Sub { a - b }\nfunc big[T](a: in T, b: in T): Bool where T: Compare { a > b }\nfunc outer[T](a: in T, b: in T): T where T: Sub { sub2(a, b) }\nfunc main(): Int { val s = outer(5, 3)\n  val b = big(\"a\", \"b\")\n  0 }\n"
+  )
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  assertTrue(not monoHas(m, "M0001"), "no M0001")
+}
+
 func implKeys(m: in Mono): List[String] {
   val ks: List[String] = newList()
   for pb in m.r.pkgs {

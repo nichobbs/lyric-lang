@@ -853,6 +853,21 @@ func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Opti
 }
 
 func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
+  val outer: List[Span] = newList()
+  for sp in c.curSpan {
+    outer.add(sp)
+  }
+  c.curSpan.clear()
+  c.curSpan.add(e.span)
+  val r = mExprCore(c, s, e)
+  c.curSpan.clear()
+  for sp in outer {
+    c.curSpan.add(sp)
+  }
+  r
+}
+
+func mExprCore(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
   match paramDefaultAt(c, s, e) {
     case Some(z) -> return z
     case None -> ()

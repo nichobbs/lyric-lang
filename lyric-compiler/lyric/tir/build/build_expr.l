@@ -5633,6 +5633,40 @@ pub func buildFnDefaultsDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in Symb
   buildFnDeclWith(env, fn, tbl, 2)
 }
 
+/// The well-known derive markers a `where` clause bounds the type parameter `name` by (`where T: Add`), as the `TNamed` of
+/// the declarationless symbol `Lyric.Marker.<Name>` with no arguments, in declaration order.  Other bounds are not converted
+/// yet.  `Lyric.Tir.Mono` reads them to report M0001 for an instance whose primitive argument lacks the marker.
+func markerBoundsOf(tbl: in SymbolTable, fn: in FunctionDecl, name: in String): List[Ty] {
+  val found: List[Ty] = newList()
+  match fn.whereClause {
+    case Some(wc) -> {
+      for b in wc.bounds {
+        if b.name == name {
+          for cref in b.constraints {
+            if cref.head.segments.count == 1 and isMarkerName(cref.head.segments[0]) {
+              found.add(TNamed(sym = internDefPathKey(tbl.interner, markerKeyPrefix() + cref.head.segments[0]), args = newList()))
+            }
+          }
+        }
+      }
+    }
+    case None -> ()
+  }
+  found
+}
+
+/// The DefPath key prefix of a marker bound: `Lyric.Marker.Add`.
+pub func markerKeyPrefix(): String {
+  "Lyric.Marker."
+}
+
+/// The vocabulary of `Lyric.Mono.isKnownMarker` and the type checker's derive markers.
+pub func isMarkerName(name: in String): Bool {
+  name == "Add" or name == "Sub" or name == "Mul" or name == "Div" or name == "Mod" or name == "Compare" or name == "Hash" or
+    name == "Equals" or
+    name == "Default"
+}
+
 func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable, mode: in Int): Option[TFnDecl] {
   match buildFnCore(env, fn, tbl, true, mode) {
     case Some(c) -> {
@@ -5645,7 +5679,11 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
       }
       for n in c.typeNames {
         tps.add(
-          TTypeParam(name = n, bounds = newList(), valueTy = if values.contains(n) { Some(value = tyInt()) } else { None })
+          TTypeParam(
+            name = n,
+            bounds = markerBoundsOf(tbl, fn, n),
+            valueTy = if values.contains(n) { Some(value = tyInt()) } else { None }
+          )
         )
       }
       val sym = match c.sym { case Some(x) -> x; case None -> SymbolId(id = 0) }

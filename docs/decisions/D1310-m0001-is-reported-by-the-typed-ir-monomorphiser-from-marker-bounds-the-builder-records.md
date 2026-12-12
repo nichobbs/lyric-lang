@@ -1,0 +1,9 @@
+# D1310 - M0001 is reported by the typed IR monomorphiser, from the marker bounds the builder records (docs/70 phase 4c part 19)
+
+**Status:** shipped
+
+`M0001` (an instance binds a type parameter that a `where T: Marker` clause bounds by a derive marker to a primitive the marker does not hold for) was raised only by the AST `Lyric.Mono`. A package that stops running AST mono (D1309) must not lose it, and `Tir.Mono` raised only `M0010`. The type checker's `T0108` catches the direct call; `M0001` is the case it cannot, a generic whose own bound is a different marker than the one its callee needs (`outer[T] where T: Add` calling `sub2[T] where T: Sub`), which only the instance at a concrete argument shows.
+
+`TTypeParam.bounds` was never filled. The builder now records the well-known markers of a function's `where` clause as `TNamed(Lyric.Marker.<Name>, [])`, a symbol with no declaration (the interface already serialises `bounds`, and the AST synthesised from an interface rebuilds `where T: Add` from the symbol's last segment, so a carried generic keeps its markers with no format change). `Tir.Mono.instFn` judges each primitive argument against its markers when it makes an instance and reports `M0001` with the message `Lyric.Mono` uses (`generic call 'sub2': type argument 'T = String' does not satisfy 'where T: Sub'`), now at a position: `MonoDiag` gained `span`, the expression `mExpr` was rewriting. As in the AST pass only a primitive argument is judged; a user type is `T0108`'s.
+
+Nothing reports `Tir.Mono`'s diagnostics to the user yet, and the AST pass still reports `M0001` in every build; the TIR diagnostics are gated in the bridge change that skips AST mono (docs/70 phase 4c part 19), which also avoids a double report. Pinned by `tir_mono_self_test.l` (message and position) and the compile-fail case `testdata/reject/mono_marker_bound_primitive` (`reject-corpus.sh`, both targets).
