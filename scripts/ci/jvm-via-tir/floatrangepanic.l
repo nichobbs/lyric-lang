@@ -15,7 +15,6 @@ func nan(): Float {
 }
 
 func main(): Unit {
-  val ok: Float = 0.75
-  Console.println(toString(probability(ok)))
+  Console.println(toString(probability(0.75)))
   Console.println(toString(probability(nan())))
 }

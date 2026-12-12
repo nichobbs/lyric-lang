@@ -150,3 +150,18 @@ test "an AST copy of a generic of another package may carry the __in__ alias of 
     case None -> assertTrue(false, "the key names a top-level function")
   }
 }
+
+test "two instance heads that reach one JVM method name are told apart (D1386)" {
+  val claimed: Map[String, String] = newMap()
+  match tirTopLevelFn("P::f[param(A::Box,0)](Int)") {
+    case Some(a) -> match tirTopLevelFn("P::f[param(A__Box,0)](Int)") {
+      case Some(b) -> {
+        assertTrue(isSome(claimInstanceName(claimed, a)), "the first head claims the name")
+        assertTrue(isSome(claimInstanceName(claimed, a)), "the same head may claim it again")
+        assertTrue(isNone(claimInstanceName(claimed, b)), "another head with the same name does not")
+      }
+      case None -> assertTrue(false, "the second key names a top-level function")
+    }
+    case None -> assertTrue(false, "the first key names a top-level function")
+  }
+}
