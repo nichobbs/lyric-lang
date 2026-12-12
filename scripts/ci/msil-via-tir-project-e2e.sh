@@ -36,8 +36,16 @@ fi
 # `examples/ui-customers` (restored `lyric-ui` generics over its own types, a generic whose signature names an interface of another package,
 # D1379): nothing falls back from TIR but the AST middle end's copies, and each copy has a `Tir.Mono` instance of the same generic.
 cd "$REPO_ROOT"
+for dep in lyric-forms lyric-ui lyric-web lyric-ws; do
+  "$lyric_bin" build --manifest "$dep/lyric.toml" --target dotnet >/dev/null
+done
 LYRIC_MSIL_VIA_TIR_VERBOSE=1 "$lyric_bin" build --manifest examples/ui-customers/lyric.toml --target dotnet --via-tir -o "$work/uc.dll" \
   2> "$work/uc_census.txt" >/dev/null
+grep -q '^msil via-TIR: .* functions lowered from TIR' "$work/uc_census.txt" || {
+  echo "::error::examples/ui-customers produced no TIR census"
+  cat "$work/uc_census.txt"
+  exit 1
+}
 if grep -E '^  fallback: ' "$work/uc_census.txt" | grep -v 'no TIR body'; then
   echo "::error::examples/ui-customers has a TIR fallback other than the AST middle end's copies"
   exit 1
