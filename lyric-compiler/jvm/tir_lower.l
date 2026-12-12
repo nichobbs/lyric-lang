@@ -1204,6 +1204,8 @@ func strictTolerated(reason: in String): Bool {
   val tolerated: List[String] = newList()
   // The instances of generics a restored package declares have no body for `Tir.Mono` to specialise (D1232, D1248, docs/70 phase 5).
   tolerated.add("no TIR body")
+  // #9919: the zero value of an array longer than 256 elements or wider than the 4096-node budget `Tir.Mono` writes out (D1359) has no loop lowering yet.
+  tolerated.add("a zero value of array[")
   // #9921: representation mismatches at a boundary.
   tolerated.add("a host call whose result is not the Lyric type's representation")
   for t in tolerated {

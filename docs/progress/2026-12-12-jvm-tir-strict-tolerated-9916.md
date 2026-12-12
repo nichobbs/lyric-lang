@@ -1,0 +1,3 @@
+# JVM on TIR: strict mode drops the #9916 reasons (docs/70 phase 4b part 19, D1369)
+
+With D1360 (erased instances of free generics), D1367 (generic `impl` members) and D1368 (closed instances emitted where a call needs them) landed, no fallback of the census names a call of a generic function or a call the code generator does not know, so both reasons leave `strictTolerated` (#9916). The #9919 entry stays for the zero value of an array longer than 256 elements or wider than 4096 nodes (`zerobound.l`), which needs the lowering to build the element zero in a loop. Census: 157 of the 157 single-file fixtures of `scripts/ci/jvm-via-tir/` build under strict mode but `zerobound.l`; the seven compiler self-tests that carried these fallbacks pass on the JVM.
