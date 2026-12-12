@@ -42,7 +42,7 @@ for mode in ast tir; do
 done
 cat "$work/tir.census.txt"
 diff -u "$work/ast.out" "$work/tir.out"
-printf '3\n7\nq\n4\n5\n9\n6\n' | diff -u - "$work/tir.out"
+printf '3\n7\nq\n4\n5\n9\n6\nn=3\n3\nn=6\n6\n' | diff -u - "$work/tir.out"
 if grep '^  fallback:' "$work/tir.census.txt" | grep -v 'no TIR body'; then
   echo "::error::the application has a TIR fallback other than the AST middle end's copies"
   exit 1
