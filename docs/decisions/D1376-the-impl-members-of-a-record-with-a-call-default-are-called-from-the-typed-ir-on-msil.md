@@ -8,7 +8,7 @@ A `@stubbable` interface gets a synthesised `Stub` record whose counter field ha
 
 ## Decision
 
-The environment also admits as a class with callable `impl` members any non-generic type of the unit that has fields and a registered record constructor, whether or not the builder marked it. Only the callee lookup changes: the record layout table (`records`), and with it construction and field reads, is as before, so a record the builder leaves unmarked is still not constructed from literals by a pass of the typed IR.
+The environment also admits as a class with callable `impl` members any non-generic `record` or exposed record of the unit that has fields (the classes the AST lowering registered as plain records, `plainRecordClasses`), whether or not the builder marked it. An opaque or protected type also registers a constructor token and stays out: its members are not called as a record's are (`protected_iface_impl_self_type_nested_self_test` caught the first version, which admitted them). Only the callee lookup changes: the record layout table (`records`), and with it construction and field reads, is as before, so a record the builder leaves unmarked is still not constructed from literals by a pass of the typed IR.
 
 ## Verification
 

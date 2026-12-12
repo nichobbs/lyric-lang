@@ -945,6 +945,9 @@ pub record CodegenCtx {
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
+  /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
+  /// protected type, which register a constructor token too.
+  plainRecordClasses: Map[String, Bool] = newMap()
   /// The closure and cell classes of the lambdas the TIR lowering made, by class name, and the cell class of each type (D1104):
   /// every package's `TirLowerEnv` shares them, and `drainLambdaClosureRecordsMsil` emits them.
   tirClosures: Map[String, MRecord] = newMap()
@@ -4217,6 +4220,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
         }
         cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
+        cctx.plainRecordClasses.add(className, true)
         methodDefRow = methodDefRow + 1
         var mi = 0
         while mi < decl.members.count {
@@ -4391,6 +4395,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
         }
         cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
+        cctx.plainRecordClasses.add(className, true)
         methodDefRow = methodDefRow + 1
         var mi = 0
         while mi < decl.members.count {
@@ -38532,7 +38537,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         if en.fields.count > 0 and en.typeParamCount == 0 {
           match mapGet(unit.names, en.sym.id) {
             case Some(key) -> match TirLower.tirTypeKey(key) {
-              case Some(tn) -> if tn.pkg == pkgName and cctx.recordCtorTokens.containsKey(pkgName + "." + tn.name) {
+              case Some(tn) -> if tn.pkg == pkgName and cctx.plainRecordClasses.containsKey(pkgName + "." + tn.name) {
                 recordClasses.add(pkgName + "." + tn.name, true)
               }
               case None -> ()
