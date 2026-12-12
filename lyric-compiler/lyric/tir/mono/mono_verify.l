@@ -42,7 +42,10 @@ func verifyInstances(c: in MCtx, inst: in TPackage, others: in List[PackageBuild
     // The erased instances of the JVM policy (D1360) are at a member's own type parameters on purpose: the body is
     // that of one erased member, so its types are open and `closed-type` does not apply to them.
     val atOwnParams = c.erasedArgInstances and d.rule == "closed-type" and Str.contains(name, "[param(")
-    if not atOwnParams and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
+    // A bound call's callee signature still names the generic caller's own parameter, which the substitution of the instance does
+    // not reach (#9981): a call whose expected type is open is not judged until the pass rewrites it.
+    val openCallee = (d.rule == "call-arg-type" or d.rule == "call-result-type") and Str.contains(d.message, "expected param(")
+    if not atOwnParams and not openCallee and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
       reported.add(d.fnSym.id, true)
       val message = "cannot specialise '" + name +
         "': with its type arguments substituted the body does not type-check (" +
