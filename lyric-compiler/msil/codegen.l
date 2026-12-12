@@ -52721,11 +52721,15 @@ func registerRestoredFunc(
   fn: in FunctionDecl,
   taskReturningFuncs: in Map[String, Bool],
 ): Unit {
-  // Only `pub` functions surface in the foreign DLL with a public
-  // method; `internal` functions are emitted with internal accessibility
-  // and a cross-assembly MemberRef pointing at them would fail to
-  // resolve at runtime.
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+  // A `pub` function surfaces in the foreign DLL as a public method.  Every top-level function is emitted `Public | Static` (D1205), but
+  // an `internal` one is a binding target of no consumer: the checker shows it to the other standard-library packages only (D432), which
+  // is the one case registered here (a per-package build of a sibling kernel, `registerStdlibFunc` has the same rule); any other
+  // package's are not.
+  val isPub = match fn.visibility {
+    case Some(VisPub(_)) -> true
+    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
+    case _ -> false
+  }
   if not isPub {
     return
   }
@@ -55582,7 +55586,10 @@ func splitDottedName(name: in String): List[String] {
 // On resolution error, inherits `registerRestoredFunc`'s policy: the
 // unresolvable slot degrades to MObject in the encoded signature (#2821).
 func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow: in Int, fn: in FunctionDecl): Unit {
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+  // An `internal` function of a standard-library package is registered like a `pub` one: the checker shows it to the other
+  // standard-library packages only (D432), and its method is `Public | Static` on the package's class (D1205), so a sibling
+  // kernel's per-package assembly reaches `Std.Tls`'s raw-handle accessors through a MemberRef.
+  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case Some(VisInternal(_)) -> true; case _ -> false }
   if not isPub {
     return
   }
