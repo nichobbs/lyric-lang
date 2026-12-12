@@ -1204,11 +1204,6 @@ func strictTolerated(reason: in String): Bool {
   val tolerated: List[String] = newList()
   // The instances of generics a restored package declares have no body for `Tir.Mono` to specialise (D1232, D1248, docs/70 phase 5).
   tolerated.add("no TIR body")
-  // #9916: generic function calls and calls of generic functions the code generator does not know.
-  tolerated.add("a call of a generic function")
-  tolerated.add("a call of a function the code generator does not know")
-  // #9919: nested arrays and buffers.
-  tolerated.add("a zero value of array[")
   for t in tolerated {
     if Str.startsWith(reason, t) {
       return true
@@ -4892,6 +4887,55 @@ func lowerArrayZero(c: in LCtx, t: in Ty): Unit {
   }
 }
 
+/// `arrayFill(N, zero)` (`Tir.Mono`, D1370): the list of `N` elements an array of records or of rows is on the JVM, each the value of `zero` evaluated
+/// anew, so the elements are distinct.  The element goes to a local before it is added: a branch inside `zero` meets an empty stack.
+func lowerArrayFill(c: in LCtx, vals: in List[TExpr]): Unit {
+  val n = match vals[0].kind {
+    case XLit(TLInt(v)) -> v.toInt()
+    case _ -> {
+      fail(c, "an array fill with a length that is not a literal")
+      return
+    }
+  }
+  val elTy = match exprJvmTy(c, vals[1]) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "an array fill of elements of type " + showTy(c.env, vals[1].ty))
+      return
+    }
+  }
+  val listTy = JRef(className = "java/util/ArrayList")
+  val dst = allocTemp(c, listTy)
+  val idx = allocTemp(c, JInt)
+  val elem = allocTemp(c, elTy)
+  emit(c, LNew(className = "java/util/ArrayList"))
+  emit(c, LDup)
+  emit(c, LIconst(v = n))
+  emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
+  emitStore(c, dst, listTy)
+  emit(c, LIconst(v = 0))
+  emitStore(c, idx, JInt)
+  val top = freshLabel(c)
+  val done = freshLabel(c)
+  emit(c, LLabel(name = top))
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = n))
+  emit(c, LIfIcmpge(label = done))
+  lowerExpr(c, vals[1])
+  emitStore(c, elem, elTy)
+  emitLoad(c, dst, listTy)
+  emitLoad(c, elem, elTy)
+  listCall(c, "add", [objectJvm()], JBoolean)
+  emit(c, LPop)
+  emitLoad(c, idx, JInt)
+  emit(c, LIconst(v = 1))
+  emit(c, LIadd)
+  emitStore(c, idx, JInt)
+  emit(c, LGoto(label = top))
+  emit(c, LLabel(name = done))
+  emitLoad(c, dst, listTy)
+}
+
 /// `for x in array { body }` over an `array[N, T]` of a primitive: by index up to the array's length.
 func lowerForPrimArray(
   c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, elem: in Ty, body: in TExpr
@@ -5221,6 +5265,10 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
       if name == "Byte.wrappingAdd" { IoAdd } else if name == "Byte.wrappingSub" { IoSub } else { IoMul }
     )
     maskUnsignedByte(c)
+    return
+  }
+  if name == "arrayFill" and vals.count == 2 {
+    lowerArrayFill(c, vals)
     return
   }
   // C memory (D158, D161): a `NativePtr[T]` is a `long` address, null is 0, and a byte is read and written through a one-byte
@@ -6515,6 +6563,14 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
               match first {
                 case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
                 case None -> ()
+              }
+              // A method of another package overloaded by parameter count: the unit that calls it does not know the package's names (`dupMethods`
+              // is its own), but the registry holds each overload under `Owner#name/<count>` (D1261), so the one with the call's count is found.
+              if not overloaded {
+                match c.env.lookups.method(at + "/" + toString(m.arity - 1)) {
+                  case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
+                  case None -> ()
+                }
               }
               // The member of an `impl` of a host interface is written without a `self` parameter (the interface is not Lyric's),
               // so its key counts the declared parameters only and the registry's `/<count>` is the key's own count (D1301).
