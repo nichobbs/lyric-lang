@@ -251,6 +251,19 @@ JVM_ONLY_PATTERN='lyric-compiler/jvm/|lyric-stdlib/std/_kernel_jvm/'
 NATIVE_ONLY_PATTERN='lyric-compiler/lyric/llvm_[^/]*\.l$|lyric-stdlib/std/_kernel_native/|lyric-stdlib/std/_kernel_wasm_module/|lyric-rt/'
 BACKEND_ONLY_PATTERN="${MSIL_ONLY_PATTERN}|${JVM_ONLY_PATTERN}|${NATIVE_ONLY_PATTERN}"
 
+# A backend's own CI fixtures and drivers (scripts/ci/jvm-via-tir/, scripts/ci/jvm-via-tir-e2e.sh,
+# scripts/ci/native-via-tir/, ...) are under scripts/, so they are SHARED paths above, which on a pull
+# request runs the MSIL suites and defers the JVM and native ones to the push to main.  A change to a
+# backend's own fixtures or drivers is a change to that backend's tests: it must run that backend's
+# suites before merge, or a wrong expectation lands and turns main red (#9974: hostshortop's census
+# count was wrong and the JVM jobs were skipped on the PR, main ac14e344 failed).  These add the
+# backend's flag ON TOP of the shared classification, they do not carve the files out of it: some
+# fixtures serve more than one backend (scripts/ci/jvm-via-tir/samename is also built for dotnet by
+# msil-via-tir-e2e.sh), so the other backends keep running exactly as before.  The MSIL side needs no
+# pattern: a scripts/ path is shared, and shared always sets has_msil_changes.
+JVM_CI_PATTERN='scripts/ci/jvm-'
+NATIVE_CI_PATTERN='scripts/ci/native-'
+
 backend_files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null) && backend_ok=1 || backend_ok=0
 
 if [ "$backend_ok" -eq 1 ]; then
@@ -261,9 +274,9 @@ if [ "$backend_ok" -eq 1 ]; then
   msil_changed=$(printf '%s\n' "$backend_files" \
     | { grep -E "^(${MSIL_ONLY_PATTERN})" || true; } | head -1)
   jvm_changed=$(printf '%s\n' "$backend_files" \
-    | { grep -E "^(${JVM_ONLY_PATTERN}|lyric-web/|lyric-storage/|lyric-resilience/|lyric-auth/)" || true; } | head -1)
+    | { grep -E "^(${JVM_ONLY_PATTERN}|${JVM_CI_PATTERN}|lyric-web/|lyric-storage/|lyric-resilience/|lyric-auth/)" || true; } | head -1)
   native_changed=$(printf '%s\n' "$backend_files" \
-    | { grep -E "^(${NATIVE_ONLY_PATTERN})" || true; } | head -1)
+    | { grep -E "^(${NATIVE_ONLY_PATTERN}|${NATIVE_CI_PATTERN})" || true; } | head -1)
 else
   shared_changed="yes"
   msil_changed="yes"
