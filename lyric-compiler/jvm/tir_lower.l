@@ -6539,6 +6539,14 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
                 case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
                 case None -> ()
               }
+              // A method of another package overloaded by parameter count: the unit that calls it does not know the package's names (`dupMethods`
+              // is its own), but the registry holds each overload under `Owner#name/<count>` (D1261), so the one with the call's count is found.
+              if not overloaded {
+                match c.env.lookups.method(at + "/" + toString(m.arity - 1)) {
+                  case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
+                  case None -> ()
+                }
+              }
               // The member of an `impl` of a host interface is written without a `self` parameter (the interface is not Lyric's),
               // so its key counts the declared parameters only and the registry's `/<count>` is the key's own count (D1301).
               if overloaded and m.isImpl {
