@@ -946,6 +946,8 @@ pub record CodegenCtx {
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
   /// Non-empty while a package that skips AST mono is lowered: the AST body of a function the typed IR takes is discarded (`deadBodyOrPanicMsil`).
   deadAstBodies: List[Bool] = newList()
+  /// `<package>.<function>` of each function whose body the typed IR took while `deadAstBodies` is set: the lambdas the AST lowering lifted out of it are dead too.
+  tirTakenOwners: Map[String, Bool] = newMap()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
@@ -12163,7 +12165,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                           // remaining under-enumerated shapes fail loudly at
                           // the exact point the silent null would have been
                           // born — correct by construction, no allow-list.
-                          panic(
+                          return deadBodyOrPanicMsil(
+                            cctx,
+                            expr.span,
+                            "T0115",
                             "error[T0115]: cannot resolve name '" + name + "' to a value here (in " + fctx.pkgName + "." + fctx.funcName +
                               ") — it does not name a local, capture, module val, const, extern type, union/enum case, config field, or function this compilation can verify. " +
                               "If it is a typo, check the spelling. If it names a non-literal `pub val`/`pub const` in a restored dependency, only literal-foldable initializers round-trip across the assembly boundary today (docs/45); " +
@@ -20945,11 +20950,11 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
 /// compiler bug and panics, unless the package skips AST mono (`cctx.deadAstBodies` is set), where the AST body of a function the
 /// typed IR takes is discarded and its calls of generics no longer have an AST copy.  Then the problem is recorded as a diagnostic
 /// instead, which `dropAstDiagnosticsOfTirBodyMsil` drops when the typed IR took the function and which fails the build when it did not.
-func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, message: in String): MsilType {
+func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, message: in String): MsilType {
   if cctx.deadAstBodies.count == 0 {
     panic(message)
   }
-  cctx.diagnostics.add(errorDiagnostic("T0123", message, span))
+  cctx.diagnostics.add(errorDiagnostic(code, message, span))
   MObject
 }
 
@@ -22368,6 +22373,7 @@ func lowerBuiltinOrStaticCallMsil(
                 return deadBodyOrPanicMsil(
                   cctx,
                   path.span,
+                  "T0123",
                   "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                     ": unresolved call to '" +
                     funcName +
@@ -22393,6 +22399,7 @@ func lowerBuiltinOrStaticCallMsil(
               return deadBodyOrPanicMsil(
                 cctx,
                 path.span,
+                "T0123",
                 "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                   ": unresolved call to '" +
                   funcName +
@@ -39527,8 +39534,16 @@ func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
 /// before the typed IR replaces it, so when the typed IR took the function (`tirMark` is the package's lowered count before the
 /// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped.  When the typed IR did
 /// not take it, every diagnostic stays.  Nothing is filtered by code or message.
-func dropAstDiagnosticsOfTirBodyMsil(cctx: in CodegenCtx, pkgName: in String, diagMark: in Int, tirMark: in Int): Unit {
-  if tirLoweredCountMsil(cctx, pkgName) > tirMark and cctx.diagnostics.count > diagMark {
+func dropAstDiagnosticsOfTirBodyMsil(
+  cctx: in CodegenCtx, pkgName: in String, fnName: in String, diagMark: in Int, tirMark: in Int
+): Unit {
+  if tirLoweredCountMsil(cctx, pkgName) <= tirMark {
+    return
+  }
+  if cctx.deadAstBodies.count > 0 {
+    cctx.tirTakenOwners.add(pkgName + "." + fnName, true)
+  }
+  if cctx.diagnostics.count > diagMark {
     val keep: List[Diagnostic] = newList()
     var i = 0
     while i < diagMark {
@@ -39994,7 +40009,11 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
   // lambda's captures, which this body would need.  The method stays, as the rows `addPackageTokens` predicted need it.
   if String.startsWith(decl.name, "__lambda_") {
     val owner = lambdaOwnerOfMsil(decl.annotations)
-    if owner.length > 0 and cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) {
+    val ownerDead = cctx.deadAstBodies.count > 0 and cctx.tirTakenOwners.containsKey(pkgName + "." + owner)
+    if ownerDead {
+      cctx.tirTakenOwners.add(pkgName + "." + decl.name, true)
+    }
+    if owner.length > 0 and (cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) or ownerDead) {
       val stub: List[MInsn] = newList()
       stub.add(MRet)
       return MFunc(
@@ -50571,7 +50590,7 @@ pub func collectImplEntriesMsil(
               } else {
                 tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
               }
-              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, diagMark, tirMark)
+              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, diagMark, tirMark)
               methods.add(implFn)
               implNames.add(fn.name)
             }
@@ -51678,7 +51697,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val diagMark = cctx.diagnostics.count
           val tirMark = tirLoweredCountMsil(cctx, pkgName)
           val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
-          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, diagMark, tirMark)
+          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, diagMark, tirMark)
           fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {
