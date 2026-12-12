@@ -1124,6 +1124,8 @@ bare-name resolution) read each file's own or receive resolved symbols
 
   Status of 4c part 19 (D1309, option C: a strict package stops running AST `Lyric.Mono` and allocates rows from `pipeFunctionList`): `mono_result_audit_self_test.l` pins the consumers of each `MonoResult` field before any diagnostic (M0001-M0009) or rewrite output is ported to the typed IR. D1346 (P-a): a module value with a declared type and a call as its initialiser is a static `__val_init_<name>()` method lowered from the typed IR (the `.cctor` calls it in source order). D1382 (P-b, interim): an opt-in switch (`LYRIC_MSIL_SKIP_AST_MONO=1`) skips the AST monomorphiser for strict packages and tolerates the dead AST bodies; 35 of 38 library manifests build with it, `lyric-testing`, `lyric-ui` and `lyric-conformance` are the prerequisites left.
 
+  Status of 4c part 21 (D1391): an instance `Tir.Mono` makes of an async generic with no unique AST copy is a state machine of its own, synthesised from its `TFnDecl` (kickoff in `__TirInstances`, class and `MoveNext` after the last instance method, so no predicted row moves), so a package with async generics can skip the AST monomorphiser; D1378's join to an AST copy stays while that pass runs.
+
 ### Phase 5: package interfaces
 
 - **5a** `Lyric.Iface` model, codec and `lyric interface dump`; producer

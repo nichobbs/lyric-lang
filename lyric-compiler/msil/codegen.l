@@ -35531,10 +35531,7 @@ func synthesizeAsyncSmPhaseBMsil(
       ts
     }
   }
-  val paramNames: List[String] = match inst {
-    case Some(sh) -> sh.paramNames
-    case None -> paramNamesMsil(decl.params)
-  }
+  val paramNames: List[String] = match inst { case Some(sh) -> sh.paramNames; case None -> paramNamesMsil(decl.params) }
 
   // Pre-scan: collect awaiter types in body-evaluation order (an instance has no AST body: its awaiters are the TIR lowering's)
   val awaiterTypes: List[MsilType] = match inst {
@@ -36065,10 +36062,7 @@ func synthesizeAsyncSmPhaseBMsil(
     MFunc(
       flags = MDA_PUBLIC + MDA_STATIC + MDA_HIDE_BY_SIG,
       name = decl.name,
-      params = match inst {
-        case Some(_) -> kfParamTypes2
-        case None -> byrefWrapSigTypes(decl.params, kfParamTypes2)
-      },
+      params = match inst { case Some(_) -> kfParamTypes2; case None -> byrefWrapSigTypes(decl.params, kfParamTypes2) },
       paramNames = paramNames,
       ret = kfRetTy2,
       insns = kfInsns2,
@@ -40007,7 +40001,10 @@ func sortedNamesMsil(xs: in List[String]): List[String] {
 
 /// The lowered body of the instance candidate `c`: a stub's host call, a state machine's placeholder (its kickoff and class go to `outs`), or its typed body.
 func instBodyMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, c: in TirInstCand, outs: in Map[String, AsyncInstOut]
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  c: in TirInstCand,
+  outs: in Map[String, AsyncInstOut],
 ): Result[TirLower.TirBody, TirLower.TirFallback] {
   if c.asyncSm {
     return asyncInstSynthesisMsil(cctx, env, c, outs)
@@ -40049,7 +40046,10 @@ func asyncInstResultMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): MsilType 
 /// The state machine of the async instance `c`, synthesised from its typed declaration: the class and `MoveNext` go to `outs` under the
 /// candidate's key (a later round replaces an earlier one's).  The placeholder body is never emitted: the kickoff in `out` is.
 func asyncInstSynthesisMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, c: in TirInstCand, outs: in Map[String, AsyncInstOut]
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  c: in TirInstCand,
+  outs: in Map[String, AsyncInstOut],
 ): Result[TirLower.TirBody, TirLower.TirFallback] {
   val names: List[String] = newList()
   for p in c.fn.params {
