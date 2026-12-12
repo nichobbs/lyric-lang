@@ -811,9 +811,7 @@ func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
   expandedArrayZeroAt(c, t, sp, 0)
 }
 
-/// `depth` is how many arrays and records the zero value is already inside (a record whose array field holds the record again
-/// stops at `zeroExpr`'s limit), and `MCtx.zeroBudget` the elements all of them together may still write: each array takes its `N`
-/// from it before writing its elements, so nested arrays and record fields share one `maxExpandedArrayNodes`.
+/// The zero of the `array[N, T]` `t` as one expression: written out when `expandedArrayZeroAt` can (a list literal), else the loop of `arrayFillZero`.
 func wholeArrayZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TExpr] {
   match expandedArrayZeroAt(c, t, sp, depth) {
     case Some(row) -> Some(value = TExpr(id = freshNode(c), ty = t, span = sp, kind = XListLit(elems = row)))
@@ -824,6 +822,7 @@ func wholeArrayZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TE
 /// The zero value of an `array[N, T]` too long or too wide to write out element by element (D1370): the builtin `arrayFill(N, zero)`, whose second
 /// operand is the zero of ONE element and which the JVM lowering evaluates `N` times in a loop, so each element is a fresh value.  `T` is a
 /// record, distinct type or enum (`zeroExpr`), or an array of such; an array of primitives stays `XZeroValue` (a typed Java array).
+/// The element zero is evaluated once per element at run time, so it is not charged to `MCtx.zeroBudget`, which bounds only the nodes written out.
 func arrayFillZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TExpr] {
   if not c.expandArrayZeros or depth > 8 {
     return None
@@ -863,6 +862,9 @@ func arrayFillZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TEx
   }
 }
 
+/// `depth` is how many arrays and records the zero value is already inside (a record whose array field holds the record again
+/// stops at `zeroExpr`'s limit), and `MCtx.zeroBudget` the elements all of them together may still write: each array takes its `N`
+/// from it before writing its elements, so nested arrays and record fields share one `maxExpandedArrayNodes`.
 func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[List[TExpr]] {
   if depth > 8 {
     return None
