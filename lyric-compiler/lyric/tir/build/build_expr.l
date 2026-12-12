@@ -75,8 +75,8 @@ pub record BuildEnv {
   yieldTy: List[Ty] = newList()
   /// Holds `true` while the body of an `async func` is built (D1377): an unawaited call of an async callee in it awaits in place.
   asyncFn: List[Bool] = newList()
-  /// The ids of the call expressions that are the operand of an `await` or `spawn` (node ids are unique in a file): not awaited a second time.
-  awaitedCalls: List[Int] = newList()
+  /// The span keys (`recordCopySiteKey`, as the checker keys `asyncCallSites`) of the calls that are the operand of an `await` or `spawn`: not awaited a second time.
+  awaitedCalls: List[String] = newList()
   /// While a default argument is being built and refreshed (empty or one entry): the highest local
   /// number declared before it began.  A local numbered above it was declared by the default itself (a
   /// lambda's parameter), so the refresh keeps a read of it; a read of any other local is the caller's.
@@ -3594,7 +3594,7 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
 
 /// The operand of an `await` or `spawn`: built as it is written, its call (if it is one) not awaited again by `wrapImplicitAwait`.
 func buildAwaitOperand(env: in BuildEnv, inner: in Expr): Option[TExpr] {
-  env.awaitedCalls.add(inner.nodeId)
+  env.awaitedCalls.add(recordCopySiteKey(inner.span))
   buildExpr(env, inner)
 }
 
@@ -3607,7 +3607,7 @@ func wrapImplicitAwait(env: in BuildEnv, e: in Expr, built: in TExpr): TExpr {
     case ECall(_, _) -> ()
     case _ -> return built
   }
-  if env.asyncFn.count == 0 or env.lambdas.count > 0 or env.awaitedCalls.contains(e.nodeId) {
+  if env.asyncFn.count == 0 or env.lambdas.count > 0 or env.awaitedCalls.contains(recordCopySiteKey(e.span)) {
     return built
   }
   if not env.ctx.tbl.asyncCallSites.containsKey(recordCopySiteKey(e.span)) {
