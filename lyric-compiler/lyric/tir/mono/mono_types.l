@@ -223,6 +223,15 @@ func noSubst(): Subst {
   Subst(owner = SymbolId(id = 0), args = newList(), fresh = false)
 }
 
+/// The start of the key of the instance that ran away, which shows the shape the type arguments grew into.
+func runawayShape(key: in String): String {
+  if key.length > 100 {
+    key.substring(0, 100) + "..."
+  } else {
+    key
+  }
+}
+
 func addDiag(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId]): Unit {
   c.diags.add(MonoDiag(code = code, message = message, sym = sym))
 }
@@ -601,7 +610,9 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
     addDiag(
       c,
       "M0010",
-      "polymorphic recursion: the instances of " + symKey(c, sym) + " need ever larger type arguments",
+      "polymorphic recursion: the instances of " + symKey(c, sym) + " need ever larger type arguments (reached " +
+        runawayShape(key) +
+        ")",
       Some(value = sym)
     )
     return None
@@ -743,7 +754,9 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
     addDiag(
       c,
       "M0010",
-      "polymorphic recursion: the instances of " + symKey(c, d.sym) + " need ever larger type arguments",
+      "polymorphic recursion: the instances of " + symKey(c, d.sym) + " need ever larger type arguments (reached " +
+        runawayShape(key) +
+        ")",
       Some(value = d.sym)
     )
     return None

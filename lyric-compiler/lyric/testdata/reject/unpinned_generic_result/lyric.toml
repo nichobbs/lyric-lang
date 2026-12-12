@@ -1,0 +1,7 @@
+[package]
+name = "reject-unpinned-generic-result"
+version = "0.1.0"
+[project]
+name = "RejectUnpinnedGenericResult"
+[project.packages]
+"App" = "app"
