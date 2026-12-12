@@ -59,6 +59,8 @@ ran=""
 for t in \
   lyric-stdlib/tests/http_client_wire_tests.l \
   lyric-compiler/jvm/generic_param_field_read_jvm_self_test.l \
+  lyric-compiler/jvm/closure_catch_captured_var_jvm_self_test.l \
+  lyric-compiler/jvm/ffi_iface_impl_jvm_self_test.l \
   lyric-compiler/lyric/bounded_generic_ops_self_test.l \
   lyric-compiler/lyric/generic_default_named_self_test.l \
   lyric-compiler/lyric/open_alias_self_test.l \

@@ -1,0 +1,7 @@
+[package]
+name = "reject-unpinned-type-argument-same-package"
+version = "0.1.0"
+[project]
+name = "RejectUnpinnedTypeArgumentSamePackage"
+[project.packages]
+"App" = "app"
