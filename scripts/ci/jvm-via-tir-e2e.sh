@@ -635,7 +635,7 @@ check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
 # A host method that answers a `short` is widened to an `Int` (D1372): `Short.parseShort`, `Short.shortValue`.
 check_fixture hostshort "3 of 3" '12\n-7\n41\n'
 # An operator on a host `short` result and an `Int` (D1373): the host operand is widened in the builder.
-check_fixture hostshortop "3 of 3" '42\ntrue\nfalse\n15\n'
+check_fixture hostshortop "4 of 4" '42\ntrue\nfalse\n15\n'
 # A host overload chosen from a `Float` argument (D1374): the `float` overload is the exact fit, not the widening to `double`.
 check_fixture hostfloat "5 of 5" '2.5\n1.5\n3\n2.5\n3\n'
 # A carried generic over a generic invariant type, called from the application and from its test package (#9931, D1371): the declaring
