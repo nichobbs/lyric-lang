@@ -671,6 +671,12 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
             case None -> None
           }
           case None -> {
+            match enumZeroCase(c, sym, en) {
+              case Some(first) -> return Some(
+                value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XConstruct(sym = first, fields = newList()))
+              )
+              case None -> ()
+            }
             // A record with a field whose default is an expression is not marked `isRecord`; its built defaults
             // are in `fieldDefaults` (D902).
             val defs = mapGet(c.fieldDefaults, sym.id)
@@ -755,6 +761,39 @@ func paramDefaultAt(c: in MCtx, s: in Subst, e: in TExpr): Option[TExpr] {
   match at {
     case TPrim(k) -> match k { case TPString -> zeroExpr(c, at, e.span, 0); case _ -> None }
     case _ -> zeroExpr(c, at, e.span, 0)
+  }
+}
+
+/// The first case of the enum `sym`, its zero value (D1362), under the policy that expands zero arrays: the JVM holds an array of enums as a
+/// list and has no zero element of its own.  A union or enum with a payload, or a generic one, has no zero here.
+/// The flag is the JVM policy's switch for every zero value written as nodes (it is not specific to arrays): on MSIL and native `T.default()` at an
+/// enum stays the built-in, which those backends lower themselves.
+func enumZeroCase(c: in MCtx, sym: in SymbolId, en: in TSymEntry): Option[SymbolId] {
+  if not c.expandArrayZeros or en.typeParamCount > 0 or en.isRecord {
+    return None
+  }
+  match mapGet(c.cases, sym.id) {
+    case None -> None
+    case Some(cs) -> {
+      if cs.count == 0 {
+        return None
+      }
+      for cx in cs {
+        match mapGet(c.entries, cx.id) {
+          case Some(ce) -> {
+            if ce.fields.count > 0 {
+              return None
+            }
+            match ce.sig {
+              case Some(sg) -> if sg.params.count > 0 { return None }
+              case None -> ()
+            }
+          }
+          case None -> return None
+        }
+      }
+      Some(value = cs[0])
+    }
   }
 }
 

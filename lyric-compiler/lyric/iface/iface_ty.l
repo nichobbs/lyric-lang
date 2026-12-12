@@ -192,6 +192,8 @@ pub func putTy(w: in IfaceWriter, it: in DefPathInterner, t: in Ty) {
       if w.version >= 12 {
         putOptDouble(w, loF)
         putOptDouble(w, hiF)
+      } else if isSome(loF) or isSome(hiF) {
+        writeFail(w, "a floating range type needs interface format 12, writing format " + toString(w.version))
       }
     }
     case TLen(n) -> {

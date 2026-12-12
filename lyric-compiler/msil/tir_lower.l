@@ -3776,15 +3776,20 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
       fail(c, "a malformed panic")
     }
   } else if name == "assert" {
-    // `if not cond { panic(msg) }`, as the AST lowering of `assert` has it.
-    if vals.count != 2 or not isStringTy(vals[1].ty) {
+    // `if not cond { panic(msg) }`, as the AST lowering of `assert` has it; without a message the text is "assertion failed".
+    val withMessage = vals.count == 2 and isStringTy(vals[1].ty)
+    if not (withMessage or vals.count == 1) {
       fail(c, "an assert that is not given a condition and a message")
       return
     }
     val okL = freshLabel(c)
     lowerExpr(c, vals[0])
     emit(c, MBrTrue(label = okL))
-    lowerExprAhead(c, vals[1], 1)
+    if withMessage {
+      lowerExprAhead(c, vals[1], 1)
+    } else {
+      emit(c, MLdStr(token = c.env.internString("assertion failed")))
+    }
     emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
     emit(c, MThrow)
     emit(c, MLabel(id = okL))
