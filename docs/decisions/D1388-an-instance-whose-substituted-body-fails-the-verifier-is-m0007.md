@@ -16,4 +16,4 @@ The AST monomorphiser type-checked each specialisation again with its type argum
 
 ## Cost
 
-Measured on a stage-1 build of the compiler's own closure: see the progress entry (`2026-12-12-tir-mono-m0007.md`).
+End-to-end wall clock of `lyric build --target jvm --via-tir` over the 160 fixtures of `scripts/ci/jvm-via-tir/` (four builds at a time, each with the standard library it imports): 10.6 s per build with D1387's gate alone, 10.4 s with the verifier on every instance. No change beyond the run-to-run noise, since the verifier visits only the instances package (the instance bodies, a fraction of the bundle's TIR) once per bundle. The same sweep builds all 160 with no M0007 (`erasedinst.l` and `selfbound.l` needed the two exemptions above); `lyric test --target jvm` of `lyric-session`, `lyric-cache`, `lyric-validation`, `lyric-web` and `lyric-conformance` passes with it.
