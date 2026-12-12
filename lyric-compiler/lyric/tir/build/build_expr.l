@@ -496,6 +496,49 @@ func rejectUnknownHostStatic(env: in BuildEnv, e: in Expr): Bool {
   true
 }
 
+/// A call of a generic of the package whose type arguments nothing fixes, left untyped by the checker (D1381): the call's result
+/// carries a type parameter no argument, expected type or written type argument binds (`val b = newBag()` never used again,
+/// a bare `emptyBox()`).  The checker reports the sites whose result cannot mention the parameter as T0224 (D1380); the ones whose
+/// result a later use can fix are settled where they are used, and a call nothing settles reaches here.  It is the user's error,
+/// not a builder gap: the function stays on the AST path, whose monomorphiser refuses the call as M0002 (the gate does not report
+/// a rejection a second time).  False, recording nothing, for any other shape.
+func rejectUnpinnedGenericCall(env: in BuildEnv, e: in Expr): Bool {
+  val fn = match e.kind { case ECall(f, _) -> f; case _ -> return false }
+  val name = match fn.kind {
+    case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { return false }
+    case _ -> return false
+  }
+  match lookupLocal(env, name) {
+    case Some(_) -> return false
+    case None -> ()
+  }
+  for sym in symTableTryFindAllNamed(env.ctx.tbl, name) {
+    match sym.kind {
+      case DKFunc(decl) -> if not sym.isImported {
+        match decl.generics {
+          case Some(gp) -> if gp.params.count > 0 {
+            var names = ""
+            for g in gp.params {
+              val n = match g { case GPType(x, _) -> x; case GPValue(x, _, _) -> x }
+              names = names + (if names.length > 0 { ", " } else { "" }) + "'" + n + "'"
+            }
+            env.errors.add(
+              "M0002: cannot infer type argument(s) " + names + " of '" + name +
+                "' from the call's arguments or its expected type; write '" + name +
+                "[...](...)' or give the call an expected type at " + toString(e.span.startPos.line) + ":" +
+                toString(e.span.startPos.column)
+            )
+            return true
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  false
+}
+
 /// A read of an unannotated module-level `val` whose initializer the checker could not type (a host call
 /// chain whose result the metadata does not give): the MSIL backend's F0047, "cannot determine the type of
 /// module-level val", reported at the initializer.  The read may be an operand (`big + 1`).  False, recording
@@ -3680,7 +3723,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUntypedModuleVal(env, e) {
+            if rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUntypedModuleVal(env, e) or rejectUnpinnedGenericCall(env, e) {
               return None
             }
             env.errors.add(
