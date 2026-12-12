@@ -113,6 +113,12 @@ func hasKey(m: in Mono, key: in String): Bool {
 }
 
 func assertClean(m: in Mono, what: in String): Unit {
+  assertCleanWith(m, what, false)
+}
+
+/// `assertClean`; `keepsMembers` is for the JVM policy (`MonoFunctionsOnly`), under which a member of a generic type stays one generic
+/// (erased) member of its class and is not replaced by instances (D947).
+func assertCleanWith(m: in Mono, what: in String, keepsMembers: in Bool): Unit {
   assertEqualInt(m.diagnostics, 0, what + ": the source checks")
   assertTrue(m.total > 0, what + ": the source has bodies")
   assertEqualInt(m.built, m.total, what + ": every body builds")
@@ -125,7 +131,9 @@ func assertClean(m: in Mono, what: in String): Unit {
   assertEqualInt(bad.count, 0, what + ": verifies" + (if bad.count > 0 { " " + bad[0] } else { "" }))
   for pb in m.r.pkgs {
     for f in pb.pkg.funcs {
-      assertEqualInt(f.typeParams.count, 0, what + ": no generic function is left")
+      if not (keepsMembers and f.ownerParamCount > 0) {
+        assertEqualInt(f.typeParams.count, 0, what + ": no generic function is left")
+      }
     }
   }
 }
@@ -906,11 +914,11 @@ test "a member of a generic record that calls a free generic has an instance at 
     "package App\nfunc ident[A](x: A): A = x\nrecord Box[T] {\n  v: T\n  func echo(self: in Box[T]): T = ident(self.v)\n}\nfunc main(): Int { 0 }\n",
     true
   )
-  assertClean(m, "a member calling a generic at the owner's parameter")
+  assertCleanWith(m, "a member calling a generic at the owner's parameter", true)
   var erased = 0
   var closed = 0
   for k in fnKeys(m) {
-    if k.contains("ident[param(App::Box,0)]") {
+    if k.contains("ident[param(App::Box::echo(Box[T]),0)]") {
       erased = erased + 1
     } else if k.contains("ident[") {
       closed = closed + 1
