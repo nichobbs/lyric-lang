@@ -8,6 +8,7 @@ package Lyric.Tir.Mono
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -856,6 +857,19 @@ pub func instanceOf(r: in MonoResult, origin: in SymbolId, args: in List[Ty]): O
   None
 }
 
+/// Whether `d` is the verifier's `closed-type` rule on an instance of the JVM policy's erased instances at a member's own type
+/// parameters (D1360, key `ident[param(Box::echo(Box[T]),0)]`): its body is that of one erased member, so its types are open on
+/// purpose and the rule does not apply.  `names` is the package's instance keys by symbol.
+pub func isOwnParamInstanceDiag(names: in Map[Int, String], d: in VerifyDiag): Bool {
+  if d.rule != "closed-type" {
+    return false
+  }
+  match mapGet(names, d.fnSym.id) {
+    case Some(k) -> Str.contains(k, "[param(")
+    case None -> false
+  }
+}
+
 /// The verifier's verdict on a mono bundle: `failures` are broken rules in a function whose generic
 /// callees all resolved, `tolerated` counts the broken rules in functions that call a generic with no
 /// declaration in the bundle (`MonoResult.tainted`), whose generic signature the rewritten call cannot match.
@@ -892,6 +906,9 @@ pub func verifyMonoBundle(r: in MonoResult): MonoVerify {
     for d in verifyPackage(r.pkgs[i].pkg, deps) {
       if r.tainted.containsKey(d.fnSym.id) {
         tolerated = tolerated + 1
+      } else if isOwnParamInstanceDiag(r.pkgs[i].names, d) {
+        // An erased instance at a member's own parameters (D1360) is open on purpose.
+        ()
       } else {
         res.add(renderVerifyDiag(r.pkgs[i].pkg.name, d))
       }

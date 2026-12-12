@@ -262,6 +262,7 @@ for t in \
   lyric-compiler/jvm/propagate_dot_named_bind_jvm_self_test.l \
   lyric-compiler/jvm/match_return_defer_jvm_self_test.l \
   lyric-compiler/jvm/tir_lower_names_jvm_self_test.l \
+  lyric-compiler/lyric/tir_mono_self_test.l \
   lyric-compiler/lyric/lsp_self_test.l \
   lyric-compiler/lyric/doc_self_test.l \
   lyric-compiler/lyric/inbundle_generic_method_typevar_default_self_test.l \
