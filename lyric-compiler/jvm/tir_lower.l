@@ -166,6 +166,10 @@ pub record TirLowerEnv {
   emitted: TirEmitted = newTirEmitted()
   /// The subject a failed range check names, by `Lex.spanKey` of the checked value's span (`PipelineOptions.rangeSubjectsOut`).
   rangeSubjects: Map[String, String] = newMap()
+  /// The closed instances of generics the unit's functions need from the typed IR (shared with the census): `closedInstanceFallback`.
+  demanded: Map[Int, Bool] = newMap()
+  /// The instances that have a body to emit and no type parameters left, by symbol id.
+  bodiedInstances: Map[Int, Bool] = newMap()
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
   /// function bound with `extern func`), and the code generator's registry knows it by name.
   declared: Map[String, Bool] = newMap()
@@ -199,9 +203,9 @@ pub record TirCensus {
   /// The `@externTarget` functions, whose wrapper the code generator emits from the declaration (it names a host member
   /// and has no expression to lower): neither lowered from TIR nor a fallback.
   externs: List[String] = newList()
-  /// The instances (by symbol id) an AST copy was matched to: the AST path made a copy of them, so the unit does not emit them again from the
-  /// typed IR (`tirOnlyFunctions`, D1360).
-  matchedInstances: Map[Int, Bool] = newMap()
+  /// The closed instances (by symbol id) a call of the unit needed and no AST copy stood for: the unit emits them from the typed IR
+  /// (`tirOnlyFunctions`, D1368).
+  demandedInstances: Map[Int, Bool] = newMap()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -1025,7 +1029,36 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   }
   val dup: Map[String, Bool] = newMap()
   val seen: Map[String, Bool] = newMap()
+  // A generic member stays one erased method, and the instances `Tir.Mono` made of it for a call through an interface
+  // (`Label::$impl[Int](Echo)::id(Label,V)`) read as members of the same name: they are that method, not overloads of it.
+  val genericMemberNames: Map[String, Bool] = newMap()
+  val instanceIds: Map[Int, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(k) -> match tirMethodKey(k) {
+        case Some(m) -> if f.typeParams.count > 0 {
+          genericMemberNames.add(m.pkg + "::" + m.owner + "::" + m.name + "/" + toString(m.arity), true)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(k) -> match tirMethodKey(k) {
+        case Some(m) -> if f.typeParams.count == 0 and genericMemberNames.containsKey(m.pkg + "::" + m.owner + "::" + m.name + "/" + toString(m.arity)) {
+          instanceIds.add(f.sym.id, true)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   for id in mapKeys(unit.names) {
+    if instanceIds.containsKey(id) {
+      continue
+    }
     match mapGet(unit.names, id) {
       case Some(k) -> match tirMethodKey(k) {
         case Some(m) -> {
@@ -1062,8 +1095,26 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     generators = generatorsOf(unit),
     rangeSubjects = unit.rangeSubjects,
     declared = declared,
-    sharedInstanceNames = sharedInstanceNames
+    sharedInstanceNames = sharedInstanceNames,
+    demanded = unit.census.demandedInstances,
+    bodiedInstances = bodiedInstancesOf(unit)
   )
+}
+
+func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
+  val res: Map[Int, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    if f.typeParams.count == 0 and isSome(f.body) {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirTopLevelFn(key) {
+          case Some(n) -> if n.isInstance { res.add(f.sym.id, true) }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  res
 }
 
 func generatorsOf(unit: in TirUnitInput): Map[Int, Bool] {
@@ -6131,19 +6182,6 @@ func eqFnCallee(lookups: in TirLookups, n: in TirFnName): Option[TirCallee] {
   }
 }
 
-/// Whether the AST path registered a copy of the instance `n` of the unit's package, which a call of it links to.
-func hasAstCopy(env: in TirLowerEnv, n: in TirFnName, argCount: in Int): Bool {
-  isSome(
-    instanceCalleeAmong(
-      env.lookups,
-      dottedToPath(n.pkg) + "/",
-      n,
-      argCount,
-      env.sharedInstanceNames.containsKey(n.name)
-    )
-  )
-}
-
 /// The functions of the unit that only the TIR has (the equality functions of records, `__lyric_eq_<Record>`), lowered from the unit's
 /// TIR under their own names: the code generator's function list is the AST's, which never had them.  The function of a generic record
 /// and those of its instances are not emitted (`eqFnRecordClass`); one that does not lower is counted with its reason.
@@ -6152,9 +6190,8 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        // The instance branch is first: an equality function is never an instance, so the two do not overlap.  `matchedInstances` is
-        // complete here because this runs after the unit's AST functions have each been lowered.
-        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and ((isErasedInstance(n) and not instanceMentionsForeignPackage(n)) or (emitsClosedInstance(env, n, f.params.count) and not unit.census.matchedInstances.containsKey(f.sym.id))) {
+        // The instance branch is first: an equality function is never an instance, so the two do not overlap.
+        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
           match lowerTirFunction(env, f, erasedInstanceName(n)) {
             case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
             case Ok(lf) -> {
@@ -6174,6 +6211,33 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
         case None -> ()
       }
       case None -> ()
+    }
+  }
+  // The closed instances a call needed and no AST copy stood for, in this unit's class: lowering one may need another, so repeat until none is new.
+  val done: Map[Int, Bool] = newMap()
+  var progress = true
+  while progress {
+    progress = false
+    for f in unit.pkg.funcs {
+      if env.demanded.containsKey(f.sym.id) and not done.containsKey(f.sym.id) {
+        done.add(f.sym.id, true)
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match tirTopLevelFn(key) {
+            case Some(n) -> {
+              progress = true
+              match lowerTirFunction(env, f, erasedInstanceName(n)) {
+                case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
+                case Ok(lf) -> {
+                  unit.census.lowered.add(n.head)
+                  res.add(lf)
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
     }
   }
   res
@@ -6296,7 +6360,7 @@ func erasedInstanceName(n: in TirFnName): String {
 
 /// How the erased instance `sym` is called: a static method of the class of the package that declares the generic (that package's unit emits it,
 /// `tirOnlyFunctions`), typed from its signature, which every unit holds (the instances' symbols are merged into each).  A signature with a by-reference parameter or a type with no JVM form has no callee (the call keeps its fallback).
-func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName): Option[TirCallee] {
+func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName, owner: in String): Option[TirCallee] {
   val sig = match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.sig { case Some(sg) -> sg; case None -> return None }
     case None -> return None
@@ -6313,7 +6377,7 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName): Option
     }
   }
   match jvmTyOf(c.env, sig.ret) {
-    case Some(r) -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = erasedInstanceName(n), params = ps, ret = r))
+    case Some(r) -> Some(value = TirCallee(owner = owner, name = erasedInstanceName(n), params = ps, ret = r))
     case None -> None
   }
 }
@@ -6379,18 +6443,26 @@ func splitOnDelimiters(s: in String): List[String] {
   parts
 }
 
-/// Whether the unit of `n`'s package emits the instance `n` from the typed IR although it is not erased: a closed instance of its own
-/// package's generic that no AST copy stands for (a call in the operand of a `?`) and that names no other package's type (D1360).
-func emitsClosedInstance(env: in TirLowerEnv, n: in TirFnName, argCount: in Int): Bool {
-  n.isInstance and not isErasedInstance(n) and n.pkg == env.pkg and not env.overloadedFns.containsKey(n.base) and
-    not instanceMentionsForeignPackage(n) and not hasAstCopy(env, n, argCount)
-}
-
-/// The closed instance of the unit's own package that no AST copy stands for, called when every other lookup failed.
+/// The closed instance of a generic that no AST copy stands for, called when every other lookup failed (a call in the operand of a `?`, an
+/// instance at another package's types): the unit emits it from the typed IR into its own class when the call needs it (`tirOnlyFunctions`).  An
+/// instance with no body to emit (a host function) is not one, and an overloaded set is the AST path's (D1368).
 func closedInstanceFallback(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+  if not c.env.bodiedInstances.containsKey(sym.id) {
+    return None
+  }
   match keyOfSym(c.env, sym) {
     case Some(key) -> match tirTopLevelFn(key) {
-      case Some(n) -> if emitsClosedInstance(c.env, n, argCount) { erasedInstanceCallee(c, sym, n) } else { None }
+      case Some(n) -> if n.isInstance and not isErasedInstance(n) and not c.env.overloadedFns.containsKey(n.base) {
+        match erasedInstanceCallee(c, sym, n, dottedToPath(c.env.pkg)) {
+          case Some(cl) -> {
+            c.env.demanded.add(sym.id, true)
+            Some(value = cl)
+          }
+          case None -> None
+        }
+      } else {
+        None
+      }
       case None -> None
     }
     case None -> None
@@ -6432,7 +6504,7 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
           }
         }
         case Some(n) -> if isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
-          erasedInstanceCallee(c, sym, n)
+          erasedInstanceCallee(c, sym, n, dottedToPath(n.pkg))
         } else if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
           // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
           // TIR (`tirOnlyFunctions`) as a static method of its package's class.  One of another package's records keeps the fallback,
@@ -12263,7 +12335,6 @@ pub func tirTryFunction(
     }
     return fallbackOf(unit, declName, "an overloaded function")
   }
-  unit.census.matchedInstances.add(found[0].sym.id, true)
   match lowerTirFunction(env, found[0], astName) {
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(lf) -> {

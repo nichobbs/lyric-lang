@@ -1,0 +1,5 @@
+# JVM on TIR: the instances of a generic `impl` member are not overloads of it (docs/70 phase 4b part 19, D1367)
+
+`impl Echo for Label { func id[V](self: in Label, x: in V): V }` is one erased method `Label#id`. A call of `Echo.id` through the interface makes `Tir.Mono` instantiate the member (`Label::$impl[Int](Echo)::id(Label,V)`), which `tirMethodKey` reads as the member `id` of `Label` again: the unit then took the name for an overloaded method and refused every direct call `l.id(8)`. The duplicate count in `buildTirLowerEnv` now leaves out members without type parameters of their own that share owner, name and arity with one that has some. Decision: D1367 (#9916).
+
+Census, before and after: `scripts/ci/jvm-via-tir/implgenericmember.l` is 3 of 3 functions from TIR (2 of 3 before), output identical to the AST build; `generic_interface_self_test` lowers 49 of 49 and `interface_method_generic_self_test` 24 of 24 on the JVM (one "a call of a function the code generator does not know" fallback each before).
