@@ -1,0 +1,3 @@
+# JVM on TIR: a host `short` result, and the representation family leaves the tolerated set (docs/70 phase 5b part 4, D1372, #9921)
+
+A host method that answers a `short` (`Short.parseShort`, `Short.shortValue`) lowers from TIR: the result, boxed to `java.lang.Short` by D1324, is widened to the Lyric `Int` with `shortValue()`. `a host call whose result is not the Lyric type's representation`, the last entry of #9921, leaves `strictTolerated`; the bundled `Db.Kernel.Jvm.serializeValue` that named it already lowers (32 of 32). Pinned by `scripts/ci/jvm-via-tir/hostshort.l` in `jvm-via-tir-e2e.sh`.

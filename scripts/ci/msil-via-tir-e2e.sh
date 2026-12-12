@@ -398,6 +398,8 @@ check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nex
 check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\n'
 # Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
+# `assert(cond)` with no message panics with "assertion failed"; with a message, that message (D1365).
+check_fixture assert_plain "3 of 3" '2\n3\nexit 134\n'
 # Compound assignment to a field of a generic record: a read of the closed field, the operator, a store (D1364).
 check_fixture generic_field_compound "4 of 4" '2\n15\nhi!\nexit 0\n'
 # A slice of a host class (`Task[]`, `Assembly[]`): a local, a `toArray()` result, a host call's parameter and result, `length` and a `for` (D1342).
