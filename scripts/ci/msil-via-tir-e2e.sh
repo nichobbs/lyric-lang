@@ -183,6 +183,10 @@ check_fixture unsigned_conv "9 of 9" '3000000000\n3000000000\n200\n255\n-1294967
 check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 134\n'
 # Module-level values whose initialiser is a call are `__val_init_<name>()` methods the `.cctor` calls, in source order, lowered from TIR (docs/70 phase 4c part 19, D1346).
 check_fixture module_vals "8 of 8" '10,15,25,1\n4\nfirstsecondthirdplain\nexit 1\n'
+# Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
+check_fallbacks generic_unsigned 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n' 'no TIR body'
+# A record `.copy` in a generic function and in a generic record: the shapes M0005/M0006 refused on the AST path (docs/70 phase 4c part 19, D1311).
+check_fallbacks generic_copy 'ab7\nx!3\nrs\nexit 0\n' 'no TIR body'
 # Range patterns over `UInt` and `ULong` past the sign bit, `Byte.toLong` and `toString` of a `Byte` (docs/70 phase 4c part 11).
 check_fixture unsigned_ranges "4 of 4" '1\n2\n3\n3\n1\n2\n3\n200\n255\nexit 0\n'
 # Distinct and range subtypes: `from` (a range violation throws), the unwrap and `tryFrom` (docs/70 phase 4c part 10); the last call violates the range.
@@ -494,3 +498,6 @@ check_fixture host_float "5 of 5" '2.5\n1.5\n2.5\n3\nexit 0\n'
 # The members of an `impl` called on a record whose field default is a call (the `Stubbable` stub record's `makeStubCounter()`), and an
 # `await` of an `impl` member of the stub (D1376).
 check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
+# An unawaited call of an async function in an async function is made an explicit `await` by the typed IR builder, so the await-hoist pass moves the
+# operands ahead of it off the evaluation stack (`"<" + label(5) + ">"`, D1377).
+check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'

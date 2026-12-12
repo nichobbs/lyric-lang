@@ -19964,6 +19964,47 @@ func pkgNameEndsWith(origin: in String, segs: in List[String]): Bool {
   origin == q or origin.endsWith("." + q)
 }
 
+// Whether a type parameter of `sig` is not mentioned by its result type: the call's context can never fix it,
+// only its own arguments or a written type argument (`func noneOf[T](a: in Option[T]): Bool`).
+func hasGenericAbsentFromResult(sig: in ResolvedSignature): Bool {
+  for g in sig.generics {
+    if not typeMentionsParamNamed(sig.returnTy, g) {
+      return true
+    }
+  }
+  false
+}
+
+func typeMentionsParamNamed(t: in Type, name: in String): Bool {
+  match t {
+    case TyParam(n, _) -> n == name
+    case TyTuple(elems) -> typesMentionParamNamed(elems, name)
+    case TyNullable(inner) -> typeMentionsParamNamed(inner, name)
+    case TyFunction(params, ret, _) -> typesMentionParamNamed(params, name) or typeMentionsParamNamed(ret, name)
+    case TyArray(_, el, sv) -> typeMentionsParamNamed(el, name) or optTypeMentionsParamNamed(sv, name)
+    case TySlice(el) -> typeMentionsParamNamed(el, name)
+    case TyUser(_, _, args) -> typesMentionParamNamed(args, name)
+    case TyRefined(u, _, _, _, _) -> typeMentionsParamNamed(u, name)
+    case _ -> false
+  }
+}
+
+func optTypeMentionsParamNamed(t: in Option[Type], name: in String): Bool {
+  match t {
+    case Some(v) -> typeMentionsParamNamed(v, name)
+    case None -> false
+  }
+}
+
+func typesMentionParamNamed(ts: in List[Type], name: in String): Bool {
+  for t in ts {
+    if typeMentionsParamNamed(t, name) {
+      return true
+    }
+  }
+  false
+}
+
 func noteUnsolvedCallNamed(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -19976,9 +20017,12 @@ func noteUnsolvedCallNamed(
   callSpan: in Span,
 ): Unit {
   val sig = pick.sig
-  // A generic of the package itself is specialised from its own declaration
-  // (the monomorphiser reports what it cannot); an extern one has none (D356).
-  if sig.generics.count == 0 or (not sig.hostBound and (sig.originPackage.length == 0 or sig.originPackage == symTableScopePkg(tbl))) {
+  // A generic of the package itself is specialised from its own declaration, and what its result leaves open the
+  // context can still fix (`emptyBox().orDefault(5)`, `val b = newList()`), which the receiver and open-binding
+  // machinery owns.  A type parameter its result does not mention is the case nothing can fix (D1380): it is
+  // recorded below like an imported one, and an extern one has no declaration to specialise from (D356).
+  val ownPackage = not sig.hostBound and (sig.originPackage.length == 0 or sig.originPackage == symTableScopePkg(tbl))
+  if sig.generics.count == 0 or (ownPackage and not hasGenericAbsentFromResult(sig)) {
     return
   }
   if isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset or args.count > sig.params.count {
@@ -19999,7 +20043,7 @@ func noteUnsolvedCallNamed(
   val unsolved: List[String] = newList()
   var gi = 0
   while gi < sig.generics.count {
-    if not valueParams.contains(sig.generics[gi]) and not genericBoundByArgs(sig, srcIdx, argTypes, sig.generics[gi], sc.genericNames) and not genericBoundByReceiver(pick, recvTy, gi, sc.genericNames) {
+    if not valueParams.contains(sig.generics[gi]) and not (ownPackage and typeMentionsParamNamed(sig.returnTy, sig.generics[gi])) and not genericBoundByArgs(sig, srcIdx, argTypes, sig.generics[gi], sc.genericNames) and not genericBoundByReceiver(pick, recvTy, gi, sc.genericNames) {
       unsolved.add(sig.generics[gi])
     }
     gi = gi + 1
