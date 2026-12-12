@@ -888,10 +888,10 @@ jobs:
   # already-compiled compiler DLLs as restored deps. Formerly one sequential
   # background step inside compiler-self-tests-dotnet-a that took ~59 min of
   # that job's ~88 min wall time; sharded here so the files run in parallel
-  # jobs (interleaved selection, see compiler-self-tests-batch.sh --shard).
-  # After the closure-scan speedup each file takes ~20-55 s (the corpus was
-  # ~28 min sequential on a 4-vCPU machine), so two shards land near 15 min
-  # apiece.
+  # jobs (weight-balanced selection, see compiler-self-tests-batch.sh --shard).
+  # The corpus and its end-to-end scripts are about 100 min of work on a
+  # 4-vCPU machine, so three shards land near 34 min apiece (two shards
+  # reached the 60 minute limit).
   compiler-self-tests-core:
     runs-on: ${{ !github.event.pull_request.head.repo.fork && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
@@ -902,7 +902,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2]
+        shard: [1/3, 2/3, 3/3]
     name: compiler-self-tests-core (${{ matrix.shard }})
     steps:
       - name: Redirect temporary directory (#4975)

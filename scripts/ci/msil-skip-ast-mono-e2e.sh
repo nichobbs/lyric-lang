@@ -26,7 +26,7 @@ trap 'rm -rf "$out"' EXIT
 KNOWN_BLOCKED=" lyric-testing lyric-ui lyric-conformance "
 
 build() { # build <manifest> <switch 0|1> <outfile>
-  LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 LYRIC_MSIL_SKIP_AST_MONO="$2" \
+  env -u LYRIC_MSIL_TIR_CENSUS_FILE LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 LYRIC_MSIL_SKIP_AST_MONO="$2" \
     "$lyric_bin" build --manifest "$1" -o "$3" --target dotnet --no-restore > "$3.log" 2>&1
 }
 
@@ -53,7 +53,8 @@ done
 echo "skip-ast-mono: $built manifest(s) build with the switch"
 
 for s in msil-via-tir-project-e2e msil-via-tir-restored-e2e; do
-  if ! LYRIC_MSIL_SKIP_AST_MONO=1 LYRIC_BIN="$lyric_bin" bash "scripts/ci/$s.sh"; then
+  # The e2e scripts read the census a build prints on stderr; the CI job sends it to a file (LYRIC_MSIL_TIR_CENSUS_FILE) instead.
+  if ! env -u LYRIC_MSIL_TIR_CENSUS_FILE LYRIC_MSIL_SKIP_AST_MONO=1 LYRIC_BIN="$lyric_bin" bash "scripts/ci/$s.sh"; then
     echo "::error::$s fails with LYRIC_MSIL_SKIP_AST_MONO=1"
     failed=1
   fi

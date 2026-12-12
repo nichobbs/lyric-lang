@@ -38970,7 +38970,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
           toCharRangeMsg = toCharRangeMessage(),
           dateTimeToStringO = cctx.tokDateTimeToStringO,
-          iformattableType = 0x01000000 + cctx.trIFormattable,
+          iformattableType = if cctx.trIFormattable == 0 { 0 } else { 0x01000000 + cctx.trIFormattable },
           iformattableToString = cctx.tokIFormattableToString,
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
@@ -39648,12 +39648,11 @@ func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
 func dropAstDiagnosticsOfTirBodyMsil(
   cctx: in CodegenCtx, pkgName: in String, fnName: in String, diagMark: in Int, tirMark: in Int
 ): Unit {
-  if tirLoweredCountMsil(cctx, pkgName) <= tirMark {
+  // Only a package that skips AST mono has dead AST bodies; every other build keeps all its diagnostics.
+  if cctx.deadAstBodies.count == 0 or tirLoweredCountMsil(cctx, pkgName) <= tirMark {
     return
   }
-  if cctx.deadAstBodies.count > 0 {
-    cctx.tirTakenOwners.add(pkgName + "." + fnName, true)
-  }
+  cctx.tirTakenOwners.add(pkgName + "." + fnName, true)
   if cctx.diagnostics.count > diagMark {
     val keep: List[Diagnostic] = newList()
     var i = 0
