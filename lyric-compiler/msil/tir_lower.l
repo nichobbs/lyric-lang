@@ -11353,6 +11353,21 @@ pub func tirTryAsync(
   }
 }
 
+/// The seam for the state machine of an instance `Tir.Mono` made of an async generic (D1378): the MoveNext body of the AST copy named
+/// `declName` is lowered from the instance's declaration `fn`, whose body is the copy's with the type arguments substituted.
+pub func tirTryAsyncInstance(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  declName: in String,
+  aenv: in TirAsyncEnv,
+): Option[TirAsyncBody] {
+  match lowerTirAsync(env, fn, aenv) {
+    case Err(fb) -> fallbackAsync(unit, declName, fb.reason)
+    case Ok(body) -> Some(value = body)
+  }
+}
+
 /// The seam for an async generator (D1091): as `tirTryAsync`, with `aenv.gen` set.
 pub func tirTryGenerator(
   unit: in TirUnitInput,
