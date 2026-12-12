@@ -11512,6 +11512,11 @@ func tryMethodWith(
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
+  // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package interface of
+  // another package) and marks a member whose clauses it could not read; the AST lowering keeps those.
+  if isImpl and not found[0].inheritsKnown {
+    return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
+  }
   match lowerTirFunctionAs(env, found[0], sig, true) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(body) -> {
