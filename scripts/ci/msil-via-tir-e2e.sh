@@ -489,6 +489,9 @@ check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
 # A host overload chosen from a `Float` argument (D1374): the `Single` overload is the exact fit, not the widening to `Double`.
 check_fixture host_float "5 of 5" '2.5\n1.5\n2.5\n3\nexit 0\n'
+# The members of an `impl` called on a record whose field default is a call (the `Stubbable` stub record's `makeStubCounter()`), and an
+# `await` of an `impl` member of the stub (D1376).
+check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 # An unawaited call of an async function in an async function is made an explicit `await` by the typed IR builder, so the await-hoist pass moves the
 # operands ahead of it off the evaluation stack (`"<" + label(5) + ">"`, D1377).
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
