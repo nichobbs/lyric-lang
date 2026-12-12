@@ -944,6 +944,8 @@ pub record CodegenCtx {
   // The TIR of each package of the build by package name, and the linkage table the TIR lowering reads for it, built
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
+  /// Non-empty while a package that skips AST mono is lowered: the AST body of a function the typed IR takes is discarded (`deadBodyOrPanicMsil`).
+  deadAstBodies: List[Bool] = newList()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
@@ -20939,6 +20941,18 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
 }
 
 // Lower a builtin or intra-package static call.
+/// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): a call the AST lowering cannot resolve is a
+/// compiler bug and panics, unless the package skips AST mono (`cctx.deadAstBodies` is set), where the AST body of a function the
+/// typed IR takes is discarded and its calls of generics no longer have an AST copy.  Then the problem is recorded as a diagnostic
+/// instead, which `dropAstDiagnosticsOfTirBodyMsil` drops when the typed IR took the function and which fails the build when it did not.
+func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, message: in String): MsilType {
+  if cctx.deadAstBodies.count == 0 {
+    panic(message)
+  }
+  cctx.diagnostics.add(errorDiagnostic("T0123", message, span))
+  MObject
+}
+
 func lowerBuiltinOrStaticCallMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -22351,7 +22365,9 @@ func lowerBuiltinOrStaticCallMsil(
                 // written against `originPkg`'s scope, and only that
                 // package's `pub` functions (and those of the packages it
                 // imports) are callable from the calling package's assembly.
-                panic(
+                return deadBodyOrPanicMsil(
+                  cctx,
+                  path.span,
                   "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                     ": unresolved call to '" +
                     funcName +
@@ -22374,7 +22390,9 @@ func lowerBuiltinOrStaticCallMsil(
                     "no module-level value or constant, no private type, no contract clause or default argument."
                 )
               }
-              panic(
+              return deadBodyOrPanicMsil(
+                cctx,
+                path.span,
                 "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                   ": unresolved call to '" +
                   funcName +

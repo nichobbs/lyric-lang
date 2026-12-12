@@ -2058,6 +2058,10 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case Some(cs) -> cs
       case None -> TirLower.newTirCensus()
     }
+    cctx.deadAstBodies.clear()
+    if skipAstMonoMsil(parsedPkgs[ci].label) {
+      cctx.deadAstBodies.add(true)
+    }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
