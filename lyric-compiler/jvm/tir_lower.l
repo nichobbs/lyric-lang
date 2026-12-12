@@ -6235,16 +6235,20 @@ func eqFnCallee(lookups: in TirLookups, n: in TirFnName): Option[TirCallee] {
 /// and those of its instances are not emitted (`eqFnRecordClass`); one that does not lower is counted with its reason.
 pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFunc] {
   val res: List[LFunc] = newList()
+  val claimed: Map[String, String] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
         // The instance branch is first: an equality function is never an instance, so the two do not overlap.
         case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
-          match lowerTirFunction(env, f, erasedInstanceName(n)) {
-            case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
-            case Ok(lf) -> {
-              unit.census.lowered.add(n.head)
-              res.add(lf)
+          match claimInstanceName(claimed, n) {
+            case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
+            case Some(jn) -> match lowerTirFunction(env, f, jn) {
+              case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
+              case Ok(lf) -> {
+                unit.census.lowered.add(n.head)
+                res.add(lf)
+              }
             }
           }
         } else if n.pkg == env.pkg and not n.isInstance and f.typeParams.count == 0 and f.params.count == 2 and isSome(eqFnRecordClass(env.lookups, env.pkg, n.name)) {
@@ -6273,11 +6277,14 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
           case Some(key) -> match tirTopLevelFn(key) {
             case Some(n) -> {
               progress = true
-              match lowerTirFunction(env, f, erasedInstanceName(n)) {
-                case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
-                case Ok(lf) -> {
-                  unit.census.lowered.add(n.head)
-                  res.add(lf)
+              match claimInstanceName(claimed, n) {
+                case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
+                case Some(jn) -> match lowerTirFunction(env, f, jn) {
+                  case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
+                  case Ok(lf) -> {
+                    unit.census.lowered.add(n.head)
+                    res.add(lf)
+                  }
                 }
               }
             }
@@ -6404,6 +6411,24 @@ func erasedInstanceName(n: in TirFnName): String {
     i = i + 1
   }
   res
+}
+
+/// The JVM method name of the instance `n`, claimed in `claimed` (name to the head that holds it): None when another head already holds
+/// the name, since `erasedInstanceName` writes every character outside `[A-Za-z0-9]` as `_` and two heads can reach one name, which would
+/// otherwise emit two methods of one name and descriptor.
+pub func claimInstanceName(claimed: in Map[String, String], n: in TirFnName): Option[String] {
+  val jn = erasedInstanceName(n)
+  match mapGet(claimed, jn) {
+    case Some(head) -> if head == n.head { Some(value = jn) } else { None }
+    case None -> {
+      claimed.add(jn, n.head)
+      Some(value = jn)
+    }
+  }
+}
+
+func instanceNameClash(n: in TirFnName): String {
+  "the JVM method name of this instance, " + erasedInstanceName(n) + ", is also that of another instance"
 }
 
 /// How the erased instance `sym` is called: a static method of the class of the package that declares the generic (that package's unit emits it,
