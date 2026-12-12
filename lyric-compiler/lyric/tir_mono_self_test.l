@@ -355,6 +355,36 @@ test "an instance whose primitive argument lacks a where-bound marker is M0001 a
   }
 }
 
+test "a user type named like a marker is not a marker (D1310)" {
+  val m = monoOf(
+    "package App\nrecord Add { v: Int }\nfunc sub2[T](a: in T, b: in T): T where T: Sub { a }\nfunc main(): Int {\n  val r = sub2(Add(v = 1), Add(v = 2))\n  0 }\n"
+  )
+  assertTrue(not monoHas(m, "M0001"), "a user record named Add is judged by T0108, not as a marker")
+  val it = newDefPathInterner()
+  val user = TNamed(sym = internDefPathKey(it, "App::Add"), args = newList())
+  assertTrue(markerNameOf(it, user) == None, "App::Add is no marker")
+  val real = TNamed(sym = markerSymbolOf(it, "Add"), args = newList())
+  assertEqual(match markerNameOf(it, real) { case Some(n) -> n; case None -> "" }, "Add", "Lyric.Marker.Add is")
+  assertTrue(markerNameOf(it, tyInt()) == None, "a primitive is none")
+}
+
+test "a carried generic with a marker bound is checked in the consumer (D1310)" {
+  val both = libAndAppOf(
+    "package Lib\npub func sub2[T](a: in T, b: in T): T where T: Sub { a - b }\n",
+    "package App\nimport Lib\nfunc outer[T](a: in T, b: in T): T where T: Add { sub2(a, b) }\nfunc main(): Int {\n  val s = outer(\"a\", \"b\")\n  0 }\n"
+  )
+  val appOnly: List[PackageBuild] = newList()
+  appOnly.add(both.pbs[1])
+  val r = monoBundleCarried(both.interner, appOnly, false, newMap(), providerFrom(both.pbs[0]))
+  var seen = false
+  for d in r.diags {
+    if d.code == "M0001" {
+      seen = true
+    }
+  }
+  assertTrue(seen, "M0001 for the carried sub2 at String")
+}
+
 test "an instance whose primitive argument holds every marker is not M0001" {
   val m = monoOf(
     "package App\nfunc sub2[T](a: in T, b: in T): T where T: Sub { a - b }\nfunc big[T](a: in T, b: in T): Bool where T: Compare { a > b }\nfunc outer[T](a: in T, b: in T): T where T: Sub { sub2(a, b) }\nfunc main(): Int { val s = outer(5, 3)\n  val b = big(\"a\", \"b\")\n  0 }\n"

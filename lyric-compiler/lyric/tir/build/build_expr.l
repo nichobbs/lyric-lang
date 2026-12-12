@@ -1461,7 +1461,12 @@ func widenHostBoxOperand(env: in BuildEnv, t: in TExpr, other: in TExpr): TExpr 
     return t
   }
   match other.ty {
-    case TPrim(TPInt) -> TExpr(id = freshNodeId(env), ty = other.ty, span = t.span, kind = XConvert(kind = CvFromHost, inner = t))
+    case TPrim(TPInt) -> TExpr(
+      id = freshNodeId(env),
+      ty = other.ty,
+      span = t.span,
+      kind = XConvert(kind = CvFromHost, inner = t)
+    )
     case _ -> t
   }
 }
@@ -3892,44 +3897,38 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             val lt = widenHostBoxOperand(env, lt0, rt0)
             val rt = widenHostBoxOperand(env, rt0, lt0)
             match shortOfBinop(op) {
-            case Some(sop) -> Some(
-              value = mkExpr(
-                e,
-                ty,
-                XShort(op = sop, lhs = lt, rhs = rt)
-              )
-            )
-            case None -> match intrinsicOfBinop(op) {
-              case Some(iop) -> if isCompareIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty)) and isPrimTy(underlyingOfRefined(lt.ty)) and isPrimTy(underlyingOfRefined(rt.ty)) {
-                // A comparison of a range-typed operand compares the underlying values and checks nothing: the other operand
-                // (`f(two()) == 4`) is not converted into the range, which would panic on a value outside it (D1307).
-                val two: List[TExpr] = newList()
-                val pair = unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
-                two.add(pair[0])
-                two.add(pair[1])
-                Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
-              } else if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
-                val two: List[TExpr] = newList()
-                // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
-                // in the range until it is checked into one, where it is assigned, returned or passed (D1281).
-                val arith = isArithIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty))
-                val pair = if arith {
-                  unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+              case Some(sop) -> Some(value = mkExpr(e, ty, XShort(op = sop, lhs = lt, rhs = rt)))
+              case None -> match intrinsicOfBinop(op) {
+                case Some(iop) -> if isCompareIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty)) and isPrimTy(underlyingOfRefined(lt.ty)) and isPrimTy(underlyingOfRefined(rt.ty)) {
+                  // A comparison of a range-typed operand compares the underlying values and checks nothing: the other operand
+                  // (`f(two()) == 4`) is not converted into the range, which would panic on a value outside it (D1307).
+                  val two: List[TExpr] = newList()
+                  val pair = unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                  two.add(pair[0])
+                  two.add(pair[1])
+                  Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
+                } else if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
+                  val two: List[TExpr] = newList()
+                  // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
+                  // in the range until it is checked into one, where it is assigned, returned or passed (D1281).
+                  val arith = isArithIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty))
+                  val pair = if arith {
+                    unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                  } else {
+                    unifyPrimOperands(env, lt, rt)
+                  }
+                  two.add(pair[0])
+                  two.add(pair[1])
+                  Some(value = mkExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
                 } else {
-                  unifyPrimOperands(env, lt, rt)
+                  match structuralEqSiteAt(env, e, iop, lt) {
+                    case Some(site) -> buildRecordEqOf(env, e, ty, site, lt, rt)
+                    case None -> buildDeclaredBinary(env, e, ty, iop, lt, rt)
+                  }
                 }
-                two.add(pair[0])
-                two.add(pair[1])
-                Some(value = mkExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
-              } else {
-                match structuralEqSiteAt(env, e, iop, lt) {
-                  case Some(site) -> buildRecordEqOf(env, e, ty, site, lt, rt)
-                  case None -> buildDeclaredBinary(env, e, ty, iop, lt, rt)
-                }
+                case None -> uncoveredExpr(env, e, "a bitwise operator")
               }
-              case None -> uncoveredExpr(env, e, "a bitwise operator")
             }
-          }
           }
           case None -> None
         }
@@ -5665,7 +5664,7 @@ func markerBoundsOf(tbl: in SymbolTable, fn: in FunctionDecl, name: in String): 
         if b.name == name {
           for cref in b.constraints {
             if cref.head.segments.count == 1 and isMarkerName(cref.head.segments[0]) {
-              found.add(TNamed(sym = internDefPathKey(tbl.interner, markerKeyPrefix() + cref.head.segments[0]), args = newList()))
+              found.add(TNamed(sym = markerSymbolOf(tbl.interner, cref.head.segments[0]), args = newList()))
             }
           }
         }
@@ -5674,19 +5673,6 @@ func markerBoundsOf(tbl: in SymbolTable, fn: in FunctionDecl, name: in String): 
     case None -> ()
   }
   found
-}
-
-/// The DefPath key prefix of a marker bound: `Lyric.Marker.Add`.
-pub func markerKeyPrefix(): String {
-  "Lyric.Marker."
-}
-
-/// The vocabulary of `Lyric.Mono.isKnownMarker` and the type checker's derive markers.
-pub func isMarkerName(name: in String): Bool {
-  name == "Add" or name == "Sub" or name == "Mul" or name == "Div" or name == "Mod" or name == "Compare" or
-    name == "Hash" or
-    name == "Equals" or
-    name == "Default"
 }
 
 func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable, mode: in Int): Option[TFnDecl] {

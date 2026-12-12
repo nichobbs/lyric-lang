@@ -217,6 +217,9 @@ pub func boundTy(bc: in BuildCtx, written: in String, targs: in List[Ty]): Ty {
 }
 
 func markerTy(bc: in BuildCtx, name: in String, targs: in List[Ty]): Ty {
+  if isMarkerName(name) and targs.count == 0 {
+    return TNamed(sym = markerSymbolOf(bc.tbl.interner, name), args = targs)
+  }
   TNamed(sym = internDefPath(bc.tbl.interner, topDefPath("marker", name)), args = targs)
 }
 

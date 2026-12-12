@@ -744,7 +744,7 @@ func checkMarkerBounds(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Unit {
   while i < d.typeParams.count and i < args.count {
     val tp = d.typeParams[i]
     for b in tp.bounds {
-      val m = markerOf(c, b)
+      val m = match markerNameOf(c.interner, b) { case Some(n) -> n; case None -> "" }
       if m.length > 0 {
         match args[i] {
           case TPrim(k) -> {
@@ -782,21 +782,6 @@ func bareName(key: in String): String {
     i = i + 1
   }
   last
-}
-
-/// The marker a bound names (`Add`), or empty when the bound is not a marker.
-func markerOf(c: in MCtx, b: in Ty): String {
-  match b {
-    case TNamed(sym, args) -> {
-      val k = symKey(c, sym)
-      if args.count == 0 and k.startsWith(markerKeyPrefix()) {
-        k.substring(markerKeyPrefix().length, k.length - markerKeyPrefix().length)
-      } else {
-        ""
-      }
-    }
-    case _ -> ""
-  }
 }
 
 /// Equality, hashing, ordering and defaults hold for every primitive; the arithmetic markers for numerics, `Add` also for
