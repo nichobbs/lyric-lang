@@ -48,6 +48,8 @@ sqlite   = []    # enable the SQLite driver (Microsoft.Data.Sqlite / org.xerial 
 "Npgsql" = "8.0.3"
 # feature = "sqlite" — Microsoft.Data.Sqlite ADO.NET driver for SQLite
 "Microsoft.Data.Sqlite" = "8.0.3"
+# Pinned directly: Microsoft.Data.Sqlite 8.0.3 pulls SQLitePCLRaw.lib.e_sqlite3 2.1.6 (GHSA-2m69-gcr7-jv3q, D1330).
+"SQLitePCLRaw.lib.e_sqlite3" = "2.1.14"
 
 [maven]
 # feature = "postgres" (target jvm) — PostgreSQL JDBC driver

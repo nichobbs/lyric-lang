@@ -825,6 +825,9 @@ pub record CodegenCtx {
   // than erasing to `MObject`; construction / field / match sites route through
   // the by-name generic instructions accordingly.
   genericTypeArity: Map[String, Int]
+  // The generic interfaces of the build's packages and of restored packages by FQN, with their arity (D1348, D1350): a closed use of one
+  // of another package is the CLR generic interface instantiated by name.
+  genericIfaceArity: Map[String, Int]
   // FQNs of the generic opaque types lowered as generic classes (#8187): a
   // generic `opaque type` is rewritten to the equivalent
   // generic record before codegen (`reifyGenericOpaquesMsil`) so it shares the
@@ -954,7 +957,7 @@ pub record CodegenCtx {
   tirUnionIndexSize: List[Int] = newList()
   /// The `async` functions whose state machine the TIR lowering took, as `<pkg>.<name>/<arity>` (D1298): the lambdas lifted out of
   /// one are built from TIR as closure classes of their own, so the lifted `__lambda_N` bodies stand as stubs.
-  tirAsyncTaken: List[String] = newList()
+  tirAsyncTaken: Map[String, Bool] = newMap()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -2595,6 +2598,7 @@ pub func newCodegenCtx(
     typeScopeOrigin = newList(),
     caseTypeParamCount = newMap(),
     genericTypeArity = newMap(),
+    genericIfaceArity = newMap(),
     reifiedOpaqueFqns = newMap(),
     genericCtorParams = newMap(),
     restoredArtifacts = restoredArtifacts,
@@ -3626,7 +3630,13 @@ pub func preRegisterPackageTypeNames(cctx: in CodegenCtx, file0: in SourceFile, 
       case IRecord(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
       case IExposedRec(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
       case IUnion(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
-      case IInterface(decl) -> registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
+      case IInterface(decl) -> {
+        registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
+        val ifaceArity = genericNamesOf(decl.generics).count
+        if ifaceArity > 0 and not cctx.genericIfaceArity.containsKey(pkgName + "." + decl.name) {
+          cctx.genericIfaceArity.add(pkgName + "." + decl.name, ifaceArity)
+        }
+      }
       case IDistinctType(decl) -> registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
       // An enum is an I4 in a signature only once `enumTypeNames` knows it, so a package
       // tokenised before the package declaring an enum it names (a project listing its
@@ -5132,7 +5142,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // Note: SM and generator class MethodDef rows are now counted inline in
   // Pass 1 above (source order), so no separate post-pass bulk advance is needed.
   // The `LyricHiddenAttribute` constructor of a package with a hidden export precedes the package's functions (D1205).
-  if packageHasHiddenExportMsil(file) {
+  if packageHasHiddenExportMsil(cctx, pkgName, file) {
     methodDefRow = methodDefRow + 1
   }
   if hasValCctor {
@@ -20135,6 +20145,14 @@ func actionTypeOfArityMsil(arity: in Int): MsilType {
   MGenericInstByName(headFqn = "System.Action`" + toString(arity), typeArgs = targs)
 }
 
+/// Records that the TIR lowering took the async function `key` (`<package>.<name>/<arity>`): a map, not a list, so the test of a lifted
+/// lambda's owner is a lookup.
+func markAsyncTakenMsil(cctx: in CodegenCtx, key: in String): Unit {
+  if not cctx.tirAsyncTaken.containsKey(key) {
+    cctx.tirAsyncTaken.add(key, true)
+  }
+}
+
 // Push `p + offset` as a `native int` for `nativeLoadByte`/`nativeStoreByte`.
 func nativeByteAddressMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn], args: in List[CallArg]): Unit {
   lowerExprMsil(cctx, fctx, insns, callArgExpr(args[0]))
@@ -27638,6 +27656,8 @@ func insnStackDelta(insn: in MInsn): Int {
     case MNewobjGenericByName(_, _, _) -> 1
     case MBox(_) -> 0
     case MUnboxAny(_) -> 0
+    case MBoxTypeVar(_) -> 0
+    case MUnboxAnyTypeVar(_) -> 0
     case MNewarr(_) -> 0
     case MStelemRef -> -3
     case MStelem(_) -> -3
@@ -31333,7 +31353,9 @@ record ExternStub {
 
 /// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
 /// (as `externTargetBracketGenericInstMsil` gives the AST's), otherwise the general mapping.
-func externParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+func externParamTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
   match t {
     case TExtern(host) -> if host.args.count == 0 {
       match bracketGenericInstOfFqnMsil(cctx, host.name) {
@@ -31341,25 +31363,113 @@ func externParamTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t
         case None -> TirLower.msilTyOf(env, t)
       }
     } else {
-      TirLower.msilTyOf(env, t)
+      externGenericParamTyOfTirMsil(cctx, env, aliases, t)
     }
     case _ -> TirLower.msilTyOf(env, t)
   }
 }
 
+/// A bracket-suffixed extern alias the checker keeps with its arguments (`List<SslApplicationProtocol>`, `IEnumerable<string>`):
+/// where the lowering erases it to `object`, the closed `GENERICINST` the AST lowering gives (D1105, #6029); every other type as `msilTyOf`.
+func externGenericParamTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
+  val plain = TirLower.msilTyOf(env, t)
+  if not aliases {
+    return plain
+  }
+  val erased = match plain { case Some(MObject) -> true; case Some(MConcreteList(_)) -> true; case _ -> false }
+  if not erased {
+    return plain
+  }
+  match hostBracketFqn(t) {
+    case Some(fqn) -> {
+      if not declaresBracketAliasMsil(cctx, fqn) {
+        return plain
+      }
+      match bracketGenericInstOfFqnMsil(cctx, fqn) {
+        case Some(g) -> Some(value = g)
+        case None -> plain
+      }
+    }
+    case None -> plain
+  }
+}
+
+/// The bracket-suffixed CLR name of `t` (`System.Collections.Generic.List`1[System.Net.Security.SslApplicationProtocol]`): an extern
+/// type's name with its arguments, a primitive as its BCL type; `None` for any other argument.
+func hostBracketFqn(t: in Ty): Option[String] {
+  match t {
+    case TExtern(host) -> {
+      if host.args.count == 0 {
+        return Some(value = host.name)
+      }
+      // The checker's host name has no arity suffix (`List`, not `List`1`): the CLR name does.
+      val head = if String.contains(host.name, "`") { host.name } else { host.name + "`" + toString(host.args.count) }
+      var acc = head + "["
+      var i = 0
+      while i < host.args.count {
+        match hostBracketFqn(host.args[i]) {
+          case Some(a) -> {
+            if i > 0 {
+              acc = acc + ","
+            }
+            acc = acc + a
+          }
+          case None -> return None
+        }
+        i = i + 1
+      }
+      Some(value = acc + "]")
+    }
+    case TPrim(k) -> match k {
+      case TPString -> Some(value = "System.String")
+      case TPInt -> Some(value = "System.Int32")
+      case TPLong -> Some(value = "System.Int64")
+      case TPBool -> Some(value = "System.Boolean")
+      case TPDouble -> Some(value = "System.Double")
+      case TPChar -> Some(value = "System.Char")
+      case TPByte -> Some(value = "System.Byte")
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether an `extern type` of the program declares exactly the bracket-suffixed CLR name `fqn`: a bracket-suffixed alias, as opposed to
+/// an application of a generic extern type (`AsyncLocal[T]` at `CancellationToken`), which the AST lowering keeps `object`.
+func declaresBracketAliasMsil(cctx: in CodegenCtx, fqn: in String): Bool {
+  for k in mapKeys(cctx.externTypeNames) {
+    match mapGet(cctx.externTypeNames, k) {
+      case Some(v) -> if v == fqn { return true }
+      case None -> ()
+    }
+  }
+  false
+}
+
 /// The MSIL type of an `@externTarget` result of TIR type `t`: a `ValueTask<T>` alias as `resolveValueTaskGenericMsilType`
 /// gives the AST's, then as a parameter.
-func externRetTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: in Ty): Option[MsilType] {
+func externRetTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
   match t {
     case TExtern(host) -> if host.args.count == 0 {
       match valueTaskTypeOfFqnMsil(cctx, host.name) {
         case Some(v) -> Some(value = v)
-        case None -> externParamTyOfTirMsil(cctx, env, t)
+        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
       }
     } else {
-      externParamTyOfTirMsil(cctx, env, t)
+      // A `ValueTask<T>` alias the checker keeps with its argument (`ValueTask<Stream>`): the closed type of its bracket-suffixed name.
+      match hostBracketFqn(t) {
+        case Some(fqn) -> match valueTaskTypeOfFqnMsil(cctx, fqn) {
+          case Some(v) -> Some(value = v)
+          case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+        }
+        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+      }
     }
-    case _ -> externParamTyOfTirMsil(cctx, env, t)
+    case _ -> externParamTyOfTirMsil(cctx, env, aliases, t)
   }
 }
 
@@ -31369,7 +31479,11 @@ func externRetTyOfTirMsil(cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, t: 
 /// bracket-suffixed extern alias a closed `GENERICINST`, a `ValueTask<T>` result its closed type.  A generic stub, an
 /// `async` delegate and a type with no MSIL type stay on the AST front half.
 func externStubOfTirMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, fn: in TFnDecl, name: in String
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  fn: in TFnDecl,
+  name: in String,
+  aliases: in Bool,
 ): Result[ExternStub, String] {
   if fn.externTarget == "" {
     return Err(error = "not an @externTarget function")
@@ -31405,7 +31519,7 @@ func externStubOfTirMsil(
     }
   }
   val param0Ty = if fn.params.count > 0 and fnArity[0] < 0 {
-    match externParamTyOfTirMsil(cctx, env, fn.params[0].local.ty) {
+    match externParamTyOfTirMsil(cctx, env, aliases, fn.params[0].local.ty) {
       case Some(t) -> t
       case None -> return Err(error = "a parameter type with no MSIL type")
     }
@@ -31416,7 +31530,7 @@ func externStubOfTirMsil(
   // type is `ffiRetTy` below.
   val retTy = match fn.ret {
     case TNullable(_) -> MObject
-    case _ -> match externRetTyOfTirMsil(cctx, env, fn.ret) {
+    case _ -> match externRetTyOfTirMsil(cctx, env, aliases, fn.ret) {
       case Some(t) -> t
       case None -> return Err(error = "a result type with no MSIL type")
     }
@@ -31445,7 +31559,7 @@ func externStubOfTirMsil(
             case None -> return Err(error = "a function-typed parameter with a type that has no MSIL type")
           }
         }
-        val innerRetTy = match externRetTyOfTirMsil(cctx, env, r) {
+        val innerRetTy = match externRetTyOfTirMsil(cctx, env, aliases, r) {
           case Some(t) -> t
           case None -> return Err(error = "a function-typed parameter with a result that has no MSIL type")
         }
@@ -31461,7 +31575,7 @@ func externStubOfTirMsil(
           }
         }
       }
-      case _ -> match externParamTyOfTirMsil(cctx, env, p.local.ty) {
+      case _ -> match externParamTyOfTirMsil(cctx, env, aliases, p.local.ty) {
         case Some(t) -> t
         case None -> return Err(error = "a parameter type with no MSIL type")
       }
@@ -31473,7 +31587,7 @@ func externStubOfTirMsil(
     pi = pi + 1
   }
   val ffiRetTy = match fn.ret {
-    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, env, inner) {
+    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, env, aliases, inner) {
       case Some(t) -> t
       case None -> return Err(error = "a nullable result with no MSIL type")
     }
@@ -31504,6 +31618,41 @@ func externStubsAgree(a: in ExternStub, b: in ExternStub): Bool {
     a.ffiRetTy == b.ffiRetTy
 }
 
+/// The first part in which two stubs differ, named with both values: what the census prints for a stub that stays on the AST path.
+func externStubDiff(tirStub: in ExternStub, astStub: in ExternStub): String {
+  if tirStub.defParamTys != astStub.defParamTys {
+    return "the header parameter types " + joinMsilTypeKeys(tirStub.defParamTys) + " against " +
+      joinMsilTypeKeys(astStub.defParamTys)
+  }
+  if tirStub.paramTypes != astStub.paramTypes {
+    return "the call parameter types " + joinMsilTypeKeys(tirStub.paramTypes) + " against " +
+      joinMsilTypeKeys(astStub.paramTypes)
+  }
+  if tirStub.retTy != astStub.retTy {
+    return "the result type " + msilTypeKey(tirStub.retTy) + " against " + msilTypeKey(astStub.retTy)
+  }
+  if tirStub.ffiRetTy != astStub.ffiRetTy {
+    return "the member's result type " + msilTypeKey(tirStub.ffiRetTy) + " against " + msilTypeKey(astStub.ffiRetTy)
+  }
+  if tirStub.byref != astStub.byref {
+    return "the by-reference flags"
+  }
+  "the target, hint or async flag"
+}
+
+func joinMsilTypeKeys(ts: in List[MsilType]): String {
+  var acc = "("
+  var first = true
+  for t in ts {
+    if not first {
+      acc = acc + ", "
+    }
+    first = false
+    acc = acc + msilTypeKey(t)
+  }
+  acc + ")"
+}
+
 /// The stub to emit for `decl`: with the TIR lowering requested, the one read from the function's `TFnDecl` when it agrees
 /// with `astStub`, the AST front half's (counted with its reason) otherwise.  Counts the function in its unit's census.
 func externStubViaTirMsil(
@@ -31521,7 +31670,7 @@ func externStubViaTirMsil(
           TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
           astStub
         }
-        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name) {
+        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name, true) {
           case Err(why) -> {
             TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
             astStub
@@ -31530,7 +31679,11 @@ func externStubViaTirMsil(
             TirLower.tirCountStubLowered(unit, decl.name)
             tirStub
           } else {
-            TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub whose TIR types differ from the AST lowering's")
+            TirLower.tirNoteStubFallback(
+              unit,
+              decl.name,
+              "an extern stub whose TIR types differ from the AST lowering's: " + externStubDiff(tirStub, astStub)
+            )
             astStub
           }
         }
@@ -35190,12 +35343,12 @@ func tirTryAsyncMsil(
               None
             } else {
               TirLower.tirCountAsyncLowered(unit, decl.name)
-              cctx.tirAsyncTaken.add(predKey)
+              markAsyncTakenMsil(cctx, predKey)
               Some(value = body)
             }
             case None -> {
               TirLower.tirCountAsyncLowered(unit, decl.name)
-              cctx.tirAsyncTaken.add(predKey)
+              markAsyncTakenMsil(cctx, predKey)
               Some(value = body)
             }
           }
@@ -35994,7 +36147,7 @@ func tirTryGeneratorMsil(
             None
           } else {
             TirLower.tirCountAsyncLowered(unit, decl.name)
-            cctx.tirAsyncTaken.add(pkgName + "." + decl.name + "/" + toString(decl.params.count))
+            markAsyncTakenMsil(cctx, pkgName + "." + decl.name + "/" + toString(decl.params.count))
             Some(value = body)
           }
         }
@@ -37601,6 +37754,13 @@ func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   if String.startsWith(clrFqn, "Lyric.") {
     return None
   }
+  match valueTaskTypeOfFqnMsil(cctx, clrFqn) {
+    case Some(vt) -> {
+      cctx.tirHostTypes.add(clrFqn, vt)
+      return Some(value = vt)
+    }
+    case None -> ()
+  }
   if String.contains(clrFqn, "[") {
     cctx.tirHostTypes.add(clrFqn, MObject)
     return Some(value = MObject)
@@ -37759,6 +37919,40 @@ func wireMemberMsil(cctx: in CodegenCtx, key: in String): Option[TirLower.TirCal
   Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
 }
 
+/// The `.ctor(object, native int)` token of a typed host delegate a lambda passed to an extern stub is built as (D1353): a closed `Action`/`Func`
+/// over real types or a named delegate, as the AST lowering builds it; 0 for a type that is none.
+func delegateCtorTokMsil(cctx: in CodegenCtx, t: in MsilType): Int {
+  match t {
+    case MClass(n) -> if n == "System.Action" { cctx.tokActionCtor } else { 0 }
+    case MGenericInst(_, h, targs) -> typedGenericDelegateCtorTokMsil(cctx, t, h, targs)
+    case MClassRef(_, _) -> buildNamedDelegateCtorTok(cctx, t)
+    case _ -> 0
+  }
+}
+
+func typedGenericDelegateCtorTokMsil(
+  cctx: in CodegenCtx, t: in MsilType, head: in String, targs: in List[MsilType]
+): Int {
+  if head.startsWith("System.Action`") {
+    buildActionNTypedCtorTok(cctx, targs.count, targs)
+  } else if head.startsWith("System.Func`") and targs.count > 0 {
+    val n = targs.count - 1
+    val ps: List[MsilType] = newList()
+    var i = 0
+    while i < n {
+      ps.add(targs[i])
+      i = i + 1
+    }
+    buildFuncNTypedCtorTok(cctx, n, ps, targs[n])
+  } else {
+    buildNamedDelegateCtorTok(cctx, t)
+  }
+}
+
+func delegateCtorResolverMsil(cctx: in CodegenCtx): (MsilType) -> Int {
+  { t: MsilType -> delegateCtorTokMsil(cctx, t) }
+}
+
 /// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
 func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[HostCallPlan] {
   { q: HostCallQuery -> hostCallPlanMsil(cctx, q) }
@@ -37823,14 +38017,14 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
 
 /// The plan of a read of a static host member that is no method call (`q.kind` 7): a property getter, a literal constant or a
 /// static field, resolved by the code the AST lowering reads `Alias.Member` with (`tryExternStaticMemberReadMsil`).  A `Char`
-/// result is declined (its surrogate guard needs a function context).
+/// result carries its surrogate guard in the plan (`hostCallPlanOf`).
 func hostStaticReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
   val tail: List[MInsn] = newList()
   val noFctx: Option[FuncCtx] = None
   match tryExternStaticMemberReadMsil(cctx, noFctx, tail, q.clrFqn, q.name) {
     case Some(rt) -> {
       val noCoercions: List[List[MInsn]] = newList()
-      hostCallPlanOf(noFctx, noCoercions, tail, rt)
+      hostCallPlanOf(cctx, noFctx, noCoercions, tail, rt)
     }
     case None -> None
   }
@@ -37870,7 +38064,7 @@ func hostFieldReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[Hos
           tail.add(MLdfld(fieldToken = 0x0A000000 + frRow))
           val noCoercions: List[List[MInsn]] = newList()
           val noFctx: Option[FuncCtx] = None
-          hostCallPlanOf(noFctx, noCoercions, tail, widenNarrowPrimResult(tail, fty))
+          hostCallPlanOf(cctx, noFctx, noCoercions, tail, widenNarrowPrimResult(tail, fty))
         }
       }
     }
@@ -38564,6 +38758,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           boxChar = boxTypeRef(cctx, MChar),
           boxUInt = boxTypeRefUnsignedMsil(cctx, MInt),
           boxULong = boxTypeRefUnsignedMsil(cctx, MLong),
+          boxNativeInt = boxTypeRef(cctx, MNativeInt),
+          gcAlloc = gcHandleMemberTokMsil(cctx, "Alloc"),
+          gcToIntPtr = gcHandleMemberTokMsil(cctx, "ToIntPtr"),
+          gcFromIntPtr = gcHandleMemberTokMsil(cctx, "FromIntPtr"),
+          gcFree = gcHandleMemberTokMsil(cctx, "Free"),
+          gcHandleTy = gcHandleTyMsil(cctx),
           invariantCulture = cctx.tokInvariantCulture,
           doubleToStringInv = cctx.tokDoubleToStringInv,
           singleToStringInv = cctx.tokSingleToStringInv,
@@ -38606,6 +38806,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           surrogateIndexMsg = stringIndexSurrogateMessage(),
           overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
           toCharRangeMsg = toCharRangeMessage(),
+          dateTimeToStringO = cctx.tokDateTimeToStringO,
+          iformattableType = 0x01000000 + cctx.trIFormattable,
+          iformattableToString = cctx.tokIFormattableToString,
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
           actionInvoke = actionInvokeTokensMsil(cctx),
@@ -38663,6 +38866,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         closures = cctx.tirClosures,
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
+        delegateCtor = delegateCtorResolverMsil(cctx),
         distinct = distinctResolverMsil(cctx),
         wireMember = wireMemberResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
@@ -38748,6 +38952,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         case Some(g) -> TirLower.ExGenericUnion(layout = g)
                         case None -> if isExternUnionMsil(cctx, className) {
                           TirLower.ExUnion(className = className)
+                        } else if cctx.genericIfaceArity.containsKey(className) {
+                          genericIfaceByFqnMsil(cctx, className)
                         } else {
                           // A module-level `val`: an inlined literal, or a static field of the package's class.
                           val constKey = tn.pkg + "/" + tn.name
@@ -38826,6 +39032,14 @@ func tirTryRecordMethodMsil(
         )
       }
     }
+  }
+}
+
+/// A generic interface of a restored package, as a closed use of it needs it (D1348).
+func genericIfaceByFqnMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
+  match mapGet(cctx.genericIfaceArity, className) {
+    case Some(arity) -> TirLower.ExGenericIface(layout = TirLower.TirGenericIface(className = className, arity = arity))
+    case None -> TirLower.ExNone
   }
 }
 
@@ -39011,6 +39225,25 @@ func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   match TirLower.tirMethodKey(key) {
     case None -> TirLower.ExNone
     case Some(mn) -> {
+      // A method of a generic record or interface is called through the closed instantiation of the receiver's type, from the open
+      // signature the AST lowering registered for it (D1299, D1347).
+      val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
+        case Some(n) -> Some(value = n)
+        case None -> mapGet(cctx.genericIfaceArity, mn.pkg + "." + mn.owner)
+      }
+      match ownerArity {
+        case Some(arity) -> {
+          val one: Map[Int, TirLower.TirGenericMethod] = newMap()
+          genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true)
+          match mapGet(one, 0) {
+            case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
+            // A method of a generic owner the registration cannot express (declared twice, `out`/`inout`, `Self` result) stays on the AST
+            // path: the non-generic search below would only find a plain MemberRef on the open type.
+            case None -> return TirLower.ExNone
+          }
+        }
+        case None -> ()
+      }
       var found: List[TirLower.TirCallee] = newList()
       var tryCount = mn.arity - 1
       while tryCount <= mn.arity {
@@ -39465,7 +39698,22 @@ pub func tirInstancesMsil(
   val homes = sortedNamesMsil(mapKeys(byHome))
   val cands: List[TirInstCand] = newList()
   for home in homes {
-    val census = match mapGet(cctx.tirUnits, home) { case Some(u) -> u.census; case None -> instUnit.census }
+    // An instance homed at a package the build does not emit is counted in the census of the build's first unit, so the report
+    // (and strict mode) shows it: it is never silently dropped (D1352).
+    val census = match mapGet(cctx.tirUnits, home) {
+      case Some(u) -> u.census
+      case None -> {
+        val unitNames = sortedNamesMsil(mapKeys(cctx.tirUnits))
+        if unitNames.count > 0 {
+          match mapGet(cctx.tirUnits, unitNames[0]) {
+            case Some(u0) -> u0.census
+            case None -> instUnit.census
+          }
+        } else {
+          instUnit.census
+        }
+      }
+    }
     match mapGet(envs, home) {
       case None -> {
         match mapGet(byHome, home) {
@@ -39500,7 +39748,7 @@ pub func tirInstancesMsil(
               if f.externTarget != "" {
                 // An instance of a generic `@externTarget` function: its header is the one the AST lowering gives a wrapper
                 // and its body the host call, emitted from the stub its TIR types describe (D1166).
-                match externStubOfTirMsil(cctx, env, f, k) {
+                match externStubOfTirMsil(cctx, env, f, k, false) {
                   case Err(sWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + sWhy)
                   case Ok(stub) -> match (if externHasTypedCollectionMsil(env, f) { Err(error = "a parameter or result that is a List or Dictionary host type") } else { externInstanceHeaderMsil(env, f, stub) }) {
                     case Err(hWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + hWhy)
@@ -39669,7 +39917,7 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
   // lambda's captures, which this body would need.  The method stays, as the rows `addPackageTokens` predicted need it.
   if String.startsWith(decl.name, "__lambda_") {
     val owner = lambdaOwnerOfMsil(decl.annotations)
-    if owner.length > 0 and cctx.tirAsyncTaken.contains(pkgName + "." + owner) {
+    if owner.length > 0 and cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) {
       val stub: List[MInsn] = newList()
       stub.add(MRet)
       return MFunc(
@@ -48679,6 +48927,7 @@ func planResolvedAutoFfi(
         tail.add(MCall(methodToken = tok))
       }
       hostCallPlanOf(
+        cctx,
         fctxOpt,
         coercions,
         tail,
@@ -48688,14 +48937,27 @@ func planResolvedAutoFfi(
   }
 }
 
-// The plan of a call whose tail is built; declined for a `Char` result with no function context (the surrogate guard needs one).
+// The plan of a call whose tail is built.  With no function context the surrogate guard of a `Char` result cannot be emitted here (it
+// needs a label), so the plan carries the constructor and message the guard throws with and the TIR lowering emits it (D1314).
 func hostCallPlanOf(
-  fctxOpt: in Option[FuncCtx], coercions: in List[List[MInsn]], tail: in List[MInsn], ret: in MsilType
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  coercions: in List[List[MInsn]],
+  tail: in List[MInsn],
+  ret: in MsilType,
 ): Option[HostCallPlan] {
   match fctxOpt {
     case Some(_) -> Some(value = HostCallPlan(coercions = coercions, tail = tail, ret = ret))
     case None -> match ret {
-      case MChar -> None
+      case MChar -> Some(
+        value = HostCallPlan(
+          coercions = coercions,
+          tail = tail,
+          ret = ret,
+          charGuardCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
+          charGuardMsg = ctxInternUs(cctx.lctx, autoFfiSurrogateCharMessage())
+        )
+      )
       case _ -> Some(value = HostCallPlan(coercions = coercions, tail = tail, ret = ret))
     }
   }
@@ -48780,6 +49042,7 @@ func planResolvedInstanceAutoFfi(
         tail.add(MCallvirt(methodToken = tok))
       }
       hostCallPlanOf(
+        cctx,
         fctxOpt,
         coercions,
         tail,
@@ -49629,20 +49892,41 @@ func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
   not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
 }
 
+/// Whether `decl` is a hidden export: with the TIR lowering requested, what the function list says of the function (`hiddenFns`, D1331),
+/// else the AST rule; a function on which the two disagree is a census fallback, so strict mode names it.
+func hiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl): Bool {
+  val byAst = hiddenExportDeclMsil(decl)
+  if not TirLower.viaTirRequested() {
+    return byAst
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> byAst
+    case Some(unit) -> match mapGet(unit.hiddenFns, decl.name + "/" + toString(decl.params.count)) {
+      case Some(byTir) -> {
+        if byTir != byAst {
+          unit.census.fallbacks.add(decl.name + ": a hidden export on which the function list and the AST rule disagree")
+        }
+        byTir
+      }
+      case None -> byAst
+    }
+  }
+}
+
 /// Whether `file` has a hidden export: the package then carries `LyricHiddenAttribute`, a class and a constructor row the token
 /// pre-pass counts ahead of the package's functions.
-func packageHasHiddenExportMsil(file: in SourceFile): Bool {
+func packageHasHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, file: in SourceFile): Bool {
   for item in file.items {
     match item.kind {
-      case IFunc(decl) -> if hiddenExportDeclMsil(decl) { return true }
+      case IFunc(decl) -> if hiddenExportMsil(cctx, pkgName, decl) { return true }
       case _ -> ()
     }
   }
   false
 }
 
-func markHiddenExportMsil(decl: in FunctionDecl, f: in MFunc): MFunc {
-  if not hiddenExportDeclMsil(decl) {
+func markHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl, f: in MFunc): MFunc {
+  if not hiddenExportMsil(cctx, pkgName, decl) {
     return f
   }
   MFunc(
@@ -51312,7 +51596,9 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             )
           }
         } else {
-          fns.add(markHiddenExportMsil(decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))))
+          fns.add(
+            markHiddenExportMsil(cctx, pkgName, decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName)))
+          )
         }
         if isMainFuncMsil(decl) {
           hasMain = true
@@ -51784,7 +52070,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   }
 
   // The `[LyricHidden]` attribute class precedes the functions it marks (D1205).
-  if packageHasHiddenExportMsil(file) {
+  if packageHasHiddenExportMsil(cctx, pkgName, file) {
     items.add(MPRecord(lyricHiddenAttributeMsil(cctx, pkgName)))
   }
 
@@ -53338,6 +53624,9 @@ func registerRestoredInterface(cctx: in CodegenCtx, packageName: in String, decl
     ctxAddTypeRef(cctx.lctx, packageName, decl.name + "`" + toString(ifaceGenerics.count), asmRefRow)
     if not cctx.genericTypeArity.containsKey(ifaceFqn) {
       cctx.genericTypeArity.add(ifaceFqn, ifaceGenerics.count)
+    }
+    if not cctx.genericIfaceArity.containsKey(ifaceFqn) {
+      cctx.genericIfaceArity.add(ifaceFqn, ifaceGenerics.count)
     }
   }
   var mi = 0

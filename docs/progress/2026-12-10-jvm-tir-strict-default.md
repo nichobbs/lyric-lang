@@ -1,0 +1,3 @@
+# JVM on TIR: strict mode is the default (docs/70 phase 4b part 16, D1308)
+
+D1304 stage 1: `LYRIC_JVM_TIR_STRICT` is on unless `=0`, so a function on the AST path is `J0010` in every `--target jvm` build. `strictTolerated` lists the reason families the census still shows (about 50 functions of 25000), each tracked by an issue (#9916-#9921, and #9931, #9933, #9934 found by the cross-package CI jobs) with a plan; `no TIR body` stays tolerated as before. The census before this change (cf3311e/040af90): programs 834 of 845, 6247 of 6252 and 7416 of 7465 lowered, bundled packages 4380 of 4382; after D1305 and D1306 the remaining rows are the tolerated families.

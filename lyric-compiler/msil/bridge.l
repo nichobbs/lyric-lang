@@ -179,16 +179,12 @@ func msilBundleTir(
   // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
   val carriedHeldBack: List[String] = newList()
-  val mono = if depDefaults.ifaces.count > 0 {
-    pipeMonoTirFunctionsOnlyCarried(
-      interner,
-      propagated,
-      shown.fns,
-      pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided)
-    )
+  val carriedProvider: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if depDefaults.ifaces.count > 0 {
+    Some(value = pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided))
   } else {
-    pipeMonoTirFunctionsOnlyShown(interner, propagated, shown.fns)
+    None
   }
+  val mono = pipeMonoTirOwnParams(interner, propagated, shown.fns, carriedProvider)
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
@@ -211,6 +207,7 @@ func msilBundleTir(
       case None -> ()
     }
   }
+  val fnList = pipeFunctionList(interner, mono)
   var i = 0
   while i < own {
     val built = pkgs[i]
@@ -219,6 +216,7 @@ func msilBundleTir(
       continue
     }
     val census = TirLower.newTirCensus().copy(instArgs = instArgs)
+    val hiddenFns = hiddenFunctionsOf(interner, fnList, built.pkg.name)
     val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
     res.censuses.add(declaredName, census)
     res.units.add(
@@ -231,7 +229,8 @@ func msilBundleTir(
         contractsElaborated = true,
         checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
         cases = built.cases,
-        rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() }
+        rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() },
+        hiddenFns = hiddenFns
       )
     )
     i = i + 1
@@ -289,6 +288,29 @@ func msilBundleTir(
       ),
       byHome = res.byHome
     )
+  }
+  res
+}
+
+/// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
+/// finds a declaration by); instances are not listed.  Two functions of one name and arity cannot share a package (T0001 reports
+/// the second as a duplicate; overloads differ in arity), so a key names one function.
+func hiddenFunctionsOf(interner: in DefPathInterner, lists: in List[PackageFnList], pkg: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for pl in lists {
+    if pl.pkg == pkg {
+      for e in pl.fns {
+        if not e.isInstance and not e.tirOnly {
+          match e.ownerKind {
+            case FokTopLevel -> match TirLower.tirTopLevelFn(e.key) {
+              case Some(n) -> res.add(n.name + "/" + toString(e.decl.params.count), e.hidden)
+              case None -> ()
+            }
+            case _ -> ()
+          }
+        }
+      }
+    }
   }
   res
 }
@@ -426,8 +448,8 @@ func declaresGenericFunction(f: in SourceFile): Bool {
 
 /// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): each function the TIR lowering refused, other than the ones the TIR has no body for, is the
 /// error `I0004` naming the function and the construct, and fails the build.
-func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCensus): Unit {
-  if not (TirLower.viaTirRequested() and TirLower.strictRequested()) {
+func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: in TirLower.TirCensus): Unit {
+  if not (TirLower.viaTirRequested() and TirLower.strictFor(label)) {
     return
   }
   val p = Position(offset = 0, line = 0, column = 0)
@@ -435,7 +457,7 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, census: in TirLower.TirCen
     cctx.diagnostics.add(
       errorDiagnostic(
         "I0004",
-        "the TIR lowering refused " + f + " (LYRIC_MSIL_TIR_STRICT=1 turns the AST fallback off; see docs/70 phase 4c)",
+        "the TIR lowering refused " + f + " (strict mode, LYRIC_MSIL_TIR_STRICT=0 turns it off; see docs/70 phase 4c)",
         Span(startPos = p, endPos = p)
       )
     )
@@ -928,7 +950,7 @@ pub func compileToMsilWithVersion(
   if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
-  addTirStrictDiagnosticsMsil(cctx, singleFileCensus)
+  addTirStrictDiagnosticsMsil(cctx, segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -1920,7 +1942,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
-    addTirStrictDiagnosticsMsil(cctx, tirCensus)
+    addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0

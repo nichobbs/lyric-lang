@@ -153,7 +153,8 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   exit 1
 fi
 # `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: a function named in `LYRIC_JVM_VIA_TIR_SKIP` stays on the AST path.
-LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
+# The default would reject the skipped function (D1308), so the build that names it opts out.
+LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
 grep -q '^    fallback fn useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP' "$work/unitgeneric.trace.txt" || {
   echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
   exit 1
@@ -210,6 +211,8 @@ check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
 check_fixture charops "4 of 4" 'x=k\nA\nB\n'
+# `.value` / `.error` of `Result` and `.value` of `Option` in a contract (D1306).
+check_fixture monadaccessors "5 of 5" 'ok 3\nerr negative\nerr negative\n7\n'
 # `for` over a host class with no or several type parameters, or a raw one (D1303).
 check_fixture externiter "3 of 3" 'xyz\na/b/c/\n'
 # A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
@@ -283,6 +286,10 @@ check_fixture arrayeq "1 of 1" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\n-2147483648\
 check_fixture patterneq "5 of 5" '34\n7\n16\ntrue\nfalse\ntrue\n'
 # Distinct and range types over `UInt` and `ULong`: the wrapper class's own unsigned bounds (docs/70 phase 4b part 13, D1262).
 check_fixture unsigneddistinct "2 of 2" 'ok 3000000000\nerr Population.tryFrom: value out of range [1000, 4000000000]\n4000000000\n9000000000000000000\npop 4000000000\n'
+# `toLong()` on a range type over `ULong` is its 64-bit pattern, on a plain `ULong` it is checked (D1322).
+check_fixture ulongbits "3 of 3" 'bits=-1\nchecked=7\n'
+# A `return` in a lambda widens to the lambda's result type (D1321).
+check_fixture lamreturn "2 of 2" '6000000000\n'
 # Instances of a generic function at a function type (`Fn_Int_Int`), and a lambda with a `Unit` parameter (docs/70 phase 4b part 13, D1262).
 check_fixture funcinst "5 of 5" '7\nn=7\n42\n4\n'
 # `List.remove` by value on a `Long`, `assert` without a message and a `match` on a `Byte` (docs/70 phase 4b part 13, D1262).
@@ -291,6 +298,18 @@ check_fixture smallbuiltins "2 of 2" 'true\nfalse\n2\n7\ntrue\nhigh\nmid\nlow\n'
 check_fixture protectedvalue "3 of 3" '3\n12\n12\n'
 # A row of an array of arrays passed by reference is the callee's own copy (docs/70 phase 4b part 13, D1262).
 check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
+# A member of a generic record calls a free generic at the record's parameter: Tir.Mono's erased instance (`ident[param(Box,0)]`), emitted
+# from the TIR under `__erased_...`; only the AST path's dead copies stay (docs/70 phase 4b part 19, D1360).
+check_fallbacks erasedinst '7\nhi\n2\n3\n' "no TIR body"
+# 8 of 11: the 3 left are the AST path's dead specialised copies (`no TIR body`); update with them.
+grep -q "^jvm via-TIR: 8 of 11 functions lowered from TIR" "$work/erasedinst.census.txt" || {
+  echo "::error::erasedinst: expected 8 of 11 functions lowered from TIR"
+  exit 1
+}
+if grep -q "a call of a generic function" "$work/erasedinst.census.txt"; then
+  echo "::error::erasedinst: a call of a generic function stayed on the AST path"
+  exit 1
+fi
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
@@ -321,6 +340,21 @@ diff -u "$work/ss_ast.out" "$work/ss_tir.out"
 printf '3\nx!!\n' | diff -u - "$work/ss_tir.out"
 if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
   echo "::error::crosspkgvalue has a TIR fallback"
+  exit 1
+fi
+# A generic interface and a value-generic opaque type of another package (docs/70 phase 5b part 4, #9933, #9934): a parameter, argument and
+# call through `Holder[Int]` (a default method included) and a field read of `Win[2]` in the consumer's instance of `Win.sum` are lowered from
+# TIR, with the classes and descriptors the declaring package emits.  Outputs are identical to the AST path's and every function is lowered.
+rgf=scripts/ci/jvm-via-tir/restoredgeneric/lyric.toml
+"$lyric_bin" build --manifest "$rgf" --target jvm --no-via-tir -o "$work/rg_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$rgf" --target jvm --via-tir -o "$work/rg_tir.jar" 2> "$work/rg_census.txt" >/dev/null
+cat "$work/rg_census.txt"
+java -jar "$work/rg_ast.jar" > "$work/rg_ast.out" 2>/dev/null
+java -jar "$work/rg_tir.jar" > "$work/rg_tir.out" 2>/dev/null
+diff -u "$work/rg_ast.out" "$work/rg_tir.out"
+printf '3\n4\n9\nz\n9\n' | diff -u - "$work/rg_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/rg_census.txt"; then
+  echo "::error::restoredgeneric has a TIR fallback"
   exit 1
 fi
 # Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
@@ -357,6 +391,8 @@ fi
 # Two specialisations of one generic whose body calls another generic, the call's type argument fixed only by the expected type: the second
 # does not take the first's expected types, so its own copy of the callee exists (docs/70 phase 3c part 14).
 check_fixture expectedspec "5 of 5" '2\n'
+# A `Unit` parameter a lambda captures: the parameter is an `object` slot nothing reads, and the lambda calls a function with it (D271, D1284).
+check_fixture unitparamcapture "5 of 5" '8\n7\neffect\n7\n3\n'
 # The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
 check_fixture thunks "5 of 5" 'x!\n6\n'
 # The covariant and Never-function conversions are the same value on the JVM (D1198).
@@ -475,11 +511,79 @@ grep -q 'RangeViolated: .* must be in UInt range 3000000000 ..= 4000000000' "$wo
 echo "unsignedhigh: bounds above 2^31 compare unsigned"
 # Const patterns `@NAME` compare the scrutinee with the named `val` (D1268).
 check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
+# A buffer nested with an array copies on the first write to either level (D226, D1337).
+check_fixture bufarrays "6 of 6" '5950\n2781\n'
+# The zero value of an `array[N, T]` of records or distinct types is written out as ordinary nodes by `Tir.Mono` (D1338).
+check_fixture zerorecs "3 of 3" '540\n7\n'
+# The zero value of an array of arrays of records, and the 256-element limit of the nodes `Tir.Mono` writes out (D1359).
+check_fixture zeronested "5 of 5" 'nested=5\nedge=7\nbuckets=5\nrows=7\n'
+check_fallbacks zerobound 'big=7\nwide=3\n' 'a zero value of array\[257,' 'a zero value of array\[256,'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'
 # An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
 # at the assignment (D1281; it kept the AST path under D1267).
 check_fixture rangebinary "2 of 2" '9\n18\n'
+# Comparisons on operands of an inline integer range type (D1305).
+check_fixture rangecmp "7 of 7" 'true\ntrue\nfalse\n6\n3\ntrue\n'
+# `==` and `!=` on `String?` operands are `Objects.equals` (D1328), so a host call's string result compares with another without a fallback.
+check_fixture nullablestrings "4 of 4" 'yes\nno\nno\nyes\n'
+# An absent `String?` equals itself and no present string; the AST path's `equals` throws on it, so only the TIR path runs.
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/nullablestringsabsent.l -o "$work/nsa.tir.jar" 2> "$work/nsa.census.txt" >/dev/null
+cat "$work/nsa.census.txt"
+java -jar "$work/nsa.tir.jar" > "$work/nsa.tir.out"
+printf 'yes\nno\nno\nyes\nno\n' | diff -u - "$work/nsa.tir.out"
+grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/nsa.census.txt" || {
+  echo "::error::expected every function of nullablestringsabsent.l to be lowered from TIR"
+  exit 1
+}
+# Inline range types over `Double` and `Float`: the bounds are floating on the typed IR (D1327), so the checks lower from TIR on a parameter, a
+# binding and a compound assignment.
+check_fixture doublerange "6 of 6" '0.25\n0.5\n50\n-1.5\n1.25\n0.999\n1\n'
+# A NaN lies in no range: it panics `RangeViolated` on both lowerings, naming the same range.
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.tir.jar" 2> "$work/dp.census.txt" >/dev/null
+cat "$work/dp.census.txt"
+java -jar "$work/dp.ast.jar" > "$work/dp.ast.out" 2> "$work/dp.ast.err" && { echo "::error::doublerangepanic (AST) did not panic"; exit 1; }
+java -jar "$work/dp.tir.jar" > "$work/dp.tir.out" 2> "$work/dp.tir.err" && { echo "::error::doublerangepanic (TIR) did not panic"; exit 1; }
+diff -u "$work/dp.ast.out" "$work/dp.tir.out"
+printf '0.75\n' | diff -u - "$work/dp.tir.out"
+grep -q 'RangeViolated: .* must be in Double range 0.0 ..= 1.0' "$work/dp.tir.err" || {
+  echo "::error::doublerangepanic: the TIR panic is not RangeViolated for Double range 0.0 ..= 1.0"
+  cat "$work/dp.tir.err"
+  exit 1
+}
+grep -q 'RangeViolated: .* must be in Double range 0.0 ..= 1.0' "$work/dp.ast.err" || {
+  echo "::error::doublerangepanic: the AST panic is not RangeViolated for Double range 0.0 ..= 1.0"
+  cat "$work/dp.ast.err"
+  exit 1
+}
+grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/dp.census.txt" || {
+  echo "::error::expected every function of doublerangepanic.l to be lowered from TIR"
+  exit 1
+}
+# A generic `impl` member called directly and through its interface: the instances a call through the interface asked for are not overloads of it (D1367).
+check_fixture implgenericmember "3 of 3" '8\nz\n3a\n'
+# Zero-filled arrays of an enum, of a record with an enum field and of `ref record`s: written out as nodes under the JVM policy (D1362).
+check_fixture arrayzeros "1 of 1" 'true\ntrue\n0\n5\n0\n'
+# The `Float` form: a NaN lies in no range either (D1327).
+"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.ast.jar" >/dev/null
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.tir.jar" 2> "$work/fp.census.txt" >/dev/null
+cat "$work/fp.census.txt"
+java -jar "$work/fp.ast.jar" > "$work/fp.ast.out" 2> "$work/fp.ast.err" && { echo "::error::floatrangepanic (AST) did not panic"; exit 1; }
+java -jar "$work/fp.tir.jar" > "$work/fp.tir.out" 2> "$work/fp.tir.err" && { echo "::error::floatrangepanic (TIR) did not panic"; exit 1; }
+diff -u "$work/fp.ast.out" "$work/fp.tir.out"
+printf '0.75\n' | diff -u - "$work/fp.tir.out"
+for side in ast tir; do
+  grep -q 'RangeViolated: .* must be in Float range 0.0 ..= 1.0' "$work/fp.$side.err" || {
+    echo "::error::floatrangepanic: the $side panic is not RangeViolated for Float range 0.0 ..= 1.0"
+    cat "$work/fp.$side.err"
+    exit 1
+  }
+done
+grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/fp.census.txt" || {
+  echo "::error::expected every function of floatrangepanic.l to be lowered from TIR"
+  exit 1
+}
 # A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
 # names the variable, so the messages are compared up to the subject.
 "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null
@@ -499,9 +603,58 @@ case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *)
 [ "$rp_ast" = "$rp_tir" ] || { echo "::error::the range panics differ: AST '$rp_ast' vs TIR '$rp_tir'"; exit 1; }
 echo "rangeopspanic: the range violation panics alike"
 
-# Strict mode (D1124): a function that stays on the AST path is a build error, apart from what waits on phase 5.  a function named in
+# An array element with a `Long` index passed `inout`, and `==` on slices (D1323).
+check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
+# A host method answering a primitive for a box-class extern type (D1324), a `Unit` record field (D1325), an `inout` parameter read by a lambda (D1326).
+check_fixture hostprimbox "3 of 3" 'parsed=2.5\n'
+check_fixture unitfield "3 of 3" 'tag=9\nnum=5\n'
+check_fixture captureinout "3 of 3" 'run=15\n'
+# A member of a generic record of another package called at two instantiations in one function (#9952, D1351): the member's declared
+# signature is recorded from its declaration, not from the first call, so the second call verifies and lowers from TIR.
+tif=scripts/ci/jvm-via-tir/twoinst/lyric.toml
+"$lyric_bin" build --manifest "$tif" --target jvm --no-via-tir -o "$work/ti_ast.jar" >/dev/null
+"$lyric_bin" build --manifest "$tif" --target jvm --via-tir -o "$work/ti_tir.jar" 2> "$work/ti_census.txt" >/dev/null
+cat "$work/ti_census.txt"
+java -jar "$work/ti_ast.jar" > "$work/ti_ast.out" 2>/dev/null
+java -jar "$work/ti_tir.jar" > "$work/ti_tir.out" 2>/dev/null
+diff -u "$work/ti_ast.out" "$work/ti_tir.out"
+printf '3\nq\n' | diff -u - "$work/ti_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/ti_census.txt"; then
+  echo "::error::twoinst has a TIR fallback"
+  exit 1
+fi
+# A method call on a union receiver (`invokeinterface` on the union's base) and a protected type over a type and a value parameter (D1339).
+check_fixture unionrecv "3 of 3" 'doubled=18\nsize=5\n'
+check_fixture spawncell "2 of 2" 'spawned=8\n'
+check_fixture genericfield "5 of 5" 'v=6\ns=set\n'
+check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
+check_fixture returnmatch "4 of 4" 'same=true\ndiffer=true\npick=10,8\n'
+check_fixture slicehostclass "1 of 1" 'tag=9\n'
+check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
+# A host method that answers a `short` is widened to an `Int` (D1372): `Short.parseShort`, `Short.shortValue`.
+check_fixture hostshort "3 of 3" '12\n-7\n41\n'
+# A carried generic over a generic invariant type, called from the application and from its test package (#9931, D1371): the declaring
+# package's own checker and the one the consumer writes for its boundary are one instance under one AST name, so the checker is no
+# longer "an overloaded function" in either unit.  The library is built first, so the application reads its interface.
+ctd=scripts/ci/jvm-via-tir/carrytank
+rm -rf "$work/ct"
+cp -r "$ctd" "$work/ct"
+"$lyric_bin" build --manifest "$work/ct/lib/lyric.toml" --target jvm >/dev/null
+LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" test --manifest "$work/ct/app/lyric.toml" --target jvm > "$work/ct.out" 2> "$work/ct.err" || {
+  cat "$work/ct.out" "$work/ct.err"
+  echo "::error::carrytank: the tests failed"
+  exit 1
+}
+if grep -q 'an overloaded function' "$work/ct.err"; then
+  grep 'an overloaded function' "$work/ct.err"
+  echo "::error::carrytank has an overloaded-function fallback"
+  exit 1
+fi
+grep -q '^# pass  1$' "$work/ct.out" && grep -q '^# fail  0$' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
+echo "carrytank: tests pass, no overloaded-function fallback"
+# Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
-if LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
+if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
   echo "::error::strict mode built a program with a function on the AST path"
   exit 1
 fi
@@ -510,9 +663,14 @@ grep -q "error\[J0010\]: a function stayed on the AST path under LYRIC_JVM_TIR_S
   cat "$work/strict.bad.log"
   exit 1
 }
-LYRIC_JVM_TIR_STRICT=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/strict.ok.jar" > /dev/null 2>&1 || {
+"$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/strict.ok.jar" > /dev/null 2>&1 || {
   echo "::error::strict mode refused a program every function of which lowers from TIR"
   exit 1
 }
-echo "strict mode: refuses a fallback (J0010), accepts a fully lowered program"
+# Strict mode is the default (D1308); `LYRIC_JVM_TIR_STRICT=0` opts out and the function stays on the AST path.
+LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.off.jar" > /dev/null 2>&1 || {
+  echo "::error::LYRIC_JVM_TIR_STRICT=0 did not opt out of strict mode"
+  exit 1
+}
+echo "strict mode: the default, refuses a fallback (J0010), accepts a fully lowered program, LYRIC_JVM_TIR_STRICT=0 opts out"
 echo "jvm via-TIR e2e: ok"

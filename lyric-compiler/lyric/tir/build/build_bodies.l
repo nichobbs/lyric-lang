@@ -93,7 +93,7 @@ func tyNamedSyms(t: in Ty, acc: in List[SymbolId]): Unit {
       }
     }
     case TParam(_, _) -> ()
-    case TRefined(u, _, _, _) -> tyNamedSyms(u, acc)
+    case TRefined(u, _, _, _, _, _) -> tyNamedSyms(u, acc)
     case TLen(_) -> ()
     case TNever -> ()
     case TException -> ()

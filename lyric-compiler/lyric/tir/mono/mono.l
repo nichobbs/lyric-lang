@@ -599,7 +599,19 @@ pub func monoBundleCarried(
   showFns: in Map[String, SymbolId],
   carried: in (SymbolId, String) -> Option[CarriedBody],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried))
+  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false)
+}
+
+/// `monoBundleFunctionsOnlyShown` under MSIL's policy (D1320): a call of a member with type parameters of its own at closed
+/// arguments has an instance, `Box[Int].mapTo[String]` a static function in the instances package.  `carried` is as in
+/// `monoBundleCarried`, or `None`.
+pub func monoBundleFunctionsOnlyOwnParams(
+  interner: in DefPathInterner,
+  bundle: in List[PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
+): MonoResult {
+  monoBundleCore(interner, bundle, true, showFns, carried, true)
 }
 
 func monoBundleWith(
@@ -608,7 +620,7 @@ func monoBundleWith(
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, None)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false)
 }
 
 func monoBundleCore(
@@ -617,8 +629,12 @@ func monoBundleCore(
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
+  ownParams: in Bool,
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
+  c.ownParamInstances = ownParams
+  c.expandArrayZeros = functionsOnly and not ownParams
+  c.erasedArgInstances = functionsOnly and not ownParams
   match carried {
     case Some(p) -> c.carried.add(p)
     case None -> ()

@@ -727,6 +727,19 @@ func rangeBoundValue(env: in BuildEnv, e: in Expr): Option[TLit] {
   }
 }
 
+/// Whether `iop` is one of the six comparison operators.
+func isCompareIntrinsic(iop: in IntrinsicOp): Bool {
+  match iop {
+    case IoEq -> true
+    case IoNeq -> true
+    case IoLt -> true
+    case IoLte -> true
+    case IoGt -> true
+    case IoGte -> true
+    case _ -> false
+  }
+}
+
 /// Whether `iop` is one of the arithmetic operators whose result on a range-typed operand is of the underlying type.
 func isArithIntrinsic(iop: in IntrinsicOp): Bool {
   match iop {
@@ -741,7 +754,7 @@ func isArithIntrinsic(iop: in IntrinsicOp): Bool {
 
 func isRefinedTy(t: in Ty): Bool {
   match t {
-    case TRefined(_, _, _, _) -> true
+    case TRefined(_, _, _, _, _, _) -> true
     case _ -> false
   }
 }
@@ -749,7 +762,7 @@ func isRefinedTy(t: in Ty): Bool {
 /// The underlying type of a range type (through nested refinements); any other type as it is.
 func underlyingOfRefined(t: in Ty): Ty {
   match t {
-    case TRefined(u, _, _, _) -> underlyingOfRefined(u)
+    case TRefined(u, _, _, _, _, _) -> underlyingOfRefined(u)
     case _ -> t
   }
 }
@@ -757,7 +770,7 @@ func underlyingOfRefined(t: in Ty): Ty {
 /// `t` read as its underlying type when it is range-typed.
 func unrefineOperand(env: in BuildEnv, t: in TExpr): TExpr {
   match t.ty {
-    case TRefined(u, _, _, _) -> unrefineOperand(env, convertNode(env, t, u, CvUnrefine))
+    case TRefined(u, _, _, _, _, _) -> unrefineOperand(env, convertNode(env, t, u, CvUnrefine))
     case _ -> t
   }
 }
@@ -2248,7 +2261,7 @@ func openConvMethodTy(env: in BuildEnv, e: in Expr): Option[Ty] {
   match exprOrOpenTy(env, recv) {
     case Some(rt) -> match rt {
       case TPrim(p) -> if isNumericPrimKind(p) { Some(value = TPrim(kind = k)) } else { None }
-      case TRefined(_, _, _, _) -> Some(value = TPrim(kind = k))
+      case TRefined(_, _, _, _, _, _) -> Some(value = TPrim(kind = k))
       case TNamed(did, targs) -> if targs.count == 0 and isDistinctSym(env, did) {
         Some(value = TPrim(kind = k))
       } else {
@@ -3867,12 +3880,24 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               )
             )
             case None -> match intrinsicOfBinop(op) {
-              case Some(iop) -> if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
+              case Some(iop) -> if isCompareIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty)) and isPrimTy(underlyingOfRefined(lt.ty)) and isPrimTy(underlyingOfRefined(rt.ty)) {
+                // A comparison of a range-typed operand compares the underlying values and checks nothing: the other operand
+                // (`f(two()) == 4`) is not converted into the range, which would panic on a value outside it (D1307).
+                val two: List[TExpr] = newList()
+                val pair = unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                two.add(pair[0])
+                two.add(pair[1])
+                Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
+              } else if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
                 val two: List[TExpr] = newList()
                 // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
                 // in the range until it is checked into one, where it is assigned, returned or passed (D1281).
                 val arith = isArithIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty))
-                val pair = if arith { unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt)) } else { unifyPrimOperands(env, lt, rt) }
+                val pair = if arith {
+                  unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                } else {
+                  unifyPrimOperands(env, lt, rt)
+                }
                 two.add(pair[0])
                 two.add(pair[1])
                 Some(value = mkExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
@@ -5645,6 +5670,7 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           postcondTexts = c.postTexts,
           isPublic = env.memberPublic.count > 0 or
             (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
+          isInternal = match fn.visibility { case Some(VisInternal(_)) -> true; case _ -> false },
           annotated = fn.annotations.count > 0,
           invariants = c.invs,
           invariantTexts = c.invTexts,
@@ -6423,7 +6449,7 @@ func buildUnderlyingConversion(
   }
   val recv = match buildExpr(env, recvE) { case Some(t) -> t; case None -> return Some(value = None) }
   val unwrapped: TExpr = match recv.ty {
-    case TRefined(u, _, _, _) -> TExpr(
+    case TRefined(u, _, _, _, _, _) -> TExpr(
       id = freshNodeId(env),
       ty = u,
       span = recv.span,
@@ -6511,15 +6537,23 @@ func buildToStringMethod(
 /// or a wider number (`return 7` from a function returning `Long`: the widening is a node, as for the tail, and an
 /// integer literal that fits is the literal at the declared type, #9559).  Any other value is returned as built.
 func returnedAsDeclared(env: in BuildEnv, t: in TExpr): TExpr {
-  if env.lambdas.count > 0 or env.retTy.count == 0 or tyEq(t.ty, env.retTy[0]) {
+  // A `return` in a lambda returns from the lambda, so the destination is the innermost lambda's result type (D1321).
+  val dest: Ty = if env.lambdas.count > 0 {
+    env.lambdas[env.lambdas.count - 1].ret
+  } else if env.retTy.count > 0 {
+    env.retTy[0]
+  } else {
     return t
   }
-  match convertValue(env, t, env.retTy[0]) {
+  if tyEq(t.ty, dest) {
+    return t
+  }
+  match convertValue(env, t, dest) {
     case Some(c) -> match c.kind {
       case XConvert(CvUpcast(_), _) -> c
       case XConvert(CvWiden(_), _) -> c
       case XConvert(_, _) -> t
-      case _ -> if tyEq(c.ty, env.retTy[0]) { c } else { t }
+      case _ -> if tyEq(c.ty, dest) { c } else { t }
     }
     case None -> t
   }
@@ -6645,7 +6679,7 @@ func buildDistinctFactory(
   val tbl = env.ctx.tbl
   var distinctId: Option[SymbolId] = None
   val uty = match target {
-    case TRefined(u, _, _, _) -> u
+    case TRefined(u, _, _, _, _, _) -> u
     case TNamed(did, targs) -> {
       if targs.count != 0 {
         return None
@@ -8199,7 +8233,7 @@ func isIntPrimTy(t: in Ty): Bool {
 /// when it is neither.
 func unwrapIndexOperand(env: in BuildEnv, t: in TExpr): TExpr {
   match t.ty {
-    case TRefined(u, _, _, _) -> unwrapIndexOperand(env, convertNode(env, t, u, CvUnrefine))
+    case TRefined(u, _, _, _, _, _) -> unwrapIndexOperand(env, convertNode(env, t, u, CvUnrefine))
     case TNamed(did, targs) -> {
       if targs.count != 0 {
         return t
@@ -8316,8 +8350,36 @@ func buildLambda(
   env.lambdas.removeAt(env.lambdas.count - 1)
   popScope(env)
   val b = match built { case Some(x) -> x; case None -> return None }
-  val conv = match coerceBranch(env, b, ls.ret) { case Some(c) -> c; case None -> return None }
+  // A lambda's result is not range-checked (the AST path checks bindings, arguments and returns of declared functions, not what a lambda
+  // yields): the checker gives the inferred result of `{ k: Int range 0 ..= 3 -> k * 2 }` the range type of `k`, and the body is the
+  // underlying `Int`, which a `CvRangeCheck` would panic on (D1285).
+  val conv = if isRefinedTy(ls.ret) and tyEq(b.ty, underlyingOfRefined(ls.ret)) {
+    retypeResult(b, ls.ret)
+  } else {
+    match coerceBranch(env, b, ls.ret) {
+      case Some(c) -> c
+      case None -> return None
+    }
+  }
   Some(value = mkExpr(e, ty, XLambda(params = decls, captures = frame.caps, body = conv)))
+}
+
+/// `b` read as of type `ty`, a representation-equal range type of its own type, with no check: a block and its tail are retyped so the
+/// verifier finds them of one type.
+func retypeResult(b: in TExpr, ty: in Ty): TExpr {
+  match b.kind {
+    case XBlock(stmts, tail) -> match tail {
+      case Some(t) -> b.copy(
+        ty = ty,
+        kind = XBlock(
+          stmts = stmts,
+          tail = Some(value = retypeResult(t, ty))
+        )
+      )
+      case None -> b.copy(ty = ty)
+    }
+    case _ -> b.copy(ty = ty)
+  }
 }
 
 record LambdaSig {
@@ -8480,7 +8542,7 @@ func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp,
   // operator applies to the place's underlying type.
   val operandTy = match op {
     case AssEq -> place.ty
-    case _ -> match place.ty { case TRefined(u, _, _, _) -> u; case t -> t }
+    case _ -> match place.ty { case TRefined(u, _, _, _, _, _) -> u; case t -> t }
   }
   val v = match coerceArg(env, appended, operandTy) { case Some(c) -> c; case None -> return None }
   Some(value = mkExpr(e, tyUnit(), XAssign(place = place, op = assignKindOf(op), value = v)))
@@ -8503,11 +8565,11 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
   }
   match to {
     case TNullable(inner) -> if tyEq(from, inner) { return Some(value = CvLiftNullable) }
-    case TRefined(u, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck) }
+    case TRefined(u, _, _, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck) }
     case _ -> ()
   }
   match from {
-    case TRefined(u, _, _, _) -> if tyEq(u, to) { return Some(value = CvUnrefine) }
+    case TRefined(u, _, _, _, _, _) -> if tyEq(u, to) { return Some(value = CvUnrefine) }
     case _ -> ()
   }
   None
@@ -9378,7 +9440,7 @@ func isWidenablePrim(t: in Ty): Bool {
       case TPFloat -> true
       case _ -> false
     }
-    case TRefined(_, _, _, _) -> true
+    case TRefined(_, _, _, _, _, _) -> true
     case _ -> false
   }
 }
@@ -10376,19 +10438,30 @@ func buildMethodCall(
       match fn.kind { case EMember(_, mname) -> mname; case _ -> "" },
       site
     )
-    case None -> noteFuncSymN(
-      env,
-      sym,
-      site.sig,
-      Some(value = recvTyDecl),
-      if isEntry or isImplMember or (isSome(ifaceSym) and not isSome(site.sig.recvMode)) {
+    case None -> {
+      val noteMode: Option[ParamMode] = if isEntry or isImplMember or (isSome(ifaceSym) and not isSome(site.sig.recvMode)) {
         Some(value = PMIn)
       } else {
         site.sig.recvMode
-      },
-      if isEntry { TSkEntry } else if isSome(ifaceSym) { TSkInterfaceMethod } else { TSkFunc },
-      inst.tyArgs.count
-    )
+      }
+      val noteKind: TSymKind = if isEntry { TSkEntry } else if isSome(ifaceSym) { TSkInterfaceMethod } else { TSkFunc }
+      // A member of a generic type is recorded from its declaration, not from this call's instantiation (#9952).
+      if not isSome(ifaceSym) and inst.tyArgs.count > site.sig.generics.count {
+        match recvTyDecl {
+          case TyUser(oid, _, _) -> noteGenericOwnerMethodSym(
+            env,
+            sym,
+            oid,
+            match fn.kind { case EMember(_, mname) -> mname; case _ -> "" },
+            site,
+            noteMode,
+            noteKind
+          )
+          case _ -> ()
+        }
+      }
+      noteFuncSymN(env, sym, site.sig, Some(value = recvTyDecl), noteMode, noteKind, inst.tyArgs.count)
+    }
   }
   Some(value = withPrelude(env, e, stmts, mkExpr(e, ty, XCall(callee = callee, args = all))))
 }

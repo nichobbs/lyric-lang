@@ -216,6 +216,27 @@ grep -q "I0004" "$work/strict_bad.err" && grep -q "copiedCount" "$work/strict_ba
   exit 1
 }
 echo "strict: builds a fully lowered program and refuses a fallback with I0004"
+# Strict mode is on by default for the toolchain's own packages (D1317): the same program under a `Lyric.` package name is refused, builds with
+# `LYRIC_MSIL_TIR_STRICT=0`, and builds under a package of its own as before.
+sed 's/^package FallbacksViaTirMsil/package Lyric.StrictDefaultFixture/' scripts/ci/msil-via-tir/fallbacks.l > "$work/strict_default.l"
+if "$lyric_bin" build --target dotnet "$work/strict_default.l" -o "$work/strict_default.dll" > /dev/null 2> "$work/strict_default.err"; then
+  echo "::error::a toolchain package with a fallback built without LYRIC_MSIL_TIR_STRICT=0"
+  exit 1
+fi
+grep -q "I0004" "$work/strict_default.err" && grep -q "copiedCount" "$work/strict_default.err" || {
+  cat "$work/strict_default.err"
+  echo "::error::strict mode by default did not report I0004 for copiedCount"
+  exit 1
+}
+LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet "$work/strict_default.l" -o "$work/strict_default_off.dll" > /dev/null 2>&1 || {
+  echo "::error::LYRIC_MSIL_TIR_STRICT=0 did not turn strict mode off"
+  exit 1
+}
+"$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/fallbacks.l -o "$work/strict_other.dll" > /dev/null 2>&1 || {
+  echo "::error::a program outside the toolchain's packages was refused by default"
+  exit 1
+}
+echo "strict by default: refuses a fallback in a toolchain package, off with LYRIC_MSIL_TIR_STRICT=0, not applied to other packages"
 # An or-pattern whose alternatives bind a name lowers from TIR: the alternatives store into the same locals (D1276).
 check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
@@ -245,7 +266,7 @@ check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0
 check_fixture slices_listbacked "11 of 11" '6310\n2503\n36\n92\nexit 0\n'
 check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 # host members (static, constructor, instance, property read) planned by the code both lowerings share (D1134).
-check_fixture hostcalls "8 of 8" '9\n5\nabcd\n5\nc.txt\n2\n0\nexit 0\n'
+check_fixture hostcalls "15 of 15" '9\n5\nabcd\n5\nc.txt\n2\n0\nQ\nunset\n1069547520\n1.5\n0\ntrue\ntrue\nexit 0\n'
 # reads of static host constants and fields (D1140).
 check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
 # await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
@@ -262,8 +283,8 @@ check_fixture externstubs_nullable "2 of 2" 'a/b\nnone\nexit 0\n'
 check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n' 'an extern stub: no TIR body'
 # An instance whose signature is an extern alias of a `List` host class stays on the AST copy, with its reason (D1166).
 check_fallbacks externgeneric_list '3\nexit 0\n' 'a parameter or result that is a List or Dictionary host type'
-# A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller stays on the AST path (D1163).
-check_fallbacks externdelegates 'worker ran\njoined\nexit 0\n' 'an argument whose type'
+# A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller is built as that delegate, a closed `Func` or a named delegate over host types (D1353).
+check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).
@@ -278,7 +299,7 @@ check_fixture slicepending "4 of 4" '326\n1013\n26\nexit 0\n'
 # the `Unit` payload of a generic case bound by a pattern (D1161).
 check_fixture unitpayload "4 of 4" 'ok\nbad!\nexit 0\n'
 # `NativePtr[T]` is a `native int` (D1162).
-check_fixture nativeptr "5 of 5" 'true\nexit 0\n'
+check_fixture nativeptr "6 of 6" 'true\ntrue\nexit 0\n'
 # tuples, destructuring let, union equality and map index reads (D1136).
 check_fixture tuples "11 of 11" '7seven\n42\n123\n105\ntrue\nfalse\ntrue\ntrue\n42\ntrue\nfalse\n42\nexit 0\n'
 check_fixture never "3 of 3" '42\nexit 134\n'
@@ -364,8 +385,41 @@ check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nex
 # The members of an `impl` of a non-generic union and calls of them (D1313).
 check_fixture impl_union "4 of 4" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
-# generic interface for a generic record and a generic union; the AST monomorphiser's copy of `readAny` stays on the AST path.
-check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\nexit 0\n' 'no TIR body' 'a lambda in a member of a generic type'
+# generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
+# generic over the type's parameters; the AST monomorphiser's copy of `readAny` stays on the AST path.
+check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\ntrue\nseven\n5\nexit 0\n' 'no TIR body'
+# A `List` of tuples as a parameter and a result, which the AST lowering registers as `object` (D1315, #9738).
+check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
+# The conversion methods of `Char` and `Byte` and the bitwise methods of a host enum (D1316).
+check_fixture conv_misc "9 of 9" '65000000000000\n65.5\n65\n3.5\n8\n44\ntrue\ntrue\nexit 0\n'
+# `==` and `!=` on lists of scalars, strings and unions (D1319).
+check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nexit 0\n'
+# Refined `Long`, `Double` and `Float` locals: the range check (a `Long` or `Double` bound, a negative bound, an exclusive upper bound) and the panic text; the last call violates a `Double` range (D1344).
+check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\n'
+# Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
+check_fixture extern_alias "4 of 4" '2\nexit 0\n'
+# `toString` of a host value type: a `DateTime` in the ISO round-trip form (D1363).
+check_fixture host_tostring "2 of 2" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\nexit 0\n'
+# `assert(cond)` with no message panics with "assertion failed"; with a message, that message (D1365).
+check_fixture assert_plain "3 of 3" '2\n3\nexit 134\n'
+# Compound assignment to a field of a generic record: a read of the closed field, the operator, a store (D1364).
+check_fixture generic_field_compound "4 of 4" '2\n15\nhi!\nexit 0\n'
+# A slice of a host class (`Task[]`, `Assembly[]`): a local, a `toArray()` result, a host call's parameter and result, `length` and a `for` (D1342).
+check_fixture host_slices "7 of 7" '0\ntrue\n2\n0\n2\nexit 0\n'
+# A slice of `System.Object` is a genuine `object[]` at a host call, as a literal and as a parameter: `MethodBase.Invoke` through a stub and through a member call (D1353).
+check_fixture host_object_slice "5 of 5" '0\n2\ninvoked\n1\nexit 0\n'
+# An extern stub whose result is a `ValueTask<T>` alias takes the closed generic value type from TIR (D1343).
+check_fixture valuetask_stub "2 of 2" 'stub declared\nexit 0\n'
+# A lambda for a host delegate over host types whose result is a `ValueTask<T>` is built as the closed delegate (`SocketsHttpHandler.ConnectCallback`, D1353).
+check_fixture host_delegate_valuetask "6 of 6" 'callback set\nexit 0\n'
+# A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
+check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
+# A `var` of type `Unit` (D1315).
+check_fixture unit_vars "3 of 3" '1\n-1\n10\n3\nexit 0\n'
+# An `async` function with a `Unit` parameter: the AST lowering emits invalid IL for the state machine (an `object` field read as a value); a `Unit` parameter has no local from TIR (D1333); the plain function that calls it blocks on the task (D1334).
+check_tir_correct async_unit "3 of 3" '5\nexit 0\n'
+# A call of an async function in a plain function blocks on its task, as the AST lowering does (D1334).
+check_fixture async_plain "3 of 3" '4\n9\n8\nexit 0\n'
 # A `return` in an `if` branch or a `match` arm operand behind another operand: the AST lowering emits invalid IL for both (D1169).
 check_tir_correct propagate_operand_return "6 of 6" '3\n100\n14\nbad x\nbad x\nexit 0\n'
 # `scope`, `spawn` and the handles `await` joins, and the blocking `await` from a plain function (D1090).
@@ -424,6 +478,6 @@ check_fixture option_eq "3 of 3" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\nexit 0\
 check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
 # A `Unit` parameter is the `object` of the AST lowering's signature that nothing reads, and a `Unit` argument is evaluated for its effects and passed
 # as `null` (D271, D1284).
-check_fixture unitparam "4 of 4" '7\neffect\n7\n3\nexit 0\n'
+check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 # A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'

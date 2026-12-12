@@ -13,6 +13,7 @@ package Lyric.Tir.Mono
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Math as Math
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -156,6 +157,21 @@ record MCtx {
   /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
   /// interfaces over them stay as declared with their applications intact.
   functionsOnly: Bool = false
+  /// Under `functionsOnly`, a call of a member with type parameters of its own, at closed owner and own arguments, gets a
+  /// monomorphised instance (D1320): a closed generic such as `Box[U]` is its own class on MSIL, so the member's erased body
+  /// cannot serve it.  The member itself stays for the interface dispatch that needs an erased one.
+  var ownParamInstances: Bool = false
+  /// Under the JVM's policy (`functionsOnly` without `ownParamInstances`), the zero value of a small `array[N, T]` of records or
+  /// distinct types is written as a list of `N` ordinary zero expressions (D1338): the JVM holds such an array as a list
+  /// and has no element zero of its own.  MSIL and native lower the zero value as it is.
+  var expandArrayZeros: Bool = false
+  /// Under the JVM's policy, a call of a free generic function from a member of a generic type (one erased member whose `T` is the
+  /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
+  /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
+  var erasedArgInstances: Bool = false
+  /// The elements the zero values being expanded may still write (D1359): one budget for a whole zero value, however many arrays and
+  /// records it passes through.
+  zeroBudget: List[Int] = [0]
   /// The renderer of each structured type a builtin `toString` is asked for in an instance, by `tyKey` (D1093): the
   /// pipeline's input to the pass.
   showFns: Map[String, SymbolId] = newMap()
@@ -311,10 +327,26 @@ func tyKey(c: in MCtx, t: in Ty): String {
     case TSlice(e) -> "slice[" + tyKey(c, e) + "]"
     case TNamed(s, args) -> if args.count == 0 { symKey(c, s) } else { symKey(c, s) + "[" + tyKeys(c, args) + "]" }
     case TParam(o, i) -> "param(" + symKey(c, o) + "," + toString(i) + ")"
-    case TRefined(u, lo, hi, inc) -> tyKey(c, u) + " range " +
-      (match lo { case Some(v) -> toString(v); case None -> "MIN" }) +
+    case TRefined(u, lo, hi, inc, lf, hf) -> tyKey(c, u) + " range " +
+      (
+        match lf {
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
+          case None -> match lo {
+            case Some(v) -> toString(v)
+            case None -> "MIN"
+          }
+        }
+      ) +
       (if inc { "..=" } else { ".." }) +
-      (match hi { case Some(v) -> toString(v); case None -> "MAX" })
+      (
+        match hf {
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
+          case None -> match hi {
+            case Some(v) -> toString(v)
+            case None -> "MAX"
+          }
+        }
+      )
     case TLen(n) -> toString(n)
     case TNever -> "Never"
     case TException -> "Exception"
@@ -353,7 +385,7 @@ func hasParam(t: in Ty): Bool {
     case TSlice(e) -> hasParam(e)
     case TNamed(_, args) -> anyParam(args)
     case TParam(_, _) -> true
-    case TRefined(u, _, _, _) -> hasParam(u)
+    case TRefined(u, _, _, _, _, _) -> hasParam(u)
     case TLen(_) -> false
     case TNever -> false
     case TException -> false
@@ -412,7 +444,14 @@ func sTy(s: in Subst, t: in Ty): Ty {
     case TSlice(e) -> TSlice(element = sTy(s, e))
     case TNamed(sym, args) -> TNamed(sym = sym, args = sTys(s, args))
     case TParam(o, i) -> if symbolIdEq(o, s.owner) and i >= 0 and i < s.args.count { s.args[i] } else { t }
-    case TRefined(u, lo, hi, inc) -> TRefined(underlying = sTy(s, u), lo = lo, hi = hi, hiInclusive = inc)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = sTy(s, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
@@ -455,7 +494,14 @@ func iTy(c: in MCtx, t: in Ty): Ty {
       }
     }
     case TParam(_, _) -> t
-    case TRefined(u, lo, hi, inc) -> TRefined(underlying = iTy(c, u), lo = lo, hi = hi, hiInclusive = inc)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = iTy(c, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
@@ -492,7 +538,14 @@ func uTy(c: in MCtx, t: in Ty): Ty {
       TNamed(sym = sym, args = uTys(c, args))
     }
     case TParam(_, _) -> t
-    case TRefined(u, lo, hi, inc) -> TRefined(underlying = uTy(c, u), lo = lo, hi = hi, hiInclusive = inc)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = uTy(c, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
@@ -699,6 +752,15 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)
   c.instList.add(InstanceInfo(origin = d.sym, args = args, inst = inst))
+  // A generic the body of this instance reaches from a restored package is asked for on behalf of the package the instance lives in:
+  // the consumer that first asked for a carried generic, else the package that declares the generic (D1349).
+  val homeOfOrigin = match mapGet(c.carriedHome, d.sym.id) {
+    case Some(h) -> h
+    case None -> match mapGet(c.fnPkg, d.sym.id) { case Some(p) -> p; case None -> "" }
+  }
+  if homeOfOrigin != "" {
+    c.fnPkg.add(inst.id, homeOfOrigin)
+  }
   val pend = Pending(origin = d, args = args, inst = inst)
   c.work.add(pend)
   val sub = Subst(owner = substOwnerOf(c, d), args = args, fresh = false)
@@ -790,6 +852,14 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
   }
 }
 
+/// Whether the call of the member `d` at `args` is instantiated although the policy keeps members erased (D1320): the mode is
+/// on, `d` has type parameters of its own beside its owner's, and every argument is closed.
+func instancesOwnParams(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Bool {
+  c.ownParamInstances and d.typeParams.count > d.ownerParamCount and d.typeParams.count == args.count and
+    (d.ownerParamCount > 0 or isMemberFn(c, d)) and
+    not anyParam(args)
+}
+
 /// The instance a call of `sym` at `args` names, or `None` when the call stays as written: no type
 /// arguments, a function the bundle has no declaration of (its body did not build), or arguments
 /// that are not closed.
@@ -801,7 +871,8 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
     case Some(d) -> {
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
-      if c.functionsOnly and (d.ownerParamCount > 0 or isMemberFn(c, d) or anyParam(args)) {
+      val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
+      if c.functionsOnly and not instancesOwnParams(c, d, args) and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)
         }
@@ -818,7 +889,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
         )
         return None
       }
-      if anyParam(args) {
+      if anyParam(args) and not erasedOk {
         addDiag(c, "I0007", "a call of " + symKey(c, sym) + " has type arguments that are not closed", Some(value = sym))
         return None
       }
