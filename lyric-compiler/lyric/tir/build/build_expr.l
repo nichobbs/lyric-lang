@@ -3419,7 +3419,9 @@ func hostChainResult(
             // (`ExecutorService.submit`, overloaded on `Runnable` and `Callable`) is the host's own class.
             // A boxed `Boolean` the checker left untyped (`JBoolean.TRUE` as the `T` of a generic host method) is
             // the host's own class too.
-            val unmappedFuture = rname == "java.util.concurrent.Future" or isJvmBoxedName(rname) or rname == "System.Char"
+            // A host `short` result (`Int16.Parse(s)` on .NET) is the host's `System.Int16`, as the JVM's is `java.lang.Short`
+            // (D1324): an operand beside an `Int` widens (D1373), the checker leaves it unchecked on purpose (D1390).
+            val unmappedFuture = rname == "java.util.concurrent.Future" or isJvmBoxedName(rname) or rname == "System.Char" or rname == "System.Int16"
             if not unmappedFuture and not isPlainHostResult(rname) and not (isHostObject(rname) and (host.args.count == 0 or allTypeParams(host.args))) {
               return None
             }
