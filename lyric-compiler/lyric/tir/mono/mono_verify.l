@@ -9,6 +9,7 @@ package Lyric.Tir.Mono
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -37,9 +38,12 @@ func verifyInstances(c: in MCtx, inst: in TPackage, others: in List[PackageBuild
   }
   val reported: Map[Int, Bool] = newMap()
   for d in verifyPackage(inst, deps) {
-    if not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
+    val name = match mapGet(c.outNames, d.fnSym.id) { case Some(k) -> k; case None -> "#" + toString(d.fnSym.id) }
+    // The erased instances of the JVM policy (D1360) are at a member's own type parameters on purpose: the body is
+    // that of one erased member, so its types are open and `closed-type` does not apply to them.
+    val atOwnParams = c.erasedArgInstances and d.rule == "closed-type" and Str.contains(name, "[param(")
+    if not atOwnParams and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
       reported.add(d.fnSym.id, true)
-      val name = match mapGet(c.outNames, d.fnSym.id) { case Some(k) -> k; case None -> "#" + toString(d.fnSym.id) }
       val message = "cannot specialise '" + name +
         "': with its type arguments substituted the body does not type-check (" +
         d.rule +
