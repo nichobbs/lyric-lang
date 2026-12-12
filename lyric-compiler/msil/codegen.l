@@ -40004,12 +40004,12 @@ func sortedNamesMsil(xs: in List[String]): List[String] {
   res
 }
 
-/// The lowered body of the instance candidate `c`: a stub's host call, a state machine's placeholder (its kickoff and class go to `out`), or its typed body.
+/// The lowered body of the instance candidate `c`: a stub's host call, a state machine's placeholder (its kickoff and class go to `outs`), or its typed body.
 func instBodyMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, c: in TirInstCand, out: in Map[String, AsyncInstOut]
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, c: in TirInstCand, outs: in Map[String, AsyncInstOut]
 ): Result[TirLower.TirBody, TirLower.TirFallback] {
   if c.asyncSm {
-    return asyncInstSynthesisMsil(cctx, env, c, out)
+    return asyncInstSynthesisMsil(cctx, env, c, outs)
   }
   match c.stub {
     case Some(stub) -> externInstanceBodyMsil(cctx, c, stub)
@@ -40045,10 +40045,10 @@ func asyncInstResultMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): MsilType 
   }
 }
 
-/// The state machine of the async instance `c`, synthesised from its typed declaration: the class and `MoveNext` go to `out` under the
+/// The state machine of the async instance `c`, synthesised from its typed declaration: the class and `MoveNext` go to `outs` under the
 /// candidate's key (a later round replaces an earlier one's).  The placeholder body is never emitted: the kickoff in `out` is.
 func asyncInstSynthesisMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, c: in TirInstCand, out: in Map[String, AsyncInstOut]
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, c: in TirInstCand, outs: in Map[String, AsyncInstOut]
 ): Result[TirLower.TirBody, TirLower.TirFallback] {
   val names: List[String] = newList()
   for p in c.fn.params {
@@ -40083,10 +40083,10 @@ func asyncInstSynthesisMsil(
   if why != "" {
     return Err(error = TirLower.TirFallback(sym = c.fn.sym, reason = why))
   }
-  if out.containsKey(c.key) {
-    out.remove(c.key)
+  if outs.containsKey(c.key) {
+    outs.remove(c.key)
   }
-  out.add(c.key, AsyncInstOut(kickoff = sfns[0], items = sitems))
+  outs.add(c.key, AsyncInstOut(kickoff = sfns[0], items = sitems))
   Ok(value = TirLower.TirBody(insns = newList(), locals = newList()))
 }
 
@@ -40343,11 +40343,11 @@ pub func tirInstancesMsil(
         names.add("p" + toString(names.count))
       }
       match (if c.asyncSm { mapGet(asyncOut, c.key) } else { None }) {
-        case Some(out) -> {
+        case Some(made) -> {
           // The kickoff takes the row `base + k` the callers were given: the state-machine class's own rows follow every
           // `__TirInstances` method, below.
-          fns.add(out.kickoff)
-          for sm in out.items {
+          fns.add(made.kickoff)
+          for sm in made.items {
             smItems.add(sm)
           }
         }
