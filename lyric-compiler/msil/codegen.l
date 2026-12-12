@@ -37954,6 +37954,10 @@ func typedGenericDelegateCtorTokMsil(
   }
 }
 
+func funcTokenResolverMsil(cctx: in CodegenCtx): (String) -> Int {
+  { n: String -> match mapGet(cctx.funcTokens, n) { case Some(t) -> t; case None -> 0 } }
+}
+
 func delegateCtorResolverMsil(cctx: in CodegenCtx): (MsilType) -> Int {
   { t: MsilType -> delegateCtorTokMsil(cctx, t) }
 }
@@ -38893,6 +38897,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
         delegateCtor = delegateCtorResolverMsil(cctx),
+        funcToken = funcTokenResolverMsil(cctx),
         monadAccessor = monadAccessorResolverMsil(cctx),
         distinct = distinctResolverMsil(cctx),
         wireMember = wireMemberResolverMsil(cctx),
