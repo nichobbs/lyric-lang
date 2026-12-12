@@ -52693,10 +52693,13 @@ func registerRestoredFunc(
   // method; `internal` functions are emitted with internal accessibility
   // and a cross-assembly MemberRef pointing at them would fail to
   // resolve at runtime.
-  // An `internal` function of a standard-library package is registered like a `pub` one: the checker shows it to the other
-  // standard-library packages only (D432), and its method is `Public | Static` on the package's class (D1205), so a sibling
-  // kernel's per-package assembly reaches `Std.Tls`'s raw-handle accessors through a MemberRef.
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case Some(VisInternal(_)) -> true; case _ -> false }
+  // A standard-library package built per package is restored for its siblings: its `internal` functions are registered too
+  // (see `registerStdlibFunc`); any other package's are not.
+  val isPub = match fn.visibility {
+    case Some(VisPub(_)) -> true
+    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
+    case _ -> false
+  }
   if not isPub {
     return
   }
