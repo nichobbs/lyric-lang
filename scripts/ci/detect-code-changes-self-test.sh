@@ -72,6 +72,8 @@ CASES=(
   "jvm-ecosystem-resilience|lyric-resilience/foo.l|f,t,f,f"
   "jvm-ecosystem-auth|lyric-auth/foo.l|f,t,f,f"
   "shared-front-end|lyric-compiler/lyric/parser.l|t,t,t,t"
+  "jvm-ci-fixture|scripts/ci/jvm-via-tir/foo.l|t,t,t,t"
+  "native-ci-driver|scripts/ci/native-via-tir-e2e.sh|t,t,t,t"
   "docs-only|docs/README-scratch.md|f,f,f,f"
 )
 
@@ -140,6 +142,16 @@ PR_CASES=(
   "pr-native-only|lyric-compiler/lyric/llvm_foo.l|f,f,t,t,f"
   "pr-native-rt|lyric-rt/foo.c|f,f,t,t,f"
   "pr-jvm-ecosystem-web|lyric-web/foo.l|f,t,f,f,f"
+  # A backend's own CI fixtures and drivers run that backend's suites on the PR (the #9974 / main ac14e344
+  # incident), on top of the MSIL tier every scripts/ change already runs.
+  "pr-jvm-ci-fixture|scripts/ci/jvm-via-tir/foo.l|t,t,f,t,f"
+  "pr-jvm-ci-driver|scripts/ci/jvm-via-tir-e2e.sh|t,t,f,t,f"
+  "pr-jvm-ci-project-fixture|scripts/ci/jvm-via-tir-project/foo.l|t,t,f,t,f"
+  "pr-native-ci-fixture|scripts/ci/native-via-tir/foo.l|t,f,t,t,f"
+  "pr-native-ci-driver|scripts/ci/native-via-tir-e2e.sh|t,f,t,t,f"
+  "pr-msil-ci-fixture|scripts/ci/msil-via-tir/foo.l|t,f,f,t,f"
+  "pr-msil-ci-driver|scripts/ci/msil-via-tir-e2e.sh|t,f,f,t,f"
+  "pr-near-miss-ci-script|scripts/ci/foo-jvm-bar.sh|t,f,f,t,f"
   "pr-docs-only|docs/README-scratch.md|f,f,f,f,f"
 )
 for case in "${PR_CASES[@]}"; do

@@ -31,7 +31,7 @@ pub record MonoDiag {
   code: String
   message: String
   sym: Option[SymbolId]
-  /// The source the diagnostic is about (the call that demanded an instance), when the pass knows it.
+  /// The expression being rewritten when the pass met the problem: the call that asked for an instance.
   span: Option[Span] = None
 }
 
@@ -123,6 +123,8 @@ record MCtx {
   outCases: Map[Int, List[SymbolId]]
   work: List[Pending]
   diags: List[MonoDiag]
+  /// The span of the expression `mExpr` is rewriting (empty or one entry), the position of a diagnostic.
+  curSpan: List[Span] = newList()
   unresolved: Map[String, Int]
   nextNode: List[Int]
   /// The symbol of the function being rewritten, in slot 0.
@@ -225,8 +227,18 @@ func noSubst(): Subst {
   Subst(owner = SymbolId(id = 0), args = newList(), fresh = false)
 }
 
+/// The start of the key of the instance that ran away, which shows the shape the type arguments grew into.
+func runawayShape(key: in String): String {
+  if key.length > 100 {
+    key.substring(0, 100) + "..."
+  } else {
+    key
+  }
+}
+
 func addDiag(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId]): Unit {
-  c.diags.add(MonoDiag(code = code, message = message, sym = sym))
+  val at: Option[Span] = if c.curSpan.count > 0 { Some(value = c.curSpan[0]) } else { None }
+  c.diags.add(MonoDiag(code = code, message = message, sym = sym, span = at))
 }
 
 func addDiagAt(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId], span: in Span): Unit {
@@ -607,7 +619,9 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
     addDiag(
       c,
       "M0010",
-      "polymorphic recursion: the instances of " + symKey(c, sym) + " need ever larger type arguments",
+      "polymorphic recursion: the instances of " + symKey(c, sym) + " need ever larger type arguments (reached " +
+        runawayShape(key) +
+        ")",
       Some(value = sym)
     )
     return None
@@ -737,6 +751,69 @@ func fnInstKey(key: in String, argKeys: in String): String {
   key + "[" + argKeys + "]"
 }
 
+/// `M0001`: an instance binds a type parameter that a `where T: Marker` clause bounds by a derive marker to a primitive
+/// type the marker does not hold for.  Only a primitive is judged (a user type may derive the marker, which the type checker's
+/// T0108 owns), as `Lyric.Mono.validateWhereBounds` does; the message is the same.
+func checkMarkerBounds(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Unit {
+  var i = 0
+  while i < d.typeParams.count and i < args.count {
+    val tp = d.typeParams[i]
+    for b in tp.bounds {
+      val m = match markerNameOf(c.interner, b) { case Some(n) -> n; case None -> "" }
+      if m.length > 0 {
+        match args[i] {
+          case TPrim(k) -> {
+            val nm = primKindName(k)
+            if not primitiveHoldsMarker(nm, m) {
+              addDiag(
+                c,
+                "M0001",
+                "generic call '" + bareName(symKey(c, d.sym)) + "': type argument '" + tp.name + " = " + nm +
+                  "' does not satisfy 'where " +
+                  tp.name +
+                  ": " +
+                  m +
+                  "'",
+                Some(value = d.sym)
+              )
+            }
+          }
+          case _ -> ()
+        }
+      }
+    }
+    i = i + 1
+  }
+}
+
+/// The name a function is declared with: the last segment of its key without the signature (`sub2` of `App::sub2(T,T)`).
+func bareName(key: in String): String {
+  val last = lastSegment(key)
+  var i = 0
+  while i < last.length {
+    if last.substring(i, 1) == "(" {
+      return last.substring(0, i)
+    }
+    i = i + 1
+  }
+  last
+}
+
+/// Equality, hashing, ordering and defaults hold for every primitive; the arithmetic markers for numerics, `Add` also for
+/// `String` (concatenation).
+func primitiveHoldsMarker(name: in String, marker: in String): Bool {
+  if marker == "Equals" or marker == "Hash" or marker == "Compare" or marker == "Default" {
+    return true
+  }
+  val numeric = name == "Int" or name == "Long" or name == "Byte" or name == "UInt" or name == "ULong" or
+    name == "Float" or
+    name == "Double"
+  if marker == "Add" {
+    return numeric or name == "String"
+  }
+  numeric
+}
+
 /// The instance of the generic function or member `d` at the closed `args`, made on first use; its
 /// body is produced when the work list is drained.
 func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
@@ -749,11 +826,14 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
     addDiag(
       c,
       "M0010",
-      "polymorphic recursion: the instances of " + symKey(c, d.sym) + " need ever larger type arguments",
+      "polymorphic recursion: the instances of " + symKey(c, d.sym) + " need ever larger type arguments (reached " +
+        runawayShape(key) +
+        ")",
       Some(value = d.sym)
     )
     return None
   }
+  checkMarkerBounds(c, d, args)
   val inst = internDefPathKey(c.interner, key)
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)

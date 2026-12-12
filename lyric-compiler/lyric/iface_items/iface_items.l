@@ -290,7 +290,10 @@ func genericsOf(tps: in List[TTypeParam], c: in ItemsCtx): Option[GenericParams]
 func constraintOf(c: in ItemsCtx, b: in Ty): ConstraintRef {
   match b {
     case TNamed(sym, args) -> {
-      val name = match defPathKeyOf(c.it, sym) { case Some(key) -> lastSegment(key); case None -> "?" }
+      val name = match markerNameOf(c.it, b) {
+        case Some(m) -> m
+        case None -> match defPathKeyOf(c.it, sym) { case Some(key) -> lastSegment(key); case None -> "?" }
+      }
       val targs: List[TypeArg] = newList()
       for a in args {
         targs.add(typeArgOf(c, a))
