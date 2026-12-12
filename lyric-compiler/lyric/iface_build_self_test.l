@@ -891,6 +891,22 @@ test "a type's invariant clauses are recorded as typed expressions over its valu
   }
 }
 
+test "an interface records an empty, complete invariant set, so a carried generic naming one is not held back (D1379)" {
+  val src = "package Inv3\n\npub interface Sink {\n  func send(self: in Self, s: in String): Unit\n}\n\npub interface Source[T] {\n  func next(self: in Self): T\n}\n"
+  val res = checkedWithCheckers(src)
+  match invariantsOf(res, "Sink") {
+    case Some(v) -> {
+      assertEqualInt(v.clauses.count, 0, "no clause")
+      assertTrue(v.complete, "an interface with none is complete")
+    }
+    case None -> assertTrue(false, "an entry for the interface")
+  }
+  match invariantsOf(res, "Source") {
+    case Some(v) -> assertTrue(v.complete, "a generic interface is complete too")
+    case None -> assertTrue(false, "an entry for the generic interface")
+  }
+}
+
 test "an interface that records invariants round trips (D1217)" {
   val src = "package Inv2\n\npub record Span {\n  lo: Int\n  hi: Int\n  invariant: lo <= hi\n}\n"
   val res = checkedWithCheckers(src)
