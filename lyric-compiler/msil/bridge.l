@@ -118,6 +118,8 @@ record MsilTirBundle {
   censuses: Map[String, TirLower.TirCensus]
   instUnit: Option[TirLower.TirUnitInput]
   byHome: Map[String, List[TFnDecl]]
+  /// The errors of the monomorphisation (`pipeMonoDiagnostics`): a bundle that has any has no units.
+  monoDiags: List[Diagnostic] = newList()
 }
 
 /// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
@@ -185,6 +187,12 @@ func msilBundleTir(
     None
   }
   val mono = pipeMonoTirOwnParams(interner, propagated, shown.fns, carriedProvider)
+  for d in pipeMonoDiagnostics(mono) {
+    res.monoDiags.add(d)
+  }
+  if res.monoDiags.count > 0 {
+    return res
+  }
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
@@ -856,6 +864,12 @@ pub func compileToMsilWithVersion(
     }
     singleFileInstUnit = tb.instUnit
     singleFileInstByHome = tb.byHome
+    for d in tb.monoDiags {
+      cctx.diagnostics.add(d)
+    }
+    if tb.monoDiags.count > 0 and abortOnCodegenDiagnosticsMsil(cctx) {
+      return false
+    }
   }
   // #6596: whole-build (here: whole-file) field-write lock-safety audit —
   // must run BEFORE `lowerRecordMsil` for any record in `file` so the
@@ -1914,6 +1928,14 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projDepDefaults,
       projTirRange
     )
+  }
+  if projTirBundle.monoDiags.count > 0 {
+    val monoFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", monoFiles, projTirBundle.monoDiags)
+    for d in projTirBundle.monoDiags {
+      outDiagnostics.add(d)
+    }
+    return false
   }
   for un in mapKeys(projTirBundle.units) {
     match mapGet(projTirBundle.units, un) {
