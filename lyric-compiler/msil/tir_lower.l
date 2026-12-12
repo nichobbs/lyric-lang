@@ -495,12 +495,10 @@ func isToolchainPackage(pkg: in String): Bool {
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
 /// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): the erased
 /// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
-/// `Box[U]` is its own class, so TIR cannot lower it), and the `internal` accessors of `Std.Tls` that a per-package build of a sibling kernel
-/// cannot see (the bundle build does).
+/// `Box[U]` is its own class, so TIR cannot lower it).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    reason == "an extern stub: no TIR body" or
-    Str.startsWith(reason, "a call of a function the code generator does not know: Std.Tls::")
+    reason == "an extern stub: no TIR body"
 }
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
@@ -3130,11 +3128,10 @@ func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
   }
   val isDateTime = match t {
     case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"
-    case MClassRef(_, fqn) -> fqn == "System.DateTime"
     case _ -> false
   }
   val isValue = match t { case MValueTypeRef(_, _) -> true; case _ -> false }
-  if not (isDateTime or isValue) or c.env.tokens.dateTimeToStringO == 0 or c.env.tokens.iformattableType == 0 {
+  if (not isValue) or c.env.tokens.dateTimeToStringO == 0 or c.env.tokens.iformattableType == 0 {
     fail(c, "toString of " + renderTy(v.ty))
     return
   }
@@ -3156,6 +3153,7 @@ func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
   emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
   emit(c, MBr(label = after))
   emit(c, MLabel(id = fmt))
+  // The `br after` above ended the straight-line path, which marks the code dead; `fmt` is a branch target, so it is live again.
   c.dead[0] = false
   emit(c, MCastclass(typeToken = c.env.tokens.iformattableType))
   emit(c, MLdNull)
@@ -11359,6 +11357,21 @@ pub func tirTryAsync(
     return fallbackAsync(unit, declName, "an overloaded function")
   }
   match lowerTirAsync(env, found[0], aenv) {
+    case Err(fb) -> fallbackAsync(unit, declName, fb.reason)
+    case Ok(body) -> Some(value = body)
+  }
+}
+
+/// The seam for the state machine of an instance `Tir.Mono` made of an async generic (D1378): the MoveNext body of the AST copy named
+/// `declName` is lowered from the instance's declaration `fn`, whose body is the copy's with the type arguments substituted.
+pub func tirTryAsyncInstance(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  declName: in String,
+  aenv: in TirAsyncEnv,
+): Option[TirAsyncBody] {
+  match lowerTirAsync(env, fn, aenv) {
     case Err(fb) -> fallbackAsync(unit, declName, fb.reason)
     case Ok(body) -> Some(value = body)
   }

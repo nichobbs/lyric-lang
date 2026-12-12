@@ -206,6 +206,11 @@ func mLit(c: in MCtx, s: in Subst, e: in TExpr, owner: in SymbolId, index: in In
       case _ -> ()
     }
   }
+  // A member of a generic type that the JVM policy keeps as declared (`MonoFunctionsOnly`, one erased member of its class) is rewritten
+  // under no substitution, so its value parameter keeps its reference: no instance exists for it to have a length in.
+  if c.functionsOnly and s.owner.id <= 0 {
+    return e.kind
+  }
   addDiag(
     c,
     "I0007",
@@ -672,9 +677,7 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
           }
           case None -> {
             match enumZeroCase(c, sym, en) {
-              case Some(first) -> return Some(
-                value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XConstruct(sym = first, fields = newList()))
-              )
+              case Some(first) -> return Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XConstruct(sym = first, fields = newList())))
               case None -> ()
             }
             // A record with a field whose default is an expression is not marked `isRecord`; its built defaults
@@ -880,12 +883,16 @@ func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Opti
         var i = 0
         while i < n {
           match el {
-            case TNamed(_, _) -> match zeroExpr(c, el, sp, depth + 1) {
-              case Some(z) -> elems.add(z)
-              case None -> return None
-            }
+            case TNamed(_, _) -> match zeroExpr(c, el, sp, depth + 1) { case Some(z) -> elems.add(z); case None -> return None }
             case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, depth + 1) {
-              case Some(row) -> elems.add(TExpr(id = freshNode(c), ty = el, span = sp, kind = XListLit(elems = row)))
+              case Some(row) -> elems.add(
+                TExpr(
+                  id = freshNode(c),
+                  ty = el,
+                  span = sp,
+                  kind = XListLit(elems = row)
+                )
+              )
               case None -> return None
             }
             case _ -> return None
@@ -901,6 +908,21 @@ func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Opti
 }
 
 func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
+  val outer: List[Span] = newList()
+  for sp in c.curSpan {
+    outer.add(sp)
+  }
+  c.curSpan.clear()
+  c.curSpan.add(e.span)
+  val r = mExprCore(c, s, e)
+  c.curSpan.clear()
+  for sp in outer {
+    c.curSpan.add(sp)
+  }
+  r
+}
+
+func mExprCore(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
   match paramDefaultAt(c, s, e) {
     case Some(z) -> return z
     case None -> ()
