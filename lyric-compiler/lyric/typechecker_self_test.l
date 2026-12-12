@@ -3385,10 +3385,12 @@ test "generic callee lambda body error diagnosed after substitution" {
 test "unresolved generic expectation degrades to lenient" {
   // The generic T occurs only in the lambda's own parameter position, so no
   // sibling argument determines it — the leftover TyParam is erased to TyError
-  // and the lambda stays lenient (no false rejection).
+  // and the lambda body stays lenient (no false rejection of `n > 0`).  Nothing
+  // can fix T, so the call itself is T0224, as for an imported generic (D1380).
   val src = "package P\nfunc only[T](f: in (T) -> Bool): Bool {\n  true\n}\nfunc g(): Bool {\n  only({ n -> n > 0 })\n}\n"
   val cr = parseCheck(src)
-  assertEqualInt(diagCount(cr), 0, "undeterminable T erased: lambda stays lenient, no errors")
+  assertEqualInt(diagCount(cr), 1, "one error: the call (" + diagCodesOf(cr) + ")")
+  assertTrue(hasDiagCode(cr, "T0224"), "T of `only` is not fixed by anything: T0224")
 }
 
 test "arity-mismatched lambda expectation degrades to lenient params" {
@@ -4933,6 +4935,49 @@ func unsolvedErrors(body: in String): Int {
 test "an imported generic call nothing fixes is T0224 (D339)" {
   assertEqualInt(unsolvedErrors("func f(): Bool { isNone(none()) }\n"), 2, "neither none() nor isNone(...) is fixed")
   assertEqualInt(unsolvedErrors("func f(): Bool { isNone(none[Int]()) }\n"), 0, "written type arguments fix both")
+}
+
+// D1380: the same rule for a generic declared in the package being checked.
+func localUnsolvedErrors(body: in String): Int {
+  val src = "package App\nunion Opt[T] { case Some2(value: T); case None2 }\n" + "func none[T](): Opt[T] { None2 }\n" +
+    "func isNone[T](o: in Opt[T]): Bool { true }\n" +
+    "func orElse[T](o: in Opt[T], d: in T): T { d }\n" +
+    body
+  val pkgs: List[ImportedPackage] = newList()
+  val cr = checkWithImportedPackages(rewriteFileReporting(parse(src).file).file, pkgs)
+  var n = 0
+  for d in cr.diagnostics {
+    if d.code == "T0224" {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "a same-package generic call nothing fixes is T0224 (D1380)" {
+  assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(none()) }\n"), 1, "isNone's T is in no result: one T0224")
+  assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(None2) }\n"), 1, "a bare case carries no type")
+}
+
+test "an expected type, another argument or a written type argument fixes a same-package call (D1380)" {
+  assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(none[Int]()) }\n"), 0, "written type arguments")
+  assertEqualInt(
+    localUnsolvedErrors("func f(): Bool { isNone[Int](None2) }\n"),
+    0,
+    "a written type argument for the bare case"
+  )
+  assertEqualInt(localUnsolvedErrors("func f(): Opt[Int] { none() }\n"), 0, "the declared result type")
+  assertEqualInt(localUnsolvedErrors("func f(): Int { orElse(none(), 5) }\n"), 0, "a later argument fixes the other")
+  assertEqualInt(
+    localUnsolvedErrors("func take(o: in Opt[Int]): Bool { true }\nfunc f(): Bool { take(none()) }\n"),
+    0,
+    "a parameter type"
+  )
+  assertEqualInt(
+    localUnsolvedErrors("func f(x: in Int): Bool { isNone(Some2(value = x)) }\n"),
+    0,
+    "the argument's own type"
+  )
 }
 
 test "an expected type, another argument or a written type argument fixes the call (D339)" {
