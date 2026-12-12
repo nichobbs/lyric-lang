@@ -1585,33 +1585,58 @@ func markHiddenExport(decl: in FunctionDecl, lf: in LFunc): LFunc {
   )
 }
 
-/// The function `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST lowering on its
-/// descriptor, the AST lowering's `astLowered` otherwise; every function is counted in the unit's census.
-func tirOrAstFunc(
+/// The name, parameter and result descriptor `lowerFuncScoped` gives `decl`, without lowering its body: the part of the AST lowering the
+/// typed IR's own lowering must agree with (`TirLower.tirTryFunction`).  Everything here repeats `lowerFuncScoped`'s own derivation.
+func astFuncDescriptor(
+  decl: in FunctionDecl,
+  pkgName: in String,
+  externTypes: in Map[String, String],
+  aliasTargets: in Map[String, TypeExpr],
+): LFunc {
+  val resolvedRet = match decl.ret {
+    case Some(te) -> Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, te))
+    case None -> None
+  }
+  val retTy = match resolvedRet { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
+  val resolvedParams = resolveParamsFuncAlias(aliasTargets, decl.params)
+  val noTypeParams: List[String] = newList()
+  val paramTypes = holderAwareParamTypes(resolvedParams, pkgName, false, noTypeParams, externTypes)
+  LFunc(
+    flags = 0x0009,
+    name = jvmDotMethodNameFromDeclName(decl.name),
+    params = paramTypes,
+    ret = retTy,
+    insns = newList(),
+    maxStack = 0,
+    maxLocals = 0
+  )
+}
+
+/// The function `decl` lowered from the typed IR when that lowering covers it and agrees with the AST lowering's descriptor, tried BEFORE
+/// the AST lowering so a body the typed IR takes is never lowered from the AST (docs/70 phase 4b part 20, D1390): the AST body of a
+/// function whose generics are not specialised (`skipAstMono`) would otherwise fail to lower for nothing.  None when the AST lowering is
+/// to run; the function is counted in the unit's census either way.
+func tirFirstFunc(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
   decl: in FunctionDecl,
-  astLowered: in LFunc,
-  closureAcc: in List[LClosure],
-): LFunc {
+  pkgName: in String,
+  externTypes: in Map[String, String],
+  aliasTargets: in Map[String, TypeExpr],
+): Option[LFunc] {
   if tir.count == 0 {
-    return astLowered
+    return None
   }
   // An `@externTarget` wrapper names a host member and has no expression to lower, whatever stub body it is written with.
   match findExternTarget(decl) {
     case Some(_) -> {
       TirLower.tirNoteExtern(tir[0], decl.name)
-      return astLowered
+      return None
     }
     case None -> ()
   }
-  match TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, astLowered.name, astLowered.params, astLowered.ret) {
-    case Some(f) -> {
-      dropReplacedClosures(closureAcc, astLowered, f)
-      f
-    }
-    case None -> astLowered
-  }
+  val d = astFuncDescriptor(decl, pkgName, externTypes, aliasTargets)
+  TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, d.name, d.params, d.ret)
 }
 
 pub func lowerFunc(
@@ -10576,24 +10601,27 @@ pub func codegenPackageWithSigsSeeded(
           // Factory method lives alongside main() in the functions class.
           fns.add(makeGeneratorFactory(decl, genClass, pkgName, externTypes))
         } else {
-          val astLowered = lowerFunc(
-            decl,
-            pkgName,
-            funcsClass,
-            funcSigs,
-            caseFields,
-            ctors,
-            externTypes,
-            autoFfi,
-            moduleVals,
-            configFieldTypes,
-            opaqueTypes,
-            closureAcc,
-            usedRuntimeHelpers,
-            importsStdString,
-            aliasTargets
-          )
-          fns.add(markHiddenExport(decl, tirOrAstFunc(tir, tirEnv, decl, astLowered, closureAcc)))
+          val chosen = match tirFirstFunc(tir, tirEnv, decl, pkgName, externTypes, aliasTargets) {
+            case Some(f) -> f
+            case None -> lowerFunc(
+              decl,
+              pkgName,
+              funcsClass,
+              funcSigs,
+              caseFields,
+              ctors,
+              externTypes,
+              autoFfi,
+              moduleVals,
+              configFieldTypes,
+              opaqueTypes,
+              closureAcc,
+              usedRuntimeHelpers,
+              importsStdString,
+              aliasTargets
+            )
+          }
+          fns.add(markHiddenExport(decl, chosen))
           drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
           if isMainFunc(decl) {
             hasMain = true
