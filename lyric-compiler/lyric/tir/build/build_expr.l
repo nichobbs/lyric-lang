@@ -73,6 +73,10 @@ pub record BuildEnv {
   retTy: List[Ty] = newList()
   /// The type a generator yields (its declared result type), empty outside a generator.
   yieldTy: List[Ty] = newList()
+  /// Holds `true` while the body of an `async func` is built (D1377): an unawaited call of an async callee in it awaits in place.
+  asyncFn: List[Bool] = newList()
+  /// The ids of the call expressions that are the operand of an `await` or `spawn` (node ids are unique in a file): not awaited a second time.
+  awaitedCalls: List[Int] = newList()
   /// While a default argument is being built and refreshed (empty or one entry): the highest local
   /// number declared before it began.  A local numbered above it was declared by the default itself (a
   /// lambda's parameter), so the refresh keeps a read of it; a read of any other local is the caller's.
@@ -3574,10 +3578,37 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
           case _ -> ()
         }
       }
-      wrapInvariantConstruction(env, e, t)
+      match wrapInvariantConstruction(env, e, t) {
+        case Some(w) -> Some(value = wrapImplicitAwait(env, e, w))
+        case None -> None
+      }
     }
     case None -> None
   }
+}
+
+/// The operand of an `await` or `spawn`: built as it is written, its call (if it is one) not awaited again by `wrapImplicitAwait`.
+func buildAwaitOperand(env: in BuildEnv, inner: in Expr): Option[TExpr] {
+  env.awaitedCalls.add(inner.nodeId)
+  buildExpr(env, inner)
+}
+
+/// An unawaited call of an `async func` inside an `async func` awaits in place (docs/01 section 7.1): the checker recorded the call
+/// (`asyncCallSites`, keyed by its span, #7838), and the typed IR makes the await explicit, as `Lyric.Propagate.implicitAwaitCall` does on
+/// the AST, so that a pass or a backend never rediscovers it from the callee (D1377).  A lambda's body is not the function's: its calls
+/// block, as before.
+func wrapImplicitAwait(env: in BuildEnv, e: in Expr, built: in TExpr): TExpr {
+  match e.kind {
+    case ECall(_, _) -> ()
+    case _ -> return built
+  }
+  if env.asyncFn.count == 0 or env.lambdas.count > 0 or env.awaitedCalls.contains(e.nodeId) {
+    return built
+  }
+  if not env.ctx.tbl.asyncCallSites.containsKey(recordCopySiteKey(e.span)) {
+    return built
+  }
+  TExpr(id = freshNodeId(env), ty = built.ty, span = built.span, kind = XAwait(inner = built))
 }
 
 /// A construction of a record or opaque type that declares `invariant:` clauses, as the checker recorded it
@@ -3797,11 +3828,11 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       }
       buildRefPath(env, e, ty)
     }
-    case EAwait(inner) -> match buildExpr(env, inner) {
+    case EAwait(inner) -> match buildAwaitOperand(env, inner) {
       case Some(t) -> Some(value = mkExpr(e, ty, XAwait(inner = t)))
       case None -> None
     }
-    case ESpawn(inner) -> match buildExpr(env, inner) {
+    case ESpawn(inner) -> match buildAwaitOperand(env, inner) {
       case Some(t) -> Some(value = mkExpr(e, ty, XSpawn(inner = t)))
       case None -> None
     }
@@ -5364,6 +5395,10 @@ func buildFnCore(
   }
   env.retTy.clear()
   env.yieldTy.clear()
+  env.asyncFn.clear()
+  if fn.isAsync {
+    env.asyncFn.add(true)
+  }
   if not functionIsGenerator(fn) {
     env.retTy.add(ret)
   } else {
