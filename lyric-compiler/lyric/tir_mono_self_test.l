@@ -309,10 +309,10 @@ test "polymorphic recursion ends with a diagnostic" {
   var seen = false
   for d in m.r.diags {
     if d.code == "M0010" {
-      seen = true
+      seen = d.message.contains("App::grow") and d.message.contains("(reached App::grow[")
     }
   }
-  assertTrue(seen, "M0010 names the runaway instantiation")
+  assertTrue(seen, "M0010 names the generic and the instantiation that ran away")
 }
 
 func implKeys(m: in Mono): List[String] {
