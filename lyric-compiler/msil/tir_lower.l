@@ -3915,15 +3915,20 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
       fail(c, "a malformed panic")
     }
   } else if name == "assert" {
-    // `if not cond { panic(msg) }`, as the AST lowering of `assert` has it.
-    if vals.count != 2 or not isStringTy(vals[1].ty) {
+    // `if not cond { panic(msg) }`, as the AST lowering of `assert` has it; without a message the text is "assertion failed".
+    val withMessage = vals.count == 2 and isStringTy(vals[1].ty)
+    if not (withMessage or vals.count == 1) {
       fail(c, "an assert that is not given a condition and a message")
       return
     }
     val okL = freshLabel(c)
     lowerExpr(c, vals[0])
     emit(c, MBrTrue(label = okL))
-    lowerExprAhead(c, vals[1], 1)
+    if withMessage {
+      lowerExprAhead(c, vals[1], 1)
+    } else {
+      emit(c, MLdStr(token = c.env.internString("assertion failed")))
+    }
     emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
     emit(c, MThrow)
     emit(c, MLabel(id = okL))
@@ -8737,13 +8742,6 @@ func lowerGenericRecordFieldSet(
     case Some(a) -> a
     case None -> return
   }
-  match op {
-    case AkSet -> ()
-    case _ -> {
-      lowerGenericRecordCompound(c, g, recv, f, op, value, targs)
-      return
-    }
-  }
   if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
     fail(c, "a field assignment to " + f.name + " that the code generator does not know")
     return
@@ -8792,88 +8790,6 @@ func lowerGenericRecordFieldSet(
         lowerArith(c, k, iop)
       }
     }
-  }
-  emit(
-    c,
-    MStfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
-  )
-}
-
-/// `recv.f += v` (and `-=`, `*=`, `/=`, `%=`) on a field of a generic record: the receiver closed and held in a local, the field read through the closed
-/// instantiation, the operation, the field written back (D1357).
-func lowerGenericRecordCompound(
-  c: in LCtx,
-  g: in TirGenericRecord,
-  recv: in TExpr,
-  f: in FieldRef,
-  op: in AssignKind,
-  value: in TExpr,
-  targs: in List[MsilType],
-): Unit {
-  if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
-    fail(c, "a field assignment to " + f.name + " that the code generator does not know")
-    return
-  }
-  val want = substTypeVars(g.fieldTys[f.index], targs)
-  val dist = distinctOfTy(c, value.ty)
-  val k = match dist {
-    case Some(d) -> match distinctPrimKind(d) {
-      case Some(k) -> k
-      case None -> {
-        fail(c, "a compound assignment on " + showTy(c, value.ty))
-        return
-      }
-    }
-    case None -> match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
-  }
-  if k == TPBool or k == TPChar or (isSome(dist) and k == TPString) {
-    fail(c, "a compound assignment on " + showTy(c, value.ty))
-    return
-  }
-  match msilTyOf(c.env, value.ty) {
-    case Some(t) -> if not slotTyAgrees(c.env, want, t) {
-      fail(c, "a compound assignment whose type is not the field's")
-      return
-    }
-    case None -> return
-  }
-  val recvMt = match msilTyOf(c.env, recv.ty) {
-    case Some(t) -> t
-    case None -> {
-      fail(c, "a compound assignment through a receiver of type " + showTy(c, recv.ty))
-      return
-    }
-  }
-  val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
-  val tmp = newLocal(c, recvMt)
-  lowerExpr(c, recv)
-  emit(c, MCastclassGeneric(className = head, typeArgs = targs))
-  emit(c, MStloc(slot = tmp))
-  emit(c, MLdloc(slot = tmp))
-  emit(c, MLdloc(slot = tmp))
-  emit(
-    c,
-    MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
-  )
-  val iop = match op {
-    case AkAdd -> IoAdd
-    case AkSub -> IoSub
-    case AkMul -> IoMul
-    case AkDiv -> IoDiv
-    case _ -> IoMod
-  }
-  match k {
-    case TPString -> match op {
-      case AkAdd -> {
-        lowerExprAhead(c, value, 2)
-        emit(c, MCall(methodToken = c.env.tokens.concat2))
-      }
-      case _ -> {
-        fail(c, "a compound assignment on String")
-        return
-      }
-    }
-    case _ -> lowerCompoundOperand(c, dist, value, 2, k, iop)
   }
   emit(
     c,
