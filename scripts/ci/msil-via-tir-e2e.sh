@@ -403,6 +403,8 @@ check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nex
 check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\n'
 # Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
+# A slice of records through an erased function value (`h` passed as a delegate, called with a `slice[Entry]`): the `List`-backed value is left as it is (D1366).
+check_fixture erased_slice "3 of 3" '3\nexit 0\n'
 # `toString` of a host value type: a `DateTime` in the ISO round-trip form (D1363).
 check_fixture host_tostring "2 of 2" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\nexit 0\n'
 # `assert(cond)` with no message panics with "assertion failed"; with a message, that message (D1365).
@@ -487,3 +489,6 @@ check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
 # A host overload chosen from a `Float` argument (D1374): the `Single` overload is the exact fit, not the widening to `Double`.
 check_fixture host_float "5 of 5" '2.5\n1.5\n2.5\n3\nexit 0\n'
+# The members of an `impl` called on a record whose field default is a call (the `Stubbable` stub record's `makeStubCounter()`), and an
+# `await` of an `impl` member of the stub (D1376).
+check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
