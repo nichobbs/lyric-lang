@@ -3130,11 +3130,10 @@ func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
   }
   val isDateTime = match t {
     case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"
-    case MClassRef(_, fqn) -> fqn == "System.DateTime"
     case _ -> false
   }
   val isValue = match t { case MValueTypeRef(_, _) -> true; case _ -> false }
-  if not (isDateTime or isValue) or c.env.tokens.dateTimeToStringO == 0 or c.env.tokens.iformattableType == 0 {
+  if (not isValue) or c.env.tokens.dateTimeToStringO == 0 or c.env.tokens.iformattableType == 0 {
     fail(c, "toString of " + renderTy(v.ty))
     return
   }
@@ -3156,6 +3155,7 @@ func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
   emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
   emit(c, MBr(label = after))
   emit(c, MLabel(id = fmt))
+  // The `br after` above ended the straight-line path, which marks the code dead; `fmt` is a branch target, so it is live again.
   c.dead[0] = false
   emit(c, MCastclass(typeToken = c.env.tokens.iformattableType))
   emit(c, MLdNull)

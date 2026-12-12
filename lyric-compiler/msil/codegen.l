@@ -38817,7 +38817,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
           toCharRangeMsg = toCharRangeMessage(),
           dateTimeToStringO = cctx.tokDateTimeToStringO,
-          iformattableType = 0x01000000 + cctx.trIFormattable,
+          iformattableType = if cctx.trIFormattable == 0 { 0 } else { 0x01000000 + cctx.trIFormattable },
           iformattableToString = cctx.tokIFormattableToString,
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
