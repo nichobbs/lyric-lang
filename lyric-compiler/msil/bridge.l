@@ -402,6 +402,11 @@ func valInitFuncsOf(
     fns.add(moduleValAsFn(v).copy(sym = sym))
   }
   pkg.copy(funcs = fns)
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19): strict packages lower every function from the typed
+/// IR, and `LYRIC_MSIL_SKIP_AST_MONO=1` turns it on until the whole corpus is checked.
+func skipAstMonoMsil(label: in String): Bool {
+  TirEnv.getVarOrDefault("LYRIC_MSIL_SKIP_AST_MONO", "") == "1" and
+    pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictFor(label))
 }
 
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
@@ -1650,6 +1655,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
+      skipAstMono = skipAstMonoMsil(pp.label),
       genericInterfaces = true,
       carriedHiddenEmitted = true,
       carriedFunctionsOnly = true,
