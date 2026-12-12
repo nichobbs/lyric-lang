@@ -206,6 +206,11 @@ func mLit(c: in MCtx, s: in Subst, e: in TExpr, owner: in SymbolId, index: in In
       case _ -> ()
     }
   }
+  // A member of a generic type that the JVM policy keeps as declared (`MonoFunctionsOnly`, one erased member of its class) is rewritten
+  // under no substitution, so its value parameter keeps its reference: no instance exists for it to have a length in.
+  if c.functionsOnly and s.owner.id <= 0 {
+    return e.kind
+  }
   addDiag(
     c,
     "I0007",

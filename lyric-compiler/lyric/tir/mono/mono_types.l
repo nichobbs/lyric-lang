@@ -31,6 +31,8 @@ pub record MonoDiag {
   code: String
   message: String
   sym: Option[SymbolId]
+  /// The source the diagnostic is about (the call that demanded an instance), when the pass knows it.
+  span: Option[Span] = None
 }
 
 /// One instantiation: the generic's symbol, the concrete arguments, the instance's symbol.
@@ -225,6 +227,10 @@ func noSubst(): Subst {
 
 func addDiag(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId]): Unit {
   c.diags.add(MonoDiag(code = code, message = message, sym = sym))
+}
+
+func addDiagAt(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId], span: in Span): Unit {
+  c.diags.add(MonoDiag(code = code, message = message, sym = sym, span = Some(value = span)))
 }
 
 func noteUnresolved(c: in MCtx, kind: in String): Unit {
