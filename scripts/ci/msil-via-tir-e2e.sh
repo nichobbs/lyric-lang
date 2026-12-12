@@ -181,6 +181,8 @@ check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue
 check_fixture unsigned_conv "9 of 9" '3000000000\n3000000000\n200\n255\n-1294967296\n187500000\n9223372036854775808\ntrue\nexit 0\n'
 # The checked `ULong.toLong` (D278), `ULong.toDouble`, and `UInt.toLong`/`toDouble` zero-extended, over `Tir.Unsigned`'s `CvReinterpret` blocks (docs/70 phase 4c part 11); the last call panics.
 check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 134\n'
+# Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
+check_fallbacks generic_unsigned 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n' 'no TIR body'
 # Range patterns over `UInt` and `ULong` past the sign bit, `Byte.toLong` and `toString` of a `Byte` (docs/70 phase 4c part 11).
 check_fixture unsigned_ranges "4 of 4" '1\n2\n3\n3\n1\n2\n3\n200\n255\nexit 0\n'
 # Distinct and range subtypes: `from` (a range violation throws), the unwrap and `tryFrom` (docs/70 phase 4c part 10); the last call violates the range.
