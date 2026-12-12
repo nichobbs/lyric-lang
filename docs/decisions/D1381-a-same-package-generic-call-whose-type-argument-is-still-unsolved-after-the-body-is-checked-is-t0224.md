@@ -11,3 +11,5 @@ A call of a generic of the package itself is recorded like an imported one, whet
 ## Consequences
 
 `val b = newBag()` with no later fix and a bare `emptyBox()` are T0224 (reject corpus cases `unpinned_same_package_unused_binding` and `unpinned_same_package_bare_call`, dotnet and JVM); `emptyBox().orDefault(5)`, an annotated binding and a declared result stay accepted and run. A binding that is only used (`val b = newBag(); size(b)`) never fixed a same-package generic and is T0224 now where it was M0002. The same receiver-chain form on an imported generic is also fixed by this. Pinned by the cases in `typechecker_self_test.l`.
+
+The language reference states the rule in section 2.11's T0224 paragraph (docs/01, the "type annotations needed" rule, with `val b: Bag[Int] = newBag()` as the fix) and the book's diagnostics appendix lists it.
