@@ -3,8 +3,7 @@
 #
 #   scripts/ci/compiler-self-tests-batch.sh [--shard K/N]
 #
-# --shard K/N runs only every N-th file starting at the K-th (1-based,
-# interleaved like scripts/run-numbered-self-tests.sh), so CI can split the
+# --shard K/N runs only the entries assigned to shard K of N (weight-balanced, see the sharding block below), so CI can split the
 # corpus across parallel matrix jobs.
 set -euo pipefail
 SHARD_K=1
@@ -48,104 +47,109 @@ fi
 export PATH="$npm_pm_tools/node_modules/.bin:$PATH"
 # Sharding (--shard K/N).  Every entry (a self-test file, or an end-to-end script run after them) goes to one shard by weight, not
 # round-robin: the round-robin split put the slow entries together (shard 1/2 reached its 60 minute limit while 2/2 took 34).
-# WEIGHT is the measured seconds of an entry in CI run 48994083952 (entries of 10 seconds or more); any other entry weighs
-# DEFAULT_WEIGHT.  Entries are placed heaviest first, each on the shard with the least weight so far (ties: the lower shard),
+# WEIGHT is the measured seconds of an entry, the mean of CI runs 48994083952 and 49013665589 (entries of 10 seconds or more; a
+# runner's speed moves an entry by up to a half between runs); any other entry weighs DEFAULT_WEIGHT.  To re-measure, take the
+# time between consecutive `=== <entry> ===` lines of the job log (the shard prints its planned weight first).  Entries are placed heaviest first, each on the shard with the least weight so far (ties: the lower shard),
 # so every shard computes the same assignment and every entry runs on exactly one of them.  `run_here` is an error for a name not
 # listed in `selftest_files` or `e2e_entries`, so a new entry cannot be left out of the assignment.  Update a weight when an
 # entry's runtime changes a lot.
 DEFAULT_WEIGHT=5
 declare -A WEIGHT=(
-  [scripts/ci/msil-via-tir-census.sh]=874
-  [scripts/ci/msil-via-tir-e2e.sh]=544
-  [scripts/ci/release-contracts-e2e.sh]=200
-  [scripts/ci/multi-file-package-merge-e2e.sh]=173
-  [scripts/ci/restored-dependency-codegen-e2e.sh]=127
-  [scripts/ci/inout-receiver-e2e.sh]=119
-  [scripts/ci/coverage-e2e.sh]=103
-  [scripts/ci/range-refinement-e2e.sh]=97
-  [scripts/ci/fixed-array-e2e.sh]=87
+  [scripts/ci/msil-via-tir-e2e.sh]=758
+  [scripts/ci/msil-via-tir-census.sh]=736
+  [scripts/ci/release-contracts-e2e.sh]=202
+  [scripts/ci/multi-file-package-merge-e2e.sh]=172
+  [scripts/ci/restored-dependency-codegen-e2e.sh]=146
+  [scripts/ci/range-refinement-e2e.sh]=126
+  [scripts/ci/inout-receiver-e2e.sh]=122
+  [scripts/ci/coverage-e2e.sh]=92
   [scripts/ci/project-package-import-reachability-e2e.sh]=83
-  [scripts/ci/cfg-gated-test-items-e2e.sh]=61
+  [scripts/ci/fixed-array-e2e.sh]=78
+  [scripts/ci/test-package-merge-e2e.sh]=65
   [lyric-compiler/lyric/typechecker_self_test.l]=60
-  [scripts/ci/value-generic-record-e2e.sh]=60
-  [lyric-compiler/lyric/cli_build_self_test.l]=59
-  [scripts/ci/search-consumer-e2e.sh]=59
-  [lyric-compiler/lyric/verifier_self_test.l]=56
-  [scripts/ci/iface-census.sh]=50
-  [lyric-compiler/lyric/lsp_self_test.l]=49
-  [scripts/ci/msil-via-tir-project-e2e.sh]=49
-  [scripts/ci/test-package-merge-e2e.sh]=48
-  [lyric-compiler/lyric/tir_mono_self_test.l]=42
-  [scripts/ci/single-file-features-e2e.sh]=42
-  [scripts/ci/hoisted-callee-cross-package-e2e.sh]=41
-  [scripts/ci/standalone-shape-e2e.sh]=41
-  [scripts/ci/test-runner-project-mode-e2e.sh]=41
-  [lyric-compiler/lyric/cli_workspace_builder_self_test.l]=40
-  [lyric-compiler/lyric/plugin_expand_self_test.l]=40
-  [lyric-compiler/lyric/contract_elaborator_self_test.l]=37
-  [lyric-compiler/lyric/contract_meta_self_test.l]=37
-  [lyric-compiler/lyric/restored_stdlib_async_self_test.l]=37
-  [lyric-compiler/lyric/tir_erase_self_test.l]=37
-  [scripts/ci/unit-lambda-cross-package-e2e.sh]=37
-  [lyric-compiler/lyric/app_host_self_test.l]=36
-  [lyric-compiler/lyric/layers_self_test.l]=36
-  [lyric-compiler/lyric/tir_propagate_self_test.l]=36
-  [lyric-compiler/lyric/build_defines_self_test.l]=35
-  [lyric-compiler/lyric/cfg_self_test.l]=35
-  [lyric-compiler/lyric/coverage_self_test.l]=35
-  [lyric-compiler/lyric/derives_self_test.l]=35
-  [lyric-compiler/lyric/jvm_lambda_iface_bundling_self_test.l]=35
-  [lyric-compiler/lyric/jvm_trycatch_bridge_self_test.l]=35
-  [lyric-compiler/lyric/package_merge_self_test.l]=35
-  [lyric-compiler/lyric/tir_await_hoist_self_test.l]=35
-  [lyric-compiler/lyric/tir_build_self_test.l]=35
-  [lyric-compiler/lyric/cli_npm_shims_self_test.l]=34
-  [lyric-compiler/lyric/plugin_manifest_self_test.l]=34
-  [lyric-compiler/lyric/annotation_meta_emit_self_test.l]=33
-  [lyric-compiler/lyric/cli_copydll_self_test.l]=32
-  [lyric-compiler/lyric/lexer_self_test.l]=32
-  [lyric-compiler/lyric/iface_items_self_test.l]=31
-  [lyric-compiler/lyric/tir_verify_self_test.l]=31
+  [lyric-compiler/lyric/cli_build_self_test.l]=58
+  [lyric-compiler/lyric/verifier_self_test.l]=58
+  [scripts/ci/cfg-gated-test-items-e2e.sh]=55
+  [scripts/ci/search-consumer-e2e.sh]=53
+  [scripts/ci/value-generic-record-e2e.sh]=53
+  [scripts/ci/msil-via-tir-project-e2e.sh]=52
+  [scripts/ci/standalone-shape-e2e.sh]=50
+  [lyric-compiler/lyric/cli_workspace_builder_self_test.l]=48
+  [lyric-compiler/lyric/lsp_self_test.l]=48
+  [scripts/ci/hoisted-callee-cross-package-e2e.sh]=46
+  [scripts/ci/test-runner-project-mode-e2e.sh]=46
+  [scripts/ci/iface-census.sh]=43
+  [lyric-compiler/lyric/tir_build_self_test.l]=42
+  [scripts/ci/unit-lambda-cross-package-e2e.sh]=38
+  [lyric-compiler/lyric/contract_elaborator_self_test.l]=36
+  [scripts/ci/println-stringify-e2e.sh]=36
+  [lyric-compiler/lyric/restored_stdlib_async_self_test.l]=35
+  [lyric-compiler/lyric/tir_mono_self_test.l]=35
+  [lyric-compiler/lyric/package_merge_self_test.l]=34
+  [lyric-compiler/lyric/plugin_expand_self_test.l]=34
+  [scripts/ci/single-file-features-e2e.sh]=34
+  [lyric-compiler/lyric/layers_self_test.l]=33
+  [lyric-compiler/lyric/build_defines_self_test.l]=32
+  [lyric-compiler/lyric/contract_meta_self_test.l]=32
+  [lyric-compiler/lyric/coverage_self_test.l]=32
+  [lyric-compiler/lyric/jvm_lambda_iface_bundling_self_test.l]=32
+  [lyric-compiler/lyric/jvm_trycatch_bridge_self_test.l]=32
+  [lyric-compiler/lyric/plugin_manifest_self_test.l]=32
+  [lyric-compiler/lyric/cli_copydll_self_test.l]=31
+  [lyric-compiler/lyric/app_host_self_test.l]=30
   [lyric-compiler/lyric/cli_interface_census_self_test.l]=30
-  [lyric-compiler/lyric/native_image_self_test.l]=30
+  [lyric-compiler/lyric/cli_npm_shims_self_test.l]=30
+  [lyric-compiler/lyric/cli_restore_self_test.l]=30
+  [lyric-compiler/lyric/derives_self_test.l]=30
+  [lyric-compiler/lyric/iface_items_self_test.l]=30
+  [lyric-compiler/lyric/lexer_self_test.l]=30
+  [lyric-compiler/lyric/lint_self_test.l]=30
+  [lyric-compiler/lyric/parser_self_test.l]=30
   [lyric-compiler/lyric/self_fields_self_test.l]=30
-  [lyric-compiler/lyric/typechecker_extern_dedup_self_test.l]=30
-  [lyric-compiler/lyric/version_self_test.l]=29
-  [scripts/ci/println-stringify-e2e.sh]=29
-  [lyric-compiler/lyric/cli_restore_self_test.l]=27
-  [lyric-compiler/lyric/mono_self_test.l]=27
-  [lyric-compiler/lyric/tir_unsigned_self_test.l]=27
-  [scripts/ci/overflow-profile-e2e.sh]=27
-  [lyric-compiler/lyric/cli_shared_self_test.l]=26
+  [lyric-compiler/lyric/tir_await_hoist_self_test.l]=30
+  [lyric-compiler/lyric/tir_erase_self_test.l]=30
+  [lyric-compiler/lyric/tir_propagate_self_test.l]=30
+  [lyric-compiler/lyric/version_self_test.l]=30
+  [scripts/ci/overflow-profile-e2e.sh]=30
+  [lyric-compiler/lyric/cfg_self_test.l]=29
+  [lyric-compiler/lyric/cli_shared_self_test.l]=29
+  [lyric-compiler/lyric/tir_unsigned_self_test.l]=29
+  [lyric-compiler/lyric/annotation_meta_emit_self_test.l]=28
+  [lyric-compiler/lyric/modechecker_self_test.l]=28
+  [lyric-compiler/lyric/mono_self_test.l]=28
+  [lyric-compiler/lyric/plugin_sdk_self_test.l]=28
+  [lyric-compiler/lyric/tir_verify_self_test.l]=28
+  [lyric-compiler/lyric/cli_layers_self_test.l]=27
+  [lyric-compiler/lyric/native_image_self_test.l]=27
+  [lyric-compiler/lyric/typechecker_extern_dedup_self_test.l]=27
   [lyric-compiler/lyric/iface_build_self_test.l]=26
-  [lyric-compiler/lyric/cli_layers_self_test.l]=25
-  [lyric-compiler/lyric/jvm_impl_extern_class_self_test.l]=25
-  [lyric-compiler/lyric/lint_self_test.l]=25
+  [lyric-compiler/lyric/native_stdlib_cache_self_test.l]=26
+  [lyric-compiler/lyric/tir_contracts_self_test.l]=26
+  [lyric-compiler/lyric/class_reader_self_test.l]=25
+  [lyric-compiler/lyric/cli_version_self_test.l]=25
+  [lyric-compiler/lyric/contract_meta_emit_self_test.l]=25
   [lyric-compiler/lyric/manifest_self_test.l]=25
-  [lyric-compiler/lyric/plugin_sdk_self_test.l]=25
+  [lyric-compiler/lyric/test_synth_self_test.l]=25
+  [lyric-compiler/lyric/fmt_self_test.l]=24
   [lyric-compiler/lyric/generator/generator_self_test.l]=24
-  [lyric-compiler/lyric/modechecker_self_test.l]=24
+  [lyric-compiler/lyric/jvm_impl_extern_class_self_test.l]=24
   [lyric-compiler/lyric/tir_loops_self_test.l]=24
-  [lyric-compiler/lyric/parser_self_test.l]=23
-  [lyric-compiler/lyric/fmt_self_test.l]=21
+  [lyric-compiler/lyric/verifier_records_self_test.l]=24
+  [scripts/ci/enum-package-order-e2e.sh]=24
+  [lyric-compiler/jvm/tir_lower_names_jvm_self_test.l]=22
+  [lyric-compiler/lyric/cli_publish_self_test.l]=22
+  [lyric-compiler/lyric/default_overload_diag_self_test.l]=22
+  [lyric-compiler/lyric/doc_self_test.l]=22
+  [lyric-compiler/lyric/restored_packages_self_test.l]=22
+  [lyric-compiler/lyric/verifier_iface_self_test.l]=22
+  [scripts/ci/interface-embed-e2e.sh]=22
   [scripts/ci/jvm-imported-iface-impl-e2e.sh]=21
-  [lyric-compiler/jvm/tir_lower_names_jvm_self_test.l]=20
-  [lyric-compiler/lyric/class_reader_self_test.l]=20
-  [lyric-compiler/lyric/cli_publish_self_test.l]=20
-  [lyric-compiler/lyric/contract_meta_emit_self_test.l]=20
-  [lyric-compiler/lyric/default_overload_diag_self_test.l]=20
-  [lyric-compiler/lyric/native_stdlib_cache_self_test.l]=20
-  [lyric-compiler/lyric/restored_packages_self_test.l]=20
-  [lyric-compiler/lyric/tir_contracts_self_test.l]=20
-  [lyric-compiler/lyric/verifier_iface_self_test.l]=20
-  [lyric-compiler/lyric/verifier_records_self_test.l]=20
-  [scripts/ci/interface-embed-e2e.sh]=20
-  [lyric-compiler/lyric/cli_version_self_test.l]=19
-  [lyric-compiler/lyric/doc_self_test.l]=19
-  [lyric-compiler/lyric/test_synth_self_test.l]=19
-  [scripts/ci/msil-via-tir-restored-e2e.sh]=19
-  [scripts/ci/enum-package-order-e2e.sh]=17
-  [scripts/ci/byte-println-e2e.sh]=13
+  [scripts/ci/public-api-diff-e2e.sh]=17
+  [scripts/ci/msil-via-tir-restored-e2e.sh]=16
+  [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
+  [scripts/ci/byte-println-e2e.sh]=12
+  [scripts/ci/generic-char-e2e.sh]=12
+  [scripts/ci/generic-opaque-restored-e2e.sh]=10
 )
 selftest_files=(
   lyric-compiler/lyric/lexer_self_test.l
