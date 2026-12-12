@@ -39875,7 +39875,9 @@ func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[S
 }
 
 /// The AST copy the async instance `inst` is joined to, found once: the registered tokens are final when a call or a state machine first
-/// asks, so the answer, and the lack of one, stay.  An instance with no unique copy is counted in the census, as a fallback is.
+/// asks, so the answer, and the lack of one, stay.  `addPackageTokens` (Pass 1) finishes registering them for every package of the build
+/// before the bridge lowers any function or reaches `tirInstancesMsil`; a change that registers function tokens later than that must also
+/// clear this cache, or a copy registered after the first lookup is never found.  An instance with no unique copy is counted in the census, as a fallback is.
 func asyncInstJoinedMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[String] {
   match mapGet(cctx.asyncInstCopy, inst.fn.sym.id) {
     case Some(k) -> if k == "" { None } else { Some(value = k) }
@@ -53165,22 +53167,26 @@ func asyncKickoffReturnMsil(cctx: in CodegenCtx, declRet: in MsilType): MsilType
   }
 }
 
+/// Whether a function of the package `packageName` that this build links against (a restored package, or a standard-library one in a
+/// per-package build) is a callee a consumer can bind: a `pub` function surfaces in the foreign DLL as a public method, and every top-level
+/// function is emitted `Public | Static` (D1205), but an `internal` one is a binding target of no consumer except a sibling in the
+/// standard library: the checker shows it to the other `Std.*` packages only (D432), so a per-package build of a sibling kernel is the one
+/// case that registers it (the raw-handle accessors of `Std.Tls`).  One rule for `registerRestoredFunc` and `registerStdlibFunc`.
+func registersAsCalleeMsil(packageName: in String, fn: in FunctionDecl): Bool {
+  match fn.visibility {
+    case Some(VisPub(_)) -> true
+    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
+    case _ -> false
+  }
+}
+
 func registerRestoredFunc(
   cctx: in CodegenCtx,
   packageName: in String,
   fn: in FunctionDecl,
   taskReturningFuncs: in Map[String, Bool],
 ): Unit {
-  // A `pub` function surfaces in the foreign DLL as a public method.  Every top-level function is emitted `Public | Static` (D1205), but
-  // an `internal` one is a binding target of no consumer: the checker shows it to the other standard-library packages only (D432), which
-  // is the one case registered here (a per-package build of a sibling kernel, `registerStdlibFunc` has the same rule); any other
-  // package's are not.
-  val isPub = match fn.visibility {
-    case Some(VisPub(_)) -> true
-    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
-    case _ -> false
-  }
-  if not isPub {
+  if not registersAsCalleeMsil(packageName, fn) {
     return
   }
   // Generic public free functions require monomorphized-form MemberRef
@@ -56036,11 +56042,8 @@ func splitDottedName(name: in String): List[String] {
 // On resolution error, inherits `registerRestoredFunc`'s policy: the
 // unresolvable slot degrades to MObject in the encoded signature (#2821).
 func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow: in Int, fn: in FunctionDecl): Unit {
-  // An `internal` function of a standard-library package is registered like a `pub` one: the checker shows it to the other
-  // standard-library packages only (D432), and its method is `Public | Static` on the package's class (D1205), so a sibling
-  // kernel's per-package assembly reaches `Std.Tls`'s raw-handle accessors through a MemberRef.
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case Some(VisInternal(_)) -> true; case _ -> false }
-  if not isPub {
+  // The rule is `registersAsCalleeMsil`'s: an `internal` function of a standard-library package is registered like a `pub` one.
+  if not registersAsCalleeMsil(packageName, fn) {
     return
   }
   // Generic public free functions require monomorphized-form MemberRef

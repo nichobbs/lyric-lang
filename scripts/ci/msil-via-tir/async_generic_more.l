@@ -7,8 +7,13 @@ record Point {
   y: Int
 }
 
-async func pairOf[A, B](a: in A, b: in B): (A, B) {
-  return (a, b)
+record Pair[A, B] {
+  first: A
+  second: B
+}
+
+async func pairOf[A, B](a: in A, b: in B): Pair[A, B] {
+  return Pair(first = a, second = b)
 }
 
 async func discard[T](x: in T): Unit {
@@ -21,7 +26,7 @@ async func sumAll[T](xs: in slice[T], f: in (T) -> Int): Int {
   var i = 0
   while i < xs.length {
     val one = await pairOf(f(xs[i]), i)
-    total = total + one.0 + one.1
+    total = total + one.first + one.second
     i = i + 1
   }
   return total
@@ -32,7 +37,7 @@ async func run(): String {
   await discard("once")
   await discard(7)
   val s = await sumAll([1, 2, 3], { n: Int -> n * 10 })
-  return p.1 + " " + toString(p.0.x + p.0.y) + " " + toString(s)
+  return p.second + " " + toString(p.first.x + p.first.y) + " " + toString(s)
 }
 
 func main(): Int {
