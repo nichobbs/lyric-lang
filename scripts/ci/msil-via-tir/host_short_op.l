@@ -13,10 +13,19 @@ func small(s: in String): Bool = Int16.Parse(s) < 100
 
 func scaled(s: in String): Int = 3 * Int16.Parse(s)
 
+func viaVal(s: in String): Int {
+  val v = Int16.Parse(s)
+  v + 1
+}
+
+func viaCall(s: in String): Int = Int16.Parse(s)
+
 func main(): Int {
   Console.println(toString(plusOne("41")))
   Console.println(toString(small("12")))
   Console.println(toString(small("300")))
   Console.println(toString(scaled("5")))
+  Console.println(toString(viaVal("41")))
+  Console.println(toString(viaCall("7")))
   0
 }

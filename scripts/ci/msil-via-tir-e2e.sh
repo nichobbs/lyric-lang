@@ -508,4 +508,4 @@ check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
 # An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
-check_fixture host_short_op "4 of 4" '42\ntrue\nfalse\n15\nexit 0\n'
+check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
