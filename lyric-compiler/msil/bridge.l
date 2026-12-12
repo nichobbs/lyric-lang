@@ -420,11 +420,29 @@ func valInitFuncsOf(
   pkg.copy(funcs = fns)
 }
 
-/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19): strict packages lower every function from the typed
-/// IR, and `LYRIC_MSIL_SKIP_AST_MONO=1` turns it on until the whole corpus is checked.
-func skipAstMonoMsil(label: in String): Bool {
-  TirEnv.getVarOrDefault("LYRIC_MSIL_SKIP_AST_MONO", "") == "1" and
-    pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictFor(label))
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19, D1382): a strict package (every function lowered from
+/// the typed IR, `TirLower.strictFor`) whose members the typed IR lowers all.  Strict mode is the one switch (`LYRIC_MSIL_TIR_STRICT`).
+func skipAstMonoMsil(label: in String, file: in SourceFile): Bool {
+  pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictFor(label)) and not astOnlyShapesMsil(file)
+}
+
+/// Whether the file declares something the typed IR does not lower yet, so the AST lowering needs the copies the AST monomorphiser
+/// makes: the members of a `protected` type (entries, functions and their locks are AST-lowered), and an `async` generic function
+/// (`Tir.Mono` drops its instance until 4c part 21 gives it a state machine).  Each is removed from here when its lowering lands.
+func astOnlyShapesMsil(file: in SourceFile): Bool {
+  for it in file.items {
+    match it.kind {
+      case IProtected(_) -> return true
+      case IFunc(fd) -> if fd.isAsync {
+        match fd.generics {
+          case Some(g) -> if g.params.count > 0 { return true }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  false
 }
 
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
@@ -1679,7 +1697,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
-      skipAstMono = skipAstMonoMsil(pp.label),
+      skipAstMono = skipAstMonoMsil(pp.label, pp.file),
       genericInterfaces = true,
       carriedHiddenEmitted = true,
       carriedFunctionsOnly = true,
@@ -2089,7 +2107,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case None -> TirLower.newTirCensus()
     }
     cctx.deadAstBodies.clear()
-    if skipAstMonoMsil(parsedPkgs[ci].label) {
+    if skipAstMonoMsil(parsedPkgs[ci].label, parsedPkgs[ci].file) {
       cctx.deadAstBodies.add(true)
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)

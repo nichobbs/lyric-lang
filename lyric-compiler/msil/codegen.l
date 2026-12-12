@@ -13554,7 +13554,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
           val isAnnotated = match lp.ty { case Some(_) -> true; case None -> false }
           val isPropagated = lpi2 < propagated.count
           if isUsed and not isAnnotated and not isPropagated {
-            panic(
+            return deadBodyOrPanicMsil(
+              cctx,
+              expr.span,
+              "T0120",
               "Msil.Codegen: a lambda that uses an un-annotated parameter " + "('" + lp.name +
                 "') outside a direct higher-order-function call " +
                 "is not yet supported on --target dotnet — the boxed argument has " +
