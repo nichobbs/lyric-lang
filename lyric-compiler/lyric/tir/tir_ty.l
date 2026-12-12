@@ -487,3 +487,47 @@ pub func substOwnerArgsList(xs: in List[Ty], owner: in SymbolId, args: in List[T
   }
   res
 }
+
+/// The DefPath key prefix of a marker bound: `Lyric.Marker.Add`.  `Lyric.` is reserved for the compiler tree, so no user type
+/// can have a key under it.
+pub func markerKeyPrefix(): String {
+  "Lyric.Marker."
+}
+
+/// The well-known derive markers a `where` clause may bound a type parameter by (`Lyric.Mono.isKnownMarker`, the checker's derive markers).
+pub func markerNames(): List[String] {
+  val names: List[String] = newList()
+  for n in ["Add", "Sub", "Mul", "Div", "Mod", "Compare", "Hash", "Equals", "Default"] {
+    names.add(n)
+  }
+  names
+}
+
+pub func isMarkerName(name: in String): Bool {
+  markerNames().contains(name)
+}
+
+/// The symbol of the marker `name`, interned from its reserved DefPath.  It has no declaration: it may appear only in
+/// `TTypeParam.bounds` (the verifier rejects it elsewhere, `symbol-defined`).
+pub func markerSymbolOf(it: in DefPathInterner, name: in String): SymbolId {
+  internDefPathKey(it, markerKeyPrefix() + name)
+}
+
+/// The marker a bound names, or `None` for any other type (a user type named `Add` is `App::Add`, another symbol).  Decided by the
+/// interned symbol, never by the spelling of a key's last segment.
+pub func markerNameOf(it: in DefPathInterner, t: in Ty): Option[String] {
+  match t {
+    case TNamed(sym, args) -> {
+      if args.count > 0 {
+        return None
+      }
+      for n in markerNames() {
+        if markerSymbolOf(it, n).id == sym.id {
+          return Some(value = n)
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}

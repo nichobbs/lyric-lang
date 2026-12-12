@@ -952,3 +952,23 @@ test "a generator's call is the iterable of a for and stands nowhere else (D1038
     "a for over an Int that is not a generator's call"
   )
 }
+
+func markerBound(): Ty {
+  TNamed(sym = sym(900), args = newList())
+}
+
+test "a marker bound (a symbol with no declaration) is accepted in a type parameter's bounds and nowhere else (D1310)" {
+  val x = local(1, "x", tyInt(), false)
+  val base = fnDecl(10, 1, params1(x), tyInt(), ex(2, tyInt(), XLocal(local = x.id)))
+  val tp = TTypeParam(name = "T", bounds = tys(markerBound()), valueTy = None)
+  val tps: List[TTypeParam] = newList()
+  tps.add(tp)
+  assertEqual(
+    rulesOf(oneFn(entries(), base.copy(typeParams = tps))),
+    "",
+    "a bound is a symbol the bundle need not declare"
+  )
+  val y = local(1, "y", markerBound(), false)
+  val leaked = fnDecl(10, 0, params1(y), markerBound(), ex(2, markerBound(), XLocal(local = y.id)))
+  assertTrue(rulesOf(oneFn(entries(), leaked)).contains("symbol-defined"), "a parameter of a marker type is reported")
+}
