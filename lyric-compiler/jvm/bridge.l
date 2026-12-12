@@ -9,6 +9,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Std.Console as Console
+import Std.Environment as TirEnv
 import Std.Encoding as Encoding
 import Std.Path as Path
 import Std.File as File
@@ -905,6 +906,13 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
   }
 }
 
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 20, D1390): strict packages lower every function from the typed
+/// IR, and `LYRIC_JVM_SKIP_AST_MONO=1` turns it on until the whole corpus is checked (the MSIL switch's twin, D1382, #10000).
+func skipAstMonoJvm(label: in String): Bool {
+  TirEnv.getVarOrDefault("LYRIC_JVM_SKIP_AST_MONO", "") == "1" and
+    pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictTirRequested())
+}
+
 // The middle-end options a JVM project build checks and lowers a package
 // with: `runMiddleEnd`'s, and `checkProjectTypesJvm`'s for the passes up to
 // the mode check.
@@ -965,6 +973,7 @@ func jvmMiddleEndOptions(
     depDefaults = depDefaults,
     carriedHiddenEmitted = true,
     carriedFunctionsOnly = true,
+    skipAstMono = skipAstMonoJvm(pkgLabel),
     proofs = proofs,
     wantTir = wantTir,
     tirOut = tirOut,
