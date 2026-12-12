@@ -631,6 +631,8 @@ check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
 check_fixture returnmatch "4 of 4" 'same=true\ndiffer=true\npick=10,8\n'
 check_fixture slicehostclass "1 of 1" 'tag=9\n'
 check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
+# A host method that answers a `short` is widened to an `Int` (D1372): `Short.parseShort`, `Short.shortValue`.
+check_fixture hostshort "3 of 3" '12\n-7\n41\n'
 # A carried generic over a generic invariant type, called from the application and from its test package (#9931, D1371): the declaring
 # package's own checker and the one the consumer writes for its boundary are one instance under one AST name, so the checker is no
 # longer "an overloaded function" in either unit.  The library is built first, so the application reads its interface.
@@ -648,7 +650,7 @@ if grep -q 'an overloaded function' "$work/ct.err"; then
   echo "::error::carrytank has an overloaded-function fallback"
   exit 1
 fi
-grep -q '^ok 1' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
+grep -q '^# pass  1$' "$work/ct.out" && grep -q '^# fail  0$' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
 echo "carrytank: tests pass, no overloaded-function fallback"
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
