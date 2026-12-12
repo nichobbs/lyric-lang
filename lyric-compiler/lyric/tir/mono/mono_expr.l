@@ -862,6 +862,7 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
     case XLocal(_) -> e.kind
     case XGlobal(sym, targs) -> {
       val ta = mTys(c, s, targs)
+      noteDemand(c, e.span)
       match instCallee(c, sym, ta) {
         case Some(i) -> XGlobal(sym = i, typeArgs = newList())
         case None -> XGlobal(sym = sym, typeArgs = ta)
@@ -873,6 +874,7 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       for a in args {
         argList.add(mArg(c, s, a))
       }
+      noteDemand(c, e.span)
       val mc = mCallee(c, s, callee)
       noteIfaceCallee(c, mc)
       match showAtInstance(c, s, callee, args, argList, e.span) {

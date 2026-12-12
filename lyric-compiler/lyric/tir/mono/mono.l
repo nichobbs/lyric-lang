@@ -737,6 +737,7 @@ func monoBundleCore(
       c.outSyms.add(en)
     }
   }
+  verifyInstances(c, TPackage(name = instancesPackageName(), symbols = c.outSyms, funcs = c.outFns, impls = c.outImpls), res)
   res.add(
     PackageBuild(
       pkg = TPackage(name = instancesPackageName(), symbols = c.outSyms, funcs = c.outFns, impls = c.outImpls),

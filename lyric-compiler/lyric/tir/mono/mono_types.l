@@ -156,6 +156,10 @@ record MCtx {
   outImplMethods: List[ImplMethodInst] = newList()
   /// How many entries of `work` have been produced, in slot 0.
   workDone: List[Int] = newList()
+  /// The span of the call or global being rewritten, in slot 0 once set: the call that demands an instance (M0007 names it).
+  demand: List[Span] = newList()
+  /// The span of the call that first demanded each instance, by the instance's symbol id.
+  demandSpans: Map[Int, Span] = newMap()
   /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
   /// interfaces over them stay as declared with their applications intact.
   functionsOnly: Bool = false
@@ -219,6 +223,15 @@ func substOwnerOf(c: in MCtx, d: in TFnDecl): SymbolId {
 /// The first node id of an instance body: above every id `renumberNodeIds` and the builder hand out.
 func firstInstanceNodeId(): Int {
   500000000
+}
+
+/// Notes `sp` as the span of the call being rewritten, for the instances it demands.
+func noteDemand(c: in MCtx, sp: in Span): Unit {
+  if c.demand.count == 0 {
+    c.demand.add(sp)
+  } else {
+    c.demand[0] = sp
+  }
 }
 
 func noSubst(): Subst {
@@ -758,6 +771,9 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)
   c.instList.add(InstanceInfo(origin = d.sym, args = args, inst = inst))
+  if c.demand.count > 0 {
+    c.demandSpans.add(inst.id, c.demand[0])
+  }
   // A generic the body of this instance reaches from a restored package is asked for on behalf of the package the instance lives in:
   // the consumer that first asked for a carried generic, else the package that declares the generic (D1349).
   val homeOfOrigin = match mapGet(c.carriedHome, d.sym.id) {
