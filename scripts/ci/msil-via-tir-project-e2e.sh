@@ -33,4 +33,17 @@ if grep '^  fallback:' "$work/census.txt" | grep -v 'no TIR body'; then
   echo "::error::a project package has a TIR fallback other than the AST middle end's copies"
   exit 1
 fi
+# `examples/ui-customers` (restored `lyric-ui` generics over its own types, a generic whose signature names an interface of another package,
+# D1379): nothing falls back from TIR but the AST middle end's copies, and each copy has a `Tir.Mono` instance of the same generic.
+cd "$REPO_ROOT"
+LYRIC_MSIL_VIA_TIR_VERBOSE=1 "$lyric_bin" build --manifest examples/ui-customers/lyric.toml --target dotnet --via-tir -o "$work/uc.dll" \
+  2> "$work/uc_census.txt" >/dev/null
+if grep -E '^  fallback: ' "$work/uc_census.txt" | grep -v 'no TIR body'; then
+  echo "::error::examples/ui-customers has a TIR fallback other than the AST middle end's copies"
+  exit 1
+fi
+if grep 'uncovered copy' "$work/uc_census.txt"; then
+  echo "::error::examples/ui-customers has an AST specialisation copy with no Tir.Mono instance"
+  exit 1
+fi
 echo "msil via-TIR project e2e: ok"
