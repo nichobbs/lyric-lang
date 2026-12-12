@@ -348,6 +348,11 @@ check_fixture externtypes "7 of 7" 'kept \n2027\n5\nexit 0\n'
 check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello /w\nexit 0\n'
 # The `Option[Int]` `indexOf`/`lastIndexOf`, `Char.toInt`, `List.toArray`, the `message` of a caught exception (D1107) `newListWithCapacity` (D1120) and `default()` of a scalar or a reference type (D1121).
 check_fixture builtins2 "9 of 9" '4\n-1\n3\n-1\n65\n7\np,q,\n7\n0.5\nfine\ntoo big: 5\nexit 0\n'
+# `Result.value`, `Result.error` and `Option.value`, `hashCode`, `Char.toFloat`, `Nat` and `append`/`toList` of a slice of records (D1355).
+check_fixture builtins_monad_nat "22 of 22" '3\n2/x\n2\n5\nbad\n9\ns\ntrue\n42\n7\n-1\ntrue\n12\n7\n65\n65\n5\nnegative\n8\nexit 0\n'
+# An `in` parameter and a result of an inline range type: the entry check, the result check at tail, `if`, `match` and `return` positions, and the panic text (D1356); the `__lyric_range_N` helpers of the AST path have no TIR body.
+check_fallbacks refined_params '25\n2\n6\n3\n3\n2\n5\n3\nexit 134\n' 'no TIR body'
+check_fixture refined_param_bad "2 of 2" '49\nexit 134\n'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
 # `slice(start, end)` outside the bounds panics with the AST lowering's message (D1103).
@@ -453,9 +458,8 @@ check_fallbacks buffers '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1
 check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
 # `String.normalize`, `String.isNormalized` and `List.indexOf`/`lastIndexOf` (D1244).
 check_fixture string_list_builtins "5 of 5" 'false 1 true\n0 2 -1\nexit 0\n'
-# A `func(): Never` value is an `Action` and a call through it ends the path (D1253); a function with a refined parameter stays on the AST path,
-# which checks it on entry (D1254).
-check_fallbacks never_refined '7\n7\nexit 134\n' 'a refined parameter'
+# A `func(): Never` value is an `Action` and a call through it ends the path (D1253); a function with a refined parameter is checked on entry from TIR (D1356).
+check_fixture never_refined "4 of 4" '7\n7\nexit 134\n'
 # A value checked against an inline `Int` range lowers from TIR; a violation panics with the AST path's text (D1254).
 check_fixture range_check "4 of 4" 'false\n8080\n10\nexit 134\n'
 # Function values through erased positions (a `List` of them, an `Option` of one, a function over functions, a slice a function value returns) (D1273).
@@ -481,3 +485,5 @@ check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
 check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 # A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
+# A host overload chosen from a `Float` argument (D1374): the `Single` overload is the exact fit, not the widening to `Double`.
+check_fixture host_float "5 of 5" '2.5\n1.5\n2.5\n3\nexit 0\n'
