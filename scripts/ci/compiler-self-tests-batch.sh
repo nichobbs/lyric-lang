@@ -262,6 +262,22 @@ for t in \
   lyric-compiler/jvm/propagate_dot_named_bind_jvm_self_test.l \
   lyric-compiler/jvm/match_return_defer_jvm_self_test.l \
   lyric-compiler/jvm/tir_lower_names_jvm_self_test.l \
+  lyric-compiler/lyric/tir_mono_self_test.l \
+  lyric-compiler/lyric/tir_build_self_test.l \
+  lyric-compiler/lyric/tir_verify_self_test.l \
+  lyric-compiler/lyric/tir_contracts_self_test.l \
+  lyric-compiler/lyric/tir_erase_self_test.l \
+  lyric-compiler/lyric/tir_loops_self_test.l \
+  lyric-compiler/lyric/tir_propagate_self_test.l \
+  lyric-compiler/lyric/tir_unsigned_self_test.l \
+  lyric-compiler/lyric/tir_await_hoist_self_test.l \
+  lyric-compiler/lyric/iface_build_self_test.l \
+  lyric-compiler/lyric/iface_items_self_test.l \
+  lyric-compiler/lyric/verifier_iface_self_test.l \
+  lyric-compiler/lyric/cli_interface_census_self_test.l \
+  lyric-compiler/lyric/enum_union_case_self_test.l \
+  lyric-compiler/lyric/list_tolist_self_test.l \
+  lyric-compiler/lyric/mixed_overload_self_test.l \
   lyric-compiler/lyric/lsp_self_test.l \
   lyric-compiler/lyric/doc_self_test.l \
   lyric-compiler/lyric/inbundle_generic_method_typevar_default_self_test.l \
