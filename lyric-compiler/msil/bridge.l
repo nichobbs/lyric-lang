@@ -402,6 +402,8 @@ func valInitFuncsOf(
     fns.add(moduleValAsFn(v).copy(sym = sym))
   }
   pkg.copy(funcs = fns)
+}
+
 /// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19): strict packages lower every function from the typed
 /// IR, and `LYRIC_MSIL_SKIP_AST_MONO=1` turns it on until the whole corpus is checked.
 func skipAstMonoMsil(label: in String): Bool {
