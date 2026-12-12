@@ -401,6 +401,19 @@ test "an instance whose primitive argument holds every marker is not M0001" {
   assertTrue(not monoHas(m, "M0001"), "no M0001")
 }
 
+test "the diagnostics of the pass are build errors with their code (D1387)" {
+  val m = monoOf(
+    "package App\nrecord Box[T] { v: T }\nfunc grow[T](x: in T, n: in Int): Int {\n  if n == 0 { 0 } else { grow(Box(v = x), n - 1) }\n}\nfunc main(): Int { grow(1, 3) }\n"
+  )
+  val ds = pipeMonoDiagnostics(m.r)
+  assertEqualInt(ds.count, m.r.diags.count, "one error for each diagnostic of the pass")
+  assertTrue(ds.count > 0, "the runaway instantiation is reported")
+  assertEqual(ds[0].code, "M0010", "with the pass's code")
+  assertTrue(ds[0].severity == DiagError, "as an error")
+  val clean = monoOf("package App\nfunc id[T](x: in T): T { x }\nfunc main(): Int { id(1) }\n")
+  assertEqualInt(pipeMonoDiagnostics(clean.r).count, 0, "a clean bundle has none")
+}
+
 func implKeys(m: in Mono): List[String] {
   val ks: List[String] = newList()
   for pb in m.r.pkgs {

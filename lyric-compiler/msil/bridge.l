@@ -37,7 +37,7 @@ import Lyric.IfaceBuild as IfaceBuild
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
-import Lyric.Tir.{TFnDecl}
+import Lyric.Tir.{TFnDecl, TPackage, moduleValAsFn}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -118,6 +118,8 @@ record MsilTirBundle {
   censuses: Map[String, TirLower.TirCensus]
   instUnit: Option[TirLower.TirUnitInput]
   byHome: Map[String, List[TFnDecl]]
+  /// The errors of the monomorphisation (`pipeMonoDiagnostics`): a bundle that has any has no units.
+  monoDiags: List[Diagnostic] = newList()
 }
 
 /// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
@@ -185,6 +187,12 @@ func msilBundleTir(
     None
   }
   val mono = pipeMonoTirOwnParams(interner, propagated, shown.fns, carriedProvider)
+  for d in pipeMonoDiagnostics(mono) {
+    res.monoDiags.add(d)
+  }
+  if res.monoDiags.count > 0 {
+    return res
+  }
   // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
   val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
   val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
@@ -219,11 +227,14 @@ func msilBundleTir(
     val hiddenFns = hiddenFunctionsOf(interner, fnList, built.pkg.name)
     val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
     res.censuses.add(declaredName, census)
+    // The initialiser of each module-level value is also the body of its `__val_init_<name>()` method (`moduleValInitFuncsMsil`).
+    val unitNames: Map[Int, String] = newMap()
+    val withInits = valInitFuncsOf(interner, built.pkg, declaredName, built.names, unitNames)
     res.units.add(
       declaredName,
       TirLower.TirUnitInput(
-        pkg = built.pkg,
-        names = built.names,
+        pkg = withInits,
+        names = unitNames,
         census = census,
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
         contractsElaborated = true,
@@ -290,6 +301,115 @@ func msilBundleTir(
     )
   }
   res
+}
+
+/// The name of the static method that holds the initialiser of the module-level value `name` (docs/70 phase 4c part 19, D1346).
+func valInitName(name: in String): String {
+  "__val_init_" + name
+}
+
+/// A module-level `val` with a declared type whose initialiser is a call becomes a call of a static method `__val_init_<name>()`
+/// that holds the initialiser, placed just before the value.  The method is an ordinary function to everything after this point: it
+/// has a predicted row, a header and a body the typed IR lowers (`msilBundleTir` adds its `TFnDecl` from the `TModuleVal`), and the
+/// AST lowering is its fallback, so the `.cctor` only calls it, in the value's own position (source order is unchanged).  An
+/// `@asyncLocal` value, a pattern binding and a value without a declared type keep their initialiser in the `.cctor`.
+func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IVal(decl) -> {
+        val callInit = match decl.init.kind { case ECall(_, _) -> true; case _ -> false }
+        val named = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "" }
+        if callInit and named.length > 0 and isSome(decl.ty) and not hasAnnotationMsil(it.annotations, "asyncLocal") {
+          val fname = valInitName(named)
+          val noAnns: List[Annotation] = newList()
+          val noDocs: List[DocComment] = newList()
+          items.add(
+            Item(
+              docComments = noDocs,
+              annotations = noAnns,
+              visibility = None,
+              kind = IFunc(
+                decl = FunctionDecl(
+                  docComments = noDocs,
+                  annotations = noAnns,
+                  visibility = None,
+                  isAsync = false,
+                  name = fname,
+                  generics = None,
+                  params = newList(),
+                  ret = decl.ty,
+                  whereClause = None,
+                  contracts = newList(),
+                  body = Some(value = FBExpr(expr = decl.init)),
+                  span = decl.span
+                )
+              ),
+              span = it.span
+            )
+          )
+          val segs: List[String] = newList()
+          segs.add(fname)
+          val callee = Expr(kind = EPath(path = ModulePath(segments = segs, span = decl.init.span)), span = decl.init.span)
+          items.add(
+            Item(
+              docComments = it.docComments,
+              annotations = it.annotations,
+              visibility = it.visibility,
+              kind = IVal(
+                decl = ValDecl(
+                  pattern = decl.pattern,
+                  ty = decl.ty,
+                  init = Expr(kind = ECall(fn = callee, args = newList()), span = decl.init.span),
+                  span = decl.span
+                )
+              ),
+              span = it.span
+            )
+          )
+        } else {
+          items.add(it)
+        }
+      }
+      case _ -> items.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = items,
+    span = file.span
+  )
+}
+
+/// `pkg` with, for each module-level value, a function `__val_init_<name>()` returning the value's initialiser.
+func valInitFuncsOf(
+  interner: in DefPathInterner,
+  pkg: in TPackage,
+  home: in String,
+  names: in Map[Int, String],
+  namesOut: in Map[Int, String],
+): TPackage {
+  for k in mapKeys(names) {
+    match mapGet(names, k) {
+      case Some(n) -> namesOut.add(k, n)
+      case None -> ()
+    }
+  }
+  val fns: List[TFnDecl] = newList()
+  for f in pkg.funcs {
+    fns.add(f)
+  }
+  for v in pkg.vals {
+    val key = home + "::" + valInitName(v.name) + "()"
+    val sym = internDefPathKey(interner, key)
+    namesOut.add(sym.id, key)
+    fns.add(moduleValAsFn(v).copy(sym = sym))
+  }
+  pkg.copy(funcs = fns)
 }
 
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
@@ -856,6 +976,12 @@ pub func compileToMsilWithVersion(
     }
     singleFileInstUnit = tb.instUnit
     singleFileInstByHome = tb.byHome
+    for d in tb.monoDiags {
+      cctx.diagnostics.add(d)
+    }
+    if tb.monoDiags.count > 0 and abortOnCodegenDiagnosticsMsil(cctx) {
+      return false
+    }
   }
   // #6596: whole-build (here: whole-file) field-write lock-safety audit —
   // must run BEFORE `lowerRecordMsil` for any record in `file` so the
@@ -905,7 +1031,7 @@ pub func compileToMsilWithVersion(
   // #5362: synthesize a forwarding thunk for every bare top-level-function
   // value reference before lambda-lifting, so it flows through the same
   // token-counting/lowering machinery as a real lambda literal.
-  val fnRefFile = synthesizeBareFuncRefThunksMsil(weavedFile)
+  val fnRefFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weavedFile))
 
   // Lambda-lifting: extract ELambda nodes into synthetic __lambda_<i> IFunc items
   // so that addPackageTokens assigns them stable MethodDef tokens before codegen.
@@ -1787,7 +1913,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case None -> return false
     }
     // #5362: see the matching single-file comment above.
-    val fnRefPkgFile = synthesizeBareFuncRefThunksMsil(weaved)
+    val fnRefPkgFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weaved))
     val lifted = pipeCBindingsToFuncs(liftLambdasMsil(hoistLambdaDefaults(fnRefPkgFile)))
     // #6547: key every token this pre-scan registers by the package's OWN
     // `package X` declaration, not `perPkgNames[li]` (the caller-supplied
@@ -1914,6 +2040,14 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projDepDefaults,
       projTirRange
     )
+  }
+  if projTirBundle.monoDiags.count > 0 {
+    val monoFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", monoFiles, projTirBundle.monoDiags)
+    for d in projTirBundle.monoDiags {
+      outDiagnostics.add(d)
+    }
+    return false
   }
   for un in mapKeys(projTirBundle.units) {
     match mapGet(projTirBundle.units, un) {

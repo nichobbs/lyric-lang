@@ -2384,6 +2384,29 @@ pub func pipeMonoTir(interner: in DefPathInterner, bundle: in List[TirBuild.Pack
   TirMono.monoBundle(interner, bundle)
 }
 
+/// The diagnostics of a monomorphisation as errors (docs/70 section 7.2, D1387): each is a build error on every backend, so an instance the
+/// pass cannot make (`M0010` polymorphic recursion, `M0007` a substituted body the verifier rejects) stops the build with its code and does not
+/// reach a backend.  A diagnostic with no span of its own is at the start of the build's first file.
+pub func pipeMonoDiagnostics(r: in TirMono.MonoResult): List[Diagnostic] {
+  val res: List[Diagnostic] = newList()
+  val p = Position(line = 0, column = 0, offset = 0)
+  val none = Span(startPos = p, endPos = p)
+  for d in r.diags {
+    res.add(errorDiagnostic(d.code, d.message, unwrapOr(d.span, none)))
+  }
+  res
+}
+
+/// `pipeMonoDiagnostics` reported into `sink`: whether the build must stop.
+pub func pipeGateMonoDiags(sink: in DiagSink, r: in TirMono.MonoResult): Bool {
+  val ds = pipeMonoDiagnostics(r)
+  if ds.count == 0 {
+    return false
+  }
+  val noFiles: List[String] = newList()
+  gateTo(sink, "", noFiles, ds)
+}
+
 /// `pipeMonoTir` given the structural renderers `pipeShowHelpersTir` wrote (D1093).
 pub func pipeMonoTirShown(
   interner: in DefPathInterner,
