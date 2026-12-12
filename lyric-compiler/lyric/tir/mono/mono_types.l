@@ -241,6 +241,10 @@ func addDiag(c: in MCtx, code: in String, message: in String, sym: in Option[Sym
   c.diags.add(MonoDiag(code = code, message = message, sym = sym, span = at))
 }
 
+func addDiagAt(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId], span: in Span): Unit {
+  c.diags.add(MonoDiag(code = code, message = message, sym = sym, span = Some(value = span)))
+}
+
 func noteUnresolved(c: in MCtx, kind: in String): Unit {
   val had = match mapGet(c.unresolved, kind) { case Some(n) -> n; case None -> 0 }
   if c.unresolved.containsKey(kind) {
