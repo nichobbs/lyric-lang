@@ -1962,6 +1962,7 @@ func jvmBundleTirUnits(
   externAliases: in Map[String, String] = newMap(),
   releaseElided: in Map[String, Bool] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
+  monoDiagsOut: in List[Diagnostic] = newList(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -2011,6 +2012,12 @@ func jvmBundleTirUnits(
       shown.fns,
       pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided)
     )
+  }
+  for d in pipeMonoDiagnostics(mono) {
+    monoDiagsOut.add(d)
+  }
+  if monoDiagsOut.count > 0 {
+    return res
   }
   val erased = pipeHoistTriesTir(pipeEraseTir(mono.pkgs))
   if erased.count == 0 {
@@ -5028,6 +5035,7 @@ pub func compileProjectToJarBundledWithRestored(
     bi = bi + 1
   }
 
+  val monoDiags: List[Diagnostic] = newList()
   val tirUnits: Map[String, TirLower.TirUnitInput] = if tirBuilds.count > 0 and userTirInterner.count > 0 {
     // The host types the program names by an alias: an instance of a generic at one is named by the alias (`keepFirst__JObj`).
     val externAliases: Map[String, String] = newMap()
@@ -5057,10 +5065,16 @@ pub func compileProjectToJarBundledWithRestored(
       tirRangeSubjects,
       externAliases,
       tirReleaseElided,
-      projDepDefaults
+      projDepDefaults,
+      monoDiags
     )
   } else {
     newMap()
+  }
+  if monoDiags.count > 0 {
+    val monoFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", monoFiles, monoDiags)
+    return false
   }
 
   // The user package first (its codegen failing is always fatal), registering the signatures its middle end synthesised.
