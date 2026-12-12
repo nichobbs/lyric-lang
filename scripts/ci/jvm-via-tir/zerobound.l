@@ -1,6 +1,5 @@
-//! zerobound.l - the zero value of an `array[257, Cell]` and of an `array[17, array[256, Cell]]` stays on the AST path (docs/70 phase 4b part 18, D1359): `Tir.Mono` writes out at
-//! most 256 elements of one array and 4096 in all (nested arrays share the budget), so a longer or wider one is the fallback of #9919 until
-//! the lowering builds it with a loop.
+//! zerobound.l - the zero value of an `array[257, Cell]` and of an `array[17, array[256, Cell]]` is built by a loop (docs/70 phase 4b part 19, D1370):
+//! `Tir.Mono` writes out at most 256 elements of one array and 4096 in all (D1359), a longer or wider one is `arrayFill(N, zero of one element)`.
 package Fixtures.ZeroBoundViaTir
 
 import Std.Core
