@@ -882,8 +882,8 @@ func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Opti
               case Some(z) -> elems.add(z)
               case None -> return None
             }
-            case TArray(_, _) -> match wholeArrayZero(c, el, sp, depth + 1) {
-              case Some(row) -> elems.add(row)
+            case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, depth + 1) {
+              case Some(row) -> elems.add(TExpr(id = freshNode(c), ty = el, span = sp, kind = XListLit(elems = row)))
               case None -> return None
             }
             case _ -> return None
