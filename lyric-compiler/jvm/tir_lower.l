@@ -1175,11 +1175,6 @@ func strictTolerated(reason: in String): Bool {
   val tolerated: List[String] = newList()
   // The instances of generics a restored package declares have no body for `Tir.Mono` to specialise (D1232, D1248, docs/70 phase 5).
   tolerated.add("no TIR body")
-  // #9916: generic function calls and calls of generic functions the code generator does not know.
-  tolerated.add("a call of a generic function")
-  tolerated.add("a call of a function the code generator does not know")
-  // #9919: nested arrays and buffers.
-  tolerated.add("a zero value of array[")
   for t in tolerated {
     if Str.startsWith(reason, t) {
       return true

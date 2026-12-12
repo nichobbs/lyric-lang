@@ -517,7 +517,8 @@ check_fixture bufarrays "6 of 6" '5950\n2781\n'
 check_fixture zerorecs "3 of 3" '540\n7\n'
 # The zero value of an array of arrays of records, and the 256-element limit of the nodes `Tir.Mono` writes out (D1359).
 check_fixture zeronested "5 of 5" 'nested=5\nedge=7\nbuckets=5\nrows=7\n'
-check_fallbacks zerobound 'big=7\nwide=3\n' 'a zero value of array\[257,' 'a zero value of array\[256,'
+# An array longer than 256 elements, or wider than the 4096 nodes `Tir.Mono` writes out, is filled by a loop (D1370).
+check_fixture zerobound "3 of 3" 'big=7\nwide=3\n'
 # A compound assignment on a place of an inline range type lowers from TIR (D1267).
 check_fixture rangeops "2 of 2" '2\n3\n'
 # An operator on a range-typed operand lowers from TIR now that the builder gives the result the underlying type, so `c = c + 1` is checked
