@@ -4,7 +4,7 @@
 
 ## Decision
 
-`strictTolerated` loses its two #9916 entries. A function that stays on the AST path because a call of a generic function, or of a function the code generator does not know, cannot be lowered is `J0010` again. The families they covered are lowered: the calls of free generics from the members of generic types (D1360), instances the AST path made no copy of (D1368) and the generic members of `impl`s (D1367). The entry for #9919 narrows to what is left of it, "a zero value of array[": the zero value of an array longer than 256 elements or wider than the 4096-node budget of `Tir.Mono` (D1359), which needs a loop lowering of the element zero (`zerobound.l` pins it); the tolerated reasons now are `no TIR body`, that one, #9921 and #9933.
+`strictTolerated` loses its two #9916 entries. A function that stays on the AST path because a call of a generic function, or of a function the code generator does not know, cannot be lowered is `J0010` again. The families they covered are lowered: the calls of free generics from the members of generic types (D1360), instances the AST path made no copy of (D1368) and the generic members of `impl`s (D1367). The entry for #9919 narrows to what is left of it, "a zero value of array[": the zero value of an array longer than 256 elements or wider than the 4096-node budget of `Tir.Mono` (D1359), which needs a loop lowering of the element zero (`zerobound.l` pins it); the tolerated reasons now are `no TIR body`, that one and #9933 (#9921 left in D1372).
 
 ## Verification
 
