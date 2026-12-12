@@ -39497,6 +39497,33 @@ func tirTryImplMethodMsil(
   }
 }
 
+/// How many functions of the package's unit the TIR lowering has taken so far.
+func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case Some(unit) -> unit.census.lowered.count
+    case None -> 0
+  }
+}
+
+/// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): the AST lowering of a function body runs
+/// before the typed IR replaces it, so when the typed IR took the function (`tirMark` is the package's lowered count before the
+/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped.  When the typed IR did
+/// not take it, every diagnostic stays.  Nothing is filtered by code or message.
+func dropAstDiagnosticsOfTirBodyMsil(cctx: in CodegenCtx, pkgName: in String, diagMark: in Int, tirMark: in Int): Unit {
+  if tirLoweredCountMsil(cctx, pkgName) > tirMark and cctx.diagnostics.count > diagMark {
+    val keep: List[Diagnostic] = newList()
+    var i = 0
+    while i < diagMark {
+      keep.add(cctx.diagnostics[i])
+      i = i + 1
+    }
+    cctx.diagnostics.clear()
+    for d in keep {
+      cctx.diagnostics.add(d)
+    }
+  }
+}
+
 /// The seam of the TIR lowering (docs/70 phase 4c, D961): `astFn`, the AST lowering of `decl`, keeps its header and gets
 /// the body lowered from the package's TIR when the TIR covers the function and its types are the AST lowering's.
 func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astFn: in MFunc): MFunc {
@@ -50518,14 +50545,16 @@ pub func collectImplEntriesMsil(
           match decl.members[mi] {
             case IMplFunc(fn0) -> {
               val fn = if isExternal { fn0 } else { implSelfSpellingMsil(cctx, file, pkgName, ifaceName, fn0) }
+              val diagMark = cctx.diagnostics.count
+              val tirMark = tirLoweredCountMsil(cctx, pkgName)
               val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
-              methods.add(
-                if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
-                  astImpl
-                } else {
-                  tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
-                }
-              )
+              val implFn = if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
+                astImpl
+              } else {
+                tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
+              }
+              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, diagMark, tirMark)
+              methods.add(implFn)
               implNames.add(fn.name)
             }
             case IMplAssoc(_) -> {
@@ -51628,9 +51657,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             )
           }
         } else {
-          fns.add(
-            markHiddenExportMsil(cctx, pkgName, decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName)))
-          )
+          val diagMark = cctx.diagnostics.count
+          val tirMark = tirLoweredCountMsil(cctx, pkgName)
+          val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
+          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, diagMark, tirMark)
+          fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {
           hasMain = true
