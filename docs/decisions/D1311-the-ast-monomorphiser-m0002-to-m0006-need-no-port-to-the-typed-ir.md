@@ -14,3 +14,6 @@ A package that stops running AST `Lyric.Mono` must not lose a diagnostic it rais
 Also added: `scripts/ci/msil-via-tir/generic_unsigned.l`, a generic comparison and division at `UInt`/`ULong` past the sign bit, run both ways (extra coverage for what the AST pass re-checked, M0007's domain).
 
 When AST mono is skipped (docs/70 phase 4c part 19, the switch PR), the emission sites of M0002-M0006 are unreachable for a skipping package because the pass does not run; the switch PR confirms that no path reaches them.
+
+Follow-ups: the `I0002` alternative of `unpinned_generic_result` is temporary; the same-package `T0224` fix (4b part 5b4's PR, routed by the coordinator) tightens `expect` to `T0224` after this decision merges. The `M0003|M0010` tightening is done in the switch PR of docs/70 phase 4c part 19 (the PR that skips AST mono), tracked on #8613.
+
