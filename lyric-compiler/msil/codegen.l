@@ -39627,6 +39627,59 @@ func tirTryImplMethodMsil(
   }
 }
 
+/// Whether any `entry` or `func` of a protected type declares a `when:` barrier: every member of such a type wakes the waiters on exit.
+func protectedHasBarrierMsil(members: in List[ProtectedMember]): Bool {
+  for m in members {
+    val contracts = match m {
+      case PMEntry(ed) -> ed.contracts
+      case PMFunc(fn) -> fn.contracts
+      case _ -> newList()
+    }
+    for k in contracts {
+      match k {
+        case CCWhen(_, _) -> return true
+        case _ -> ()
+      }
+    }
+  }
+  false
+}
+
+/// The seam for the members of a protected type (`entry` and `func`): the body of `astFn`, the AST lowering of the member `name` of the
+/// type `className`, lowered from TIR when it covers it, holding the instance lock as the AST lowering's does (`ProtLock`).
+func tirTryProtectedMemberMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  className: in String,
+  name: in String,
+  astFn: in MFunc,
+  plock: in TirLower.ProtLock,
+): MFunc {
+  if not TirLower.viaTirRequested() {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryProtectedMember(unit, env, owner, name, TirLower.TirSig(params = astFn.params, ret = astFn.ret), plock) {
+        case None -> astFn
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
+    }
+  }
+}
+
 /// How many functions of the package's unit the TIR lowering has taken so far.
 func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
   match mapGet(cctx.tirUnits, pkgName) {
@@ -44380,6 +44433,13 @@ func lowerProtectedMsil(
   // same Monitor-guarded path as an entry (#7363).  Before this only
   // entries took the lock.
   val members = lockedProtectedMembers(decl.members)
+  val plock = TirLower.ProtLock(
+    enterTok = tokEnter,
+    exitTok = tokExit,
+    waitTok = protectedMonitorTokenMsil(cctx, "Wait"),
+    pulseAllTok = protectedMonitorTokenMsil(cctx, "PulseAll"),
+    notify = protectedHasBarrierMsil(members)
+  )
   var mi = 0
   while mi < members.count {
     match members[mi] {
@@ -44409,6 +44469,8 @@ func lowerProtectedMsil(
         }
       }
       case PMEntry(ed) -> {
+        val diagMark = cctx.diagnostics.count
+        val tirMark = tirLoweredCountMsil(cctx, pkgName)
         // Entry method: acquires Monitor(this) before the body and releases it in
         // a finally handler so the lock is released on any exit path.
         // Note: `entry` is a Lyric reserved keyword so we bind to `ed` here.
@@ -44618,21 +44680,22 @@ func lowerProtectedMsil(
         }
         entryFctx.tryRegionStack.removeAt(entryFctx.tryRegionStack.count - 1)
 
-        recMethods.add(
-          MFunc(
-            flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
-            name = ed.name,
-            // `out`/`inout` parameters are managed pointers, as in
-            // `lowerImplMethodMsil`: the caller passes the place's address
-            // and an interface slot's signature carries the by-ref (#8184).
-            params = byrefWrapSigTypes(edParams, pTypes),
-            paramNames = paramNamesMsil(edParams),
-            ret = retTy,
-            insns = entryInsns,
-            maxStack = computeMaxStackMsil(entryInsns),
-            locals = entryFctx.locals
-          )
+        val astEntry = MFunc(
+          flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
+          name = ed.name,
+          // `out`/`inout` parameters are managed pointers, as in
+          // `lowerImplMethodMsil`: the caller passes the place's address
+          // and an interface slot's signature carries the by-ref (#8184).
+          params = byrefWrapSigTypes(edParams, pTypes),
+          paramNames = paramNamesMsil(edParams),
+          ret = retTy,
+          insns = entryInsns,
+          maxStack = computeMaxStackMsil(entryInsns),
+          locals = entryFctx.locals
         )
+        val viaTirEntry = tirTryProtectedMemberMsil(cctx, pkgName, typeFqn, ed.name, astEntry, plock)
+        dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "." + ed.name, diagMark, tirMark)
+        recMethods.add(viaTirEntry)
       }
       case PMFunc(fn) -> {
         // Desugar bare field references in the func body then lower as an
