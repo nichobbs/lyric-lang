@@ -1452,18 +1452,35 @@ func tirOrAstMethod(
   }
 }
 
+func hasPrimitiveArrayParam(ps: in List[JvmType]): Bool {
+  for p in ps {
+    match p {
+      case JArray(el) -> match el {
+        case JRef(_) -> ()
+        case JArray(_) -> ()
+        case _ -> return true
+      }
+      case _ -> ()
+    }
+  }
+  false
+}
+
 /// An `impl` member `m` of the target class `targetClass` lowered from TIR when the target is a type of this package and
 /// the TIR lowering covers it and agrees with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes
-/// from the class metadata), `m` otherwise.
+/// from the class metadata), `m` otherwise.  A member of an extern interface that takes a primitive array (`Checksum.update(byte[], ..)`)
+/// keeps the AST lowering, which passes the host's own array: the typed IR's `slice[Byte]` is a boxed copy, so a member that fills its buffer
+/// would not fill the caller's (#10051).
 func tirOrAstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
   pkgName: in String,
   targetClass: in String,
+  isExternIface: in Bool,
   m: in LFunc,
   closureAcc: in List[LClosure],
 ): LFunc {
-  if tir.count == 0 or not startsWith(targetClass, pkgName + "/") {
+  if tir.count == 0 or not startsWith(targetClass, pkgName + "/") or (isExternIface and hasPrimitiveArrayParam(m.params)) {
     return m
   }
   val owner = substring(targetClass, pkgName.length + 1)
@@ -10561,7 +10578,7 @@ pub func codegenPackageWithSigsSeeded(
                 isExternIfaceHere,
                 genericParamNames(decl.generics)
               )
-              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, loweredImpl, closureAcc)
+              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl, closureAcc)
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
               if not isExternIfaceHere {

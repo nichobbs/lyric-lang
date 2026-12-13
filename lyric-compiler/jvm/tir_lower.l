@@ -12148,7 +12148,14 @@ pub func lowerTirFunctionWith(
       val astIdx = ptys.count
       val erasedSelf = not isReceiver and not isUnitParam and astIdx < astParams.count and isObjectJvm(astParams[astIdx]) and
         isClassJvm(jt)
-      val slotTy = if isUnitParam or erasedSelf { objectJvm() } else { jt }
+      val arrayNarrowed = not isReceiver and astIdx < astParams.count and isNarrowerRefArray(astParams[astIdx], jt)
+      val slotTy = if isUnitParam or erasedSelf {
+        objectJvm()
+      } else if arrayNarrowed {
+        astParams[astIdx]
+      } else {
+        jt
+      }
       if not isReceiver {
         ptys.add(slotTy)
       }
@@ -12379,6 +12386,19 @@ pub func lowerTirGeneratorBody(
   }
   trimDeadTail(c)
   Ok(value = c.insns)
+}
+
+/// Whether the AST lowering's array parameter `ast` is an array of a class where the typed IR has an array of `Object` (a host method of an
+/// `impl` of an extern interface, whose descriptor comes from the class metadata: `Callback[]` for a `slice[Object]`): the parameter is
+/// declared as the AST's, and the body reads it as the `Object[]` it is (arrays are covariant).
+func isNarrowerRefArray(ast: in JvmType, tir: in JvmType): Bool {
+  match ast {
+    case JArray(ae) -> match tir {
+      case JArray(te) -> isClassJvm(ae) and isObjectJvm(te)
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 /// A JVM reference type that is a class other than `Object` (not an array, a `String` is one).
