@@ -160,10 +160,11 @@ record MCtx {
   workDone: List[Int] = newList()
   /// The span of the call that first demanded each instance, by the instance's symbol id (M0007 names it).
   demandSpans: Map[Int, Span] = newMap()
-  /// The instances `verifyInstances` does not judge, by symbol id: an instance of a generic carried from a restored package, and one at a
-  /// length (a value-generic record's member).  Their entries and bodies are not yet consistent with the verifier's rules, which the
-  /// backends do not need (#10003, #10004); the carried bodies have their own census (`mono carried census`).
-  unjudged: Map[Int, Bool] = newMap()
+  /// The instances of a generic carried from a restored package, by symbol id: `isKnownVerifierGap` names the verifier rules whose failures
+  /// in them are not reported (#10003, #10004).
+  carriedInsts: Map[Int, Bool] = newMap()
+  /// The instances at a length (a value-generic record's members), by symbol id (#10004).
+  lengthInsts: Map[Int, Bool] = newMap()
   /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
   /// interfaces over them stay as declared with their applications intact.
   functionsOnly: Bool = false
@@ -858,8 +859,11 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   if c.curSpan.count > 0 {
     c.demandSpans.add(inst.id, c.curSpan[0])
   }
-  if c.carriedHome.containsKey(d.sym.id) or hasLengthArg(args) {
-    c.unjudged.add(inst.id, true)
+  if c.carriedHome.containsKey(d.sym.id) {
+    c.carriedInsts.add(inst.id, true)
+  }
+  if hasLengthArg(args) {
+    c.lengthInsts.add(inst.id, true)
   }
   // A generic the body of this instance reaches from a restored package is asked for on behalf of the package the instance lives in:
   // the consumer that first asked for a carried generic, else the package that declares the generic (D1349).

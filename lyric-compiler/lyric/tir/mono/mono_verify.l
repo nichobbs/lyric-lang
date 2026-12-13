@@ -16,6 +16,15 @@ import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Verify
 
+/// The verifier failures of instances that the backends build correctly and that are known gaps of the entries the pass sees, each keyed on the
+/// exact rule and the kind of instance and nothing else (every other rule still fires on such an instance, and these rules still fire on every
+/// other instance): in an instance of a generic carried from a restored package, `construct-arity` (a carried record's field list disagrees with
+/// its construction, #10003) and `assign-mutable` (a carried `inout` parameter's local is immutable, #10004); in an instance at a length (a
+/// value-generic record's member), `field-exists` (the record's entry at the length has no fields, #10004).
+pub func isKnownVerifierGap(carried: in Bool, atLength: in Bool, rule: in String): Bool {
+  (carried and (rule == "construct-arity" or rule == "assign-mutable")) or (atLength and rule == "field-exists")
+}
+
 /// The verifier's reason for the first failure of each instance in `inst` (the instances package), as M0007 diagnostics of `c`.
 /// `others` are the output's other packages, whose declarations the instances may name.  An instance that calls a generic the
 /// bundle has no declaration of (`c.tainted`) keeps its unmatched signature and is not judged, as `verifyMonoBundle` does.
@@ -45,7 +54,8 @@ func verifyInstances(c: in MCtx, inst: in TPackage, others: in List[PackageBuild
     // A bound call's callee signature still names the generic caller's own parameter, which the substitution of the instance does
     // not reach (#9981): a call whose expected type is open is not judged until the pass rewrites it.
     val openCallee = (d.rule == "call-arg-type" or d.rule == "call-result-type") and Str.contains(d.message, "expected param(")
-    if not c.unjudged.containsKey(d.fnSym.id) and not atOwnParams and not openCallee and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
+    val knownGap = isKnownVerifierGap(c.carriedInsts.containsKey(d.fnSym.id), c.lengthInsts.containsKey(d.fnSym.id), d.rule)
+    if not knownGap and not atOwnParams and not openCallee and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
       reported.add(d.fnSym.id, true)
       val message = "cannot specialise '" + name +
         "': with its type arguments substituted the body does not type-check (" +

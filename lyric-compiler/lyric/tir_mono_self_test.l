@@ -465,6 +465,18 @@ test "an instance that is well formed is not M0007 (D1388)" {
   }
 }
 
+test "a known verifier gap is exempt only for its rule and its kind of instance (D1388)" {
+  assertTrue(isKnownVerifierGap(true, false, "construct-arity"), "a carried instance's construct-arity")
+  assertTrue(isKnownVerifierGap(true, false, "assign-mutable"), "a carried instance's assign-mutable")
+  assertTrue(isKnownVerifierGap(false, true, "field-exists"), "an instance at a length: field-exists")
+  assertTrue(not isKnownVerifierGap(true, false, "call-arg-type"), "a carried instance's other rules still fire")
+  assertTrue(not isKnownVerifierGap(true, false, "field-exists"), "field-exists is not a carried instance's gap")
+  assertTrue(not isKnownVerifierGap(false, true, "construct-arity"), "an instance at a length: other rules still fire")
+  assertTrue(not isKnownVerifierGap(false, false, "construct-arity"), "construct-arity fires on any other instance")
+  assertTrue(not isKnownVerifierGap(false, false, "assign-mutable"), "assign-mutable fires on any other instance")
+  assertTrue(not isKnownVerifierGap(false, false, "field-exists"), "field-exists fires on any other instance")
+}
+
 test "the diagnostics of the pass are build errors with their code (D1387)" {
   val m = monoOf(
     "package App\nrecord Box[T] { v: T }\nfunc grow[T](x: in T, n: in Int): Int {\n  if n == 0 { 0 } else { grow(Box(v = x), n - 1) }\n}\nfunc main(): Int { grow(1, 3) }\n"
