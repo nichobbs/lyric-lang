@@ -538,6 +538,21 @@ if ! grep -qa "pairOf__" "$work/agskip0.dll"; then
   exit 1
 fi
 echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
+# A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`), in a strict package, which does not run the
+# AST monomorphiser: the AST body of the member is dead (its call of the generic has no AST copy), so the lambda lifted out of it must be dead too
+# (D1393).  The output is that of the non-strict build.
+for strict in 0 1; do
+  LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT="$strict" \
+    "$lyric_bin" build --manifest scripts/ci/msil-via-tir/impl_lambda_strict/lyric.toml --target dotnet --no-restore \
+    -o "$work/implam$strict.dll" 2> "$work/implam$strict.census.txt" >/dev/null || {
+    cat "$work/implam$strict.census.txt"
+    echo "::error::impl_lambda_strict (strict=$strict) does not build"
+    exit 1
+  }
+  dotnet exec "$work/implam$strict.dll" > "$work/implam$strict.out"
+  printf '111\n' | diff -u - "$work/implam$strict.out"
+done
+echo "impl_lambda_strict: outputs identical and as specified in the strict and the non-strict build"
 # The `internal` raw-handle accessors of `Std.Tls` (`Identity.rawHandle`, `Certificate.rawHandles`) have a callee in the per-package build of
 # the kernels that call them (D1375): `Std.TcpHost` and `Std.HttpHost` build under strict mode, where a refused function is the error `I0004`,
 # and no function is counted as a fallback.  A build, not a census: it fails by itself if the accessors stop resolving.

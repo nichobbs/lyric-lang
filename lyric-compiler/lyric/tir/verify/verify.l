@@ -1262,6 +1262,14 @@ func checkCopy(c: in Ctx, e: in TExpr, base: in TExpr, updates: in List[TFieldUp
   }
 }
 
+func fieldNamesOf(entry: in TSymEntry): String {
+  var names = ""
+  for f in entry.fields {
+    names = names + (if names.length > 0 { ", " } else { "" }) + f.name
+  }
+  names
+}
+
 func checkConstruct(c: in Ctx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
   match lookupSym(c, sym) {
     case Some(entry) -> {
@@ -1270,7 +1278,8 @@ func checkConstruct(c: in Ctx, e: in TExpr, sym: in SymbolId, fields: in List[TE
           c,
           e.id,
           "construct-arity",
-          "#" + toString(sym.id) + " has " + toString(entry.fields.count) + " field(s) but the construction gives " +
+          "#" + toString(sym.id) + " has " + toString(entry.fields.count) + " field(s) (" + fieldNamesOf(entry) +
+            ") but the construction gives " +
             toString(fields.count)
         )
         return

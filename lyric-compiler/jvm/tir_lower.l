@@ -1125,7 +1125,7 @@ func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
 }
 
 /// A structural renderer the typed IR synthesises for a generic type (`__lyric_str_<type>`): a function with no AST copy, emitted from the
-/// typed IR into the class of the unit that calls it, as a closed instance is (D1304 stage 3).
+/// typed IR into the class of the unit that calls it, as a closed instance is (D1304 stage 3, D1396).
 func isShowHelper(n: in TirFnName): Bool {
   not n.isInstance and Str.startsWith(n.name, "__lyric_str_")
 }
@@ -6493,7 +6493,7 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
 }
 
 /// The wrapper of the generic `@externTarget` function an instance stands for: the generic is declared once and emitted as one erased method
-/// of its package's class, so a call of any of its instances is a call of that method (D1304 stage 3, docs/70 phase 4b part 20).
+/// of its package's class, so a call of any of its instances is a call of that method (D1304 stage 3, D1396).
 func hostInstanceCallee(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   if not c.env.hostInstances.containsKey(sym.id) {
     return None
