@@ -9,7 +9,7 @@
 # keeps the path tested until then: every fixture of scripts/ci/jvm-via-tir/
 # builds with the switch (strict mode on) and prints on stdout what its build
 # without the switch prints, except the fixtures named in KNOWN_BLOCKED, each
-# of which is a prerequisite of making the switch the default.  A blocked
+# of which is a prerequisite of making the switch the default (none since D1396).  A blocked
 # fixture that builds is an error: take it off the list.
 #
 # Usage: bash scripts/ci/jvm-skip-ast-mono-e2e.sh [path/to/lyric]
@@ -22,9 +22,7 @@ lyric_bin="${1:-${LYRIC_BIN:-./bin/lyric}}"
 out="$(mktemp -d "${TMPDIR:-/tmp}/jvm-skip-ast-mono.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 
-# D1395: shapes that still need the AST copies.  morelower: a module value that calls a generic `@externTarget` wrapper
-# (`Std.EnvironmentHost.newConcurrentMap`); structtostring_generic: a call of the structural renderer of a generic type from an instance.
-KNOWN_BLOCKED=" morelower structtostring_generic "
+KNOWN_BLOCKED=" "
 
 export lyric_bin out KNOWN_BLOCKED
 
