@@ -464,31 +464,16 @@ pub func censusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317; the analogue of native's D909 and D1073): a function that has a TIR body and that the
-/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  `=1` turns it on for
-/// every package and `=0` off; unset, it is on for the toolchain's own packages (`strictFor`).
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317, D1403; the analogue of native's D909 and D1073): a function that has a TIR body and that the
+/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  It is on for every package;
+/// `=0` turns it off (the AST fallback, and with it the AST monomorphiser, then run for the package).
 pub func strictRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") == "1"
 }
 
-/// Whether strict mode applies to the package `pkg`: the switch if it is set, else whether `pkg` is one of the toolchain's own packages, the
-/// compiler (`Lyric.*`, `Msil.*`, `Jvm.*`) and the standard library (`Std.*`) without their tests (D1317).  A program of another package keeps
-/// the AST fallback until the census of the whole corpus is clean.
+/// Whether strict mode applies to the package `pkg`: every package unless `LYRIC_MSIL_TIR_STRICT=0` (D1403).
 pub func strictFor(pkg: in String): Bool {
-  val v = Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "")
-  if v == "0" {
-    false
-  } else if v == "1" {
-    true
-  } else {
-    isToolchainPackage(pkg)
-  }
-}
-
-func isToolchainPackage(pkg: in String): Bool {
-  val own = Str.startsWith(pkg, "Std.") or Str.startsWith(pkg, "Lyric.") or Str.startsWith(pkg, "Msil.") or
-    Str.startsWith(pkg, "Jvm.")
-  own and not Str.contains(pkg, "SelfTest") and not Str.endsWith(pkg, "Tests") and not Str.contains(pkg, ".Tests")
+  Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") != "0"
 }
 
 /// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):

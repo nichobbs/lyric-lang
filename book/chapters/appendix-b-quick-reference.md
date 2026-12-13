@@ -1126,9 +1126,8 @@ lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the fu
                                        # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
                                        # the files of every build a job ran (D1165);
                                        # LYRIC_MSIL_TIR_STRICT makes a function the typed IR refuses the error
-                                       # I0004 instead of an AST fallback: on by default for the toolchain's own
-                                       # packages (Std.*, Lyric.*, Msil.*, Jvm.*, D1317), =1 for every package,
-                                       # =0 off. A strict package also skips the AST monomorphiser (D1383):
+                                       # I0004 instead of an AST fallback: on by default for every
+                                       # package (D1317, D1403), =0 off. A strict package also skips the AST monomorphiser (D1383):
                                        # `Tir.Mono` makes every instance; only a file that declares a `protected`
                                        # type or an `async` generic function keeps it (`astOnlyShapesMsil`, #10000)
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
