@@ -4977,6 +4977,42 @@ test "a same-package generic whose result mentions T is T0224 unless a later use
   assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  val b: Opt[Int] = none()\n}\n"), 0, "a val annotation")
 }
 
+// D1391: a package restored once for each of its packages from one assembly is in the symbol table more than once, and a record's
+// fields are read from its one declaration.
+test "a record of a package imported twice has its fields once (D1391)" {
+  val lib = parse("package Lib\npub record Bx[T] {\n  v: T\n}\npub record Pair {\n  a: Int\n  b: Int\n}\n")
+  val pkgs: List[ImportedPackage] = newList()
+  var k = 0
+  while k < 2 {
+    pkgs.add(
+      ImportedPackage(
+        name = "Lib",
+        items = lib.file.items,
+        imports = collectImportNames(lib.file.imports),
+        wholeImports = collectWholeImportNames(lib.file.imports)
+      )
+    )
+    k = k + 1
+  }
+  val src = "package App\nimport Lib\nfunc f(): Int {\n  val p = Pair(a = 1, b = 2)\n  p.a\n}\n" +
+    "func g(): Int {\n  val b = Bx(v = 3)\n  b.v\n}\n"
+  val cr = checkWithImportedPackages(parse(src).file, pkgs)
+  assertEqualInt(diagCount(cr), 0, "constructing the records over the twice-imported package is clean (" + diagCodesOf(cr) + ")")
+  for name in ["Pair", "Bx"] {
+    match symTableTryFindOne(cr.symbols, name) {
+      case Some(sym) -> match sym.kind {
+        case DKRecord(did, _) -> assertEqualInt(
+          fieldsOfRecord(cr.symbols, did).count,
+          if name == "Pair" { 2 } else { 1 },
+          "the fields of " + name + " are read once"
+        )
+        case _ -> assertTrue(false, name + " is a record")
+      }
+      case None -> assertTrue(false, name + " resolves")
+    }
+  }
+}
+
 test "an expected type, another argument or a written type argument fixes a same-package call (D1380)" {
   assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(none[Int]()) }\n"), 0, "written type arguments")
   assertEqualInt(
