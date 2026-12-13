@@ -1,0 +1,7 @@
+[package]
+name = "reject-unpinned-same-package-bare-call"
+version = "0.1.0"
+[project]
+name = "RejectUnpinnedSamePackageBareCall"
+[project.packages]
+"App" = "app"
