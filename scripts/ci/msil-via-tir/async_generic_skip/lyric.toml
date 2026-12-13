@@ -1,0 +1,11 @@
+[package]
+name = "AsyncGenSkip"
+version = "0.1.0"
+
+[project]
+name = "AsyncGenSkip"
+output = "single"
+output_assembly = "AsyncGenSkip.dll"
+
+[project.packages]
+"AsyncGenSkip.App" = "app"
