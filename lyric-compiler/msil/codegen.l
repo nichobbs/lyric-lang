@@ -13554,7 +13554,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
           val isAnnotated = match lp.ty { case Some(_) -> true; case None -> false }
           val isPropagated = lpi2 < propagated.count
           if isUsed and not isAnnotated and not isPropagated {
-            panic(
+            return deadBodyOrPanicMsil(
+              cctx,
+              expr.span,
+              "T0120",
               "Msil.Codegen: a lambda that uses an un-annotated parameter " + "('" + lp.name +
                 "') outside a direct higher-order-function call " +
                 "is not yet supported on --target dotnet — the boxed argument has " +
@@ -20951,11 +20954,11 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
   insns.add(MLabel(id = afterL))
 }
 
-// Lower a builtin or intra-package static call.
 /// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): a call the AST lowering cannot resolve is a
 /// compiler bug and panics, unless the package skips AST mono (`cctx.deadAstBodies` is set), where the AST body of a function the
 /// typed IR takes is discarded and its calls of generics no longer have an AST copy.  Then the problem is recorded as a diagnostic
 /// instead, which `dropAstDiagnosticsOfTirBodyMsil` drops when the typed IR took the function and which fails the build when it did not.
+/// The value returned (`MObject`) is never emitted: either the body is discarded or the build fails with the diagnostic.
 func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, message: in String): MsilType {
   if cctx.deadAstBodies.count == 0 {
     panic(message)
@@ -20964,6 +20967,7 @@ func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, me
   MObject
 }
 
+// Lower a builtin or intra-package static call.
 func lowerBuiltinOrStaticCallMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -39568,30 +39572,6 @@ func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   }
 }
 
-/// Whether the interface `ifaceName` may give its member `name` contracts an implementing method inherits (the AST
-/// lowering enforces them in the member's body; the TIR does not carry them): true when the member declares any, and
-/// when the interface is not declared in `file`.
-func ifaceMemberMayHaveContractsMsil(
-  file: in SourceFile, pkgName: in String, ifaceName: in String, name: in String
-): Bool {
-  for item in file.items {
-    match item.kind {
-      case IInterface(decl) -> if pkgName + "." + decl.name == ifaceName {
-        for m in decl.members {
-          match m {
-            case IMSig(sig) -> if sig.name == name and sig.contracts.count > 0 { return true }
-            case IMFunc(fn) -> if fn.name == name and fn.contracts.count > 0 { return true }
-            case IMAssoc(_) -> ()
-          }
-        }
-        return false
-      }
-      case _ -> ()
-    }
-  }
-  true
-}
-
 /// The seam for the members of an `impl` block of a non-generic record (D970): the body of `astFn`, the AST lowering of
 /// the member `decl`, lowered from TIR when it covers it.
 func tirTryImplMethodMsil(
@@ -39627,6 +39607,59 @@ func tirTryImplMethodMsil(
   }
 }
 
+/// Whether any `entry` or `func` of a protected type declares a `when:` barrier: every member of such a type wakes the waiters on exit.
+func protectedHasBarrierMsil(members: in List[ProtectedMember]): Bool {
+  for m in members {
+    val contracts = match m {
+      case PMEntry(ed) -> ed.contracts
+      case PMFunc(fn) -> fn.contracts
+      case _ -> newList()
+    }
+    for k in contracts {
+      match k {
+        case CCWhen(_, _) -> return true
+        case _ -> ()
+      }
+    }
+  }
+  false
+}
+
+/// The seam for the members of a protected type (`entry` and `func`): the body of `astFn`, the AST lowering of the member `name` of the
+/// type `className`, lowered from TIR when it covers it, holding the instance lock as the AST lowering's does (`ProtLock`).
+func tirTryProtectedMemberMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  className: in String,
+  name: in String,
+  astFn: in MFunc,
+  plock: in TirLower.ProtLock,
+): MFunc {
+  if not TirLower.viaTirRequested() {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryProtectedMember(unit, env, owner, name, TirLower.TirSig(params = astFn.params, ret = astFn.ret), plock) {
+        case None -> astFn
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
+    }
+  }
+}
+
 /// How many functions of the package's unit the TIR lowering has taken so far.
 func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
   match mapGet(cctx.tirUnits, pkgName) {
@@ -39637,16 +39670,17 @@ func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
 
 /// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): the AST lowering of a function body runs
 /// before the typed IR replaces it, so when the typed IR took the function (`tirMark` is the package's lowered count before the
-/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped.  When the typed IR did
+/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped (the typed IR's own
+/// lowering and checks are what the emitted body rests on).  When the typed IR did
 /// not take it, every diagnostic stays.  Nothing is filtered by code or message.
 func dropAstDiagnosticsOfTirBodyMsil(
-  cctx: in CodegenCtx, pkgName: in String, fnName: in String, diagMark: in Int, tirMark: in Int
+  cctx: in CodegenCtx, pkgName: in String, fnName: in String, arity: in Int, diagMark: in Int, tirMark: in Int
 ): Unit {
   // Only a package that skips AST mono has dead AST bodies; every other build keeps all its diagnostics.
   if cctx.deadAstBodies.count == 0 or tirLoweredCountMsil(cctx, pkgName) <= tirMark {
     return
   }
-  cctx.tirTakenOwners.add(pkgName + "." + fnName, true)
+  cctx.tirTakenOwners.add(pkgName + "." + fnName + "/" + toString(arity), true)
   if cctx.diagnostics.count > diagMark {
     val keep: List[Diagnostic] = newList()
     var i = 0
@@ -40393,7 +40427,7 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
     val owner = lambdaOwnerOfMsil(decl.annotations)
     val ownerDead = cctx.deadAstBodies.count > 0 and cctx.tirTakenOwners.containsKey(pkgName + "." + owner)
     if ownerDead {
-      cctx.tirTakenOwners.add(pkgName + "." + decl.name, true)
+      cctx.tirTakenOwners.add(pkgName + "." + decl.name + "/" + toString(decl.params.count), true)
     }
     if owner.length > 0 and (cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) or ownerDead) {
       val stub: List[MInsn] = newList()
@@ -44380,6 +44414,13 @@ func lowerProtectedMsil(
   // same Monitor-guarded path as an entry (#7363).  Before this only
   // entries took the lock.
   val members = lockedProtectedMembers(decl.members)
+  val plock = TirLower.ProtLock(
+    enterTok = tokEnter,
+    exitTok = tokExit,
+    waitTok = protectedMonitorTokenMsil(cctx, "Wait"),
+    pulseAllTok = protectedMonitorTokenMsil(cctx, "PulseAll"),
+    notify = protectedHasBarrierMsil(members)
+  )
   var mi = 0
   while mi < members.count {
     match members[mi] {
@@ -44409,6 +44450,8 @@ func lowerProtectedMsil(
         }
       }
       case PMEntry(ed) -> {
+        val diagMark = cctx.diagnostics.count
+        val tirMark = tirLoweredCountMsil(cctx, pkgName)
         // Entry method: acquires Monitor(this) before the body and releases it in
         // a finally handler so the lock is released on any exit path.
         // Note: `entry` is a Lyric reserved keyword so we bind to `ed` here.
@@ -44618,21 +44661,22 @@ func lowerProtectedMsil(
         }
         entryFctx.tryRegionStack.removeAt(entryFctx.tryRegionStack.count - 1)
 
-        recMethods.add(
-          MFunc(
-            flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
-            name = ed.name,
-            // `out`/`inout` parameters are managed pointers, as in
-            // `lowerImplMethodMsil`: the caller passes the place's address
-            // and an interface slot's signature carries the by-ref (#8184).
-            params = byrefWrapSigTypes(edParams, pTypes),
-            paramNames = paramNamesMsil(edParams),
-            ret = retTy,
-            insns = entryInsns,
-            maxStack = computeMaxStackMsil(entryInsns),
-            locals = entryFctx.locals
-          )
+        val astEntry = MFunc(
+          flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
+          name = ed.name,
+          // `out`/`inout` parameters are managed pointers, as in
+          // `lowerImplMethodMsil`: the caller passes the place's address
+          // and an interface slot's signature carries the by-ref (#8184).
+          params = byrefWrapSigTypes(edParams, pTypes),
+          paramNames = paramNamesMsil(edParams),
+          ret = retTy,
+          insns = entryInsns,
+          maxStack = computeMaxStackMsil(entryInsns),
+          locals = entryFctx.locals
         )
+        val viaTirEntry = tirTryProtectedMemberMsil(cctx, pkgName, typeFqn, ed.name, astEntry, plock)
+        dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "." + ed.name, edParams.count, diagMark, tirMark)
+        recMethods.add(viaTirEntry)
       }
       case PMFunc(fn) -> {
         // Desugar bare field references in the func body then lower as an
@@ -47776,8 +47820,8 @@ func withLiftedLambdaOriginMsil(item: in Item, origin: in String): Item {
 // class (#8284): its arguments name the type parameters the class declares.
 func closureHostAnnotationNameMsil(): String = "__lyric_closure_host"
 
-// The annotation naming the `async` function a lambda was lifted out of (D1298): `name/arity`, the key of
-// `CodegenCtx.tirAsyncTaken` without its package.
+// The annotation naming the function a lambda was lifted out of (D1298, D1382): `name/arity`, the key of
+// `CodegenCtx.tirAsyncTaken` and `tirTakenOwners` without its package.
 func lambdaOwnerAnnotationNameMsil(): String = "__lyric_lambda_owner"
 
 // The owner `liftLambdasMsil` recorded on a lifted lambda, or "".
@@ -47815,9 +47859,9 @@ func withLambdaOwnerMsil(item: in Item, owner: in String): Item {
 }
 
 // The key `CodegenCtx.tirAsyncTaken` holds for a top-level function `item`, for the lambdas lifted out of an `async` one.
-func asyncLambdaOwnerOfItemMsil(item: in Item): String {
+func lambdaOwnerOfItemMsil(item: in Item): String {
   match item.kind {
-    case IFunc(fd) -> if fd.isAsync { fd.name + "/" + toString(fd.params.count) } else { "" }
+    case IFunc(fd) -> fd.name + "/" + toString(fd.params.count)
     case _ -> ""
   }
 }
@@ -47900,7 +47944,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     while synthHosts.count < synths.count {
       synthHosts.add(itemHost)
     }
-    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, asyncLambdaOwnerOfItemMsil(file.items[i]))
+    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, lambdaOwnerOfItemMsil(file.items[i]))
     i = i + 1
   }
 
@@ -50967,12 +51011,12 @@ pub func collectImplEntriesMsil(
               val diagMark = cctx.diagnostics.count
               val tirMark = tirLoweredCountMsil(cctx, pkgName)
               val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
-              val implFn = if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
+              val implFn = if isExternal {
                 astImpl
               } else {
                 tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
               }
-              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, diagMark, tirMark)
+              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, fn.params.count, diagMark, tirMark)
               methods.add(implFn)
               implNames.add(fn.name)
             }
@@ -52080,7 +52124,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val diagMark = cctx.diagnostics.count
           val tirMark = tirLoweredCountMsil(cctx, pkgName)
           val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
-          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, diagMark, tirMark)
+          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, decl.params.count, diagMark, tirMark)
           fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {

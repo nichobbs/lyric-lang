@@ -3126,10 +3126,7 @@ func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
       return
     }
   }
-  val isDateTime = match t {
-    case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"
-    case _ -> false
-  }
+  val isDateTime = match t { case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"; case _ -> false }
   val isValue = match t { case MValueTypeRef(_, _) -> true; case _ -> false }
   if (not isValue) or c.env.tokens.dateTimeToStringO == 0 or c.env.tokens.iformattableType == 0 {
     fail(c, "toString of " + renderTy(v.ty))
@@ -10436,6 +10433,24 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig): 
 pub func lowerTirFunctionAs(
   env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool
 ): Result[TirBody, TirFallback] {
+  lowerTirFunctionLocked(env, fn, sig, isMethod, None)
+}
+
+/// How the body of a protected member holds its instance's lock (docs/01 §7.5, #7363): `Monitor.Enter(this)`, the body in a `try` whose
+/// `finally` wakes the waiters (`notify`: the type has a `when:` barrier) and exits the monitor, and the member's own barrier waited on
+/// after its `requires:` checks (docs/08 §8.2).  The tokens are the `System.Threading.Monitor` MemberRefs.
+pub record ProtLock {
+  enterTok: Int
+  exitTok: Int
+  waitTok: Int
+  pulseAllTok: Int
+  notify: Bool
+}
+
+/// `lowerTirFunctionAs` for a member of a protected type when `plock` is given: the instance method holds the instance lock for its whole body.
+pub func lowerTirFunctionLocked(
+  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool, plock: in Option[ProtLock]
+): Result[TirBody, TirFallback] {
   // The owner state is saved and restored, not cleared: a lowering started while another is open (a lambda body, a nested member) must
   // leave the outer one's owners in place.
   val savedOwners: List[Int] = newList()
@@ -10465,7 +10480,7 @@ pub func lowerTirFunctionAs(
       case _ -> ()
     }
   }
-  val r = lowerTirFunctionInner(env, fn, sig, isMethod)
+  val r = lowerTirFunctionInner(env, fn, sig, isMethod, plock)
   env.genericOwners.clear()
   env.genericArity.clear()
   for o in savedOwners {
@@ -10478,7 +10493,7 @@ pub func lowerTirFunctionAs(
 }
 
 func lowerTirFunctionInner(
-  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool
+  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool, plock: in Option[ProtLock]
 ): Result[TirBody, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
@@ -10501,7 +10516,7 @@ func lowerTirFunctionInner(
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
   val hasBarrier = match fn.barrier { case Some(_) -> true; case None -> false }
-  if hasBarrier or (hasClauses and not env.contractsElaborated) {
+  if (hasBarrier and not isSome(plock)) or (hasClauses and not env.contractsElaborated) {
     return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
   }
   val retTy = match msilTyOf(env, fn.ret) {
@@ -10606,7 +10621,10 @@ func lowerTirFunctionInner(
     case TRefined(_, _, _, _, _, _) -> registerResultChecks(c, body)
     case _ -> ()
   }
-  finishBody(c, body)
+  match plock {
+    case Some(l) -> finishLockedBody(c, fn, body, l)
+    case None -> finishBody(c, body)
+  }
   if c.failures.count > 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = c.failures[0]))
   }
@@ -10617,6 +10635,88 @@ func lowerTirFunctionInner(
     c.env.closures.add(r.className, r)
   }
   Ok(value = TirBody(insns = c.insns, locals = c.locals))
+}
+
+/// The end of the body of a protected member (`ProtLock`): the lock is taken, the body runs in a `try` (a `return` stashes its value and
+/// leaves to the epilogue, as in any protected region) with the member's own `when:` barrier waited on after the entry checks, and the
+/// `finally` wakes the waiters of the type's barriers and releases the lock on every way out, an exception included.
+func finishLockedBody(c: in LCtx, fn: in TFnDecl, body: in TExpr, plock: in ProtLock): Unit {
+  val after = freshLabel(c)
+  c.epilogue[0] = after
+  emit(c, MLdarg(slot = 0))
+  emit(c, MCall(methodToken = plock.enterTok))
+  val tryStart = freshLabel(c)
+  val finStart = freshLabel(c)
+  val finEnd = freshLabel(c)
+  emit(c, MLabel(id = tryStart))
+  c.tryDepth[0] = c.tryDepth[0] + 1
+  match body.kind {
+    case XBlock(stmts, tail) -> {
+      var i = 0
+      while i < fn.entryChecks and i < stmts.count and c.failures.count == 0 {
+        lowerStmt(c, stmts[i])
+        i = i + 1
+      }
+      emitBarrierWait(c, fn, plock)
+      lowerBlockFrom(c, stmts, i, tail)
+    }
+    case _ -> {
+      emitBarrierWait(c, fn, plock)
+      lowerExpr(c, body)
+    }
+  }
+  if hasValue(body.ty) {
+    requireSameTyOrLiteral(c, body, c.retTirTy, "a result")
+  }
+  if c.failures.count > 0 {
+    return
+  }
+  if not isDead(c) {
+    if c.retTy != MVoid {
+      if c.retSlot[0] < 0 {
+        c.retSlot[0] = newLocal(c, c.retTy)
+      }
+      emit(c, MStloc(slot = c.retSlot[0]))
+    }
+    emit(c, MLeave(label = after))
+  }
+  c.tryDepth[0] = c.tryDepth[0] - 1
+  emit(c, MLabel(id = finStart))
+  if plock.notify {
+    emit(c, MLdarg(slot = 0))
+    emit(c, MCall(methodToken = plock.pulseAllTok))
+  }
+  emit(c, MLdarg(slot = 0))
+  emit(c, MCall(methodToken = plock.exitTok))
+  emit(c, MEndfinally)
+  emit(c, MLabel(id = finEnd))
+  emit(c, MEHClause(flags = 2, tryStart = tryStart, tryEnd = finStart, handlerStart = finStart, handlerEnd = finEnd, catchToken = 0))
+  c.dead[0] = false
+  emit(c, MLabel(id = after))
+  if c.retSlot[0] >= 0 {
+    emit(c, MLdloc(slot = c.retSlot[0]))
+  }
+  emitRet(c)
+}
+
+/// `while not (barrier) { Monitor.Wait(this) }`: waiting releases the lock and blocks until a member's exit wakes the waiters.
+func emitBarrierWait(c: in LCtx, fn: in TFnDecl, plock: in ProtLock): Unit {
+  match fn.barrier {
+    case None -> ()
+    case Some(b) -> {
+      val head = freshLabel(c)
+      val done = freshLabel(c)
+      emitBackLabel(c, head)
+      c.targets.add(head, true)
+      lowerExpr(c, b)
+      emit(c, MBrTrue(label = done))
+      emit(c, MLdarg(slot = 0))
+      emit(c, MCall(methodToken = plock.waitTok))
+      emit(c, MPop)
+      emit(c, MBr(label = head))
+      emit(c, MLabel(id = done))
+    }
+  }
 }
 
 /// The entry checks of the inline range parameters of the function, in declaration order and before the body, as the AST lowering's contract elaborator
@@ -11462,6 +11562,44 @@ pub func tirTryMethod(
   tryMethodWith(unit, env, owner, declName, sig, false)
 }
 
+/// The seam for a member (`entry` or `func`) of the protected type `owner`: `declName` lowered from the unit's TIR as an instance method that
+/// holds the type's lock (`ProtLock`), with the signature the AST lowering gave it (without the receiver), or `None` (counted with its reason).
+pub func tirTryProtectedMember(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  sig: in TirSig,
+  plock: in ProtLock,
+): Option[TirBody] {
+  val label = owner + "." + declName
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirMethodKey(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 0 {
+    return fallbackOf(unit, label, "no TIR body")
+  }
+  if found.count > 1 {
+    return fallbackOf(unit, label, "an overloaded method")
+  }
+  match lowerTirFunctionLocked(env, found[0], sig, true, Some(value = plock)) {
+    case Err(fb) -> fallbackOf(unit, label, fb.reason)
+    case Ok(body) -> {
+      unit.census.lowered.add(label)
+      Some(value = body)
+    }
+  }
+}
+
 /// The seam for the members of an `impl` block of the non-generic type `owner` (D970): as `tirTryMethod`, for the member
 /// `declName` of an impl.
 pub func tirTryImplMethod(
@@ -11511,6 +11649,11 @@ func tryMethodWith(
   }
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
+  }
+  // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package interface of
+  // another package) and marks a member whose clauses it could not read; the AST lowering keeps those.
+  if isImpl and not found[0].inheritsKnown {
+    return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
   match lowerTirFunctionAs(env, found[0], sig, true) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
