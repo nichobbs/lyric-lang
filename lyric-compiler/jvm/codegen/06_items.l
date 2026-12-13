@@ -1635,7 +1635,7 @@ func tirFirstFunc(
     }
     case None -> ()
   }
-  val d = astFuncDescriptor(decl, pkgName, externTypes, aliasTargets)
+  val d = astFuncDescriptor(decl, pkgName, originScopedExternTypes(decl, pkgName, externTypes), aliasTargets)
   TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, d.name, d.params, d.ret)
 }
 
