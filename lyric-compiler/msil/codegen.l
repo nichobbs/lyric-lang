@@ -47865,7 +47865,71 @@ func withLambdaOwnerMsil(item: in Item, owner: in String): Item {
 func lambdaOwnerOfItemMsil(item: in Item): String {
   match item.kind {
     case IFunc(fd) -> fd.name + "/" + toString(fd.params.count)
+    case IImpl(_) -> itemOwnerKeyMsil(item)
+    case IRecord(_) -> itemOwnerKeyMsil(item)
+    case IExposedRec(_) -> itemOwnerKeyMsil(item)
+    case IProtected(_) -> itemOwnerKeyMsil(item)
     case _ -> ""
+  }
+}
+
+/// How many of the members of an item have a body the typed IR lowers one by one (the seams count each in the census).
+func recordMethodCountMsil(decl: in RecordDecl): Int {
+  var n = 0
+  for m in decl.members {
+    match m {
+      case RMFunc(fn) -> if isSome(fn.body) {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  n
+}
+
+func implBodyCountMsil(decl: in ImplDecl): Int {
+  var n = 0
+  for m in decl.members {
+    match m {
+      case IMplFunc(fn) -> if isSome(fn.body) {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  n
+}
+
+func protectedBodyCountMsil(decl: in ProtectedTypeDecl): Int {
+  var n = 0
+  for m in lockedProtectedMembers(decl.members) {
+    match m {
+      case PMEntry(_) -> {
+        n = n + 1
+      }
+      case _ -> ()
+    }
+  }
+  n
+}
+
+/// The owner key of the lambdas lifted out of the members of the item `item` (an `impl`, a record or a protected type): its position,
+/// since an item has many members and a lambda is lifted out of the item as a whole.  The key is recorded as taken (`tirTakenOwners`) when
+/// the typed IR lowered every member of the item that has a body (`markItemOwnerTakenMsil`), so the lifted lambda bodies are dead with it.
+func itemOwnerKeyMsil(item: in Item): String {
+  "@" + toString(item.span.startPos.fileId) + ":" + toString(item.span.startPos.offset)
+}
+
+/// Records the item's lambdas as dead when the package skips AST mono and the typed IR lowered all of its `bodies` members since `tirMark`.
+func markItemOwnerTakenMsil(cctx: in CodegenCtx, pkgName: in String, item: in Item, tirMark: in Int, bodies: in Int): Unit {
+  if cctx.deadAstBodies.count == 0 or bodies == 0 {
+    return
+  }
+  if tirLoweredCountMsil(cctx, pkgName) - tirMark == bodies {
+    val key = pkgName + "." + itemOwnerKeyMsil(item)
+    if not cctx.tirTakenOwners.containsKey(key) {
+      cctx.tirTakenOwners.add(key, true)
+    }
   }
 }
 
@@ -50995,6 +51059,7 @@ pub func collectImplEntriesMsil(
         // This pre-pass runs ahead of the main per-item loop, so lower this
         // impl's lambdas at the indices the lift gave them (#7693).
         alignLambdaTickerMsil(cctx, lambdaBases, i)
+        val implTirMark = tirLoweredCountMsil(cctx, pkgName)
         val targetName = implTargetNameMsil(decl, pkgName)
         val targetGenerics = implTargetGenericsMsil(decl)
         val ifaceName = implIfaceNameMsil(cctx, decl, pkgName)
@@ -51068,6 +51133,7 @@ pub func collectImplEntriesMsil(
             }
           }
         }
+        markItemOwnerTakenMsil(cctx, pkgName, file.items[i], implTirMark, implBodyCountMsil(decl))
         cctx.implEntries.add(
           ImplEntryMsil(
             targetTypeName = targetName,
@@ -52082,13 +52148,17 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
     alignLambdaTickerMsil(cctx, lambdaBases, i)
     match item.kind {
       case IRecord(decl) -> {
+        val tirMark = tirLoweredCountMsil(cctx, pkgName)
         val baseRec = opaqueRecordFieldFlagsMsil(cctx, lowerRecordMsil(cctx, decl, pkgName))
+        markItemOwnerTakenMsil(cctx, pkgName, item, tirMark, recordMethodCountMsil(decl))
         val rec0 = injectImplMethodsIntoRecord(cctx, baseRec, pkgName + "." + decl.name)
         val rec = appendDeriveOverridesMsil(cctx, rec0, pkgName + "." + decl.name, decl, item.annotations)
         items.add(MPRecord(rec = rec))
       }
       case IExposedRec(decl) -> {
+        val tirMark = tirLoweredCountMsil(cctx, pkgName)
         val baseRec = lowerRecordMsil(cctx, decl, pkgName)
+        markItemOwnerTakenMsil(cctx, pkgName, item, tirMark, recordMethodCountMsil(decl))
         val rec0 = injectImplMethodsIntoRecord(cctx, baseRec, pkgName + "." + decl.name)
         val rec = appendDeriveOverridesMsil(cctx, rec0, pkgName + "." + decl.name, decl, item.annotations)
         items.add(MPRecord(rec = rec))
@@ -52438,7 +52508,9 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
       }
       case IProtected(decl) -> {
         // Band-2 #855: protected type — Monitor-based locking.
+        val tirMark = tirLoweredCountMsil(cctx, pkgName)
         lowerProtectedMsil(cctx, decl, pkgName, items, fns)
+        markItemOwnerTakenMsil(cctx, pkgName, item, tirMark, protectedBodyCountMsil(decl))
       }
       case IWire(decl) -> {
         // Band-2 #855 / #5021: wire block — bootstrap + accessor ABI on the
