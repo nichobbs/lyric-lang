@@ -19,6 +19,8 @@ The coordinator's check (A) for adopting `pipeSkipsAstMono`: "no AST body may be
 
 Two more negative cases were limits of the AST lowering's erased `slice[T]`, not of the language, and are positive now. `String.new(chosen)` with a `slice[Char]` was refused as an ambiguous overload (`String(char[])` against `String(byte[])`) because the AST lowering's slice carries no element type; the typed IR has it, selects `String(char[])` and the program prints `hi`. `Arrays.asList(Arrays.copyOf(src, 5))` with a `slice[Int]` was refused because the AST lowering passed the `int[]` result where `Object[]` is taken; the typed IR boxes it into an `Object[]` and the program prints `size=5`. `scripts/ci/steps/ambiguous-primitive-array-overload-fails-loud-on-jvm-native-.sh` and `scripts/ci/steps/genuine-primitive-array-argument-rejected-for-an-object-only.sh` now require the build and that output.
 
+The boxing of a primitive-array result into the `Object[]` an `Object[]`-only overload takes is the Lyric semantics of `slice[Int]` (a slice is a sequence of its elements, so `Arrays.asList(grown)` has five elements, not Java's one-element `List<int[]>`). The AST lowering, which the build still uses for a function the typed IR does not take, keeps refusing the two shapes; the strict census (J0010) is what makes a function stay on that path visible.
+
 ## Verification
 
 All 160 fixtures of `scripts/ci/jvm-via-tir/` build with the switch except those two, and build with the same census as before without it; the stdout of each fixture is that of the AST path's build (only a panic's stack trace lines differ by one, as before).

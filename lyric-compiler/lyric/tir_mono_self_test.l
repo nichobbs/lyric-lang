@@ -72,13 +72,7 @@ func monoOfRetypedGeneric(src: in String): Mono {
     }
   }
   val broken = PackageBuild(
-    pkg = TPackage(
-      name = pb.pkg.name,
-      symbols = pb.pkg.symbols,
-      funcs = fns,
-      impls = pb.pkg.impls,
-      vals = pb.pkg.vals
-    ),
+    pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = pb.pkg.vals),
     failed = pb.failed,
     total = pb.total,
     built = pb.built,
@@ -450,7 +444,10 @@ test "an instance whose substituted body is ill formed is M0007 at the call that
   for d in pipeMonoDiagnostics(m.r) {
     if d.code == "M0007" {
       seen = true
-      assertTrue(Str.contains(d.message, "cannot specialise 'App::keep[Bool]"), "names the instance: " + d.message)
+      assertTrue(
+        Str.contains(d.message, "cannot specialise 'App::keep[Bool]"),
+        "names the instance: " + d.message
+      )
       assertTrue(
         Str.contains(d.message, "with its type arguments substituted the body does not type-check ("),
         "gives the reason: " + d.message
