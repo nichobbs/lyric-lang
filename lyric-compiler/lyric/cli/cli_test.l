@@ -2521,16 +2521,25 @@ func cmdTestManifest(
     val result = match linkedResult {
       case Some(r) -> r
       case None -> {
+        // The library packages in manifest order, the entry's package after them (or in place of the one it
+        // merges into): a package is built after the packages it imports, whose interfaces carry the defaults
+        // a call that leaves an argument out takes (D482, #10013).
+        val ordered: List[Emitter.ProjectPackage] = newList()
         var si = 0
         while si < libPkgs.count {
-          if si != mergeIdx {
-            allPkgs.add(libPkgs[si])
+          if si == mergeIdx {
+            ordered.add(allPkgs[0])
+          } else {
+            ordered.add(libPkgs[si])
           }
           si += 1
         }
+        if mergeIdx < 0 {
+          ordered.add(allPkgs[0])
+        }
         if targetNative {
           Emitter.emitNativeProject(
-            allPkgs,
+            ordered,
             outPath,
             "",
             nativeOpt,
@@ -2543,7 +2552,7 @@ func cmdTestManifest(
             depPackageFeatures
           )
         } else {
-          Emitter.emitProject(testBuildRequest(buildSettings, allPkgs, asmStem, outPath, restoredDlls, depTemplatePkgsList))
+          Emitter.emitProject(testBuildRequest(buildSettings, ordered, asmStem, outPath, restoredDlls, depTemplatePkgsList))
         }
       }
     }
