@@ -3020,7 +3020,7 @@ func tirFirstProtectedMember(
   }
   val realParams = stripLeadingSelfParam(params)
   val paramTypes = holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
-  match TirLower.tirTryMethod(tir[0], env, owner, name, name, paramTypes, retTy, false) {
+  match TirLower.tirTryProtectedMember(tir[0], env, owner, name, paramTypes, retTy) {
     case Some(f) -> Some(
       value = LFunc(flags = 0x0021, name = f.name, params = f.params, ret = f.ret, insns = f.insns, maxStack = f.maxStack, maxLocals = f.maxLocals)
     )

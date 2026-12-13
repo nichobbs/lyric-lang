@@ -685,6 +685,7 @@ check_skip_fixture envoverlay "1 of 1" 'set\n7070\nlocalhost\n'
 check_skip_fixture protectedgenericcall "10 of 10" '5\n2\n9\n3\nb\n'
 check_skip_fixture generatorgeneric "4 of 4" '46\n105\n15\n'
 check_skip_fixture unitinstance "5 of 5" 'some\n3\n'
+check_skip_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
 check_skip_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.

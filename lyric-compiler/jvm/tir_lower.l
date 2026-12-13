@@ -2013,6 +2013,8 @@ record Fin {
   body: Option[TExpr]
   execSlot: Int
   iterSlot: Int
+  /// A protected member's region: the finalizer wakes the waiters of the receiver's `when:` barriers (`this.notifyAll()`).
+  notifyThis: Bool = false
   cur: List[String]
   segStarts: List[String]
   segEnds: List[String]
@@ -11311,6 +11313,18 @@ func beginFin(c: in LCtx, body: in TExpr): Unit {
   openFin(c, Some(value = body), -1, -1)
 }
 
+/// A region that wakes the waiters of the receiver's barriers when it ends, on every way out: the body of a member of a protected type
+/// that has a `when:` barrier (the AST lowering's `defer { __lyric_protected_notify() }`).
+func beginNotifyFin(c: in LCtx): Unit {
+  openFin(c, None, -1, -1)
+  val i = c.fins.count - 1
+  val f = c.fins[i]
+  c.fins.removeAt(i)
+  c.fins.add(
+    Fin(body = None, execSlot = -1, iterSlot = -1, notifyThis = true, cur = f.cur, segStarts = f.segStarts, segEnds = f.segEnds)
+  )
+}
+
 /// A region that closes the generator iterator in `iterSlot` when it ends: the `for` over a generator's exits all run it.
 func beginIterFin(c: in LCtx, iterSlot: in Int): Unit {
   openFin(c, None, -1, iterSlot)
@@ -11344,7 +11358,10 @@ func emitFinBody(c: in LCtx, f: in Fin, exceptional: in Bool): Unit {
       lowerExpr(c, b)
       popValue(c, b.ty)
     }
-    case None -> if f.iterSlot >= 0 {
+    case None -> if f.notifyThis {
+      emit(c, LAload(slot = 0))
+      emit(c, LInvokevirtual(owner = "java/lang/Object", name = "notifyAll", params = newList(), ret = JVoid))
+    } else if f.iterSlot >= 0 {
       // `close()` the iterator when it is `AutoCloseable`: a Lyric generator's `<G>$Iter` unwinds a producer suspended at a `yield`,
       // running its pending `finally` and `defer` blocks (D142, D143).
       val noClose = freshLabel(c)
@@ -11962,6 +11979,57 @@ func hasBarrier(fn: in TFnDecl): Bool {
   }
 }
 
+/// The body of a function; of a member of a protected type (`prot`), the entry checks, then the member's own `when:` barrier waited on
+/// (docs/08 section 8.2: `requires:` first, then the barrier), then the rest, in a region that wakes the waiters on every way out when
+/// the type has a barrier.  The method is `synchronized`, so the wait releases the instance's monitor.
+func lowerMemberBody(c: in LCtx, fn: in TFnDecl, body: in TExpr, prot: in Option[Bool]): Unit {
+  match prot {
+    case None -> lowerExpr(c, body)
+    case Some(notify) -> {
+      if notify {
+        beginNotifyFin(c)
+      }
+      match body.kind {
+        case XBlock(stmts, tail) -> {
+          var i = 0
+          while i < fn.entryChecks and i < stmts.count and c.failures.count == 0 {
+            lowerStmt(c, stmts[i])
+            i = i + 1
+          }
+          emitBarrierWait(c, fn)
+          lowerBlockFrom(c, body.ty, stmts, i, tail)
+        }
+        case _ -> {
+          emitBarrierWait(c, fn)
+          lowerExpr(c, body)
+        }
+      }
+      if notify {
+        val value = if hasValue(body.ty) { jvmTyOf(c.env, body.ty) } else { None }
+        endFin(c, value)
+      }
+    }
+  }
+}
+
+/// `while not (barrier) { this.wait() }`: waiting releases the monitor and blocks until a member's exit wakes the waiters.
+func emitBarrierWait(c: in LCtx, fn: in TFnDecl): Unit {
+  match fn.barrier {
+    case None -> ()
+    case Some(b) -> {
+      val head = freshLabel(c)
+      val done = freshLabel(c)
+      emit(c, LLabel(name = head))
+      lowerExpr(c, b)
+      emit(c, LIfne(label = done))
+      emit(c, LAload(slot = 0))
+      emit(c, LInvokevirtual(owner = "java/lang/Object", name = "wait", params = newList(), ret = JVoid))
+      jumpTo(c, head)
+      emit(c, LLabel(name = done))
+    }
+  }
+}
+
 /// Lowers one function.  The `LFunc` has the AST lowering's shape: public static, the declared parameter and result
 /// types, `maxStack` 16 and `maxLocals` the slots used.
 pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String): Result[LFunc, TirFallback] {
@@ -11973,9 +12041,11 @@ pub func lowerTirFunction(env: in TirLowerEnv, fn: in TFnDecl, name: in String):
 pub func lowerTirFunctionAs(
   env: in TirLowerEnv, fn: in TFnDecl, name: in String, isMethod: in Bool
 ): Result[LFunc, TirFallback] {
-  lowerTirFunctionWith(env, fn, name, isMethod, newList(), None)
+  lowerTirFunctionWith(env, fn, name, isMethod, newList(), None, None)
 }
 
+/// `prot` is `Some(notify)` for a member of a protected type, whose `when:` barrier is waited on after the entry checks and whose exits wake
+/// the waiters of the type's barriers when `notify`; the caller makes the method `synchronized`.
 /// `lowerTirFunctionAs` for a function the AST lowering also knows the descriptor of (`astParams`: the non-receiver parameters,
 /// `astRet`): a parameter the AST erased to `Object` where the TIR has a class (the `Self` of an interface method, D1221) is declared
 /// `Object` and narrowed with a `checkcast` on entry, and a class result the AST erased to `Object` is declared `Object`, so the method
@@ -11987,6 +12057,7 @@ pub func lowerTirFunctionWith(
   isMethod: in Bool,
   astParams: in List[JvmType],
   astRet: in Option[JvmType],
+  prot: in Option[Bool],
 ): Result[LFunc, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
@@ -11996,7 +12067,7 @@ pub func lowerTirFunctionWith(
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }
   val hasClauses = fn.preconds.count > 0 or fn.postconds.count > 0 or fn.invariants.count > 0
-  if hasBarrier(fn) or (hasClauses and not env.contractsElaborated) {
+  if (hasBarrier(fn) and not isSome(prot)) or (hasClauses and not env.contractsElaborated) {
     return Err(error = TirFallback(sym = fn.sym, reason = "a function with contracts"))
   }
   val retTy = match jvmTyOf(env, fn.ret) {
@@ -12176,7 +12247,7 @@ pub func lowerTirFunctionWith(
       case _ -> ()
     }
   }
-  lowerExpr(c, body)
+  lowerMemberBody(c, fn, body, prot)
   if hasValue(body.ty) {
     requireSameTy(c, body.ty, fn.ret, "a result")
   }
@@ -12658,6 +12729,47 @@ pub func tirTryMethod(
   astRet: in JvmType,
   isImpl: in Bool,
 ): Option[LFunc] {
+  tryMethodWith(unit, env, owner, declName, astName, astParams, astRet, isImpl, None)
+}
+
+/// The seam for a member (`entry` or `func`) of the protected type `owner`: as `tirTryMethod`, with the member's `when:` barrier waited on and
+/// the waiters woken on its exits when the type has a barrier.  The caller makes the method `synchronized`.
+pub func tirTryProtectedMember(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+): Option[LFunc] {
+  var notify = false
+  for f in unit.pkg.funcs {
+    if hasBarrier(f) {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirMethodKey(key) {
+          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and not n.isImpl {
+            notify = true
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  tryMethodWith(unit, env, owner, declName, declName, astParams, astRet, false, Some(value = notify))
+}
+
+func tryMethodWith(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+  isImpl: in Bool,
+  prot: in Option[Bool],
+): Option[LFunc] {
   val label = owner + "." + declName
   if skippedByEnv(env.pkg, label) {
     return fallbackOf(unit, label, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
@@ -12694,7 +12806,7 @@ pub func tirTryMethod(
   if isImpl and not chosen[0].inheritsKnown {
     return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
-  match lowerTirFunctionWith(env, chosen[0], astName, true, astParams, Some(value = astRet)) {
+  match lowerTirFunctionWith(env, chosen[0], astName, true, astParams, Some(value = astRet), prot) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
