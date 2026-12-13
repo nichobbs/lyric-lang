@@ -654,6 +654,7 @@ pub func elaborateFnWith(
     )
     pi = pi + 1
   }
+  val entryCheckCount = stmts.count
   val messages: List[String] = newList()
   var mi = 0
   while mi < userPost.count {
@@ -741,7 +742,8 @@ pub func elaborateFnWith(
     annotated = d.annotated,
     invariants = d.invariants,
     invariantTexts = d.invariantTexts,
-    requiresPublic = d.requiresPublic
+    requiresPublic = d.requiresPublic,
+    entryChecks = entryCheckCount
   )
 }
 
