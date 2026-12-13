@@ -48,6 +48,31 @@ check_fixture() {
   echo "$name: outputs identical and as specified"
 }
 
+# check_tir_only <name> <expected census line> <expected output (printf format)>
+# For a program only the TIR lowering can compile: the AST build fails, the via-TIR build lowers every function and prints what the program
+# is specified to print.
+check_tir_only() {
+  local name="$1" census="$2" expected="$3"
+  local src="scripts/ci/jvm-via-tir/$name.l"
+  if "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null 2>&1; then
+    echo "::error::$name: the AST build was expected to fail"
+    exit 1
+  fi
+  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
+  cat "$work/$name.census.txt"
+  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built from TIR only, output as specified"
+}
+
 # check_fallbacks <name> <expected output (printf format)> <fallback reason fragment>...
 # Like check_fixture for a program with functions that must stay on the AST path: the output is the AST path's and the
 # census names each fragment as the reason of a fallback.
@@ -92,6 +117,8 @@ check_fixture control "6 of 6" '5\n-1\nfine\ncaught\n23\nfine\nboom 7\n4\n9\n'
 check_fixture numeric "10 of 10" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446744073709551615\ntrue\n4000000000\n-2147483648\n-9223372036854775808\n'
 # `async func` and `await` as the synchronous methods the JVM has (D942).
 check_fixture asyncs "6 of 6" '42\nhello ann!\n48\n'
+# An async function bound to a local and awaited through it, with parameters, a `Unit` result, an implicit await and a generic instance (D1410, #10034).
+check_tir_only async_func_values "8 of 8" '8\n12\n7\na\nunit value\n'
 # Enums (D944).
 check_fixture enums "5 of 5" '10\n20\n10\ntrue\nfalse\nfalse\ntrue\n'
 # Record-body methods (D945): instance methods with `this` in slot 0, calls through `invokevirtual`, a method that mutates a `var` field.
