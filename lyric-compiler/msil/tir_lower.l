@@ -3772,6 +3772,11 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     }
     return
   }
+  // A slice's `.toArray()` is the identity (docs/01 section 2.7), as on the JVM.
+  if name == "slice.toArray" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    return
+  }
   // `List[T].toArray()` of a scalar or `String` element is a fresh `T[]` (`List.ToArray`), the slice the AST lowering makes.
   if name == "List.toArray" and vals.count == 1 {
     match listElemTy(c.env, vals[0].ty) {

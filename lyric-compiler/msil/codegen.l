@@ -12777,7 +12777,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                     // "backstop" diagnostic loses assertable specificity and
                     // its real span without this, unlike the sibling T0119
                     // extern-member-access refusal and the JVM's J007.
-                    panic(
+                    return deadBodyOrPanicMsil(
+                      cctx,
+                      recv.span,
+                      "T0121",
                       "error[T0121] " + toString(recv.span.startPos.line) + ":" + toString(recv.span.startPos.column) + ": member '" +
                         memberName +
                         "' (in " +
