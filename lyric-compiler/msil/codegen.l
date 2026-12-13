@@ -44678,7 +44678,7 @@ func lowerProtectedMsil(
           locals = entryFctx.locals
         )
         val viaTirEntry = tirTryProtectedMemberMsil(cctx, pkgName, typeFqn, ed.name, astEntry, plock)
-        dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "." + ed.name, diagMark, tirMark)
+        dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "." + ed.name, edParams.count, diagMark, tirMark)
         recMethods.add(viaTirEntry)
       }
       case PMFunc(fn) -> {
