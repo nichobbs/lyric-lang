@@ -1238,7 +1238,11 @@ pub func tirAstTypeKey(
           val head = match Str.indexOf(key, "[") { case Some(b) -> Str.substring(key, 0, b); case None -> key }
           val bare0 = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, i + 2); case None -> head }
           val tpkg = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, 0, i); case None -> "" }
-          val bare = if home.length > 0 and tpkg.length > 0 and tpkg != home { Str.replace(tpkg, ".", "_") + "_" + bare0 } else { bare0 }
+          val bare = if home.length > 0 and tpkg.length > 0 and tpkg != home {
+            Str.replace(tpkg, ".", "_") + "_" + bare0
+          } else {
+            bare0
+          }
           match mapGet(byInst, sym.id) {
             case None -> Some(value = bare)
             case Some(ii) -> {
@@ -1968,12 +1972,15 @@ func listTypeOfElem(env: in TirLowerEnv, el: in Ty): Option[NType] {
   }
 }
 
+/// The built-in `Task[ret]`, what a call of an async function is before it is awaited.
+func asyncTaskTy(ret: in Ty): Ty = TNamed(sym = SymbolId(id = -1), args = singleTy(ret))
+
 /// The closure type of a function type: every parameter is an `in` parameter of a concrete
-/// type and the function is not async.  A closure type the code generator has not registered
+/// type.  An async function value's closure returns the callee's task (`Task[ret]`), unawaited (D1403).  A closure type the code generator has not registered
 /// is recorded in `env.needFuncs` (once) and reads as unsupported for this attempt.
 func funcType(env: in TirLowerEnv, t: in Ty): Option[NType] {
-  val ps = match t { case TFunc(ps, _, asy) -> if asy { return None } else { ps }; case _ -> return None }
-  val ret = match t { case TFunc(_, r, _) -> r; case _ -> return None }
+  val ps = match t { case TFunc(ps, _, _) -> ps; case _ -> return None }
+  val ret = match t { case TFunc(_, r, asy) -> if asy { asyncTaskTy(r) } else { r }; case _ -> return None }
   val ptys: List[NType] = newList()
   for p in ps {
     match p.mode {
@@ -2890,15 +2897,11 @@ func lowerExpr(c: in LCtx, e: in TExpr): Val {
 /// gives the AST path (`{ p0, p1 -> f(p0, p1) }`).
 func lowerFnValue(c: in LCtx, e: in TExpr, sym: in SymbolId): Val {
   val ps = match e.ty {
-    case TFunc(params, _, isAsync) -> {
-      if isAsync {
-        return unsupported(c, "an async function used as a value")
-      }
-      params
-    }
+    case TFunc(params, _, _) -> params
     case _ -> return unsupported(c, "a function value of type " + renderTy(e.ty))
   }
   val ret = match e.ty { case TFunc(_, r, _) -> r; case _ -> e.ty }
+  val isAsyncFn = match e.ty { case TFunc(_, _, a) -> a; case _ -> false }
   val decls: List[LocalDecl] = newList()
   val args: List[TArg] = newList()
   var i = 0
@@ -2913,7 +2916,13 @@ func lowerFnValue(c: in LCtx, e: in TExpr, sym: in SymbolId): Val {
     i = i + 1
   }
   val callee = Direct(sym = sym, typeArgs = newList())
-  val body = TExpr(id = e.id, ty = ret, span = e.span, kind = XCall(callee = callee, args = args))
+  val call = TExpr(id = e.id, ty = ret, span = e.span, kind = XCall(callee = callee, args = args))
+  // An async function's closure returns the task its call makes, as a spawn keeps it (D1403).
+  val body = if isAsyncFn {
+    TExpr(id = e.id, ty = asyncTaskTy(ret), span = e.span, kind = XSpawn(inner = call))
+  } else {
+    call
+  }
   val noCaps: List[Capture] = newList()
   lowerLambda(c, e, decls, noCaps, body)
 }
@@ -4090,9 +4099,19 @@ func lowerIndirect(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List[TAr
       okSig = false
     }
   }
-  val rt = match tyToN(c.env, e.ty) {
+  val rt0 = match tyToN(c.env, e.ty) {
     case Some(r) -> r
     case None -> return unsupported(c, "a call returning " + renderTyIn(c.env, e.ty))
+  }
+  // A call through an async function value: the closure returns the task, awaited here as a direct async call is (D1403).
+  val isAsyncValue = match fnValue.ty { case TFunc(_, _, a) -> a; case _ -> false }
+  val rt = if isAsyncValue {
+    match tyToN(c.env, asyncTaskTy(e.ty)) {
+      case Some(t) -> t
+      case None -> return unsupported(c, "a task of " + renderTyIn(c.env, e.ty))
+    }
+  } else {
+    rt0
   }
   if not okSig {
     return unsupported(c, "a call through " + renderTy(fnValue.ty))
@@ -4122,7 +4141,11 @@ func lowerIndirect(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List[TAr
     }
     i = i + 1
   }
-  emitClosureCall(c, clos, structTy, sigTys, rt, callArgs)
+  val called = emitClosureCall(c, clos, structTy, sigTys, rt, callArgs)
+  if isAsyncValue {
+    return unwrapTask(c, borrow(c, called), rt0)
+  }
+  called
 }
 
 /// Call the closure `clos` (whose struct type is `structTy`) with `callArgs`, the environment pointer first.
@@ -4170,9 +4193,7 @@ func isPreconditionAssert(s: in TStmt): Bool {
     case XCall(callee, args) -> {
       match callee {
         case Intrinsic(op) -> match op {
-          case IoBuiltin(nm) -> if nm != "assert" or args.count != 2 {
-            return false
-          }
+          case IoBuiltin(nm) -> if nm != "assert" or args.count != 2 { return false }
           case _ -> return false
         }
         case _ -> return false
@@ -4431,7 +4452,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     case None -> return unsupported(c, "a lambda of type " + renderTy(e.ty))
   }
   val retTy = match e.ty {
-    case TFunc(_, r, _) -> match tyToN(c.env, r) {
+    case TFunc(_, r, isAsync) -> match tyToN(c.env, if isAsync { asyncTaskTy(r) } else { r }) {
       case Some(t) -> t
       case None -> return unsupported(c, "a lambda of type " + renderTy(e.ty))
     }
@@ -7897,10 +7918,7 @@ func unboxSelfResult(c: in LCtx, t: in Ty, d: in NValue): Val {
 /// A by-value record copied into a fresh `__box<R>` (`boxTy`, the pointer to it) the caller owns one reference to
 /// (#8010), as an upcast to an interface does.  None when `boxTy` is not a pointer to the box struct.
 func byValueHeldBox(c: in LCtx, v: in Val, boxTy: in NType): Option[Val] {
-  val boxSt = match boxTy {
-    case NPtr(pointee) -> pointee
-    case _ -> return None
-  }
+  val boxSt = match boxTy { case NPtr(pointee) -> pointee; case _ -> return None }
   val held = allocObject(c, boxTy, boxSt, "")
   val payload = tmp(c)
   val gi: List[NArg] = newList()
