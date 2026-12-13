@@ -86,7 +86,8 @@ for t in \
   lyric-compiler/lyric/llvm_config_self_test.l \
   lyric-compiler/lyric/llvm_self_test_self_iface.l \
   lyric-compiler/lyric/llvm_self_test_impl_direct.l \
-  lyric-compiler/lyric/default_method_cross_package_native_self_test.l ; do
+  lyric-compiler/lyric/default_method_cross_package_native_self_test.l \
+  lyric-compiler/lyric/default_arg_cross_package_native_self_test.l ; do
   echo "=== $t ==="
   LYRIC_LOAD_COMPILER=1 "$lyric_bin" test "$t"
 done
@@ -259,6 +260,8 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/gpu-examples-e2e.sh
 command -v cmake >/dev/null || bash scripts/ci/install-tool.sh apt cmake
 bash scripts/ci/install-tool.sh apt libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev \
   libxrender-dev libxtst-dev xvfb x11-apps imagemagick xdotool
+# #10013, D1400: `lyric test` builds a project's packages in dependency order, on native too.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/test-package-order-e2e.sh native
 sdl3_prefix="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sdl3"
 bash scripts/ci/build-sdl3.sh --x11 "$sdl3_prefix"
 LYRIC_BIN="$lyric_bin" SDL3_PREFIX="$sdl3_prefix" bash scripts/ci/window-examples-e2e.sh
