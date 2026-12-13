@@ -77,7 +77,12 @@ func compileAndRunProject(packages: in List[NativeSourcePackage]): RunOutcome {
   }
   val noArgs: List[String] = newList()
   match Process.runCapture(stem, noArgs, 60000) {
-    case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr, timedOut = res.timedOut)
+    case Ok(res) -> RunOutcome(
+      exitCode = nativeExitStatus(res.exitCode),
+      stdout = res.stdout,
+      stderr = res.stderr,
+      timedOut = res.timedOut
+    )
     case Err(e) -> panic("binary could not be started: " + e)
   }
 }
@@ -105,7 +110,14 @@ func compileAndRunProjectWithFeatures(
   }
   val noArgs: List[String] = newList()
   match Process.runCapture(stem, noArgs, 60000) {
-    case Ok(res) -> Some(value = RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr, timedOut = res.timedOut))
+    case Ok(res) -> Some(
+      value = RunOutcome(
+        exitCode = nativeExitStatus(res.exitCode),
+        stdout = res.stdout,
+        stderr = res.stderr,
+        timedOut = res.timedOut
+      )
+    )
     case Err(e) -> panic("binary could not be started: " + e)
   }
 }
@@ -1513,8 +1525,7 @@ test "a protected entry checks requires: before it waits on its when: barrier (A
     NativeSourcePackage(
       name = "Req.App",
       sources = [
-        "package Req.App\n" + "import Std.Core\n" + "protected type Box {\n" +
-          "  var n: Int = 0\n" +
+        "package Req.App\n" + "import Std.Core\n" + "protected type Box {\n" + "  var n: Int = 0\n" +
           "  entry take(): Int\n    requires: n > 0\n    when: n > 0\n  {\n    n = n - 1\n    n\n  }\n" +
           "}\n" +
           "func main(): Int {\n" +
@@ -1526,7 +1537,10 @@ test "a protected entry checks requires: before it waits on its when: barrier (A
   )
   val outcome = compileAndRunProject(pkgs)
   assertTrue(not outcome.timedOut, "the entry did not wait on its barrier before checking requires:")
-  assertTrue(Str.contains(outcome.stderr, "PreconditionViolated"), "the violated requires: is reported: " + outcome.stderr)
+  assertTrue(
+    Str.contains(outcome.stderr, "PreconditionViolated"),
+    "the violated requires: is reported: " + outcome.stderr
+  )
 }
 
 test "a protected entry whose requires: holds still waits for its barrier, and old() sees the state after the wait (ASan, #10009)" {
@@ -1562,7 +1576,11 @@ test "a protected entry whose requires: holds still waits for its barrier, and o
   )
   val outcome = compileAndRunProject(pkgs)
   assertTrue(not outcome.timedOut, "the entry woke once another entry opened its barrier")
-  assertEqualInt(outcome.exitCode, (11 * 100 + 11) % 256, "pass ran after open(): bump's 10 plus the pass, ensures held against the post-wait old()")
+  assertEqualInt(
+    outcome.exitCode,
+    (11 * 100 + 11) % 256,
+    "pass ran after open(): bump's 10 plus the pass, ensures held against the post-wait old()"
+  )
 }
 
 // A function value naming the package's own function is not made ambiguous by
