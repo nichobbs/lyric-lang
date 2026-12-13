@@ -906,7 +906,7 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
   }
 }
 
-/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 20, D1390): strict packages lower every function from the typed
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 20, D1395): strict packages lower every function from the typed
 /// IR, and `LYRIC_JVM_SKIP_AST_MONO=1` turns it on until the whole corpus is checked (the MSIL switch's twin, D1382, #10000).
 func skipAstMonoJvm(label: in String): Bool {
   TirEnv.getVarOrDefault("LYRIC_JVM_SKIP_AST_MONO", "") == "1" and

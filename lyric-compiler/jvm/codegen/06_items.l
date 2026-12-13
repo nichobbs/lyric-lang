@@ -1613,7 +1613,7 @@ func astFuncDescriptor(
 }
 
 /// The function `decl` lowered from the typed IR when that lowering covers it and agrees with the AST lowering's descriptor, tried BEFORE
-/// the AST lowering so a body the typed IR takes is never lowered from the AST (docs/70 phase 4b part 20, D1390): the AST body of a
+/// the AST lowering so a body the typed IR takes is never lowered from the AST (docs/70 phase 4b part 20, D1395): the AST body of a
 /// function whose generics are not specialised (`skipAstMono`) would otherwise fail to lower for nothing.  None when the AST lowering is
 /// to run; the function is counted in the unit's census either way.
 func tirFirstFunc(
@@ -8515,7 +8515,7 @@ func prelowerModuleVals(
       case IVal(decl) -> {
         match decl.pattern.kind {
           case PBinding(name, _) -> {
-            // The typed IR's initialiser first (D1392): a body it takes is never lowered from the AST, so one that calls a generic the
+            // The typed IR's initialiser first (D1395): a body it takes is never lowered from the AST, so one that calls a generic the
             // AST has no instance of (`skipAstMono`) needs no AST copy.  The class initialiser calls `__val_init_<name>`.
             val tirInit = if tir.count > 0 { TirLower.tirModuleValInit(tir[0], tirEnv, name) } else { None }
             match tirInit {

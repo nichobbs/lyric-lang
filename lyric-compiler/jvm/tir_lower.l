@@ -12342,7 +12342,7 @@ pub func withInAlias(n: in TirFnName, name: in String): String {
   }
 }
 
-/// The initialiser of the module value `name` lowered from the typed IR (docs/70 phase 4b part 20, D1392): a static method
+/// The initialiser of the module value `name` lowered from the typed IR (docs/70 phase 4b part 20, D1395): a static method
 /// `__val_init_<name>()` of the unit's class that returns the value, which the class initialiser calls and stores.  None when the unit
 /// declares no such value or the lowering does not cover its initialiser, and the AST lowering initialises it.  Not counted in the
 /// census: it is neither a function of the program nor, when it falls back, a strict violation.
