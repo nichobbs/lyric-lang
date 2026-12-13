@@ -1,0 +1,11 @@
+[package]
+name = "AsyncFuncValues"
+version = "0.1.0"
+
+[project]
+name = "AsyncFuncValues"
+output = "single"
+output_assembly = "AsyncFuncValues.dll"
+
+[project.packages]
+"AsyncFuncValues.App" = "app"

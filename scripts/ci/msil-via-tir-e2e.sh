@@ -541,21 +541,20 @@ if ! grep -qa "pairOf__" "$work/agskip0.dll"; then
   exit 1
 fi
 echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
-# An instance of an async generic whose state machine the typed IR refuses (a local of a function type that returns a task, here) is a census fallback that
-# strict mode reports as the build error I0004, naming the instance and the reason, and its callers cannot call it (D1394).  The refusal itself is a gap
-# (the non-strict build fails too, on the AST path, #10031): the check pins that the path reports instead of miscompiling.
-if LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
-  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_instance_refused/lyric.toml --target dotnet --no-restore \
-  -o "$work/asyncrefused.dll" > "$work/asyncrefused.log" 2>&1; then
-  echo "::error::async_instance_refused builds: the typed IR no longer refuses it; replace the fixture with a shape it still refuses, or a runtime fixture"
-  exit 1
-fi
-grep -q "I0004.*the TIR lowering refused instance AsyncInstanceRefused.App::viaValue\[String\](T): a local of type func(): Int" "$work/asyncrefused.log" || {
-  grep -v 'W0005' "$work/asyncrefused.log" | tail -8
-  echo "::error::async_instance_refused: a refused async instance is not reported as I0004 naming the instance and its reason"
+# An async function bound to a local and awaited through it: `val g = fetchOne; await g()`, with parameters, a `Unit` result and in a generic
+# instance (the state machine holds a local of a function type; docs/70 phase 4c part 22, D1402).  Strict only: the AST path fails these with T0115 (it
+# is being deleted, #8613), so the program is built from the typed IR (a strict build skips the AST monomorphiser) and run.
+LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_func_values/lyric.toml --target dotnet --no-restore \
+  -o "$work/asyncfv.dll" 2> "$work/asyncfv.census.txt" >/dev/null
+cat "$work/asyncfv.census.txt"
+grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/asyncfv.census.txt" || {
+  echo "::error::async_func_values: expected 8 of 8 functions lowered from TIR"
   exit 1
 }
-echo "async_instance_refused: a refused async instance is reported, naming the instance and the reason"
+dotnet exec "$work/asyncfv.dll" > "$work/asyncfv.out"
+printf '12\n7\na\nunit value\n' | diff -u - "$work/asyncfv.out"
+echo "async_func_values: an async function value awaited through a local runs as specified"
 # A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`), in a strict package, which does not run the
 # AST monomorphiser: the AST body of the member is dead (its call of the generic has no AST copy), so the lambda lifted out of it must be dead too
 # (D1393).  The output is that of the non-strict build.
