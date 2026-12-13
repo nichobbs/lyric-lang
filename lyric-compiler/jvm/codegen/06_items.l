@@ -1453,18 +1453,17 @@ func tirOrAstMethod(
 }
 
 /// An `impl` member `m` of the target class `targetClass` lowered from TIR when the target is a type of this package and
-/// the TIR lowering covers it, `m` otherwise.  An `impl` of an extern interface keeps the AST lowering (its descriptor
-/// comes from the class metadata).
+/// the TIR lowering covers it and agrees with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes
+/// from the class metadata), `m` otherwise.
 func tirOrAstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
   pkgName: in String,
   targetClass: in String,
-  isExternIface: in Bool,
   m: in LFunc,
   closureAcc: in List[LClosure],
 ): LFunc {
-  if tir.count == 0 or isExternIface or not startsWith(targetClass, pkgName + "/") {
+  if tir.count == 0 or not startsWith(targetClass, pkgName + "/") {
     return m
   }
   val owner = substring(targetClass, pkgName.length + 1)
@@ -10562,7 +10561,7 @@ pub func codegenPackageWithSigsSeeded(
                 isExternIfaceHere,
                 genericParamNames(decl.generics)
               )
-              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl, closureAcc)
+              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, loweredImpl, closureAcc)
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
               if not isExternIfaceHere {
