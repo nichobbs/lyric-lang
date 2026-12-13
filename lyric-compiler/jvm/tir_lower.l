@@ -170,6 +170,9 @@ pub record TirLowerEnv {
   demanded: Map[Int, Bool] = newMap()
   /// The instances that have a body to emit and no type parameters left, by symbol id.
   bodiedInstances: Map[Int, Bool] = newMap()
+  /// The instances of a generic `@externTarget` wrapper (a host constructor or method declared once with type parameters), by symbol id: no
+  /// copy of one is emitted, the generic's own wrapper (one erased method) serves every instance (`hostInstanceCallee`).
+  hostInstances: Map[Int, Bool] = newMap()
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
   /// function bound with `extern func`), and the code generator's registry knows it by name.
   declared: Map[String, Bool] = newMap()
@@ -1100,7 +1103,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     declared = declared,
     sharedInstanceNames = sharedInstanceNames,
     demanded = unit.census.demandedInstances,
-    bodiedInstances = bodiedInstancesOf(unit)
+    bodiedInstances = bodiedInstancesOf(unit),
+    hostInstances = hostInstancesOf(unit)
   )
 }
 
@@ -1108,6 +1112,22 @@ func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
   val res: Map[Int, Bool] = newMap()
   for f in unit.pkg.funcs {
     if f.typeParams.count == 0 and isSome(f.body) {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirTopLevelFn(key) {
+          case Some(n) -> if n.isInstance { res.add(f.sym.id, true) }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  res
+}
+
+func hostInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
+  val res: Map[Int, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    if f.externTarget != "" and f.typeParams.count == 0 {
       match mapGet(unit.names, f.sym.id) {
         case Some(key) -> match tirTopLevelFn(key) {
           case Some(n) -> if n.isInstance { res.add(f.sym.id, true) }
@@ -6466,6 +6486,21 @@ func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee
   calleeForAst(c, sym, argCount)
 }
 
+/// The wrapper of the generic `@externTarget` function an instance stands for: the generic is declared once and emitted as one erased method
+/// of its package's class, so a call of any of its instances is a call of that method (D1304 stage 3, docs/70 phase 4b part 20).
+func hostInstanceCallee(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+  if not c.env.hostInstances.containsKey(sym.id) {
+    return None
+  }
+  match keyOfSym(c.env, sym) {
+    case Some(key) -> match tirTopLevelFn(key) {
+      case Some(n) -> calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.base, argCount)
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
 /// Whether `n`'s key mentions a type of a package other than its own (`Storage::StorageBucket` in `unwrapResult[Storage::StorageBucket,...]`):
 /// the declaring unit cannot lower such an instance, whose AST copy lives in the package of the call.  A `param(...)` is not a type of a package.
 func instanceMentionsForeignPackage(n: in TirFnName): Bool {
@@ -7968,7 +8003,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case Some(cl) -> Some(value = cl)
         case None -> match overloadInstanceCallee(c, sym, args) {
           case Some(cl) -> Some(value = cl)
-          case None -> closedInstanceFallback(c, sym, args.count)
+          case None -> match hostInstanceCallee(c, sym, args.count) {
+            case Some(cl) -> Some(value = cl)
+            case None -> closedInstanceFallback(c, sym, args.count)
+          }
         }
       }
       match known {
