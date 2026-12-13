@@ -7456,7 +7456,11 @@ func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, v
   }
   match place.kind {
     case PlLocal(id) -> {
-      requireSameTy(c, value.ty, place.ty, "an assignment")
+      // A compound operand has the refined target's underlying type; the result is checked into the range below.
+      match op {
+        case AkSet -> requireSameTy(c, value.ty, place.ty, "an assignment")
+        case _ -> requireSameTy(c, value.ty, withoutRefinement(place.ty), "an assignment")
+      }
       match op {
         case AkSet -> {
           // A value checked into a range names the variable it is assigned to (the AST path's `<function> <variable> must be in ..`).
