@@ -804,3 +804,14 @@ test "a generic interface method that takes an inout argument is refused with N0
     "func main(): Int {\n  var q: Swapper = Cell(w = 3)\n  run(Cell(w = 2), q)\n}\n"
   assertNativeCodegenPanics(src, "takes an out or inout argument is deferred (#9551)", "generic inout Self")
 }
+
+test "an async function bound to a local is awaited through it, leak-free (#10035)" {
+  val src = "package T\n" + "async func fetchOne(): Int {\n  return 7\n}\n" +
+    "async func add(a: in Int, b: in Int): Int {\n  return a + b\n}\n" +
+    "async func viaValue[T](x: in T): T {\n  val g = fetchOne\n  val n = await g()\n  return x\n}\n" +
+    "async func run(): Int {\n  val g = fetchOne\n  val n = await g()\n  val h = add\n  val t = g()\n" +
+    "  return n + await h(2, 3) + t + await viaValue(20)\n}\n" +
+    "func main(): Int {\n  await run()\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 39, "7 + 5 + 7 + 20 through async function values")
+}
