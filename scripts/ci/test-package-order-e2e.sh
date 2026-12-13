@@ -99,4 +99,85 @@ test "the entry's runner stays the entry point" {
 }
 LYR
 run_tests "a library package declares main" skip-native
+# A doc comment that shows `func main()` is not a `main`: the library stays before the tests, so a protected
+# type whose fields default to a call (`newMap()`) and a record with such a field, declared by a library
+# package, are constructed in a separate test package with the defaults their interface carries (#10032).
+work2="$(mktemp -d)"
+trap 'rm -rf "$work" "$work2"' EXIT
+mkdir -p "$work2/lib" "$work2/tests"
+cat > "$work2/lyric.toml" <<'TOML'
+[package]
+name = "doclib"
+version = "0.1.0"
+[project]
+name = "DocLib"
+output = "single"
+output_assembly = "Lyric.DocLib.dll"
+[project.packages]
+"DocLib.Host" = "lib/host.l"
+[project.tests]
+"DocLib.HostTests" = "tests/host_tests.l"
+TOML
+cat > "$work2/lib/host.l" <<'LYR'
+//! A host is started from a program's entry point:
+//!
+//!   func main(): Unit {
+//!     val reg = Registry()
+//!   }
+package DocLib.Host
+import Std.Core
+import Std.Collections
+pub record Entry {
+  id: String
+  n: Int
+}
+pub protected type Registry {
+  var byId: Map[String, Entry] = newMap()
+  var limit: Int = 3
+  entry add(e: in Entry): Int {
+    byId.add(e.id, e)
+    byId.count + limit
+  }
+}
+func baseLimit(): Int { 5 }
+// A qualified read of a non-literal `pub val` is not linkable (T0115, #6133): the entry is built with the library.
+pub val defaultLimit: Int = baseLimit()
+pub record Holder {
+  name: String
+  entries: Map[String, Entry] = newMap()
+}
+LYR
+cat > "$work2/tests/host_tests.l" <<'LYR'
+@test_module
+package DocLib.HostTests
+import Std.Core
+import Std.Collections
+import Std.Testing
+import DocLib.Host
+test "a protected type of another package takes its call-valued field defaults" {
+  val reg = Host.Registry()
+  assertTrue(reg.add(Host.Entry(id = "a", n = 1)) == 4, "the map and the literal default")
+}
+test "a qualified read of a non-literal pub val builds the entry with the library" {
+  assertTrue(Host.defaultLimit == 5, "defaultLimit")
+}
+test "a record of another package takes its call-valued field default" {
+  val h = Host.Holder(name = "x")
+  assertTrue(h.entries.count == 0, "the newMap() default")
+}
+LYR
+for t in "${targets[@]}"; do
+  if [ "$t" = "native" ]; then continue; fi
+  echo "== lyric test --target $t (strict, a doc comment names main)"
+  out="$(LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --manifest "$work2/lyric.toml" --target "$t" 2>&1)" || {
+    echo "$out"
+    echo "::error::lyric test --target $t failed with a doc comment naming main (#10032)"
+    exit 1
+  }
+  echo "$out" | tail -3
+  if echo "$out" | grep -q "I0002" || ! echo "$out" | grep -q "1 passed, 0 failed"; then
+    echo "::error::the protected-type default case did not pass on --target $t (#10032)"
+    exit 1
+  fi
+done
 echo "packages build in dependency order under lyric test"
