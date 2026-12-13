@@ -1698,8 +1698,9 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     }
     // A range subtype is its underlying numeric type; the check sits in the `CvRangeCheck` nodes.
     case TRefined(u, _, _, _, _, _) -> jvmTyOf(env, u)
-    // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).
-    case TFunc(_, _, isAsync) -> if isAsync { None } else { Some(value = objectJvm()) }
+    // The code generator's descriptors erase a function type to `Object` (the interface is checked at the call).  An async function
+    // value is the same: an `async func` is a synchronous method on the JVM, so its closure returns the result itself (D1410).
+    case TFunc(_, _, _) -> Some(value = objectJvm())
     // D167: an `array[N, T]` of a primitive is the typed Java array (`int[]`, `double[]`, ...); any other is an `ArrayList`.
     case TArray(_, _) -> match primArrayElemOf(t) {
       case Some(el) -> Some(value = JArray(elem = el))
@@ -4524,10 +4525,7 @@ func emitArrayCopyOnStack(c: in LCtx, t: in Ty): Unit {
   }
   // An array of buffers must share each buffer in turn (D226), which stays on the AST path.
   match t {
-    case TArray(_, el) -> if isBufferTy(el) {
-      emitListCopyEach(c, el)
-      return
-    }
+    case TArray(_, el) -> if isBufferTy(el) { emitListCopyEach(c, el); return }
     case _ -> ()
   }
   match primArrayElemOf(t) {
@@ -5830,11 +5828,7 @@ func lowerNullableStringEquality(c: in LCtx, vals: in List[TExpr], op: in Intrin
   if not (oneNullable and bothStrings) {
     return false
   }
-  val negate = match op {
-    case IoEq -> false
-    case IoNeq -> true
-    case _ -> return false
-  }
+  val negate = match op { case IoEq -> false; case IoNeq -> true; case _ -> return false }
   lowerExpr(c, vals[0])
   lowerExpr(c, vals[1])
   emit(
@@ -6380,21 +6374,15 @@ func instanceCalleeAmong(
 ): Option[TirCallee] {
   // The AST names a copy by the whole package path of each type argument (`Lyric.Mono`, #9879): that name is the instance's own.
   match lookups.callee(prefix + n.fullName + "@" + toString(argCount)) {
-    case Some(cl) -> if cl.params.count == argCount {
-      return Some(value = cl)
-    }
+    case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
     case None -> ()
   }
   match lookups.callee(prefix + n.fullName) {
-    case Some(cl) -> if cl.params.count == argCount {
-      return Some(value = cl)
-    }
+    case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
     case None -> ()
   }
   match lookups.callee(prefix + withInAlias(n, n.fullName)) {
-    case Some(cl) -> if cl.params.count == argCount {
-      return Some(value = cl)
-    }
+    case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
     case None -> ()
   }
   // A call whose type arguments the checker did not record keeps the spelling `Lyric.Mono` inferred, which may be shorter: the
@@ -6532,9 +6520,7 @@ func instanceMentionsForeignPackage(n: in TirFnName): Bool {
   }
   for tok in splitOnDelimiters(text) {
     match Str.indexOf(tok, "::") {
-      case Some(ix) -> if Str.substring(tok, 0, ix) != n.pkg {
-        return true
-      }
+      case Some(ix) -> if Str.substring(tok, 0, ix) != n.pkg { return true }
       case None -> ()
     }
   }
@@ -6799,10 +6785,7 @@ func bodyWritesLocal(body: in TExpr, id: in Int): Bool {
           for a in args {
             val pl = match a { case TArgOut(p) -> Some(value = p); case TArgInout(p) -> Some(value = p); case TArgIn(_) -> None }
             match pl {
-              case Some(p) -> match p.kind {
-                case PlLocal(l) -> if l.id == id { found.add(true) }
-                case _ -> ()
-              }
+              case Some(p) -> match p.kind { case PlLocal(l) -> if l.id == id { found.add(true) }; case _ -> () }
               case None -> ()
             }
           }
@@ -7238,7 +7221,7 @@ func objectArrayJvm(): JvmType {
 /// the result is unboxed (a `Unit` result is dropped).
 func lowerIndirectCall(c: in LCtx, e: in TExpr, fv: in TExpr, args: in List[TArg]): Unit {
   match fv.ty {
-    case TFunc(_, _, isAsync) -> if isAsync { fail(c, "a call of an async function value"); return }
+    case TFunc(_, _, _) -> ()
     case _ -> {
       fail(c, "a call through a value of type " + showTy(c.env, fv.ty))
       return
@@ -8601,11 +8584,7 @@ func lowerFnRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
   val ptys: List[Ty] = newList()
   var rty: Ty = tyUnit()
   match e.ty {
-    case TFunc(ps, r, isAsync) -> {
-      if isAsync {
-        fail(c, "a reference to an async function")
-        return
-      }
+    case TFunc(ps, r, _) -> {
       for p in ps {
         match p.mode {
           case TMIn -> ptys.add(p.ty)
@@ -12481,7 +12460,10 @@ pub func tirTryFunction(
   if found.count > 1 {
     if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" {
       for f in found {
-        Console.error("    overload trace: " + declName + " ~ " + (match mapGet(unit.names, f.sym.id) { case Some(k) -> k; case None -> "#" + toString(f.sym.id) }))
+        Console.error(
+          "    overload trace: " + declName + " ~ " +
+            (match mapGet(unit.names, f.sym.id) { case Some(k) -> k; case None -> "#" + toString(f.sym.id) })
+        )
       }
     }
     return fallbackOf(unit, declName, "an overloaded function")
