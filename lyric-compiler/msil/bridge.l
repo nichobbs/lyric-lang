@@ -2111,6 +2111,10 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       cctx.deadAstBodies.add(true)
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
+    cctx.deadAstBodies.clear()
+    for ok in mapKeys(cctx.tirTakenOwners) {
+      cctx.tirTakenOwners.remove(ok)
+    }
     if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }

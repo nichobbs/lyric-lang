@@ -20954,11 +20954,11 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
   insns.add(MLabel(id = afterL))
 }
 
-// Lower a builtin or intra-package static call.
 /// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): a call the AST lowering cannot resolve is a
 /// compiler bug and panics, unless the package skips AST mono (`cctx.deadAstBodies` is set), where the AST body of a function the
 /// typed IR takes is discarded and its calls of generics no longer have an AST copy.  Then the problem is recorded as a diagnostic
 /// instead, which `dropAstDiagnosticsOfTirBodyMsil` drops when the typed IR took the function and which fails the build when it did not.
+/// The value returned (`MObject`) is never emitted: either the body is discarded or the build fails with the diagnostic.
 func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, message: in String): MsilType {
   if cctx.deadAstBodies.count == 0 {
     panic(message)
@@ -20967,6 +20967,7 @@ func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, me
   MObject
 }
 
+// Lower a builtin or intra-package static call.
 func lowerBuiltinOrStaticCallMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -39536,7 +39537,8 @@ func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
 
 /// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): the AST lowering of a function body runs
 /// before the typed IR replaces it, so when the typed IR took the function (`tirMark` is the package's lowered count before the
-/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped.  When the typed IR did
+/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped (the typed IR's own
+/// lowering and checks are what the emitted body rests on).  When the typed IR did
 /// not take it, every diagnostic stays.  Nothing is filtered by code or message.
 func dropAstDiagnosticsOfTirBodyMsil(
   cctx: in CodegenCtx, pkgName: in String, fnName: in String, arity: in Int, diagMark: in Int, tirMark: in Int
