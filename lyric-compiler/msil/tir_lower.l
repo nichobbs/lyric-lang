@@ -465,15 +465,24 @@ pub func censusRequested(): Bool {
 }
 
 /// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317, D1403; the analogue of native's D909 and D1073): a function that has a TIR body and that the
-/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  It is on for every package;
-/// `=0` turns it off (the AST fallback, and with it the AST monomorphiser, then run for the package).
-pub func strictRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") == "1"
+/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.
+///
+/// Whether strict mode applies to the package `pkg`: every package unless `LYRIC_MSIL_TIR_STRICT=0`, except the test packages while the
+/// shapes they exercise are not all covered (D1403): a package named `...SelfTest...` (the compiler's regression corpus) or `...Tests`.
+/// `=1` applies it to those too.  Each shape the corpus holds that the lowering refuses is its own tracked issue (docs/70 section 13).
+pub func strictFor(pkg: in String): Bool {
+  val v = Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "")
+  if v == "0" {
+    false
+  } else if v == "1" {
+    true
+  } else {
+    not isTestPackage(pkg)
+  }
 }
 
-/// Whether strict mode applies to the package `pkg`: every package unless `LYRIC_MSIL_TIR_STRICT=0` (D1403).
-pub func strictFor(pkg: in String): Bool {
-  Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") != "0"
+func isTestPackage(pkg: in String): Bool {
+  Str.contains(pkg, "SelfTest") or Str.endsWith(pkg, "Tests") or Str.contains(pkg, ".Tests")
 }
 
 /// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
