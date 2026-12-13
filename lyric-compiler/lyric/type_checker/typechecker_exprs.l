@@ -3882,7 +3882,7 @@ func checkNonVarFieldWrite(
 pub func fieldsOfRecord(tbl: in SymbolTable, tid: in SymbolId): List[FieldEntry] {
   val result: List[FieldEntry] = newList()
   // A record has one declaration.  A package restored once for each of its packages from one assembly puts the same declaration
-  // in the table more than once, and its fields must not be read twice (D1391).
+  // in the table more than once, and its fields must not be read twice (D1401).
   var found = false
   var i = 0
   while i < tbl.symbols.count {

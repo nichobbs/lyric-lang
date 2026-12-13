@@ -1,4 +1,4 @@
-# A record's fields are read from its one declaration, so a package restored twice does not double them (docs/70 phase 5b part 4, D1391, #10003)
+# A record's fields are read from its one declaration, so a package restored twice does not double them (docs/70 phase 5b part 4, D1401, #10003)
 
 ## Context
 
@@ -10,4 +10,4 @@
 
 ## Consequences
 
-The carried record entries have their real field lists, and `construct-arity` needs no exemption for instances of carried generics (the exemption of D1388 for #10003 can be deleted). Pinned by the unit case "a record of a package imported twice has its fields once" in `typechecker_self_test.l` (before the change `Pair` read as four fields), and by test 15 of `cross_package_generics_self_test.l` once the verifier judges its instances.
+The carried record entries have their real field lists, and `construct-arity` needs no exemption for instances of carried generics: this decision removes the `construct-arity` exemption D1388 gave carried instances (`isKnownVerifierGap`); D1388 itself is unchanged. Pinned by the unit case "a record of a package imported twice has its fields once" in `typechecker_self_test.l` (before the change `Pair` read as four fields), and by test 15 of `cross_package_generics_self_test.l` once the verifier judges its instances.

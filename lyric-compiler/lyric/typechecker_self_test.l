@@ -4977,9 +4977,9 @@ test "a same-package generic whose result mentions T is T0224 unless a later use
   assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  val b: Opt[Int] = none()\n}\n"), 0, "a val annotation")
 }
 
-// D1391: a package restored once for each of its packages from one assembly is in the symbol table more than once, and a record's
+// D1401: a package restored once for each of its packages from one assembly is in the symbol table more than once, and a record's
 // fields are read from its one declaration.
-test "a record of a package imported twice has its fields once (D1391)" {
+test "a record of a package imported twice has its fields once (D1401)" {
   val lib = parse("package Lib\npub record Bx[T] {\n  v: T\n}\npub record Pair {\n  a: Int\n  b: Int\n}\n")
   val pkgs: List[ImportedPackage] = newList()
   var k = 0
