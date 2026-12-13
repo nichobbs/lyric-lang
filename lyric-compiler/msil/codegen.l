@@ -40070,20 +40070,6 @@ record AsyncInstOut {
   items: List[MPackageItem]
 }
 
-/// Why the header of the async instance `f` is not one the state-machine synthesis can give (`""` when it can).
-func asyncInstHeaderProblemMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): String {
-  val why = TirLower.tirInstanceHeaderProblem(env, f)
-  if why != "" {
-    return why
-  }
-  for r in TirLower.tirParamByRefs(f) {
-    if r {
-      return "an async function with an out or inout parameter"
-    }
-  }
-  ""
-}
-
 /// The type of the result the task of the async instance `f` carries: `MVoid` for `Unit`, as the AST lowering's state machine reads a declared result.
 func asyncInstResultMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): MsilType {
   match TirLower.msilTyOf(env, f.ret) {
@@ -40224,7 +40210,7 @@ pub func tirInstancesMsil(
                 } else {
                   // No AST copy has its types: it is a state machine of its own (the AST monomorphiser did not run, or made no
                   // unique copy).
-                  val awhy = asyncInstHeaderProblemMsil(env, f)
+                  val awhy = TirLower.tirInstanceHeaderProblem(env, f)
                   if awhy != "" {
                     census.fallbacks.add("instance " + k + ": " + awhy)
                   } else {

@@ -1,0 +1,11 @@
+[package]
+name = "AsyncInstanceRefused"
+version = "0.1.0"
+
+[project]
+name = "AsyncInstanceRefused"
+output = "single"
+output_assembly = "AsyncInstanceRefused.dll"
+
+[project.packages]
+"AsyncInstanceRefused.App" = "app"
