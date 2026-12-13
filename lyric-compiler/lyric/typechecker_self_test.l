@@ -4997,7 +4997,11 @@ test "a record of a package imported twice has its fields once (D1391)" {
   val src = "package App\nimport Lib\nfunc f(): Int {\n  val p = Pair(a = 1, b = 2)\n  p.a\n}\n" +
     "func g(): Int {\n  val b = Bx(v = 3)\n  b.v\n}\n"
   val cr = checkWithImportedPackages(parse(src).file, pkgs)
-  assertEqualInt(diagCount(cr), 0, "constructing the records over the twice-imported package is clean (" + diagCodesOf(cr) + ")")
+  assertEqualInt(
+    diagCount(cr),
+    0,
+    "constructing the records over the twice-imported package is clean (" + diagCodesOf(cr) + ")"
+  )
   for name in ["Pair", "Bx"] {
     match symTableTryFindOne(cr.symbols, name) {
       case Some(sym) -> match sym.kind {

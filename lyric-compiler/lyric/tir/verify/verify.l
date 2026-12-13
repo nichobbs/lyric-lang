@@ -1279,7 +1279,8 @@ func checkConstruct(c: in Ctx, e: in TExpr, sym: in SymbolId, fields: in List[TE
           e.id,
           "construct-arity",
           "#" + toString(sym.id) + " has " + toString(entry.fields.count) + " field(s) (" + fieldNamesOf(entry) +
-            ") but the construction gives " + toString(fields.count)
+            ") but the construction gives " +
+            toString(fields.count)
         )
         return
       }
