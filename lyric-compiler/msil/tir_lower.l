@@ -3126,10 +3126,7 @@ func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
       return
     }
   }
-  val isDateTime = match t {
-    case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"
-    case _ -> false
-  }
+  val isDateTime = match t { case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"; case _ -> false }
   val isValue = match t { case MValueTypeRef(_, _) -> true; case _ -> false }
   if (not isValue) or c.env.tokens.dateTimeToStringO == 0 or c.env.tokens.iformattableType == 0 {
     fail(c, "toString of " + renderTy(v.ty))
