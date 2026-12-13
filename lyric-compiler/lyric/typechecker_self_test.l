@@ -4942,6 +4942,8 @@ func localUnsolvedErrors(body: in String): Int {
   val src = "package App\nunion Opt[T] { case Some2(value: T); case None2 }\n" + "func none[T](): Opt[T] { None2 }\n" +
     "func isNone[T](o: in Opt[T]): Bool { true }\n" +
     "func orElse[T](o: in Opt[T], d: in T): T { d }\n" +
+    "record Bx[T] {\n  v: Opt[T]\n  func orDefault(self: in Bx[T], d: in T): T { d }\n}\n" +
+    "func emptyBx[T](): Bx[T] { Bx(v = None2) }\n" +
     body
   val pkgs: List[ImportedPackage] = newList()
   val cr = checkWithImportedPackages(rewriteFileReporting(parse(src).file).file, pkgs)
@@ -4955,8 +4957,24 @@ func localUnsolvedErrors(body: in String): Int {
 }
 
 test "a same-package generic call nothing fixes is T0224 (D1380)" {
-  assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(none()) }\n"), 1, "isNone's T is in no result: one T0224")
+  assertEqualInt(
+    localUnsolvedErrors("func f(): Bool { isNone(none()) }\n"),
+    2,
+    "neither none() nor isNone(...) is fixed"
+  )
   assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(None2) }\n"), 1, "a bare case carries no type")
+}
+
+test "a same-package generic whose result mentions T is T0224 unless a later use fixes it (D1381)" {
+  assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  val b = none()\n}\n"), 1, "a binding nothing ever fixes")
+  assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  emptyBx()\n}\n"), 1, "a bare call nothing fixes")
+  assertEqualInt(
+    localUnsolvedErrors("func f(): Int { emptyBx().orDefault(5) }\n"),
+    0,
+    "a method call's argument fixes the receiver"
+  )
+  assertEqualInt(localUnsolvedErrors("func f(): Opt[Int] { none() }\n"), 0, "the declared result type")
+  assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  val b: Opt[Int] = none()\n}\n"), 0, "a val annotation")
 }
 
 test "an expected type, another argument or a written type argument fixes a same-package call (D1380)" {
@@ -11165,7 +11183,7 @@ test "a package's own newList is not an open binding (#7801)" {
   val src = "package P\nrecord MyBag[T] {\n  items: slice[T]\n}\nfunc newList[T](): MyBag[T] {\n  MyBag(items = [])\n}\n" +
     "func f(): Unit {\n  val b = newList()\n}\n"
   val cr = parseCheck(src)
-  assertEqualInt(diagCount(cr), 0, "the user newList checks cleanly")
+  assertEqualInt(countDiagCode(cr, "T0224"), 1, "a user newList whose binding nothing fixes is T0224 (D1381)")
   assertEqualInt(openSiteCount(cr), 0, "a user newList builds no open binding")
 }
 
