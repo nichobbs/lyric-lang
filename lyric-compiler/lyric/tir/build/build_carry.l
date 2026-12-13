@@ -35,6 +35,14 @@ pub func registerInterface(dep: in DepDefaults, pkg: in String, bytes: in slice[
   dep.ifaces.add(pkg, bytes)
 }
 
+/// A carried parameter's local is assignable exactly when its mode is `out` or `inout`, as for a parameter of the checked package (#10004).
+func carriedParamMutable(m: in TMode): Bool {
+  match m {
+    case TMIn -> false
+    case _ -> true
+  }
+}
+
 /// The package a DefPath key (`Pkg::segments`) belongs to.
 func keyPackage(key: in String): String {
   match key.indexOf("::") {
@@ -297,7 +305,7 @@ pub func readCarriedBody(
                     id = LocalId(id = b.paramLocals[first + k]),
                     name = ps[k].name,
                     ty = renumber(ps[k].ty),
-                    mutable = false
+                    mutable = carriedParamMutable(ps[k].mode)
                   ),
                   mode = ps[k].mode,
                   dflt = None
