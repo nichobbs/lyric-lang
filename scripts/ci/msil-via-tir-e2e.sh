@@ -509,6 +509,9 @@ check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
+# An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
+check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
+
 # The members of a protected type with fields (an `entry` and a `func`, a generic type, a `when:` barrier with a `requires:`) hold the instance lock and
 # are lowered from the typed IR (D1392); the last call's `requires:` fails at once, before the barrier is waited on (docs/08 section 8.2).
 check_fixture protected_members "11 of 11" '3\n-1\n3\ncaught\n4\ntrue\n7\n7\nfalse\nb\nexit 134\n'
