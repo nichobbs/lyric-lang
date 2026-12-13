@@ -2526,12 +2526,15 @@ func cmdTestManifest(
         // merges into): a package is built after the packages it imports, whose interfaces carry the defaults a
         // call that leaves an argument out takes (D482, D1400).  Entry-point selection is positional (the first
         // package declaring `main` wins, #2885), so when a library package declares a `main` of its own the
-        // entry's package stays first and the library's `main` stays ignored, as before.
+        // entry's package stays first and the library's `main` stays ignored, as before.  The scan is
+        // `Release.declaresEntryMain`, which skips comments and string literals: a doc-comment example of
+        // `func main()` in a library (lyric-ui's host_web.l) must not put the entry's package first, since a
+        // package built before the ones it imports cannot read their carried defaults (#10032).
         val ordered: List[Emitter.ProjectPackage] = newList()
         var libDeclaresMain = false
         for lp in libPkgs {
           for src in lp.sources {
-            if Str.contains(src, "func main(") {
+            if Release.declaresEntryMain(src) {
               libDeclaresMain = true
             }
           }

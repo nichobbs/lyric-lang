@@ -170,6 +170,9 @@ pub record TirLowerEnv {
   demanded: Map[Int, Bool] = newMap()
   /// The instances that have a body to emit and no type parameters left, by symbol id.
   bodiedInstances: Map[Int, Bool] = newMap()
+  /// The instances of a generic `@externTarget` wrapper (a host constructor or method declared once with type parameters), by symbol id: no
+  /// copy of one is emitted, the generic's own wrapper (one erased method) serves every instance (`hostInstanceCallee`).
+  hostInstances: Map[Int, Bool] = newMap()
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
   /// function bound with `extern func`), and the code generator's registry knows it by name.
   declared: Map[String, Bool] = newMap()
@@ -206,6 +209,9 @@ pub record TirCensus {
   /// The closed instances (by symbol id) a call of the unit needed and no AST copy stood for: the unit emits them from the typed IR
   /// (`tirOnlyFunctions`, D1368).
   demandedInstances: Map[Int, Bool] = newMap()
+  /// The module values whose initialiser the AST lowering initialises because the typed IR's lowering does not cover it, with the reason
+  /// (`tirModuleValInit`).  Not a function of the program, so not a strict violation; the trace names them.
+  valFallbacks: List[String] = newList()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -1097,7 +1103,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     declared = declared,
     sharedInstanceNames = sharedInstanceNames,
     demanded = unit.census.demandedInstances,
-    bodiedInstances = bodiedInstancesOf(unit)
+    bodiedInstances = bodiedInstancesOf(unit),
+    hostInstances = hostInstancesOf(unit)
   )
 }
 
@@ -1105,6 +1112,28 @@ func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
   val res: Map[Int, Bool] = newMap()
   for f in unit.pkg.funcs {
     if f.typeParams.count == 0 and isSome(f.body) {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirTopLevelFn(key) {
+          case Some(n) -> if n.isInstance or isShowHelper(n) { res.add(f.sym.id, true) }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  res
+}
+
+/// A structural renderer the typed IR synthesises for a generic type (`__lyric_str_<type>`): a function with no AST copy, emitted from the
+/// typed IR into the class of the unit that calls it, as a closed instance is (D1304 stage 3, D1396).
+func isShowHelper(n: in TirFnName): Bool {
+  not n.isInstance and Str.startsWith(n.name, "__lyric_str_")
+}
+
+func hostInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
+  val res: Map[Int, Bool] = newMap()
+  for f in unit.pkg.funcs {
+    if f.externTarget != "" and f.typeParams.count == 0 {
       match mapGet(unit.names, f.sym.id) {
         case Some(key) -> match tirTopLevelFn(key) {
           case Some(n) -> if n.isInstance { res.add(f.sym.id, true) }
@@ -1328,6 +1357,9 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
   if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" or Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != "" {
     for f in c.fallbacks {
       lines.add("    fallback fn " + f)
+    }
+    for v in c.valFallbacks {
+      lines.add("    fallback val " + v)
     }
   }
   lines
@@ -6440,12 +6472,13 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName, owner: 
   }
   val ps: List[JvmType] = newList()
   for p in sig.params {
-    match p.mode {
-      case TMIn -> ()
-      case _ -> return None
-    }
     match jvmTyOf(c.env, p.ty) {
-      case Some(t) -> ps.add(t)
+      case Some(t) -> match p.mode {
+        case TMIn -> ps.add(t)
+        // An `out` or `inout` parameter of a closed instance is the `Lyric$Ref$<K>` of its place's type, as the instance's own lowering
+        // declares it (`refParams`).
+        case _ -> if isSome(refKindOf(t)) { ps.add(JRef(className = refIfaceOf(t))) } else { return None }
+      }
       case None -> return None
     }
   }
@@ -6458,6 +6491,21 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName, owner: 
 /// The callee of `sym` the AST path registered, or the erased instance `Tir.Mono` made at a member's type parameters (D1360).
 func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   calleeForAst(c, sym, argCount)
+}
+
+/// The wrapper of the generic `@externTarget` function an instance stands for: the generic is declared once and emitted as one erased method
+/// of its package's class, so a call of any of its instances is a call of that method (D1304 stage 3, D1396).
+func hostInstanceCallee(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+  if not c.env.hostInstances.containsKey(sym.id) {
+    return None
+  }
+  match keyOfSym(c.env, sym) {
+    case Some(key) -> match tirTopLevelFn(key) {
+      case Some(n) -> calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.base, argCount)
+      case None -> None
+    }
+    case None -> None
+  }
 }
 
 /// Whether `n`'s key mentions a type of a package other than its own (`Storage::StorageBucket` in `unwrapResult[Storage::StorageBucket,...]`):
@@ -6525,7 +6573,7 @@ func closedInstanceFallback(c: in LCtx, sym: in SymbolId, argCount: in Int): Opt
   }
   match keyOfSym(c.env, sym) {
     case Some(key) -> match tirTopLevelFn(key) {
-      case Some(n) -> if n.isInstance and not isErasedInstance(n) and not c.env.overloadedFns.containsKey(n.base) {
+      case Some(n) -> if (isShowHelper(n) and n.pkg == c.env.pkg) or (n.isInstance and not isErasedInstance(n) and not c.env.overloadedFns.containsKey(n.base)) {
         match erasedInstanceCallee(c, sym, n, dottedToPath(c.env.pkg)) {
           case Some(cl) -> {
             c.env.demanded.add(sym.id, true)
@@ -7962,7 +8010,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case Some(cl) -> Some(value = cl)
         case None -> match overloadInstanceCallee(c, sym, args) {
           case Some(cl) -> Some(value = cl)
-          case None -> closedInstanceFallback(c, sym, args.count)
+          case None -> match hostInstanceCallee(c, sym, args.count) {
+            case Some(cl) -> Some(value = cl)
+            case None -> closedInstanceFallback(c, sym, args.count)
+          }
         }
       }
       match known {
@@ -12340,6 +12391,25 @@ pub func withInAlias(n: in TirFnName, name: in String): String {
   } else {
     name
   }
+}
+
+/// The initialiser of the module value `name` lowered from the typed IR (docs/70 phase 4b part 20, D1395): a static method
+/// `__val_init_<name>()` of the unit's class that returns the value, which the class initialiser calls and stores.  None when the unit
+/// declares no such value or the lowering does not cover its initialiser, and the AST lowering initialises it.  Not counted in the
+/// census: it is neither a function of the program nor, when it falls back, a strict violation.
+pub func tirModuleValInit(unit: in TirUnitInput, env: in TirLowerEnv, name: in String): Option[LFunc] {
+  for v in unit.pkg.vals {
+    if v.name == name {
+      match lowerTirFunction(env, moduleValAsFn(v), "__val_init_" + name) {
+        case Ok(lf) -> return Some(value = lf)
+        case Err(fb) -> {
+          unit.census.valFallbacks.add(name + ": " + fb.reason)
+          return None
+        }
+      }
+    }
+  }
+  None
 }
 
 /// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR as `astName`, or

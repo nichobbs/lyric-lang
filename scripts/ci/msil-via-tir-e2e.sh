@@ -517,6 +517,9 @@ check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
+# An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
+check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
+
 # The members of a protected type with fields (an `entry` and a `func`, a generic type, a `when:` barrier with a `requires:`) hold the instance lock and
 # are lowered from the typed IR (D1392); the last call's `requires:` fails at once, before the barrier is waited on (docs/08 section 8.2).
 check_fixture protected_members "11 of 11" '3\n-1\n3\ncaught\n4\ntrue\n7\n7\nfalse\nb\nexit 134\n'
@@ -546,6 +549,20 @@ if ! grep -qa "pairOf__" "$work/agskip0.dll"; then
   exit 1
 fi
 echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
+# An async function bound to a local and awaited through it: `val g = fetchOne; await g()`, with parameters, a `Unit` result, an implicit await (`val t = g()`) and in a generic
+# instance (the state machine holds a local of a function type; docs/70 phase 4c part 22, D1402).  Strict only: the AST path fails these with T0115 (it
+# is being deleted, #8613), so the program is built from the typed IR (a strict build skips the AST monomorphiser) and run.
+LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_func_values/lyric.toml --target dotnet --no-restore \
+  -o "$work/asyncfv.dll" 2> "$work/asyncfv.census.txt" >/dev/null
+cat "$work/asyncfv.census.txt"
+grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/asyncfv.census.txt" || {
+  echo "::error::async_func_values: expected 8 of 8 functions lowered from TIR"
+  exit 1
+}
+dotnet exec "$work/asyncfv.dll" > "$work/asyncfv.out"
+printf '8\n12\n7\na\nunit value\n' | diff -u - "$work/asyncfv.out"
+echo "async_func_values: an async function value awaited through a local runs as specified"
 # A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`), in a strict package, which does not run the
 # AST monomorphiser: the AST body of the member is dead (its call of the generic has no AST copy), so the lambda lifted out of it must be dead too
 # (D1393).  The output is that of the non-strict build.

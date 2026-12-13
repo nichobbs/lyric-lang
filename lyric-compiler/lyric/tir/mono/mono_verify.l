@@ -18,11 +18,12 @@ import Lyric.Tir.Verify
 
 /// The verifier failures of instances that the backends build correctly and that are known gaps of the entries the pass sees, each keyed on the
 /// exact rule and the kind of instance and nothing else (every other rule still fires on such an instance, and these rules still fire on every
-/// other instance): in an instance of a generic carried from a restored package, `construct-arity` (a carried record's field list disagrees with
-/// its construction, #10003); in an instance at a length (a value-generic opaque type's member), `field-exists` (an imported opaque type has no
-/// fields in the consumer's entries, `ownOpaqueFields`, so the carried body's reads of its representation name no field, #10004).
+/// other instance): in an instance at a length (a value-generic opaque type's member), `field-exists` (an imported opaque type has no
+/// fields in the consumer's entries, `ownOpaqueFields`, so the carried body's reads of its representation name no field, #10004).  An instance
+/// of a generic carried from a restored package has no known gap now: `construct-arity` was one until a record's fields were read once
+/// (D1401, #10003) and `assign-mutable` was another until #10004.
 pub func isKnownVerifierGap(carried: in Bool, atLength: in Bool, rule: in String): Bool {
-  (carried and rule == "construct-arity") or (atLength and rule == "field-exists")
+  atLength and rule == "field-exists"
 }
 
 /// The verifier's reason for the first failure of each instance in `inst` (the instances package), as M0007 diagnostics of `c`.
