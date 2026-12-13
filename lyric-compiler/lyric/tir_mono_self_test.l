@@ -1095,6 +1095,21 @@ test "a member of a generic record that calls a free generic has an instance at 
   assertEqualInt(closed, 0, "no other instance")
 }
 
+func ownParamDiag(n: in Int, rule: in String): VerifyDiag {
+  VerifyDiag(node = NodeId(id = 0), fnSym = SymbolId(id = n), rule = rule, message = "")
+}
+
+test "an instance at the owner's parameter is recognised whichever argument holds it, and only for closed-type (D1389)" {
+  val names: Map[Int, String] = newMap()
+  names.add(1, "ident[param(App::Box::echo(Box[T]),0)]")
+  names.add(2, "newMap[String,param(App::Sinks::mapAdd(Sinks[T]),0)]")
+  names.add(3, "ident[Int]")
+  assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(1, "closed-type")), "the first argument")
+  assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(2, "closed-type")), "a later argument")
+  assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(3, "closed-type")), "a closed instance still fails closed-type")
+  assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(2, "call-arg-type")), "other rules still fire")
+}
+
 test "a module value's initialiser is monomorphised with the package (D1035)" {
   val m = monoOf("package App\nfunc ident[T](x: T): T = x\nval ANSWER: Int = ident(42)\nfunc main(): Int { ANSWER }\n")
   assertClean(m, "a module value that calls a generic")
