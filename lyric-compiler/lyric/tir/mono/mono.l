@@ -738,6 +738,11 @@ func monoBundleCore(
       c.outSyms.add(en)
     }
   }
+  verifyInstances(
+    c,
+    TPackage(name = instancesPackageName(), symbols = c.outSyms, funcs = c.outFns, impls = c.outImpls),
+    res
+  )
   res.add(
     PackageBuild(
       pkg = TPackage(name = instancesPackageName(), symbols = c.outSyms, funcs = c.outFns, impls = c.outImpls),
@@ -858,14 +863,14 @@ pub func instanceOf(r: in MonoResult, origin: in SymbolId, args: in List[Ty]): O
 }
 
 /// Whether `d` is the verifier's `closed-type` rule on an instance of the JVM policy's erased instances at a member's own type
-/// parameters (D1360, key `ident[param(Box::echo(Box[T]),0)]`): its body is that of one erased member, so its types are open on
+/// parameters (D1360, key `ident[param(Box::echo(Box[T]),0)]`, or `newMap[String,param(Sinks::mapAdd(Sinks[T]),0)]` with it as a later argument): its body is that of one erased member, so its types are open on
 /// purpose and the rule does not apply.  `names` is the package's instance keys by symbol.
 pub func isOwnParamInstanceDiag(names: in Map[Int, String], d: in VerifyDiag): Bool {
   if d.rule != "closed-type" {
     return false
   }
   match mapGet(names, d.fnSym.id) {
-    case Some(k) -> Str.contains(k, "[param(")
+    case Some(k) -> Str.contains(k, "[param(") or Str.contains(k, ",param(")
     case None -> false
   }
 }

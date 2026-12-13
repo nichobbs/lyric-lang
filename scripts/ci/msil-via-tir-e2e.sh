@@ -183,6 +183,8 @@ check_fixture unsigned_conv "9 of 9" '3000000000\n3000000000\n200\n255\n-1294967
 check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 134\n'
 # Module-level values whose initialiser is a call are `__val_init_<name>()` methods the `.cctor` calls, in source order, lowered from TIR (docs/70 phase 4c part 19, D1346).
 check_fixture module_vals "8 of 8" '10,15,25,1\n4\nfirstsecondthirdplain\nexit 1\n'
+# A slice's `.toArray()` is the identity and lowers from TIR (docs/70 phase 4c part 19).
+check_fixture slice_to_array "2 of 2" '12\n3\n7\nexit 0\n'
 # Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
 check_fallbacks generic_unsigned 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n' 'no TIR body'
 # A record `.copy` in a generic function and in a generic record: the shapes M0005/M0006 refused on the AST path (docs/70 phase 4c part 19, D1311).
@@ -453,7 +455,7 @@ check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
 check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'no TIR body'
 # Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
 # with no fields (D1209).
-check_fixture slice_of_slices "6 of 6" '5\n5\ny\n7\n2\n6\n2\n4\n3\nexit 0\n'
+check_fixture slice_of_slices "7 of 7" '5\n5\ny\n7\n2\n6\n2\n4\n3\nexit 0\n'
 # `array[N, T]` as a `List[T]` (D167): bounds-checked reads and writes with the AST lowering's panic text, `length`, `toSlice`, the zero value,
 # a stored array that owns a copy, a record `.copy` that carries its array over as a copy, an array element as an `inout` argument, `+=` on an
 # element, `==` of two arrays, a `Long` index and a `for` loop (D1241); the last read panics.
@@ -509,3 +511,56 @@ check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
 # An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
 check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
+
+# The members of a protected type with fields (an `entry` and a `func`, a generic type, a `when:` barrier with a `requires:`) hold the instance lock and
+# are lowered from the typed IR (D1392); the last call's `requires:` fails at once, before the barrier is waited on (docs/08 section 8.2).
+check_fixture protected_members "11 of 11" '3\n-1\n3\ncaught\n4\ntrue\n7\n7\nfalse\nb\nexit 134\n'
+# Two type parameters, a `Unit` result, a record argument and an await in a loop (docs/70 phase 4c part 21).
+check_fixture async_generic_more "8 of 8" 'discarded\ndiscarded\ntag 7 63\nexit 0\n'
+# The same program as a project, built strict (`LYRIC_MSIL_TIR_STRICT=1`: the AST monomorphiser is skipped, so no AST copy of an async generic exists
+# and each instance is a state machine synthesised from its typed declaration, D1391) and not strict (the AST monomorphiser runs and makes
+# `pairOf__...` copies the instances join), with the same output.
+for strict in 0 1; do
+  LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT="$strict" \
+    "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_generic_skip/lyric.toml --target dotnet --no-restore \
+    -o "$work/agskip$strict.dll" 2> "$work/agskip$strict.census.txt" >/dev/null
+  cat "$work/agskip$strict.census.txt"
+  grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/agskip$strict.census.txt" || {
+    echo "::error::async_generic_skip (strict=$strict): expected 8 of 8 functions lowered from TIR"
+    exit 1
+  }
+  dotnet exec "$work/agskip$strict.dll" > "$work/agskip$strict.out"
+  printf 'discarded\ndiscarded\ntag 7 63\n' | diff -u - "$work/agskip$strict.out"
+done
+if grep -qa "pairOf__" "$work/agskip1.dll"; then
+  echo "::error::async_generic_skip: an AST copy of an async generic exists in the strict build, which skips the AST monomorphiser"
+  exit 1
+fi
+if ! grep -qa "pairOf__" "$work/agskip0.dll"; then
+  echo "::error::async_generic_skip: the baseline build has no AST copy to compare against"
+  exit 1
+fi
+echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
+# The `internal` raw-handle accessors of `Std.Tls` (`Identity.rawHandle`, `Certificate.rawHandles`) have a callee in the per-package build of
+# the kernels that call them (D1375): `Std.TcpHost` and `Std.HttpHost` build under strict mode, where a refused function is the error `I0004`,
+# and no function is counted as a fallback.  A build, not a census: it fails by itself if the accessors stop resolving.
+tlsdir="$work/tls-accessors"
+mkdir -p "$tlsdir/out"
+cat > "$tlsdir/driver.l" <<'DRV'
+package MsilTlsAccessors
+import Std.Tls
+import Std.TcpHost
+import Std.HttpHost
+func main(): Unit { }
+DRV
+if ! LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" --internal-perpackage-build "$tlsdir/driver.l" "$tlsdir/out" --target dotnet \
+  > "$tlsdir/log" 2>&1; then
+  tail -20 "$tlsdir/log"
+  echo "::error::the per-package build of Std.TcpHost and Std.HttpHost fails under strict mode"
+  exit 1
+fi
+if grep -E 'I0004|rawHandle' "$tlsdir/log"; then
+  echo "::error::a Std.Tls raw-handle accessor is a fallback in a per-package build"
+  exit 1
+fi
+echo "tls accessors: the sibling kernels build under strict mode"

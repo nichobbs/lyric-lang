@@ -439,6 +439,10 @@ pub record TFnDecl {
   /// `impl` member (reached through its interface).  The release contract policy (book chapter 17, section 17.4) keeps
   /// exactly these `requires:` clauses and drops every `ensures:` (#9763).
   requiresPublic: Bool = false
+  /// How many leading statements of the body, once `Tir.Contracts` has elaborated it, are the entry checks (the `old(..)` snapshots, the
+  /// boundary checks and the `requires:` asserts): the body proper starts after them.  A protected member's `when:` barrier is waited on
+  /// between the two (docs/08 §8.2: `requires:` first, then the barrier).  0 when the pass did not elaborate the function.
+  entryChecks: Int = 0
   /// False for an `impl` member of an interface of another package whose contract the build could not read: the
   /// clauses the member must assert are not all in `preconds`/`postconds`, and a backend that lowers it without
   /// them keeps what the AST path asserts (D1170).

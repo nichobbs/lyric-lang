@@ -8,6 +8,7 @@ package Lyric.TirMonoSelfTest
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Std.Testing
 import Lyric.Lexer
 import Lyric.Parser
@@ -49,6 +50,47 @@ func monoOfWith(src: in String, functionsOnly: in Bool): Mono {
     } else {
       monoBundle(cr.symbols.interner, bundle)
     },
+    built = pb.built,
+    total = pb.total,
+    diagnostics = cr.diagnostics.count,
+    interner = cr.symbols.interner
+  )
+}
+
+/// `monoOf` with the result type of the one generic function written as `Int`, so an instance whose argument is not an `Int`
+/// returns a value its signature does not name: a substitution gone wrong, which the source checker would never accept.
+func monoOfRetypedGeneric(src: in String): Mono {
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  val fns: List[TFnDecl] = newList()
+  for f in pb.pkg.funcs {
+    if f.typeParams.count > 0 {
+      fns.add(f.copy(ret = TPrim(kind = TPInt)))
+    } else {
+      fns.add(f)
+    }
+  }
+  val broken = PackageBuild(
+    pkg = TPackage(
+      name = pb.pkg.name,
+      symbols = pb.pkg.symbols,
+      funcs = fns,
+      impls = pb.pkg.impls,
+      vals = pb.pkg.vals
+    ),
+    failed = pb.failed,
+    total = pb.total,
+    built = pb.built,
+    names = pb.names,
+    cases = pb.cases,
+    uncovered = pb.uncovered,
+    sites = pb.sites
+  )
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(broken)
+  Mono(
+    r = monoBundle(cr.symbols.interner, bundle),
     built = pb.built,
     total = pb.total,
     diagnostics = cr.diagnostics.count,
@@ -399,6 +441,46 @@ test "an instance whose primitive argument holds every marker is not M0001" {
   )
   assertEqualInt(m.diagnostics, 0, "the source checks")
   assertTrue(not monoHas(m, "M0001"), "no M0001")
+}
+
+test "an instance whose substituted body is ill formed is M0007 at the call that demanded it (D1388)" {
+  val m = monoOfRetypedGeneric("package App\nfunc keep[T](x: in T): T { x }\nfunc main(): Bool { keep(true) }\n")
+  assertEqualInt(m.diagnostics, 0, "the source checks")
+  var seen = false
+  for d in pipeMonoDiagnostics(m.r) {
+    if d.code == "M0007" {
+      seen = true
+      assertTrue(Str.contains(d.message, "cannot specialise 'App::keep[Bool]"), "names the instance: " + d.message)
+      assertTrue(
+        Str.contains(d.message, "with its type arguments substituted the body does not type-check ("),
+        "gives the reason: " + d.message
+      )
+      assertTrue(d.span.startPos.line > 0, "at the call that demanded it")
+    }
+  }
+  assertTrue(seen, "M0007 names the instance")
+}
+
+test "an instance that is well formed is not M0007 (D1388)" {
+  val m = monoOf("package App\nfunc keep[T](x: in T): T { x }\nfunc main(): Bool { keep(true) }\n")
+  for d in m.r.diags {
+    assertTrue(d.code != "M0007", "no M0007: " + d.message)
+  }
+}
+
+test "a known verifier gap is exempt only for its rule and its kind of instance (D1388)" {
+  assertTrue(isKnownVerifierGap(true, false, "construct-arity"), "a carried instance's construct-arity")
+  assertTrue(
+    not isKnownVerifierGap(true, false, "assign-mutable"),
+    "a carried instance's assign-mutable fires (#10004 fixed)"
+  )
+  assertTrue(isKnownVerifierGap(false, true, "field-exists"), "an instance at a length: field-exists")
+  assertTrue(not isKnownVerifierGap(true, false, "call-arg-type"), "a carried instance's other rules still fire")
+  assertTrue(not isKnownVerifierGap(true, false, "field-exists"), "field-exists is not a carried instance's gap")
+  assertTrue(not isKnownVerifierGap(false, true, "construct-arity"), "an instance at a length: other rules still fire")
+  assertTrue(not isKnownVerifierGap(false, false, "construct-arity"), "construct-arity fires on any other instance")
+  assertTrue(not isKnownVerifierGap(false, false, "assign-mutable"), "assign-mutable fires on any other instance")
+  assertTrue(not isKnownVerifierGap(false, false, "field-exists"), "field-exists fires on any other instance")
 }
 
 test "the diagnostics of the pass are build errors with their code (D1387)" {
@@ -1017,6 +1099,21 @@ test "a member of a generic record that calls a free generic has an instance at 
   }
   assertEqualInt(erased, 1, "one instance at the parameter: " + joinStrings(fnKeys(m), "; "))
   assertEqualInt(closed, 0, "no other instance")
+}
+
+func ownParamDiag(n: in Int, rule: in String): VerifyDiag {
+  VerifyDiag(node = NodeId(id = 0), fnSym = SymbolId(id = n), rule = rule, message = "")
+}
+
+test "an instance at the owner's parameter is recognised whichever argument holds it, and only for closed-type (D1389)" {
+  val names: Map[Int, String] = newMap()
+  names.add(1, "ident[param(App::Box::echo(Box[T]),0)]")
+  names.add(2, "newMap[String,param(App::Sinks::mapAdd(Sinks[T]),0)]")
+  names.add(3, "ident[Int]")
+  assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(1, "closed-type")), "the first argument")
+  assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(2, "closed-type")), "a later argument")
+  assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(3, "closed-type")), "a closed instance still fails closed-type")
+  assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(2, "call-arg-type")), "other rules still fire")
 }
 
 test "a module value's initialiser is monomorphised with the package (D1035)" {

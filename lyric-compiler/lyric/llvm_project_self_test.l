@@ -57,6 +57,8 @@ func tempBase(): String {
 record RunOutcome {
   exitCode: Int
   stdout: String
+  stderr: String = ""
+  timedOut: Bool = false
 }
 
 func compileAndRunProject(packages: in List[NativeSourcePackage]): RunOutcome {
@@ -75,7 +77,12 @@ func compileAndRunProject(packages: in List[NativeSourcePackage]): RunOutcome {
   }
   val noArgs: List[String] = newList()
   match Process.runCapture(stem, noArgs, 60000) {
-    case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
+    case Ok(res) -> RunOutcome(
+      exitCode = nativeExitStatus(res.exitCode),
+      stdout = res.stdout,
+      stderr = res.stderr,
+      timedOut = res.timedOut
+    )
     case Err(e) -> panic("binary could not be started: " + e)
   }
 }
@@ -103,7 +110,14 @@ func compileAndRunProjectWithFeatures(
   }
   val noArgs: List[String] = newList()
   match Process.runCapture(stem, noArgs, 60000) {
-    case Ok(res) -> Some(value = RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout))
+    case Ok(res) -> Some(
+      value = RunOutcome(
+        exitCode = nativeExitStatus(res.exitCode),
+        stdout = res.stdout,
+        stderr = res.stderr,
+        timedOut = res.timedOut
+      )
+    )
     case Err(e) -> panic("binary could not be started: " + e)
   }
 }
@@ -1500,6 +1514,73 @@ test "a func that opens a barrier wakes an entry and a func waiting on it (ASan,
   )
   val outcome = compileAndRunProject(pkgs)
   assertEqualInt(outcome.exitCode, 27, "the entry that calls a barrier entry (nested lock) ran twice, the func saw 7")
+}
+
+// docs/08 section 8.2 orders an entry's checks: `requires:`, then the `when:` barrier, then the body (#10009).  A
+// violated precondition must fail at once; waiting first hangs on a barrier nothing can open.  `compileAndRunProject`
+// bounds the run, so a regression is a failed assertion (timedOut), not a hung suite.
+test "a protected entry checks requires: before it waits on its when: barrier (ASan, #10009)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Req.App",
+      sources = [
+        "package Req.App\n" + "import Std.Core\n" + "protected type Box {\n" + "  var n: Int = 0\n" +
+          "  entry take(): Int\n    requires: n > 0\n    when: n > 0\n  {\n    n = n - 1\n    n\n  }\n" +
+          "}\n" +
+          "func main(): Int {\n" +
+          "  val b = Box()\n" +
+          "  b.take()\n" +
+          "}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertTrue(not outcome.timedOut, "the entry did not wait on its barrier before checking requires:")
+  assertTrue(
+    Str.contains(outcome.stderr, "PreconditionViolated"),
+    "the violated requires: is reported: " + outcome.stderr
+  )
+}
+
+test "a protected entry whose requires: holds still waits for its barrier, and old() sees the state after the wait (ASan, #10009)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "ReqWait.App",
+      sources = [
+        "package ReqWait.App\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Std.Task\n" +
+          "import Std.Time\n" +
+          "protected type Gate {\n" +
+          "  var isOpen: Bool = false\n" +
+          "  var passed: Int = 0\n" +
+          "  entry pass(x: in Int): Int\n    requires: x > 0\n    when: isOpen\n    ensures: passed == old(passed) + 1\n  {\n    passed = passed + 1\n    passed\n  }\n" +
+          "  entry bump(): Unit {\n    passed = passed + 10\n  }\n" +
+          "  entry open(): Unit {\n    isOpen = true\n  }\n" +
+          "  func passedCount(): Int = passed\n" +
+          "}\n" +
+          "func main(): Int {\n" +
+          "  val g = Gate()\n" +
+          "  val sc = makeScope()\n" +
+          "  val seen: List[Int] = newList()\n" +
+          "  scopeSpawn(\n    sc,\n    { ->\n      val v = g.pass(5)\n      seen.add(v)\n    }\n  )\n" +
+          "  sleepMillis(100)\n" +
+          "  g.bump()\n" +
+          "  sleepMillis(100)\n" +
+          "  g.open()\n" +
+          "  val r = await awaitAll(sc)\n" +
+          "  g.passedCount() * 100 + seen[0]\n" +
+          "}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertTrue(not outcome.timedOut, "the entry woke once another entry opened its barrier")
+  assertEqualInt(
+    outcome.exitCode,
+    (11 * 100 + 11) % 256,
+    "pass ran after open(): bump's 10 plus the pass, ensures held against the post-wait old()"
+  )
 }
 
 // A function value naming the package's own function is not made ambiguous by

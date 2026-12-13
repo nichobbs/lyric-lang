@@ -12777,7 +12777,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                     // "backstop" diagnostic loses assertable specificity and
                     // its real span without this, unlike the sibling T0119
                     // extern-member-access refusal and the JVM's J007.
-                    panic(
+                    return deadBodyOrPanicMsil(
+                      cctx,
+                      recv.span,
+                      "T0121",
                       "error[T0121] " + toString(recv.span.startPos.line) + ":" + toString(recv.span.startPos.column) + ": member '" +
                         memberName +
                         "' (in " +
@@ -13554,7 +13557,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
           val isAnnotated = match lp.ty { case Some(_) -> true; case None -> false }
           val isPropagated = lpi2 < propagated.count
           if isUsed and not isAnnotated and not isPropagated {
-            panic(
+            return deadBodyOrPanicMsil(
+              cctx,
+              expr.span,
+              "T0120",
               "Msil.Codegen: a lambda that uses an un-annotated parameter " + "('" + lp.name +
                 "') outside a direct higher-order-function call " +
                 "is not yet supported on --target dotnet — the boxed argument has " +
@@ -20951,11 +20957,11 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
   insns.add(MLabel(id = afterL))
 }
 
-// Lower a builtin or intra-package static call.
 /// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): a call the AST lowering cannot resolve is a
 /// compiler bug and panics, unless the package skips AST mono (`cctx.deadAstBodies` is set), where the AST body of a function the
 /// typed IR takes is discarded and its calls of generics no longer have an AST copy.  Then the problem is recorded as a diagnostic
 /// instead, which `dropAstDiagnosticsOfTirBodyMsil` drops when the typed IR took the function and which fails the build when it did not.
+/// The value returned (`MObject`) is never emitted: either the body is discarded or the build fails with the diagnostic.
 func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, message: in String): MsilType {
   if cctx.deadAstBodies.count == 0 {
     panic(message)
@@ -20964,6 +20970,7 @@ func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, me
   MObject
 }
 
+// Lower a builtin or intra-package static call.
 func lowerBuiltinOrStaticCallMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -35340,6 +35347,72 @@ func tirLowerAsyncBodyMsil(
   }
 }
 
+/// An `async` instance `Tir.Mono` made, as the state-machine synthesis reads it when there is no AST declaration to read (docs/70 phase
+/// 4c part 21): the types its TIR gives it, the name of its kickoff and of its state-machine class.
+record AsyncInstShape {
+  fn: TFnDecl
+  home: String
+  /// The simple name of the state-machine class.
+  smSimple: String
+  paramTys: List[MsilType]
+  paramNames: List[String]
+  /// The type of the result the task carries (`MVoid` for `Unit`).
+  ret: MsilType
+}
+
+/// The `MoveNext` body of the async instance `sh` lowered from its typed declaration, or why the lowering does not cover it.
+func tirLowerAsyncInstMsil(
+  cctx: in CodegenCtx,
+  sh: in AsyncInstShape,
+  smFqn: in String,
+  retTy: in MsilType,
+  atmbMrRow: in Int,
+  normalDone: in Int,
+  suspendLeave: in Int,
+): Result[TirLower.TirAsyncBody, String] {
+  match mapGet(cctx.tirUnits, sh.home) {
+    case None -> Err(error = "no TIR unit for " + sh.home)
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, sh.home)
+      val aenv = asyncEnvMsil(cctx, sh.paramTys, smFqn, retTy, atmbMrRow, normalDone, suspendLeave)
+      match TirLower.lowerTirAsync(env, sh.fn, aenv) {
+        case Ok(body) -> Ok(value = body)
+        case Err(fb) -> Err(error = fb.reason)
+      }
+    }
+  }
+}
+
+/// The environment the TIR lowering of a state machine's `MoveNext` runs in: the awaiter calls and labels of the class `smFqn`.
+func asyncEnvMsil(
+  cctx: in CodegenCtx,
+  paramTys: in List[MsilType],
+  smFqn: in String,
+  retTy: in MsilType,
+  atmbMrRow: in Int,
+  normalDone: in Int,
+  suspendLeave: in Int,
+): TirLower.TirAsyncEnv {
+  TirLower.TirAsyncEnv(
+    smFqn = smFqn,
+    labelBase = 1000,
+    normalDone = normalDone,
+    suspendLeave = suspendLeave,
+    retTy = retTy,
+    paramTys = paramTys,
+    isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+    awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+    taskResultTy = { t: MsilType -> taskResultType(t) },
+    emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
+    emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
+    emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
+    awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
+    awaitUnsafe = { t: MsilType ->
+      MCallAwaitUnsafeOnCompleted(smFqn = smFqn, atmbMrRow = atmbMrRow, awaiterMsilTy = t)
+    }
+  )
+}
+
 /// The MoveNext body of `decl` lowered from the package's TIR (docs/70 phase 4c, D1087), when the TIR covers it and the state
 /// machine it needs fits in the field count Pass 1 predicted for the class (`baseFields` are the fields it already has).
 func tirTryAsyncMsil(
@@ -35364,24 +35437,7 @@ func tirTryAsyncMsil(
       for p in decl.params {
         paramTys.add(typeExprToMsilCtx(cctx, p.ty, pkgName))
       }
-      val aenv = TirLower.TirAsyncEnv(
-        smFqn = smFqn,
-        labelBase = 1000,
-        normalDone = normalDone,
-        suspendLeave = suspendLeave,
-        retTy = retTy,
-        paramTys = paramTys,
-        isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
-        awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
-        taskResultTy = { t: MsilType -> taskResultType(t) },
-        emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
-        emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
-        emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
-        awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
-        awaitUnsafe = { t: MsilType ->
-          MCallAwaitUnsafeOnCompleted(smFqn = smFqn, atmbMrRow = atmbMrRow, awaiterMsilTy = t)
-        }
-      )
+      val aenv = asyncEnvMsil(cctx, paramTys, smFqn, retTy, atmbMrRow, normalDone, suspendLeave)
       match tirLowerAsyncBodyMsil(cctx, unit, env, decl, pkgName, aenv) {
         case None -> None
         case Some(body) -> {
@@ -35441,30 +35497,54 @@ func synthesizeAsyncSmPhaseBMsil(
   pkgName: in String,
   items: in List[MPackageItem],
   fns: in List[MFunc],
-): Unit {
+  inst: in Option[AsyncInstShape],
+): String {
   val lctx = cctx.lctx
 
-  val tick = cctx.smTicker.count
-  cctx.smTicker.add(0)
-  val smSimple = "<" + decl.name + ">__SM_" + toString(tick)
+  val smSimple = match inst {
+    case Some(sh) -> sh.smSimple
+    case None -> {
+      val tick = cctx.smTicker.count
+      cctx.smTicker.add(0)
+      "<" + decl.name + ">__SM_" + toString(tick)
+    }
+  }
   val smFqn = pkgName + "." + smSimple
 
   // Return type analysis (same as Phase B.0)
-  val retTy = match decl.ret {
-    case Some(te) -> {
-      val r = typeExprToMsilCtx(cctx, te, pkgName)
-      if elementTypeByte(r) == 0 {
-        MVoid
-      } else {
-        r
+  val retTy = match inst {
+    case Some(sh) -> sh.ret
+    case None -> match decl.ret {
+      case Some(te) -> {
+        val r = typeExprToMsilCtx(cctx, te, pkgName)
+        if elementTypeByte(r) == 0 {
+          MVoid
+        } else {
+          r
+        }
       }
+      case None -> MVoid
     }
-    case None -> MVoid
   }
   val isVoid = retTy == MVoid
+  // The types of the parameters: the instance's own, or the declaration's.
+  val paramTys: List[MsilType] = match inst {
+    case Some(sh) -> sh.paramTys
+    case None -> {
+      val ts: List[MsilType] = newList()
+      for dp in decl.params {
+        ts.add(typeExprToMsilCtx(cctx, dp.ty, pkgName))
+      }
+      ts
+    }
+  }
+  val paramNames: List[String] = match inst { case Some(sh) -> sh.paramNames; case None -> paramNamesMsil(decl.params) }
 
-  // Pre-scan: collect awaiter types in body-evaluation order
-  val awaiterTypes = collectAwaitTypesPhaseBMsil(cctx, pkgName, decl)
+  // Pre-scan: collect awaiter types in body-evaluation order (an instance has no AST body: its awaiters are the TIR lowering's)
+  val awaiterTypes: List[MsilType] = match inst {
+    case Some(_) -> newList()
+    case None -> collectAwaitTypesPhaseBMsil(cctx, pkgName, decl)
+  }
   val awCount = awaiterTypes.count
 
   // ── SM field list ─────────────────────────────────────────────────────────
@@ -35488,10 +35568,8 @@ func synthesizeAsyncSmPhaseBMsil(
   smFields.add(MField(flags = FDA_PUBLIC, name = "__builder", fieldType = builderTy))
 
   var smPi = 0
-  while smPi < decl.params.count {
-    val p = decl.params[smPi]
-    val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
-    smFields.add(MField(flags = FDA_PUBLIC, name = "__p" + toString(smPi), fieldType = pTy))
+  while smPi < paramTys.count {
+    smFields.add(MField(flags = FDA_PUBLIC, name = "__p" + toString(smPi), fieldType = paramTys[smPi]))
     smPi = smPi + 1
   }
 
@@ -35560,17 +35638,30 @@ func synthesizeAsyncSmPhaseBMsil(
 
   // The MoveNext body from the package's TIR, when it covers the function and the fields it needs fit what Pass 1 predicted
   // (docs/70 phase 4c, D1087); the awaiter fields are then its own and the AST pre-scan's are not created.
-  val tirAsync = tirTryAsyncMsil(
-    cctx,
-    decl,
-    pkgName,
-    smFqn,
-    retTy,
-    atmbMrRowForAwait,
-    normalDoneL,
-    afterTryL,
-    smFields.count
-  )
+  var instWhy = ""
+  val tirAsync = match inst {
+    case Some(sh) -> match tirLowerAsyncInstMsil(cctx, sh, smFqn, retTy, atmbMrRowForAwait, normalDoneL, afterTryL) {
+      case Ok(tb) -> Some(value = tb)
+      case Err(why) -> {
+        instWhy = why
+        None
+      }
+    }
+    case None -> tirTryAsyncMsil(
+      cctx,
+      decl,
+      pkgName,
+      smFqn,
+      retTy,
+      atmbMrRowForAwait,
+      normalDoneL,
+      afterTryL,
+      smFields.count
+    )
+  }
+  if inst.isSome() and not tirAsync.isSome() {
+    return instWhy
+  }
   var tirResultLocal = -1
   match tirAsync {
     case Some(tb) -> {
@@ -35913,7 +36004,7 @@ func synthesizeAsyncSmPhaseBMsil(
   kfInsns2.add(MStfldByName(ownerFqn = smFqn, fieldName = "__state"))
 
   var kpi3 = 0
-  while kpi3 < decl.params.count {
+  while kpi3 < paramTys.count {
     kfInsns2.add(MLdloc(slot = 0))
     kfInsns2.add(MLdarg(slot = kpi3))
     kfInsns2.add(MStfldByName(ownerFqn = smFqn, fieldName = "__p" + toString(kpi3)))
@@ -35973,18 +36064,13 @@ func synthesizeAsyncSmPhaseBMsil(
     MGenericInst(typeRefCode = tdrTypeRef(cctx.trTask1), headFqn = "System.Threading.Tasks.Task`1", typeArgs = kfRetArgs2)
   }
 
-  val kfParamTypes2: List[MsilType] = newList()
-  var kpi4 = 0
-  while kpi4 < decl.params.count {
-    kfParamTypes2.add(typeExprToMsilCtx(cctx, decl.params[kpi4].ty, pkgName))
-    kpi4 = kpi4 + 1
-  }
+  val kfParamTypes2: List[MsilType] = paramTys
   fns.add(
     MFunc(
       flags = MDA_PUBLIC + MDA_STATIC + MDA_HIDE_BY_SIG,
       name = decl.name,
-      params = byrefWrapSigTypes(decl.params, kfParamTypes2),
-      paramNames = paramNamesMsil(decl.params),
+      params = match inst { case Some(_) -> kfParamTypes2; case None -> byrefWrapSigTypes(decl.params, kfParamTypes2) },
+      paramNames = paramNames,
       ret = kfRetTy2,
       insns = kfInsns2,
       maxStack = 4,
@@ -36025,6 +36111,7 @@ func synthesizeAsyncSmPhaseBMsil(
     }
     case None -> ()
   }
+  ""
 }
 
 // ── Phase 5: IAsyncEnumerable<T> generator synthesis (Epic #2070) ─────────────
@@ -39488,30 +39575,6 @@ func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   }
 }
 
-/// Whether the interface `ifaceName` may give its member `name` contracts an implementing method inherits (the AST
-/// lowering enforces them in the member's body; the TIR does not carry them): true when the member declares any, and
-/// when the interface is not declared in `file`.
-func ifaceMemberMayHaveContractsMsil(
-  file: in SourceFile, pkgName: in String, ifaceName: in String, name: in String
-): Bool {
-  for item in file.items {
-    match item.kind {
-      case IInterface(decl) -> if pkgName + "." + decl.name == ifaceName {
-        for m in decl.members {
-          match m {
-            case IMSig(sig) -> if sig.name == name and sig.contracts.count > 0 { return true }
-            case IMFunc(fn) -> if fn.name == name and fn.contracts.count > 0 { return true }
-            case IMAssoc(_) -> ()
-          }
-        }
-        return false
-      }
-      case _ -> ()
-    }
-  }
-  true
-}
-
 /// The seam for the members of an `impl` block of a non-generic record (D970): the body of `astFn`, the AST lowering of
 /// the member `decl`, lowered from TIR when it covers it.
 func tirTryImplMethodMsil(
@@ -39547,6 +39610,59 @@ func tirTryImplMethodMsil(
   }
 }
 
+/// Whether any `entry` or `func` of a protected type declares a `when:` barrier: every member of such a type wakes the waiters on exit.
+func protectedHasBarrierMsil(members: in List[ProtectedMember]): Bool {
+  for m in members {
+    val contracts = match m {
+      case PMEntry(ed) -> ed.contracts
+      case PMFunc(fn) -> fn.contracts
+      case _ -> newList()
+    }
+    for k in contracts {
+      match k {
+        case CCWhen(_, _) -> return true
+        case _ -> ()
+      }
+    }
+  }
+  false
+}
+
+/// The seam for the members of a protected type (`entry` and `func`): the body of `astFn`, the AST lowering of the member `name` of the
+/// type `className`, lowered from TIR when it covers it, holding the instance lock as the AST lowering's does (`ProtLock`).
+func tirTryProtectedMemberMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  className: in String,
+  name: in String,
+  astFn: in MFunc,
+  plock: in TirLower.ProtLock,
+): MFunc {
+  if not TirLower.viaTirRequested() {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryProtectedMember(unit, env, owner, name, TirLower.TirSig(params = astFn.params, ret = astFn.ret), plock) {
+        case None -> astFn
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
+    }
+  }
+}
+
 /// How many functions of the package's unit the TIR lowering has taken so far.
 func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
   match mapGet(cctx.tirUnits, pkgName) {
@@ -39557,16 +39673,17 @@ func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
 
 /// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): the AST lowering of a function body runs
 /// before the typed IR replaces it, so when the typed IR took the function (`tirMark` is the package's lowered count before the
-/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped.  When the typed IR did
+/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped (the typed IR's own
+/// lowering and checks are what the emitted body rests on).  When the typed IR did
 /// not take it, every diagnostic stays.  Nothing is filtered by code or message.
 func dropAstDiagnosticsOfTirBodyMsil(
-  cctx: in CodegenCtx, pkgName: in String, fnName: in String, diagMark: in Int, tirMark: in Int
+  cctx: in CodegenCtx, pkgName: in String, fnName: in String, arity: in Int, diagMark: in Int, tirMark: in Int
 ): Unit {
   // Only a package that skips AST mono has dead AST bodies; every other build keeps all its diagnostics.
   if cctx.deadAstBodies.count == 0 or tirLoweredCountMsil(cctx, pkgName) <= tirMark {
     return
   }
-  cctx.tirTakenOwners.add(pkgName + "." + fnName, true)
+  cctx.tirTakenOwners.add(pkgName + "." + fnName + "/" + toString(arity), true)
   if cctx.diagnostics.count > diagMark {
     val keep: List[Diagnostic] = newList()
     var i = 0
@@ -39788,7 +39905,9 @@ func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[S
 }
 
 /// The AST copy the async instance `inst` is joined to, found once: the registered tokens are final when a call or a state machine first
-/// asks, so the answer, and the lack of one, stay.  An instance with no unique copy is counted in the census, as a fallback is.
+/// asks, so the answer, and the lack of one, stay.  `addPackageTokens` (Pass 1) finishes registering them for every package of the build
+/// before the bridge lowers any function or reaches `tirInstancesMsil`; a change that registers function tokens later than that must also
+/// clear this cache, or a copy registered after the first lookup is never found.  An instance with no unique copy is counted in the census, as a fallback is.
 func asyncInstJoinedMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[String] {
   match mapGet(cctx.asyncInstCopy, inst.fn.sym.id) {
     case Some(k) -> if k == "" { None } else { Some(value = k) }
@@ -39853,6 +39972,9 @@ record TirInstCand {
   name: String
   sig: TirLower.TirSig
   stub: Option[ExternStub]
+  /// An `async` instance with no AST copy: its kickoff, state-machine class and `MoveNext` are synthesised from `fn` (docs/70 phase
+  /// 4c part 21); `sig` is the kickoff's, whose result is the task.
+  asyncSm: Bool = false
 }
 
 /// The parameter types of the method header of the instance `c`: its signature's, with a managed pointer for each by-reference
@@ -39912,6 +40034,98 @@ func sortedNamesMsil(xs: in List[String]): List[String] {
     }
   }
   res
+}
+
+/// The lowered body of the instance candidate `c`: a stub's host call, a state machine's placeholder (its kickoff and class go to `outs`), or its typed body.
+func instBodyMsil(
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  c: in TirInstCand,
+  outs: in Map[String, AsyncInstOut],
+): Result[TirLower.TirBody, TirLower.TirFallback] {
+  if c.asyncSm {
+    return asyncInstSynthesisMsil(cctx, env, c, outs)
+  }
+  match c.stub {
+    case Some(stub) -> externInstanceBodyMsil(cctx, c, stub)
+    case None -> TirLower.lowerTirFunctionAs(env, c.fn, c.sig, false)
+  }
+}
+
+/// What the state-machine synthesis made of one async instance: its kickoff method and the state-machine class items.
+record AsyncInstOut {
+  kickoff: MFunc
+  items: List[MPackageItem]
+}
+
+/// Why the header of the async instance `f` is not one the state-machine synthesis can give (`""` when it can).
+func asyncInstHeaderProblemMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): String {
+  val why = TirLower.tirInstanceHeaderProblem(env, f)
+  if why != "" {
+    return why
+  }
+  for r in TirLower.tirParamByRefs(f) {
+    if r {
+      return "an async function with an out or inout parameter"
+    }
+  }
+  ""
+}
+
+/// The type of the result the task of the async instance `f` carries: `MVoid` for `Unit`, as the AST lowering's state machine reads a declared result.
+func asyncInstResultMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): MsilType {
+  match TirLower.msilTyOf(env, f.ret) {
+    case Some(t) -> if elementTypeByte(t) == 0 { MVoid } else { t }
+    case None -> MVoid
+  }
+}
+
+/// The state machine of the async instance `c`, synthesised from its typed declaration: the class and `MoveNext` go to `outs` under the
+/// candidate's key (a later round replaces an earlier one's).  The placeholder body is never emitted: the kickoff in `out` is.
+func asyncInstSynthesisMsil(
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  c: in TirInstCand,
+  outs: in Map[String, AsyncInstOut],
+): Result[TirLower.TirBody, TirLower.TirFallback] {
+  val names: List[String] = newList()
+  for p in c.fn.params {
+    names.add("p" + toString(names.count))
+  }
+  val shape = AsyncInstShape(
+    fn = c.fn,
+    home = c.home,
+    smSimple = "<" + c.name + ">__SM",
+    paramTys = c.sig.params,
+    paramNames = names,
+    ret = asyncInstResultMsil(env, c.fn)
+  )
+  val shell = FunctionDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    isAsync = true,
+    name = c.name,
+    generics = None,
+    params = newList(),
+    ret = None,
+    whereClause = None,
+    contracts = newList(),
+    body = None,
+    span = c.fn.span
+  )
+  val sitems: List[MPackageItem] = newList()
+  val sfns: List[MFunc] = newList()
+  val shapeOpt: Option[AsyncInstShape] = Some(value = shape)
+  val why = synthesizeAsyncSmPhaseBMsil(cctx, shell, c.home, sitems, sfns, shapeOpt)
+  if why != "" {
+    return Err(error = TirLower.TirFallback(sym = c.fn.sym, reason = why))
+  }
+  if outs.containsKey(c.key) {
+    outs.remove(c.key)
+  }
+  outs.add(c.key, AsyncInstOut(kickoff = sfns[0], items = sitems))
+  Ok(value = TirLower.TirBody(insns = newList(), locals = newList()))
 }
 
 /// The `__TirInstances` host classes of the instances `Tir.Mono` made of generic functions (docs/70 phase 4c, D975).  An
@@ -39991,8 +40205,37 @@ pub func tirInstancesMsil(
               // An instance of an `async` generic is the MoveNext body of the AST copy of the generic that has its types and a call of it is a
               // call of that copy's kickoff, so it has no method of its own (D1378).
               if f.isAsync and not f.isGenerator and f.externTarget == "" and asyncInstGenericName(k) != "" {
-                cctx.asyncInstBySym.add(f.sym.id, cctx.asyncInstances.count)
-                cctx.asyncInstances.add(AsyncInstMsil(fn = f, home = home, genericName = asyncInstGenericName(k), key = k))
+                val ai = AsyncInstMsil(fn = f, home = home, genericName = asyncInstGenericName(k), key = k)
+                if asyncInstCopyKeyMsil(cctx, ai).isSome() {
+                  cctx.asyncInstBySym.add(f.sym.id, cctx.asyncInstances.count)
+                  cctx.asyncInstances.add(ai)
+                } else {
+                  // No AST copy has its types: it is a state machine of its own (the AST monomorphiser did not run, or made no
+                  // unique copy).
+                  val awhy = asyncInstHeaderProblemMsil(env, f)
+                  if awhy != "" {
+                    census.fallbacks.add("instance " + k + ": " + awhy)
+                  } else {
+                    val aps: List[MsilType] = newList()
+                    for p in f.params {
+                      match TirLower.msilTyOf(env, p.local.ty) {
+                        case Some(t) -> aps.add(t)
+                        case None -> ()
+                      }
+                    }
+                    cands.add(
+                      TirInstCand(
+                        fn = f,
+                        home = home,
+                        key = k,
+                        name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
+                        sig = TirLower.TirSig(params = aps, ret = taskOfResultMsil(cctx, asyncInstResultMsil(env, f))),
+                        stub = None,
+                        asyncSm = true
+                      )
+                    )
+                  }
+                }
                 ord = ord + 1
                 continue
               }
@@ -40050,6 +40293,8 @@ pub func tirInstancesMsil(
   }
   var alive: List[TirInstCand] = cands
   var lowered: List[TirLower.TirBody] = newList()
+  // The kickoff and the state-machine items of each async candidate, by key: the last round's, which is the one emitted.
+  val asyncOut: Map[String, AsyncInstOut] = newMap()
   val reasons: Map[String, String] = newMap()
   var again = true
   while again {
@@ -40080,7 +40325,7 @@ pub func tirInstancesMsil(
     for c in alive {
       match mapGet(envs, c.home) {
         case None -> ()
-        case Some(env) -> match (match c.stub { case Some(stub) -> externInstanceBodyMsil(cctx, c, stub); case None -> TirLower.lowerTirFunctionAs(env, c.fn, c.sig, false) }) {
+        case Some(env) -> match instBodyMsil(cctx, env, c, asyncOut) {
           case Ok(b) -> {
             next.add(c)
             bodies.add(b)
@@ -40121,6 +40366,8 @@ pub func tirInstancesMsil(
       }
     }
   }
+  // The state-machine classes of the async instances: after the last `__TirInstances` method, so no row a caller was given moves.
+  val smItems: List[MPackageItem] = newList()
   var start = 0
   while start < alive.count {
     val home = alive[start].home
@@ -40133,24 +40380,37 @@ pub func tirInstancesMsil(
       for p in c.fn.params {
         names.add("p" + toString(names.count))
       }
-      fns.add(
-        MFunc(
-          flags = 0x0016,
-          name = c.name,
-          params = instHeaderParamsMsil(c),
-          ret = c.sig.ret,
-          insns = b.insns,
-          maxStack = computeMaxStackMsil(b.insns),
-          locals = b.locals,
-          paramNames = names
+      match (if c.asyncSm { mapGet(asyncOut, c.key) } else { None }) {
+        case Some(made) -> {
+          // The kickoff takes the row `base + k` the callers were given: the state-machine class's own rows follow every
+          // `__TirInstances` method, below.
+          fns.add(made.kickoff)
+          for sm in made.items {
+            smItems.add(sm)
+          }
+        }
+        case None -> fns.add(
+          MFunc(
+            flags = 0x0016,
+            name = c.name,
+            params = instHeaderParamsMsil(c),
+            ret = c.sig.ret,
+            insns = b.insns,
+            maxStack = computeMaxStackMsil(b.insns),
+            locals = b.locals,
+            paramNames = names
+          )
         )
-      )
+      }
       stop = stop + 1
     }
     val noFields: List[MStaticField] = newList()
     val noLocals: List[MsilType] = newList()
     items.add(MPFuncs(hostClass = home + ".__TirInstances", funcs = fns, staticFields = noFields, cctorLocals = noLocals))
     start = stop
+  }
+  for sm in smItems {
+    items.add(sm)
   }
   items
 }
@@ -40170,7 +40430,7 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
     val owner = lambdaOwnerOfMsil(decl.annotations)
     val ownerDead = cctx.deadAstBodies.count > 0 and cctx.tirTakenOwners.containsKey(pkgName + "." + owner)
     if ownerDead {
-      cctx.tirTakenOwners.add(pkgName + "." + decl.name, true)
+      cctx.tirTakenOwners.add(pkgName + "." + decl.name + "/" + toString(decl.params.count), true)
     }
     if owner.length > 0 and (cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) or ownerDead) {
       val stub: List[MInsn] = newList()
@@ -44157,6 +44417,13 @@ func lowerProtectedMsil(
   // same Monitor-guarded path as an entry (#7363).  Before this only
   // entries took the lock.
   val members = lockedProtectedMembers(decl.members)
+  val plock = TirLower.ProtLock(
+    enterTok = tokEnter,
+    exitTok = tokExit,
+    waitTok = protectedMonitorTokenMsil(cctx, "Wait"),
+    pulseAllTok = protectedMonitorTokenMsil(cctx, "PulseAll"),
+    notify = protectedHasBarrierMsil(members)
+  )
   var mi = 0
   while mi < members.count {
     match members[mi] {
@@ -44186,6 +44453,8 @@ func lowerProtectedMsil(
         }
       }
       case PMEntry(ed) -> {
+        val diagMark = cctx.diagnostics.count
+        val tirMark = tirLoweredCountMsil(cctx, pkgName)
         // Entry method: acquires Monitor(this) before the body and releases it in
         // a finally handler so the lock is released on any exit path.
         // Note: `entry` is a Lyric reserved keyword so we bind to `ed` here.
@@ -44395,21 +44664,22 @@ func lowerProtectedMsil(
         }
         entryFctx.tryRegionStack.removeAt(entryFctx.tryRegionStack.count - 1)
 
-        recMethods.add(
-          MFunc(
-            flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
-            name = ed.name,
-            // `out`/`inout` parameters are managed pointers, as in
-            // `lowerImplMethodMsil`: the caller passes the place's address
-            // and an interface slot's signature carries the by-ref (#8184).
-            params = byrefWrapSigTypes(edParams, pTypes),
-            paramNames = paramNamesMsil(edParams),
-            ret = retTy,
-            insns = entryInsns,
-            maxStack = computeMaxStackMsil(entryInsns),
-            locals = entryFctx.locals
-          )
+        val astEntry = MFunc(
+          flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
+          name = ed.name,
+          // `out`/`inout` parameters are managed pointers, as in
+          // `lowerImplMethodMsil`: the caller passes the place's address
+          // and an interface slot's signature carries the by-ref (#8184).
+          params = byrefWrapSigTypes(edParams, pTypes),
+          paramNames = paramNamesMsil(edParams),
+          ret = retTy,
+          insns = entryInsns,
+          maxStack = computeMaxStackMsil(entryInsns),
+          locals = entryFctx.locals
         )
+        val viaTirEntry = tirTryProtectedMemberMsil(cctx, pkgName, typeFqn, ed.name, astEntry, plock)
+        dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "." + ed.name, edParams.count, diagMark, tirMark)
+        recMethods.add(viaTirEntry)
       }
       case PMFunc(fn) -> {
         // Desugar bare field references in the func body then lower as an
@@ -47553,8 +47823,8 @@ func withLiftedLambdaOriginMsil(item: in Item, origin: in String): Item {
 // class (#8284): its arguments name the type parameters the class declares.
 func closureHostAnnotationNameMsil(): String = "__lyric_closure_host"
 
-// The annotation naming the `async` function a lambda was lifted out of (D1298): `name/arity`, the key of
-// `CodegenCtx.tirAsyncTaken` without its package.
+// The annotation naming the function a lambda was lifted out of (D1298, D1382): `name/arity`, the key of
+// `CodegenCtx.tirAsyncTaken` and `tirTakenOwners` without its package.
 func lambdaOwnerAnnotationNameMsil(): String = "__lyric_lambda_owner"
 
 // The owner `liftLambdasMsil` recorded on a lifted lambda, or "".
@@ -47592,9 +47862,9 @@ func withLambdaOwnerMsil(item: in Item, owner: in String): Item {
 }
 
 // The key `CodegenCtx.tirAsyncTaken` holds for a top-level function `item`, for the lambdas lifted out of an `async` one.
-func asyncLambdaOwnerOfItemMsil(item: in Item): String {
+func lambdaOwnerOfItemMsil(item: in Item): String {
   match item.kind {
-    case IFunc(fd) -> if fd.isAsync { fd.name + "/" + toString(fd.params.count) } else { "" }
+    case IFunc(fd) -> fd.name + "/" + toString(fd.params.count)
     case _ -> ""
   }
 }
@@ -47677,7 +47947,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     while synthHosts.count < synths.count {
       synthHosts.add(itemHost)
     }
-    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, asyncLambdaOwnerOfItemMsil(file.items[i]))
+    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, lambdaOwnerOfItemMsil(file.items[i]))
     i = i + 1
   }
 
@@ -50744,12 +51014,12 @@ pub func collectImplEntriesMsil(
               val diagMark = cctx.diagnostics.count
               val tirMark = tirLoweredCountMsil(cctx, pkgName)
               val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
-              val implFn = if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
+              val implFn = if isExternal {
                 astImpl
               } else {
                 tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
               }
-              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, diagMark, tirMark)
+              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, fn.params.count, diagMark, tirMark)
               methods.add(implFn)
               implNames.add(fn.name)
             }
@@ -51833,7 +52103,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         val isExternFunc = hasExternTargetMsil(decl.annotations)
         val useSm = decl.isAsync and not isGenerator and not isExternFunc
         if useSm {
-          synthesizeAsyncSmPhaseBMsil(cctx, decl, pkgName, items, fns)
+          val noInst: Option[AsyncInstShape] = None
+          synthesizeAsyncSmPhaseBMsil(cctx, decl, pkgName, items, fns, noInst)
         } else if isGenerator {
           synthesizeGeneratorMsil(cctx, decl, pkgName, items, fns)
         } else if isPinvokeFuncMsil(decl) {
@@ -51856,7 +52127,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val diagMark = cctx.diagnostics.count
           val tirMark = tirLoweredCountMsil(cctx, pkgName)
           val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
-          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, diagMark, tirMark)
+          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, decl.params.count, diagMark, tirMark)
           fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {
@@ -52942,22 +53213,26 @@ func asyncKickoffReturnMsil(cctx: in CodegenCtx, declRet: in MsilType): MsilType
   }
 }
 
+/// Whether a function of the package `packageName` that this build links against (a restored package, or a standard-library one in a
+/// per-package build) is a callee a consumer can bind: a `pub` function surfaces in the foreign DLL as a public method, and every top-level
+/// function is emitted `Public | Static` (D1205), but an `internal` one is a binding target of no consumer except a sibling in the
+/// standard library: the checker shows it to the other `Std.*` packages only (D432), so a per-package build of a sibling kernel is the one
+/// case that registers it (the raw-handle accessors of `Std.Tls`).  One rule for `registerRestoredFunc` and `registerStdlibFunc`.
+func registersAsCalleeMsil(packageName: in String, fn: in FunctionDecl): Bool {
+  match fn.visibility {
+    case Some(VisPub(_)) -> true
+    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
+    case _ -> false
+  }
+}
+
 func registerRestoredFunc(
   cctx: in CodegenCtx,
   packageName: in String,
   fn: in FunctionDecl,
   taskReturningFuncs: in Map[String, Bool],
 ): Unit {
-  // A `pub` function surfaces in the foreign DLL as a public method.  Every top-level function is emitted `Public | Static` (D1205), but
-  // an `internal` one is a binding target of no consumer: the checker shows it to the other standard-library packages only (D432), which
-  // is the one case registered here (a per-package build of a sibling kernel, `registerStdlibFunc` has the same rule); any other
-  // package's are not.
-  val isPub = match fn.visibility {
-    case Some(VisPub(_)) -> true
-    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
-    case _ -> false
-  }
-  if not isPub {
+  if not registersAsCalleeMsil(packageName, fn) {
     return
   }
   // Generic public free functions require monomorphized-form MemberRef
@@ -55813,11 +56088,8 @@ func splitDottedName(name: in String): List[String] {
 // On resolution error, inherits `registerRestoredFunc`'s policy: the
 // unresolvable slot degrades to MObject in the encoded signature (#2821).
 func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow: in Int, fn: in FunctionDecl): Unit {
-  // An `internal` function of a standard-library package is registered like a `pub` one: the checker shows it to the other
-  // standard-library packages only (D432), and its method is `Public | Static` on the package's class (D1205), so a sibling
-  // kernel's per-package assembly reaches `Std.Tls`'s raw-handle accessors through a MemberRef.
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case Some(VisInternal(_)) -> true; case _ -> false }
-  if not isPub {
+  // The rule is `registersAsCalleeMsil`'s: an `internal` function of a standard-library package is registered like a `pub` one.
+  if not registersAsCalleeMsil(packageName, fn) {
     return
   }
   // Generic public free functions require monomorphized-form MemberRef
