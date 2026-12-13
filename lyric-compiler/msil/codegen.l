@@ -39155,7 +39155,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                       }
                     }
                   }
-                  case None -> externCaseMsil(cctx, key)
+                  case None -> externCaseMsil(cctx, pkgName, key)
                 }
               }
               case None -> TirLower.ExNone
@@ -39393,96 +39393,108 @@ func genericCaseLayoutMsil(
 func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
   match TirLower.tirMethodKey(key) {
     case None -> TirLower.ExNone
-    case Some(mn) -> {
-      // A method of a generic record or interface is called through the closed instantiation of the receiver's type, from the open
-      // signature the AST lowering registered for it (D1299, D1347).
-      val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
-        case Some(n) -> Some(value = n)
-        case None -> mapGet(cctx.genericIfaceArity, mn.pkg + "." + mn.owner)
+    case Some(mn) -> externMemberMsil(cctx, mn)
+  }
+}
+
+/// The callee of the member `mn` of a record or interface of another package; a restored record's `impl` member is registered
+/// with the record's own methods (`registerRestoredRecordMethod`), so it is found the same way (#10014).
+func externMemberMsil(cctx: in CodegenCtx, mn: in TirLower.TirMethodName): TirLower.TirExtern {
+  // A method of a generic record or interface is called through the closed instantiation of the receiver's type, from the open
+  // signature the AST lowering registered for it (D1299, D1347).
+  val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
+    case Some(n) -> Some(value = n)
+    case None -> mapGet(cctx.genericIfaceArity, mn.pkg + "." + mn.owner)
+  }
+  match ownerArity {
+    case Some(arity) -> {
+      val one: Map[Int, TirLower.TirGenericMethod] = newMap()
+      genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true)
+      match mapGet(one, 0) {
+        case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
+        // A method of a generic owner the registration cannot express (declared twice, `out`/`inout`, `Self` result) stays on the AST
+        // path: the non-generic search below would only find a plain MemberRef on the open type.
+        case None -> return TirLower.ExNone
       }
-      match ownerArity {
-        case Some(arity) -> {
-          val one: Map[Int, TirLower.TirGenericMethod] = newMap()
-          genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true)
-          match mapGet(one, 0) {
-            case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
-            // A method of a generic owner the registration cannot express (declared twice, `out`/`inout`, `Self` result) stays on the AST
-            // path: the non-generic search below would only find a plain MemberRef on the open type.
-            case None -> return TirLower.ExNone
+    }
+    case None -> ()
+  }
+  var found: List[TirLower.TirCallee] = newList()
+  var tryCount = mn.arity - 1
+  while tryCount <= mn.arity {
+    if tryCount >= 0 {
+      val reg = mn.pkg + "." + mn.owner + "/" + mn.name + "/" + toString(tryCount)
+      match mapGet(cctx.methodTokens, reg) {
+        case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+          case Some(rt) -> {
+            val mps: List[MsilType] = newList()
+            var ok = true
+            var mi = 0
+            while mi < tryCount {
+              match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                case Some(pt) -> mps.add(pt)
+                case None -> {
+                  ok = false
+                }
+              }
+              mi = mi + 1
+            }
+            if ok {
+              found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+    tryCount = tryCount + 1
+  }
+  // A method of a restored interface is registered under `<package>.<Interface>/<name>` with no parameter count
+  // (`registerRestoredIfaceMethod`); its parameters are the `#<i>` entries, counted here (D1141).
+  if found.count == 0 {
+    val reg = mn.pkg + "." + mn.owner + "/" + mn.name
+    match mapGet(cctx.methodTokens, reg) {
+      case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+        case Some(rt) -> {
+          val mps: List[MsilType] = newList()
+          var more = true
+          while more {
+            match mapGet(cctx.methodParamTypes, reg + "#" + toString(mps.count)) {
+              case Some(pt) -> mps.add(pt)
+              case None -> {
+                more = false
+              }
+            }
+          }
+          if mps.count == mn.arity or mps.count == mn.arity - 1 {
+            found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
           }
         }
         case None -> ()
       }
-      var found: List[TirLower.TirCallee] = newList()
-      var tryCount = mn.arity - 1
-      while tryCount <= mn.arity {
-        if tryCount >= 0 {
-          val reg = mn.pkg + "." + mn.owner + "/" + mn.name + "/" + toString(tryCount)
-          match mapGet(cctx.methodTokens, reg) {
-            case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
-              case Some(rt) -> {
-                val mps: List[MsilType] = newList()
-                var ok = true
-                var mi = 0
-                while mi < tryCount {
-                  match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
-                    case Some(pt) -> mps.add(pt)
-                    case None -> {
-                      ok = false
-                    }
-                  }
-                  mi = mi + 1
-                }
-                if ok {
-                  found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
-                }
-              }
-              case None -> ()
-            }
-            case None -> ()
-          }
-        }
-        tryCount = tryCount + 1
-      }
-      // A method of a restored interface is registered under `<package>.<Interface>/<name>` with no parameter count
-      // (`registerRestoredIfaceMethod`); its parameters are the `#<i>` entries, counted here (D1141).
-      if found.count == 0 {
-        val reg = mn.pkg + "." + mn.owner + "/" + mn.name
-        match mapGet(cctx.methodTokens, reg) {
-          case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
-            case Some(rt) -> {
-              val mps: List[MsilType] = newList()
-              var more = true
-              while more {
-                match mapGet(cctx.methodParamTypes, reg + "#" + toString(mps.count)) {
-                  case Some(pt) -> mps.add(pt)
-                  case None -> {
-                    more = false
-                  }
-                }
-              }
-              if mps.count == mn.arity or mps.count == mn.arity - 1 {
-                found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
-              }
-            }
-            case None -> ()
-          }
-          case None -> ()
-        }
-      }
-      if found.count == 1 {
-        TirLower.ExCallee(target = found[0])
-      } else {
-        TirLower.ExNone
-      }
+      case None -> ()
     }
+  }
+  if found.count == 1 {
+    TirLower.ExCallee(target = found[0])
+  } else {
+    TirLower.ExNone
   }
 }
 
-func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+func externCaseMsil(cctx: in CodegenCtx, ownPkg: in String, key: in String): TirLower.TirExtern {
   // `Pkg::Owner::method(...)`: a method of an interface (or record) of another package.
   match TirLower.tirMethodKey(key) {
     case Some(_) -> return externMethodMsil(cctx, key)
+    case None -> ()
+  }
+  // Only a member of another package: those of the build are the unit's own callees (a protected type's are not registered as a
+  // record's, and a `Self` result there is a different type).
+  match TirLower.tirImplMethodKey(key) {
+    case Some(mn) -> if mn.pkg != ownPkg {
+      return externMemberMsil(cctx, mn)
+    }
     case None -> ()
   }
   val sep = String.indexOfRaw(key, "::")
