@@ -974,6 +974,7 @@ func jvmMiddleEndOptions(
     carriedHiddenEmitted = true,
     carriedFunctionsOnly = true,
     skipAstMono = skipAstMonoJvm(pkgLabel),
+    keepGenericExternWrappers = true,
     proofs = proofs,
     wantTir = wantTir,
     tirOut = tirOut,

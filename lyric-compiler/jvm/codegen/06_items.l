@@ -2995,6 +2995,37 @@ func implBridgeFromSlotJvm(
   )
 }
 
+/// The member `name` of the protected type `owner` lowered from the typed IR, tried before the AST lowering (docs/70 phase 4b part 21,
+/// D1125): the descriptor is the AST lowering's, derived without the body (`lowerProtectedMethod`'s own derivation), and the member
+/// holds the instance monitor (`ACC_SYNCHRONIZED`, #7363) as the AST path's does.  None when the AST lowering is to run.
+func tirFirstProtectedMember(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  owner: in String,
+  name: in String,
+  params: in List[Param],
+  retOpt: in Option[TypeExpr],
+  pkgName: in String,
+  typeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  if tir.count == 0 {
+    return None
+  }
+  val retTy = match retOpt {
+    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    case None -> JVoid
+  }
+  val realParams = stripLeadingSelfParam(params)
+  val paramTypes = holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
+  match TirLower.tirTryMethod(tir[0], env, owner, name, name, paramTypes, retTy, false) {
+    case Some(f) -> Some(
+      value = LFunc(flags = 0x0021, name = f.name, params = f.params, ret = f.ret, insns = f.insns, maxStack = f.maxStack, maxLocals = f.maxLocals)
+    )
+    case None -> None
+  }
+}
+
 // Build a protected-type class as a record-shaped `LPRecord`: data fields plus
 // the entry / helper methods as instance methods.  This mirrors the MSIL
 // backend (`lowerProtectedMsil`), which also emits protected types as records.
@@ -3018,6 +3049,8 @@ func buildProtected(
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
   implementsIfaces: in List[String],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
 ): LPackageItem {
   val className = pkgName + "/" + decl.name
   val typeParams = genericParamNames(decl.generics)
@@ -3072,58 +3105,64 @@ func buildProtected(
         // instance monitor for its whole body (reentrant, released on an
         // exception), the JVM counterpart of MSIL's Monitor.Enter/Exit
         // wrapper.  Without it concurrent entries lost updates (#7363).
-        methods.add(
-          lowerProtectedMethod(
-            className,
-            0x0021,
-            ed.name,
-            ed.params,
-            ed.ret,
-            ed.body,
-            ed.annotations,
-            pkgName,
-            funcSigs,
-            caseFields,
-            ctors,
-            externTypes,
-            autoFfi,
-            moduleVals,
-            configFieldTypes,
-            opaqueTypes,
-            closureAcc,
-            usedRuntimeHelpers,
-            importsStdString,
-            typeParams
+        match tirFirstProtectedMember(tir, tirEnv, decl.name, ed.name, ed.params, ed.ret, pkgName, typeParams, externTypes) {
+          case Some(f) -> methods.add(f)
+          case None -> methods.add(
+            lowerProtectedMethod(
+              className,
+              0x0021,
+              ed.name,
+              ed.params,
+              ed.ret,
+              ed.body,
+              ed.annotations,
+              pkgName,
+              funcSigs,
+              caseFields,
+              ctors,
+              externTypes,
+              autoFfi,
+              moduleVals,
+              configFieldTypes,
+              opaqueTypes,
+              closureAcc,
+              usedRuntimeHelpers,
+              importsStdString,
+              typeParams
+            )
           )
-        )
+        }
       }
       case PMFunc(fn) -> {
         match fn.body {
           case Some(b) -> {
-            methods.add(
-              lowerProtectedMethod(
-                className,
-                0x0021,
-                fn.name,
-                fn.params,
-                fn.ret,
-                b,
-                fn.annotations,
-                pkgName,
-                funcSigs,
-                caseFields,
-                ctors,
-                externTypes,
-                autoFfi,
-                moduleVals,
-                configFieldTypes,
-                opaqueTypes,
-                closureAcc,
-                usedRuntimeHelpers,
-                importsStdString,
-                typeParams
+            match tirFirstProtectedMember(tir, tirEnv, decl.name, fn.name, fn.params, fn.ret, pkgName, typeParams, externTypes) {
+              case Some(f) -> methods.add(f)
+              case None -> methods.add(
+                lowerProtectedMethod(
+                  className,
+                  0x0021,
+                  fn.name,
+                  fn.params,
+                  fn.ret,
+                  b,
+                  fn.annotations,
+                  pkgName,
+                  funcSigs,
+                  caseFields,
+                  ctors,
+                  externTypes,
+                  autoFfi,
+                  moduleVals,
+                  configFieldTypes,
+                  opaqueTypes,
+                  closureAcc,
+                  usedRuntimeHelpers,
+                  importsStdString,
+                  typeParams
+                )
               )
-            )
+            }
           }
           case None -> ()
         }
@@ -4793,18 +4832,28 @@ func makeGeneratorFactory(
   pkgName: in String,
   externTypes: in Map[String, String],
 ): LFunc {
-  val insns: List[LInsn] = newList()
-  insns.add(LNew(className = genClass))
-  insns.add(LDup)
-
   val ctorParams: List[JvmType] = newList()
-  var slot = 0
   var pi = 0
   while pi < decl.params.count {
     // Extern/import-resolving (#5610): the generator ctor descriptor derives
     // from LGenParam, which resolves the same way — keep them in lockstep.
-    val pty = typeExprToJvmExtern(decl.params[pi].ty, pkgName, externTypes)
-    ctorParams.add(pty)
+    ctorParams.add(typeExprToJvmExtern(decl.params[pi].ty, pkgName, externTypes))
+    pi = pi + 1
+  }
+  makeGeneratorFactoryOf(decl.name, genClass, ctorParams)
+}
+
+/// The static factory `name` of the generator class `genClass`, whose constructor takes `ctorParams`: it loads its arguments, constructs the
+/// generator and answers it as an `Object` (an `Iterable`).
+func makeGeneratorFactoryOf(name: in String, genClass: in String, ctorParams: in List[JvmType]): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LNew(className = genClass))
+  insns.add(LDup)
+
+  var slot = 0
+  var pi = 0
+  while pi < ctorParams.count {
+    val pty = ctorParams[pi]
     match pty {
       case JLong -> {
         insns.add(LLload(slot = slot))
@@ -4838,7 +4887,7 @@ func makeGeneratorFactory(
   LFunc(
     flags = 0x0009,
     // ACC_PUBLIC | ACC_STATIC
-    name = decl.name,
+    name = name,
     params = ctorParams,
     ret = JRef(className = "java/lang/Object"),
     insns = insns,
@@ -10908,9 +10957,12 @@ pub func codegenPackageWithSigsSeeded(
             closureAcc,
             usedRuntimeHelpers,
             importsStdString,
-            protIfaces
+            protIfaces,
+            tir,
+            tirEnv
           )
         )
+        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
       }
       case IInterface(decl) -> {
         // Emit a JVM interface ClassFile: one abstract method per IMSig member.
@@ -11240,6 +11292,34 @@ pub func codegenPackageWithSigsSeeded(
     items.add(LPRuntimeArgsHolder(className = "__LyricJvmRuntime", fieldName = "commandLineArgs"))
   }
 
+  // The functions only the TIR has (the equality functions of records) are lowered from it: the item loop above walks the AST.  They are lowered before the helper functions below are emitted, since a body may call a helper
+  // (`__lyricListToArr_*`, ...) only it asks for.
+  if tir.count > 0 {
+    for tf in TirLower.tirOnlyFunctions(tir[0], tirEnv) {
+      fns.add(tf)
+    }
+    for gi in tirEnv.generatorInstances {
+      val ctorTys: List[JvmType] = newList()
+      for gp in gi.params {
+        ctorTys.add(gp.paramType)
+      }
+      items.add(
+        LPAsyncGenerator(
+          g = LGenFunc(
+            generatorClass = gi.genClass,
+            hostClass = "",
+            methodName = gi.method,
+            elemType = gi.elem,
+            params = gi.params,
+            bodyInsns = gi.insns
+          )
+        )
+      )
+      fns.add(makeGeneratorFactoryOf(gi.method, gi.genClass, ctorTys))
+    }
+    drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+  }
+
   // `__lyricCount(Object)I` — the erased-receiver `.count`/`.length`
   // dispatch as a synthesised static helper.  Emitting the runtime-class
   // branches INLINE at the member-access site broke verification whenever
@@ -11410,13 +11490,6 @@ pub func codegenPackageWithSigsSeeded(
   // always present.
   fns.add(makeAwaitHelperFunc())
 
-  // The functions only the TIR has (the equality functions of records) are lowered from it: the item loop above walks the AST.
-  if tir.count > 0 {
-    for tf in TirLower.tirOnlyFunctions(tir[0], tirEnv) {
-      fns.add(tf)
-    }
-    drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-  }
 
   if runtimeHelperUsed(usedRuntimeHelpers, tupleClassHelperName()) {
     items.add(LPRecord(rec = buildTupleClassRecord(funcsClass)))

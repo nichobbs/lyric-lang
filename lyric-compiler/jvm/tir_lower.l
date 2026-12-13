@@ -170,6 +170,9 @@ pub record TirLowerEnv {
   demanded: Map[Int, Bool] = newMap()
   /// The instances that have a body to emit and no type parameters left, by symbol id.
   bodiedInstances: Map[Int, Bool] = newMap()
+  /// The generator instances `tirOnlyFunctions` lowered (a demanded instance of a generic async generator has no AST copy), for the code
+  /// generator to emit as generator classes with their factories.
+  generatorInstances: List[TirGeneratorInstance] = newList()
   /// The instances of a generic `@externTarget` wrapper (a host constructor or method declared once with type parameters), by symbol id: no
   /// copy of one is emitted, the generic's own wrapper (one erased method) serves every instance (`hostInstanceCallee`).
   hostInstances: Map[Int, Bool] = newMap()
@@ -4306,9 +4309,12 @@ func lowerForGenerator(c: in LCtx, label: in Option[String], pat: in TPat, iter:
   }
   val cl = match calleeFor(c, sym, args.count) {
     case Some(cl) -> cl
-    case None -> {
-      fail(c, "a generator the code generator does not know")
-      return
+    case None -> match generatorInstanceCallee(c, sym) {
+      case Some(cl) -> cl
+      case None -> {
+        fail(c, "a generator the code generator does not know")
+        return
+      }
     }
   }
   if cl.isInstance or cl.params.count != args.count {
@@ -6262,6 +6268,96 @@ func eqFnCallee(lookups: in TirLookups, n: in TirFnName): Option[TirCallee] {
   }
 }
 
+/// An instance of a generic async generator the typed IR made (`each[Pt]`): the generator class's name and parts, which the code generator
+/// emits as it does a declared generator's (D1125, docs/70 phase 4b part 21).
+pub record TirGeneratorInstance {
+  method: String
+  genClass: String
+  params: List[LGenParam]
+  elem: JvmType
+  insns: List[LInsn]
+}
+
+/// The demanded instance `f` (named `n`, JVM method name `jn`) of a generic async generator lowered from the typed IR: its generator class's
+/// parts, or the reason it has none.  The instance has no AST copy when the AST monomorphiser is skipped.
+func lowerGeneratorInstance(env: in TirLowerEnv, f: in TFnDecl, n: in TirFnName, jn: in String): Result[TirGeneratorInstance, String] {
+  val ps: List[LGenParam] = newList()
+  val tys: List[JvmType] = newList()
+  for p in f.params {
+    match jvmTyOf(env, p.local.ty) {
+      case Some(t) -> {
+        ps.add(LGenParam(paramName = p.local.name, paramType = t))
+        tys.add(t)
+      }
+      case None -> return Err(error = "a generator parameter of type " + showTy(env, p.local.ty))
+    }
+  }
+  val el = match jvmTyOf(env, f.ret) {
+    case Some(t) -> t
+    case None -> return Err(error = "a generator of " + showTy(env, f.ret))
+  }
+  val genClass = dottedToPath(env.pkg) + "$" + jn + "$Gen"
+  match lowerTirGeneratorBody(env, f, genClass, tys, el) {
+    case Err(fb) -> Err(error = fb.reason)
+    case Ok(insns) -> Ok(value = TirGeneratorInstance(method = jn, genClass = genClass, params = ps, elem = el, insns = insns))
+  }
+}
+
+/// The factory of the generator instance `sym`: the static method `tirOnlyFunctions` emits into the class of the unit that calls it, beside the
+/// generator class, answering the `Iterable` a `for` loop iterates.
+func generatorInstanceCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+  if not c.env.bodiedInstances.containsKey(sym.id) {
+    return None
+  }
+  val sig = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.sig { case Some(sg) -> sg; case None -> return None }
+    case None -> return None
+  }
+  match keyOfSym(c.env, sym) {
+    case Some(key) -> match tirTopLevelFn(key) {
+      case Some(n) -> if n.isInstance and not isErasedInstance(n) {
+        val ps: List[JvmType] = newList()
+        for p in sig.params {
+          match jvmTyOf(c.env, p.ty) {
+            case Some(t) -> ps.add(t)
+            case None -> return None
+          }
+        }
+        c.env.demanded.add(sym.id, true)
+        Some(value = TirCallee(owner = dottedToPath(c.env.pkg), name = erasedInstanceName(n), params = ps, ret = objectJvm()))
+      } else {
+        None
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
+/// The demanded closed instance `f` of a generic: lowered into `res` as a function, or as a generator class into `env.generatorInstances`;
+/// the reason it could not be is in the census.
+func lowerDemandedInstance(
+  unit: in TirUnitInput, env: in TirLowerEnv, f: in TFnDecl, n: in TirFnName, jn: in String, res: in List[LFunc]
+): Unit {
+  if f.isGenerator {
+    match lowerGeneratorInstance(env, f, n, jn) {
+      case Err(why) -> unit.census.fallbacks.add(n.head + ": " + why)
+      case Ok(gi) -> {
+        unit.census.lowered.add(n.head)
+        env.generatorInstances.add(gi)
+      }
+    }
+    return
+  }
+  match lowerTirFunction(env, f, jn) {
+    case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
+    case Ok(lf) -> {
+      unit.census.lowered.add(n.head)
+      res.add(lf)
+    }
+  }
+}
+
 /// The functions of the unit that only the TIR has (the equality functions of records, `__lyric_eq_<Record>`), lowered from the unit's
 /// TIR under their own names: the code generator's function list is the AST's, which never had them.  The function of a generic record
 /// and those of its instances are not emitted (`eqFnRecordClass`); one that does not lower is counted with its reason.
@@ -6272,7 +6368,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
         // The instance branch is first: an equality function is never an instance, so the two do not overlap.
-        case Some(n) -> if n.pkg == env.pkg and n.isInstance and f.typeParams.count == 0 and isSome(f.body) and isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
+        case Some(n) -> if n.pkg == env.pkg and n.isInstance and not f.isGenerator and f.typeParams.count == 0 and isSome(f.body) and isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
           match claimInstanceName(claimed, n) {
             case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
             case Some(jn) -> match lowerTirFunction(env, f, jn) {
@@ -6311,13 +6407,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
               progress = true
               match claimInstanceName(claimed, n) {
                 case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
-                case Some(jn) -> match lowerTirFunction(env, f, jn) {
-                  case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
-                  case Ok(lf) -> {
-                    unit.census.lowered.add(n.head)
-                    res.add(lf)
-                  }
-                }
+                case Some(jn) -> lowerDemandedInstance(unit, env, f, n, jn, res)
               }
             }
             case None -> ()
@@ -6477,7 +6567,8 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName, owner: 
       case _ -> return None
     }
     match jvmTyOf(c.env, p.ty) {
-      case Some(t) -> ps.add(t)
+      // A `Unit` parameter is an `Object` holding `null` in the descriptor (D271), as the instance's own lowering declares it.
+      case Some(t) -> ps.add(match t { case JVoid -> objectJvm(); case _ -> t })
       case None -> return None
     }
   }

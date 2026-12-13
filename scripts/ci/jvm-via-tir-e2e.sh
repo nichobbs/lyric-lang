@@ -657,6 +657,35 @@ if grep -q 'an overloaded function' "$work/ct.err"; then
 fi
 grep -q '^# pass  1$' "$work/ct.out" && grep -q '^# fail  0$' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
 echo "carrytank: tests pass, no overloaded-function fallback"
+# Fixtures of the shapes that only the typed IR lowers once the AST monomorphiser is skipped (docs/70 phase 4b part 21, D1397): a generic
+# extern wrapper called by an instance, the members of a generic protected type, an instance of a generic async generator, an instance
+# at `Unit` and a value-generic helper.  Each is built with the AST monomorphiser skipped (`LYRIC_JVM_SKIP_AST_MONO=1`), must lower
+# every function from TIR, and prints what the AST path's build prints and what the program is specified to print.
+check_skip_fixture() {
+  local name="$1" census="$2" expected="$3"
+  local src="scripts/ci/jvm-via-tir/$name.l"
+  "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null
+  LYRIC_JVM_SKIP_AST_MONO=1 "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.skip.jar" 2> "$work/$name.skip.census.txt" >/dev/null
+  cat "$work/$name.skip.census.txt"
+  java -jar "$work/$name.ast.jar" > "$work/$name.ast.out"
+  java -jar "$work/$name.skip.jar" > "$work/$name.skip.out"
+  diff -u "$work/$name.ast.out" "$work/$name.skip.out"
+  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.skip.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR' with the AST monomorphiser skipped"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.skip.census.txt"; then
+    echo "::error::$name has a TIR fallback with the AST monomorphiser skipped"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.skip.out"
+  echo "$name: skipped-AST-mono build lowers every function from TIR, outputs identical and as specified"
+}
+check_skip_fixture envoverlay "1 of 1" 'set\n7070\nlocalhost\n'
+check_skip_fixture protectedgenericcall "10 of 10" '5\n2\n9\n3\nb\n'
+check_skip_fixture generatorgeneric "4 of 4" '46\n105\n15\n'
+check_skip_fixture unitinstance "5 of 5" 'some\n3\n'
+check_skip_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
