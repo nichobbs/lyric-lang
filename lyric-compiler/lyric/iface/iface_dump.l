@@ -331,8 +331,7 @@ func fieldsText(it: in DefPathInterner, fs: in List[IfField]): String {
   val parts: List[String] = newList()
   for f in fs {
     parts.add(
-      (if f.mutable then "var " else "") + f.name + ": " + tyText(it, f.ty) +
-        (if f.hasDefault then " = <default>" else "")
+      (if f.mutable then "var " else "") + f.name + ": " + tyText(it, f.ty) + defaultText(it, f.hasDefault, f.dflt)
     )
   }
   "(" + joinList(parts, ", ") + ")"

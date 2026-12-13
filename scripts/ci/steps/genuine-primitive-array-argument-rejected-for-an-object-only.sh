@@ -26,10 +26,12 @@ func main(): Int {
   0
 }
 LYRIC
-if "$lyric_bin" build --target jvm "$neg" -o "$dir/genuine_prim_array.jar" > "$dir/genuine_prim_array.out" 2>&1; then
-  echo "::error::a genuine int[] argument (Arrays.copyOf's real return type) compiled against Arrays.asList's Object[]-only overload with no coercion — scoreParamMatch's reverse-compatibility arm fired for a non-narrowed argument"; cat "$dir/genuine_prim_array.out"; exit 1
+# The typed IR calls `Arrays.copyOf(int[], int)` and boxes its `int[]` result into the `Object[]` that `Arrays.asList` takes, where the
+# AST lowering passed the `int[]` itself and had to be refused (docs/70 phase 4b part 20, D1395).  The program must build and print size=5.
+if ! "$lyric_bin" build --target jvm "$neg" -o "$dir/genuine_prim_array.jar" > "$dir/genuine_prim_array.out" 2>&1; then
+  echo "::error::a primitive-array result passed to an Object[] overload did not build"; cat "$dir/genuine_prim_array.out"; exit 1
 fi
-if ! grep -qi "no matching static overload" "$dir/genuine_prim_array.out"; then
-  echo "::error::genuine int[] argument against an Object[]-only overload failed without the expected diagnostic"; cat "$dir/genuine_prim_array.out"; exit 1
+if [ "$(java -jar "$dir/genuine_prim_array.jar" 2>/dev/null)" != "size=5" ]; then
+  echo "::error::a primitive-array result passed to an Object[] overload did not print size=5"; java -jar "$dir/genuine_prim_array.jar"; exit 1
 fi
-echo "OK: a genuine primitive-array argument correctly fails loud against an Object[]-only overload instead of silently miscompiling."
+echo "OK: a primitive-array result is boxed into the Object[] an Object[]-only overload takes."

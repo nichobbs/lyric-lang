@@ -50,6 +50,14 @@ pub interface Sink {
   func send(self: in Self, s: in String): Unit
 }
 
+pub record Echo {
+  prefix: String
+}
+
+impl Sink for Echo {
+  func send(self: in Echo, s: in String): Unit = println(self.prefix + s)
+}
+
 pub func emitOut[M](o: in Out[M], sink: in Sink): Unit {
   if o.n > 0 {
     sink.send("n=" + toString(o.n))

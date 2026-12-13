@@ -3881,11 +3881,15 @@ func checkNonVarFieldWrite(
 
 pub func fieldsOfRecord(tbl: in SymbolTable, tid: in SymbolId): List[FieldEntry] {
   val result: List[FieldEntry] = newList()
+  // A record has one declaration.  A package restored once for each of its packages from one assembly puts the same declaration
+  // in the table more than once, and its fields must not be read twice (D1401).
+  var found = false
   var i = 0
   while i < tbl.symbols.count {
     match tbl.symbols[i].kind {
       case DKRecord(did, rd) -> {
-        if symbolIdEq(did, tid) {
+        if not found and symbolIdEq(did, tid) {
+          found = true
           // Field types name the declaring package's own types, resolved in
           // its scope whatever the reading file imports (docs/01 §9.2).
           val saved = enterDeclaringScopeIfForeign(tbl, tbl.symbols[i])
@@ -3894,7 +3898,8 @@ pub func fieldsOfRecord(tbl: in SymbolTable, tid: in SymbolId): List[FieldEntry]
         }
       }
       case DKExposedRec(did, rd) -> {
-        if symbolIdEq(did, tid) {
+        if not found and symbolIdEq(did, tid) {
+          found = true
           // Field types name the declaring package's own types, resolved in
           // its scope whatever the reading file imports (docs/01 §9.2).
           val saved = enterDeclaringScopeIfForeign(tbl, tbl.symbols[i])

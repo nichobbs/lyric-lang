@@ -469,16 +469,13 @@ test "an instance that is well formed is not M0007 (D1388)" {
 }
 
 test "a known verifier gap is exempt only for its rule and its kind of instance (D1388)" {
-  assertTrue(isKnownVerifierGap(true, false, "construct-arity"), "a carried instance's construct-arity")
-  assertTrue(
-    not isKnownVerifierGap(true, false, "assign-mutable"),
-    "a carried instance's assign-mutable fires (#10004 fixed)"
-  )
+  assertTrue(not isKnownVerifierGap(true, false, "assign-mutable"), "a carried instance's assign-mutable fires (#10004 fixed)")
   assertTrue(isKnownVerifierGap(false, true, "field-exists"), "an instance at a length: field-exists")
   assertTrue(not isKnownVerifierGap(true, false, "call-arg-type"), "a carried instance's other rules still fire")
   assertTrue(not isKnownVerifierGap(true, false, "field-exists"), "field-exists is not a carried instance's gap")
   assertTrue(not isKnownVerifierGap(false, true, "construct-arity"), "an instance at a length: other rules still fire")
   assertTrue(not isKnownVerifierGap(false, false, "construct-arity"), "construct-arity fires on any other instance")
+  assertTrue(not isKnownVerifierGap(true, false, "construct-arity"), "construct-arity fires on a carried instance too (D1401)")
   assertTrue(not isKnownVerifierGap(false, false, "assign-mutable"), "assign-mutable fires on any other instance")
   assertTrue(not isKnownVerifierGap(false, false, "field-exists"), "field-exists fires on any other instance")
 }
