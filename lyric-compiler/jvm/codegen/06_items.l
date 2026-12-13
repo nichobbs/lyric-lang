@@ -3009,7 +3009,9 @@ func tirFirstProtectedMember(
   typeParams: in List[String],
   externTypes: in Map[String, String],
 ): Option[LFunc] {
-  if tir.count == 0 {
+  // A protected type over a value is a class per value (`Ring__V3`), whose members the AST lowering emits; the typed IR has the one generic
+  // member (`Ring.push`), which the calls of a class per value are linked to (`TirLower`, D1262).
+  if tir.count == 0 or contains(owner, "__V") {
     return None
   }
   val retTy = match retOpt {
