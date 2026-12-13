@@ -1114,7 +1114,7 @@ func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
     if f.typeParams.count == 0 and isSome(f.body) {
       match mapGet(unit.names, f.sym.id) {
         case Some(key) -> match tirTopLevelFn(key) {
-          case Some(n) -> if n.isInstance { res.add(f.sym.id, true) }
+          case Some(n) -> if n.isInstance or isShowHelper(n) { res.add(f.sym.id, true) }
           case None -> ()
         }
         case None -> ()
@@ -1122,6 +1122,12 @@ func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
     }
   }
   res
+}
+
+/// A structural renderer the typed IR synthesises for a generic type (`__lyric_str_<type>`): a function with no AST copy, emitted from the
+/// typed IR into the class of the unit that calls it, as a closed instance is (D1304 stage 3).
+func isShowHelper(n: in TirFnName): Bool {
+  not n.isInstance and Str.startsWith(n.name, "__lyric_str_")
 }
 
 func hostInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
@@ -6566,7 +6572,7 @@ func closedInstanceFallback(c: in LCtx, sym: in SymbolId, argCount: in Int): Opt
   }
   match keyOfSym(c.env, sym) {
     case Some(key) -> match tirTopLevelFn(key) {
-      case Some(n) -> if n.isInstance and not isErasedInstance(n) and not c.env.overloadedFns.containsKey(n.base) {
+      case Some(n) -> if (isShowHelper(n) and n.pkg == c.env.pkg) or (n.isInstance and not isErasedInstance(n) and not c.env.overloadedFns.containsKey(n.base)) {
         match erasedInstanceCallee(c, sym, n, dottedToPath(c.env.pkg)) {
           case Some(cl) -> {
             c.env.demanded.add(sym.id, true)
