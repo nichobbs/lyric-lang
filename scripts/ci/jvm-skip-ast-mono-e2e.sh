@@ -24,7 +24,7 @@ trap 'rm -rf "$out"' EXIT
 
 # D1395: shapes that still need the AST copies.  morelower: a module value that calls a generic `@externTarget` wrapper
 # (`Std.EnvironmentHost.newConcurrentMap`); structtostring_generic: a call of the structural renderer of a generic type from an instance.
-KNOWN_BLOCKED=" morelower structtostring_generic "
+KNOWN_BLOCKED=" "
 
 export lyric_bin out KNOWN_BLOCKED
 
