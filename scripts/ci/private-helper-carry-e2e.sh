@@ -280,24 +280,18 @@ test "a helper that reads module state" {
 EOF
 "$lyric_bin" build --manifest "$work/state/lib/lyric.toml"
 # dotnet emits every private function public in its host class (D1205), so the carried body calls `readsState` there and shares its
-# module state (D1208): the build succeeds and the test passes.  The JVM still refuses (T0123) until its provider adoption (D1248).
+# module state (D1208): the build succeeds and the test passes.  The JVM does too since its typed IR body of the carried instance is taken before the AST copy, which
+# is where T0123 was raised (D1395).
 echo "=== --target dotnet (state helper called through its host class)"
 "$lyric_bin" test --target dotnet --manifest "$work/state/app/lyric.toml" 2>&1 | tee "$work/state.out" || true
 if ! grep -q "^# fail  0" "$work/state.out" || ! grep -q "^# pass  1" "$work/state.out"; then
   echo "::error::a helper that reads module state was not called through its host class on --target dotnet"
   exit 1
 fi
-echo "=== --target jvm (negative)"
-if out="$("$lyric_bin" test --target jvm --manifest "$work/state/app/lyric.toml" 2>&1)"; then
-  echo "::error::a helper that reads module state was copied on --target jvm"
+echo "=== --target jvm (state helper called through its host class)"
+"$lyric_bin" test --target jvm --manifest "$work/state/app/lyric.toml" 2>&1 | tee "$work/state.jvm.out" || true
+if ! grep -q "^# fail  0" "$work/state.jvm.out" || ! grep -q "^# pass  1" "$work/state.jvm.out"; then
+  echo "::error::a helper that reads module state was not called through its host class on --target jvm"
   exit 1
 fi
-case "$out" in
-  *T0123*readsState*) ;;
-  *)
-    echo "::error::expected T0123 naming 'readsState' on --target jvm, got:"
-    echo "$out"
-    exit 1
-    ;;
-esac
 echo "private helpers of a pub generic cross the package boundary on both targets"
