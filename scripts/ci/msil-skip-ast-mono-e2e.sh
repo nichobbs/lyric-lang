@@ -22,9 +22,8 @@ lyric_bin="${1:-${LYRIC_BIN:-./bin/lyric}}"
 out="$(mktemp -d "${TMPDIR:-/tmp}/msil-skip-ast-mono.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 
-# D1382: still AST-lowered shapes that need the AST copies: the members of an `impl` of an interface with contracts (lyric-testing) and a
-# generic called from the `entry` of a protected type with fields, which the typed IR does not lower yet (lyric-ui).
-KNOWN_BLOCKED=" lyric-testing lyric-ui "
+# D1382: still AST-lowered shapes that need the AST copies: the members of an `impl` of an interface with contracts (lyric-testing).
+KNOWN_BLOCKED=" lyric-testing "
 
 build() { # build <manifest> <switch 0|1> <outfile>
   env -u LYRIC_MSIL_TIR_CENSUS_FILE LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 LYRIC_MSIL_SKIP_AST_MONO="$2" \
