@@ -5021,7 +5021,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
   match msilTyOf(c.env, e.ty) {
     // A reference the host returns where the AST lowering's signature says `object` (a `Task[T]`, whose MSIL type is erased) is the same
     // reference: no conversion is needed to widen it.
-    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) {
+    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) and not isInt16ForInt(rt, plan.ret) {
       fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(rt))
       return
     }
@@ -5763,6 +5763,15 @@ func distinctOfSym(c: in LCtx, sym: in SymbolId, what: in String): Option[TirDis
       fail(c, what + " of a type with no class")
       None
     }
+  }
+}
+
+/// A host `short` result (`System.Int16`, D1390) where the plan's signature says `int32`: a method returning `short` leaves the value
+/// sign-extended on the evaluation stack, the same one, and the `CvFromHost` that reads it as an `Int` is a `conv.i4`.
+func isInt16ForInt(rt: in MsilType, ret: in MsilType): Bool {
+  match rt {
+    case MValueTypeRef(_, fqn) -> fqn == "System.Int16" and ret == MInt
+    case _ -> false
   }
 }
 
