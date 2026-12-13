@@ -72,7 +72,7 @@ test "records, unions, enums and constants" {
   val text = dumpOf(
     "package P\n\npub ref record Point {\n  x: Int\n  var label: String = \"p\"\n}\n\npub union Shape {\n  case Circle(radius: Int)\n  case Empty\n}\n\npub enum Color {\n  case Red\n  case Green\n}\n\npub val Max: Int = 100\n"
   )
-  has(text, "  pub record P::Point(x: Int, var label: String = <default>)", "record")
+  has(text, "  pub record P::Point(x: Int, var label: String = {\"p\" : String})", "record")
   has(text, "  pub union P::Shape", "union")
   has(text, "  pub union case P::Shape::Circle(radius: Int)", "case")
   has(text, "  pub enum P::Color", "enum")
@@ -206,6 +206,12 @@ test "a parameter default is recorded as a typed expression and reads back (D460
     "a construction default:\n" + text
   )
   assertTrue(text.contains("d: in String = {\"s\" : String}"), "a string default:\n" + text)
+}
+
+test "a record field default is recorded as a typed expression, a bare [] included" {
+  val text = dumpOf("package P\n\npub record Cfg {\n  name: String\n  tags: slice[String] = []\n}\n")
+  assertFalse(text.contains("<default>"), "every default carries its expression:\n" + text)
+  assertTrue(text.contains("tags: slice[String] = {list [] : slice[String]}"), "an empty slice default:\n" + text)
 }
 
 test "a method default is recorded under the method's key" {

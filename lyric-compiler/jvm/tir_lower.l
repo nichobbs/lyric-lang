@@ -12342,6 +12342,22 @@ pub func withInAlias(n: in TirFnName, name: in String): String {
   }
 }
 
+/// The initialiser of the module value `name` lowered from the typed IR (docs/70 phase 4b part 20, D1395): a static method
+/// `__val_init_<name>()` of the unit's class that returns the value, which the class initialiser calls and stores.  None when the unit
+/// declares no such value or the lowering does not cover its initialiser, and the AST lowering initialises it.  Not counted in the
+/// census: it is neither a function of the program nor, when it falls back, a strict violation.
+pub func tirModuleValInit(unit: in TirUnitInput, env: in TirLowerEnv, name: in String): Option[LFunc] {
+  for v in unit.pkg.vals {
+    if v.name == name {
+      match lowerTirFunction(env, moduleValAsFn(v), "__val_init_" + name) {
+        case Ok(lf) -> return Some(value = lf)
+        case Err(_) -> return None
+      }
+    }
+  }
+  None
+}
+
 /// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR as `astName`, or
 /// `None` (counted with its reason) when the TIR has no body for it, the lowering does not cover it, or its
 /// descriptor is not the AST lowering's `astParams` and `astRet`.

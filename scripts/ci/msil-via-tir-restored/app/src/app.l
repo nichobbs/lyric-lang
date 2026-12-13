@@ -35,5 +35,7 @@ func main(): Int {
   val pr = Printer(tag = 1)
   println(toString(runBoth("abc", pr, { s: String -> s.length })))
   println(toString(runBoth(5, pr, { x: Int -> x + 1 })))
+  val ec = Echo(prefix = "e:")
+  ec.send("hi")
   0
 }
