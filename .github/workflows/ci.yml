@@ -3622,6 +3622,13 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/default_arg_cross_package_self_test.l
 
+      # `lyric test` builds a project's packages in dependency order (#10013, D1400), under strict mode
+      # on dotnet and the JVM.  Spawns ./bin/lyric, so it is exclusive too.
+      - name: lyric test package order e2e (dotnet, jvm)
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/test-package-order-e2e.sh dotnet jvm
+
       # docs/63 §9.7 / #6284: the JVM backend now emits a real JVMS §4.7.10
       # SourceFile attribute naming the real path, for both the plain
       # single-file build and the common single-package-project manifest

@@ -700,14 +700,13 @@ func noteFieldDefaults(
   decl: in RecordDecl,
 ): Unit {
   val isGenericRec = decl.generics.isSome()
-  val rsymOf = symTableTypeSymbolId(tbl, pkg, decl.name)
   if isGenericRec {
     // A generic record's defaults are built under its own parameters; only a default that mentions none of
     // them is carried (`policy: RetryPolicy = lenientRetry()`), as one that does would need each use's
     // instantiation.
-    tyConvBind(ctx, decl.name, rsymOf, recordGenericNamesOf(tbl, rsymOf))
+    val rid = symTableTypeSymbolId(tbl, pkg, decl.name)
+    tyConvBind(ctx, decl.name, rid, recordGenericNamesOf(tbl, rid))
   }
-  val declared = fieldsOfRecord(tbl, rsymOf)
   val built: List[IfDefault] = newList()
   val names: List[String] = newList()
   val env = newBuildEnvSharing(ctx, counter)
@@ -715,44 +714,12 @@ func noteFieldDefaults(
   for m in decl.members {
     match m {
       case RMField(fd) -> match fd.dflt {
-        case Some(dx) -> {
-          // A bare `None` or `[]` default has no type of its own: the field's type settles it, and a
-          // default of another type is converted to the field's, as the declaring package's own
-          // construction does (`noteFieldDefaultExprs`).
-          var want: Option[Ty] = None
-          for f in declared {
-            if f.name == fd.name {
-              match tyOfType(ctx, f.ty) {
-                case Ok(w) -> {
-                  want = Some(value = w)
-                }
-                case Err(_) -> ()
-              }
-            }
+        case Some(dx) -> match buildExpr(env, dx) {
+          case Some(t) -> if not (isGenericRec and exprMentionsParam(t)) {
+            names.add(fd.name)
+            built.add(IfDefault(expr = t, entries = newList()))
           }
-          match want {
-            case Some(w) -> {
-              settleHole(env, dx, w)
-              match buildExpr(env, dx) {
-                case Some(t) -> {
-                  val fitted = if tyEq(t.ty, w) {
-                    Some(value = t)
-                  } else {
-                    convertValue(env, t, w)
-                  }
-                  match fitted {
-                    case Some(f) -> if not (isGenericRec and exprMentionsParam(f)) {
-                      names.add(fd.name)
-                      built.add(IfDefault(expr = f, entries = newList()))
-                    }
-                    case None -> ()
-                  }
-                }
-                case None -> ()
-              }
-            }
-            case None -> ()
-          }
+          case None -> ()
         }
         case None -> ()
       }
@@ -771,7 +738,7 @@ func noteFieldDefaults(
     }
     i = i + 1
   }
-  match defPathKey(tbl, Some(value = rsymOf)) {
+  match defPathKey(tbl, Some(value = symTableTypeSymbolId(tbl, pkg, decl.name))) {
     case Some(k) -> if not acc.containsKey(k) { acc.add(k, byName) }
     case None -> ()
   }

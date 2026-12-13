@@ -1,3 +1,0 @@
-# A record field default is carried at the field's type (#10013, D1400)
-
-A consumer call that left out a record field defaulting to a bare `[]` or `None` of another package (`TypeDescriptor`'s `cases` and `invariants` in `lyric-generator-sdk`) reported I0002 under `LYRIC_MSIL_TIR_STRICT=1`: the declaring package's interface did not carry the default, because `Lyric.Tir.Build.noteFieldDefaults` built it without the field's type, which a typeless literal needs. It now settles the default at the field's type and converts a default of another type to it, as the package's own construction path does. Tests: `iface_build_self_test.l`, and `default_arg_cross_package_self_test.l` (dotnet, JVM) and `default_arg_cross_package_native_self_test.l` (native). See D1400.
