@@ -48,6 +48,23 @@ func appToml(): String {
   "[package]\nname = \"happ\"\nversion = \"0.1.0\"\n[project]\nname = \"HApp\"\n[project.packages]\n\"App\" = \"src\"\n[dependencies]\nhlib = { path = \"../lib\" }\n"
 }
 
+// The `lyric` this test spawns: the repo's `bin/lyric` where `make lyric` made it, else the AOT binary the CI lane builds
+// (`bootstrap/src/Lyric.Cli.Aot/bin/<config>/lyric`).
+func lyricBinary(): String {
+  val root = Environment.currentDirectory()
+  val candidates: List[String] = newList()
+  candidates.add("bin/lyric")
+  candidates.add("bootstrap/src/Lyric.Cli.Aot/bin/Debug/lyric")
+  candidates.add("bootstrap/src/Lyric.Cli.Aot/bin/Release/lyric")
+  for rel in candidates {
+    val p = Path.join(root, rel)
+    if File.fileExists(p) {
+      return p
+    }
+  }
+  Path.join(root, "bin/lyric")
+}
+
 func runFor(target: in String, lib: in String, app: in String): Capture.CaptureResult {
   val dir = tempDir(target)
   defer {
@@ -66,7 +83,7 @@ func runFor(target: in String, lib: in String, app: in String): Capture.CaptureR
   build.add(target)
   build.add("--manifest")
   build.add(Path.join(dir, "lib/lyric.toml"))
-  val lyric = Path.join(Environment.currentDirectory(), "bin/lyric")
+  val lyric = lyricBinary()
   val built = Capture.runCaptureWithDiagnosticsTimeout(lyric, build, "", 300000)
   assertEqualInt(built.exitCode, 0, "the library builds:\n" + built.stderr)
   val args: List[String] = newList()

@@ -58,17 +58,45 @@ test "a call that leaves out another package's defaults takes them" {
   assertTrue(total() == 4, "the [] parameter default")
 }
 LYR
-for t in "${targets[@]}"; do
-  echo "== lyric test --target $t (strict)"
-  out="$(LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --manifest "$work/lyric.toml" --target "$t" 2>&1)" || {
-    echo "$out"
-    echo "::error::lyric test --target $t failed: a package was built before the packages it imports (#10013)"
-    exit 1
-  }
-  echo "$out" | tail -3
-  if echo "$out" | grep -q "I0002"; then
-    echo "::error::I0002 on --target $t (#10013)"
-    exit 1
-  fi
-done
+run_tests() {
+  local variant="$1" skipNative="${2:-}" t
+  for t in "${targets[@]}"; do
+    # A native test build is one whole-program compile, so a library `main` collides with the runner's (#10026).
+    if [ "$skipNative" = "skip-native" ] && [ "$t" = "native" ]; then continue; fi
+    echo "== lyric test --target $t (strict, $variant)"
+    out="$(LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --manifest "$work/lyric.toml" --target "$t" 2>&1)" || {
+      echo "$out"
+      echo "::error::lyric test --target $t ($variant) failed (#10013)"
+      exit 1
+    }
+    echo "$out" | tail -3
+    if echo "$out" | grep -q "I0002"; then
+      echo "::error::I0002 on --target $t ($variant) (#10013)"
+      exit 1
+    fi
+    if ! echo "$out" | grep -q "1 passed, 0 failed"; then
+      echo "::error::the test did not run and pass on --target $t ($variant)"
+      exit 1
+    fi
+  done
+}
+run_tests "library packages first"
+# A library package that declares `main` must not take over the entry point (#2885): the entry's
+# synthesised runner `main` stays first, so the tests still run.  That shape keeps the entry's package
+# first, so a call there that leaves out another package's default is still counted (#10025); this
+# case leaves none out.
+cat >> "$work/base/base.l" <<'LYR'
+pub func main(): Int { 7 }
+LYR
+cat > "$work/tests/top_tests.l" <<'LYR'
+@test_module
+package OrderTop
+import Std.Core
+import Std.Testing
+import OrderBase
+test "the entry's runner stays the entry point" {
+  assertTrue(retriesOf(Cfg(name = "a", tags = [], limit = None, retries = 3)) == 3, "retries")
+}
+LYR
+run_tests "a library package declares main" skip-native
 echo "packages build in dependency order under lyric test"

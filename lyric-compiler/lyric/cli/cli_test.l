@@ -2396,8 +2396,9 @@ func cmdTestManifest(
     // via emitProject so each package declaration is a separate compilation
     // unit — concatenating sources into a single-file emit is invalid when
     // the project contains more than one `package` declaration.
-    // Add the test package FIRST so its synthesized main() is recorded as the
-    // entry point by the first-wins semantics in addPackageTokens (#2885).
+    // The test package is first in `allPkgs` so its synthesized main() is recorded as the entry point by the
+    // first-wins semantics in addPackageTokens (#2885); the fallback build below orders the library packages
+    // before it unless one of them declares a `main`.
     val allPkgs: List[Emitter.ProjectPackage] = newList()
     // A `@test_module` that declares the package of a `[project.packages]`
     // entry is merged into that package (#678, D245): its tests reach the
@@ -2522,20 +2523,41 @@ func cmdTestManifest(
       case Some(r) -> r
       case None -> {
         // The library packages in manifest order, the entry's package after them (or in place of the one it
-        // merges into): a package is built after the packages it imports, whose interfaces carry the defaults
-        // a call that leaves an argument out takes (D482, #10013).
+        // merges into): a package is built after the packages it imports, whose interfaces carry the defaults a
+        // call that leaves an argument out takes (D482, D1400).  Entry-point selection is positional (the first
+        // package declaring `main` wins, #2885), so when a library package declares a `main` of its own the
+        // entry's package stays first and the library's `main` stays ignored, as before.
         val ordered: List[Emitter.ProjectPackage] = newList()
-        var si = 0
-        while si < libPkgs.count {
-          if si == mergeIdx {
-            ordered.add(allPkgs[0])
-          } else {
-            ordered.add(libPkgs[si])
+        var libDeclaresMain = false
+        for lp in libPkgs {
+          for src in lp.sources {
+            if Str.contains(src, "func main(") {
+              libDeclaresMain = true
+            }
           }
-          si += 1
         }
-        if mergeIdx < 0 {
+        if libDeclaresMain {
           ordered.add(allPkgs[0])
+          var oi = 0
+          while oi < libPkgs.count {
+            if oi != mergeIdx {
+              ordered.add(libPkgs[oi])
+            }
+            oi += 1
+          }
+        } else {
+          var si = 0
+          while si < libPkgs.count {
+            if si == mergeIdx {
+              ordered.add(allPkgs[0])
+            } else {
+              ordered.add(libPkgs[si])
+            }
+            si += 1
+          }
+          if mergeIdx < 0 {
+            ordered.add(allPkgs[0])
+          }
         }
         if targetNative {
           Emitter.emitNativeProject(
