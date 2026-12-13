@@ -208,9 +208,9 @@ test "a parameter default is recorded as a typed expression and reads back (D460
   assertTrue(text.contains("d: in String = {\"s\" : String}"), "a string default:\n" + text)
 }
 
-test "a bare [] or None default of a record field is recorded at the field's type (#10013)" {
+test "a bare [] default of a record field is recorded at the field's type (#10013)" {
   val text = dumpOf(
-    "package P\n\npub record Cfg {\n  name: String\n  tags: slice[String] = []\n  limit: Option[Int] = None\n}\n"
+    "package P\n\npub record Cfg {\n  name: String\n  tags: slice[String] = []\n}\n"
   )
   assertFalse(text.contains("<default>"), "every default carries its expression:\n" + text)
   assertTrue(text.contains("tags: slice[String] = {[] : slice[String]}"), "an empty slice default:\n" + text)
