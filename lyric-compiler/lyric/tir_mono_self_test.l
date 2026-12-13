@@ -1109,10 +1109,7 @@ test "an instance at the owner's parameter is recognised whichever argument hold
   names.add(3, "ident[Int]")
   assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(1, "closed-type")), "the first argument")
   assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(2, "closed-type")), "a later argument")
-  assertTrue(
-    not isOwnParamInstanceDiag(names, ownParamDiag(3, "closed-type")),
-    "a closed instance still fails closed-type"
-  )
+  assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(3, "closed-type")), "a closed instance still fails closed-type")
   assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(2, "call-arg-type")), "other rules still fire")
 }
 
