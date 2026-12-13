@@ -1976,7 +1976,7 @@ func listTypeOfElem(env: in TirLowerEnv, el: in Ty): Option[NType] {
 func asyncTaskTy(ret: in Ty): Ty = TNamed(sym = SymbolId(id = -1), args = singleTy(ret))
 
 /// The closure type of a function type: every parameter is an `in` parameter of a concrete
-/// type.  An async function value's closure returns the callee's task (`Task[ret]`), unawaited (D1403).  A closure type the code generator has not registered
+/// type.  An async function value's closure returns the callee's task (`Task[ret]`), unawaited (D1409).  A closure type the code generator has not registered
 /// is recorded in `env.needFuncs` (once) and reads as unsupported for this attempt.
 func funcType(env: in TirLowerEnv, t: in Ty): Option[NType] {
   val ps = match t { case TFunc(ps, _, _) -> ps; case _ -> return None }
@@ -2917,7 +2917,7 @@ func lowerFnValue(c: in LCtx, e: in TExpr, sym: in SymbolId): Val {
   }
   val callee = Direct(sym = sym, typeArgs = newList())
   val call = TExpr(id = e.id, ty = ret, span = e.span, kind = XCall(callee = callee, args = args))
-  // An async function's closure returns the task its call makes, as a spawn keeps it (D1403).
+  // An async function's closure returns the task its call makes, as a spawn keeps it (D1409).
   val body = if isAsyncFn {
     TExpr(id = e.id, ty = asyncTaskTy(ret), span = e.span, kind = XSpawn(inner = call))
   } else {
@@ -4103,7 +4103,7 @@ func lowerIndirect(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List[TAr
     case Some(r) -> r
     case None -> return unsupported(c, "a call returning " + renderTyIn(c.env, e.ty))
   }
-  // A call through an async function value: the closure returns the task, awaited here as a direct async call is (D1403).
+  // A call through an async function value: the closure returns the task, awaited here as a direct async call is (D1409).
   val isAsyncValue = match fnValue.ty { case TFunc(_, _, a) -> a; case _ -> false }
   val rt = if isAsyncValue {
     match tyToN(c.env, asyncTaskTy(e.ty)) {
