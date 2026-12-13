@@ -464,12 +464,13 @@ pub func censusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317, D1403; the analogue of native's D909 and D1073): a function that has a TIR body and that the
-/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317; the analogue of native's D909 and D1073): a function that has a TIR body and that the
+/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  `=1` turns it on for
+/// every package and `=0` off; unset, it is on for the toolchain's own packages (`strictFor`).
 ///
-/// Whether strict mode applies to the package `pkg`: every package unless `LYRIC_MSIL_TIR_STRICT=0`, except the test packages while the
-/// shapes they exercise are not all covered (D1403): a package named `...SelfTest...` (the compiler's regression corpus) or `...Tests`.
-/// `=1` applies it to those too.  Each shape the corpus holds that the lowering refuses is its own tracked issue (docs/70 section 13).
+/// Whether strict mode applies to the package `pkg`: the switch if it is set, else whether `pkg` is one of the toolchain's own packages, the
+/// compiler (`Lyric.*`, `Msil.*`, `Jvm.*`) and the standard library (`Std.*`) without their tests (D1317).  A program of another package keeps
+/// the AST fallback until the shapes the census of the whole corpus found are lowered (D1403, #10043 to #10050).
 pub func strictFor(pkg: in String): Bool {
   val v = Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "")
   if v == "0" {
@@ -477,33 +478,24 @@ pub func strictFor(pkg: in String): Bool {
   } else if v == "1" {
     true
   } else {
-    not isTestPackage(pkg)
+    isToolchainPackage(pkg)
   }
 }
 
-func isTestPackage(pkg: in String): Bool {
-  Str.contains(pkg, "SelfTest") or Str.endsWith(pkg, "Tests") or Str.contains(pkg, ".Tests")
+func isToolchainPackage(pkg: in String): Bool {
+  val own = Str.startsWith(pkg, "Std.") or Str.startsWith(pkg, "Lyric.") or Str.startsWith(pkg, "Msil.") or
+    Str.startsWith(pkg, "Jvm.")
+  own and not Str.contains(pkg, "SelfTest") and not Str.endsWith(pkg, "Tests") and not Str.contains(pkg, ".Tests")
 }
 
 /// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
 /// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): the erased
 /// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
-/// `Box[U]` is its own class, so TIR cannot lower it), and an assignment to a refined place (a compound one: the range check after the operation is the elaborator's, #10049), and an async function whose state machine needs more fields than the predicted rows hold (#10044), a widening of Nat to Long (#10050), and the generic-call and host-call shapes of #10043 and #10046.
+/// `Box[U]` is its own class, so TIR cannot lower it).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    reason == "an extern stub: no TIR body" or reason == "an assignment to a refined place" or
-    reason == "more state-machine fields than Pass 1 predicted" or reason == "a widening of Nat to Long" or
-    hasTolerablePrefix(reason)
-}
-
-/// The refusals tolerated by their first words, because the rest names the function or the types: a call of a generic function or of a
-/// function the code generator does not know (generic bodies, #10043), a host call or host-typed local the generator does not resolve
-/// (#10046), and an argument whose type is not the parameter's (#10043).
-func hasTolerablePrefix(reason: in String): Bool {
-  Str.startsWith(reason, "a call of a generic function") or Str.startsWith(reason, "a call of a function the code generator does not know") or
-    Str.startsWith(reason, "a host call the code generator does not resolve") or Str.startsWith(reason, "an argument whose type") or
-    Str.startsWith(reason, "a local of type extern System.Threading.Tasks.ValueTask")
+    reason == "an extern stub: no TIR body"
 }
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
