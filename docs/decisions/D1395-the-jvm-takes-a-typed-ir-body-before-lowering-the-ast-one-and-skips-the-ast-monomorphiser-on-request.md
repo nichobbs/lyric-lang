@@ -13,6 +13,10 @@ The coordinator's check (A) for adopting `pipeSkipsAstMono`: "no AST body may be
 3. **`LYRIC_JVM_SKIP_AST_MONO=1` is an interim, opt-in switch** (default off): with it, a strict package's middle end runs with `skipAstMono = pipeSkipsAstMono(label, strict)`. `scripts/ci/jvm-skip-ast-mono-e2e.sh`, run by `compiler-self-tests-batch.sh`, builds every fixture of `scripts/ci/jvm-via-tir/` with the switch and requires the stdout of the build without it; the removal issue #10007 names the condition for making it the default.
 4. **Prerequisites of making it the default**, the two fixtures that do not build with the switch (`KNOWN_BLOCKED`): `morelower` (a module value that calls a generic `@externTarget` wrapper, `Std.EnvironmentHost.newConcurrentMap`: the typed IR has no lowering for a call of a generic extern wrapper) and `structtostring_generic` (a call of the structural renderer `__lyric_str_<T>` of a generic type from an instance: a TIR-only function the code generator does not know, D1304 stage 3). Both are in #10007.
 
+## A refusal that went away
+
+`scripts/ci/private-helper-carry-e2e.sh` pinned that the JVM refuses (T0123) a carried generic whose body calls a private helper that reads module state, "until its provider adoption (D1248)". T0123 was raised while lowering the AST copy of the instance; the typed IR's body of the same instance calls the helper through its host class (the helper is a hidden export, D1222) and shares its module state, as dotnet's does (D1208). With the typed IR taken first the AST copy is not lowered and the refusal is gone, so the JVM case now requires what dotnet's requires: the build succeeds and the test passes. The case became stricter (it runs the program), not weaker.
+
 ## Verification
 
 All 160 fixtures of `scripts/ci/jvm-via-tir/` build with the switch except those two, and build with the same census as before without it; the stdout of each fixture is that of the AST path's build (only a panic's stack trace lines differ by one, as before).
