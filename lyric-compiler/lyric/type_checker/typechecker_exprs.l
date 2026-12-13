@@ -17639,6 +17639,7 @@ func pickAtClosedReceiver(
   if not typeMentionsGenericInst(closed) or not typeIsClosedOver(closed, sc.genericNames) {
     return pick
   }
+  recordReceiverCallSolution(tbl, fn, closed)
   val again = resolveMethodCallPick(tbl, sigs, closed, memberName, args, argTypes, ambiguous)
   if again.isSome() {
     again
@@ -19964,47 +19965,6 @@ func pkgNameEndsWith(origin: in String, segs: in List[String]): Bool {
   origin == q or origin.endsWith("." + q)
 }
 
-// Whether a type parameter of `sig` is not mentioned by its result type: the call's context can never fix it,
-// only its own arguments or a written type argument (`func noneOf[T](a: in Option[T]): Bool`).
-func hasGenericAbsentFromResult(sig: in ResolvedSignature): Bool {
-  for g in sig.generics {
-    if not typeMentionsParamNamed(sig.returnTy, g) {
-      return true
-    }
-  }
-  false
-}
-
-func typeMentionsParamNamed(t: in Type, name: in String): Bool {
-  match t {
-    case TyParam(n, _) -> n == name
-    case TyTuple(elems) -> typesMentionParamNamed(elems, name)
-    case TyNullable(inner) -> typeMentionsParamNamed(inner, name)
-    case TyFunction(params, ret, _) -> typesMentionParamNamed(params, name) or typeMentionsParamNamed(ret, name)
-    case TyArray(_, el, sv) -> typeMentionsParamNamed(el, name) or optTypeMentionsParamNamed(sv, name)
-    case TySlice(el) -> typeMentionsParamNamed(el, name)
-    case TyUser(_, _, args) -> typesMentionParamNamed(args, name)
-    case TyRefined(u, _, _, _, _) -> typeMentionsParamNamed(u, name)
-    case _ -> false
-  }
-}
-
-func optTypeMentionsParamNamed(t: in Option[Type], name: in String): Bool {
-  match t {
-    case Some(v) -> typeMentionsParamNamed(v, name)
-    case None -> false
-  }
-}
-
-func typesMentionParamNamed(ts: in List[Type], name: in String): Bool {
-  for t in ts {
-    if typeMentionsParamNamed(t, name) {
-      return true
-    }
-  }
-  false
-}
-
 func noteUnsolvedCallNamed(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -20017,12 +19977,11 @@ func noteUnsolvedCallNamed(
   callSpan: in Span,
 ): Unit {
   val sig = pick.sig
-  // A generic of the package itself is specialised from its own declaration, and what its result leaves open the
-  // context can still fix (`emptyBox().orDefault(5)`, `val b = newList()`), which the receiver and open-binding
-  // machinery owns.  A type parameter its result does not mention is the case nothing can fix (D1380): it is
-  // recorded below like an imported one, and an extern one has no declaration to specialise from (D356).
-  val ownPackage = not sig.hostBound and (sig.originPackage.length == 0 or sig.originPackage == symTableScopePkg(tbl))
-  if sig.generics.count == 0 or (ownPackage and not hasGenericAbsentFromResult(sig)) {
+  // An extern generic of no package has no declaration to specialise from (D356).  A generic of the package itself is
+  // recorded like an imported one (D381): a type parameter nothing fixes, whether the result mentions it or not, is
+  // T0224 once the enclosing body is checked, and not an untyped node the TIR builder meets (D1381).  What fixes it
+  // later (an expected type, a method call on the result) records its solution against the site first.
+  if sig.generics.count == 0 or (not sig.hostBound and sig.originPackage.length == 0) {
     return
   }
   if isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset or args.count > sig.params.count {
@@ -20043,7 +20002,7 @@ func noteUnsolvedCallNamed(
   val unsolved: List[String] = newList()
   var gi = 0
   while gi < sig.generics.count {
-    if not valueParams.contains(sig.generics[gi]) and not (ownPackage and typeMentionsParamNamed(sig.returnTy, sig.generics[gi])) and not genericBoundByArgs(sig, srcIdx, argTypes, sig.generics[gi], sc.genericNames) and not genericBoundByReceiver(pick, recvTy, gi, sc.genericNames) {
+    if not valueParams.contains(sig.generics[gi]) and not genericBoundByArgs(sig, srcIdx, argTypes, sig.generics[gi], sc.genericNames) and not genericBoundByReceiver(pick, recvTy, gi, sc.genericNames) {
       unsolved.add(sig.generics[gi])
     }
     gi = gi + 1
@@ -20351,31 +20310,52 @@ func recordExpectedSolution(tbl: in SymbolTable, key: in String, site: in Unsolv
   if tbl.genericCallTypeArgSites.containsKey(key) or tbl.openBindingSites.containsKey(site.callKey) {
     return
   }
+  match effectiveCallExpected(tbl, site.callKey, 0) {
+    case Some(expected) -> recordSolutionFrom(tbl, site, expected)
+    case None -> ()
+  }
+}
+
+// The type arguments `site`'s unsolved parameters take when its result is `expected`, recorded like the ones its arguments
+// bound.  Nothing is recorded when `expected` leaves one open.
+func recordSolutionFrom(tbl: in SymbolTable, site: in UnsolvedCallSite, expected: in Type): Unit {
   if site.argTargs.count != site.generics.count {
     return
   }
-  match effectiveCallExpected(tbl, site.callKey, 0) {
-    case Some(expected) -> {
-      val retTys: List[Type] = newList()
-      retTys.add(site.returnTy)
-      val expTys: List[Type] = newList()
-      expTys.add(expected)
-      val solved = inferGenericArgsDeep(site.generics, retTys, expTys)
-      val all: List[Type] = newList()
-      var gi = 0
-      while gi < site.generics.count {
-        val g = site.generics[gi]
-        if site.unsolved.contains(g) {
-          if gi >= solved.count or not typeIsSolution(solved[gi], site.callerGenerics) {
-            return
-          }
-          all.add(solved[gi])
-        } else {
-          all.add(site.argTargs[gi])
-        }
-        gi = gi + 1
+  val retTys: List[Type] = newList()
+  retTys.add(site.returnTy)
+  val expTys: List[Type] = newList()
+  expTys.add(expected)
+  val solved = inferGenericArgsDeep(site.generics, retTys, expTys)
+  val all: List[Type] = newList()
+  var gi = 0
+  while gi < site.generics.count {
+    val g = site.generics[gi]
+    if site.unsolved.contains(g) {
+      if gi >= solved.count or not typeIsSolution(solved[gi], site.callerGenerics) {
+        return
       }
-      recordGenericTypeArgsSite(tbl, site.callerGenerics, site.generics, site.valueGenerics, all, site.span)
+      all.add(solved[gi])
+    } else {
+      all.add(site.argTargs[gi])
+    }
+    gi = gi + 1
+  }
+  recordGenericTypeArgsSite(tbl, site.callerGenerics, site.generics, site.valueGenerics, all, site.span)
+}
+
+// A method call on the result of a generic call (`emptyBox().orDefault(5)`) fixes the receiver's type arguments from its own
+// arguments; the call that made the receiver is then solved, as if its expected type had been the closed receiver (D1381).
+func recordReceiverCallSolution(tbl: in SymbolTable, fn: in Expr, closedRecv: in Type): Unit {
+  val recv = match fn.kind { case EMember(r, _) -> r; case _ -> return }
+  val rfn = match recv.kind { case ECall(f, _) -> f; case _ -> return }
+  val key = recordCopySiteKey(rfn.span)
+  if tbl.genericCallTypeArgSites.containsKey(key) {
+    return
+  }
+  match mapGet(tbl.unsolvedCallSites, key) {
+    case Some(site) -> if not site.ctor and not site.indeterminate {
+      recordSolutionFrom(tbl, site, closedRecv)
     }
     case None -> ()
   }
