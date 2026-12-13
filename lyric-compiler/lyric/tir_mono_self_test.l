@@ -72,7 +72,13 @@ func monoOfRetypedGeneric(src: in String): Mono {
     }
   }
   val broken = PackageBuild(
-    pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = pb.pkg.vals),
+    pkg = TPackage(
+      name = pb.pkg.name,
+      symbols = pb.pkg.symbols,
+      funcs = fns,
+      impls = pb.pkg.impls,
+      vals = pb.pkg.vals
+    ),
     failed = pb.failed,
     total = pb.total,
     built = pb.built,
@@ -444,10 +450,7 @@ test "an instance whose substituted body is ill formed is M0007 at the call that
   for d in pipeMonoDiagnostics(m.r) {
     if d.code == "M0007" {
       seen = true
-      assertTrue(
-        Str.contains(d.message, "cannot specialise 'App::keep[Bool]"),
-        "names the instance: " + d.message
-      )
+      assertTrue(Str.contains(d.message, "cannot specialise 'App::keep[Bool]"), "names the instance: " + d.message)
       assertTrue(
         Str.contains(d.message, "with its type arguments substituted the body does not type-check ("),
         "gives the reason: " + d.message
@@ -467,7 +470,10 @@ test "an instance that is well formed is not M0007 (D1388)" {
 
 test "a known verifier gap is exempt only for its rule and its kind of instance (D1388)" {
   assertTrue(isKnownVerifierGap(true, false, "construct-arity"), "a carried instance's construct-arity")
-  assertTrue(isKnownVerifierGap(true, false, "assign-mutable"), "a carried instance's assign-mutable")
+  assertTrue(
+    not isKnownVerifierGap(true, false, "assign-mutable"),
+    "a carried instance's assign-mutable fires (#10004 fixed)"
+  )
   assertTrue(isKnownVerifierGap(false, true, "field-exists"), "an instance at a length: field-exists")
   assertTrue(not isKnownVerifierGap(true, false, "call-arg-type"), "a carried instance's other rules still fire")
   assertTrue(not isKnownVerifierGap(true, false, "field-exists"), "field-exists is not a carried instance's gap")
