@@ -427,18 +427,12 @@ func skipAstMonoMsil(label: in String, file: in SourceFile): Bool {
 }
 
 /// Whether the file declares something the typed IR does not lower yet, so the AST lowering needs the copies the AST monomorphiser
-/// makes: the members of a `protected` type (entries, functions and their locks are AST-lowered), and an `async` generic function
-/// (`Tir.Mono` drops its instance until 4c part 21 gives it a state machine).  Each is removed from here when its lowering lands.
+/// makes: the members of a `protected` type (entries, functions and their locks are AST-lowered).  Removed from here when its lowering
+/// lands.  An `async` generic function is not one: `Tir.Mono`'s instance of it is a state machine of its own (D1391).
 func astOnlyShapesMsil(file: in SourceFile): Bool {
   for it in file.items {
     match it.kind {
       case IProtected(_) -> return true
-      case IFunc(fd) -> if fd.isAsync {
-        match fd.generics {
-          case Some(g) -> if g.params.count > 0 { return true }
-          case None -> ()
-        }
-      }
       case _ -> ()
     }
   }
