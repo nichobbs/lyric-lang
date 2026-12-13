@@ -489,10 +489,10 @@ func isTestPackage(pkg: in String): Bool {
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
 /// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): the erased
 /// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
-/// `Box[U]` is its own class, so TIR cannot lower it).
+/// `Box[U]` is its own class, so TIR cannot lower it), and an assignment to a refined place (a compound one: the range check after the operation is the elaborator's, #10049).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    reason == "an extern stub: no TIR body"
+    reason == "an extern stub: no TIR body" or reason == "an assignment to a refined place"
 }
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
