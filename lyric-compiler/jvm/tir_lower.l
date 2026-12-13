@@ -206,6 +206,9 @@ pub record TirCensus {
   /// The closed instances (by symbol id) a call of the unit needed and no AST copy stood for: the unit emits them from the typed IR
   /// (`tirOnlyFunctions`, D1368).
   demandedInstances: Map[Int, Bool] = newMap()
+  /// The module values whose initialiser the AST lowering initialises because the typed IR's lowering does not cover it, with the reason
+  /// (`tirModuleValInit`).  Not a function of the program, so not a strict violation; the trace names them.
+  valFallbacks: List[String] = newList()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -1328,6 +1331,9 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
   if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" or Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != "" {
     for f in c.fallbacks {
       lines.add("    fallback fn " + f)
+    }
+    for v in c.valFallbacks {
+      lines.add("    fallback val " + v)
     }
   }
   lines
@@ -12351,7 +12357,10 @@ pub func tirModuleValInit(unit: in TirUnitInput, env: in TirLowerEnv, name: in S
     if v.name == name {
       match lowerTirFunction(env, moduleValAsFn(v), "__val_init_" + name) {
         case Ok(lf) -> return Some(value = lf)
-        case Err(_) -> return None
+        case Err(fb) -> {
+          unit.census.valFallbacks.add(name + ": " + fb.reason)
+          return None
+        }
       }
     }
   }
