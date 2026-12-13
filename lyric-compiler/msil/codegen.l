@@ -13554,8 +13554,13 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
           val isAnnotated = match lp.ty { case Some(_) -> true; case None -> false }
           val isPropagated = lpi2 < propagated.count
           if isUsed and not isAnnotated and not isPropagated {
-            panic(
-              "Msil.Codegen: a lambda that uses an un-annotated parameter " + "('" + lp.name +
+            // In a package that skips AST mono the owner may be a function the typed IR took, whose lambda needs no type to unbox to (the
+            // checker typed the parameter): the problem is then a diagnostic dropped with the dead body (D1382).
+            val unusedUnboxType = deadBodyOrPanicMsil(
+              cctx,
+              expr.span,
+              "T0120",
+              "error[T0120]: Msil.Codegen: a lambda that uses an un-annotated parameter " + "('" + lp.name +
                 "') outside a direct higher-order-function call " +
                 "is not yet supported on --target dotnet — the boxed argument has " +
                 "no type to unbox to (#1939).  Annotate the parameter type (e.g. " +
@@ -40388,7 +40393,9 @@ pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in S
 func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
   // A lambda lifted out of an `async` function whose state machine the TIR lowering took is built there as a closure class of its
   // own (D1104), so its lifted body is never called (D1298): the AST lowering of the enclosing function did not register the
-  // lambda's captures, which this body would need.  The method stays, as the rows `addPackageTokens` predicted need it.
+  // lambda's captures, which this body would need.  The same holds for a lambda lifted out of any function whose body the typed IR took
+  // in a package that skips AST mono (`ownerDead`): the lifted body may call a generic that has no AST copy.  The method stays, as the
+  // rows `addPackageTokens` predicted need it.
   if String.startsWith(decl.name, "__lambda_") {
     val owner = lambdaOwnerOfMsil(decl.annotations)
     val ownerDead = cctx.deadAstBodies.count > 0 and cctx.tirTakenOwners.containsKey(pkgName + "." + owner)
@@ -47814,10 +47821,11 @@ func withLambdaOwnerMsil(item: in Item, owner: in String): Item {
   }
 }
 
-// The key `CodegenCtx.tirAsyncTaken` holds for a top-level function `item`, for the lambdas lifted out of an `async` one.
-func asyncLambdaOwnerOfItemMsil(item: in Item): String {
+// The owner key of a top-level function `item` (`name/arity`, the key `CodegenCtx.tirAsyncTaken` holds for an `async` one and
+// `CodegenCtx.tirTakenOwners` for any function whose body the typed IR took), carried by the lambdas lifted out of it.
+func lambdaOwnerOfItemMsil(item: in Item): String {
   match item.kind {
-    case IFunc(fd) -> if fd.isAsync { fd.name + "/" + toString(fd.params.count) } else { "" }
+    case IFunc(fd) -> fd.name + "/" + toString(fd.params.count)
     case _ -> ""
   }
 }
@@ -47900,7 +47908,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
     while synthHosts.count < synths.count {
       synthHosts.add(itemHost)
     }
-    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, asyncLambdaOwnerOfItemMsil(file.items[i]))
+    tagLiftedLambdaOriginsMsil(synthOwners, synths.count, lambdaOwnerOfItemMsil(file.items[i]))
     i = i + 1
   }
 
@@ -52080,7 +52088,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val diagMark = cctx.diagnostics.count
           val tirMark = tirLoweredCountMsil(cctx, pkgName)
           val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
-          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, diagMark, tirMark)
+          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "/" + toString(decl.params.count), diagMark, tirMark)
           fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {
