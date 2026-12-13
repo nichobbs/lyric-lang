@@ -7094,11 +7094,69 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
   emit(c, MLdloc(slot = lst))
 }
 
+/// `map[k] op= v`: the map, the key and the value once (in that order, as the list form does), the entry read, combined with `v`,
+/// and stored back with `set_Item`.  An absent key is the read's own failure, as `map[k]` is.
+func lowerMapElemCompound(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr): Unit {
+  val kv = match mapTys(c.env, recv.ty) {
+    case Some(kv) -> kv
+    case None -> {
+      fail(c, "a compound assignment to an element of " + showTy(c, recv.ty))
+      return
+    }
+  }
+  val mapTy = match msilTyOf(c.env, recv.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a compound assignment to an element of " + showTy(c, recv.ty))
+      return
+    }
+  }
+  val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
+  if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
+    fail(c, "a compound assignment on " + showTy(c, value.ty))
+    return
+  }
+  val iop = match op {
+    case AkAdd -> IoAdd
+    case AkSub -> IoSub
+    case AkMul -> IoMul
+    case AkDiv -> IoDiv
+    case _ -> IoMod
+  }
+  val m = newLocal(c, mapTy)
+  val key = newLocal(c, kv[0])
+  val v = newLocal(c, kv[1])
+  lowerExpr(c, recv)
+  emit(c, MStloc(slot = m))
+  lowerElem(c, kv[0], idx, 0)
+  emit(c, MStloc(slot = key))
+  lowerElem(c, kv[1], value, 0)
+  emit(c, MStloc(slot = v))
+  emit(c, MLdloc(slot = m))
+  emit(c, MLdloc(slot = key))
+  emit(c, MLdloc(slot = m))
+  emit(c, MLdloc(slot = key))
+  emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
+  emit(c, MLdloc(slot = v))
+  match k {
+    case TPString -> emit(c, MCall(methodToken = c.env.tokens.concat2))
+    case _ -> lowerArith(c, k, iop)
+  }
+  emit(c, MDictOp(op = DoSetItem, keyTy = kv[0], valTy = kv[1]))
+}
+
 /// `list[i] op= v` and `array[i] op= v`: the receiver and the index once, the element read, combined with `v` as a local of the same
 /// type is, and stored back.  A scalar element: `+` also concatenates `String`s.
 func lowerElemCompound(
   c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
 ): Unit {
+  match how {
+    case IkMap -> {
+      lowerMapElemCompound(c, recv, idx, op, value)
+      return
+    }
+    case _ -> ()
+  }
   val el = match listElemTy(c.env, recv.ty) {
     case Some(el) -> el
     case None -> {
