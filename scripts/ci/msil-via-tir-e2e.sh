@@ -541,7 +541,7 @@ if ! grep -qa "pairOf__" "$work/agskip0.dll"; then
   exit 1
 fi
 echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
-# An async function bound to a local and awaited through it: `val g = fetchOne; await g()`, with parameters, a `Unit` result and in a generic
+# An async function bound to a local and awaited through it: `val g = fetchOne; await g()`, with parameters, a `Unit` result, an implicit await (`val t = g()`) and in a generic
 # instance (the state machine holds a local of a function type; docs/70 phase 4c part 22, D1402).  Strict only: the AST path fails these with T0115 (it
 # is being deleted, #8613), so the program is built from the typed IR (a strict build skips the AST monomorphiser) and run.
 LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
@@ -553,7 +553,7 @@ grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/asyncfv.census
   exit 1
 }
 dotnet exec "$work/asyncfv.dll" > "$work/asyncfv.out"
-printf '12\n7\na\nunit value\n' | diff -u - "$work/asyncfv.out"
+printf '8\n12\n7\na\nunit value\n' | diff -u - "$work/asyncfv.out"
 echo "async_func_values: an async function value awaited through a local runs as specified"
 # A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`), in a strict package, which does not run the
 # AST monomorphiser: the AST body of the member is dead (its call of the generic has no AST copy), so the lambda lifted out of it must be dead too

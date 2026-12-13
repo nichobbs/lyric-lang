@@ -31,7 +31,14 @@ async func unitValue(): Unit {
   await f("unit value")
 }
 
+async func implicitAwait(): Int {
+  val g = fetchOne
+  val t = g()
+  return t + 1
+}
+
 func main(): Int {
+  println(await implicitAwait())
   println(await plain())
   println(await viaValue("a"))
   await unitValue()

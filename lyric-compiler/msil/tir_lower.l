@@ -10512,7 +10512,11 @@ pub record ProtLock {
 
 /// `lowerTirFunctionAs` for a member of a protected type when `plock` is given: the instance method holds the instance lock for its whole body.
 pub func lowerTirFunctionLocked(
-  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool, plock: in Option[ProtLock]
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  sig: in TirSig,
+  isMethod: in Bool,
+  plock: in Option[ProtLock],
 ): Result[TirBody, TirFallback] {
   // The owner state is saved and restored, not cleared: a lowering started while another is open (a lambda body, a nested member) must
   // leave the outer one's owners in place.
@@ -10556,7 +10560,11 @@ pub func lowerTirFunctionLocked(
 }
 
 func lowerTirFunctionInner(
-  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool, plock: in Option[ProtLock]
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  sig: in TirSig,
+  isMethod: in Bool,
+  plock: in Option[ProtLock],
 ): Result[TirBody, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
@@ -10753,7 +10761,17 @@ func finishLockedBody(c: in LCtx, fn: in TFnDecl, body: in TExpr, plock: in Prot
   emit(c, MCall(methodToken = plock.exitTok))
   emit(c, MEndfinally)
   emit(c, MLabel(id = finEnd))
-  emit(c, MEHClause(flags = 2, tryStart = tryStart, tryEnd = finStart, handlerStart = finStart, handlerEnd = finEnd, catchToken = 0))
+  emit(
+    c,
+    MEHClause(
+      flags = 2,
+      tryStart = tryStart,
+      tryEnd = finStart,
+      handlerStart = finStart,
+      handlerEnd = finEnd,
+      catchToken = 0
+    )
+  )
   c.dead[0] = false
   emit(c, MLabel(id = after))
   if c.retSlot[0] >= 0 {
