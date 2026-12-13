@@ -509,6 +509,9 @@ check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
+# An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
+check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
+
 # The members of a protected type with fields (an `entry` and a `func`, a generic type, a `when:` barrier with a `requires:`) hold the instance lock and
 # are lowered from the typed IR (D1392); the last call's `requires:` fails at once, before the barrier is waited on (docs/08 section 8.2).
 check_fixture protected_members "11 of 11" '3\n-1\n3\ncaught\n4\ntrue\n7\n7\nfalse\nb\nexit 134\n'
@@ -538,6 +541,21 @@ if ! grep -qa "pairOf__" "$work/agskip0.dll"; then
   exit 1
 fi
 echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
+# An instance of an async generic whose state machine the typed IR refuses (a local of a function type that returns a task, here) is a census fallback that
+# strict mode reports as the build error I0004, naming the instance and the reason, and its callers cannot call it (D1394).  The refusal itself is a gap
+# (the non-strict build fails too, on the AST path, #10031): the check pins that the path reports instead of miscompiling.
+if LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_instance_refused/lyric.toml --target dotnet --no-restore \
+  -o "$work/asyncrefused.dll" > "$work/asyncrefused.log" 2>&1; then
+  echo "::error::async_instance_refused builds: the typed IR no longer refuses it; replace the fixture with a shape it still refuses, or a runtime fixture"
+  exit 1
+fi
+grep -q "I0004.*the TIR lowering refused instance AsyncInstanceRefused.App::viaValue\[String\](T): a local of type func(): Int" "$work/asyncrefused.log" || {
+  grep -v 'W0005' "$work/asyncrefused.log" | tail -8
+  echo "::error::async_instance_refused: a refused async instance is not reported as I0004 naming the instance and its reason"
+  exit 1
+}
+echo "async_instance_refused: a refused async instance is reported, naming the instance and the reason"
 # A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`), in a strict package, which does not run the
 # AST monomorphiser: the AST body of the member is dead (its call of the generic has no AST copy), so the lambda lifted out of it must be dead too
 # (D1393).  The output is that of the non-strict build.
