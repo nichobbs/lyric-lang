@@ -4163,6 +4163,98 @@ func emitClosureCall(
   }
 }
 
+/// Whether `s` is a `requires:` assertion that `Tir.Contracts` put at the head of a body.
+func isPreconditionAssert(s: in TStmt): Bool {
+  val x = match s.kind { case TsExpr(e) -> e; case _ -> return false }
+  match x.kind {
+    case XCall(callee, args) -> {
+      match callee {
+        case Intrinsic(op) -> match op {
+          case IoBuiltin(nm) -> if nm != "assert" or args.count != 2 {
+            return false
+          }
+          case _ -> return false
+        }
+        case _ -> return false
+      }
+      match args[1] {
+        case TArgIn(m) -> match m.kind {
+          case XLit(TLString(text)) -> Str.startsWith(text, "PreconditionViolated: ")
+          case _ -> false
+        }
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
+/// Whether `s` binds one of the `old(..)` snapshots `Tir.Contracts` takes at the head of a body.
+func isOldSnapshot(s: in TStmt): Bool {
+  match s.kind {
+    case TsLet(pat, _) -> match pat.kind {
+      case TpBind(decl, _) -> Str.startsWith(decl.name, "__old_")
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// Lower a function body, waiting on a protected member's `when:` barrier where docs/08 section 8.2 puts it: after
+/// the `requires:` assertions (a violated precondition fails at once instead of waiting for a barrier that may never
+/// open, #10009) and before the `old(..)` snapshots (taken once the barrier holds, so they see the state the body
+/// starts from) and the body.  `Tir.Contracts` puts the snapshots first, so they are lowered after the wait.
+func lowerBodyAfterRequires(c: in LCtx, body: in TExpr): Val {
+  if isNone(c.barrier) {
+    return lowerExpr(c, body)
+  }
+  match body.kind {
+    case XBlock(stmts, tail) -> {
+      var last = -1
+      var i = 0
+      while i < stmts.count {
+        if isPreconditionAssert(stmts[i]) {
+          last = i
+        }
+        i = i + 1
+      }
+      if last < 0 {
+        emitBarrierWait(c)
+        return lowerExpr(c, body)
+      }
+      pushRefScope(c)
+      val snapshots: List[TStmt] = newList()
+      var j = 0
+      while j <= last {
+        if isOldSnapshot(stmts[j]) {
+          snapshots.add(stmts[j])
+        } else {
+          lowerStmt(c, stmts[j])
+        }
+        j = j + 1
+      }
+      emitBarrierWait(c)
+      for s in snapshots {
+        lowerStmt(c, s)
+      }
+      j = last + 1
+      while j < stmts.count {
+        lowerStmt(c, stmts[j])
+        j = j + 1
+      }
+      pushTemps(c)
+      val v = match tail { case Some(x) -> own(c, lowerExpr(c, x)); case None -> unitVal() }
+      popTemps(c)
+      popRefScope(c)
+      v
+    }
+    case _ -> {
+      emitBarrierWait(c)
+      lowerExpr(c, body)
+    }
+  }
+}
+
 /// Lower `body` as the body of the function being built in `c` and assemble the function: the
 /// entry block, the allocas, the parameter stores, then the instructions.  The result is owned
 /// and returned after every scope is released.
@@ -4186,8 +4278,7 @@ func assembleFn(
     }
     emitCoroDeferStart(c)
   }
-  emitBarrierWait(c)
-  val result0 = lowerExpr(c, body)
+  val result0 = lowerBodyAfterRequires(c, body)
   val result = match c.retTy { case NVoid -> { discard(c, result0); result0 }; case _ -> own(c, result0) }
   popTemps(c)
   popRefScope(c)
