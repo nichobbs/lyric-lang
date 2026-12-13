@@ -3022,7 +3022,15 @@ func tirFirstProtectedMember(
   val paramTypes = holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
   match TirLower.tirTryProtectedMember(tir[0], env, owner, name, paramTypes, retTy) {
     case Some(f) -> Some(
-      value = LFunc(flags = 0x0021, name = f.name, params = f.params, ret = f.ret, insns = f.insns, maxStack = f.maxStack, maxLocals = f.maxLocals)
+      value = LFunc(
+        flags = 0x0021,
+        name = f.name,
+        params = f.params,
+        ret = f.ret,
+        insns = f.insns,
+        maxStack = f.maxStack,
+        maxLocals = f.maxLocals
+      )
     )
     case None -> None
   }
@@ -11491,7 +11499,6 @@ pub func codegenPackageWithSigsSeeded(
   // erased `Object` slot (a parameter from another package), so the helper is
   // always present.
   fns.add(makeAwaitHelperFunc())
-
 
   if runtimeHelperUsed(usedRuntimeHelpers, tupleClassHelperName()) {
     items.add(LPRecord(rec = buildTupleClassRecord(funcsClass)))

@@ -9,21 +9,18 @@ import Std.Console as Console
 protected type Slot {
   var full: Bool = false
   var item: Int = 0
-
   entry put(x: in Int): Unit
     when: not full
   {
     item = x
     full = true
   }
-
   entry take(): Int
     when: full
   {
     full = false
     item
   }
-
   func peek(): Int {
     item
   }

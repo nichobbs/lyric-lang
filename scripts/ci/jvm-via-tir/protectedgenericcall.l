@@ -19,25 +19,20 @@ func pair[A](x: in A): List[A] {
 protected type Cell[T] {
   var value: T
   var writes: Int
-
   entry set(v: in T): Unit {
     value = ident(v)
     writes = writes + 1
   }
-
   entry reset(v: in T): Unit {
     set(v)
     writes = writes + 1
   }
-
   func get(): T {
     ident(value)
   }
-
   func both(): List[T] {
     pair(value)
   }
-
   func count(): Int {
     writes
   }

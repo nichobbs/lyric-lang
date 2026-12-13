@@ -6282,7 +6282,9 @@ pub record TirGeneratorInstance {
 
 /// The demanded instance `f` (named `n`, JVM method name `jn`) of a generic async generator lowered from the typed IR: its generator class's
 /// parts, or the reason it has none.  The instance has no AST copy when the AST monomorphiser is skipped.
-func lowerGeneratorInstance(env: in TirLowerEnv, f: in TFnDecl, n: in TirFnName, jn: in String): Result[TirGeneratorInstance, String] {
+func lowerGeneratorInstance(
+  env: in TirLowerEnv, f: in TFnDecl, n: in TirFnName, jn: in String
+): Result[TirGeneratorInstance, String] {
   val ps: List[LGenParam] = newList()
   val tys: List[JvmType] = newList()
   for p in f.params {
@@ -6301,7 +6303,15 @@ func lowerGeneratorInstance(env: in TirLowerEnv, f: in TFnDecl, n: in TirFnName,
   val genClass = dottedToPath(env.pkg) + "$" + jn + "$Gen"
   match lowerTirGeneratorBody(env, f, genClass, tys, el) {
     case Err(fb) -> Err(error = fb.reason)
-    case Ok(insns) -> Ok(value = TirGeneratorInstance(method = jn, genClass = genClass, params = ps, elem = el, insns = insns))
+    case Ok(insns) -> Ok(
+      value = TirGeneratorInstance(
+        method = jn,
+        genClass = genClass,
+        params = ps,
+        elem = el,
+        insns = insns
+      )
+    )
   }
 }
 
@@ -6339,7 +6349,12 @@ func generatorInstanceCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
 /// The demanded closed instance `f` of a generic: lowered into `res` as a function, or as a generator class into `env.generatorInstances`;
 /// the reason it could not be is in the census.
 func lowerDemandedInstance(
-  unit: in TirUnitInput, env: in TirLowerEnv, f: in TFnDecl, n: in TirFnName, jn: in String, res: in List[LFunc]
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  f: in TFnDecl,
+  n: in TirFnName,
+  jn: in String,
+  res: in List[LFunc],
 ): Unit {
   if f.isGenerator {
     match lowerGeneratorInstance(env, f, n, jn) {
@@ -11321,7 +11336,15 @@ func beginNotifyFin(c: in LCtx): Unit {
   val f = c.fins[i]
   c.fins.removeAt(i)
   c.fins.add(
-    Fin(body = None, execSlot = -1, iterSlot = -1, notifyThis = true, cur = f.cur, segStarts = f.segStarts, segEnds = f.segEnds)
+    Fin(
+      body = None,
+      execSlot = -1,
+      iterSlot = -1,
+      notifyThis = true,
+      cur = f.cur,
+      segStarts = f.segStarts,
+      segEnds = f.segEnds
+    )
   )
 }
 
@@ -12747,9 +12770,7 @@ pub func tirTryProtectedMember(
     if hasBarrier(f) {
       match mapGet(unit.names, f.sym.id) {
         case Some(key) -> match tirMethodKey(key) {
-          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and not n.isImpl {
-            notify = true
-          }
+          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and not n.isImpl { notify = true }
           case None -> ()
         }
         case None -> ()

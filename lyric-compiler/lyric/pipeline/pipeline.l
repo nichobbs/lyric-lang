@@ -4153,7 +4153,8 @@ func dropGenericFunctionItems(file: in SourceFile, keepExternWrappers: in Bool):
   for it in file.items {
     val isGen = match it.kind {
       case IFunc(decl) -> match decl.generics {
-        case Some(g) -> g.params.count > 0 and not (keepExternWrappers and hasExternTargetAnnotation(decl.annotations))
+        case Some(g) -> g.params.count > 0 and
+          not (keepExternWrappers and hasExternTargetAnnotation(decl.annotations))
         case None -> false
       }
       case _ -> false
