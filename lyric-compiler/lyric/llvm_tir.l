@@ -2936,7 +2936,7 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, targs: in List[Ty]):
   }
   match mapGet(c.env.globals, sym.id) {
     case None -> {
-      if isSome(mapGet(c.env.fnNames, sym.id)) {
+      if isSome(mapGet(c.env.fnNames, sym.id)) or isSome(mapGet(c.env.asyncFns, sym.id)) {
         return lowerFnValue(c, e, sym)
       }
       if not listContainsInt(c.env.needGlobals, sym.id) {
