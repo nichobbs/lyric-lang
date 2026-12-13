@@ -8504,6 +8504,9 @@ func prelowerModuleVals(
   pkgName: in String,
   valInitCtx: in FuncCtx,
   moduleVals: in Map[String, JvmType],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+  tirInits: in List[LFunc],
 ): List[LoweredModuleVal] {
   val lowered: List[LoweredModuleVal] = newList()
   var i = 0
@@ -8512,6 +8515,24 @@ func prelowerModuleVals(
       case IVal(decl) -> {
         match decl.pattern.kind {
           case PBinding(name, _) -> {
+            // The typed IR's initialiser first (D1392): a body it takes is never lowered from the AST, so one that calls a generic the
+            // AST has no instance of (`skipAstMono`) needs no AST copy.  The class initialiser calls `__val_init_<name>`.
+            val tirInit = if tir.count > 0 { TirLower.tirModuleValInit(tir[0], tirEnv, name) } else { None }
+            match tirInit {
+              case Some(f) -> {
+                val callInsns: List[LInsn] = newList()
+                callInsns.add(LInvokestatic(owner = valInitCtx.className, name = f.name, params = newList(), ret = f.ret))
+                if moduleVals.containsKey(name) {
+                  moduleVals.remove(name)
+                }
+                moduleVals.add(name, f.ret)
+                tirInits.add(f)
+                lowered.add(LoweredModuleVal(name = name, field = f.ret, insns = callInsns))
+                i = i + 1
+                continue
+              }
+              case None -> ()
+            }
             val initInsns: List[LInsn] = newList()
             val valTy = lowerExpr(valInitCtx, initInsns, decl.init)
             // Resolve the declared type through the extern-type table so a
@@ -10418,7 +10439,12 @@ pub func codegenPackageWithSigsSeeded(
   // with the real field type before any function (or the `<clinit>` itself) is
   // lowered — so a bare reference's `getstatic` descriptor matches the emitted
   // field.  The IVal item loop below reuses these cached insns / types.
-  val loweredVals = prelowerModuleVals(file, pkgName, valInitCtx, moduleVals)
+  val tirValInits: List[LFunc] = newList()
+  val loweredVals = prelowerModuleVals(file, pkgName, valInitCtx, moduleVals, tir, tirEnv, tirValInits)
+  for f in tirValInits {
+    fns.add(f)
+  }
+  drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
   var hasMain = false
   // Captured return type of the Lyric `main(): T` so the JVM wrapper can
   // emit a correctly-typed invokestatic.  `JVoid` until / unless a main is
