@@ -1236,6 +1236,7 @@ func strictTolerated(reason: in String): Bool {
   val tolerated: List[String] = newList()
   // The instances of generics a restored package declares have no body for `Tir.Mono` to specialise (D1232, D1248, docs/70 phase 5).
   tolerated.add("no TIR body")
+  tolerated.add(externImplReasonPrefix())
   for t in tolerated {
     if Str.startsWith(reason, t) {
       return true
@@ -12755,6 +12756,37 @@ pub func tirTryMethod(
   isImpl: in Bool,
 ): Option[LFunc] {
   tryMethodWith(unit, env, owner, declName, astName, astParams, astRet, isImpl, None)
+}
+
+/// The family of `impl` members of an extern interface the typed IR does not lower yet (#10051): `strictTolerated`.
+func externImplReasonPrefix(): String {
+  "an impl of an extern interface the typed IR does not lower yet (#10051): "
+}
+
+/// The seam for an `impl` member of an extern interface of the target class `owner`: as `tirTryMethod`, and a member the typed IR cannot lower
+/// stays on the AST lowering under the tolerated reason of #10051 (the host's class metadata gives its descriptor, and a few shapes of it, a
+/// `byte[]` or a host method of a jar the typed IR has no metadata for, are not covered yet).
+pub func tirTryExternImplMethod(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+): Option[LFunc] {
+  val before = unit.census.fallbacks.count
+  val r = tryMethodWith(unit, env, owner, declName, declName, astParams, astRet, true, None)
+  if not isSome(r) and unit.census.fallbacks.count > before {
+    val last = unit.census.fallbacks[unit.census.fallbacks.count - 1]
+    unit.census.fallbacks.removeAt(unit.census.fallbacks.count - 1)
+    val label = owner + "." + declName + ": "
+    if Str.startsWith(last, label) {
+      unit.census.fallbacks.add(label + externImplReasonPrefix() + Str.substring(last, label.length))
+    } else {
+      unit.census.fallbacks.add(last)
+    }
+  }
+  r
 }
 
 /// The seam for a member (`entry` or `func`) of the protected type `owner`: as `tirTryMethod`, with the member's `when:` barrier waited on and

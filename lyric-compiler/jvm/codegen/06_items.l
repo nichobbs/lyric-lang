@@ -1484,7 +1484,12 @@ func tirOrAstImplMethod(
     return m
   }
   val owner = substring(targetClass, pkgName.length + 1)
-  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true) {
+  val taken = if isExternIface {
+    TirLower.tirTryExternImplMethod(tir[0], env, owner, m.name, m.params, m.ret)
+  } else {
+    TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true)
+  }
+  match taken {
     case Some(f) -> {
       dropReplacedClosures(closureAcc, m, f)
       f
