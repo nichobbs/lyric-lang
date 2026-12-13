@@ -39155,7 +39155,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                       }
                     }
                   }
-                  case None -> externCaseMsil(cctx, key)
+                  case None -> externCaseMsil(cctx, pkgName, key)
                 }
               }
               case None -> TirLower.ExNone
@@ -39483,14 +39483,18 @@ func externMemberMsil(cctx: in CodegenCtx, mn: in TirLower.TirMethodName): TirLo
   }
 }
 
-func externCaseMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+func externCaseMsil(cctx: in CodegenCtx, ownPkg: in String, key: in String): TirLower.TirExtern {
   // `Pkg::Owner::method(...)`: a method of an interface (or record) of another package.
   match TirLower.tirMethodKey(key) {
     case Some(_) -> return externMethodMsil(cctx, key)
     case None -> ()
   }
+  // Only a member of another package: those of the build are the unit's own callees (a protected type's are not registered as a
+  // record's, and a `Self` result there is a different type).
   match TirLower.tirImplMethodKey(key) {
-    case Some(mn) -> return externMemberMsil(cctx, mn)
+    case Some(mn) -> if mn.pkg != ownPkg {
+      return externMemberMsil(cctx, mn)
+    }
     case None -> ()
   }
   val sep = String.indexOfRaw(key, "::")
