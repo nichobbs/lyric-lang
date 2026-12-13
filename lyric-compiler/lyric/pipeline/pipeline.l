@@ -137,6 +137,10 @@ pub record MiddleEndOptions {
   /// re-check is made.  Only a package whose every function a backend lowers from the typed IR may set it, where
   /// `Lyric.Tir.Mono` makes the instances: `pipeSkipsAstMono` is the predicate.
   skipAstMono: Bool = false
+  /// With `skipAstMono`: keep the generic functions that are `@externTarget` wrappers (docs/70 phase 4b part 21).  A backend whose typed-IR
+  /// call of an instance of one is a call of the generic's own wrapper, emitted once as an erased method, needs the declaration; the others
+  /// drop it with the rest of the generic functions.
+  keepGenericExternWrappers: Bool = false
   /// Build the checked file as TIR (docs/70 phase 4a): the file is numbered, the checker
   /// records its per-node tables, and the built package is appended to `tirOut` when the
   /// check has no errors.
@@ -3962,7 +3966,7 @@ pub func pipeCheckAndMono(
     exportGenericsBeforeLowering(opts, derivedLens, monoIfaceDecls, monoRecordDecls, caseSites, tcRes.symbols)
   }
   if opts.skipAstMono {
-    return match finishValueRecords(dropGenericFunctionItems(derivedLens), file0, importedPkgs, tcRes, opts) {
+    return match finishValueRecords(dropGenericFunctionItems(derivedLens, opts.keepGenericExternWrappers), file0, importedPkgs, tcRes, opts) {
       case Some(f) -> Some(value = finishMono(f, opts))
       case None -> None
     }
@@ -4133,14 +4137,24 @@ func astMonoStillNeeded(pkg: in String): Bool {
   false
 }
 
+func hasExternTargetAnnotation(anns: in List[Annotation]): Bool {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == "externTarget" {
+      return true
+    }
+  }
+  false
+}
+
 /// The file without its generic function items, the part of the AST monomorphiser's output that does not depend on the
 /// specialisations it makes.
-func dropGenericFunctionItems(file: in SourceFile): SourceFile {
+func dropGenericFunctionItems(file: in SourceFile, keepExternWrappers: in Bool): SourceFile {
   val kept: List[Item] = newList()
   for it in file.items {
     val isGen = match it.kind {
       case IFunc(decl) -> match decl.generics {
-        case Some(g) -> g.params.count > 0
+        case Some(g) -> g.params.count > 0 and
+          not (keepExternWrappers and hasExternTargetAnnotation(decl.annotations))
         case None -> false
       }
       case _ -> false

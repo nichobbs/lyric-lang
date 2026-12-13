@@ -48,6 +48,31 @@ check_fixture() {
   echo "$name: outputs identical and as specified"
 }
 
+# check_tir_only <name> <expected census line> <expected output (printf format)>
+# For a program only the TIR lowering can compile: the AST build fails, the via-TIR build lowers every function and prints what the program
+# is specified to print.
+check_tir_only() {
+  local name="$1" census="$2" expected="$3"
+  local src="scripts/ci/jvm-via-tir/$name.l"
+  if "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null 2>&1; then
+    echo "::error::$name: the AST build was expected to fail"
+    exit 1
+  fi
+  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
+  cat "$work/$name.census.txt"
+  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built from TIR only, output as specified"
+}
+
 # check_fallbacks <name> <expected output (printf format)> <fallback reason fragment>...
 # Like check_fixture for a program with functions that must stay on the AST path: the output is the AST path's and the
 # census names each fragment as the reason of a fallback.
@@ -92,6 +117,8 @@ check_fixture control "6 of 6" '5\n-1\nfine\ncaught\n23\nfine\nboom 7\n4\n9\n'
 check_fixture numeric "10 of 10" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446744073709551615\ntrue\n4000000000\n-2147483648\n-9223372036854775808\n'
 # `async func` and `await` as the synchronous methods the JVM has (D942).
 check_fixture asyncs "6 of 6" '42\nhello ann!\n48\n'
+# An async function bound to a local and awaited through it, with parameters, a `Unit` result, an implicit await and a generic instance (D1410, #10034).
+check_tir_only async_func_values "8 of 8" '8\n12\n7\na\nunit value\n'
 # Enums (D944).
 check_fixture enums "5 of 5" '10\n20\n10\ntrue\nfalse\nfalse\ntrue\n'
 # Record-body methods (D945): instance methods with `this` in slot 0, calls through `invokevirtual`, a method that mutates a `var` field.
@@ -657,6 +684,36 @@ if grep -q 'an overloaded function' "$work/ct.err"; then
 fi
 grep -q '^# pass  1$' "$work/ct.out" && grep -q '^# fail  0$' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
 echo "carrytank: tests pass, no overloaded-function fallback"
+# Fixtures of the shapes that only the typed IR lowers once the AST monomorphiser is skipped (docs/70 phase 4b part 21, D1397): a generic
+# extern wrapper called by an instance, the members of a generic protected type, an instance of a generic async generator, an instance
+# at `Unit` and a value-generic helper.  Each is built with the AST monomorphiser skipped (`LYRIC_JVM_SKIP_AST_MONO=1`), must lower
+# every function from TIR, and prints what the AST path's build prints and what the program is specified to print.
+check_skip_fixture() {
+  local name="$1" census="$2" expected="$3"
+  local src="scripts/ci/jvm-via-tir/$name.l"
+  "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null
+  LYRIC_JVM_SKIP_AST_MONO=1 "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.skip.jar" 2> "$work/$name.skip.census.txt" >/dev/null
+  cat "$work/$name.skip.census.txt"
+  java -jar "$work/$name.ast.jar" > "$work/$name.ast.out"
+  java -jar "$work/$name.skip.jar" > "$work/$name.skip.out"
+  diff -u "$work/$name.ast.out" "$work/$name.skip.out"
+  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.skip.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR' with the AST monomorphiser skipped"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.skip.census.txt"; then
+    echo "::error::$name has a TIR fallback with the AST monomorphiser skipped"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.skip.out"
+  echo "$name: skipped-AST-mono build lowers every function from TIR, outputs identical and as specified"
+}
+check_skip_fixture envoverlay "1 of 1" 'set\n7070\nlocalhost\n'
+check_skip_fixture protectedgenericcall "10 of 10" '5\n2\n9\n3\nb\n'
+check_skip_fixture generatorgeneric "4 of 4" '46\n105\n15\n'
+check_skip_fixture unitinstance "5 of 5" 'some\n3\n'
+check_skip_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
+check_skip_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
