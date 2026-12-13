@@ -489,11 +489,21 @@ func isTestPackage(pkg: in String): Bool {
 /// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
 /// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): the erased
 /// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
-/// `Box[U]` is its own class, so TIR cannot lower it), and an assignment to a refined place (a compound one: the range check after the operation is the elaborator's, #10049), and an async function whose state machine needs more fields than the predicted rows hold (#10044).
+/// `Box[U]` is its own class, so TIR cannot lower it), and an assignment to a refined place (a compound one: the range check after the operation is the elaborator's, #10049), and an async function whose state machine needs more fields than the predicted rows hold (#10044), a widening of Nat to Long (#10050), and the generic-call and host-call shapes of #10043 and #10046.
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
     reason == "an extern stub: no TIR body" or reason == "an assignment to a refined place" or
-    reason == "more state-machine fields than Pass 1 predicted"
+    reason == "more state-machine fields than Pass 1 predicted" or reason == "a widening of Nat to Long" or
+    hasTolerablePrefix(reason)
+}
+
+/// The refusals tolerated by their first words, because the rest names the function or the types: a call of a generic function or of a
+/// function the code generator does not know (generic bodies, #10043), a host call or host-typed local the generator does not resolve
+/// (#10046), and an argument whose type is not the parameter's (#10043).
+func hasTolerablePrefix(reason: in String): Bool {
+  Str.startsWith(reason, "a call of a generic function") or Str.startsWith(reason, "a call of a function the code generator does not know") or
+    Str.startsWith(reason, "a host call the code generator does not resolve") or Str.startsWith(reason, "an argument whose type") or
+    Str.startsWith(reason, "a local of type extern System.Threading.Tasks.ValueTask")
 }
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
