@@ -422,21 +422,8 @@ func valInitFuncsOf(
 
 /// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19, D1382): a strict package (every function lowered from
 /// the typed IR, `TirLower.strictFor`) whose members the typed IR lowers all.  Strict mode is the one switch (`LYRIC_MSIL_TIR_STRICT`).
-func skipAstMonoMsil(label: in String, file: in SourceFile): Bool {
-  pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictFor(label)) and not astOnlyShapesMsil(file)
-}
-
-/// Whether the file declares something the typed IR does not lower yet, so the AST lowering needs the copies the AST monomorphiser
-/// makes: the members of a `protected` type (entries, functions and their locks are AST-lowered).  Removed from here when its lowering
-/// lands.  An `async` generic function is not one: `Tir.Mono`'s instance of it is a state machine of its own (D1391).
-func astOnlyShapesMsil(file: in SourceFile): Bool {
-  for it in file.items {
-    match it.kind {
-      case IProtected(_) -> return true
-      case _ -> ()
-    }
-  }
-  false
+func skipAstMonoMsil(label: in String): Bool {
+  pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictFor(label))
 }
 
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
@@ -1691,7 +1678,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
-      skipAstMono = skipAstMonoMsil(pp.label, pp.file),
+      skipAstMono = skipAstMonoMsil(pp.label),
       genericInterfaces = true,
       carriedHiddenEmitted = true,
       carriedFunctionsOnly = true,
@@ -2101,7 +2088,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case None -> TirLower.newTirCensus()
     }
     cctx.deadAstBodies.clear()
-    if skipAstMonoMsil(parsedPkgs[ci].label, parsedPkgs[ci].file) {
+    if skipAstMonoMsil(parsedPkgs[ci].label) {
       cctx.deadAstBodies.add(true)
     }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
