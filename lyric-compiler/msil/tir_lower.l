@@ -1577,9 +1577,11 @@ func substAll(ts: in List[MsilType], targs: in List[MsilType]): List[MsilType] {
 
 /// The type of a function value: the delegate the AST lowering builds, every parameter and the result erased to `object`
 /// (docs/52): `System.Action` for `() -> Unit`, `Action`N<object,...>` for a `Unit` result, `Func`N+1<object,...>` otherwise.
-/// `None` for an async function, one with an `out` or `inout` parameter, and one that never returns.
+/// An async function value is a `Func` whatever its result: the delegate returns the callee's task, erased to `object` like every
+/// other result, and the call site (`lowerIndirectCall`, an await's operand) narrows it back to `Task<T>` (D1402).
+/// `None` for one with an `out` or `inout` parameter, and one that never returns.
 func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync: in Bool): Option[MsilType] {
-  if isAsync or ps.count > 6 {
+  if ps.count > 6 {
     return None
   }
   for p in ps {
@@ -1598,6 +1600,16 @@ func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync
   for _p in ps {
     objs.add(MObject)
   }
+  if isAsync {
+    // The task type must exist (`Task<T>` of a result the lowering types); the delegate's own result is `object`.
+    match msilTyOf(env, asyncResultTy(ret)) {
+      case Some(_) -> {
+        objs.add(MObject)
+        return Some(value = MGenericInstByName(headFqn = "System.Func`" + toString(ps.count + 1), typeArgs = objs))
+      }
+      case None -> return None
+    }
+  }
   match msilTyOf(env, ret) {
     case Some(MVoid) -> if ps.count == 0 {
       Some(value = MClass(className = "System.Action"))
@@ -1611,6 +1623,10 @@ func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync
     case None -> None
   }
 }
+
+/// The checker's built-in `Task[ret]` (`builtinTaskTypeId`, id -1): what a call of an async function is before it is awaited, and what an
+/// async function value's delegate returns.
+func asyncResultTy(ret: in Ty): Ty = TNamed(sym = SymbolId(id = -1), args = [ret])
 
 /// The position of the element type `el` of a slice array in `TirTokens.arraySpecs`.
 func arraySpecIndex(el: in MsilType): Int {
@@ -4824,7 +4840,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case None -> fail(c, "a call of an interface method the code generator does not know: " + keyOfSym(c, method))
       }
     }
-    case Indirect(fnValue) -> lowerIndirectCall(c, e, fnValue, args)
+    case Indirect(fnValue) -> lowerIndirectCall(c, e, fnValue, args, false)
     case Extern(member) -> lowerHostCall(c, e, member, args)
     case _ -> fail(c, "a call of this kind")
   }
@@ -5339,9 +5355,21 @@ func emitListSliceElem(c: in LCtx, el: in MsilType): Unit {
 
 /// A call through a function value (D979): the delegate, then each argument boxed as `object`, then `Invoke`; a result is
 /// `object` and is unboxed (or cast) to the type the TIR gives the call.  A `Unit` function is an `Action` and leaves nothing.
-func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List[TArg]): Unit {
+/// With `awaited`, `fnValue` is an async function value and the call is an await's operand: the call leaves the `Task<T>` its delegate
+/// returns (the erased `object` narrowed), which the await consumes (D1402).  An async function value called anywhere else is refused.
+func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List[TArg], awaited: in Bool): Unit {
+  var asyncRet: Option[Ty] = None
   val ps = match fnValue.ty {
-    case TFunc(ps, _, _) -> ps
+    case TFunc(ps, r, isAsync) -> {
+      if isAsync {
+        if not awaited {
+          fail(c, "a call of an async function value that is not awaited")
+          return
+        }
+        asyncRet = Some(value = r)
+      }
+      ps
+    }
     case _ -> {
       fail(c, "a call through a value of type " + showTy(c, fnValue.ty))
       return
@@ -5372,6 +5400,17 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
       case _ -> fail(c, "an out or inout argument of a function value")
     }
     ai = ai + 1
+  }
+  match asyncRet {
+    case Some(r) -> {
+      emit(c, MCallvirt(methodToken = c.env.tokens.funcInvoke[ps.count]))
+      match msilTyOf(c.env, asyncResultTy(r)) {
+        case Some(tt) -> emitUnboxFromErased(c, tt)
+        case None -> fail(c, "a task of type " + showTy(c, r))
+      }
+      return
+    }
+    case None -> ()
   }
   val unitResult = match msilTyOf(c.env, e.ty) { case Some(MVoid) -> true; case _ -> false }
   val tok = if unitResult { c.env.tokens.actionInvoke[ps.count] } else { c.env.tokens.funcInvoke[ps.count] }
@@ -5443,7 +5482,17 @@ func lowerLambdaAs(
   // (#8284): a capture or a parameter of type `T` is a field or a local of type `!i`, and the class is built at `!0..` inside the member.
   val arity = ownerArity(c.env)
   val fnRet = match e.ty {
-    case TFunc(_, r, isAsync) -> if isAsync { fail(c, "an async lambda"); return } else { r }
+    // An async function value is the forwarding closure `lowerFuncRef` builds: its body is the call, typed as the task it returns.
+    case TFunc(_, r, isAsync) -> if isAsync {
+      // A lambda written in the source has the plain result type as its body's: it stays refused.
+      if not tyEq(body.ty, asyncResultTy(r)) {
+        fail(c, "an async lambda")
+        return
+      }
+      asyncResultTy(r)
+    } else {
+      r
+    }
     case _ -> {
       fail(c, "a lambda of type " + showTy(c, e.ty))
       return
@@ -9206,7 +9255,7 @@ func lowerFuncRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
         case Some(_) -> true
         case None -> match c.env.externOf(sym.id) { case ExCallee(_) -> true; case _ -> false }
       }
-      if isAsync or not known {
+      if not known {
         fail(c, label)
         return
       }
@@ -9228,7 +9277,7 @@ func lowerFuncRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
       }
       val body = TExpr(
         id = e.id,
-        ty = ret,
+        ty = if isAsync { asyncResultTy(ret) } else { ret },
         span = e.span,
         kind = XCall(callee = Direct(sym = sym, typeArgs = newList()), args = args)
       )
@@ -10463,7 +10512,11 @@ pub record ProtLock {
 
 /// `lowerTirFunctionAs` for a member of a protected type when `plock` is given: the instance method holds the instance lock for its whole body.
 pub func lowerTirFunctionLocked(
-  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool, plock: in Option[ProtLock]
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  sig: in TirSig,
+  isMethod: in Bool,
+  plock: in Option[ProtLock],
 ): Result[TirBody, TirFallback] {
   // The owner state is saved and restored, not cleared: a lowering started while another is open (a lambda body, a nested member) must
   // leave the outer one's owners in place.
@@ -10507,7 +10560,11 @@ pub func lowerTirFunctionLocked(
 }
 
 func lowerTirFunctionInner(
-  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, isMethod: in Bool, plock: in Option[ProtLock]
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  sig: in TirSig,
+  isMethod: in Bool,
+  plock: in Option[ProtLock],
 ): Result[TirBody, TirFallback] {
   val body = match fn.body {
     case Some(b) -> b
@@ -10704,7 +10761,17 @@ func finishLockedBody(c: in LCtx, fn: in TFnDecl, body: in TExpr, plock: in Prot
   emit(c, MCall(methodToken = plock.exitTok))
   emit(c, MEndfinally)
   emit(c, MLabel(id = finEnd))
-  emit(c, MEHClause(flags = 2, tryStart = tryStart, tryEnd = finStart, handlerStart = finStart, handlerEnd = finEnd, catchToken = 0))
+  emit(
+    c,
+    MEHClause(
+      flags = 2,
+      tryStart = tryStart,
+      tryEnd = finStart,
+      handlerStart = finStart,
+      handlerEnd = finEnd,
+      catchToken = 0
+    )
+  )
   c.dead[0] = false
   emit(c, MLabel(id = after))
   if c.retSlot[0] >= 0 {
@@ -10881,9 +10948,20 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
           }
         }
       }
-      case Indirect(_) -> {
-        fail(c, "an await of a call of a function value")
-        None
+      case Indirect(fnValue) -> {
+        match fnValue.ty {
+          case TFunc(_, r, isAsync) -> if isAsync {
+            lowerIndirectCall(c, inner, fnValue, args, true)
+            msilTyOf(c.env, asyncResultTy(r))
+          } else {
+            fail(c, "an await of a call of a function value that is not async")
+            None
+          }
+          case _ -> {
+            fail(c, "an await of a call through a value of type " + showTy(c, fnValue.ty))
+            None
+          }
+        }
       }
       case Extern(_) -> {
         fail(c, "an await of a host call")

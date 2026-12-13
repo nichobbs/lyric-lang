@@ -6562,13 +6562,14 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName, owner: 
   }
   val ps: List[JvmType] = newList()
   for p in sig.params {
-    match p.mode {
-      case TMIn -> ()
-      case _ -> return None
-    }
     match jvmTyOf(c.env, p.ty) {
-      // A `Unit` parameter is an `Object` holding `null` in the descriptor (D271), as the instance's own lowering declares it.
-      case Some(t) -> ps.add(match t { case JVoid -> objectJvm(); case _ -> t })
+      case Some(t) -> match p.mode {
+        // A `Unit` parameter is an `Object` holding `null` in the descriptor (D271), as the instance's own lowering declares it.
+        case TMIn -> ps.add(match t { case JVoid -> objectJvm(); case _ -> t })
+        // An `out` or `inout` parameter of a closed instance is the `Lyric$Ref$<K>` of its place's type, as the instance's own lowering
+        // declares it (`refParams`).
+        case _ -> if isSome(refKindOf(t)) { ps.add(JRef(className = refIfaceOf(t))) } else { return None }
+      }
       case None -> return None
     }
   }
