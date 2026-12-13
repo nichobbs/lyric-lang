@@ -132,6 +132,11 @@ pub record ForeignValueRecord {
 }
 
 pub record MiddleEndOptions {
+  /// Do not run the AST monomorphiser (docs/70 phase 4c part 19): the file keeps every call of a generic function as written, its
+  /// generic function items are dropped (as mono drops them), and no specialisation copy, foreign-body rewrite or specialisation
+  /// re-check is made.  Only a package whose every function a backend lowers from the typed IR may set it, where
+  /// `Lyric.Tir.Mono` makes the instances: `pipeSkipsAstMono` is the predicate.
+  skipAstMono: Bool = false
   /// Build the checked file as TIR (docs/70 phase 4a): the file is numbered, the checker
   /// records its per-node tables, and the built package is appended to `tirOut` when the
   /// check has no errors.
@@ -2384,6 +2389,29 @@ pub func pipeMonoTir(interner: in DefPathInterner, bundle: in List[TirBuild.Pack
   TirMono.monoBundle(interner, bundle)
 }
 
+/// The diagnostics of a monomorphisation as errors (docs/70 section 7.2, D1387): each is a build error on every backend, so an instance the
+/// pass cannot make (`M0010` polymorphic recursion, `M0007` a substituted body the verifier rejects) stops the build with its code and does not
+/// reach a backend.  A diagnostic with no span of its own is at the start of the build's first file.
+pub func pipeMonoDiagnostics(r: in TirMono.MonoResult): List[Diagnostic] {
+  val res: List[Diagnostic] = newList()
+  val p = Position(line = 0, column = 0, offset = 0)
+  val none = Span(startPos = p, endPos = p)
+  for d in r.diags {
+    res.add(errorDiagnostic(d.code, d.message, unwrapOr(d.span, none)))
+  }
+  res
+}
+
+/// `pipeMonoDiagnostics` reported into `sink`: whether the build must stop.
+pub func pipeGateMonoDiags(sink: in DiagSink, r: in TirMono.MonoResult): Bool {
+  val ds = pipeMonoDiagnostics(r)
+  if ds.count == 0 {
+    return false
+  }
+  val noFiles: List[String] = newList()
+  gateTo(sink, "", noFiles, ds)
+}
+
 /// `pipeMonoTir` given the structural renderers `pipeShowHelpersTir` wrote (D1093).
 pub func pipeMonoTirShown(
   interner: in DefPathInterner,
@@ -3943,6 +3971,12 @@ pub func pipeCheckAndMono(
   } else {
     exportGenericsBeforeLowering(opts, derivedLens, monoIfaceDecls, monoRecordDecls, caseSites, tcRes.symbols)
   }
+  if opts.skipAstMono {
+    return match finishValueRecords(dropGenericFunctionItems(derivedLens), file0, importedPkgs, tcRes, opts) {
+      case Some(f) -> Some(value = finishMono(f, opts))
+      case None -> None
+    }
+  }
   val monoRes0 = monoFileWithLambdaTypes(
     derivedLens,
     monoGenFuncs,
@@ -4095,6 +4129,45 @@ pub func pipeCheckAndMono(
     case Some(f) -> Some(value = finishMono(f, opts))
     case None -> None
   }
+}
+
+/// Whether a package skips the AST monomorphiser (`MiddleEndOptions.skipAstMono`): a package every function of which the backend
+/// lowers from the typed IR (`strict`), so nothing reads an AST specialisation.  One predicate for every backend, with no backend
+/// names; a package that must keep the AST pass for a reason of its own is listed in `astMonoStillNeeded`.
+pub func pipeSkipsAstMono(pkg: in String, strict: in Bool): Bool {
+  strict and not astMonoStillNeeded(pkg)
+}
+
+/// The packages that skip the AST monomorphiser only when this names them (none yet).
+func astMonoStillNeeded(pkg: in String): Bool {
+  false
+}
+
+/// The file without its generic function items, the part of the AST monomorphiser's output that does not depend on the
+/// specialisations it makes.
+func dropGenericFunctionItems(file: in SourceFile): SourceFile {
+  val kept: List[Item] = newList()
+  for it in file.items {
+    val isGen = match it.kind {
+      case IFunc(decl) -> match decl.generics {
+        case Some(g) -> g.params.count > 0
+        case None -> false
+      }
+      case _ -> false
+    }
+    if not isGen {
+      kept.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = kept,
+    span = file.span
+  )
 }
 
 func elaboratedGenericKey(d: in FunctionDecl): String {

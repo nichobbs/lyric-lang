@@ -944,6 +944,10 @@ pub record CodegenCtx {
   // The TIR of each package of the build by package name, and the linkage table the TIR lowering reads for it, built
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
+  /// Non-empty while a package that skips AST mono is lowered: the AST body of a function the typed IR takes is discarded (`deadBodyOrPanicMsil`).
+  deadAstBodies: List[Bool] = newList()
+  /// `<package>.<function>` of each function whose body the typed IR took while `deadAstBodies` is set: the lambdas the AST lowering lifted out of it are dead too.
+  tirTakenOwners: Map[String, Bool] = newMap()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
@@ -961,6 +965,12 @@ pub record CodegenCtx {
   /// The `async` functions whose state machine the TIR lowering took, as `<pkg>.<name>/<arity>` (D1298): the lambdas lifted out of
   /// one are built from TIR as closure classes of their own, so the lifted `__lambda_N` bodies stand as stubs.
   tirAsyncTaken: Map[String, Bool] = newMap()
+  /// The instances `Tir.Mono` made of `async` generics (D1378): each is the MoveNext body of the AST copy of the generic that has its
+  /// types, and a call of it is a call of that copy's kickoff.  `asyncInstBySym` has the position of each by its symbol, and
+  /// `asyncInstCopy` the AST copy (`<pkg>.<name>/<arity>`) each was joined to, once found.
+  asyncInstances: List[AsyncInstMsil] = newList()
+  asyncInstBySym: Map[Int, Int] = newMap()
+  asyncInstCopy: Map[Int, String] = newMap()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -12161,7 +12171,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                           // remaining under-enumerated shapes fail loudly at
                           // the exact point the silent null would have been
                           // born — correct by construction, no allow-list.
-                          panic(
+                          return deadBodyOrPanicMsil(
+                            cctx,
+                            expr.span,
+                            "T0115",
                             "error[T0115]: cannot resolve name '" + name + "' to a value here (in " + fctx.pkgName + "." + fctx.funcName +
                               ") — it does not name a local, capture, module val, const, extern type, union/enum case, config field, or function this compilation can verify. " +
                               "If it is a typo, check the spelling. If it names a non-literal `pub val`/`pub const` in a restored dependency, only literal-foldable initializers round-trip across the assembly boundary today (docs/45); " +
@@ -20939,6 +20952,18 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
 }
 
 // Lower a builtin or intra-package static call.
+/// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): a call the AST lowering cannot resolve is a
+/// compiler bug and panics, unless the package skips AST mono (`cctx.deadAstBodies` is set), where the AST body of a function the
+/// typed IR takes is discarded and its calls of generics no longer have an AST copy.  Then the problem is recorded as a diagnostic
+/// instead, which `dropAstDiagnosticsOfTirBodyMsil` drops when the typed IR took the function and which fails the build when it did not.
+func deadBodyOrPanicMsil(cctx: in CodegenCtx, span: in Span, code: in String, message: in String): MsilType {
+  if cctx.deadAstBodies.count == 0 {
+    panic(message)
+  }
+  cctx.diagnostics.add(errorDiagnostic(code, message, span))
+  MObject
+}
+
 func lowerBuiltinOrStaticCallMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -22351,7 +22376,10 @@ func lowerBuiltinOrStaticCallMsil(
                 // written against `originPkg`'s scope, and only that
                 // package's `pub` functions (and those of the packages it
                 // imports) are callable from the calling package's assembly.
-                panic(
+                return deadBodyOrPanicMsil(
+                  cctx,
+                  path.span,
+                  "T0123",
                   "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                     ": unresolved call to '" +
                     funcName +
@@ -22374,7 +22402,10 @@ func lowerBuiltinOrStaticCallMsil(
                     "no module-level value or constant, no private type, no contract clause or default argument."
                 )
               }
-              panic(
+              return deadBodyOrPanicMsil(
+                cctx,
+                path.span,
+                "T0123",
                 "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                   ": unresolved call to '" +
                   funcName +
@@ -35293,6 +35324,22 @@ func awaiterInitobjTokenMsil(cctx: in CodegenCtx, resT: in MsilType): Int {
   }
 }
 
+/// The TIR body of the state machine of `decl`: its own declaration, or, for the AST copy of an async generic, the instance `Tir.Mono`
+/// made with its types (D1378).
+func tirLowerAsyncBodyMsil(
+  cctx: in CodegenCtx,
+  unit: in TirLower.TirUnitInput,
+  env: in TirLower.TirLowerEnv,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  aenv: in TirLower.TirAsyncEnv,
+): Option[TirLower.TirAsyncBody] {
+  match asyncInstOfCopyMsil(cctx, decl, pkgName) {
+    case Some(inst) -> TirLower.tirTryAsyncInstance(unit, env, inst.fn, decl.name, aenv)
+    case None -> TirLower.tirTryAsync(unit, env, decl.name, decl.params.count, aenv)
+  }
+}
+
 /// The MoveNext body of `decl` lowered from the package's TIR (docs/70 phase 4c, D1087), when the TIR covers it and the state
 /// machine it needs fits in the field count Pass 1 predicted for the class (`baseFields` are the fields it already has).
 func tirTryAsyncMsil(
@@ -35335,7 +35382,7 @@ func tirTryAsyncMsil(
           MCallAwaitUnsafeOnCompleted(smFqn = smFqn, atmbMrRow = atmbMrRow, awaiterMsilTy = t)
         }
       )
-      match TirLower.tirTryAsync(unit, env, decl.name, decl.params.count, aenv) {
+      match tirLowerAsyncBodyMsil(cctx, unit, env, decl, pkgName, aenv) {
         case None -> None
         case Some(body) -> {
           val predKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
@@ -38837,7 +38884,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
           toCharRangeMsg = toCharRangeMessage(),
           dateTimeToStringO = cctx.tokDateTimeToStringO,
-          iformattableType = 0x01000000 + cctx.trIFormattable,
+          iformattableType = if cctx.trIFormattable == 0 { 0 } else { 0x01000000 + cctx.trIFormattable },
           iformattableToString = cctx.tokIFormattableToString,
           arraySpecs = sliceArraySpecTokensMsil(cctx),
           funcInvoke = funcInvokeTokensMsil(cctx),
@@ -38904,113 +38951,116 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         cellClasses = cctx.tirCellClasses,
         externAliases = cctx.externTypeNames,
         externOf = { id: Int ->
-          match unit.keyOf(id) {
-            case Some(key) -> match TirLower.tirTopLevelFn(key) {
-              case Some(n) -> {
-                val bare = n.pkg + "." + n.name
-                // A function of the build or the standard library is registered under `<fqn>/<arity>`; a restored
-                // one only under `<fqn>`, with its scalar parameters recorded as `object` for the AST path's own
-                // coercions: its real parameter types are in `restoredFuncParamTypes`.
-                val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) {
-                  bare + "/" + toString(n.arity)
-                } else {
-                  bare
-                }
-                match mapGet(cctx.funcTokens, reg) {
-                  case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
-                    case Some(rt) -> {
-                      val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
-                        case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
-                        case None -> mapGet(cctx.funcParamTypes, reg)
-                      }
-                      match ps {
-                        case Some(pts) -> if pts.count == n.arity {
-                          TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = pts, ret = rt))
-                        } else {
-                          TirLower.ExNone
+          match asyncInstCalleeMsil(cctx, id) {
+            case Some(acl) -> TirLower.ExCallee(target = acl)
+            case None -> match unit.keyOf(id) {
+              case Some(key) -> match TirLower.tirTopLevelFn(key) {
+                case Some(n) -> {
+                  val bare = n.pkg + "." + n.name
+                  // A function of the build or the standard library is registered under `<fqn>/<arity>`; a restored
+                  // one only under `<fqn>`, with its scalar parameters recorded as `object` for the AST path's own
+                  // coercions: its real parameter types are in `restoredFuncParamTypes`.
+                  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) {
+                    bare + "/" + toString(n.arity)
+                  } else {
+                    bare
+                  }
+                  match mapGet(cctx.funcTokens, reg) {
+                    case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
+                      case Some(rt) -> {
+                        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
+                          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
+                          case None -> mapGet(cctx.funcParamTypes, reg)
                         }
-                        case None -> TirLower.ExNone
+                        match ps {
+                          case Some(pts) -> if pts.count == n.arity {
+                            TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = pts, ret = rt))
+                          } else {
+                            TirLower.ExNone
+                          }
+                          case None -> TirLower.ExNone
+                        }
                       }
+                      case None -> TirLower.ExNone
                     }
                     case None -> TirLower.ExNone
                   }
-                  case None -> TirLower.ExNone
                 }
-              }
-              case None -> match TirLower.tirTypeKey(key) {
-                case Some(tn) -> {
-                  val className = tn.pkg + "." + tn.name
-                  match mapGet(cctx.recordCtorTokens, className) {
-                    case Some(ctor) -> {
-                      val fields: List[TirLower.TirField] = newList()
-                      var pos = 0
-                      var complete = true
-                      while complete and cctx.fieldDeclaredNames.containsKey(className + "/field" + toString(pos)) {
-                        match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(pos)) {
-                          case Some(fname) -> {
-                            val fk = className + "/" + fname
-                            match mapGet(cctx.fieldTokens, fk) {
-                              case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
-                                case Some(mt) -> fields.add(TirLower.TirField(name = fname, token = tok, ty = mt))
+                case None -> match TirLower.tirTypeKey(key) {
+                  case Some(tn) -> {
+                    val className = tn.pkg + "." + tn.name
+                    match mapGet(cctx.recordCtorTokens, className) {
+                      case Some(ctor) -> {
+                        val fields: List[TirLower.TirField] = newList()
+                        var pos = 0
+                        var complete = true
+                        while complete and cctx.fieldDeclaredNames.containsKey(className + "/field" + toString(pos)) {
+                          match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(pos)) {
+                            case Some(fname) -> {
+                              val fk = className + "/" + fname
+                              match mapGet(cctx.fieldTokens, fk) {
+                                case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                                  case Some(mt) -> fields.add(TirLower.TirField(name = fname, token = tok, ty = mt))
+                                  case None -> {
+                                    complete = false
+                                  }
+                                }
                                 case None -> {
                                   complete = false
                                 }
                               }
-                              case None -> {
-                                complete = false
-                              }
+                            }
+                            case None -> {
+                              complete = false
                             }
                           }
-                          case None -> {
-                            complete = false
+                          pos = pos + 1
+                        }
+                        if complete {
+                          // A generic record of the build is instantiated by name, not built by its `.ctor` token (docs/43).
+                          match genericRecordLayoutMsil(cctx, className) {
+                            case Some(g) -> TirLower.ExGenericRecord(layout = g)
+                            case None -> TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
                           }
-                        }
-                        pos = pos + 1
-                      }
-                      if complete {
-                        // A generic record of the build is instantiated by name, not built by its `.ctor` token (docs/43).
-                        match genericRecordLayoutMsil(cctx, className) {
-                          case Some(g) -> TirLower.ExGenericRecord(layout = g)
-                          case None -> TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
-                        }
-                      } else {
-                        TirLower.ExNone
-                      }
-                    }
-                    case None -> if isExternEnumMsil(cctx, tn.pkg, tn.name) {
-                      TirLower.ExEnum
-                    } else {
-                      match genericUnionLayoutMsil(cctx, className) {
-                        case Some(g) -> TirLower.ExGenericUnion(layout = g)
-                        case None -> if isExternUnionMsil(cctx, className) {
-                          TirLower.ExUnion(className = className)
-                        } else if cctx.genericIfaceArity.containsKey(className) {
-                          genericIfaceByFqnMsil(cctx, className)
                         } else {
-                          // A module-level `val`: an inlined literal, or a static field of the package's class.
-                          val constKey = tn.pkg + "/" + tn.name
-                          val staticKey = tn.pkg + "." + tn.name
-                          match mapGet(cctx.constValues, constKey) {
-                            case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
-                            case None -> match mapGet(cctx.staticValTokens, staticKey) {
-                              case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
-                                case Some(mt) -> TirLower.ExGlobal(
-                                  inlined = 0,
-                                  isInlined = false,
-                                  token = tok,
-                                  ty = mt
-                                )
-                                case None -> TirLower.ExNone
-                              }
-                              // A restored package's literal constant is registered under `Package.NAME` (D1136).
-                              case None -> match mapGet(cctx.constValues, staticKey) {
-                                case Some(v) -> TirLower.ExGlobal(
-                                  inlined = v,
-                                  isInlined = true,
-                                  token = 0,
-                                  ty = constValueTypeMsil(cctx, staticKey)
-                                )
-                                case None -> TirLower.ExNone
+                          TirLower.ExNone
+                        }
+                      }
+                      case None -> if isExternEnumMsil(cctx, tn.pkg, tn.name) {
+                        TirLower.ExEnum
+                      } else {
+                        match genericUnionLayoutMsil(cctx, className) {
+                          case Some(g) -> TirLower.ExGenericUnion(layout = g)
+                          case None -> if isExternUnionMsil(cctx, className) {
+                            TirLower.ExUnion(className = className)
+                          } else if cctx.genericIfaceArity.containsKey(className) {
+                            genericIfaceByFqnMsil(cctx, className)
+                          } else {
+                            // A module-level `val`: an inlined literal, or a static field of the package's class.
+                            val constKey = tn.pkg + "/" + tn.name
+                            val staticKey = tn.pkg + "." + tn.name
+                            match mapGet(cctx.constValues, constKey) {
+                              case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
+                              case None -> match mapGet(cctx.staticValTokens, staticKey) {
+                                case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
+                                  case Some(mt) -> TirLower.ExGlobal(
+                                    inlined = 0,
+                                    isInlined = false,
+                                    token = tok,
+                                    ty = mt
+                                  )
+                                  case None -> TirLower.ExNone
+                                }
+                                // A restored package's literal constant is registered under `Package.NAME` (D1136).
+                                case None -> match mapGet(cctx.constValues, staticKey) {
+                                  case Some(v) -> TirLower.ExGlobal(
+                                    inlined = v,
+                                    isInlined = true,
+                                    token = 0,
+                                    ty = constValueTypeMsil(cctx, staticKey)
+                                  )
+                                  case None -> TirLower.ExNone
+                                }
                               }
                             }
                           }
@@ -39018,11 +39068,11 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                       }
                     }
                   }
+                  case None -> externCaseMsil(cctx, key)
                 }
-                case None -> externCaseMsil(cctx, key)
               }
+              case None -> TirLower.ExNone
             }
-            case None -> TirLower.ExNone
           }
         }
       )
@@ -39497,6 +39547,40 @@ func tirTryImplMethodMsil(
   }
 }
 
+/// How many functions of the package's unit the TIR lowering has taken so far.
+func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case Some(unit) -> unit.census.lowered.count
+    case None -> 0
+  }
+}
+
+/// INTERIM (docs/70 phase 4c part 19, D1382; removed with the MSIL AST lowering, #8613): the AST lowering of a function body runs
+/// before the typed IR replaces it, so when the typed IR took the function (`tirMark` is the package's lowered count before the
+/// attempt) every diagnostic recorded since `diagMark` came from a body that is not emitted, and is dropped.  When the typed IR did
+/// not take it, every diagnostic stays.  Nothing is filtered by code or message.
+func dropAstDiagnosticsOfTirBodyMsil(
+  cctx: in CodegenCtx, pkgName: in String, fnName: in String, diagMark: in Int, tirMark: in Int
+): Unit {
+  // Only a package that skips AST mono has dead AST bodies; every other build keeps all its diagnostics.
+  if cctx.deadAstBodies.count == 0 or tirLoweredCountMsil(cctx, pkgName) <= tirMark {
+    return
+  }
+  cctx.tirTakenOwners.add(pkgName + "." + fnName, true)
+  if cctx.diagnostics.count > diagMark {
+    val keep: List[Diagnostic] = newList()
+    var i = 0
+    while i < diagMark {
+      keep.add(cctx.diagnostics[i])
+      i = i + 1
+    }
+    cctx.diagnostics.clear()
+    for d in keep {
+      cctx.diagnostics.add(d)
+    }
+  }
+}
+
 /// The seam of the TIR lowering (docs/70 phase 4c, D961): `astFn`, the AST lowering of `decl`, keeps its header and gets
 /// the body lowered from the package's TIR when the TIR covers the function and its types are the AST lowering's.
 func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astFn: in MFunc): MFunc {
@@ -39631,6 +39715,133 @@ func externInstanceBodyMsil(
   } else {
     Err(error = TirLower.TirFallback(sym = c.fn.sym, reason = "an extern stub that emitted no body"))
   }
+}
+
+/// An instance of an `async` generic function `Tir.Mono` made (D1378): its typed declaration, the package that declares the generic
+/// and the generic's name (the AST copies are named `<generic>__<type arguments>`).
+pub record AsyncInstMsil {
+  fn: TFnDecl
+  home: String
+  genericName: String
+  /// The instance's key (`Pkg::name[Int](V)`), for the census.
+  key: String
+}
+
+/// The name of the generic an instance key (`Pkg::name[Int](V)`) belongs to.
+func asyncInstGenericName(key: in String): String {
+  match String.indexOf(key, "::") {
+    case None -> ""
+    case Some(i) -> {
+      val rest = String.substring(key, i + 2, key.length - i - 2)
+      match String.indexOf(rest, "[") {
+        case Some(j) -> String.substring(rest, 0, j)
+        case None -> ""
+      }
+    }
+  }
+}
+
+/// The AST copy of the generic that has the types of the async instance `inst`, as `<pkg>.<name>/<arity>`: named `<generic>__...`, of the
+/// same arity, with the instance's parameter types and a result that is a task of its result.  `None` when none or more than one
+/// copy has them (the instance then stays on the AST path).
+func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[String] {
+  val unit = match mapGet(cctx.tirUnits, inst.home) { case Some(u) -> u; case None -> return None }
+  val env = tirEnvMsil(cctx, unit, inst.home)
+  val want: List[String] = newList()
+  for p in inst.fn.params {
+    match TirLower.msilTyOf(env, p.local.ty) {
+      case Some(t) -> want.add(msilTypeKey(t))
+      case None -> return None
+    }
+  }
+  val wantRet = match TirLower.msilTyOf(env, inst.fn.ret) { case Some(t) -> t; case None -> return None }
+  val prefix = inst.home + "." + inst.genericName + "__"
+  val suffix = "/" + toString(inst.fn.params.count)
+  var found: Option[String] = None
+  var count = 0
+  for k in mapKeys(cctx.funcTokens) {
+    if String.startsWith(k, prefix) and String.endsWith(k, suffix) {
+      match mapGet(cctx.funcParamTypes, k) {
+        case Some(ps) -> match mapGet(cctx.funcRetTypes, k) {
+          case Some(rt) -> if ps.count == want.count and isTaskTypeMsil(cctx, rt) {
+            var same = true
+            var i = 0
+            while i < ps.count {
+              if msilTypeKey(ps[i]) != want[i] {
+                same = false
+              }
+              i = i + 1
+            }
+            val res = taskResultType(rt)
+            if same and (msilTypeKey(res) == msilTypeKey(wantRet) or (res == MVoid and (wantRet == MVoid or wantRet == MObject))) {
+              found = Some(value = k)
+              count = count + 1
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  if count == 1 { found } else { None }
+}
+
+/// The AST copy the async instance `inst` is joined to, found once: the registered tokens are final when a call or a state machine first
+/// asks, so the answer, and the lack of one, stay.  An instance with no unique copy is counted in the census, as a fallback is.
+func asyncInstJoinedMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[String] {
+  match mapGet(cctx.asyncInstCopy, inst.fn.sym.id) {
+    case Some(k) -> if k == "" { None } else { Some(value = k) }
+    case None -> match asyncInstCopyKeyMsil(cctx, inst) {
+      case Some(k) -> {
+        cctx.asyncInstCopy.add(inst.fn.sym.id, k)
+        Some(value = k)
+      }
+      case None -> {
+        cctx.asyncInstCopy.add(inst.fn.sym.id, "")
+        match mapGet(cctx.tirUnits, inst.home) {
+          case Some(u) -> u.census.fallbacks.add("instance " + inst.key + ": an async instance with no unique AST copy")
+          case None -> ()
+        }
+        None
+      }
+    }
+  }
+}
+
+/// The callee of a call of the async instance with symbol `id`: the kickoff of the AST copy it was joined to.
+func asyncInstCalleeMsil(cctx: in CodegenCtx, id: in Int): Option[TirLower.TirCallee] {
+  val idx = match mapGet(cctx.asyncInstBySym, id) { case Some(i) -> i; case None -> return None }
+  val key = match asyncInstJoinedMsil(cctx, cctx.asyncInstances[idx]) { case Some(k) -> k; case None -> return None }
+  match mapGet(cctx.funcTokens, key) {
+    case Some(tok) -> match mapGet(cctx.funcParamTypes, key) {
+      case Some(ps) -> match mapGet(cctx.funcRetTypes, key) {
+        case Some(rt) -> Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+        case None -> None
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
+/// The async instance whose AST copy is the function `decl` of `pkgName`, when there is exactly one.
+func asyncInstOfCopyMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Option[AsyncInstMsil] {
+  val key = pkgName + "." + decl.name + "/" + toString(decl.params.count)
+  var found: Option[AsyncInstMsil] = None
+  var count = 0
+  for inst in cctx.asyncInstances {
+    if inst.home == pkgName and String.startsWith(decl.name, inst.genericName + "__") {
+      match asyncInstJoinedMsil(cctx, inst) {
+        case Some(k) -> if k == key {
+          found = Some(value = inst)
+          count = count + 1
+        }
+        case None -> ()
+      }
+    }
+  }
+  if count == 1 { found } else { None }
 }
 
 /// A `Tir.Mono` instance of a generic function that may be emitted from TIR alone (docs/70 phase 4c, D975): its home
@@ -39774,6 +39985,14 @@ pub func tirInstancesMsil(
               // fallbacks.  A call site the lowering cannot inline fails by itself, with `a call of a function the code
               // generator does not know`.
               if inlinedCollectionHelperMsil(k) {
+                ord = ord + 1
+                continue
+              }
+              // An instance of an `async` generic is the MoveNext body of the AST copy of the generic that has its types and a call of it is a
+              // call of that copy's kickoff, so it has no method of its own (D1378).
+              if f.isAsync and not f.isGenerator and f.externTarget == "" and asyncInstGenericName(k) != "" {
+                cctx.asyncInstBySym.add(f.sym.id, cctx.asyncInstances.count)
+                cctx.asyncInstances.add(AsyncInstMsil(fn = f, home = home, genericName = asyncInstGenericName(k), key = k))
                 ord = ord + 1
                 continue
               }
@@ -39949,7 +40168,11 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
   // lambda's captures, which this body would need.  The method stays, as the rows `addPackageTokens` predicted need it.
   if String.startsWith(decl.name, "__lambda_") {
     val owner = lambdaOwnerOfMsil(decl.annotations)
-    if owner.length > 0 and cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) {
+    val ownerDead = cctx.deadAstBodies.count > 0 and cctx.tirTakenOwners.containsKey(pkgName + "." + owner)
+    if ownerDead {
+      cctx.tirTakenOwners.add(pkgName + "." + decl.name, true)
+    }
+    if owner.length > 0 and (cctx.tirAsyncTaken.containsKey(pkgName + "." + owner) or ownerDead) {
       val stub: List[MInsn] = newList()
       stub.add(MRet)
       return MFunc(
@@ -43170,7 +43393,7 @@ pub func lowerUnionMsil(cctx: in CodegenCtx, decl: in UnionDecl, pkgName: in Str
 // §11. Band-2 helpers — aspect weaver, protected types, wire blocks.
 // ─────────────────────────────────────────────────────────────────────────────
 // Check whether an annotation list contains an annotation with the given head name.
-func hasAnnotationMsil(anns: in List[Annotation], headName: in String): Bool {
+pub func hasAnnotationMsil(anns: in List[Annotation], headName: in String): Bool {
   var i = 0
   while i < anns.count {
     val segs = anns[i].name.segments
@@ -50518,14 +50741,16 @@ pub func collectImplEntriesMsil(
           match decl.members[mi] {
             case IMplFunc(fn0) -> {
               val fn = if isExternal { fn0 } else { implSelfSpellingMsil(cctx, file, pkgName, ifaceName, fn0) }
+              val diagMark = cctx.diagnostics.count
+              val tirMark = tirLoweredCountMsil(cctx, pkgName)
               val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
-              methods.add(
-                if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
-                  astImpl
-                } else {
-                  tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
-                }
-              )
+              val implFn = if isExternal or ifaceMemberMayHaveContractsMsil(file, pkgName, ifaceName, fn.name) {
+                astImpl
+              } else {
+                tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
+              }
+              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, diagMark, tirMark)
+              methods.add(implFn)
               implNames.add(fn.name)
             }
             case IMplAssoc(_) -> {
@@ -51628,9 +51853,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             )
           }
         } else {
-          fns.add(
-            markHiddenExportMsil(cctx, pkgName, decl, tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName)))
-          )
+          val diagMark = cctx.diagnostics.count
+          val tirMark = tirLoweredCountMsil(cctx, pkgName)
+          val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
+          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, diagMark, tirMark)
+          fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {
           hasMain = true

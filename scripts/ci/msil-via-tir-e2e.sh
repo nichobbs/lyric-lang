@@ -181,6 +181,8 @@ check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue
 check_fixture unsigned_conv "9 of 9" '3000000000\n3000000000\n200\n255\n-1294967296\n187500000\n9223372036854775808\ntrue\nexit 0\n'
 # The checked `ULong.toLong` (D278), `ULong.toDouble`, and `UInt.toLong`/`toDouble` zero-extended, over `Tir.Unsigned`'s `CvReinterpret` blocks (docs/70 phase 4c part 11); the last call panics.
 check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 134\n'
+# Module-level values whose initialiser is a call are `__val_init_<name>()` methods the `.cctor` calls, in source order, lowered from TIR (docs/70 phase 4c part 19, D1346).
+check_fixture module_vals "8 of 8" '10,15,25,1\n4\nfirstsecondthirdplain\nexit 1\n'
 # Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
 check_fallbacks generic_unsigned 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n' 'no TIR body'
 # A record `.copy` in a generic function and in a generic record: the shapes M0005/M0006 refused on the AST path (docs/70 phase 4c part 19, D1311).
@@ -407,10 +409,13 @@ check_fixture list_eq "7 of 7" 'true\nfalse\nfalse\nfalse\ntrue\ntrue\nfalse\nex
 check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\n'
 # Extern stubs declared with a bracket-suffixed alias (`List<string>`) take the closed generic type of the member from TIR (D1341).
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
-# A slice of records through an erased function value (`h` passed as a delegate, called with a `slice[Entry]`): the `List`-backed value is left as it is (D1366).
-check_fixture erased_slice "3 of 3" '3\nexit 0\n'
-# `toString` of a host value type: a `DateTime` in the ISO round-trip form (D1363).
-check_fixture host_tostring "2 of 2" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\nexit 0\n'
+# A slice of records or unions through an erased function value, as a parameter and as a result: the `List`-backed value is left as it is (D1366).
+check_fixture erased_slice "7 of 7" '3\n1\n2\nexit 0\n'
+# A scalar slice an erased function value returns is copied into a genuine array, which needs an empty evaluation stack: with an operand pending
+# (`1 + g(7).length`) the function stays on the AST path (D1366).
+check_fallbacks erased_scalar_slice_pending '3\nexit 0\n' "a slice passed through an erased function value"
+# `toString` of a host value type: a `DateTime` in the ISO round-trip form and a `Decimal` through `IFormattable` with the invariant culture (D1363).
+check_fixture host_tostring "3 of 3" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\n1234.50\nexit 0\n'
 # `assert(cond)` with no message panics with "assertion failed"; with a message, that message (D1365).
 check_fixture assert_plain "3 of 3" '2\n3\nexit 134\n'
 # Compound assignment to a field of a generic record: a read of the closed field, the operator, a store (D1364).
@@ -499,3 +504,6 @@ check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 # An unawaited call of an async function in an async function is made an explicit `await` by the typed IR builder, so the await-hoist pass moves the
 # operands ahead of it off the evaluation stack (`"<" + label(5) + ">"`, D1377).
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
+# An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
+# `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
+check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'

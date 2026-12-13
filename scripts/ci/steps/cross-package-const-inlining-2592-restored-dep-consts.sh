@@ -51,3 +51,8 @@ if [ "$got" != "42" ]; then
   exit 1
 fi
 echo "cross-package pub val inlines through restored-dep contract metadata"
+
+# docs/70 phase 4c part 19, D1382: the MSIL build with the AST monomorphiser skipped for strict packages is an opt-in switch no
+# user build sets, so this job (it has headroom; ~7 minutes, run in the background with the steps around it) keeps it tested:
+# every library manifest that builds without it builds with it, and the project and restored-package e2e scripts pass.
+bash scripts/ci/msil-skip-ast-mono-e2e.sh "$lyric_bin"

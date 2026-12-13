@@ -403,6 +403,41 @@ test "a generic function's body is carried and survives the codec (docs/70 secti
   }
 }
 
+test "the marker bounds of a carried generic survive the interface (D1310)" {
+  val res = checked("package P\n\npub func sub2[T](a: in T, b: in T): T where T: Sub {\n  a - b\n}\n")
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      val it = newDefPathInterner()
+      val cache: Map[String, Iface] = newMap()
+      var key = ""
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          for d in i.decls {
+            if Str.startsWith(defPathKey(d.path), "P::sub2(") {
+              key = defPathKey(d.path)
+            }
+          }
+        }
+        case Err(e) -> assertTrue(false, e)
+      }
+      match TirBuild.readCarriedBody(dep, cache, key, it) {
+        case Some(cb) -> {
+          assertEqualInt(cb.fn.typeParams[0].bounds.count, 1, "the bound is kept")
+          assertEqual(
+            match markerNameOf(it, cb.fn.typeParams[0].bounds[0]) { case Some(n) -> n; case None -> "" },
+            "Sub",
+            "and it is the Sub marker in the consumer's interner"
+          )
+        }
+        case None -> assertTrue(false, "the body is read")
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
 test "a body with loops, locals, match, lambdas and assignments round trips" {
   val src = "package P\n\npub func total[T](x: in T, f: in (T) -> Int, n: in Int): Int {\n  var sum = 0\n  var i = 0\n  while i < n {\n    val v = f(x)\n    match v {\n      case 0 -> {\n      }\n      case k -> {\n        sum = sum + k\n      }\n    }\n    i = i + 1\n  }\n  val g = { y: Int -> y + sum }\n  g(1)\n}\n"
   match bodyOf(src, "P::total(") {

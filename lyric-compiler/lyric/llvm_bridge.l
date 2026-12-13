@@ -1785,7 +1785,13 @@ pub func compileToNativeWithFeatures(
     releaseElided.add(optsTirOut[0].pkg.name, releaseElides(userFile.fileAnnotations))
     val subjects: Map[String, Map[String, String]] = newMap()
     subjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
-    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, subjects, contractsEnabled, releaseElided)
+    val monoDiags: List[Diagnostic] = newList()
+    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, subjects, contractsEnabled, releaseElided, monoDiags)
+    if monoDiags.count > 0 {
+      val monoFiles: List[String] = newList()
+      val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
+      return false
+    }
     tirInputs = match mapGet(monoInputs, optsTirOut[0].pkg.name) { case Some(t) -> t; case None -> newList() }
     for pb in stdBuilds {
       match mapGet(monoInputs, pb.pkg.name) {
@@ -2352,14 +2358,21 @@ pub func compileProjectToNativeWithShape(
     for pb in stdBuilds {
       builds.add(pb)
     }
+    val monoDiags: List[Diagnostic] = newList()
     val monoInputs = monoTirInputs(
       projInterner[0],
       builds,
       ownArith,
       ownRangeSubjects,
       contractsEnabled,
-      ownReleaseElided
+      ownReleaseElided,
+      monoDiags
     )
+    if monoDiags.count > 0 {
+      val monoFiles: List[String] = newList()
+      val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
+      return false
+    }
     var obi = 0
     while obi < ownBuilds.count {
       match mapGet(monoInputs, ownBuilds[obi].pkg.name) {
@@ -3338,6 +3351,7 @@ func monoTirInputs(
   rangeSubjects: in Map[String, Map[String, String]],
   ownContracts: in Bool,
   releaseElided: in Map[String, Bool],
+  monoDiagsOut: in List[Diagnostic] = newList(),
 ): Map[String, List[LlvmTir.TirUnitInput]] {
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
@@ -3375,7 +3389,10 @@ func monoTirInputs(
   }
   val r = pipeMonoTirShown(interner, elaborated, shown.fns)
   val byPkg: Map[String, List[LlvmTir.TirUnitInput]] = newMap()
-  if r.pkgs.count == 0 {
+  for d in pipeMonoDiagnostics(r) {
+    monoDiagsOut.add(d)
+  }
+  if r.pkgs.count == 0 or monoDiagsOut.count > 0 {
     return byPkg
   }
   val last = r.pkgs[r.pkgs.count - 1]
