@@ -540,7 +540,7 @@ fi
 echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
 # An instance of an async generic whose state machine the typed IR refuses (a local of a function type that returns a task, here) is a census fallback that
 # strict mode reports as the build error I0004, naming the instance and the reason, and its callers cannot call it (D1394).  The refusal itself is a gap
-# (the non-strict build fails too, on the AST path): the check pins that the path reports instead of miscompiling.
+# (the non-strict build fails too, on the AST path, #10031): the check pins that the path reports instead of miscompiling.
 if LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
   "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_instance_refused/lyric.toml --target dotnet --no-restore \
   -o "$work/asyncrefused.dll" > "$work/asyncrefused.log" 2>&1; then
