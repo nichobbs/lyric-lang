@@ -1297,6 +1297,20 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case None -> return None
         }
       }
+      // A value-generic type's instance (`Ints[3]`, `FixedVec[String, 2]`, D169) is the CLR type of the declaration with its length
+      // arguments erased (D173): one class for every length.
+      if args.count > 0 {
+        val typeArgs: List[Ty] = newList()
+        for a in args {
+          match a {
+            case TLen(_) -> ()
+            case _ -> typeArgs.add(a)
+          }
+        }
+        if typeArgs.count < args.count {
+          return msilTyOf(env, TNamed(sym = sym, args = typeArgs))
+        }
+      }
       if args.count > 0 {
         match genericUnionTy(env, sym, args) {
           case Some(t) -> return Some(value = t)
@@ -3648,7 +3662,24 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           case TArray(_, TArray(_, _)) -> emitArrayCopyOnStack(c, vals[0].ty)
           case _ -> ()
         }
-        emit(c, MListOp(op = LoToArray, elemTy = el))
+        // A slice of records or unions is the `List` of its elements (D1133): the copy of the list is the slice.
+        match sliceElemTy(c.env, resTy) {
+          case Some(_) -> emit(c, MListOp(op = LoToArray, elemTy = el))
+          case None -> match sliceListElemTy(c.env, resTy) {
+            case Some(sel) -> if sel == el {
+              val list = newLocal(c, MConcreteList(elemTy = el))
+              emit(c, MStloc(slot = list))
+              emit(c, MLdloc(slot = list))
+              emit(c, MLdcI4(v = 0))
+              emit(c, MLdloc(slot = list))
+              emit(c, MListOp(op = LoGetCount, elemTy = el))
+              emit(c, MListOp(op = LoGetRange, elemTy = el))
+            } else {
+              fail(c, "the builtin array.toSlice")
+            }
+            case None -> fail(c, "the builtin array.toSlice")
+          }
+        }
         return
       }
       case None -> ()
