@@ -533,6 +533,8 @@ grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_d
   echo "::error::erased_inout_derived: expected 7 of 9 functions lowered from TIR"
   exit 1
 }
+# `.toSlice()` of a bracket literal and `slice(start, end)` of a slice of classes or functions; the last call leaves the range (docs/70 phase 4c part 23, D1423).
+check_fixture slice_builtins "6 of 6" '8\n223\n18\n1115\nexit 134\n'
 # An `if` or `match` operand whose arm awaits as the first element of a tuple (docs/70 phase 4c part 23, D1424).
 check_fixture await_tuple_first "7 of 7" '1001\n6\n1002\n7\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
