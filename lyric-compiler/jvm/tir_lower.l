@@ -3836,10 +3836,26 @@ func isArrayIndexTy(t: in Ty): Bool {
   }
 }
 
+/// The array type with its length parameter read as the value of the per-value class being lowered (`array[N, Int]` in `Ring__V3` is
+/// `array[3, Int]`), and its rows' too; any other type as it is.
+func withBoundLength(c: in LCtx, t: in Ty): Ty {
+  match t {
+    case TArray(len, el) -> {
+      val bound = match len {
+        case ALParam(_, _) -> if c.env.valueBinding.count == 1 { ALKnown(n = c.env.valueBinding[0]) } else { len }
+        case _ -> len
+      }
+      TArray(len = bound, element = withBoundLength(c, el))
+    }
+    case _ -> t
+  }
+}
+
 /// The index of an access to an `array[n, T]` that is not an `Int`: it is range checked as a `Long` against `0 ..< n` and then narrowed
 /// to the `int` the JVM indexes by (a `Long` that wrapped when narrowed first would read another element).  The panic has the message
 /// of the `Int` check, with the index as the host prints it (a `ULong` unsigned).
-func lowerWideArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+func lowerWideArrayIndex(c: in LCtx, arrTy0: in Ty, idx: in TExpr): Unit {
+  val arrTy = withBoundLength(c, arrTy0)
   val n = match arrTy {
     case TArray(len, _) -> match len {
       case ALKnown(k) -> k
@@ -3922,11 +3938,12 @@ func lowerWideArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
 /// The `Int` index of an access to an `array[n, T]`, checked against `0 ..< n`: a panic with the message the AST lowering's
 /// elaborated check has (`index 3 out of range for array[3]`).  A literal inside the range needs no check; the array operand is
 /// already on the stack, which the branches leave as it is.
-func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+func lowerArrayIndex(c: in LCtx, arrTy0: in Ty, idx: in TExpr): Unit {
   if not isIntTy(idx.ty) {
-    lowerWideArrayIndex(c, arrTy, idx)
+    lowerWideArrayIndex(c, arrTy0, idx)
     return
   }
+  val arrTy = withBoundLength(c, arrTy0)
   val n = match arrTy {
     case TArray(len, _) -> match len {
       case ALKnown(k) -> k
@@ -4918,7 +4935,8 @@ func lowerForBuffer(
 }
 
 /// `XZeroValue`: the all-zero array of a known length.
-func lowerArrayZero(c: in LCtx, t: in Ty): Unit {
+func lowerArrayZero(c: in LCtx, t0: in Ty): Unit {
+  val t = withBoundLength(c, t0)
   match t {
     case TArray(len, _) -> match (len, primArrayElemOf(t)) {
       case (ALKnown(n), Some(el)) -> {
