@@ -8823,10 +8823,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
         case _ -> {
           // An irrefutable tuple or record pattern: the initializer into a local, then the pattern's bindings.
-          if not irrefutable(pat) {
-            fail(c, "a destructuring let")
-            return
-          }
+          val certain = irrefutable(pat)
           val mt = match msilTyOf(c.env, init.ty) {
             case Some(t) -> t
             case None -> {
@@ -8840,8 +8837,27 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             return
           }
           emit(c, MStloc(slot = tmp))
-          // `irrefutable` guarantees no sub-pattern branches to this label, so it is never placed.
-          lowerPatTest(c, pat, tmp, mt, freshLabel(c))
+          if certain {
+            // `irrefutable` guarantees no sub-pattern branches to this label, so it is never placed.
+            lowerPatTest(c, pat, tmp, mt, freshLabel(c))
+          } else {
+            // The checker admits only a pattern that cannot fail here (a constructor of a union with one case): the test the lowering
+            // makes for the case still branches somewhere, to a failure that is never taken.
+            val failL = freshLabel(c)
+            val okL = freshLabel(c)
+            lowerPatTest(c, pat, tmp, mt, failL)
+            if isDead(c) {
+              return
+            }
+            emit(c, MBr(label = okL))
+            emit(c, MLabel(id = failL))
+            c.dead[0] = false
+            emit(c, MLdStr(token = c.env.internString("a destructuring let did not match its pattern")))
+            emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
+            emit(c, MThrow)
+            emit(c, MLabel(id = okL))
+            c.dead[0] = false
+          }
         }
       }
     }
