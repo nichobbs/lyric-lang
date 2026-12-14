@@ -3578,7 +3578,7 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     lowerExpr(c, vals[0])
     return
   }
-  if name == "Byte.toInt" and vals.count == 1 {
+  if (name == "Byte.toInt" or name == "Int.toInt") and vals.count == 1 {
     lowerExpr(c, vals[0])
     return
   }
@@ -4259,11 +4259,21 @@ func lowerByrefArg(
         }
         case _ -> ()
       }
-      match idx.ty {
-        case TPrim(TPInt) -> ()
-        case _ -> {
-          fail(c, "a list index that is not an Int")
-          return
+      // An array index may be a `Byte` or a `Long` (checked at its own width, then narrowed); a list index is an `Int`.
+      val wideIdx = match arrayLen {
+        case Some(_) -> match arrayIndexWide(idx.ty) {
+          case Some(w) -> w
+          case None -> {
+            fail(c, "a list index that is not an Int")
+            return
+          }
+        }
+        case None -> match idx.ty {
+          case TPrim(TPInt) -> false
+          case _ -> {
+            fail(c, "a list index that is not an Int")
+            return
+          }
         }
       }
       if msilTyOf(c.env, place.ty) != Some(value = el) or (ai >= skip and el != cl.params[ai - skip]) {
@@ -4277,7 +4287,7 @@ func lowerByrefArg(
       emit(c, MStloc(slot = r))
       lowerExprAhead(c, idx, ai)
       match arrayLen {
-        case Some(n) -> emitArrayIndexCheck(c, n)
+        case Some(n) -> emitArrayIndexCheckAs(c, n, wideIdx)
         case None -> ()
       }
       emit(c, MStloc(slot = i))
@@ -9531,6 +9541,7 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
           case MChar -> emit(c, MLdcI4(v = v))
           case MBool -> emit(c, MLdcI4(v = v))
           case MLong -> emit(c, MLdcI8(v = v.toLong()))
+          case MByte -> emit(c, MLdcI4(v = v))
           case _ -> fail(c, "an inlined module value of type " + showTy(c, e.ty))
         }
       } else {
