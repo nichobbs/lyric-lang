@@ -4237,11 +4237,10 @@ record ElemWriteBack {
   idxSlot: Int
   tmpSlot: Int
   el: MsilType
-  /// 0: an element of a list or array (`recvSlot`, `idxSlot`); 1: a local, the temporary narrowed to `el` and stored back; 2: a field of the
-  /// receiver held in `recvSlot`, named by `fieldTok` (the erased `object&` parameter of an interface method that takes `Self`).
+  /// 0: an element of a list or array (`recvSlot`, `idxSlot`); 1: a local that is not captured, the temporary narrowed to `el` and stored back
+  /// (the erased `object&` parameter of an interface method that takes `Self`).
   kind: Int = 0
   local: Option[LocalId] = None
-  fieldTok: Int = 0
 }
 
 /// Whether a value of `t` is passed where an erased `object&` parameter is declared through a temporary of the parameter's type, which is
@@ -4279,7 +4278,8 @@ func lowerByrefArg(
       }
       // `cl.params` holds the pointee types: the AST lowering registers a by-reference parameter without its `MByRef`.
       if ai >= skip and inner != cl.params[ai - skip] {
-        if erasedByrefTemp(inner, cl.params[ai - skip]) {
+        // A captured local lives in a heap cell the closure writes during the call, which a temporary would not see: it stays on the AST path.
+        if erasedByrefTemp(inner, cl.params[ai - skip]) and not isSome(mapGet(c.lam.cells, id.id)) {
           val tmp = newLocal(c, MObject)
           if not isOut {
             loadLocal(c, id)
@@ -4331,20 +4331,7 @@ func lowerByrefArg(
         }
       }
       if ai >= skip and fld.ty != cl.params[ai - skip] {
-        if erasedByrefTemp(fld.ty, cl.params[ai - skip]) {
-          val rcv = newLocal(c, MClass(className = r.className))
-          val tmp = newLocal(c, MObject)
-          lowerExprAhead(c, recv, ai)
-          emit(c, MStloc(slot = rcv))
-          if not isOut {
-            emit(c, MLdloc(slot = rcv))
-            emit(c, MLdfld(fieldToken = fld.token))
-            emit(c, MStloc(slot = tmp))
-          }
-          emit(c, MLdloca(slot = tmp))
-          wbs.add(ElemWriteBack(recvSlot = rcv, idxSlot = 0, tmpSlot = tmp, el = fld.ty, kind = 2, fieldTok = fld.token))
-          return
-        }
+        // A field is not copied through a temporary: the callee may reach the same place another way, and the write-back would overwrite it.
         fail(
           c,
           "an argument whose type " + msilTypeKey(fld.ty) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip])
@@ -4640,11 +4627,6 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
         case Some(id) -> storeLocal(c, id)
         case None -> ()
       }
-    } else if wb.kind == 2 {
-      emit(c, MLdloc(slot = wb.recvSlot))
-      emit(c, MLdloc(slot = wb.tmpSlot))
-      emitUnboxFromErased(c, wb.el)
-      emit(c, MStfld(fieldToken = wb.fieldTok))
     } else {
       emit(c, MLdloc(slot = wb.recvSlot))
       emit(c, MLdloc(slot = wb.idxSlot))

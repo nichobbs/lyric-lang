@@ -518,10 +518,15 @@ check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 # An unawaited call of an async function in an async function is made an explicit `await` by the typed IR builder, so the await-hoist pass moves the
 # operands ahead of it off the evaluation stack (`"<" + label(5) + ">"`, D1377).
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
+# An `inout Self` argument of a local through the erased `object&` slot, derived record operators in generic bodies and a compound assignment whose value awaits
+# (docs/70 phase 4c part 23): only the two generic originals stay on the AST path, every other function is lowered from TIR.
+check_fallbacks erased_inout_derived '12\n11 22\n3 4\n39\nexit 0\n' 'no TIR body'
+grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_derived.tir.census.txt" || {
+  echo "::error::erased_inout_derived: expected 7 of 9 functions lowered from TIR"
+  exit 1
+}
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
-# An `inout Self` argument through the erased `object&` slot, derived record operators in generic bodies and a compound assignment whose value awaits (docs/70 phase 4c part 23).
-check_fallbacks erased_inout_derived '12\n42\n11 22\n3 4\n39\nexit 0\n' 'no TIR body'
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
 # An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
 check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'

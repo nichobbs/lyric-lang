@@ -6,10 +6,6 @@ ref record Acc {
   var n: Int
 }
 
-ref record Holder {
-  var a: Acc
-}
-
 interface Merger {
   func merge(self: in Self, other: inout Self): Int
 }
@@ -61,16 +57,8 @@ func viaLocal(): Int {
   y.n
 }
 
-func viaField(): Int {
-  val x = Acc(n = 2)
-  val h = Holder(a = Acc(n = 40))
-  x.merge(h.a)
-  h.a.n
-}
-
 func main(): Int {
   println(toString(viaLocal()))
-  println(toString(viaField()))
   val s = sum2(Pair2(a = 1, b = 2), Pair2(a = 10, b = 20))
   println(toString(s.a) + " " + toString(s.b))
   val t = accumulate([Pair2(a = 1, b = 1), Pair2(a = 2, b = 3)], Pair2(a = 0, b = 0))
