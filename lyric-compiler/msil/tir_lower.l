@@ -4314,7 +4314,7 @@ func lowerByrefArg(
       }
       if ai >= skip and fld.ty != cl.params[ai - skip] {
         if erasedByrefTemp(fld.ty, cl.params[ai - skip]) {
-          val rcv = newLocal(c, MClass(cn = r.className))
+          val rcv = newLocal(c, MClass(className = r.className))
           val tmp = newLocal(c, MObject)
           lowerExprAhead(c, recv, ai)
           emit(c, MStloc(slot = rcv))
