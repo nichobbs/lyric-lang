@@ -760,7 +760,10 @@ func monoBundleCore(
   for info in c.instList {
     match mapGet(c.ownerInstOf, info.inst.id) {
       case Some(o) -> instances.add(
-        info.copy(ownerOf = Some(value = o), ownerArity = match mapGet(c.ownerInstArity, info.inst.id) { case Some(a) -> a; case None -> 0 })
+        info.copy(
+          ownerOf = Some(value = o),
+          ownerArity = match mapGet(c.ownerInstArity, info.inst.id) { case Some(a) -> a; case None -> 0 }
+        )
       )
       case None -> instances.add(info)
     }

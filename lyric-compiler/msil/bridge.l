@@ -289,9 +289,7 @@ func msilBundleTir(
                     arity = oinfo.ownerArity
                   )
                 )
-                case None -> if isInstance.containsKey(f.sym.id) {
-                  fns.add(f)
-                }
+                case None -> if isInstance.containsKey(f.sym.id) { fns.add(f) }
               }
             }
             if fns.count > 0 and had == 0 {

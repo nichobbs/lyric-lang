@@ -1017,7 +1017,8 @@ func onlyOwnerParams1(t: in Ty, owner: in SymbolId): Bool {
       }
       ok
     }
-    case TArray(len, e) -> (match len { case ALParam(o, _) -> symbolIdEq(o, owner); case _ -> true }) and onlyOwnerParams1(e, owner)
+    case TArray(len, e) -> (match len { case ALParam(o, _) -> symbolIdEq(o, owner); case _ -> true }) and
+      onlyOwnerParams1(e, owner)
     case TSlice(e) -> onlyOwnerParams1(e, owner)
     case TNamed(_, args) -> onlyOwnerParams(args, owner)
     case TParam(o, _) -> symbolIdEq(o, owner)
