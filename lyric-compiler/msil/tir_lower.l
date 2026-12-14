@@ -5220,6 +5220,10 @@ func lowerGenericMethodCallWith(
       retType = gm.ret
     )
   )
+  match narrowErased {
+    case Some(rt) -> emitUnboxFromErased(c, rt)
+    case None -> ()
+  }
 }
 
 /// A call of a method of an interface that has type parameters of its own (D1426): the slot erases them to `object`, so a value-typed
@@ -5337,10 +5341,6 @@ func lowerOwnerInstanceCall(c: in LCtx, e: in TExpr, gm: in TirGenericMethod, ar
       retType = gm.ret
     )
   )
-  match narrowErased {
-    case Some(rt) -> emitUnboxFromErased(c, rt)
-    case None -> ()
-  }
 }
 
 /// A direct call of a method of a generic type: the type arguments are those of the receiver's type.
