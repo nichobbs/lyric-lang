@@ -185,6 +185,8 @@ check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexi
 check_fixture module_vals "8 of 8" '10,15,25,1\n4\nfirstsecondthirdplain\nexit 1\n'
 # A slice's `.toArray()` is the identity and lowers from TIR (docs/70 phase 4c part 19).
 check_fixture slice_to_array "2 of 2" '12\n3\n7\nexit 0\n'
+# An await in the first element of a list or slice literal lowers from TIR: the await-hoist pass binds it ahead of the literal (docs/70 phase 4c part 22, #10044).
+check_fixture await_list_literal "5 of 5" '6\n2\n6\nexit 0\n'
 # Value-generic type instances, toSlice of arrays of arrays and a Long index in an array element compound assignment lower from TIR (docs/70 phase 4c part 22, #10045).
 check_fallbacks value_generic_arrays '6\n11\n1\n42\nexit 0\n' 'no TIR body'
 # Compound assignment to an element of a `Map` (`m[k] += v`) lowers from TIR (docs/70 phase 4c part 19, D1403).
