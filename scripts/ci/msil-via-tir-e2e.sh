@@ -533,6 +533,8 @@ grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_d
   echo "::error::erased_inout_derived: expected 7 of 9 functions lowered from TIR"
   exit 1
 }
+# `.toSlice()` of a bracket literal and `slice(start, end)` of a slice of classes or functions; the last call leaves the range (docs/70 phase 4c part 23, D1423).
+check_fixture slice_builtins "6 of 6" '8\n223\n18\n1115\nexit 134\n'
 # `val Only(n, hue) = t`, a constructor pattern of a union with one case (docs/70 phase 4c part 23, D1418).
 check_fixture let_ctor "3 of 3" '60\n50\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
