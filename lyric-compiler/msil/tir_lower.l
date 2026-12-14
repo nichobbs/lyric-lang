@@ -1081,7 +1081,8 @@ func refinedHazard(fn: in TFnDecl, checksEntryAndResult: in Bool = false): Optio
                 case XConvert(k, _) -> match k { case CvRangeCheck -> true; case _ -> false }
                 case _ -> false
               }
-              case _ -> false
+              // A compound one is guarded where it is lowered (`guardRefinedResult`), or refused there with this reason.
+              case _ -> true
             }
             if not checked {
               found.add(true)
@@ -6120,6 +6121,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           case TPInt -> emit(c, MConvI8)
           case TPChar -> emit(c, MConvI8)
           case TPByte -> emit(c, MConvU8)
+          // A `Nat` is held as the `Long` it widens to (`primOf` reads it as one): the same bits, nothing to convert.
+          case TPLong -> ()
           case _ -> fail(c, "a widening of " + renderTy(inner.ty) + " to Long")
         }
         case TPDouble -> match from {
@@ -6498,10 +6501,63 @@ func storeLocal(c: in LCtx, id: in LocalId): Unit {
   }
 }
 
+/// Whether `ty` is a range-refined place and `op` a compound assignment: the result must be checked against the range, which the
+/// builder's `CvRangeCheck` (a plain `=` only) does not express.
+func refusesRefinedCompound(ty: in Ty, op: in AssignKind): Bool {
+  match ty {
+    case TRefined(_, _, _, _, _, _) -> match op { case AkSet -> false; case _ -> true }
+    case _ -> false
+  }
+}
+
+/// The result of a compound assignment is on the stack: when the target is a range-refined `Int`, `Long`, `Double` or `Float`, it is
+/// checked against the range (the AST path's assert after the operation, the checker's `subject` text: `Dial field level`, or
+/// `<function> <variable>`) and left on the stack.  A range type of any other kind, or a target the checker named no subject for, stays
+/// on the AST path (the tolerated reason of #10049).
+func guardRefinedResult(c: in LCtx, placeTy: in Ty, subject: in Option[String]): Unit {
+  match placeTy {
+    case TRefined(u, _, _, _, _, _) -> {
+      val kind = match u { case TPrim(k) -> Some(value = k); case _ -> None }
+      val slotTy = match kind {
+        case Some(TPInt) -> Some(value = MInt)
+        case Some(TPLong) -> Some(value = MLong)
+        case Some(TPDouble) -> Some(value = MDouble)
+        case Some(TPFloat) -> Some(value = MFloat)
+        case _ -> None
+      }
+      match slotTy {
+        case Some(st) -> match subject {
+          case Some(s) -> {
+            val slot = newLocal(c, st)
+            emit(c, MStloc(slot = slot))
+            emitRangeGuardOnSlot(c, slot, placeTy, s)
+            emit(c, MLdloc(slot = slot))
+          }
+          case None -> fail(c, "an assignment to a refined place")
+        }
+        case None -> fail(c, "an assignment to a refined place")
+      }
+    }
+    case _ -> ()
+  }
+}
+
 /// `recv.f = value` and `recv.f op= value` on a field of a non-generic record: the receiver is evaluated once.
-func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignKind, value: in TExpr): Unit {
+func lowerFieldAssign(
+  c: in LCtx,
+  sp: in Span,
+  placeTy: in Ty,
+  recv: in TExpr,
+  f: in FieldRef,
+  op: in AssignKind,
+  value: in TExpr,
+): Unit {
   match c.env.externOf(f.owner.id) {
     case ExGenericRecord(g) -> {
+      if refusesRefinedCompound(placeTy, op) {
+        fail(c, "an assignment to a refined place")
+        return
+      }
       lowerGenericRecordFieldSet(c, g, recv, f, op, value)
       return
     }
@@ -6586,6 +6642,7 @@ func lowerFieldAssign(c: in LCtx, recv: in TExpr, f: in FieldRef, op: in AssignK
         }
         case _ -> {
           lowerCompoundOperand(c, dist, value, 2, k, iop)
+          guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
         }
       }
       emit(c, MStfld(fieldToken = fld.token))
@@ -7297,7 +7354,13 @@ func lowerElemCompound(
 
 /// `list[i] = v` and `map[k] = v`: `set_Item`, as the AST lowering's index assignment does.
 func lowerIndexAssign(
-  c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
+  c: in LCtx,
+  placeTy: in Ty,
+  recv: in TExpr,
+  idx: in TExpr,
+  how: in IndexKind,
+  op: in AssignKind,
+  value: in TExpr,
 ): Unit {
   match how {
     case IkBuffer -> {
@@ -7309,6 +7372,10 @@ func lowerIndexAssign(
   match op {
     case AkSet -> ()
     case _ -> {
+      if refusesRefinedCompound(placeTy, op) {
+        fail(c, "an assignment to a refined place")
+        return
+      }
       lowerElemCompound(c, recv, idx, how, op, value)
       return
     }
@@ -7379,7 +7446,7 @@ func lowerIndexAssign(
   }
 }
 
-func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
+func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, value: in TExpr): Unit {
   // A write through an element of a buffer (an array or a record inside it) would have to make the buffer's storage private first
   // (D226): the AST lowering keeps those.
   match place.kind {
@@ -7389,7 +7456,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
   }
   match place.kind {
     case PlLocal(id) -> {
-      requireSameTy(c, value.ty, place.ty, "an assignment")
+      // A compound operand has the refined target's underlying type; the result is checked into the range below.
+      match op {
+        case AkSet -> requireSameTy(c, value.ty, place.ty, "an assignment")
+        case _ -> requireSameTy(c, value.ty, withoutRefinement(place.ty), "an assignment")
+      }
       match op {
         case AkSet -> {
           // A value checked into a range names the variable it is assigned to (the AST path's `<function> <variable> must be in ..`).
@@ -7440,14 +7511,19 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             case _ -> {
               loadLocal(c, id)
               lowerCompoundOperand(c, dist, value, 1, k, iop)
+              guardRefinedResult(
+                c,
+                place.ty,
+                match mapGet(c.localNames, id.id) { case Some(n) -> Some(value = rangeOwnerOf(c) + " " + n); case None -> None }
+              )
               storeLocal(c, id)
             }
           }
         }
       }
     }
-    case PlField(recv, f) -> lowerFieldAssign(c, recv, f, op, value)
-    case PlIndex(recv, idx, how) -> lowerIndexAssign(c, recv, idx, how, op, value)
+    case PlField(recv, f) -> lowerFieldAssign(c, sp, place.ty, recv, f, op, value)
+    case PlIndex(recv, idx, how) -> lowerIndexAssign(c, place.ty, recv, idx, how, op, value)
     case _ -> fail(c, "an assignment to a place that is not a local, a field or a list or map element")
   }
 }
@@ -10486,7 +10562,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAwait(inner) -> lowerAwait(c, e, inner)
     case XYield(inner) -> lowerYield(c, inner)
     case XSpawn(inner) -> lowerSpawn(c, e, inner)
-    case XAssign(place, op, value) -> lowerAssign(c, place, op, value)
+    case XAssign(place, op, value) -> lowerAssign(c, e.span, place, op, value)
     case XMatch(scrut, arms, _) -> lowerMatch(c, e, scrut, arms)
     case XInterp(parts) -> lowerInterp(c, parts)
     case XListLit(elems) -> lowerListLit(c, e, elems)

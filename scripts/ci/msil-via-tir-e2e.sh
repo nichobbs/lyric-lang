@@ -187,6 +187,8 @@ check_fixture module_vals "8 of 8" '10,15,25,1\n4\nfirstsecondthirdplain\nexit 1
 check_fixture slice_to_array "2 of 2" '12\n3\n7\nexit 0\n'
 # Compound assignment to an element of a `Map` (`m[k] += v`) lowers from TIR (docs/70 phase 4c part 19, D1403).
 check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
+# Compound assignment to a range-refined variable or field: the result is range-checked before the store (docs/70 phase 4c part 22, #10049); the last call leaves the range.
+check_fallbacks refined_compound '3\n2\n10\n0.75\n3\nexit 134\n' 'no TIR body'
 # Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
 check_fallbacks generic_unsigned 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n' 'no TIR body'
 # A record `.copy` in a generic function and in a generic record: the shapes M0005/M0006 refused on the AST path (docs/70 phase 4c part 19, D1311).

@@ -1,0 +1,3 @@
+# MSIL: compound assignment to a refined place and Nat widening lower from the typed IR (docs/70 phase 4c part 22, D1411)
+
+A compound assignment to a range-refined `Int`, `Long`, `Double` or `Float` local or to a non-generic record field is range-checked after the operation and lowers from the typed IR (#10049); the other places (generic record fields, `Map`/`List`/array elements) keep the tolerated reason `an assignment to a refined place`. A widening of `Nat` to `Long` is the identity and lowers (#10050), so `a widening of Nat to Long` is no longer tolerated. #10048 was a census artifact: its files are JVM-target tests that fail identically with strict mode off.

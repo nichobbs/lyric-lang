@@ -1,0 +1,9 @@
+# D1411 - MSIL lowers a compound assignment to a refined place and a widening of Nat to Long from the typed IR (docs/70 phase 4c part 22)
+
+**Status:** shipped (closes #10050; #10049 for locals and non-generic record fields, the other shapes stay on the AST path and the issue stays open until they lower)
+
+A compound assignment (`age += 1`, `d.level *= 2`) to a range-refined `Int`, `Long`, `Double` or `Float` local or to a field of a non-generic record lowers from the typed IR: the operation runs, its result is parked in a local and checked against the range (`emitRangeGuardOnSlot`, the same guard and `RangeViolated` text the plain `=` uses), and the checked value is stored. The subject text is the one the AST path asserts: `<function> <variable>` for a local, and for a field the checker's `rangeCompoundSites` entry (`Dial field level`), which the bridge already hands the lowering as `rangeSubjects` keyed by the assignment's span (`lowerAssign` now receives that span). `refinedHazard` no longer keeps a function on the AST path for a compound assignment: the lowering either guards it or refuses it with the same tolerated reason, `an assignment to a refined place`, for the shapes it does not cover yet (a field of a generic record, an element of a `Map`, `List` or array, a refined type over anything but those four primitives, a field with no recorded subject). Those shapes fall back with that reason as before.
+
+A widening of a `Nat` to `Long` (`CvWiden`) is the identity: a `Nat` is held as the `Long` it widens to, so the cross-package `Nat` parameters, results and fields of the restored-dependency fixtures lower from the typed IR (`LYRIC_MSIL_TIR_STRICT=1` reports no `a widening of Nat to Long`).
+
+`scripts/ci/msil-via-tir/refined_compound.l` (registered in `msil-via-tir-e2e.sh`) shows the lowering from the typed IR for an `Int` local, an `Int` field, a `Long` field and a `Double` field, and a final call whose result leaves the range (exit 134).
