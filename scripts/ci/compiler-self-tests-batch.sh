@@ -714,8 +714,8 @@ if run_here "scripts/ci/publish-stability-e2e.sh"; then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/publish-stability-e2e.sh
   ran="$ran publish-stability-e2e"
 fi
-# docs/70 phase 4b part 20, D1395: the JVM build with the AST monomorphiser skipped (`LYRIC_JVM_SKIP_AST_MONO=1`, interim) builds and runs every
-# fixture of scripts/ci/jvm-via-tir/ as the build without the switch does (Java 21, as above).
+# docs/70 phase 4b part 21, D1406: the default JVM build, which skips the AST monomorphiser for strict packages, builds and runs every
+# fixture of scripts/ci/jvm-via-tir/ as the build that keeps it (`LYRIC_JVM_TIR_STRICT=0`) does (Java 21, as above).
 if run_here "scripts/ci/jvm-skip-ast-mono-e2e.sh"; then
   echo "=== scripts/ci/jvm-skip-ast-mono-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-skip-ast-mono-e2e.sh

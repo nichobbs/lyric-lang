@@ -1127,6 +1127,41 @@ func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
   res
 }
 
+/// A function of another package that its interface does not export, called from a carried generic's body (`CarryLib::scale` from the instance
+/// `outer2[Int]` in the consumer): the function is a hidden export of the package's class, `public static` under its own name with the
+/// signature the checker gave it (docs/70 section 9.4, D1222).  Only a plain function with `in` parameters is called this way.
+func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+  val sig = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.sig { case Some(sg) -> sg; case None -> return None }
+    case None -> return None
+  }
+  match keyOfSym(c.env, sym) {
+    case Some(key) -> match tirTopLevelFn(key) {
+      case Some(n) -> if not n.isInstance and n.pkg != c.env.pkg and not Str.contains(n.name, ".") and not c.env.overloadedFns.containsKey(n.name) {
+        val ps: List[JvmType] = newList()
+        for p in sig.params {
+          match p.mode {
+            case TMIn -> ()
+            case _ -> return None
+          }
+          match jvmTyOf(c.env, p.ty) {
+            case Some(t) -> ps.add(match t { case JVoid -> objectJvm(); case _ -> t })
+            case None -> return None
+          }
+        }
+        match jvmTyOf(c.env, sig.ret) {
+          case Some(r) -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r))
+          case None -> None
+        }
+      } else {
+        None
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
 /// A structural renderer the typed IR synthesises for a generic type (`__lyric_str_<type>`): a function with no AST copy, emitted from the
 /// typed IR into the class of the unit that calls it, as a closed instance is (D1304 stage 3, D1396).
 func isShowHelper(n: in TirFnName): Bool {
@@ -1236,6 +1271,7 @@ func strictTolerated(reason: in String): Bool {
   val tolerated: List[String] = newList()
   // The instances of generics a restored package declares have no body for `Tir.Mono` to specialise (D1232, D1248, docs/70 phase 5).
   tolerated.add("no TIR body")
+  tolerated.add(externImplReasonPrefix())
   for t in tolerated {
     if Str.startsWith(reason, t) {
       return true
@@ -6349,6 +6385,7 @@ func lowerDemandedInstance(
   n: in TirFnName,
   jn: in String,
   res: in List[LFunc],
+  emittedNames: in Map[String, Bool],
 ): Unit {
   if f.isGenerator {
     match lowerGeneratorInstance(env, f, n, jn) {
@@ -6364,8 +6401,18 @@ func lowerDemandedInstance(
     case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
     case Ok(lf) -> {
       unit.census.lowered.add(n.head)
-      res.add(lf)
+      addOnce(res, emittedNames, lf)
     }
+  }
+}
+
+/// Adds the instance's method unless one of the same name and descriptor is already emitted: two symbols of one instance (the declaring
+/// package's checker and the consumer's, D1371) are one method, while overloads that differ in arity or result type are several.
+func addOnce(res: in List[LFunc], emittedNames: in Map[String, Bool], lf: in LFunc): Unit {
+  val key = lf.name + buildDescriptor(lf.params, lf.ret)
+  if not emittedNames.containsKey(key) {
+    emittedNames.add(key, true)
+    res.add(lf)
   }
 }
 
@@ -6375,6 +6422,7 @@ func lowerDemandedInstance(
 pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFunc] {
   val res: List[LFunc] = newList()
   val claimed: Map[String, String] = newMap()
+  val emittedNames: Map[String, Bool] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
@@ -6386,7 +6434,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
               case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
               case Ok(lf) -> {
                 unit.census.lowered.add(n.head)
-                res.add(lf)
+                addOnce(res, emittedNames, lf)
               }
             }
           }
@@ -6418,7 +6466,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
               progress = true
               match claimInstanceName(claimed, n) {
                 case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
-                case Some(jn) -> lowerDemandedInstance(unit, env, f, n, jn, res)
+                case Some(jn) -> lowerDemandedInstance(unit, env, f, n, jn, res, emittedNames)
               }
             }
             case None -> ()
@@ -8103,7 +8151,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           case Some(cl) -> Some(value = cl)
           case None -> match hostInstanceCallee(c, sym, args.count) {
             case Some(cl) -> Some(value = cl)
-            case None -> closedInstanceFallback(c, sym, args.count)
+            case None -> match closedInstanceFallback(c, sym, args.count) {
+              case Some(cl) -> Some(value = cl)
+              case None -> hiddenExportCallee(c, sym)
+            }
           }
         }
       }
@@ -12148,7 +12199,14 @@ pub func lowerTirFunctionWith(
       val astIdx = ptys.count
       val erasedSelf = not isReceiver and not isUnitParam and astIdx < astParams.count and isObjectJvm(astParams[astIdx]) and
         isClassJvm(jt)
-      val slotTy = if isUnitParam or erasedSelf { objectJvm() } else { jt }
+      val arrayNarrowed = not isReceiver and astIdx < astParams.count and isNarrowerRefArray(astParams[astIdx], jt)
+      val slotTy = if isUnitParam or erasedSelf {
+        objectJvm()
+      } else if arrayNarrowed {
+        astParams[astIdx]
+      } else {
+        jt
+      }
       if not isReceiver {
         ptys.add(slotTy)
       }
@@ -12379,6 +12437,19 @@ pub func lowerTirGeneratorBody(
   }
   trimDeadTail(c)
   Ok(value = c.insns)
+}
+
+/// Whether the AST lowering's array parameter `ast` is an array of a class where the typed IR has an array of `Object` (a host method of an
+/// `impl` of an extern interface, whose descriptor comes from the class metadata: `Callback[]` for a `slice[Object]`): the parameter is
+/// declared as the AST's, and the body reads it as the `Object[]` it is (arrays are covariant).
+func isNarrowerRefArray(ast: in JvmType, tir: in JvmType): Bool {
+  match ast {
+    case JArray(ae) -> match tir {
+      case JArray(te) -> isClassJvm(ae) and isObjectJvm(te)
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 /// A JVM reference type that is a class other than `Object` (not an array, a `String` is one).
@@ -12735,6 +12806,37 @@ pub func tirTryMethod(
   isImpl: in Bool,
 ): Option[LFunc] {
   tryMethodWith(unit, env, owner, declName, astName, astParams, astRet, isImpl, None)
+}
+
+/// The family of `impl` members of an extern interface the typed IR does not lower yet (#10051): `strictTolerated`.
+func externImplReasonPrefix(): String {
+  "an impl of an extern interface the typed IR does not lower yet (#10051): "
+}
+
+/// The seam for an `impl` member of an extern interface of the target class `owner`: as `tirTryMethod`, and a member the typed IR cannot lower
+/// stays on the AST lowering under the tolerated reason of #10051 (the host's class metadata gives its descriptor, and a few shapes of it, a
+/// `byte[]` or a host method of a jar the typed IR has no metadata for, are not covered yet).
+pub func tirTryExternImplMethod(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+): Option[LFunc] {
+  val before = unit.census.fallbacks.count
+  val r = tryMethodWith(unit, env, owner, declName, declName, astParams, astRet, true, None)
+  if not isSome(r) and unit.census.fallbacks.count > before {
+    val last = unit.census.fallbacks[unit.census.fallbacks.count - 1]
+    unit.census.fallbacks.removeAt(unit.census.fallbacks.count - 1)
+    val label = owner + "." + declName + ": "
+    if Str.startsWith(last, label) {
+      unit.census.fallbacks.add(label + externImplReasonPrefix() + Str.substring(last, label.length))
+    } else {
+      unit.census.fallbacks.add(last)
+    }
+  }
+  r
 }
 
 /// The seam for a member (`entry` or `func`) of the protected type `owner`: as `tirTryMethod`, with the member's `when:` barrier waited on and

@@ -243,7 +243,7 @@ check_fixture monadaccessors "5 of 5" 'ok 3\nerr negative\nerr negative\n7\n'
 # `for` over a host class with no or several type parameters, or a raw one (D1303).
 check_fixture externiter "3 of 3" 'xyz\na/b/c/\n'
 # A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
-check_fixture externbytes "2 of 2" '5\n'
+check_fixture externbytes "5 of 5" '5\n'
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
 check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
@@ -269,7 +269,7 @@ check_fixture loopquantifier "2 of 2" '3\n'
 # `==` and `!=` of a distinct type over `Byte` compare the unsigned bytes (D1270).
 check_fixture bytedistinct "3 of 3" 'true\ntrue\nfalse\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
-check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
+check_fixture xgeneric "3 of 3" 'true\n5\n-1\n'
 # `==` and `!=` of two host values (D1082).
 check_fixture hosteq "3 of 3" 'true\nfalse\ntrue\n'
 # Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).
@@ -290,7 +290,7 @@ check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)
 check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
 # Instances of a generic that is not the first of an overload set, Std.Core's `Option` and `Result` predicates and `unwrapOr`, and
 # `inout` arguments of a method and an `impl` member, and methods overloaded by parameter count (docs/70 phase 4b part 13, D1260).
-check_fixture overloads "14 of 14" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'
+check_fixture overloads "9 of 9" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'
 # Functions of one name differing in parameter count, some filled from defaults (docs/70 phase 4b part 13, D1261).
 check_fixture fnoverloads "6 of 6" '6\n3\n6\n3003\n4004\n'
 # `Byte` places passed by reference: `Lyric$Ref$B`, masked on every read (docs/70 phase 4b part 13, D1262).
@@ -326,17 +326,8 @@ check_fixture protectedvalue "3 of 3" '3\n12\n12\n'
 # A row of an array of arrays passed by reference is the callee's own copy (docs/70 phase 4b part 13, D1262).
 check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
 # A member of a generic record calls a free generic at the record's parameter: Tir.Mono's erased instance (`ident[param(Box,0)]`), emitted
-# from the TIR under `__erased_...`; only the AST path's dead copies stay (docs/70 phase 4b part 19, D1360).
-check_fallbacks erasedinst '7\nhi\n2\n3\n' "no TIR body"
-# 8 of 11: the 3 left are the AST path's dead specialised copies (`no TIR body`); update with them.
-grep -q "^jvm via-TIR: 8 of 11 functions lowered from TIR" "$work/erasedinst.census.txt" || {
-  echo "::error::erasedinst: expected 8 of 11 functions lowered from TIR"
-  exit 1
-}
-if grep -q "a call of a generic function" "$work/erasedinst.census.txt"; then
-  echo "::error::erasedinst: a call of a generic function stayed on the AST path"
-  exit 1
-fi
+# from the TIR under `__erased_...` (docs/70 phase 4b part 19, D1360); no dead AST copy is left since the AST monomorphiser is skipped (D1406).
+check_fixture erasedinst "8 of 8" '7\nhi\n2\n3\n'
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
@@ -657,7 +648,7 @@ check_fixture spawncell "2 of 2" 'spawned=8\n'
 check_fixture genericfield "5 of 5" 'v=6\ns=set\n'
 check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
 check_fixture returnmatch "4 of 4" 'same=true\ndiffer=true\npick=10,8\n'
-check_fixture slicehostclass "1 of 1" 'tag=9\n'
+check_fixture slicehostclass "2 of 2" 'tag=9\n'
 check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
 # A host method that answers a `short` is widened to an `Int` (D1372): `Short.parseShort`, `Short.shortValue`.
 check_fixture hostshort "3 of 3" '12\n-7\n41\n'
@@ -684,36 +675,16 @@ if grep -q 'an overloaded function' "$work/ct.err"; then
 fi
 grep -q '^# pass  1$' "$work/ct.out" && grep -q '^# fail  0$' "$work/ct.out" || { cat "$work/ct.out"; echo "::error::carrytank: the test did not pass"; exit 1; }
 echo "carrytank: tests pass, no overloaded-function fallback"
-# Fixtures of the shapes that only the typed IR lowers once the AST monomorphiser is skipped (docs/70 phase 4b part 21, D1397): a generic
-# extern wrapper called by an instance, the members of a generic protected type, an instance of a generic async generator, an instance
-# at `Unit` and a value-generic helper.  Each is built with the AST monomorphiser skipped (`LYRIC_JVM_SKIP_AST_MONO=1`), must lower
-# every function from TIR, and prints what the AST path's build prints and what the program is specified to print.
-check_skip_fixture() {
-  local name="$1" census="$2" expected="$3"
-  local src="scripts/ci/jvm-via-tir/$name.l"
-  "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null
-  LYRIC_JVM_SKIP_AST_MONO=1 "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.skip.jar" 2> "$work/$name.skip.census.txt" >/dev/null
-  cat "$work/$name.skip.census.txt"
-  java -jar "$work/$name.ast.jar" > "$work/$name.ast.out"
-  java -jar "$work/$name.skip.jar" > "$work/$name.skip.out"
-  diff -u "$work/$name.ast.out" "$work/$name.skip.out"
-  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.skip.census.txt" || {
-    echo "::error::$name: expected the census '$census functions lowered from TIR' with the AST monomorphiser skipped"
-    exit 1
-  }
-  if grep -q '^  fallback:' "$work/$name.skip.census.txt"; then
-    echo "::error::$name has a TIR fallback with the AST monomorphiser skipped"
-    exit 1
-  fi
-  printf "$expected" | diff -u - "$work/$name.skip.out"
-  echo "$name: skipped-AST-mono build lowers every function from TIR, outputs identical and as specified"
-}
-check_skip_fixture envoverlay "1 of 1" 'set\n7070\nlocalhost\n'
-check_skip_fixture protectedgenericcall "10 of 10" '5\n2\n9\n3\nb\n'
-check_skip_fixture generatorgeneric "4 of 4" '46\n105\n15\n'
-check_skip_fixture unitinstance "5 of 5" 'some\n3\n'
-check_skip_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
-check_skip_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
+# Fixtures of the shapes that only the typed IR lowers, since a strict package skips the AST monomorphiser (docs/70 phase 4b part 21, D1397,
+# D1398): a generic extern wrapper called by an instance, the members of a generic protected type (and of one with a `when:` barrier), an
+# instance of a generic async generator, an instance at `Unit` and a value-generic helper.
+check_fixture envoverlay "1 of 1" 'set\n7070\nlocalhost\n'
+check_fixture protectedgenericcall "10 of 10" '5\n2\n9\n3\nb\n'
+check_fixture generatorgeneric "4 of 4" '46\n105\n15\n'
+check_fixture unitinstance "5 of 5" 'some\n3\n'
+check_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
+check_fixture externimplgeneric "4 of 4" 'ran\nran\n2\n'
+check_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
