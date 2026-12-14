@@ -520,6 +520,8 @@ check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # An async `match` arm that binds through a nested constructor, tuple or `@` pattern and then awaits (docs/70 phase 4c part 23, D1416).
 check_fixture async_match_nested "4 of 4" 'a7\nnone\n4/4\nexit 0\n'
+# `val Only(n, hue) = t`, a constructor pattern of a union with one case (docs/70 phase 4c part 23, D1418).
+check_fixture let_ctor "3 of 3" '60\n50\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
