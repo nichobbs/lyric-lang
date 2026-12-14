@@ -2729,6 +2729,20 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
     }
     case None -> ()
   }
+  // `==` and `!=` on two slices compare the references (#8218: a slice is immutable and shared).
+  match vals[0].ty {
+    case TSlice(_) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+      lowerExpr(c, vals[0])
+      lowerExprAhead(c, vals[1], 1)
+      emit(c, MCeq)
+      if op == IoNeq {
+        emit(c, MLdcI4(v = 1))
+        emit(c, MXor)
+      }
+      return
+    }
+    case _ -> ()
+  }
   val isEnum = match vals[0].ty { case TNamed(sym, _) -> isEnumSym(c.env, sym.id); case _ -> false }
   if isEnum and tyEq(vals[0].ty, vals[1].ty) {
     match op {
@@ -9623,6 +9637,50 @@ func emitSliceCopy(
   emit(c, MCall(methodToken = c.env.tokens.arrayCopy))
 }
 
+/// `a.concat(b)` of slices held as a `List<object>` (D1133): a fresh `List<object>` of the elements of `a` and then of `b`.
+func lowerListSliceConcat(c: in LCtx, vals: in List[TExpr]): Unit {
+  val fresh = newLocal(c, MConcreteList(elemTy = MObject))
+  val srcs: List[Int] = newList()
+  srcs.add(newLocal(c, MObject))
+  srcs.add(newLocal(c, MObject))
+  lowerExpr(c, vals[0])
+  emit(c, MStloc(slot = srcs[0]))
+  lowerExprAhead(c, vals[1], 0)
+  emit(c, MStloc(slot = srcs[1]))
+  emit(c, MListOp(op = LoCtor, elemTy = MObject))
+  emit(c, MStloc(slot = fresh))
+  for src in srcs {
+    val len = newLocal(c, MInt)
+    val i = newLocal(c, MInt)
+    val head = freshLabel(c)
+    val done = freshLabel(c)
+    emit(c, MLdloc(slot = src))
+    emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+    emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
+    emit(c, MStloc(slot = len))
+    emit(c, MLdcI4(v = 0))
+    emit(c, MStloc(slot = i))
+    emitBackLabel(c, head)
+    emit(c, MLdloc(slot = i))
+    emit(c, MLdloc(slot = len))
+    emit(c, MBrGe(label = done))
+    emit(c, MLdloc(slot = fresh))
+    emit(c, MLdloc(slot = src))
+    emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+    emit(c, MLdloc(slot = i))
+    emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
+    emit(c, MListOp(op = LoAdd, elemTy = MObject))
+    emit(c, MLdloc(slot = i))
+    emit(c, MLdcI4(v = 1))
+    emit(c, MAdd)
+    emit(c, MStloc(slot = i))
+    emit(c, MBr(label = head))
+    target(c, head)
+    emit(c, MLabel(id = done))
+  }
+  emit(c, MLdloc(slot = fresh))
+}
+
 /// `s.slice(start, end)` of a slice held as a `List<object>` (D1133): a fresh `List<object>` of the elements `start ..< end`, which panics
 /// unless `0 <= start <= end <= length`, with the message of the array slices.
 func lowerListSliceSlice(c: in LCtx, vals: in List[TExpr]): Unit {
@@ -9700,6 +9758,10 @@ func lowerSliceListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): B
   val isToList = m == "toList" and vals.count == 1
   if m == "slice" and vals.count == 3 {
     lowerListSliceSlice(c, vals)
+    return true
+  }
+  if m == "concat" and vals.count == 2 {
+    lowerListSliceConcat(c, vals)
     return true
   }
   if not (isAppend or isToList) {
