@@ -684,6 +684,7 @@ check_fixture generatorgeneric "4 of 4" '46\n105\n15\n'
 check_fixture unitinstance "5 of 5" 'some\n3\n'
 check_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
 check_fixture externimplgeneric "4 of 4" 'ran\nran\n2\n'
+check_fixture exposedmethods "5 of 5" '7\npt\n'
 check_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
