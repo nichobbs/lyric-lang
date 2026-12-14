@@ -665,7 +665,7 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/ti_census.txt"; then
   exit 1
 fi
 # A method call on a union receiver (`invokeinterface` on the union's base) and a protected type over a type and a value parameter (D1339).
-check_fixture unionrecv "3 of 3" 'doubled=18\nsize=5\n'
+check_fixture unionrecv "4 of 4" 'doubled=18\nsize=5\n'
 check_fixture spawncell "2 of 2" 'spawned=8\n'
 check_fixture genericfield "5 of 5" 'v=6\ns=set\n'
 check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
