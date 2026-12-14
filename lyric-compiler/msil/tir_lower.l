@@ -3245,6 +3245,25 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     emit(c, MListOp(op = LoRemoveAt, elemTy = el))
     return true
   }
+  // `xs.remove(x)`: the first equal element, and whether there was one (`List<T>.Remove`).
+  if m == "remove" and vals.count == 2 {
+    lowerExpr(c, vals[0])
+    lowerElem(c, el, vals[1], 1)
+    emit(c, MListOp(op = LoRemove, elemTy = el))
+    return true
+  }
+  // `xs.toList()`: a shallow copy, `GetRange(0, Count)` (D918).
+  if m == "toList" and vals.count == 1 {
+    val list = newLocal(c, MConcreteList(elemTy = el))
+    lowerExpr(c, vals[0])
+    emit(c, MStloc(slot = list))
+    emit(c, MLdloc(slot = list))
+    emit(c, MLdcI4(v = 0))
+    emit(c, MLdloc(slot = list))
+    emit(c, MListOp(op = LoGetCount, elemTy = el))
+    emit(c, MListOp(op = LoGetRange, elemTy = el))
+    return true
+  }
   false
 }
 
@@ -3559,7 +3578,7 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     lowerExpr(c, vals[0])
     return
   }
-  if name == "Byte.toInt" and vals.count == 1 {
+  if (name == "Byte.toInt" or name == "Int.toInt") and vals.count == 1 {
     lowerExpr(c, vals[0])
     return
   }
@@ -4240,11 +4259,21 @@ func lowerByrefArg(
         }
         case _ -> ()
       }
-      match idx.ty {
-        case TPrim(TPInt) -> ()
-        case _ -> {
-          fail(c, "a list index that is not an Int")
-          return
+      // An array index may be a `Byte` or a `Long` (checked at its own width, then narrowed); a list index is an `Int`.
+      val wideIdx = match arrayLen {
+        case Some(_) -> match arrayIndexWide(idx.ty) {
+          case Some(w) -> w
+          case None -> {
+            fail(c, "a list index that is not an Int")
+            return
+          }
+        }
+        case None -> match idx.ty {
+          case TPrim(TPInt) -> false
+          case _ -> {
+            fail(c, "a list index that is not an Int")
+            return
+          }
         }
       }
       if msilTyOf(c.env, place.ty) != Some(value = el) or (ai >= skip and el != cl.params[ai - skip]) {
@@ -4258,7 +4287,7 @@ func lowerByrefArg(
       emit(c, MStloc(slot = r))
       lowerExprAhead(c, idx, ai)
       match arrayLen {
-        case Some(n) -> emitArrayIndexCheck(c, n)
+        case Some(n) -> emitArrayIndexCheckAs(c, n, wideIdx)
         case None -> ()
       }
       emit(c, MStloc(slot = i))
@@ -7684,6 +7713,28 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
     }
     case TpRange(lo, hi, inclusive) -> {
+      val isDouble = match t { case MDouble -> true; case _ -> false }
+      val isFloat32 = match t { case MFloat -> true; case _ -> false }
+      if isDouble or isFloat32 {
+        // The AST path tests `x >= lo and x <= hi` (or `< hi`), which is false for a NaN: the ordered comparisons of
+        // `emitFloatRangeBounds` send a NaN to the failure branch.
+        match floatRangeEnd(lo) {
+          case Some(l) -> match floatRangeEnd(hi) {
+            case Some(h) -> emitFloatRangeBounds(
+              c,
+              slot,
+              isFloat32,
+              Some(value = l),
+              Some(value = h),
+              inclusive,
+              onFail
+            )
+            case None -> fail(c, "a range pattern end")
+          }
+          case None -> fail(c, "a range pattern end")
+        }
+        return
+      }
       val unsigned = isUnsignedTy(pat.ty)
       match t {
         case MInt -> ()
@@ -7885,8 +7936,6 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
             emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
             emit(c, MBrFalse(label = onFail))
           }
-          case MDouble -> fail(c, "a float pattern")
-          case MFloat -> fail(c, "a float pattern")
           case _ -> emit(c, MBrNe(label = onFail))
         }
       }
@@ -7946,6 +7995,15 @@ func anyBinding(ps: in List[TPat]): Bool {
     }
   }
   false
+}
+
+/// The value of a floating range pattern's end: a floating literal, or an integer one written for a floating subject.
+func floatRangeEnd(lit: in TLit): Option[Double] {
+  match lit {
+    case TLFloat(v) -> Some(value = v)
+    case TLInt(v) -> Some(value = v.toDouble())
+    case _ -> None
+  }
 }
 
 func pushRangeEnd(c: in LCtx, lit: in TLit, t: in MsilType): Unit {
@@ -9483,6 +9541,7 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
           case MChar -> emit(c, MLdcI4(v = v))
           case MBool -> emit(c, MLdcI4(v = v))
           case MLong -> emit(c, MLdcI8(v = v.toLong()))
+          case MByte -> emit(c, MLdcI4(v = v))
           case _ -> fail(c, "an inlined module value of type " + showTy(c, e.ty))
         }
       } else {
