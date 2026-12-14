@@ -524,6 +524,8 @@ check_fixture async_match_nested "4 of 4" 'a7\nnone\n4/4\nexit 0\n'
 check_fallbacks generic_instance_try '4\nb\n6\nexit 0\n' 'no TIR body'
 grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_instance_try.tir.census.txt" || {
   echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
+  exit 1
+}
 # An `inout Self` argument of a local through the erased `object&` slot, derived record operators in generic bodies and a compound assignment whose value awaits
 # (docs/70 phase 4c part 23): only the two generic originals stay on the AST path, every other function is lowered from TIR.
 check_fallbacks erased_inout_derived '12\n11 22\n3 4\n39\nexit 0\n' 'no TIR body'
