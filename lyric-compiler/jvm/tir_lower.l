@@ -12902,7 +12902,35 @@ pub func tirTryProtectedMember(
       }
     }
   }
-  tryMethodWith(unit, env, owner, declName, declName, astParams, astRet, false, Some(value = notify))
+  // A method the contract elaborator moved into the type from an `impl Iface for P` block is an `impl` member of the typed IR, built
+  // with the type's invariants (D1408): it is lowered as the entry it became.
+  tryMethodWith(
+    unit,
+    env,
+    owner,
+    declName,
+    declName,
+    astParams,
+    astRet,
+    not hasOwnMember(unit, env, owner, declName),
+    Some(value = notify)
+  )
+}
+
+/// Whether the typed IR has a member `declName` declared in the body of the type `owner` (not an `impl` member).
+func hasOwnMember(unit: in TirUnitInput, env: in TirLowerEnv, owner: in String, declName: in String): Bool {
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirMethodKey(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and not n.isImpl {
+          return true
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  false
 }
 
 /// As `tirTryProtectedMember`, for the member of the per-value class of the protected type `owner` over the value `value` (`Ring__V3`): the
