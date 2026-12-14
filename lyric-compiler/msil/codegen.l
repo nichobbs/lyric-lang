@@ -43,6 +43,7 @@ import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty}
+import Lyric.Symbols.{SymbolId}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
