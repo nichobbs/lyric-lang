@@ -4276,6 +4276,18 @@ func lowerByrefArg(
           return
         }
       }
+      // An erased `inout Self` parameter of the caller is an `object&`, which a callee that takes the class by reference does not accept
+      // (managed pointers are invariant): the callee gets a temporary of the class, narrowed from the pointer and stored back after the call.
+      if isSome(mapGet(c.erasedByref, id.id)) and (ai < skip or inner == cl.params[ai - skip]) {
+        val tmp = newLocal(c, inner)
+        if not isOut {
+          loadLocal(c, id)
+          emit(c, MStloc(slot = tmp))
+        }
+        emit(c, MLdloca(slot = tmp))
+        wbs.add(ElemWriteBack(recvSlot = 0, idxSlot = 0, tmpSlot = tmp, el = inner, kind = 1, local = Some(value = id)))
+        return
+      }
       // `cl.params` holds the pointee types: the AST lowering registers a by-reference parameter without its `MByRef`.
       if ai >= skip and inner != cl.params[ai - skip] {
         // A captured local lives in a heap cell the closure writes during the call, which a temporary would not see: it stays on the AST path.
