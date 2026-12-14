@@ -38016,7 +38016,18 @@ func genericMethodRegisterMsil(
     found = np
     key = bare
   }
-  if genericIfaceMethodHasByrefMsil(cctx, key) {
+  val byrefFlags: List[Bool] = newList()
+  var anyByref = false
+  match mapGet(cctx.methodParamModes, key) {
+    case Some(ms) -> for m in ms {
+      byrefFlags.add(isByrefMode(m))
+      if isByrefMode(m) {
+        anyByref = true
+      }
+    }
+    case None -> ()
+  }
+  if anyByref and byrefFlags.count != found {
     return
   }
   val mps: List[MsilType] = newList()
@@ -38038,7 +38049,14 @@ func genericMethodRegisterMsil(
       }
       genericMethods.add(
         symId,
-        TirLower.TirGenericMethod(className = className, arity = arity, name = name, params = mps, ret = rt)
+        TirLower.TirGenericMethod(
+          className = className,
+          arity = arity,
+          name = name,
+          params = mps,
+          ret = rt,
+          byref = if anyByref { byrefFlags } else { newList() }
+        )
       )
     }
     case None -> ()
