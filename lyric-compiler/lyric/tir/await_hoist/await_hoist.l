@@ -367,7 +367,10 @@ func normAssign(c: in HCtx, acc: in List[TStmt], e: in TExpr, p: in TPlace, op: 
   }
   val nv0 = norm(c, acc, v)
   val isLocal = match p.kind { case PlLocal(_) -> true; case _ -> false }
-  val nv = if isLocal { nv0 } else { bindTemp(c, acc, nv0) }
+  // A compound assignment to a local reads the local before it evaluates the value, so a value that awaits is bound first: the read would
+  // otherwise be an operand on the evaluation stack across the suspension.
+  val compound = match op { case AkSet -> false; case _ -> true }
+  val nv = if isLocal and not (compound and hasAwait(c, nv0)) { nv0 } else { bindTemp(c, acc, nv0) }
   TExpr(id = e.id, ty = e.ty, span = e.span, kind = XAssign(place = place, op = op, value = nv))
 }
 
