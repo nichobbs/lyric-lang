@@ -4347,6 +4347,36 @@ func lowerByrefArg(
       }
     }
     case PlField(recv, f) -> {
+      // A field of a generic record: the address of the field of the closed instance, at the receiver's type arguments.
+      match c.env.externOf(f.owner.id) {
+        case ExGenericRecord(g) -> {
+          val targs = match genericRecordInstance(c, recv.ty, g, "an out or inout field argument") {
+            case Some(a) -> a
+            case None -> return
+          }
+          if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
+            fail(c, "an out or inout argument for the field " + f.name + " that the code generator does not know")
+            return
+          }
+          val want = substTypeVars(g.fieldTys[f.index], targs)
+          if ai >= skip and want != cl.params[ai - skip] {
+            fail(
+              c,
+              "an argument whose type " + msilTypeKey(want) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip])
+            )
+            return
+          }
+          val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
+          lowerExprAhead(c, recv, ai)
+          emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+          emit(
+            c,
+            MLdfldaGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
+          )
+          return
+        }
+        case _ -> ()
+      }
       val r = match recordOf(c, f.owner, "an out or inout field argument") { case Some(r) -> r; case None -> return }
       if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
         fail(c, "an out or inout argument for the field " + f.name + " that the code generator does not know")
