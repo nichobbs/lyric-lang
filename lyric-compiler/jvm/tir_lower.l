@@ -6385,6 +6385,7 @@ func lowerDemandedInstance(
   n: in TirFnName,
   jn: in String,
   res: in List[LFunc],
+  emittedNames: in Map[String, Bool],
 ): Unit {
   if f.isGenerator {
     match lowerGeneratorInstance(env, f, n, jn) {
@@ -6400,8 +6401,18 @@ func lowerDemandedInstance(
     case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
     case Ok(lf) -> {
       unit.census.lowered.add(n.head)
-      res.add(lf)
+      addOnce(res, emittedNames, lf)
     }
+  }
+}
+
+/// Adds the instance's method unless one of the same name and descriptor is already emitted: two symbols of one instance (the declaring
+/// package's checker and the consumer's, D1371) are one method, while overloads that differ in arity or result type are several.
+func addOnce(res: in List[LFunc], emittedNames: in Map[String, Bool], lf: in LFunc): Unit {
+  val key = lf.name + buildDescriptor(lf.params, lf.ret)
+  if not emittedNames.containsKey(key) {
+    emittedNames.add(key, true)
+    res.add(lf)
   }
 }
 
@@ -6419,14 +6430,11 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
         case Some(n) -> if n.pkg == env.pkg and n.isInstance and not f.isGenerator and f.typeParams.count == 0 and isSome(f.body) and isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
           match claimInstanceName(claimed, n) {
             case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
-            case Some(jn) -> if not emittedNames.containsKey(jn) {
-              emittedNames.add(jn, true)
-              match lowerTirFunction(env, f, jn) {
-                case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
-                case Ok(lf) -> {
-                  unit.census.lowered.add(n.head)
-                  res.add(lf)
-                }
+            case Some(jn) -> match lowerTirFunction(env, f, jn) {
+              case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
+              case Ok(lf) -> {
+                unit.census.lowered.add(n.head)
+                addOnce(res, emittedNames, lf)
               }
             }
           }
@@ -6458,11 +6466,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
               progress = true
               match claimInstanceName(claimed, n) {
                 case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
-                // Two symbols of one instance (the declaring package's checker and the consumer's, D1371) are one method.
-                case Some(jn) -> if not emittedNames.containsKey(jn) {
-                  emittedNames.add(jn, true)
-                  lowerDemandedInstance(unit, env, f, n, jn, res)
-                }
+                case Some(jn) -> lowerDemandedInstance(unit, env, f, n, jn, res, emittedNames)
               }
             }
             case None -> ()
