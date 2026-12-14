@@ -38019,10 +38019,12 @@ func genericMethodRegisterMsil(
   val byrefFlags: List[Bool] = newList()
   var anyByref = false
   match mapGet(cctx.methodParamModes, key) {
-    case Some(ms) -> for m in ms {
-      byrefFlags.add(isByrefMode(m))
-      if isByrefMode(m) {
-        anyByref = true
+    case Some(ms) -> {
+      for m in ms {
+        byrefFlags.add(isByrefMode(m))
+        if isByrefMode(m) {
+          anyByref = true
+        }
       }
     }
     case None -> ()
