@@ -520,6 +520,12 @@ check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # An async `match` arm that binds through a nested constructor, tuple or `@` pattern and then awaits (docs/70 phase 4c part 23, D1416).
 check_fixture async_match_nested "4 of 4" 'a7\nnone\n4/4\nexit 0\n'
+# A generic function with a `?` in an operand that follows another operand: each instance is lowered from the hoisted package (docs/70 phase 4c part 23, D1417).
+check_fallbacks generic_instance_try '4\nb\n6\nexit 0\n' 'no TIR body'
+grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_instance_try.tir.census.txt" || {
+  echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
+  exit 1
+}
 # `val Only(n, hue) = t`, a constructor pattern of a union with one case (docs/70 phase 4c part 23, D1418).
 check_fixture let_ctor "3 of 3" '60\n50\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance

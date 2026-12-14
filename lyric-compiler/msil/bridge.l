@@ -252,7 +252,9 @@ func msilBundleTir(
     for info in mono.instances {
       isInstance.add(info.inst.id, true)
     }
-    val placed = TirMono.instancesByPackage(mono)
+    // The hoisted package, not the monomorphiser's: an instance homed in a user package is placed from this list, and its awaits and
+    // returns must evaluate on an empty stack as every other function's do.
+    val placed = TirMono.instancesByPackage(mono.copy(pkgs = pkgs))
     // The instances of a generic a dependency declares (`mapKeys` of `Std.Collections`) cannot live in that package's class, which
     // is compiled elsewhere: they are the build's own, in the class of its first package, as the AST monomorphiser's copies are.
     val adoptive = match mapGet(declared, builds[0].pkg.name) { case Some(d) -> d; case None -> builds[0].pkg.name }
