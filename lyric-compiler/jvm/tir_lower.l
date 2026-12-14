@@ -3852,7 +3852,7 @@ func withBoundLength(c: in LCtx, t: in Ty): Ty {
   match t {
     case TArray(len, el) -> {
       val bound = match len {
-        case ALParam(_, _) -> if c.env.valueBinding.count == 1 { ALKnown(n = c.env.valueBinding[0]) } else { len }
+        case ALParam(_, _) -> if c.env.valueBinding.count >= 1 { ALKnown(n = c.env.valueBinding[0]) } else { len }
         case _ -> len
       }
       TArray(len = bound, element = withBoundLength(c, el))
@@ -11926,7 +11926,7 @@ func endIfNever(c: in LCtx, e: in TExpr): Unit {
 
 /// A read of a value parameter inside a member lowered for a per-value class: the class's value as a literal of the parameter's type.
 func lowerValueParam(c: in LCtx, e: in TExpr): Unit {
-  if c.env.valueBinding.count != 1 {
+  if c.env.valueBinding.count < 1 {
     fail(c, "a value parameter outside a class of its value")
     return
   }
