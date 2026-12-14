@@ -4347,6 +4347,36 @@ func lowerByrefArg(
       }
     }
     case PlField(recv, f) -> {
+      // A field of a generic record: the address of the field of the closed instance, at the receiver's type arguments.
+      match c.env.externOf(f.owner.id) {
+        case ExGenericRecord(g) -> {
+          val targs = match genericRecordInstance(c, recv.ty, g, "an out or inout field argument") {
+            case Some(a) -> a
+            case None -> return
+          }
+          if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
+            fail(c, "an out or inout argument for the field " + f.name + " that the code generator does not know")
+            return
+          }
+          val want = substTypeVars(g.fieldTys[f.index], targs)
+          if ai >= skip and want != cl.params[ai - skip] {
+            fail(
+              c,
+              "an argument whose type " + msilTypeKey(want) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip])
+            )
+            return
+          }
+          val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
+          lowerExprAhead(c, recv, ai)
+          emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+          emit(
+            c,
+            MLdfldaGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
+          )
+          return
+        }
+        case _ -> ()
+      }
       val r = match recordOf(c, f.owner, "an out or inout field argument") { case Some(r) -> r; case None -> return }
       if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
         fail(c, "an out or inout argument for the field " + f.name + " that the code generator does not know")
@@ -8793,10 +8823,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         }
         case _ -> {
           // An irrefutable tuple or record pattern: the initializer into a local, then the pattern's bindings.
-          if not irrefutable(pat) {
-            fail(c, "a destructuring let")
-            return
-          }
+          val certain = irrefutable(pat)
           val mt = match msilTyOf(c.env, init.ty) {
             case Some(t) -> t
             case None -> {
@@ -8810,8 +8837,27 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
             return
           }
           emit(c, MStloc(slot = tmp))
-          // `irrefutable` guarantees no sub-pattern branches to this label, so it is never placed.
-          lowerPatTest(c, pat, tmp, mt, freshLabel(c))
+          if certain {
+            // `irrefutable` guarantees no sub-pattern branches to this label, so it is never placed.
+            lowerPatTest(c, pat, tmp, mt, freshLabel(c))
+          } else {
+            // The checker admits only a pattern that cannot fail here (a constructor of a union with one case): the test the lowering
+            // makes for the case still branches somewhere, to a failure that is never taken.
+            val failL = freshLabel(c)
+            val okL = freshLabel(c)
+            lowerPatTest(c, pat, tmp, mt, failL)
+            if isDead(c) {
+              return
+            }
+            emit(c, MBr(label = okL))
+            emit(c, MLabel(id = failL))
+            c.dead[0] = false
+            emit(c, MLdStr(token = c.env.internString("a destructuring let did not match its pattern")))
+            emit(c, MNewobj(ctorToken = c.env.tokens.exceptionCtor))
+            emit(c, MThrow)
+            emit(c, MLabel(id = okL))
+            c.dead[0] = false
+          }
         }
       }
     }
