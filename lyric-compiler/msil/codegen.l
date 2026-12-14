@@ -12781,7 +12781,8 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                       cctx,
                       recv.span,
                       "T0121",
-                      "error[T0121] " + toString(recv.span.startPos.line) + ":" + toString(recv.span.startPos.column) + ": member '" +
+                      "error[T0121] " + toString(recv.span.startPos.line) + ":" + toString(recv.span.startPos.column) +
+                        ": member '" +
                         memberName +
                         "' (in " +
                         fctx.pkgName +
@@ -24851,7 +24852,55 @@ func keepPatternBindsAcrossAwaitMsil(fctx: in FuncCtx, insns: in List[MInsn], ke
 func patternAwaitFieldsUpperBoundMsil(pat: in Pattern): Int {
   val names: List[String] = newList()
   countPatBindNamesMsil(pat, names)
-  names.count
+  names.count + patternNestedValueTempsMsil(pat)
+}
+
+// The intermediate values the typed-IR lowering of a suspending arm holds in fields besides the names the pattern binds: the payload of a
+// constructor pattern that has patterns of its own, a tuple, a record and an `@` binding's subject.  An upper bound, as the rest of the
+// prediction is: the class is padded up to it.
+func patternNestedValueTempsMsil(pat: in Pattern): Int {
+  match pat.kind {
+    case PBinding(_, inner) -> match inner { case Some(ip) -> 1 + patternNestedValueTempsMsil(ip); case None -> 0 }
+    case PTuple(patterns) -> {
+      var n = 1
+      for sub in patterns {
+        n = n + patternNestedValueTempsMsil(sub)
+      }
+      n
+    }
+    case PParen(inner) -> patternNestedValueTempsMsil(inner)
+    case PTypeTest(inner, _) -> 1 + patternNestedValueTempsMsil(inner)
+    case PConstructor(_, args) -> {
+      var n = if args.count > 0 { 1 } else { 0 }
+      for sub in args {
+        n = n + patternNestedValueTempsMsil(sub)
+      }
+      n
+    }
+    case PRecord(_, fields, _) -> {
+      var n = 1
+      for f in fields {
+        match f {
+          case RPFNamed(_, fp, _) -> {
+            n = n + patternNestedValueTempsMsil(fp)
+          }
+          case RPFShort(_, _) -> ()
+        }
+      }
+      n
+    }
+    case POr(alts) -> {
+      var most = 0
+      for a in alts {
+        val k = patternNestedValueTempsMsil(a)
+        if k > most {
+          most = k
+        }
+      }
+      most
+    }
+    case _ -> 0
+  }
 }
 
 func checkForAwaitFieldsMsil(p: in ForProtocolMsil, keep: in Bool, kept: in List[Int]): Unit {
@@ -35444,7 +35493,12 @@ func tirTryAsyncMsil(
           val predKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
           match mapGet(cctx.smFieldCountPredictions, predKey) {
             case Some(predicted) -> if baseFields + body.fields.count > predicted {
-              TirLower.tirNoteAsyncFallback(unit, decl.name, "more state-machine fields than Pass 1 predicted")
+              TirLower.tirNoteAsyncFallback(
+                unit,
+                decl.name,
+                "more state-machine fields than Pass 1 predicted: " + toString(baseFields + body.fields.count) + " against " +
+                  toString(predicted)
+              )
               for cn in body.closures {
                 cctx.tirClosures.remove(cn)
               }
@@ -39492,9 +39546,7 @@ func externCaseMsil(cctx: in CodegenCtx, ownPkg: in String, key: in String): Tir
   // Only a member of another package: those of the build are the unit's own callees (a protected type's are not registered as a
   // record's, and a `Self` result there is a different type).
   match TirLower.tirImplMethodKey(key) {
-    case Some(mn) -> if mn.pkg != ownPkg {
-      return externMemberMsil(cctx, mn)
-    }
+    case Some(mn) -> if mn.pkg != ownPkg { return externMemberMsil(cctx, mn) }
     case None -> ()
   }
   val sep = String.indexOfRaw(key, "::")
@@ -39625,11 +39677,7 @@ func tirTryImplMethodMsil(
 /// Whether any `entry` or `func` of a protected type declares a `when:` barrier: every member of such a type wakes the waiters on exit.
 func protectedHasBarrierMsil(members: in List[ProtectedMember]): Bool {
   for m in members {
-    val contracts = match m {
-      case PMEntry(ed) -> ed.contracts
-      case PMFunc(fn) -> fn.contracts
-      case _ -> newList()
-    }
+    val contracts = match m { case PMEntry(ed) -> ed.contracts; case PMFunc(fn) -> fn.contracts; case _ -> newList() }
     for k in contracts {
       match k {
         case CCWhen(_, _) -> return true
@@ -39689,7 +39737,12 @@ func tirLoweredCountMsil(cctx: in CodegenCtx, pkgName: in String): Int {
 /// lowering and checks are what the emitted body rests on).  When the typed IR did
 /// not take it, every diagnostic stays.  Nothing is filtered by code or message.
 func dropAstDiagnosticsOfTirBodyMsil(
-  cctx: in CodegenCtx, pkgName: in String, fnName: in String, arity: in Int, diagMark: in Int, tirMark: in Int
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  fnName: in String,
+  arity: in Int,
+  diagMark: in Int,
+  tirMark: in Int,
 ): Unit {
   // Only a package that skips AST mono has dead AST bodies; every other build keeps all its diagnostics.
   if cctx.deadAstBodies.count == 0 or tirLoweredCountMsil(cctx, pkgName) <= tirMark {
@@ -39913,7 +39966,11 @@ func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[S
       }
     }
   }
-  if count == 1 { found } else { None }
+  if count == 1 {
+    found
+  } else {
+    None
+  }
 }
 
 /// The AST copy the async instance `inst` is joined to, found once: the registered tokens are final when a call or a state machine first
@@ -39947,7 +40004,13 @@ func asyncInstCalleeMsil(cctx: in CodegenCtx, id: in Int): Option[TirLower.TirCa
   match mapGet(cctx.funcTokens, key) {
     case Some(tok) -> match mapGet(cctx.funcParamTypes, key) {
       case Some(ps) -> match mapGet(cctx.funcRetTypes, key) {
-        case Some(rt) -> Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+        case Some(rt) -> Some(
+          value = TirLower.TirCallee(
+            token = tok,
+            params = ps,
+            ret = rt
+          )
+        )
         case None -> None
       }
       case None -> None
@@ -39964,15 +40027,16 @@ func asyncInstOfCopyMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
   for inst in cctx.asyncInstances {
     if inst.home == pkgName and String.startsWith(decl.name, inst.genericName + "__") {
       match asyncInstJoinedMsil(cctx, inst) {
-        case Some(k) -> if k == key {
-          found = Some(value = inst)
-          count = count + 1
-        }
+        case Some(k) -> if k == key { found = Some(value = inst); count = count + 1 }
         case None -> ()
       }
     }
   }
-  if count == 1 { found } else { None }
+  if count == 1 {
+    found
+  } else {
+    None
+  }
 }
 
 /// A `Tir.Mono` instance of a generic function that may be emitted from TIR alone (docs/70 phase 4c, D975): its home
@@ -47876,9 +47940,7 @@ func recordMethodCountMsil(decl: in RecordDecl): Int {
   var n = 0
   for m in decl.members {
     match m {
-      case RMFunc(fn) -> if isSome(fn.body) {
-        n = n + 1
-      }
+      case RMFunc(fn) -> if isSome(fn.body) { n = n + 1 }
       case _ -> ()
     }
   }
@@ -47889,9 +47951,7 @@ func implBodyCountMsil(decl: in ImplDecl): Int {
   var n = 0
   for m in decl.members {
     match m {
-      case IMplFunc(fn) -> if isSome(fn.body) {
-        n = n + 1
-      }
+      case IMplFunc(fn) -> if isSome(fn.body) { n = n + 1 }
       case _ -> ()
     }
   }
@@ -47919,7 +47979,9 @@ func itemOwnerKeyMsil(item: in Item): String {
 }
 
 /// Records the item's lambdas as dead when the package skips AST mono and the typed IR lowered all of its `bodies` members since `tirMark`.
-func markItemOwnerTakenMsil(cctx: in CodegenCtx, pkgName: in String, item: in Item, tirMark: in Int, bodies: in Int): Unit {
+func markItemOwnerTakenMsil(
+  cctx: in CodegenCtx, pkgName: in String, item: in Item, tirMark: in Int, bodies: in Int
+): Unit {
   if cctx.deadAstBodies.count == 0 or bodies == 0 {
     return
   }
