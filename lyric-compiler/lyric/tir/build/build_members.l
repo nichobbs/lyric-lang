@@ -333,6 +333,31 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
           }
         }
       }
+      case IInterface(decl) -> {
+        // A default method has a body of its own, checked once in the package that declares the interface (D883), with the
+        // interface as its `Self`: the backends that emit it as an interface method lower it from here (D1419).
+        val tsym = symTableTypeSymbolId(tbl, pkg, decl.name)
+        val owner = ownerOf(decl.name, tsym, decl.generics)
+        for m in decl.members {
+          match m {
+            case IMFunc(fn) -> if isSome(fn.body) {
+              res.add(
+                MemberSite(
+                  name = decl.name + "." + fn.name,
+                  fn = fn,
+                  ownerName = decl.name,
+                  recv = plainRecv(tsym, owner),
+                  implTarget = None,
+                  isEntry = false,
+                  owner = owner,
+                  isPublic = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+                )
+              )
+            }
+            case _ -> ()
+          }
+        }
+      }
       case IImpl(decl) -> {
         val owner = ownerOf(implOwnerKey(decl), SymbolId(id = 0), decl.generics)
         var recv: Option[Ty] = None

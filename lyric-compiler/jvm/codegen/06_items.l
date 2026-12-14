@@ -1499,6 +1499,30 @@ func tirFirstImplMethod(
   }
 }
 
+/// The default method `fn` of the non-generic or generic interface `ifaceName`, lowered from the typed IR as the interface's own
+/// instance method (docs/70 phase 4b part 22, D1419): the descriptor is the AST lowering's (the interface's type parameters erase to
+/// `Object`), and the receiver is the interface.  None when the AST lowering is to run.
+func tirFirstInterfaceDefault(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  pkgName: in String,
+  ifaceName: in String,
+  fn: in FunctionDecl,
+  ifaceTypeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  if tir.count == 0 {
+    return None
+  }
+  val typeParams = withOwnGenericsJvm(ifaceTypeParams, fn.generics)
+  val retTy = match fn.ret {
+    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    case None -> JVoid
+  }
+  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
+  TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
+}
+
 func hasPrimitiveArrayParam(ps: in List[JvmType]): Bool {
   for p in ps {
     match p {
@@ -11030,8 +11054,12 @@ pub func codegenPackageWithSigsSeeded(
               // `stripLeadingSelfParam` discipline `registerIfaceSig` already
               // applies (#5607) — so the emitted descriptor stays in lockstep
               // with the registered call-site descriptor.
+              val tirDefault = tirFirstInterfaceDefault(tir, tirEnv, pkgName, decl.name, fn, ifaceEmitTps, externTypes)
+              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               concreteFuncs.add(
-                lowerImplMethod(
+                match tirDefault {
+                  case Some(f) -> f
+                  case None -> lowerImplMethod(
                   ifClassName,
                   fn,
                   pkgName,
@@ -11055,6 +11083,7 @@ pub func codegenPackageWithSigsSeeded(
                   // methods' do (`ifaceEmitTps`, #9441).
                   ifaceEmitTps
                 )
+                }
               )
             }
             case IMAssoc(_) -> {
