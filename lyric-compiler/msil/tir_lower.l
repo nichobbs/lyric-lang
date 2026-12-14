@@ -2698,6 +2698,53 @@ func withoutRefinement(t: in Ty): Ty {
   }
 }
 
+/// `a op b` of a record with a derived operator (`@derive(Add, Sub)`: a homogeneous numeric record, language reference section on derives): a
+/// new record whose every field is the operator applied to the fields of the two operands, in declaration order, as the JVM lowering does.
+/// False, with nothing emitted, when the operands are not such a record.
+func lowerDerivedRecordArith(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp): Bool {
+  val sym = match vals[0].ty {
+    case TNamed(sym, args) -> if args.count == 0 and tyEq(vals[0].ty, vals[1].ty) {
+      sym
+    } else {
+      return false
+    }
+    case _ -> return false
+  }
+  val r = match mapGet(c.env.records, sym.id) { case Some(r) -> r; case None -> return false }
+  val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(t) -> t; case None -> return false }
+  if tys.count != r.fields.count or tys.count == 0 {
+    return false
+  }
+  val kinds: List[TPrimKind] = newList()
+  for t in tys {
+    match t {
+      case TPrim(TPInt) -> kinds.add(TPInt)
+      case TPrim(TPLong) -> kinds.add(TPLong)
+      case TPrim(TPDouble) -> kinds.add(TPDouble)
+      case TPrim(TPFloat) -> kinds.add(TPFloat)
+      case _ -> return false
+    }
+  }
+  val recTy = MClass(className = r.className)
+  val a = newLocal(c, recTy)
+  val b = newLocal(c, recTy)
+  lowerExpr(c, vals[0])
+  emit(c, MStloc(slot = a))
+  lowerExpr(c, vals[1])
+  emit(c, MStloc(slot = b))
+  var i = 0
+  while i < r.fields.count {
+    emit(c, MLdloc(slot = a))
+    emit(c, MLdfld(fieldToken = r.fields[i].token))
+    emit(c, MLdloc(slot = b))
+    emit(c, MLdfld(fieldToken = r.fields[i].token))
+    lowerArith(c, kinds[i], op)
+    i = i + 1
+  }
+  emit(c, MNewobj(ctorToken = r.ctor))
+  true
+}
+
 func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   val vals: List[TExpr] = newList()
   for v in vals0 {
@@ -2728,6 +2775,9 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       return
     }
     case None -> ()
+  }
+  if not compare and lowerDerivedRecordArith(c, vals, op) {
+    return
   }
   val isEnum = match vals[0].ty { case TNamed(sym, _) -> isEnumSym(c.env, sym.id); case _ -> false }
   if isEnum and tyEq(vals[0].ty, vals[1].ty) {
@@ -4169,6 +4219,26 @@ record ElemWriteBack {
   idxSlot: Int
   tmpSlot: Int
   el: MsilType
+  /// 0: an element of a list or array (`recvSlot`, `idxSlot`); 1: a local, the temporary narrowed to `el` and stored back; 2: a field of the
+  /// receiver held in `recvSlot`, named by `fieldTok` (the erased `object&` parameter of an interface method that takes `Self`).
+  kind: Int = 0
+  local: Option[LocalId] = None
+  fieldTok: Int = 0
+}
+
+/// Whether a value of `t` is passed where an erased `object&` parameter is declared through a temporary of the parameter's type, which is
+/// narrowed back to `t` and stored into the caller's place after the call (the AST lowering's `inout Self` handling, #7783).
+func erasedByrefTemp(inner: in MsilType, param: in MsilType): Bool {
+  param == MObject and
+    match inner {
+      case MClass(_) -> true
+      case MString -> true
+      case MGenericInst(_, _, _) -> true
+      case MGenericInstByName(_, _) -> true
+      case MConcreteList(_) -> true
+      case MConcreteMap(_, _) -> true
+      case _ -> false
+    }
 }
 
 func lowerByrefArg(
@@ -4191,7 +4261,20 @@ func lowerByrefArg(
       }
       // `cl.params` holds the pointee types: the AST lowering registers a by-reference parameter without its `MByRef`.
       if ai >= skip and inner != cl.params[ai - skip] {
-        fail(c, "an argument whose type is not the parameter's")
+        if erasedByrefTemp(inner, cl.params[ai - skip]) {
+          val tmp = newLocal(c, MObject)
+          if not isOut {
+            loadLocal(c, id)
+            emit(c, MStloc(slot = tmp))
+          }
+          emit(c, MLdloca(slot = tmp))
+          wbs.add(ElemWriteBack(recvSlot = 0, idxSlot = 0, tmpSlot = tmp, el = inner, kind = 1, local = Some(value = id)))
+          return
+        }
+        fail(
+          c,
+          "an argument whose type " + msilTypeKey(inner) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip])
+        )
         return
       }
       match mapGet(c.params, id.id) {
@@ -4230,7 +4313,24 @@ func lowerByrefArg(
         }
       }
       if ai >= skip and fld.ty != cl.params[ai - skip] {
-        fail(c, "an argument whose type is not the parameter's")
+        if erasedByrefTemp(fld.ty, cl.params[ai - skip]) {
+          val rcv = newLocal(c, MClass(cn = r.className))
+          val tmp = newLocal(c, MObject)
+          lowerExprAhead(c, recv, ai)
+          emit(c, MStloc(slot = rcv))
+          if not isOut {
+            emit(c, MLdloc(slot = rcv))
+            emit(c, MLdfld(fieldToken = fld.token))
+            emit(c, MStloc(slot = tmp))
+          }
+          emit(c, MLdloca(slot = tmp))
+          wbs.add(ElemWriteBack(recvSlot = rcv, idxSlot = 0, tmpSlot = tmp, el = fld.ty, kind = 2, fieldTok = fld.token))
+          return
+        }
+        fail(
+          c,
+          "an argument whose type " + msilTypeKey(fld.ty) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip])
+        )
         return
       }
       lowerExprAhead(c, recv, ai)
@@ -4515,10 +4615,24 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     emit(c, MLabel(id = skip))
   }
   for wb in wbs {
-    emit(c, MLdloc(slot = wb.recvSlot))
-    emit(c, MLdloc(slot = wb.idxSlot))
-    emit(c, MLdloc(slot = wb.tmpSlot))
-    emit(c, MListOp(op = LoSetItem, elemTy = wb.el))
+    if wb.kind == 1 {
+      emit(c, MLdloc(slot = wb.tmpSlot))
+      emitUnboxFromErased(c, wb.el)
+      match wb.local {
+        case Some(id) -> storeLocal(c, id)
+        case None -> ()
+      }
+    } else if wb.kind == 2 {
+      emit(c, MLdloc(slot = wb.recvSlot))
+      emit(c, MLdloc(slot = wb.tmpSlot))
+      emitUnboxFromErased(c, wb.el)
+      emit(c, MStfld(fieldToken = wb.fieldTok))
+    } else {
+      emit(c, MLdloc(slot = wb.recvSlot))
+      emit(c, MLdloc(slot = wb.idxSlot))
+      emit(c, MLdloc(slot = wb.tmpSlot))
+      emit(c, MListOp(op = LoSetItem, elemTy = wb.el))
+    }
   }
 }
 
