@@ -323,8 +323,9 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
       while j < sp.ops.count {
         if j <= last {
           val v = norm(c, acc, sp.ops[j])
-          // The first operand of a list evaluates on an empty stack, so an awaiting one stays where it is.
-          if j == 0 and last == 0 {
+          // The first operand of a call or a construction evaluates on an empty stack, so an awaiting one stays where it is.  A list
+          // literal's first element does not: the lowerings create the list before its elements.
+          if j == 0 and last == 0 and not isListLit(e) {
             xs.add(v)
           } else {
             xs.add(bindTemp(c, acc, v))
@@ -337,6 +338,13 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
       TExpr(id = e.id, ty = e.ty, span = e.span, kind = sp.rebuild(xs))
     }
     case None -> e
+  }
+}
+
+func isListLit(e: in TExpr): Bool {
+  match e.kind {
+    case XListLit(_) -> true
+    case _ -> false
   }
 }
 
