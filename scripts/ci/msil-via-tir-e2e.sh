@@ -520,6 +520,10 @@ check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # An async `match` arm that binds through a nested constructor, tuple or `@` pattern and then awaits (docs/70 phase 4c part 23, D1416).
 check_fixture async_match_nested "4 of 4" 'a7\nnone\n4/4\nexit 0\n'
+# A generic function with a `?` in an operand that follows another operand: each instance is lowered from the hoisted package (docs/70 phase 4c part 23, D1417).
+check_fallbacks generic_instance_try '4\nb\n6\nexit 0\n' 'no TIR body'
+grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_instance_try.tir.census.txt" || {
+  echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
 # An `inout Self` argument of a local through the erased `object&` slot, derived record operators in generic bodies and a compound assignment whose value awaits
 # (docs/70 phase 4c part 23): only the two generic originals stay on the AST path, every other function is lowered from TIR.
 check_fallbacks erased_inout_derived '12\n11 22\n3 4\n39\nexit 0\n' 'no TIR body'
