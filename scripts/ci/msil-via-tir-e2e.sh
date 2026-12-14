@@ -185,6 +185,8 @@ check_fixture unsigned_checked "5 of 5" 'true\ntrue\ntrue\ntrue\ntrue\ntrue\nexi
 check_fixture module_vals "8 of 8" '10,15,25,1\n4\nfirstsecondthirdplain\nexit 1\n'
 # A slice's `.toArray()` is the identity and lowers from TIR (docs/70 phase 4c part 19).
 check_fixture slice_to_array "2 of 2" '12\n3\n7\nexit 0\n'
+# Value-generic type instances, toSlice of arrays of arrays and a Long index in an array element compound assignment lower from TIR (docs/70 phase 4c part 22, #10045).
+check_fallbacks value_generic_arrays '6\n11\n1\n42\nexit 0\n' 'no TIR body'
 # Compound assignment to an element of a `Map` (`m[k] += v`) lowers from TIR (docs/70 phase 4c part 19, D1403).
 check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
 # Compound assignment to a range-refined variable or field: the result is range-checked before the store (docs/70 phase 4c part 22, #10049); the last call leaves the range.
