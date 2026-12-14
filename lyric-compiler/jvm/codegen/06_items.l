@@ -1431,50 +1431,86 @@ func drainTirEmitted(
   }
 }
 
-/// The instance method `m` of the record `decl` lowered from TIR when the TIR lowering covers it and agrees with the AST
-/// lowering on its descriptor, `m` otherwise.
-func tirOrAstMethod(
+/// The instance method `fn` of the record `recordName` lowered from the typed IR, tried BEFORE the AST lowering (docs/70 phase 4b part 21,
+/// D1125): the descriptor is `lowerRecordMethod`'s own derivation, made without lowering the body, so a body the typed IR takes is never lowered
+/// from the AST (whose generic calls have no specialised copy once the AST monomorphiser is skipped).  None when the AST lowering is to run.
+func tirFirstRecordMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
   recordName: in String,
-  m: in LFunc,
-  closureAcc: in List[LClosure],
-): LFunc {
+  fn: in FunctionDecl,
+  pkgName: in String,
+  recordTypeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
   if tir.count == 0 {
-    return m
+    return None
   }
-  match TirLower.tirTryMethod(tir[0], env, recordName, m.name, m.name, m.params, m.ret, false) {
-    case Some(f) -> {
-      dropReplacedClosures(closureAcc, m, f)
-      f
-    }
-    case None -> m
+  val typeParams = withOwnGenericsJvm(recordTypeParams, fn.generics)
+  val retTy = match fn.ret {
+    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    case None -> JVoid
   }
+  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
+  TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// An `impl` member `m` of the target class `targetClass` lowered from TIR when the target is a type of this package and
-/// the TIR lowering covers it, `m` otherwise.  An `impl` of an extern interface keeps the AST lowering (its descriptor
-/// comes from the class metadata).
-func tirOrAstImplMethod(
+/// The `impl` member `fn` of the target class `targetClass` lowered from the typed IR, tried BEFORE the AST lowering (D1125) when the target is a
+/// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
+/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes a primitive array
+/// (`Checksum.update(byte[], ..)`) keeps the AST lowering, which passes the host's own array: the typed IR's `slice[Byte]` is a boxed copy, so a
+/// member that fills its buffer would not fill the caller's (#10051).
+func tirFirstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
   pkgName: in String,
   targetClass: in String,
+  fn: in FunctionDecl,
   isExternIface: in Bool,
-  m: in LFunc,
-  closureAcc: in List[LClosure],
-): LFunc {
-  if tir.count == 0 or isExternIface or not startsWith(targetClass, pkgName + "/") {
-    return m
+  implTypeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  if tir.count == 0 or not startsWith(targetClass, pkgName + "/") {
+    return None
+  }
+  val typeParams = withOwnGenericsJvm(implTypeParams, fn.generics)
+  val retTy = match fn.ret {
+    case Some(te) -> if isExternIface {
+      implTypeExprToJvm(te, pkgName, externTypes)
+    } else {
+      typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    }
+    case None -> JVoid
+  }
+  val realParams = stripLeadingSelfParam(fn.params)
+  val paramTypes = if isExternIface {
+    implParamTypesToJvm(realParams, pkgName, externTypes)
+  } else {
+    holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
+  }
+  if isExternIface and hasPrimitiveArrayParam(paramTypes) {
+    return None
   }
   val owner = substring(targetClass, pkgName.length + 1)
-  match TirLower.tirTryMethod(tir[0], env, owner, m.name, m.name, m.params, m.ret, true) {
-    case Some(f) -> {
-      dropReplacedClosures(closureAcc, m, f)
-      f
-    }
-    case None -> m
+  if isExternIface {
+    TirLower.tirTryExternImplMethod(tir[0], env, owner, fn.name, paramTypes, retTy)
+  } else {
+    TirLower.tirTryMethod(tir[0], env, owner, fn.name, fn.name, paramTypes, retTy, true)
   }
+}
+
+func hasPrimitiveArrayParam(ps: in List[JvmType]): Bool {
+  for p in ps {
+    match p {
+      case JArray(el) -> match el {
+        case JRef(_) -> ()
+        case JArray(_) -> ()
+        case _ -> return true
+      }
+      case _ -> ()
+    }
+  }
+  false
 }
 
 func lastSegOfRegistryKey(key: in String): String {
@@ -1515,54 +1551,6 @@ func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] 
     }
   }
   res
-}
-
-/// The lambda classes the instructions create with `new`: the place-reference (`$Ref$`) and SAM adapter (`$Sam$`)
-/// classes are shared by every function of the package that needs their shape, so no one function owns them.
-func newClassNamesOf(insns: in List[LInsn]): Map[String, Bool] {
-  val res: Map[String, Bool] = newMap()
-  for i in insns.toArray() {
-    match i {
-      case LNew(cn) -> if contains(cn, "$Lambda$") { res.add(cn, true) }
-      case _ -> ()
-    }
-  }
-  res
-}
-
-/// A function lowered from TIR replaces the AST lowering's, which has already registered its lambdas in `closureAcc`: the
-/// closure classes only the replaced function created, and the ones only they created, are dropped, so a jar carries each
-/// lambda once (`closure-zero-overhead-jvm` counts the boxing calls of every class in it).
-func dropReplacedClosures(closureAcc: in List[LClosure], ast: in LFunc, chosen: in LFunc): Unit {
-  val keep = newClassNamesOf(chosen.insns)
-  val dead = newClassNamesOf(ast.insns)
-  for k in mapKeys(keep) {
-    val gone = dead.remove(k)
-  }
-  if dead.count == 0 {
-    return
-  }
-  var changed = true
-  while changed {
-    changed = false
-    for cl in closureAcc.toArray() {
-      if dead.containsKey(cl.closureClass) {
-        for n in mapKeys(newClassNamesOf(cl.bodyInsns)) {
-          if not dead.containsKey(n) and not keep.containsKey(n) {
-            dead.add(n, true)
-            changed = true
-          }
-        }
-      }
-    }
-  }
-  var i = closureAcc.count - 1
-  while i >= 0 {
-    if dead.containsKey(closureAcc[i].closureClass) {
-      closureAcc.removeAt(i)
-    }
-    i = i - 1
-  }
 }
 
 /// A top-level function without `pub` is a hidden export (docs/70 section 9.4, D1222): it stays `public static` so a consumer's
@@ -2106,6 +2094,9 @@ pub func lowerRecord(
   // registered field type and the real field descriptor disagree
   // (`NoSuchFieldError` at the getfield the registry drives).
   localTypeNames: in Map[String, Bool],
+  // The unit's typed IR and its lowering environment (zero or one of each): a method the typed IR takes is not lowered from the AST (D1125).
+  tir: in List[TirLower.TirUnitInput] = newList(),
+  tirEnvs: in List[TirLower.TirLowerEnv] = newList(),
 ): LRecord {
   val className = pkgName + "/" + decl.name
   // Generic type params erase to `Object` (docs/44 M-1 / Q-J001) so a `T`-typed
@@ -2176,26 +2167,34 @@ pub func lowerRecord(
       case RMFunc(fn) -> {
         match fn.body {
           case Some(b) -> {
-            methods.add(
-              lowerRecordMethod(
-                className,
-                fn,
-                b,
-                pkgName,
-                tps,
-                funcSigs,
-                caseFields,
-                ctors,
-                externTypes,
-                autoFfi,
-                moduleVals,
-                configFieldTypes,
-                opaqueTypes,
-                closureAcc,
-                usedRuntimeHelpers,
-                importsStdString
+            val taken = if tirEnvs.count > 0 {
+              tirFirstRecordMethod(tir, tirEnvs[0], decl.name, fn, pkgName, tps, externTypes)
+            } else {
+              None
+            }
+            match taken {
+              case Some(f) -> methods.add(f)
+              case None -> methods.add(
+                lowerRecordMethod(
+                  className,
+                  fn,
+                  b,
+                  pkgName,
+                  tps,
+                  funcSigs,
+                  caseFields,
+                  ctors,
+                  externTypes,
+                  autoFfi,
+                  moduleVals,
+                  configFieldTypes,
+                  opaqueTypes,
+                  closureAcc,
+                  usedRuntimeHelpers,
+                  importsStdString
+                )
               )
-            )
+            }
           }
           case None -> ()
         }
@@ -10544,25 +10543,27 @@ pub func codegenPackageWithSigsSeeded(
               // inside the body dispatch as `invokevirtual`.  `out`/`inout` params
               // are fully supported via `setupInstanceParamSlotsAndHolders` and
               // `lowerVirtualCallWithHolders` at the call site (#1763).
-              val loweredImpl = lowerImplMethod(
-                targetClass,
-                fn,
-                pkgName,
-                funcSigs,
-                caseFields,
-                ctors,
-                externTypes,
-                autoFfi,
-                moduleVals,
-                configFieldTypes,
-                opaqueTypes,
-                closureAcc,
-                usedRuntimeHelpers,
-                importsStdString,
-                isExternIfaceHere,
-                genericParamNames(decl.generics)
-              )
-              val tirImpl = tirOrAstImplMethod(tir, tirEnv, pkgName, targetClass, isExternIfaceHere, loweredImpl, closureAcc)
+              val tirImpl = match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
+                case Some(f) -> f
+                case None -> lowerImplMethod(
+                  targetClass,
+                  fn,
+                  pkgName,
+                  funcSigs,
+                  caseFields,
+                  ctors,
+                  externTypes,
+                  autoFfi,
+                  moduleVals,
+                  configFieldTypes,
+                  opaqueTypes,
+                  closureAcc,
+                  usedRuntimeHelpers,
+                  importsStdString,
+                  isExternIfaceHere,
+                  genericParamNames(decl.generics)
+                )
+              }
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               implFuncs.add(tirImpl)
               if not isExternIfaceHere {
@@ -10576,8 +10577,8 @@ pub func codegenPackageWithSigsSeeded(
                 // `Object`, so an impl method spelling the concrete type
                 // needs the same synthetic bridge a Lyric interface gets.
                 match implIfaceExternDottedFqn(decl.iface, externTypes) {
-                  case Some(javaFqn) -> match externIfaceSlotJvm(autoFfi, javaFqn, loweredImpl) {
-                    case Some(slotSig) -> match implBridgeFromSlotJvm(targetClass, loweredImpl, slotSig.params, slotSig.ret) {
+                  case Some(javaFqn) -> match externIfaceSlotJvm(autoFfi, javaFqn, tirImpl) {
+                    case Some(slotSig) -> match implBridgeFromSlotJvm(targetClass, tirImpl, slotSig.params, slotSig.ret) {
                       case Some(bridge) -> implFuncs.add(bridge)
                       case None -> ()
                     }
@@ -10751,11 +10752,13 @@ pub func codegenPackageWithSigsSeeded(
           importsStdString,
           aliasTargets,
           unsafeFieldLockNames,
-          localTypeNames
+          localTypeNames,
+          tir,
+          [tirEnv]
         )
         val mergedMethods: List[LFunc] = newList()
         for fn in baseRec.methods.toArray() {
-          mergedMethods.add(tirOrAstMethod(tir, tirEnv, decl.name, fn, closureAcc))
+          mergedMethods.add(fn)
         }
         drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
         for fn in implFuncs.toArray() {
