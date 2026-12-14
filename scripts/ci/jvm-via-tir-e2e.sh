@@ -73,6 +73,28 @@ check_tir_only() {
   echo "$name: built from TIR only, output as specified"
 }
 
+# check_spec_only <name> <expected census line> <expected output (printf format)>
+# For a program whose AST build succeeds but is wrong (the AST monomorphiser does not specialise a generic call in an `exposed record`
+# method, so the program fails at run time with NoClassDefFoundError): the default (typed IR) build lowers every function and prints what
+# the program is specified to print.
+check_spec_only() {
+  local name="$1" census="$2" expected="$3"
+  local src="scripts/ci/jvm-via-tir/$name.l"
+  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
+  cat "$work/$name.census.txt"
+  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built from TIR, output as specified"
+}
+
 # check_fallbacks <name> <expected output (printf format)> <fallback reason fragment>...
 # Like check_fixture for a program with functions that must stay on the AST path: the output is the AST path's and the
 # census names each fragment as the reason of a fallback.
@@ -686,6 +708,7 @@ check_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
 # The members of `impl Iface for P` where `P` is a protected type (D1408): the builder gives them the type's invariants, the lowering the lock and the wake-up.
 check_fixture protectedimpl "7 of 7" '2\n2\nbug\n2\nbug\n5\n5\n2\n'
 check_fixture externimplgeneric "4 of 4" 'ran\nran\n2\n'
+check_spec_only exposedmethods "5 of 5" '7\npt\n'
 check_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.

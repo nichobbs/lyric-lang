@@ -518,6 +518,14 @@ check_fixture stub_impl_call "7 of 7" '7\nfound\nexit 0\n'
 # An unawaited call of an async function in an async function is made an explicit `await` by the typed IR builder, so the await-hoist pass moves the
 # operands ahead of it off the evaluation stack (`"<" + label(5) + ">"`, D1377).
 check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
+# An async `match` arm that binds through a nested constructor, tuple or `@` pattern and then awaits (docs/70 phase 4c part 23, D1416).
+check_fixture async_match_nested "4 of 4" 'a7\nnone\n4/4\nexit 0\n'
+# A generic function with a `?` in an operand that follows another operand: each instance is lowered from the hoisted package (docs/70 phase 4c part 23, D1417).
+check_fallbacks generic_instance_try '4\nb\n6\nexit 0\n' 'no TIR body'
+grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_instance_try.tir.census.txt" || {
+  echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
+  exit 1
+}
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
