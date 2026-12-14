@@ -343,8 +343,8 @@ check_fixture lamreturn "2 of 2" '6000000000\n'
 check_fixture funcinst "5 of 5" '7\nn=7\n42\n4\n'
 # `List.remove` by value on a `Long`, `assert` without a message and a `match` on a `Byte` (docs/70 phase 4b part 13, D1262).
 check_fixture smallbuiltins "2 of 2" 'true\nfalse\n2\n7\ntrue\nhigh\nmid\nlow\n'
-# A protected type over a value parameter is a class per value (`Ring__V3`) (docs/70 phase 4b part 13, D1262).
-check_fixture protectedvalue "3 of 3" '3\n12\n12\n'
+# A protected type over a value parameter is a class per value (`Ring__V3`) (docs/70 phase 4b part 13, D1262); its members are the one generic member lowered from the typed IR with the value bound (D1420).
+check_fixture protectedvalue "9 of 9" '3\n12\n12\n'
 # A row of an array of arrays passed by reference is the callee's own copy (docs/70 phase 4b part 13, D1262).
 check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
 # A member of a generic record calls a free generic at the record's parameter: Tir.Mono's erased instance (`ident[param(Box,0)]`), emitted
@@ -671,7 +671,7 @@ check_fixture genericfield "5 of 5" 'v=6\ns=set\n'
 check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
 check_fixture returnmatch "4 of 4" 'same=true\ndiffer=true\npick=10,8\n'
 check_fixture slicehostclass "2 of 2" 'tag=9\n'
-check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
+check_fixture valueprotected "7 of 7" 'first=a\nsize=2\nlong=9\n'
 # A host method that answers a `short` is widened to an `Int` (D1372): `Short.parseShort`, `Short.shortValue`.
 check_fixture hostshort "3 of 3" '12\n-7\n41\n'
 # An operator on a host `short` result and an `Int` (D1373): the host operand is widened in the builder.
