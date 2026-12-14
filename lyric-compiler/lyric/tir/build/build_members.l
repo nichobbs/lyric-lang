@@ -279,6 +279,46 @@ func addRecordMembers(
   }
 }
 
+/// The non-generic protected type of `file` that the non-generic `impl` block `decl` targets: the contract elaborator moves the
+/// block's methods into the type as entries (`mergeProtectedImpls`), so a member of the block is a member of the type, holds its
+/// lock, and re-checks its `invariant:` clauses (docs/70 phase 4b part 22, D1408).
+record ProtectedImplTarget {
+  found: Bool
+  invariants: List[InvariantClause]
+  isPublic: Bool
+}
+
+func protectedImplTargetOf(file: in SourceFile, decl: in ImplDecl): ProtectedImplTarget {
+  val none = ProtectedImplTarget(found = false, invariants = newList(), isPublic = false)
+  if isSome(decl.generics) {
+    return none
+  }
+  val name = match decl.target.kind {
+    case TRef(path) -> if path.segments.count == 1 { path.segments[0] } else { return none }
+    case _ -> return none
+  }
+  for it in file.items {
+    match it.kind {
+      case IProtected(pd) -> if pd.name == name and not isSome(pd.generics) {
+        val invs: List[InvariantClause] = newList()
+        for m in pd.members {
+          match m {
+            case PMInvariant(inv) -> invs.add(inv)
+            case _ -> ()
+          }
+        }
+        return ProtectedImplTarget(
+          found = true,
+          invariants = invs,
+          isPublic = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+        )
+      }
+      case _ -> ()
+    }
+  }
+  none
+}
+
 /// Every member of `file` with a body, in source order.
 pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile): List[MemberSite] {
   val res: List[MemberSite] = newList()
@@ -346,6 +386,7 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
             case Err(_) -> ()
           }
         }
+        val prot = protectedImplTargetOf(file, decl)
         for m in decl.members {
           match m {
             case IMplFunc(fn) -> if isSome(fn.body) {
@@ -360,7 +401,9 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
                   implTarget = Some(value = decl.target),
                   isEntry = false,
                   owner = owner,
-                  isPublic = true,
+                  isPublic = not prot.found,
+                  invariants = prot.invariants,
+                  typePublic = prot.isPublic,
                   inherited = inh.clauses,
                   inheritedNames = inh.names,
                   inheritedUnsound = inh.unsound,
