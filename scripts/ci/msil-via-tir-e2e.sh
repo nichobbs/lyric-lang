@@ -526,6 +526,13 @@ grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_insta
   echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
   exit 1
 }
+# An `inout Self` argument of a local through the erased `object&` slot, derived record operators in generic bodies and a compound assignment whose value awaits
+# (docs/70 phase 4c part 23): only the two generic originals stay on the AST path, every other function is lowered from TIR.
+check_fallbacks erased_inout_derived '12\n11 22\n3 4\n39\nexit 0\n' 'no TIR body'
+grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_derived.tir.census.txt" || {
+  echo "::error::erased_inout_derived: expected 7 of 9 functions lowered from TIR"
+  exit 1
+}
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
