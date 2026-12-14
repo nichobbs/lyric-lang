@@ -1,0 +1,3 @@
+# MSIL typed-IR lowering: erased `inout Self`, derived record operators, awaiting compound assignment (docs/70 phase 4c part 23, D1415)
+
+An `inout` or `out` argument that the interface slot holds as `object&` is passed through a temporary and written back narrowed, and the callee narrows each load through the pointer; `@derive(Add, Sub)` operators on records (and so bounded generic bodies at records) lower inline; `t += await f()` binds the awaited value first. Four compiler self-tests that refused under `LYRIC_MSIL_TIR_STRICT=1` (`inout_self_param`, `bounded_generic_ops`, `impl_method`, `impl_self_spelling`) now build and pass in strict mode. Remaining tolerated shapes are tracked in #10043 to #10047 and #10049.
