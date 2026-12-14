@@ -1131,6 +1131,8 @@ lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the fu
                                        # =0 off. A strict package also skips the AST monomorphiser (D1383):
                                        # `Tir.Mono` makes every instance; only a file that declares a `protected`
                                        # type or an `async` generic function keeps it (`astOnlyShapesMsil`, #10000)
+                                       # (a compound assignment to a range-refined variable or field is range-checked
+                                       # after the operation and lowered from the typed IR, D1411)
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
                                        # module-level val (docs/60). Repeatable. Substituted before
                                        # type-check as a String literal (no source re-parse). An
