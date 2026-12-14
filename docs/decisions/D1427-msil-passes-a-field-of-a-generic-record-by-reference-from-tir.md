@@ -1,4 +1,4 @@
-# D1425 - MSIL passes a field of a generic record by reference from the typed IR (docs/70 phase 4c part 23)
+# D1427 - MSIL passes a field of a generic record by reference from the typed IR (docs/70 phase 4c part 23)
 
 **Status:** shipped (#10043: "an out or inout field argument" of a generic record; the issue stays open for the rest)
 

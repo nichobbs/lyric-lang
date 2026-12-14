@@ -1,4 +1,4 @@
-//! generic_field_byref.l - a field of a generic record passed as an `inout` argument lowers from TIR (docs/70 phase 4c part 23, D1425): its address
+//! generic_field_byref.l - a field of a generic record passed as an `inout` argument lowers from TIR (docs/70 phase 4c part 23, D1427): its address
 //! is taken on the closed instance at the receiver's type arguments, and the callee's write reaches the record.
 package GenericFieldByrefViaTirMsil
 
