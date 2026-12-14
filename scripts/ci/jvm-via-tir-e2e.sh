@@ -269,7 +269,7 @@ check_fixture loopquantifier "2 of 2" '3\n'
 # `==` and `!=` of a distinct type over `Byte` compare the unsigned bytes (D1270).
 check_fixture bytedistinct "3 of 3" 'true\ntrue\nfalse\n'
 # A generic function of another package called with concrete types, and `mapGet` (D1082).
-check_fixture xgeneric "4 of 4" 'true\n5\n-1\n'
+check_fixture xgeneric "3 of 3" 'true\n5\n-1\n'
 # `==` and `!=` of two host values (D1082).
 check_fixture hosteq "3 of 3" 'true\nfalse\ntrue\n'
 # Range patterns on `UInt` and `ULong`, ordered unsigned (D1054).
@@ -290,7 +290,7 @@ check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)
 check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
 # Instances of a generic that is not the first of an overload set, Std.Core's `Option` and `Result` predicates and `unwrapOr`, and
 # `inout` arguments of a method and an `impl` member, and methods overloaded by parameter count (docs/70 phase 4b part 13, D1260).
-check_fixture overloads "14 of 14" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'
+check_fixture overloads "9 of 9" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'
 # Functions of one name differing in parameter count, some filled from defaults (docs/70 phase 4b part 13, D1261).
 check_fixture fnoverloads "6 of 6" '6\n3\n6\n3003\n4004\n'
 # `Byte` places passed by reference: `Lyric$Ref$B`, masked on every read (docs/70 phase 4b part 13, D1262).
@@ -326,17 +326,8 @@ check_fixture protectedvalue "3 of 3" '3\n12\n12\n'
 # A row of an array of arrays passed by reference is the callee's own copy (docs/70 phase 4b part 13, D1262).
 check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
 # A member of a generic record calls a free generic at the record's parameter: Tir.Mono's erased instance (`ident[param(Box,0)]`), emitted
-# from the TIR under `__erased_...`; only the AST path's dead copies stay (docs/70 phase 4b part 19, D1360).
-check_fallbacks erasedinst '7\nhi\n2\n3\n' "no TIR body"
-# 8 of 11: the 3 left are the AST path's dead specialised copies (`no TIR body`); update with them.
-grep -q "^jvm via-TIR: 8 of 11 functions lowered from TIR" "$work/erasedinst.census.txt" || {
-  echo "::error::erasedinst: expected 8 of 11 functions lowered from TIR"
-  exit 1
-}
-if grep -q "a call of a generic function" "$work/erasedinst.census.txt"; then
-  echo "::error::erasedinst: a call of a generic function stayed on the AST path"
-  exit 1
-fi
+# from the TIR under `__erased_...` (docs/70 phase 4b part 19, D1360); no dead AST copy is left since the AST monomorphiser is skipped (D1406).
+check_fixture erasedinst "8 of 8" '7\nhi\n2\n3\n'
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
