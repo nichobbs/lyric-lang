@@ -648,7 +648,7 @@ check_fixture spawncell "2 of 2" 'spawned=8\n'
 check_fixture genericfield "5 of 5" 'v=6\ns=set\n'
 check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
 check_fixture returnmatch "4 of 4" 'same=true\ndiffer=true\npick=10,8\n'
-check_fixture slicehostclass "1 of 1" 'tag=9\n'
+check_fixture slicehostclass "2 of 2" 'tag=9\n'
 check_fixture valueprotected "1 of 1" 'first=a\nsize=2\nlong=9\n'
 # A host method that answers a `short` is widened to an `Int` (D1372): `Short.parseShort`, `Short.shortValue`.
 check_fixture hostshort "3 of 3" '12\n-7\n41\n'
