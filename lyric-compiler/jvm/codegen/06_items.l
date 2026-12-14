@@ -1511,7 +1511,8 @@ func tirFirstInterfaceDefault(
   ifaceTypeParams: in List[String],
   externTypes: in Map[String, String],
 ): Option[LFunc] {
-  if tir.count == 0 {
+  // A generic interface's default is not built from the typed IR yet (#10064): it is not asked for, so it is not counted as a fallback.
+  if tir.count == 0 or ifaceTypeParams.count > 0 {
     return None
   }
   val typeParams = withOwnGenericsJvm(ifaceTypeParams, fn.generics)
