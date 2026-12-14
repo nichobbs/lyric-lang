@@ -243,7 +243,7 @@ check_fixture monadaccessors "5 of 5" 'ok 3\nerr negative\nerr negative\n7\n'
 # `for` over a host class with no or several type parameters, or a raw one (D1303).
 check_fixture externiter "3 of 3" 'xyz\na/b/c/\n'
 # A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
-check_fixture externbytes "2 of 2" '5\n'
+check_fixture externbytes "5 of 5" '5\n'
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
 check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
