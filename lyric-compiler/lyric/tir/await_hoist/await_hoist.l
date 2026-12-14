@@ -324,7 +324,7 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
         if j <= last {
           val v = norm(c, acc, sp.ops[j])
           // The first operand of a call or a construction evaluates on an empty stack, so an awaiting one stays where it is.  A list
-          // literal's first element does not: the lowerings create the list before its elements.
+          // literal's or tuple's first element does not: the lowerings create the value before its elements.
           if j == 0 and last == 0 and not isListLit(e) {
             xs.add(v)
           } else {
@@ -341,9 +341,11 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
   }
 }
 
+/// Whether the lowerings create the value before they evaluate its elements: a list literal and a tuple (the MSIL `LyricTuple` is built first).
 func isListLit(e: in TExpr): Bool {
   match e.kind {
     case XListLit(_) -> true
+    case XTuple(_) -> true
     case _ -> false
   }
 }

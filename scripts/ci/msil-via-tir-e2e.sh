@@ -533,6 +533,8 @@ grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_d
   echo "::error::erased_inout_derived: expected 7 of 9 functions lowered from TIR"
   exit 1
 }
+# An `if` or `match` operand whose arm awaits as the first element of a tuple (docs/70 phase 4c part 23, D1424).
+check_fixture await_tuple_first "7 of 7" '1001\n6\n1002\n7\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
