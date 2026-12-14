@@ -5023,6 +5023,14 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         }
       }
       if typeArgs.count > 0 {
+        // A method of an `impl` with type parameters of its own is an instance method whose parameters the slot erases (D1426).
+        match mapGet(c.env.callees, sym.id) {
+          case Some(cl) -> if cl.isInstance {
+            lowerErasedGenericCall(c, e, cl, args)
+            return
+          }
+          case None -> ()
+        }
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
       }
@@ -5065,7 +5073,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
       if typeArgs.count > 0 {
         if ifaceArgs.count > 0 {
-          fail(c, "a call of a generic method of a generic interface")
+          match mapGet(c.env.genericMethods, method.id) {
+            case Some(gm) -> lowerGenericMethodCallErased(c, e, gm, ifaceArgs, args)
+            case None -> fail(c, "a call of a generic method of a generic interface the code generator does not know: " + keyOfSym(c, method))
+          }
           return
         }
         match mapGet(c.env.callees, method.id) {
@@ -5114,6 +5125,25 @@ func lowerGenericMethodCall(
   ownerArgs: in List[Ty],
   args: in List[TArg],
 ): Unit {
+  lowerGenericMethodCallWith(c, e, gm, ownerArgs, args, false)
+}
+
+/// `lowerGenericMethodCall` for a method with type parameters of its own (D1426): the slot erases them to `object`, so a value-typed argument is
+/// boxed and the result narrowed to the type the call has.
+func lowerGenericMethodCallErased(
+  c: in LCtx, e: in TExpr, gm: in TirGenericMethod, ownerArgs: in List[Ty], args: in List[TArg]
+): Unit {
+  lowerGenericMethodCallWith(c, e, gm, ownerArgs, args, true)
+}
+
+func lowerGenericMethodCallWith(
+  c: in LCtx,
+  e: in TExpr,
+  gm: in TirGenericMethod,
+  ownerArgs: in List[Ty],
+  args: in List[TArg],
+  erased: in Bool,
+): Unit {
   if gm.arity != ownerArgs.count or gm.params.count + 1 != args.count {
     fail(c, "a call of a method of a generic type with defaulted or omitted arguments")
     return
@@ -5143,7 +5173,9 @@ func lowerGenericMethodCall(
         if ai >= 1 {
           val want = substTypeVars(gm.params[ai - 1], targs)
           match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
+            case Some(mt) -> if erased and want == MObject and mt != MObject {
+              emitBoxForErased(c, mt)
+            } else if not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(want))
               return
             }
@@ -5162,8 +5194,11 @@ func lowerGenericMethodCall(
     ai = ai + 1
   }
   val closedRet = substTypeVars(gm.ret, targs)
+  var narrowErased: Option[MsilType] = None
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if not slotTyAgrees(c.env, closedRet, rt) {
+    case Some(rt) -> if erased and closedRet == MObject and rt != MObject {
+      narrowErased = Some(value = rt)
+    } else if not slotTyAgrees(c.env, closedRet, rt) {
       fail(
         c,
         "a call of a method of a generic type whose result type " + msilTypeKey(rt) + " is not " + msilTypeKey(closedRet)
@@ -5302,6 +5337,10 @@ func lowerOwnerInstanceCall(c: in LCtx, e: in TExpr, gm: in TirGenericMethod, ar
       retType = gm.ret
     )
   )
+  match narrowErased {
+    case Some(rt) -> emitUnboxFromErased(c, rt)
+    case None -> ()
+  }
 }
 
 /// A direct call of a method of a generic type: the type arguments are those of the receiver's type.
