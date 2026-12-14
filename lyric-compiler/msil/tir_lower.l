@@ -5025,10 +5025,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       if typeArgs.count > 0 {
         // A method of an `impl` with type parameters of its own is an instance method whose parameters the slot erases (D1426).
         match mapGet(c.env.callees, sym.id) {
-          case Some(cl) -> if cl.isInstance {
-            lowerErasedGenericCall(c, e, cl, args)
-            return
-          }
+          case Some(cl) -> if cl.isInstance { lowerErasedGenericCall(c, e, cl, args); return }
           case None -> ()
         }
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
@@ -5075,13 +5072,20 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         if ifaceArgs.count > 0 {
           match mapGet(c.env.genericMethods, method.id) {
             case Some(gm) -> lowerGenericMethodCallErased(c, e, gm, ifaceArgs, args)
-            case None -> fail(c, "a call of a generic method of a generic interface the code generator does not know: " + keyOfSym(c, method))
+            case None -> fail(
+              c,
+              "a call of a generic method of a generic interface the code generator does not know: " +
+                keyOfSym(c, method)
+            )
           }
           return
         }
         match mapGet(c.env.callees, method.id) {
           case Some(cl) -> lowerErasedGenericCall(c, e, cl, args)
-          case None -> fail(c, "a call of a generic method of an interface the code generator does not know: " + keyOfSym(c, method))
+          case None -> fail(
+            c,
+            "a call of a generic method of an interface the code generator does not know: " + keyOfSym(c, method)
+          )
         }
         return
       }
@@ -5131,7 +5135,11 @@ func lowerGenericMethodCall(
 /// `lowerGenericMethodCall` for a method with type parameters of its own (D1426): the slot erases them to `object`, so a value-typed argument is
 /// boxed and the result narrowed to the type the call has.
 func lowerGenericMethodCallErased(
-  c: in LCtx, e: in TExpr, gm: in TirGenericMethod, ownerArgs: in List[Ty], args: in List[TArg]
+  c: in LCtx,
+  e: in TExpr,
+  gm: in TirGenericMethod,
+  ownerArgs: in List[Ty],
+  args: in List[TArg],
 ): Unit {
   lowerGenericMethodCallWith(c, e, gm, ownerArgs, args, true)
 }
@@ -11228,7 +11236,9 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
 
 /// The header of an owner instance (D1425): the instance of a free generic made at the parameters of the generic type `owner` (of `arity`
 /// parameters), as a static method of a class generic over them.  `Err` names what keeps it from being one.
-pub func tirOwnerInstanceSig(env: in TirLowerEnv, f: in TFnDecl, owner: in SymbolId, arity: in Int): Result[TirSig, String] {
+pub func tirOwnerInstanceSig(
+  env: in TirLowerEnv, f: in TFnDecl, owner: in SymbolId, arity: in Int
+): Result[TirSig, String] {
   if f.typeParams.count > 0 {
     return Err(error = genericFnReason(f))
   }

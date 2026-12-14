@@ -2845,7 +2845,8 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
       val defRowS = findTypeDefRowByName(ctx, baseName)
       if defRowS == 0 {
         panic(
-          "Msil.Lowering: MCallStaticGeneric could not resolve the TypeDef for '" + baseName + "' (method '" + methodName + "')"
+          "Msil.Lowering: MCallStaticGeneric could not resolve the TypeDef for '" + baseName + "' (method '" + methodName +
+            "')"
         )
       }
       val blobS = buildGenericInstBlobWithCtx(ctx, tdrTypeDef(defRowS), typeArgs)

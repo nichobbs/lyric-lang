@@ -40402,16 +40402,16 @@ pub func tirInstancesMsil(
       case Some(oi) -> {
         val ok = match instUnit.keyOf(oi.owner.id) { case Some(k) -> k; case None -> "#" + toString(oi.owner.id) }
         val ik = match instUnit.keyOf(oi.fn.sym.id) { case Some(k) -> k; case None -> "#" + toString(oi.fn.sym.id) }
-        val census = match mapGet(cctx.tirUnits, oi.home) {
-          case Some(u) -> u.census
-          case None -> instUnit.census
-        }
+        val census = match mapGet(cctx.tirUnits, oi.home) { case Some(u) -> u.census; case None -> instUnit.census }
         match mapGet(envs, oi.home) {
-          case None -> census.fallbacks.add("an owner instance whose generic is declared in " + oi.home + ", which the build does not emit")
+          case None -> census.fallbacks.add(
+            "an owner instance whose generic is declared in " + oi.home + ", which the build does not emit"
+          )
           case Some(env) -> match TirLower.tirOwnerInstanceSig(env, oi.fn, oi.owner, oi.arity) {
             case Err(why) -> census.fallbacks.add("instance " + ik + ": " + why)
             case Ok(sig) -> {
-              val cls = oi.home + ".__TirOwner_" + toString(match mapGet(ownerOrd, oi.home + "|" + ok) { case Some(n) -> n; case None -> 0 })
+              val cls = oi.home + ".__TirOwner_" +
+                toString(match mapGet(ownerOrd, oi.home + "|" + ok) { case Some(n) -> n; case None -> 0 })
               ocands.add(
                 TirInstCand(
                   fn = oi.fn,
@@ -40490,9 +40490,7 @@ pub func tirInstancesMsil(
     for c in oalive {
       match mapGet(envs, c.home) {
         case None -> ()
-        case Some(env) -> match TirLower.lowerTirOwnerInstance(
-          env, c.fn, c.sig, match c.ownerOf { case Some(o) -> o; case None -> c.fn.sym }, c.ownerArity
-        ) {
+        case Some(env) -> match TirLower.lowerTirOwnerInstance(env, c.fn, c.sig, match c.ownerOf { case Some(o) -> o; case None -> c.fn.sym }, c.ownerArity) {
           case Ok(b) -> {
             onext.add(c)
             obodies.add(b)
