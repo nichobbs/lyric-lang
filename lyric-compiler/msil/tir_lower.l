@@ -2701,9 +2701,15 @@ func withoutRefinement(t: in Ty): Ty {
   }
 }
 
+/// A record a derived operator applies to and the kind of each of its fields.
+record DerivedLayout {
+  rec: TirRecord
+  kinds: List[TPrimKind]
+}
+
 /// The layout and field kinds of the record type `t` a derived operator (`@derive(Add, Sub)`: a homogeneous numeric record, language reference
 /// section on derives) applies to, or `None` when `t` is not such a record.
-func derivedRecordLayout(c: in LCtx, t: in Ty): Option[(TirRecord, List[TPrimKind])] {
+func derivedRecordLayout(c: in LCtx, t: in Ty): Option[DerivedLayout] {
   val sym = match t { case TNamed(sym, args) -> if args.count == 0 { sym } else { return None }; case _ -> return None }
   val r = match mapGet(c.env.records, sym.id) { case Some(r) -> r; case None -> return None }
   val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(x) -> x; case None -> return None }
@@ -2720,14 +2726,14 @@ func derivedRecordLayout(c: in LCtx, t: in Ty): Option[(TirRecord, List[TPrimKin
       case _ -> return None
     }
   }
-  Some(value = (r, kinds))
+  Some(value = DerivedLayout(rec = r, kinds = kinds))
 }
 
 /// The two records on the stack (the left one below) combined field by field with `op`, left on the stack as a new record, as the JVM
 /// lowering does.
-func emitDerivedRecordArith(c: in LCtx, layout: in (TirRecord, List[TPrimKind]), op: in IntrinsicOp): Unit {
-  val r = layout[0]
-  val kinds = layout[1]
+func emitDerivedRecordArith(c: in LCtx, layout: in DerivedLayout, op: in IntrinsicOp): Unit {
+  val r = layout.rec
+  val kinds = layout.kinds
   val recTy = MClass(className = r.className)
   val a = newLocal(c, recTy)
   val b = newLocal(c, recTy)
