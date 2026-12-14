@@ -10,7 +10,7 @@ The JVM emits an interface default method as an instance method of the interface
 
 `Tir.Build.memberSites` gives each `IMFunc` with a body of a non-generic interface a member site: the receiver is the interface, the owner is the interface, and the body is the one D883 checked. `Jvm.Codegen` asks `Jvm.TirLower.tirTryMethod` for it (`tirFirstInterfaceDefault`, the AST descriptor with the interface's type parameters erased) before `lowerImplMethod`. MSIL and native are driven by their AST function lists and do not look the member up, so they are unchanged.
 
-A generic interface's default stays on the AST path: a call through a generic interface gives no arguments for the owner's parameters of a member that now has a body, and the verifier rejects it (`call-type-args`). That is the next slice of this family, tracked on #8613.
+A generic interface's default stays on the AST path: a call through a generic interface gives no arguments for the owner's parameters of a member that now has a body, and the verifier rejects it (`call-type-args`). That is the next slice of this family, #10064.
 
 ## Verification
 
