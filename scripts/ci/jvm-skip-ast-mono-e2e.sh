@@ -20,7 +20,11 @@ lyric_bin="${1:-${LYRIC_BIN:-./bin/lyric}}"
 out="$(mktemp -d "${TMPDIR:-/tmp}/jvm-skip-ast-mono.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 
-export lyric_bin out
+# Fixtures whose AST baseline (`LYRIC_JVM_TIR_STRICT=0`) is itself wrong at run time, so only the default build is checked here (its output is pinned by
+# jvm-via-tir-e2e.sh): `exposedmethods` calls a generic from an `exposed record` method, which the AST monomorphiser does not specialise.
+AST_BASELINE_WRONG=" exposedmethods "
+
+export lyric_bin out AST_BASELINE_WRONG
 
 check_fixture() { # check_fixture <path to fixture>
   local f="$1" n
@@ -34,6 +38,9 @@ check_fixture() { # check_fixture <path to fixture>
   if ! env -u LYRIC_JVM_TIR_CENSUS_FILE LYRIC_JVM_TIR_STRICT=0 "$lyric_bin" build --target jvm --via-tir "$f" -o "$base" > "$out/$n.base.log" 2>&1; then
     echo "::error::$n does not build with LYRIC_JVM_TIR_STRICT=0 (the AST monomorphiser kept)"
     return 1
+  fi
+  if [[ "$AST_BASELINE_WRONG" == *" $n "* ]]; then
+    return 0
   fi
   # Stdout only: a panic's stack trace names the AST and typed IR paths' lines differently, and is not what the fixture is about.
   timeout 120 java -jar "$base" > "$out/$n.base.out" 2> /dev/null
