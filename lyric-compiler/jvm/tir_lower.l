@@ -1127,6 +1127,41 @@ func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
   res
 }
 
+/// A function of another package that its interface does not export, called from a carried generic's body (`CarryLib::scale` from the instance
+/// `outer2[Int]` in the consumer): the function is a hidden export of the package's class, `public static` under its own name with the
+/// signature the checker gave it (docs/70 section 9.4, D1222).  Only a plain function with `in` parameters is called this way.
+func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+  val sig = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.sig { case Some(sg) -> sg; case None -> return None }
+    case None -> return None
+  }
+  match keyOfSym(c.env, sym) {
+    case Some(key) -> match tirTopLevelFn(key) {
+      case Some(n) -> if not n.isInstance and n.pkg != c.env.pkg and not Str.contains(n.name, ".") and not c.env.overloadedFns.containsKey(n.name) {
+        val ps: List[JvmType] = newList()
+        for p in sig.params {
+          match p.mode {
+            case TMIn -> ()
+            case _ -> return None
+          }
+          match jvmTyOf(c.env, p.ty) {
+            case Some(t) -> ps.add(match t { case JVoid -> objectJvm(); case _ -> t })
+            case None -> return None
+          }
+        }
+        match jvmTyOf(c.env, sig.ret) {
+          case Some(r) -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r))
+          case None -> None
+        }
+      } else {
+        None
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
 /// A structural renderer the typed IR synthesises for a generic type (`__lyric_str_<type>`): a function with no AST copy, emitted from the
 /// typed IR into the class of the unit that calls it, as a closed instance is (D1304 stage 3, D1396).
 func isShowHelper(n: in TirFnName): Bool {
@@ -6376,6 +6411,7 @@ func lowerDemandedInstance(
 pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFunc] {
   val res: List[LFunc] = newList()
   val claimed: Map[String, String] = newMap()
+  val emittedNames: Map[String, Bool] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
@@ -6383,11 +6419,14 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
         case Some(n) -> if n.pkg == env.pkg and n.isInstance and not f.isGenerator and f.typeParams.count == 0 and isSome(f.body) and isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
           match claimInstanceName(claimed, n) {
             case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
-            case Some(jn) -> match lowerTirFunction(env, f, jn) {
-              case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
-              case Ok(lf) -> {
-                unit.census.lowered.add(n.head)
-                res.add(lf)
+            case Some(jn) -> if not emittedNames.containsKey(jn) {
+              emittedNames.add(jn, true)
+              match lowerTirFunction(env, f, jn) {
+                case Err(fb) -> unit.census.fallbacks.add(n.head + ": " + fb.reason)
+                case Ok(lf) -> {
+                  unit.census.lowered.add(n.head)
+                  res.add(lf)
+                }
               }
             }
           }
@@ -6419,7 +6458,11 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
               progress = true
               match claimInstanceName(claimed, n) {
                 case None -> unit.census.fallbacks.add(n.head + ": " + instanceNameClash(n))
-                case Some(jn) -> lowerDemandedInstance(unit, env, f, n, jn, res)
+                // Two symbols of one instance (the declaring package's checker and the consumer's, D1371) are one method.
+                case Some(jn) -> if not emittedNames.containsKey(jn) {
+                  emittedNames.add(jn, true)
+                  lowerDemandedInstance(unit, env, f, n, jn, res)
+                }
               }
             }
             case None -> ()
@@ -8104,7 +8147,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           case Some(cl) -> Some(value = cl)
           case None -> match hostInstanceCallee(c, sym, args.count) {
             case Some(cl) -> Some(value = cl)
-            case None -> closedInstanceFallback(c, sym, args.count)
+            case None -> match closedInstanceFallback(c, sym, args.count) {
+              case Some(cl) -> Some(value = cl)
+              case None -> hiddenExportCallee(c, sym)
+            }
           }
         }
       }
