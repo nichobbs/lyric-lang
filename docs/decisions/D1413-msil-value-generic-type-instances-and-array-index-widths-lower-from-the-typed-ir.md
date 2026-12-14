@@ -1,0 +1,7 @@
+# D1413 - MSIL lowers the instances of value-generic types, `array.toSlice` of class elements and a `Long` or `Byte` index in an array element compound assignment from the typed IR (docs/70 phase 4c part 22)
+
+**Status:** shipped (first slice of #10045; the issue stays open)
+
+An instance of a value-generic record, union or opaque type (`Ints[3]`, `FixedVec[String, 2]`, D169) is the one CLR type of its declaration with the length arguments erased (D173), so `msilTyOf` drops the `TLen` arguments of a `TNamed` before it looks the type up; every length shares one class, as on the AST path. Parameters, results, locals and calls of `value_generic_record` and `dotted_generic_func` lower from the typed IR and both self-tests report no I0004 under `LYRIC_MSIL_TIR_STRICT=1`. `a.toSlice()` of an array whose elements are records or unions is the copy of the list (the slice of such elements is list-backed, D1133), and an array element compound assignment (`a[i] += v`) with a `Long` or `Byte` index checks the index at its own width as the plain assignment does.
+
+Still refused under #10045 (the issue stays open): a value-generic protected type (`Ring[3]` is its own class `Ring__V3` on the AST path), `buffer[array[N, T]]` and a copy of an array of buffers, the zero value of an array of a distinct type, `==` on arrays of records and generic unions, a record copy whose list field may be an array, an array index of type `ULong`, and calls of generic methods of interfaces (#10043). `scripts/ci/msil-via-tir/value_generic_arrays.l` shows the lowered shapes.
