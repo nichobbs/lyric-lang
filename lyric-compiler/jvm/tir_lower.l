@@ -12530,7 +12530,7 @@ pub func lowerTirGeneratorBody(
   Ok(value = c.insns)
 }
 
-/// Whether the host's parameter `ast` is a `byte[]` where the typed IR has the boxed `Object[]` of a `slice[Byte]` (D1423).
+/// Whether the host's parameter `ast` is a `byte[]` where the typed IR has the boxed `Object[]` of a `slice[Byte]` (D1433).
 func isHostByteArray(ast: in JvmType, tir: in JvmType): Bool {
   match ast {
     case JArray(ae) -> match ae {

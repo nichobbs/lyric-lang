@@ -1,4 +1,4 @@
-# D1423: an extern-interface member with a `byte[]` parameter is lowered from the typed IR, which boxes the array once on entry (docs/70 phase 4b part 22)
+# D1433: an extern-interface member with a `byte[]` parameter is lowered from the typed IR, which boxes the array once on entry (docs/70 phase 4b part 22)
 
 **Status:** accepted; implemented. Second slice of family 3 (#10051) of D1125; follows D1422.
 

@@ -287,7 +287,7 @@ check_fixture monadaccessors "5 of 5" 'ok 3\nerr negative\nerr negative\n7\n'
 check_fixture externiter "3 of 3" 'xyz\na/b/c/\n'
 # A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
 check_fixture externbytes "6 of 6" '5\n'
-# A `byte[]` parameter read element by element (D1423): the AST lowering's own body fails verification on `b[off]`, so only the typed IR's output is checked.
+# A `byte[]` parameter read element by element (D1433): the AST lowering's own body fails verification on `b[off]`, so only the typed IR's output is checked.
 check_tir_output externbytesread "6 of 6" '15\n'
 # `impl` members of host interfaces that return an array (D1422): the slice is converted to the host's `byte[]` or `T[]` on every way out.
 check_fixture externarrays "7 of 7" '3:3\n1\n0\n'

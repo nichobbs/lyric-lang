@@ -1524,7 +1524,7 @@ func tirFirstInterfaceDefault(
   TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// A primitive array parameter the typed IR does not lower from a host interface member: every one but `byte[]` (D1423).
+/// A primitive array parameter the typed IR does not lower from a host interface member: every one but `byte[]` (D1433).
 func hasUnsupportedPrimitiveArrayParam(ps: in List[JvmType]): Bool {
   for p in ps {
     match p {
@@ -8726,7 +8726,7 @@ func makeRefArrayHelperFunc(): LFunc {
   LFunc(flags = 0x0009, name = "__lyricRefArray", params = ps, ret = JArray(elem = JRef(className = "java/lang/Object")), insns = insns, maxStack = 4, maxLocals = 2)
 }
 
-// `static Object[] __lyricBoxBytes(byte[] src)`: the `byte[]` a host passes to an `impl` member as the boxed `Byte`s of a Lyric `slice[Byte]` (D1423).
+// `static Object[] __lyricBoxBytes(byte[] src)`: the `byte[]` a host passes to an `impl` member as the boxed `Byte`s of a Lyric `slice[Byte]` (D1433).
 func makeBoxBytesHelperFunc(): LFunc {
   val insns: List[LInsn] = newList()
   insns.add(LAload(slot = 0))
