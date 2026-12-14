@@ -51,7 +51,7 @@ func verifyInstances(c: in MCtx, inst: in TPackage, others: in List[PackageBuild
     val name = match mapGet(c.outNames, d.fnSym.id) { case Some(k) -> k; case None -> "#" + toString(d.fnSym.id) }
     // The erased instances of the JVM policy (D1360) are at a member's own type parameters on purpose, so `closed-type` does not
     // apply to them (`isOwnParamInstanceDiag`, D1389).
-    val atOwnParams = c.erasedArgInstances and isOwnParamInstanceDiag(c.outNames, d)
+    val atOwnParams = (c.erasedArgInstances or c.ownParamInstances) and isOwnParamInstanceDiag(c.outNames, d)
     // A bound call's callee signature still names the generic caller's own parameter, which the substitution of the instance does
     // not reach (#9981): a call whose expected type is open is not judged until the pass rewrites it.
     val openCallee = (d.rule == "call-arg-type" or d.rule == "call-result-type") and

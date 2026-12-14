@@ -120,6 +120,8 @@ record MsilTirBundle {
   byHome: Map[String, List[TFnDecl]]
   /// The errors of the monomorphisation (`pipeMonoDiagnostics`): a bundle that has any has no units.
   monoDiags: List[Diagnostic] = newList()
+  /// The instances of free generics made at the parameters of a generic type (D1425), by the package that declares the generic.
+  ownerInsts: List[TirOwnerInst] = newList()
 }
 
 /// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
@@ -249,8 +251,13 @@ func msilBundleTir(
   if hasInstances {
     val last = pkgs[pkgs.count - 1]
     val isInstance: Map[Int, Bool] = newMap()
+    val ownerInfo: Map[Int, TirMono.InstanceInfo] = newMap()
     for info in mono.instances {
       isInstance.add(info.inst.id, true)
+      match info.ownerOf {
+        case Some(_) -> ownerInfo.add(info.inst.id, info)
+        case None -> ()
+      }
     }
     // The hoisted package, not the monomorphiser's: an instance homed in a user package is placed from this list, and its awaits and
     // returns must evaluate on an empty stack as every other function's do.
@@ -273,8 +280,18 @@ func msilBundleTir(
             val fns: List[TFnDecl] = match mapGet(res.byHome, homeName) { case Some(prev) -> prev; case None -> newList() }
             val had = fns.count
             for f in pl.funcs {
-              if isInstance.containsKey(f.sym.id) {
-                fns.add(f)
+              match mapGet(ownerInfo, f.sym.id) {
+                case Some(oinfo) -> res.ownerInsts.add(
+                  TirOwnerInst(
+                    fn = f,
+                    home = homeName,
+                    owner = match oinfo.ownerOf { case Some(o) -> o; case None -> f.sym },
+                    arity = oinfo.ownerArity
+                  )
+                )
+                case None -> if isInstance.containsKey(f.sym.id) {
+                  fns.add(f)
+                }
               }
             }
             if fns.count > 0 and had == 0 {
@@ -299,7 +316,8 @@ func msilBundleTir(
           cases = last.cases
         )
       ),
-      byHome = res.byHome
+      byHome = res.byHome,
+      ownerInsts = res.ownerInsts
     )
   }
   res
@@ -943,6 +961,7 @@ pub func compileToMsilWithVersion(
   var singleFileCensus = TirLower.newTirCensus()
   var singleFileInstUnit: Option[TirLower.TirUnitInput] = None
   var singleFileInstByHome: Map[String, List[TFnDecl]] = newMap()
+  var singleFileOwnerInsts: List[TirOwnerInst] = newList()
   if singleFileTirOut.count > 0 and singleFileTirInterner.count > 0 {
     val one: List[TirBuild.PackageBuild] = newList()
     one.add(singleFileTirOut[0])
@@ -992,6 +1011,7 @@ pub func compileToMsilWithVersion(
     }
     singleFileInstUnit = tb.instUnit
     singleFileInstByHome = tb.byHome
+    singleFileOwnerInsts = tb.ownerInsts
     for d in tb.monoDiags {
       cctx.diagnostics.add(d)
     }
@@ -1079,7 +1099,7 @@ pub func compileToMsilWithVersion(
   useMemberRecvClassesMsil(cctx, singleFileOptsRecvOut)
   // The instances of generic functions `Tir.Mono` made, lowered from TIR alone (D975), before any caller is lowered.
   val singleFileInstItems = match singleFileInstUnit {
-    case Some(iu) -> tirInstancesMsil(cctx, iu, singleFileInstByHome)
+    case Some(iu) -> tirInstancesMsil(cctx, iu, singleFileInstByHome, singleFileOwnerInsts)
     case None -> {
       val none: List[MPackageItem] = newList()
       none
@@ -2073,7 +2093,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     }
   }
   val projInstItems = match projTirBundle.instUnit {
-    case Some(iu) -> tirInstancesMsil(cctx, iu, projTirBundle.byHome)
+    case Some(iu) -> tirInstancesMsil(cctx, iu, projTirBundle.byHome, projTirBundle.ownerInsts)
     case None -> {
       val none: List[MPackageItem] = newList()
       none

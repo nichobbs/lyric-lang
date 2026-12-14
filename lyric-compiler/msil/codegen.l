@@ -27744,6 +27744,7 @@ func insnStackDelta(insn: in MInsn): Int {
     case MStfldGeneric(_, _, _, _) -> -2
     case MLdfldaGeneric(_, _, _, _) -> 0
     case MCallvirtGeneric(_, _, _, _, _) -> 1
+    case MCallStaticGeneric(_, _, _, _, _) -> 1
     case MNewobjGenericCase(_, _, _) -> 1
     case MNewobjGenericByName(_, _, _) -> 1
     case MBox(_) -> 0
@@ -40051,6 +40052,20 @@ record TirInstCand {
   /// An `async` instance with no AST copy: its kickoff, state-machine class and `MoveNext` are synthesised from `fn` (docs/70 phase
   /// 4c part 21); `sig` is the kickoff's, whose result is the task.
   asyncSm: Bool = false
+  /// An owner instance (D1425): the generic type whose parameters the instance's `TParam`s are, its parameter count, and the class (generic over
+  /// them) that holds the instance as a static method.
+  ownerOf: Option[SymbolId] = None
+  ownerArity: Int = 0
+  className: String = ""
+}
+
+/// An instance of a free generic made at the parameters of the generic type `owner` (docs/70 phase 4c part 24, D1425): the bridge hands it over
+/// with the package that declares the generic.
+pub record TirOwnerInst {
+  fn: TFnDecl
+  home: String
+  owner: SymbolId
+  arity: Int
 }
 
 /// The parameter types of the method header of the instance `c`: its signature's, with a managed pointer for each by-reference
@@ -40201,7 +40216,10 @@ func asyncInstSynthesisMsil(
 /// not know; so the candidates are lowered against provisional end-region tokens, any that fail are dropped, and the rest
 /// are renumbered and lowered again until none fails.  Rows of the packages' own functions are never touched.
 pub func tirInstancesMsil(
-  cctx: in CodegenCtx, instUnit: in TirLower.TirUnitInput, byHome: in Map[String, List[TFnDecl]]
+  cctx: in CodegenCtx,
+  instUnit: in TirLower.TirUnitInput,
+  byHome: in Map[String, List[TFnDecl]],
+  ownerInsts: in List[TirOwnerInst],
 ): List[MPackageItem] {
   val items: List[MPackageItem] = newList()
   if not TirLower.viaTirRequested() {
@@ -40353,6 +40371,68 @@ pub func tirInstancesMsil(
       }
     }
   }
+  // The owner instances: static methods of a class generic over the owner's parameters, one class per (package, owner) (D1425).
+  val ocands: List[TirInstCand] = newList()
+  val ownerKeys: List[String] = newList()
+  for oi in ownerInsts {
+    val ok = match instUnit.keyOf(oi.owner.id) { case Some(k) -> k; case None -> "#" + toString(oi.owner.id) }
+    val gk = oi.home + "|" + ok
+    if not ownerKeys.contains(gk) {
+      ownerKeys.add(gk)
+    }
+  }
+  val ownerKeysSorted = sortedNamesMsil(ownerKeys)
+  val ownerOrd: Map[String, Int] = newMap()
+  var ok2 = 0
+  for gk in ownerKeysSorted {
+    ownerOrd.add(gk, ok2)
+    ok2 = ok2 + 1
+  }
+  val ownerKeyed: Map[String, TirOwnerInst] = newMap()
+  for oi in ownerInsts {
+    val ok = match instUnit.keyOf(oi.owner.id) { case Some(k) -> k; case None -> "#" + toString(oi.owner.id) }
+    val ik = match instUnit.keyOf(oi.fn.sym.id) { case Some(k) -> k; case None -> "#" + toString(oi.fn.sym.id) }
+    ownerKeyed.add(oi.home + "|" + ok + "|" + ik, oi)
+  }
+  var ocount = 0
+  for ko in sortedNamesMsil(mapKeys(ownerKeyed)) {
+    match mapGet(ownerKeyed, ko) {
+      case None -> ()
+      case Some(oi) -> {
+        val ok = match instUnit.keyOf(oi.owner.id) { case Some(k) -> k; case None -> "#" + toString(oi.owner.id) }
+        val ik = match instUnit.keyOf(oi.fn.sym.id) { case Some(k) -> k; case None -> "#" + toString(oi.fn.sym.id) }
+        val census = match mapGet(cctx.tirUnits, oi.home) {
+          case Some(u) -> u.census
+          case None -> instUnit.census
+        }
+        match mapGet(envs, oi.home) {
+          case None -> census.fallbacks.add("an owner instance whose generic is declared in " + oi.home + ", which the build does not emit")
+          case Some(env) -> match TirLower.tirOwnerInstanceSig(env, oi.fn, oi.owner, oi.arity) {
+            case Err(why) -> census.fallbacks.add("instance " + ik + ": " + why)
+            case Ok(sig) -> {
+              val cls = oi.home + ".__TirOwner_" + toString(match mapGet(ownerOrd, oi.home + "|" + ok) { case Some(n) -> n; case None -> 0 })
+              ocands.add(
+                TirInstCand(
+                  fn = oi.fn,
+                  home = oi.home,
+                  key = ik,
+                  name = "__tir_" + toString(ocount) + "_" + instMangleChars(ik),
+                  sig = sig,
+                  stub = None,
+                  ownerOf = Some(value = oi.owner),
+                  ownerArity = oi.arity,
+                  className = cls
+                )
+              )
+            }
+          }
+        }
+        ocount = ocount + 1
+      }
+    }
+  }
+  var oalive: List[TirInstCand] = ocands
+  var olowered: List[TirLower.TirBody] = newList()
   var alive: List[TirInstCand] = cands
   var lowered: List[TirLower.TirBody] = newList()
   // The kickoff and the state-machine items of each async candidate, by key: the last round's, which is the one emitted.
@@ -40382,6 +40462,51 @@ pub func tirInstancesMsil(
         case None -> ()
       }
     }
+    for e in mapKeys(envs) {
+      match mapGet(envs, e) {
+        case Some(env) -> {
+          for c in ocands {
+            env.ownerCallees.remove(c.fn.sym.id)
+          }
+          for c in oalive {
+            env.ownerCallees.add(
+              c.fn.sym.id,
+              TirLower.TirGenericMethod(
+                className = c.className,
+                arity = c.ownerArity,
+                name = c.name,
+                params = c.sig.params,
+                ret = c.sig.ret
+              )
+            )
+          }
+        }
+        case None -> ()
+      }
+    }
+    val onext: List[TirInstCand] = newList()
+    val obodies: List[TirLower.TirBody] = newList()
+    for c in oalive {
+      match mapGet(envs, c.home) {
+        case None -> ()
+        case Some(env) -> match TirLower.lowerTirOwnerInstance(
+          env, c.fn, c.sig, match c.ownerOf { case Some(o) -> o; case None -> c.fn.sym }, c.ownerArity
+        ) {
+          case Ok(b) -> {
+            onext.add(c)
+            obodies.add(b)
+          }
+          case Err(fb) -> {
+            if not reasons.containsKey(c.key) {
+              reasons.add(c.key, fb.reason)
+            }
+            again = true
+          }
+        }
+      }
+    }
+    oalive = onext
+    olowered = obodies
     val next: List[TirInstCand] = newList()
     val bodies: List[TirLower.TirBody] = newList()
     for c in alive {
@@ -40406,6 +40531,28 @@ pub func tirInstancesMsil(
   }
   // A candidate that lowered in an earlier round and failed in a later one left closure classes whose bodies name the
   // earlier round's provisional tokens: drop them with the function (D1104).
+  for c in ocands {
+    if mapGet(reasons, c.key).isSome() {
+      val prefix = c.home + ".__TirLambda_" + toString(c.fn.sym.id) + "_"
+      for name in mapKeys(cctx.tirClosures) {
+        if String.startsWith(name, prefix) {
+          cctx.tirClosures.remove(name)
+        }
+      }
+    }
+  }
+  for c in ocands {
+    match mapGet(reasons, c.key) {
+      case Some(r) -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.fallbacks.add("instance " + c.key + ": " + r)
+        case None -> ()
+      }
+      case None -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.lowered.add("instance " + c.key)
+        case None -> ()
+      }
+    }
+  }
   for c in cands {
     if mapGet(reasons, c.key).isSome() {
       val prefix = c.home + ".__TirLambda_" + toString(c.fn.sym.id) + "_"
@@ -40473,6 +40620,54 @@ pub func tirInstancesMsil(
   }
   for sm in smItems {
     items.add(sm)
+  }
+  // The classes of the owner instances, after every method row a caller was given (they are called through MemberRefs by name).
+  var gstart = 0
+  while gstart < oalive.count {
+    val cls = oalive[gstart].className
+    val fns: List[MFunc] = newList()
+    var gstop = gstart
+    while gstop < oalive.count and oalive[gstop].className == cls {
+      val c = oalive[gstop]
+      val b = olowered[gstop]
+      val names: List[String] = newList()
+      for p in c.fn.params {
+        names.add("p" + toString(names.count))
+      }
+      fns.add(
+        MFunc(
+          flags = 0x0016,
+          name = c.name,
+          params = c.sig.params,
+          ret = c.sig.ret,
+          insns = b.insns,
+          maxStack = computeMaxStackMsil(b.insns),
+          locals = b.locals,
+          paramNames = names
+        )
+      )
+      gstop = gstop + 1
+    }
+    val gens: List[String] = newList()
+    var gi = 0
+    while gi < oalive[gstart].ownerArity {
+      gens.add("T" + toString(gi))
+      gi = gi + 1
+    }
+    items.add(
+      MPRecord(
+        rec = MRecord(
+          className = cls,
+          namespace = oalive[gstart].home,
+          baseClass = "System.Object",
+          fields = newList(),
+          methods = fns,
+          useDefaultCtor = true,
+          generics = gens
+        )
+      )
+    )
+    gstart = gstop
   }
   items
 }

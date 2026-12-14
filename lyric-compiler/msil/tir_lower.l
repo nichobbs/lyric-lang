@@ -221,6 +221,9 @@ pub record TirLowerEnv {
   /// The unit's generic interfaces by symbol id, and the methods of generic types and of their `impl` blocks by method symbol id (D1299).
   genericIfaces: Map[Int, TirGenericIface] = newMap()
   genericMethods: Map[Int, TirGenericMethod] = newMap()
+  /// The owner instances (D1425), by instance symbol id: a free generic called inside a member of a generic type at that type's
+  /// parameters is a static method of a generic class of the build, over the same parameters; `arity` is the class's.
+  ownerCallees: Map[Int, TirGenericMethod] = newMap()
   /// A function or a non-generic record of another package of the build or of the bundled standard library, by symbol
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
@@ -5018,6 +5021,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))
         return
       }
+      match mapGet(c.env.ownerCallees, sym.id) {
+        case Some(gm) -> {
+          lowerOwnerInstanceCall(c, e, gm, args)
+          return
+        }
+        case None -> ()
+      }
       val neverReturns = isNever(e.ty)
       val known = match mapGet(c.env.callees, sym.id) {
         case Some(cl) -> Some(value = cl)
@@ -5158,6 +5168,60 @@ func lowerGenericMethodCall(
     MCallvirtGeneric(
       baseClassName = gm.className + "`" + toString(gm.arity),
       typeArgs = targs,
+      methodName = gm.name,
+      paramTypes = gm.params,
+      retType = gm.ret
+    )
+  )
+}
+
+/// A call of an owner instance (D1425): the arguments in order, each of the instance's own parameter type (the caller is itself a member of
+/// the same generic type, or another owner instance, so its `!i` are the class's), then a `call` of the static method through the open
+/// instantiation of its generic class.
+func lowerOwnerInstanceCall(c: in LCtx, e: in TExpr, gm: in TirGenericMethod, args: in List[TArg]): Unit {
+  if ownerArity(c.env) != gm.arity or gm.params.count != args.count {
+    fail(c, "a call of an owner instance from outside its generic type")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        lowerExprAhead(c, v, ai)
+        val want = gm.params[ai]
+        match msilTyOf(c.env, v.ty) {
+          case Some(mt) -> if not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
+            fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(want))
+            return
+          }
+          case None -> {
+            fail(c, "an argument of type " + showTy(c, v.ty))
+            return
+          }
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument of a call of an owner instance")
+        return
+      }
+    }
+    ai = ai + 1
+  }
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if not slotTyAgrees(c.env, gm.ret, rt) {
+      fail(c, "a call of an owner instance whose result type " + msilTypeKey(rt) + " is not " + msilTypeKey(gm.ret))
+      return
+    }
+    case None -> {
+      fail(c, "a call result of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  emit(
+    c,
+    MCallStaticGeneric(
+      baseClassName = closureHeadOf(gm.className, gm.arity),
+      typeArgs = ownerOpenArgs(gm.arity),
       methodName = gm.name,
       paramTypes = gm.params,
       retType = gm.ret
@@ -11046,6 +11110,93 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
     case Some(_) -> ""
     case None -> "a result of type " + showTyEnv(env, f.ret)
   }
+}
+
+/// The header of an owner instance (D1425): the instance of a free generic made at the parameters of the generic type `owner` (of `arity`
+/// parameters), as a static method of a class generic over them.  `Err` names what keeps it from being one.
+pub func tirOwnerInstanceSig(env: in TirLowerEnv, f: in TFnDecl, owner: in SymbolId, arity: in Int): Result[TirSig, String] {
+  if f.typeParams.count > 0 {
+    return Err(error = genericFnReason(f))
+  }
+  if f.isAsync or f.isGenerator or f.externTarget != "" {
+    return Err(error = "an owner instance that is async, a generator or an extern stub")
+  }
+  val savedOwners: List[Int] = newList()
+  for o in env.genericOwners {
+    savedOwners.add(o)
+  }
+  val savedArity: List[Int] = newList()
+  for a in env.genericArity {
+    savedArity.add(a)
+  }
+  env.genericOwners.clear()
+  env.genericArity.clear()
+  env.genericOwners.add(owner.id)
+  env.genericArity.add(arity)
+  var why = ""
+  val ps: List[MsilType] = newList()
+  for p in f.params {
+    match p.mode {
+      case TMIn -> ()
+      case _ -> if why == "" { why = "an out or inout parameter of an owner instance" }
+    }
+    match msilTyOf(env, p.local.ty) {
+      case Some(MVoid) -> if why == "" { why = "a Unit parameter" }
+      case Some(t) -> ps.add(t)
+      case None -> if why == "" { why = "a parameter of type " + showTyEnv(env, p.local.ty) }
+    }
+  }
+  val ret = match msilTyOf(env, f.ret) {
+    case Some(t) -> t
+    case None -> {
+      if why == "" {
+        why = "a result of type " + showTyEnv(env, f.ret)
+      }
+      MVoid
+    }
+  }
+  env.genericOwners.clear()
+  env.genericArity.clear()
+  for o in savedOwners {
+    env.genericOwners.add(o)
+  }
+  for a in savedArity {
+    env.genericArity.add(a)
+  }
+  if why != "" {
+    Err(error = why)
+  } else {
+    Ok(value = TirSig(params = ps, ret = ret))
+  }
+}
+
+/// The body of an owner instance (D1425): a static method of a class generic over the parameters of `owner`, lowered as a member of that type
+/// is, with `TParam(owner, i)` the class's `!i`.
+pub func lowerTirOwnerInstance(
+  env: in TirLowerEnv, fn: in TFnDecl, sig: in TirSig, owner: in SymbolId, arity: in Int
+): Result[TirBody, TirFallback] {
+  val savedOwners: List[Int] = newList()
+  for o in env.genericOwners {
+    savedOwners.add(o)
+  }
+  val savedArity: List[Int] = newList()
+  for a in env.genericArity {
+    savedArity.add(a)
+  }
+  env.genericOwners.clear()
+  env.genericArity.clear()
+  env.genericOwners.add(owner.id)
+  env.genericArity.add(arity)
+  val r = lowerTirFunctionInner(env, fn, sig, false, None)
+  env.genericOwners.clear()
+  env.genericArity.clear()
+  for o in savedOwners {
+    env.genericOwners.add(o)
+  }
+  for a in savedArity {
+    env.genericArity.add(a)
+  }
+  r
 }
 
 /// Lowers one function body.  `sig` is the signature the AST lowering gave the function: each parameter and the result of

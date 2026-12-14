@@ -755,9 +755,19 @@ func monoBundleCore(
       sites = newMap()
     )
   )
+  // An instance of a free generic made at the parameters of the generic type its caller belongs to (D1425) names that type.
+  val instances: List[InstanceInfo] = newList()
+  for info in c.instList {
+    match mapGet(c.ownerInstOf, info.inst.id) {
+      case Some(o) -> instances.add(
+        info.copy(ownerOf = Some(value = o), ownerArity = match mapGet(c.ownerInstArity, info.inst.id) { case Some(a) -> a; case None -> 0 })
+      )
+      case None -> instances.add(info)
+    }
+  }
   MonoResult(
     pkgs = res,
-    instances = c.instList,
+    instances = instances,
     diags = c.diags,
     unresolved = c.unresolved,
     tainted = c.tainted,
