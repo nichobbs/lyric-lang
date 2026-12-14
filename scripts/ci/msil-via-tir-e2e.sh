@@ -526,6 +526,8 @@ grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_insta
   echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
   exit 1
 }
+# `.toSlice()` of a bracket literal and `slice(start, end)` of a slice of classes or functions; the last call leaves the range (docs/70 phase 4c part 23, D1423).
+check_fixture slice_builtins "5 of 5" '8\n223\n18\nexit 134\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
 # `Tir.Mono` made is the MoveNext body of the AST copy of the generic that has its types, and the callers call that copy's kickoff (D1378).
 check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
