@@ -224,6 +224,9 @@ pub record TirLowerEnv {
   /// The owner instances (D1425), by instance symbol id: a free generic called inside a member of a generic type at that type's
   /// parameters is a static method of a generic class of the build, over the same parameters; `arity` is the class's.
   ownerCallees: Map[Int, TirGenericMethod] = newMap()
+  /// One element while a member with type parameters of its own and no generic owner (a method of an interface or an `impl`) is lowered:
+  /// those parameters are the erased `object` of the interface slot (D1426).  Empty otherwise.
+  erasedOwnParams: List[Bool] = newList()
   /// A function or a non-generic record of another package of the build or of the bundled standard library, by symbol
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
@@ -1438,6 +1441,8 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     // A type parameter of the generic type or `impl` the member being lowered belongs to is the CLR type parameter of the class.
     case TParam(owner, index) -> if index >= 0 and index < ownerArity(env) and env.genericOwners.contains(owner.id) {
       Some(value = MTypeVar(index = index))
+    } else if env.erasedOwnParams.count > 0 {
+      Some(value = MObject)
     } else {
       None
     }
@@ -5059,7 +5064,14 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
       if typeArgs.count > 0 {
-        fail(c, "a call of a generic method of an interface")
+        if ifaceArgs.count > 0 {
+          fail(c, "a call of a generic method of a generic interface")
+          return
+        }
+        match mapGet(c.env.callees, method.id) {
+          case Some(cl) -> lowerErasedGenericCall(c, e, cl, args)
+          case None -> fail(c, "a call of a generic method of an interface the code generator does not know: " + keyOfSym(c, method))
+        }
         return
       }
       if ifaceArgs.count > 0 {
@@ -5173,6 +5185,69 @@ func lowerGenericMethodCall(
       retType = gm.ret
     )
   )
+}
+
+/// A call of a method of an interface that has type parameters of its own (D1426): the slot erases them to `object`, so a value-typed
+/// argument is boxed, a reference one passed as it is, and the result is narrowed (`unbox.any` or `castclass`) to the type the call
+/// has at the type arguments.  The receiver is the first argument.
+func lowerErasedGenericCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
+  if not cl.isInstance or cl.params.count + 1 != args.count {
+    fail(c, "a call of a generic interface method with defaulted or omitted arguments")
+    return
+  }
+  var ai = 0
+  for a in args {
+    match a {
+      case TArgIn(v) -> {
+        match v.ty {
+          case TPrim(TPUnit) -> {
+            fail(c, "a Unit argument of a generic interface method")
+            return
+          }
+          case _ -> ()
+        }
+        lowerExprAhead(c, v, ai)
+        if ai >= 1 {
+          val slot = cl.params[ai - 1]
+          match msilTyOf(c.env, v.ty) {
+            case Some(mt) -> if slot == MObject {
+              emitBoxForErased(c, mt)
+            } else if not (slotTyAgrees(c.env, slot, mt) or erasedParamTakes(slot, mt)) {
+              fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(slot))
+              return
+            }
+            case None -> {
+              fail(c, "an argument of type " + showTy(c, v.ty))
+              return
+            }
+          }
+        }
+      }
+      case _ -> {
+        fail(c, "an out or inout argument of a generic interface method")
+        return
+      }
+    }
+    ai = ai + 1
+  }
+  var narrow: Option[MsilType] = None
+  match msilTyOf(c.env, e.ty) {
+    case Some(rt) -> if cl.ret == MObject and rt != MObject {
+      narrow = Some(value = rt)
+    } else if not slotTyAgrees(c.env, cl.ret, rt) {
+      fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
+      return
+    }
+    case None -> {
+      fail(c, "a call result of type " + showTy(c, e.ty))
+      return
+    }
+  }
+  emit(c, MCallvirt(methodToken = cl.token))
+  match narrow {
+    case Some(rt) -> emitUnboxFromErased(c, rt)
+    case None -> ()
+  }
 }
 
 /// A call of an owner instance (D1425): the arguments in order, each of the instance's own parameter type (the caller is itself a member of
@@ -11283,9 +11358,30 @@ func lowerTirFunctionInner(
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
   }
-  if fn.typeParams.count > 0 and env.genericOwners.count == 0 {
+  // A method of an interface or an `impl` with type parameters of its own and no generic owner has them erased to `object`, as the
+  // interface slot has (D1426).
+  val erasedOwn = fn.typeParams.count > 0 and env.genericOwners.count == 0 and isMethod and fn.ownerParamCount == 0
+  if fn.typeParams.count > 0 and env.genericOwners.count == 0 and not erasedOwn {
     return Err(error = TirFallback(sym = fn.sym, reason = genericFnReason(fn)))
   }
+  if erasedOwn {
+    env.erasedOwnParams.clear()
+    env.erasedOwnParams.add(true)
+    val r = lowerTirFunctionBody(env, fn, sig, isMethod, plock, body)
+    env.erasedOwnParams.clear()
+    return r
+  }
+  lowerTirFunctionBody(env, fn, sig, isMethod, plock, body)
+}
+
+func lowerTirFunctionBody(
+  env: in TirLowerEnv,
+  fn: in TFnDecl,
+  sig: in TirSig,
+  isMethod: in Bool,
+  plock: in Option[ProtLock],
+  body: in TExpr,
+): Result[TirBody, TirFallback] {
   if fn.isGenerator {
     return Err(error = TirFallback(sym = fn.sym, reason = "an async generator"))
   }

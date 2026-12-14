@@ -38793,9 +38793,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         match en.kind {
           case TSkInterfaceMethod -> match mapGet(unit.names, en.sym.id) {
             case Some(key) -> match TirLower.tirMethodKey(key) {
-              case Some(mn) -> if mn.pkg == pkgName and ifaceMethodArity(en, mn.arity) >= 1 and en.typeParamCount == 0 {
+              case Some(mn) -> if mn.pkg == pkgName and ifaceMethodArity(en, mn.arity) >= 1 {
                 match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
-                  case Some(ie) -> if not ie.isRecord {
+                  case Some(ie) -> if not ie.isRecord and (en.typeParamCount == 0 or ie.typeParamCount == 0) {
                     val nParams = ifaceMethodArity(en, mn.arity)
                     val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(nParams - 1)
                     val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }

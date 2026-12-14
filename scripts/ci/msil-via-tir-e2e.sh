@@ -191,7 +191,10 @@ check_fixture await_list_literal "5 of 5" '6\n2\n6\nexit 0\n'
 check_fallbacks value_generic_arrays '6\n11\n1\n42\nexit 0\n' 'no TIR body'
 # A free generic called inside a member of a generic type at the type's own parameters (`Box[T].echo` calling `ident[T]`) is an owner instance: a static
 # method of a generic class over the same parameters, called through the open instantiation (docs/70 phase 4c part 24, D1425).
-check_fixture owner_instances "9 of 9" '41\n7\nhi\n2\nhi\nx\nexit 0\n'
+check_fallbacks owner_instances '41\n7\nhi\n2\nhi\nx\nexit 0\n' 'no TIR body'
+# A method of an interface with type parameters of its own: the slot erases them to `object`, the call boxes a value-typed argument and narrows the result, and the
+# `impl` member is lowered with its parameters as `object` (docs/70 phase 4c part 24, D1426).
+check_fixture iface_generic_methods "8 of 8" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
 # Compound assignment to an element of a `Map` (`m[k] += v`) lowers from TIR (docs/70 phase 4c part 19, D1403).
 check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
 # Compound assignment to a range-refined variable or field: the result is range-checked before the store (docs/70 phase 4c part 22, #10049); the last call leaves the range.
