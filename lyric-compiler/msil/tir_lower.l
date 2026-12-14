@@ -3675,9 +3675,9 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
               emit(c, MListOp(op = LoGetCount, elemTy = el))
               emit(c, MListOp(op = LoGetRange, elemTy = el))
             } else {
-              fail(c, "the builtin array.toSlice")
+              fail(c, "the builtin array.toSlice into " + showTy(c, resTy))
             }
-            case None -> fail(c, "the builtin array.toSlice")
+            case None -> fail(c, "the builtin array.toSlice into " + showTy(c, resTy))
           }
         }
         return
@@ -7337,11 +7337,21 @@ func lowerElemCompound(
     }
     case _ -> ()
   }
-  match idx.ty {
-    case TPrim(TPInt) -> ()
-    case _ -> {
-      fail(c, "a list index that is not an Int")
-      return
+  // An array index may be a `Byte` or a `Long` (checked at its own width, then narrowed); a list index is an `Int`.
+  val wideIdx = match arrayLen {
+    case Some(_) -> match arrayIndexWide(idx.ty) {
+      case Some(w) -> w
+      case None -> {
+        fail(c, "a list index that is not an Int")
+        return
+      }
+    }
+    case None -> match idx.ty {
+      case TPrim(TPInt) -> false
+      case _ -> {
+        fail(c, "a list index that is not an Int")
+        return
+      }
     }
   }
   val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
@@ -7362,7 +7372,7 @@ func lowerElemCompound(
   emit(c, MStloc(slot = r))
   lowerExpr(c, idx)
   match arrayLen {
-    case Some(n) -> emitArrayIndexCheck(c, n)
+    case Some(n) -> emitArrayIndexCheckAs(c, n, wideIdx)
     case None -> ()
   }
   emit(c, MStloc(slot = i))
