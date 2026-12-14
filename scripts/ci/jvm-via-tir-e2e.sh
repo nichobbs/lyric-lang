@@ -667,7 +667,7 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/ti_census.txt"; then
   exit 1
 fi
 # A method call on a union receiver (`invokeinterface` on the union's base) and a protected type over a type and a value parameter (D1339).
-check_fixture unionrecv "3 of 3" 'doubled=18\nsize=5\n'
+check_fixture unionrecv "4 of 4" 'doubled=18\nsize=5\n'
 check_fixture spawncell "2 of 2" 'spawned=8\n'
 check_fixture genericfield "5 of 5" 'v=6\ns=set\n'
 check_fixture nullablestring "2 of 2" 'p=null q=x prev=null\n'
@@ -712,6 +712,8 @@ check_fixture protectedimpl "7 of 7" '2\n2\nbug\n2\nbug\n5\n5\n2\n'
 check_fixture externimplgeneric "4 of 4" 'ran\nran\n2\n'
 check_spec_only exposedmethods "5 of 5" '7\npt\n'
 check_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
+# The default methods of a non-generic interface (D1419): instance methods of the JVM interface, lowered from the typed IR; an impl inherits or overrides one.
+check_fixture ifacedefault "12 of 12" 'sq:16/48\ncustom rect/30\nsq:4\n'
 # Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
