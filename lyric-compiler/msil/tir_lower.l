@@ -969,6 +969,9 @@ record LCtx {
   lam: LamState
   /// The name of each `var` of the function by local id: the subject of a range check at an assignment to it.
   localNames: Map[Int, String] = newMap()
+  /// The `out` or `inout` parameters (by local id) the signature holds as `object&` (an interface method's `Self`, #7783): the class the body
+  /// narrows each load through the pointer to.
+  erasedByref: Map[Int, MsilType] = newMap()
 }
 
 /// What lowering lambdas needs beyond the function's own tables.  `next` and `records` are shared by a function and the
@@ -2698,40 +2701,38 @@ func withoutRefinement(t: in Ty): Ty {
   }
 }
 
-/// `a op b` of a record with a derived operator (`@derive(Add, Sub)`: a homogeneous numeric record, language reference section on derives): a
-/// new record whose every field is the operator applied to the fields of the two operands, in declaration order, as the JVM lowering does.
-/// False, with nothing emitted, when the operands are not such a record.
-func lowerDerivedRecordArith(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp): Bool {
-  val sym = match vals[0].ty {
-    case TNamed(sym, args) -> if args.count == 0 and tyEq(vals[0].ty, vals[1].ty) {
-      sym
-    } else {
-      return false
-    }
-    case _ -> return false
-  }
-  val r = match mapGet(c.env.records, sym.id) { case Some(r) -> r; case None -> return false }
-  val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(t) -> t; case None -> return false }
+/// The layout and field kinds of the record type `t` a derived operator (`@derive(Add, Sub)`: a homogeneous numeric record, language reference
+/// section on derives) applies to, or `None` when `t` is not such a record.
+func derivedRecordLayout(c: in LCtx, t: in Ty): Option[(TirRecord, List[TPrimKind])] {
+  val sym = match t { case TNamed(sym, args) -> if args.count == 0 { sym } else { return None }; case _ -> return None }
+  val r = match mapGet(c.env.records, sym.id) { case Some(r) -> r; case None -> return None }
+  val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(x) -> x; case None -> return None }
   if tys.count != r.fields.count or tys.count == 0 {
-    return false
+    return None
   }
   val kinds: List[TPrimKind] = newList()
-  for t in tys {
-    match t {
+  for ft in tys {
+    match ft {
       case TPrim(TPInt) -> kinds.add(TPInt)
       case TPrim(TPLong) -> kinds.add(TPLong)
       case TPrim(TPDouble) -> kinds.add(TPDouble)
       case TPrim(TPFloat) -> kinds.add(TPFloat)
-      case _ -> return false
+      case _ -> return None
     }
   }
+  Some(value = (r, kinds))
+}
+
+/// The two records on the stack (the left one below) combined field by field with `op`, left on the stack as a new record, as the JVM
+/// lowering does.
+func emitDerivedRecordArith(c: in LCtx, layout: in (TirRecord, List[TPrimKind]), op: in IntrinsicOp): Unit {
+  val r = layout[0]
+  val kinds = layout[1]
   val recTy = MClass(className = r.className)
   val a = newLocal(c, recTy)
   val b = newLocal(c, recTy)
-  lowerExpr(c, vals[0])
-  emit(c, MStloc(slot = a))
-  lowerExpr(c, vals[1])
   emit(c, MStloc(slot = b))
+  emit(c, MStloc(slot = a))
   var i = 0
   while i < r.fields.count {
     emit(c, MLdloc(slot = a))
@@ -2742,6 +2743,17 @@ func lowerDerivedRecordArith(c: in LCtx, vals: in List[TExpr], op: in IntrinsicO
     i = i + 1
   }
   emit(c, MNewobj(ctorToken = r.ctor))
+}
+
+/// `a op b` of a record with a derived operator.  False, with nothing emitted, when the operands are not such a record.
+func lowerDerivedRecordArith(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp): Bool {
+  if not tyEq(vals[0].ty, vals[1].ty) {
+    return false
+  }
+  val layout = match derivedRecordLayout(c, vals[0].ty) { case Some(l) -> l; case None -> return false }
+  lowerExpr(c, vals[0])
+  lowerExprAhead(c, vals[1], 1)
+  emitDerivedRecordArith(c, layout, op)
   true
 }
 
@@ -6621,7 +6633,13 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
     case Some(p) -> {
       emit(c, MLdarg(slot = p))
       match byrefInner(c, id) {
-        case Some(inner) -> emit(c, MLdind(ty = inner))
+        case Some(inner) -> {
+          emit(c, MLdind(ty = inner))
+          match mapGet(c.erasedByref, id.id) {
+            case Some(real) -> emitUnboxFromErased(c, real)
+            case None -> ()
+          }
+        }
         case None -> ()
       }
     }
@@ -7658,6 +7676,21 @@ func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, v
           storeLocal(c, id)
         }
         case _ -> {
+          match derivedRecordLayout(c, place.ty) {
+            case Some(layout) -> {
+              requireSameTy(c, value.ty, place.ty, "a compound assignment")
+              loadLocal(c, id)
+              lowerExprAhead(c, value, 1)
+              emitDerivedRecordArith(
+                c,
+                layout,
+                match op { case AkAdd -> IoAdd; case AkSub -> IoSub; case AkMul -> IoMul; case AkDiv -> IoDiv; case _ -> IoMod }
+              )
+              storeLocal(c, id)
+              return
+            }
+            case None -> ()
+          }
           val dist = distinctOfTy(c, place.ty)
           val k = match dist {
             case Some(d) -> match distinctPrimKind(d) {
@@ -11016,6 +11049,13 @@ func lowerTirFunctionInner(
       emit(c, MStloc(slot = ix))
       c.localIx.add(p.local.id.id, ix)
       c.slotTys.add(p.local.id.id, mt)
+      pi = pi + 1
+      continue
+    } else if byref and sig.params[if isMethod { pi - 1 } else { pi }] == MByRef(inner = MObject) and erasedByrefTemp(mt, MObject) {
+      // The interface slot erases `Self` to `object&`: the parameter is the pointer as declared, and each load through it narrows to the class.
+      c.erasedByref.add(p.local.id.id, mt)
+      c.params.add(p.local.id.id, pi)
+      c.slotTys.add(p.local.id.id, MByRef(inner = MObject))
       pi = pi + 1
       continue
     } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
