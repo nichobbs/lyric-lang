@@ -2994,6 +2994,37 @@ func implBridgeFromSlotJvm(
   )
 }
 
+/// The type and the value a per-value class names (`Ring__V3`: `Ring` over 3); the value is -1 for any other name and for a class over
+/// more than one value, which the AST lowering keeps.
+record PerValueClass {
+  base: String
+  value: Int
+}
+
+func perValueClass(owner: in String): PerValueClass {
+  val none = PerValueClass(base = owner, value = -1)
+  match owner.indexOf("__V") {
+    case None -> none
+    case Some(cut) -> {
+      val digits = owner.substring(cut + 3, owner.length - cut - 3)
+      if cut == 0 or digits.length == 0 or contains(digits, "__V") {
+        return none
+      }
+      var i = 0
+      var n = 0
+      while i < digits.length {
+        val ch = digits[i]
+        if ch < '0' or ch > '9' {
+          return none
+        }
+        n = n * 10 + (ch.toInt() - '0'.toInt())
+        i = i + 1
+      }
+      PerValueClass(base = owner.substring(0, cut), value = n)
+    }
+  }
+}
+
 /// The member `name` of the protected type `owner` lowered from the typed IR, tried before the AST lowering (docs/70 phase 4b part 21,
 /// D1125): the descriptor is the AST lowering's, derived without the body (`lowerProtectedMethod`'s own derivation), and the member
 /// holds the instance monitor (`ACC_SYNCHRONIZED`, #7363) as the AST path's does.  None when the AST lowering is to run.
@@ -3010,7 +3041,11 @@ func tirFirstProtectedMember(
 ): Option[LFunc] {
   // A protected type over a value is a class per value (`Ring__V3`), whose members the AST lowering emits; the typed IR has the one generic
   // member (`Ring.push`), which the calls of a class per value are linked to (`TirLower`, D1262).
-  if tir.count == 0 or contains(owner, "__V") {
+  if tir.count == 0 {
+    return None
+  }
+  val perValue = perValueClass(owner)
+  if perValue.value < 0 and contains(owner, "__V") {
     return None
   }
   val retTy = match retOpt {
@@ -3019,7 +3054,12 @@ func tirFirstProtectedMember(
   }
   val realParams = stripLeadingSelfParam(params)
   val paramTypes = holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
-  match TirLower.tirTryProtectedMember(tir[0], env, owner, name, paramTypes, retTy) {
+  val lowered = if perValue.value >= 0 {
+    TirLower.tirTryProtectedMemberAt(tir[0], env, perValue.base, name, paramTypes, retTy, perValue.value)
+  } else {
+    TirLower.tirTryProtectedMember(tir[0], env, owner, name, paramTypes, retTy)
+  }
+  match lowered {
     case Some(f) -> Some(
       value = LFunc(
         flags = 0x0021,

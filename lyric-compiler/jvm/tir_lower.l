@@ -186,6 +186,9 @@ pub record TirLowerEnv {
   /// same count.  The registry keeps one signature per name and one per `name@<count>`, so an overload is linked by its count unless
   /// another has the same.
   overloadedFns: Map[String, Bool] = newMap()
+  /// The value of the one value parameter of the protected type whose per-value class (`Ring__V3`) is being lowered: a read of the
+  /// parameter (`XValueParam`) is this constant, and the type's one generic member serves every class (D1420).  Empty elsewhere.
+  valueBinding: List[Int] = newList()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -11893,6 +11896,15 @@ func endIfNever(c: in LCtx, e: in TExpr): Unit {
   }
 }
 
+/// A read of a value parameter inside a member lowered for a per-value class: the class's value as a literal of the parameter's type.
+func lowerValueParam(c: in LCtx, e: in TExpr): Unit {
+  if c.env.valueBinding.count != 1 {
+    fail(c, "a value parameter outside a class of its value")
+    return
+  }
+  lowerExpr(c, TExpr(id = e.id, ty = e.ty, span = e.span, kind = XLit(lit = TLInt(value = c.env.valueBinding[0].toLong()))))
+}
+
 /// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
@@ -11900,6 +11912,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   }
   match e.kind {
     case XLit(lit) -> lowerLit(c, e, lit)
+    case XValueParam(_, _) -> lowerValueParam(c, e)
     case XLocal(l) -> {
       if c.unitLocals.containsKey(l.id) {
         return
@@ -12862,6 +12875,22 @@ pub func tirTryProtectedMember(
     }
   }
   tryMethodWith(unit, env, owner, declName, declName, astParams, astRet, false, Some(value = notify))
+}
+
+/// As `tirTryProtectedMember`, for the member of the per-value class of the protected type `owner` over the value `value` (`Ring__V3`): the
+/// one generic member is lowered with the value parameter read as `value` (D1420).
+pub func tirTryProtectedMemberAt(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+  value: in Int,
+): Option[LFunc] {
+  val bound: List[Int] = newList()
+  bound.add(value)
+  tirTryProtectedMember(unit, env.copy(valueBinding = bound), owner, declName, astParams, astRet)
 }
 
 func tryMethodWith(
