@@ -186,8 +186,9 @@ pub record TirLowerEnv {
   /// same count.  The registry keeps one signature per name and one per `name@<count>`, so an overload is linked by its count unless
   /// another has the same.
   overloadedFns: Map[String, Bool] = newMap()
-  /// The value of the one value parameter of the protected type whose per-value class (`Ring__V3`) is being lowered: a read of the
-  /// parameter (`XValueParam`) is this constant, and the type's one generic member serves every class (D1420).  Empty elsewhere.
+  /// For the members of a protected type's per-value class (`Ring__V3`): the value of its one value parameter and that parameter's position
+  /// among the type's parameters.  A read of the parameter (`XValueParam`) is this constant, the type applied to its own parameter (`Ring[N]`)
+  /// is the class, and the type's one generic member serves every class (D1420).  Empty elsewhere.
   valueBinding: List[Int] = newList()
 }
 
@@ -1782,8 +1783,10 @@ func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Opt
   if args.count == 0 or isDeclaredRecord(env, sym) {
     return None
   }
-  // The one value argument names the class; a type argument beside it (`Slots[String, 2]`) is erased in the class's members.
+  // The one value argument names the class; a type argument beside it (`Slots[String, 2]`) is erased in the class's members.  Inside a
+  // per-value class the type's own value parameter (`Ring[N]`) is that class's value.
   var len: Option[Int] = None
+  var ai = 0
   for a in args {
     match a {
       case TLen(n) -> {
@@ -1792,8 +1795,15 @@ func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Opt
         }
         len = Some(value = n)
       }
+      case TParam(_, _) -> if env.valueBinding.count == 2 and env.valueBinding[1] == ai {
+        if isSome(len) {
+          return None
+        }
+        len = Some(value = env.valueBinding[0])
+      }
       case _ -> ()
     }
+    ai = ai + 1
   }
   match len {
     case Some(n) -> match recordClassOf(env, sym) {
@@ -12908,7 +12918,30 @@ pub func tirTryProtectedMemberAt(
 ): Option[LFunc] {
   val bound: List[Int] = newList()
   bound.add(value)
+  bound.add(valueParamPosition(unit, env, owner))
   tirTryProtectedMember(unit, env.copy(valueBinding = bound), owner, declName, astParams, astRet)
+}
+
+/// The position of the value parameter among the parameters of the generic protected type `owner` (the first value parameter of its members).
+func valueParamPosition(unit: in TirUnitInput, env: in TirLowerEnv, owner: in String): Int {
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirMethodKey(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and not n.isImpl {
+          var i = 0
+          while i < f.typeParams.count and i < f.ownerParamCount {
+            if isSome(f.typeParams[i].valueTy) {
+              return i
+            }
+            i = i + 1
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  0
 }
 
 func tryMethodWith(
