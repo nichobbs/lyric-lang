@@ -193,6 +193,8 @@ check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
 check_fallbacks refined_compound '3\n2\n10\n0.75\n3\nexit 134\n' 'no TIR body'
 # Range patterns on Double and Float (a NaN matches none), a float constant pattern, List.toList and List.remove lower from TIR (docs/70 phase 4c part 22, #10047).
 check_fixture float_patterns_lists "5 of 5" '1\n1\n0\n0\n1\ntrue\nfalse\n44\nexit 0\n'
+# A Long index at an inout array element, a Byte module value and Int.toInt lower from TIR (docs/70 phase 4c part 22, #10047).
+check_fixture index_widths "2 of 2" '4\n7\n42\nexit 0\n'
 # Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
 check_fallbacks generic_unsigned 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n' 'no TIR body'
 # A record `.copy` in a generic function and in a generic record: the shapes M0005/M0006 refused on the AST path (docs/70 phase 4c part 19, D1311).
