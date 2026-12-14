@@ -95,6 +95,27 @@ check_spec_only() {
   echo "$name: built from TIR, output as specified"
 }
 
+# check_tir_output <name> <expected census line> <expected output (printf format)>
+# For a program whose AST build runs but whose output is wrong or fails verification (a defect of the AST lowering that is being deleted): only the
+# via-TIR build is run, lowers every function, and prints what the program is specified to print.
+check_tir_output() {
+  local name="$1" census="$2" expected="$3"
+  local src="scripts/ci/jvm-via-tir/$name.l"
+  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
+  cat "$work/$name.census.txt"
+  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built from TIR, output as specified"
+}
+
 # check_fallbacks <name> <expected output (printf format)> <fallback reason fragment>...
 # Like check_fixture for a program with functions that must stay on the AST path: the output is the AST path's and the
 # census names each fragment as the reason of a fallback.
@@ -265,7 +286,9 @@ check_fixture monadaccessors "5 of 5" 'ok 3\nerr negative\nerr negative\n7\n'
 # `for` over a host class with no or several type parameters, or a raw one (D1303).
 check_fixture externiter "3 of 3" 'xyz\na/b/c/\n'
 # A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
-check_fixture externbytes "5 of 5" '5\n'
+check_fixture externbytes "6 of 6" '5\n'
+# A `byte[]` parameter read element by element (D1423): the AST lowering's own body fails verification on `b[off]`, so only the typed IR's output is checked.
+check_tir_output externbytesread "6 of 6" '15\n'
 # `impl` members of host interfaces that return an array (D1422): the slice is converted to the host's `byte[]` or `T[]` on every way out.
 check_fixture externarrays "7 of 7" '3:3\n1\n0\n'
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
