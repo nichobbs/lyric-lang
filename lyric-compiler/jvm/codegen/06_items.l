@@ -10815,12 +10815,15 @@ pub func codegenPackageWithSigsSeeded(
           importsStdString,
           aliasTargets,
           unsafeFieldLockNames,
-          localTypeNames
+          localTypeNames,
+          tir,
+          [tirEnv]
         )
         val mergedMethods: List[LFunc] = newList()
         for fn in baseRec.methods.toArray() {
           mergedMethods.add(fn)
         }
+        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
         for fn in implFuncs.toArray() {
           mergedMethods.add(fn)
         }
