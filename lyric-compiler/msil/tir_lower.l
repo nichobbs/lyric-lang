@@ -969,6 +969,9 @@ record LCtx {
   lam: LamState
   /// The name of each `var` of the function by local id: the subject of a range check at an assignment to it.
   localNames: Map[Int, String] = newMap()
+  /// The `out` or `inout` parameters (by local id) the signature holds as `object&` (an interface method's `Self`, #7783): the class the body
+  /// narrows each load through the pointer to.
+  erasedByref: Map[Int, MsilType] = newMap()
 }
 
 /// What lowering lambdas needs beyond the function's own tables.  `next` and `records` are shared by a function and the
@@ -2698,6 +2701,68 @@ func withoutRefinement(t: in Ty): Ty {
   }
 }
 
+/// A record a derived operator applies to and the kind of each of its fields.
+record DerivedLayout {
+  rec: TirRecord
+  kinds: List[TPrimKind]
+}
+
+/// The layout and field kinds of the record type `t` a derived operator (`@derive(Add, Sub)`: a homogeneous numeric record, language reference
+/// section on derives) applies to, or `None` when `t` is not such a record.
+func derivedRecordLayout(c: in LCtx, t: in Ty): Option[DerivedLayout] {
+  val sym = match t { case TNamed(sym, args) -> if args.count == 0 { sym } else { return None }; case _ -> return None }
+  val r = match mapGet(c.env.records, sym.id) { case Some(r) -> r; case None -> return None }
+  val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(x) -> x; case None -> return None }
+  if tys.count != r.fields.count or tys.count == 0 {
+    return None
+  }
+  val kinds: List[TPrimKind] = newList()
+  for ft in tys {
+    match ft {
+      case TPrim(TPInt) -> kinds.add(TPInt)
+      case TPrim(TPLong) -> kinds.add(TPLong)
+      case TPrim(TPDouble) -> kinds.add(TPDouble)
+      case TPrim(TPFloat) -> kinds.add(TPFloat)
+      case _ -> return None
+    }
+  }
+  Some(value = DerivedLayout(rec = r, kinds = kinds))
+}
+
+/// The two records on the stack (the left one below) combined field by field with `op`, left on the stack as a new record, as the JVM
+/// lowering does.
+func emitDerivedRecordArith(c: in LCtx, layout: in DerivedLayout, op: in IntrinsicOp): Unit {
+  val r = layout.rec
+  val kinds = layout.kinds
+  val recTy = MClass(className = r.className)
+  val a = newLocal(c, recTy)
+  val b = newLocal(c, recTy)
+  emit(c, MStloc(slot = b))
+  emit(c, MStloc(slot = a))
+  var i = 0
+  while i < r.fields.count {
+    emit(c, MLdloc(slot = a))
+    emit(c, MLdfld(fieldToken = r.fields[i].token))
+    emit(c, MLdloc(slot = b))
+    emit(c, MLdfld(fieldToken = r.fields[i].token))
+    lowerArith(c, kinds[i], op)
+    i = i + 1
+  }
+  emit(c, MNewobj(ctorToken = r.ctor))
+}
+
+/// `a op b` of a record with a derived operator.  False, with nothing emitted, when the operands are not such a record.
+func lowerDerivedRecordArith(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp): Bool {
+  if not tyEq(vals[0].ty, vals[1].ty) {
+    return false
+  }
+  val layout = match derivedRecordLayout(c, vals[0].ty) { case Some(l) -> l; case None -> return false }
+  lowerExpr(c, vals[0])
+  lowerExprAhead(c, vals[1], 1)
+  emitDerivedRecordArith(c, layout, op)
+  true
+}
+
 func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   val vals: List[TExpr] = newList()
   for v in vals0 {
@@ -2728,6 +2793,9 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       return
     }
     case None -> ()
+  }
+  if not compare and lowerDerivedRecordArith(c, vals, op) {
+    return
   }
   val isEnum = match vals[0].ty { case TNamed(sym, _) -> isEnumSym(c.env, sym.id); case _ -> false }
   if isEnum and tyEq(vals[0].ty, vals[1].ty) {
@@ -4169,6 +4237,25 @@ record ElemWriteBack {
   idxSlot: Int
   tmpSlot: Int
   el: MsilType
+  /// 0: an element of a list or array (`recvSlot`, `idxSlot`); 1: a local that is not captured, the temporary narrowed to `el` and stored back
+  /// (the erased `object&` parameter of an interface method that takes `Self`).
+  kind: Int = 0
+  local: Option[LocalId] = None
+}
+
+/// Whether a value of `t` is passed where an erased `object&` parameter is declared through a temporary of the parameter's type, which is
+/// narrowed back to `t` and stored into the caller's place after the call (the AST lowering's `inout Self` handling, #7783).
+func erasedByrefTemp(inner: in MsilType, param: in MsilType): Bool {
+  param == MObject and
+    match inner {
+      case MClass(_) -> true
+      case MString -> true
+      case MGenericInst(_, _, _) -> true
+      case MGenericInstByName(_, _) -> true
+      case MConcreteList(_) -> true
+      case MConcreteMap(_, _) -> true
+      case _ -> false
+    }
 }
 
 func lowerByrefArg(
@@ -4189,9 +4276,35 @@ func lowerByrefArg(
           return
         }
       }
+      // An erased `inout Self` parameter of the caller is an `object&`, which a callee that takes the class by reference does not accept
+      // (managed pointers are invariant): the callee gets a temporary of the class, narrowed from the pointer and stored back after the call.
+      if isSome(mapGet(c.erasedByref, id.id)) and (ai < skip or inner == cl.params[ai - skip]) {
+        val tmp = newLocal(c, inner)
+        if not isOut {
+          loadLocal(c, id)
+          emit(c, MStloc(slot = tmp))
+        }
+        emit(c, MLdloca(slot = tmp))
+        wbs.add(ElemWriteBack(recvSlot = 0, idxSlot = 0, tmpSlot = tmp, el = inner, kind = 1, local = Some(value = id)))
+        return
+      }
       // `cl.params` holds the pointee types: the AST lowering registers a by-reference parameter without its `MByRef`.
       if ai >= skip and inner != cl.params[ai - skip] {
-        fail(c, "an argument whose type is not the parameter's")
+        // A captured local lives in a heap cell the closure writes during the call, which a temporary would not see: it stays on the AST path.
+        if erasedByrefTemp(inner, cl.params[ai - skip]) and not isSome(mapGet(c.lam.cells, id.id)) {
+          val tmp = newLocal(c, MObject)
+          if not isOut {
+            loadLocal(c, id)
+            emit(c, MStloc(slot = tmp))
+          }
+          emit(c, MLdloca(slot = tmp))
+          wbs.add(ElemWriteBack(recvSlot = 0, idxSlot = 0, tmpSlot = tmp, el = inner, kind = 1, local = Some(value = id)))
+          return
+        }
+        fail(
+          c,
+          "an argument whose type " + msilTypeKey(inner) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip])
+        )
         return
       }
       match mapGet(c.params, id.id) {
@@ -4230,7 +4343,11 @@ func lowerByrefArg(
         }
       }
       if ai >= skip and fld.ty != cl.params[ai - skip] {
-        fail(c, "an argument whose type is not the parameter's")
+        // A field is not copied through a temporary: the callee may reach the same place another way, and the write-back would overwrite it.
+        fail(
+          c,
+          "an argument whose type " + msilTypeKey(fld.ty) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip])
+        )
         return
       }
       lowerExprAhead(c, recv, ai)
@@ -4515,10 +4632,19 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     emit(c, MLabel(id = skip))
   }
   for wb in wbs {
-    emit(c, MLdloc(slot = wb.recvSlot))
-    emit(c, MLdloc(slot = wb.idxSlot))
-    emit(c, MLdloc(slot = wb.tmpSlot))
-    emit(c, MListOp(op = LoSetItem, elemTy = wb.el))
+    if wb.kind == 1 {
+      emit(c, MLdloc(slot = wb.tmpSlot))
+      emitUnboxFromErased(c, wb.el)
+      match wb.local {
+        case Some(id) -> storeLocal(c, id)
+        case None -> ()
+      }
+    } else {
+      emit(c, MLdloc(slot = wb.recvSlot))
+      emit(c, MLdloc(slot = wb.idxSlot))
+      emit(c, MLdloc(slot = wb.tmpSlot))
+      emit(c, MListOp(op = LoSetItem, elemTy = wb.el))
+    }
   }
 }
 
@@ -6507,7 +6633,13 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
     case Some(p) -> {
       emit(c, MLdarg(slot = p))
       match byrefInner(c, id) {
-        case Some(inner) -> emit(c, MLdind(ty = inner))
+        case Some(inner) -> {
+          emit(c, MLdind(ty = inner))
+          match mapGet(c.erasedByref, id.id) {
+            case Some(real) -> emitUnboxFromErased(c, real)
+            case None -> ()
+          }
+        }
         case None -> ()
       }
     }
@@ -7544,6 +7676,21 @@ func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, v
           storeLocal(c, id)
         }
         case _ -> {
+          match derivedRecordLayout(c, place.ty) {
+            case Some(layout) -> {
+              requireSameTy(c, value.ty, place.ty, "a compound assignment")
+              loadLocal(c, id)
+              lowerExprAhead(c, value, 1)
+              emitDerivedRecordArith(
+                c,
+                layout,
+                match op { case AkAdd -> IoAdd; case AkSub -> IoSub; case AkMul -> IoMul; case AkDiv -> IoDiv; case _ -> IoMod }
+              )
+              storeLocal(c, id)
+              return
+            }
+            case None -> ()
+          }
           val dist = distinctOfTy(c, place.ty)
           val k = match dist {
             case Some(d) -> match distinctPrimKind(d) {
@@ -10918,6 +11065,13 @@ func lowerTirFunctionInner(
       emit(c, MStloc(slot = ix))
       c.localIx.add(p.local.id.id, ix)
       c.slotTys.add(p.local.id.id, mt)
+      pi = pi + 1
+      continue
+    } else if byref and sig.params[if isMethod { pi - 1 } else { pi }] == MByRef(inner = MObject) and erasedByrefTemp(mt, MObject) {
+      // The interface slot erases `Self` to `object&`: the parameter is the pointer as declared, and each load through it narrows to the class.
+      c.erasedByref.add(p.local.id.id, mt)
+      c.params.add(p.local.id.id, pi)
+      c.slotTys.add(p.local.id.id, MByRef(inner = MObject))
       pi = pi + 1
       continue
     } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
