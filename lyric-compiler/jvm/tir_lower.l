@@ -12864,7 +12864,15 @@ pub func tirTryProtectedMember(
   // A method the contract elaborator moved into the type from an `impl Iface for P` block is an `impl` member of the typed IR, built
   // with the type's invariants (D1408): it is lowered as the entry it became.
   tryMethodWith(
-    unit, env, owner, declName, declName, astParams, astRet, not hasOwnMember(unit, env, owner, declName), Some(value = notify)
+    unit,
+    env,
+    owner,
+    declName,
+    declName,
+    astParams,
+    astRet,
+    not hasOwnMember(unit, env, owner, declName),
+    Some(value = notify)
   )
 }
 
