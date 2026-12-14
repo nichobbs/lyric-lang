@@ -537,6 +537,8 @@ grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_d
 check_fixture slice_builtins "6 of 6" '8\n223\n18\n1115\nexit 134\n'
 # `val Only(n, hue) = t`, a constructor pattern of a union with one case (docs/70 phase 4c part 23, D1418).
 check_fixture let_ctor "3 of 3" '60\n50\nexit 0\n'
+# A field of a generic record passed as an `inout` argument (docs/70 phase 4c part 23, D1427).
+check_fixture generic_field_byref "3 of 3" '42\nhi!\nexit 0\n'
 # An `if` or `match` operand whose arm awaits as the first element of a tuple (docs/70 phase 4c part 23, D1424).
 check_fixture await_tuple_first "7 of 7" '1001\n6\n1002\n7\nexit 0\n'
 # An async generic called at a value type and at a reference type (`identity[Int]`, `identity[String]`, `firstOf[String]`): each instance
