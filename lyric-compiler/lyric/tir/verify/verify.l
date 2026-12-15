@@ -492,7 +492,19 @@ func checkCallee(c: in Ctx, e: in TExpr, callee: in Callee, args: in List[TArg])
       match lookupSym(c, method) {
         case Some(entry) -> match entry.sig {
           case Some(sg) -> {
-            if targs.count != sg.typeParamCount {
+            // A method described by its declaration (a default method with a body of a generic interface) counts the interface's
+            // parameters before its own, as a member of a generic type does; one described by its signature counts its own only.
+            val ownerFirst = sg.typeParamCount != targs.count and iargs.count + targs.count == sg.typeParamCount
+            val callTargs: List[Ty] = newList()
+            if ownerFirst {
+              for t in iargs {
+                callTargs.add(t)
+              }
+            }
+            for t in targs {
+              callTargs.add(t)
+            }
+            if callTargs.count != sg.typeParamCount {
               report(
                 c,
                 e.id,
@@ -502,7 +514,7 @@ func checkCallee(c: in Ctx, e: in TExpr, callee: in Callee, args: in List[TArg])
               return
             }
             val subs: List[Subst] = newList()
-            subs.add(Subst(owner = method, args = targs))
+            subs.add(Subst(owner = method, args = callTargs))
             subs.add(Subst(owner = iface, args = iargs))
             val selfTy: Option[Ty] = if args.count > 0 { Some(argTy(args[0])) } else { None }
             checkArgs(c, e.id, sg.params, args, subs, selfTy, e.ty, sg.ret)
