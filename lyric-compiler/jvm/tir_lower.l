@@ -2039,6 +2039,9 @@ record LCtx {
   assignSpan: Map[Int, Span] = newMap()
   /// In an async generator's body: the JVM type each `yield` boxes its operand from (the generator class's element type).
   genElem: Option[JvmType] = None
+  /// An `impl` member of a host interface that returns an array the Lyric value (a boxed `Object[]`) is not: the host's array type, which
+  /// every way out converts the result to (D1422).
+  retNarrow: Option[JvmType] = None
 }
 
 /// A region protected by a finalizer: `cur` is the label opening the current exception-table segment (a replay of the
@@ -2386,7 +2389,65 @@ func emitResult(c: in LCtx, has: in Bool, ty: in Ty): Unit {
       }
       emit(c, LAreturn)
     }
-    case None -> if has { emitReturn(c, c.retTy) } else { emit(c, LReturn) }
+    case None -> if has { emitMemberReturn(c, c.retTy) } else { emit(c, LReturn) }
+  }
+}
+
+/// The return of a member's value: converted to the host's array type first when the member returns one the Lyric value is not.
+func emitMemberReturn(c: in LCtx, t: in JvmType): Unit {
+  match c.retNarrow {
+    case Some(host) -> narrowArrayResult(c, host)
+    case None -> ()
+  }
+  emitReturn(c, t)
+}
+
+/// The `Object[]` of a Lyric slice on the stack as the host's array `host`: a `byte[]` unboxed element by element, a `T[]` copied into an
+/// array of `T` (`Arrays.copyOf` with the class of an empty one).
+func narrowArrayResult(c: in LCtx, host: in JvmType): Unit {
+  val owner = dottedToPath(c.env.pkg)
+  val objArr = JArray(elem = objectJvm())
+  match host {
+    case JArray(el) -> match el {
+      case JByte -> {
+        markHelper(c, "__lyricToByteArray")
+        emit(c, LInvokestatic(owner = owner, name = "__lyricToByteArray", params = [objArr], ret = host))
+      }
+      case JRef(cls) -> {
+        markHelper(c, "__lyricRefArray")
+        emit(c, LIconst(v = 0))
+        emit(c, LAnewarray(className = cls))
+        emit(c, LInvokestatic(owner = owner, name = "__lyricRefArray", params = [objArr, objArr], ret = objArr))
+        emit(c, LCheckcast(className = typeDescriptor(host)))
+      }
+      case _ -> fail(c, "a host array result of " + typeDescriptor(host))
+    }
+    case _ -> fail(c, "a host array result of " + typeDescriptor(host))
+  }
+}
+
+/// The host's array result type of a member when the Lyric value is converted to it on the way out.
+func narrowedRetOf(astRet: in Option[JvmType], retTy: in JvmType): Option[JvmType] {
+  match astRet {
+    case Some(a) -> if isNarrowableRet(a, retTy) { Some(value = a) } else { None }
+    case None -> None
+  }
+}
+
+/// Whether the host's result type `ast` is an array the Lyric value of the typed IR's `tir` (an `Object[]`) can be converted to.
+func isNarrowableRet(ast: in JvmType, tir: in JvmType): Bool {
+  if isNarrowerRefArray(ast, tir) {
+    return true
+  }
+  match ast {
+    case JArray(ae) -> match ae {
+      case JByte -> match tir {
+        case JArray(te) -> isObjectJvm(te)
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
   }
 }
 
@@ -12127,6 +12188,7 @@ pub func lowerTirFunctionWith(
     case Some(t) -> t
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTy(env, fn.ret)))
   }
+  val narrowTo = narrowedRetOf(astRet, retTy)
   val c = LCtx(
     env = env,
     fnSym = fn.sym,
@@ -12139,7 +12201,8 @@ pub func lowerTirFunctionWith(
     nextLabel = [0],
     failures = newList(),
     loops = newList(),
-    targets = newMap()
+    targets = newMap(),
+    retNarrow = narrowTo
   )
   val byRef = byRefLocalsOf(body)
   for p in fn.params {
@@ -12318,13 +12381,13 @@ pub func lowerTirFunctionWith(
   trimDeadTail(c)
   if not endsInJump(c) {
     if hasValue(body.ty) {
-      emitReturn(c, retTy)
+      emitMemberReturn(c, retTy)
     } else {
       emit(c, LReturn)
     }
   }
   val declaredRet = match astRet {
-    case Some(a) -> if isObjectJvm(a) and isClassJvm(retTy) { a } else { retTy }
+    case Some(a) -> if (isObjectJvm(a) and isClassJvm(retTy)) or isNarrowableRet(a, retTy) { a } else { retTy }
     case None -> retTy
   }
   Ok(
