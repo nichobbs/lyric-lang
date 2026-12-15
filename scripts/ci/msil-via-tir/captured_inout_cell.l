@@ -40,8 +40,23 @@ func calleeReplaces(): Int {
   read()
 }
 
+func setAcc(a: inout Acc, n: in Int): Unit {
+  a = Acc(n = n)
+}
+
+func mixed(): Int {
+  val x = Acc(n = 5)
+  var y = Acc(n = 7)
+  val read: () -> Int = { -> y.n }
+  setAcc(y, 3)
+  val afterTyped: Int = read()
+  x.put(y)
+  afterTyped * 100 + read()
+}
+
 func main(): Int {
   println(toString(closureWrites()))
   println(toString(calleeReplaces()))
+  println(toString(mixed()))
   0
 }

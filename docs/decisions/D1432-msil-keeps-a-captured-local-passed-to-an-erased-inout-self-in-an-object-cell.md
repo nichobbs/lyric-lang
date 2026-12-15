@@ -15,7 +15,9 @@ A captured local that a call passes as an `out` or `inout` argument to a paramet
 - The argument is the address of the cell's `v` field, an `object&`. The callee and the closure therefore see each other's writes while the call runs, and no write-back exists.
 - `loadLocal` narrows every read of such a cell with `emitUnboxFromErased`, as a read through an erased parameter does; a store needs no conversion.
 
-A captured local passed to a parameter that is not erased (a typed `T&`) keeps its typed cell and the address of its field, as before.
+The same local passed to a typed `T&` parameter of another call is copied into a temporary of the class that is stored back after the call, as the AST lowering's cell argument does (an `object&` is not a `Cell&`: managed pointers are invariant); `ilverify` found the mismatch in `closure_captured_var_byref_self_test`'s `captured record passed to both an erased inout Self and a typed inout`.
+
+A captured local that no call passes to an erased parameter keeps its typed cell and the address of its field, as before.
 
 ## Verification
 

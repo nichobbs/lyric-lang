@@ -4416,6 +4416,18 @@ func lowerByrefArg(
           case None -> ()
         }
       }
+      // The same local passed to a typed parameter of another call: its cell holds an `object`, so the callee gets a copy that is stored back
+      // after the call, as the AST lowering's cell argument does.
+      if ai >= skip and inner == cl.params[ai - skip] and c.lam.objCells.containsKey(id.id) and isSome(mapGet(c.lam.cells, id.id)) {
+        val tmp = newLocal(c, inner)
+        if not isOut {
+          loadLocal(c, id)
+          emit(c, MStloc(slot = tmp))
+        }
+        emit(c, MLdloca(slot = tmp))
+        wbs.add(ElemWriteBack(recvSlot = 0, idxSlot = 0, tmpSlot = tmp, el = inner, kind = 1, local = Some(value = id)))
+        return
+      }
       // `cl.params` holds the pointee types: the AST lowering registers a by-reference parameter without its `MByRef`.
       if ai >= skip and inner != cl.params[ai - skip] {
         // A captured local lives in a heap cell the closure writes during the call, which a temporary would not see: one passed to an erased
