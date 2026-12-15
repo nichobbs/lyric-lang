@@ -1426,6 +1426,9 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     requireSym(shared, NodeId(id = 0), v.sym, "module value " + v.name)
     verifyFn(shared, moduleValAsFn(v))
   }
+  for w in pkg.wires {
+    verifyWire(shared, w)
+  }
   val declared: Map[Int, Bool] = newMap()
   for f in pkg.funcs {
     declared.add(f.sym.id, true)
@@ -1434,6 +1437,49 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     verifyImpl(shared, im, declared)
   }
   shared.diags
+}
+
+/// A `wire` block: each member has a symbol of the package and an initialiser of its declared type (checked as the body of a
+/// function with no parameters, as a module value's is), a `@provided` member has none, a member's name is its own, and every
+/// exposed name is a member that is not `@provided` (D1443).
+func verifyWire(c: in Ctx, w: in TWireDecl): Unit {
+  val at = NodeId(id = 0)
+  requireSym(c, at, w.sym, "wire " + w.name)
+  val seen: Map[String, Bool] = newMap()
+  for m in w.members {
+    requireSym(c, at, m.sym, "wire member " + w.name + "." + m.name)
+    if seen.containsKey(m.name) {
+      report(c, at, "wire-member-unique", "wire " + w.name + " declares the member " + m.name + " twice")
+    } else {
+      seen.add(m.name, true)
+    }
+    match m.kind {
+      case TwProvided -> match m.init {
+        case Some(_) -> report(c, at, "wire-provided", "wire member " + w.name + "." + m.name + " is @provided and has an initialiser")
+        case None -> ()
+      }
+      case _ -> match m.init {
+        case Some(_) -> verifyFn(c, wireMemberAsFn(m))
+        case None -> report(c, at, "wire-init", "wire member " + w.name + "." + m.name + " has no initialiser")
+      }
+    }
+  }
+  for x in w.exposes {
+    var found = false
+    for m in w.members {
+      if m.name == x {
+        match m.kind {
+          case TwProvided -> ()
+          case _ -> {
+            found = true
+          }
+        }
+      }
+    }
+    if not found {
+      report(c, at, "wire-expose", "wire " + w.name + " exposes " + x + ", which is not a binding of the wire")
+    }
+  }
 }
 
 /// An `impl` block names an interface the loaded packages define, its target and arguments are well formed, and each

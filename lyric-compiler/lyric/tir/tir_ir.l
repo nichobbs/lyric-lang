@@ -536,6 +536,80 @@ pub record TModuleVal {
   span: Span
 }
 
+/// How a wire member is provided (docs/01 wire blocks): `@provided` is a parameter of the generated `bootstrap`; `singleton`, a
+/// `local` and a `bind` are built once by `bootstrap`, in dependency order (a `bind` is stored under the simple name of its
+/// interface).  A `scoped` binding is not lowered by any backend yet (#2972) and is not carried.
+pub union TWireKind {
+  case TwProvided
+  case TwSingleton
+  case TwLocal
+  case TwBind
+}
+
+/// One member of a wire: a symbol (the DefPath `Pkg::Wire::name`, which a read of the member inside a later initialiser names as
+/// `XGlobal`), its declared type and, for every kind but `TwProvided`, the initialiser as a typed expression of that type.  An
+/// initialiser reads an earlier or later member of the same wire through `XGlobal` of the member's symbol: a backend orders the
+/// members by those reads.
+pub record TWireMember {
+  sym: SymbolId
+  name: String
+  kind: TWireKind
+  ty: Ty
+  init: Option[TExpr]
+  span: Span
+}
+
+/// A `wire { ... }` block (docs/58 templates are already expanded away by `Lyric.WireExpand`): its members in declaration order
+/// and the names of the exposed bindings.  The backends emit a class with a `bootstrap(provided...)` factory and an accessor per
+/// exposed binding; a call of either is `IoWire` (D684).
+pub record TWireDecl {
+  sym: SymbolId
+  name: String
+  members: List[TWireMember]
+  exposes: List[String]
+  isPub: Bool
+  span: Span
+}
+
+/// A member's initialiser as the body of a function with no parameters that returns the member's type, as `moduleValAsFn` does for a
+/// module value: a pass written over functions rewrites it.  A `@provided` member has no initialiser and is returned as it is.
+pub func wireMemberAsFn(m: in TWireMember): TFnDecl {
+  TFnDecl(
+    sym = m.sym,
+    typeParams = newList(),
+    params = newList(),
+    ret = m.ty,
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = m.init,
+    span = m.span
+  )
+}
+
+pub func wireMemberWithBody(m: in TWireMember, f: in TFnDecl): TWireMember {
+  match m.init {
+    case Some(_) -> m.copy(init = f.body)
+    case None -> m
+  }
+}
+
+/// `wires` with `f` applied to each member's initialiser as the body of a function.
+pub func mapWires(wires: in List[TWireDecl], f: in (TFnDecl) -> TFnDecl): List[TWireDecl] {
+  val res: List[TWireDecl] = newList()
+  for w in wires {
+    val ms: List[TWireMember] = newList()
+    for m in w.members {
+      match m.init {
+        case Some(_) -> ms.add(wireMemberWithBody(m, f(wireMemberAsFn(m))))
+        case None -> ms.add(m)
+      }
+    }
+    res.add(w.copy(members = ms))
+  }
+  res
+}
+
 pub record TPackage {
   name: String
   symbols: List[TSymEntry]
@@ -544,6 +618,8 @@ pub record TPackage {
   impls: List[TImplDecl] = newList()
   /// The package's module-level values, in declaration order (D1035).  A pass that rebuilds the package keeps them.
   vals: List[TModuleVal] = newList()
+  /// The package's `wire` blocks (D1443).  A pass that rebuilds the package keeps them.
+  wires: List[TWireDecl] = newList()
 }
 
 /// A module value's initialiser as the body of a function with no parameters (D1035): a pass written over functions
