@@ -291,6 +291,34 @@ check_fixture externbytes "6 of 6" '5\n'
 check_tir_output externbytesread "6 of 6" '15\n'
 # `impl` members of host interfaces that return an array (D1422): the slice is converted to the host's `byte[]` or `T[]` on every way out.
 check_fixture externarrays "7 of 7" '3:3\n1\n0\n'
+# The members of a class from a jar (`LYRIC_FFI_JARS`), among them `isOk` and `value`, the names of the `Result`/`Option` accessors (D1434).
+# Needs a JDK (`javac`, `jar`), not only a JRE.
+javac -d "$work/externjar-classes" scripts/ci/jvm-via-tir/externjar/Box.java
+jar cf "$work/externjar.jar" -C "$work/externjar-classes" .
+LYRIC_FFI_JARS="$work/externjar.jar" check_fixture externjar "4 of 4" 'true 5 10\n'
+# `impl` members of a host interface with `int[]`, `long[]`, `double[]`, `float[]`, `boolean[]` and `char[]` parameters (D1435).
+# Needs a JDK (`javac`, `jar`), not only a JRE.
+javac -d "$work/externprim-classes" scripts/ci/jvm-via-tir/externprim/*.java
+jar cf "$work/externprim.jar" -C "$work/externprim-classes" .
+LYRIC_FFI_JARS="$work/externprim.jar" check_tir_output externprimarrays "8 of 8" '6 30 2 1 2 ab\n'
+# ... and that return primitive arrays other than `byte[]` (D1435).
+LYRIC_FFI_JARS="$work/externprim.jar" check_tir_output externprimreturns "7 of 7" '3:7 5000000000 2.5 1.5 truefalse ok\n'
+# An `out` or `inout` parameter, or a `short[]`, of a member of a host interface cannot be implemented: J014 and J015 (D1436).
+check_rejects() { # check_rejects <fixture> <code>
+  local name="$1" code="$2"
+  if LYRIC_FFI_JARS="$work/externprim.jar" "$lyric_bin" build --target jvm --via-tir "scripts/ci/jvm-via-tir/rejects/$name.l" -o "$work/$name.jar" > "$work/$name.log" 2>&1; then
+    echo "::error::$name built, but its host-interface impl member cannot be implemented ($code)"
+    exit 1
+  fi
+  grep -q "error\[$code\]" "$work/$name.log" || {
+    echo "::error::$name was refused without $code"
+    cat "$work/$name.log"
+    exit 1
+  }
+  echo "$name: refused with $code"
+}
+check_rejects externshort J015
+check_rejects externinout J014
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
 check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a

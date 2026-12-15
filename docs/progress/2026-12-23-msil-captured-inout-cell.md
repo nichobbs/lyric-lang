@@ -1,0 +1,3 @@
+# MSIL typed-IR lowering: a captured local passed to an erased `inout Self` (docs/70 phase 4c part 25, D1432)
+
+A `var` that a closure captures and a call passes to an erased `inout Self` parameter (`object&`) keeps its heap cell with an `object` field: a prescan (`objectCellIdsOf`) marks the local, the argument is the address of the cell's field, and each read narrows it. The closure and the callee see each other's writes; no temporary copy exists. The seven `closure_captured_var_byref` refusals of the strict census lower from TIR, and `closure_captured_var_byref_self_test.l` and `inout_array_element_self_test.l` pass under `LYRIC_MSIL_TIR_STRICT=1`. Fixture `scripts/ci/msil-via-tir/captured_inout_cell.l`.

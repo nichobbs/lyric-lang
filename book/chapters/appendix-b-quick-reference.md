@@ -1773,6 +1773,16 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |
 
+### JVM codegen diagnostics (J-series)
+
+Compile-time errors raised by the self-hosted JVM backend while it lowers a package. The ones about the host interface boundary:
+
+| Code | Meaning |
+|---|---|
+| `J013` | `impl <ExternInterface>`: the interface has several abstract overloads of the member's name and arity and the member's own descriptor matches none of them, so there is no slot to bridge to. Spell the parameter and return types of one overload exactly. |
+| `J014` | `impl <ExternInterface>`: a member has an `out` or `inout` parameter (array or scalar). A host method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result. |
+| `J015` | `impl <ExternInterface>`: a member takes or returns a `short[]`. Lyric has no `Short` element to read or build it with; declare the interface's own types and convert in an ordinary function. |
+
 ### Native codegen / build diagnostics (N-series)
 
 Toolchain and (since #7585) compile-time-detectable codegen errors for

@@ -24,6 +24,15 @@ trap 'rm -rf "$out"' EXIT
 # jvm-via-tir-e2e.sh): `exposedmethods` calls a generic from an `exposed record` method, which the AST monomorphiser does not specialise.
 AST_BASELINE_WRONG=" exposedmethods "
 
+# `externjar` calls a class from a jar named in `LYRIC_FFI_JARS` (D1434), and `externprimarrays` and `externprimreturns` a host interface from another (D1435);
+# the jars are built here from their sources (needs a JDK: `javac`, `jar`), the way jvm-via-tir-e2e.sh does.
+mkdir -p "$out/externjar-classes" "$out/externprim-classes"
+javac -d "$out/externjar-classes" scripts/ci/jvm-via-tir/externjar/Box.java
+jar cf "$out/externjar.jar" -C "$out/externjar-classes" .
+javac -d "$out/externprim-classes" scripts/ci/jvm-via-tir/externprim/*.java
+jar cf "$out/externprim.jar" -C "$out/externprim-classes" .
+export LYRIC_FFI_JARS="$out/externjar.jar:$out/externprim.jar"
+
 export lyric_bin out AST_BASELINE_WRONG
 
 check_fixture() { # check_fixture <path to fixture>

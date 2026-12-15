@@ -6206,7 +6206,8 @@ func recordUntypedBuiltinMember(
 ): Unit {
   match recvTy {
     case Some(rt) -> {
-      val monadAccessor = argCount == 0 and isReservedMonadAccessorName(memberName) and not isSilentTyError(resultTy)
+      val monadAccessor = argCount == 0 and isReservedMonadAccessorName(memberName) and not isSilentTyError(resultTy) and
+        monadAccessorType(tbl, rt, memberName).isSome()
       if monadAccessor {
         recordBuiltinCallee(tbl, callNode, builtinRecvHead(rt) + "." + memberName)
       }
