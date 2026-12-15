@@ -1918,7 +1918,14 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
     }
   }
   first.copy(
-    pkg = TPackage(name = first.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = first.pkg.vals, wires = first.pkg.wires),
+    pkg = TPackage(
+      name = first.pkg.name,
+      symbols = syms,
+      funcs = fns,
+      impls = impls,
+      vals = first.pkg.vals,
+      wires = first.pkg.wires
+    ),
     names = names,
     cases = cases
   )
@@ -3010,6 +3017,25 @@ func collectMonoSpecializedSigs(
 // Back-compat forwarder: no feature flags, so no `@cfg` erasure runs.  Callers
 // that thread a manifest's `[features]` table (the in-process CLI path) use
 // `compileToJarBundledWithFeatures`.
+/// The coded abort for a builder rejection (`CODE: text at line:col`).  `J007` and `J009` carry the owning package ahead of
+/// `line:col`, the form the AST lowering raised them in (#6422, #6427); the other codes keep `error[CODE]: text`.
+func rejectionDiagnostic(pkg: in String, msg: in String): String {
+  val colon = Str.indexOfRaw(msg, ":")
+  if colon <= 0 {
+    return "error: " + msg
+  }
+  val code = msg.substring(0, colon)
+  val rest = msg.substring(colon + 1, msg.length - colon - 1)
+  if code == "J007" or code == "J009" {
+    val at = Str.lastIndexOfRaw(rest, " at ")
+    if at >= 0 {
+      val pos = rest.substring(at + 4, rest.length - at - 4)
+      return "error[" + code + "]: " + pkg.replace("/", ".") + ":" + pos + ":" + rest.substring(0, at)
+    }
+  }
+  "error[" + code + "]:" + rest
+}
+
 pub func compileToJarBundled(
   source: in String,
   outputPath: in String,
@@ -5345,12 +5371,7 @@ pub func compileProjectToJarBundledWithRestored(
   for pb in tirBuilds {
     for f in pb.failed {
       if f.rejected and f.messages.count > 0 {
-        val msg = f.messages[0]
-        val colon = Str.indexOfRaw(msg, ":")
-        if colon > 0 {
-          panic("error[" + msg.substring(0, colon) + "]:" + msg.substring(colon + 1, msg.length - colon - 1))
-        }
-        panic("error: " + msg)
+        panic(rejectionDiagnostic(pb.pkg.name, f.messages[0]))
       }
     }
   }
