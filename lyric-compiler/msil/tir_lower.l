@@ -5505,7 +5505,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
   match msilTyOf(c.env, e.ty) {
     // A reference the host returns where the AST lowering's signature says `object` (a `Task[T]`, whose MSIL type is erased) is the same
     // reference: no conversion is needed to widen it.
-    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) and not isInt16ForInt(rt, plan.ret) {
+    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) and not isInt16ForInt(rt, plan.ret) and not (rt == MByte and plan.ret == MInt) {
       fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(rt))
       return
     }
