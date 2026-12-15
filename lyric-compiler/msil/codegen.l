@@ -29291,6 +29291,23 @@ func emitGenericExternMember(
                 retArgs = Some(value = targs)
               }
             }
+            // A constructor returning a Lyric `List[E]`/`Map[K, V]` builds the real `List`1<E>`/`Dictionary`2<K,V>` its
+            // result type names, not the `<object,...>` erasure (D1449).
+            case MConcreteList(elemTy) -> {
+              if cleanFqn == "System.Collections.Generic.List`1" {
+                val la: List[MsilType] = newList()
+                la.add(elemTy)
+                retArgs = Some(value = la)
+              }
+            }
+            case MConcreteMap(keyTy, valTy) -> {
+              if cleanFqn == "System.Collections.Generic.Dictionary`2" {
+                val ma: List[MsilType] = newList()
+                ma.add(keyTy)
+                ma.add(valTy)
+                retArgs = Some(value = ma)
+              }
+            }
             case _ -> ()
           }
         } else if isInstance and paramTypes.count > 0 {
@@ -29825,6 +29842,8 @@ func externGenericReifiedMsil(
     match info.retTy() {
       case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
       case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+      case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
+      case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
       case _ -> false
     }
   } else if isInstance and info.paramCount > 0 {
