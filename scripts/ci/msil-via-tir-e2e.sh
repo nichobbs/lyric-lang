@@ -315,8 +315,8 @@ check_fixture externstubs "8 of 8" '9\n1024\nabcd\ntrue\nfalse\n2\nexit 0\n'
 check_fixture externstubs_nullable "2 of 2" 'a/b\nnone\nexit 0\n'
 # Instances of generic `@externTarget` functions over a closed generic host class lower from their TIR types; the generic originals and copies the AST middle end makes have no TIR body and are the only fallbacks (D1166).
 check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n' 'an extern stub: no TIR body'
-# An instance whose signature is an extern alias of a `List` host class stays on the AST copy, with its reason (D1166).
-check_fallbacks externgeneric_list '3\nexit 0\n' 'a parameter or result that is a List or Dictionary host type'
+# An instance whose signature is an extern alias of a `List` host class lowers from its TIR types: the closed `List<T>` is the one representation (D1449).
+check_fallbacks externgeneric_list '3\nexit 0\n' 'an extern stub: no TIR body'
 # A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller is built as that delegate, a closed `Func` or a named delegate over host types (D1353).
 check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
