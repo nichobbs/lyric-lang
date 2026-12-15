@@ -5,7 +5,7 @@
 ## Decision
 
 - The zero value of a distinct type of a scalar (`type Cents = Int`) is the zero of its underlying scalar wrapped through the type's `from` (a distinct type is a class with a `value` field, so the record branch of `emitZeroOfTy` would never find its field types). A range subtype is wrapped the same way, so a range that excludes zero panics there, as `Cents(0)` written by hand would.
-- `==` and `!=` of two arrays whose element is an instance of a generic union (`array[2, Option[Int]]`) compare element by element through `Object.Equals`, when every type argument is a scalar, a `String` or a non-generic named type (a payload that holds a list, an array or a tuple is compared by reference there, which `==` does not do, so such an array stays on the AST path; found by `fixed_array_self_test.l` in CI), over the `Equals` override every case class of a generic union carries (the same reading `==` on one such value has, D1136).
+- `==` and `!=` of two arrays whose element is an instance of a generic union (`array[2, Option[Int]]`) compare element by element through `Object.Equals`, when every type argument is a scalar or a `String` (a payload that holds a list, an array or a tuple is compared by reference there, which `==` does not do, so such an array stays on the AST path; found by `fixed_array_self_test.l` in CI), over the `Equals` override every case class of a generic union carries (the same reading `==` on one such value has, D1136).
 
 ## Verification
 

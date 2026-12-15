@@ -7183,7 +7183,7 @@ func arrayIndexWide(t: in Ty): Option[Bool] {
 }
 
 /// Whether `t` is an instance of a generic union (`Option[Int]`) whose payloads compare by `Object.Equals` as `==` does: every type argument is a
-/// scalar, a `String` or a non-generic named type.  A list, an array or a tuple inside the payload is compared by reference there, which `==` is not
+/// scalar or a `String` (a record or union payload may hold a list, which the same `Equals` would compare by reference).  A list, an array or a tuple inside the payload is compared by reference there, which `==` is not
 /// (D1430).
 func isGenericUnionTy(c: in LCtx, t: in Ty): Bool {
   match t {
@@ -7191,9 +7191,6 @@ func isGenericUnionTy(c: in LCtx, t: in Ty): Bool {
       for a in targs {
         match a {
           case TPrim(_) -> ()
-          case TNamed(_, inner) -> if inner.count > 0 {
-            return false
-          }
           case _ -> return false
         }
       }
