@@ -2967,7 +2967,7 @@ pub record LWireBinding {
   // binding's init lowers through a fresh scratch-slot-0 FuncCtx.
   /// The initialiser as a whole method lowered from the typed IR (D1444): emitted as `bootstrap$init$<name>` instead of one assembled from
   /// `insns`, which are then empty.
-  func: Option[LFunc] = None
+  lowered: Option[LFunc] = None
 }
 
 // A @provided parameter to the wire's bootstrap() method.
@@ -3238,7 +3238,7 @@ pub func lowerWire(w: in LWire, pool: in Pool): ClassFile {
   for b in w.bindings.toArray() {
     val initName = "bootstrap$init$" + b.name
     val initParams: List[JvmType] = newList()
-    match b.func {
+    match b.lowered {
       case Some(f) -> methods.add(lowerFunc(f.copy(flags = ACC_PRIVATE + ACC_STATIC, name = initName), pool))
       case None -> {
         val initInsns: List[LInsn] = newList()

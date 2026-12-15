@@ -3675,7 +3675,7 @@ func wireFromTir(
       }
       case None -> ()
     }
-    bindings.add(LWireBinding(name = b.name, valType = b.valTy, insns = newList(), tempSlots = 0, func = Some(value = b.fn)))
+    bindings.add(LWireBinding(name = b.name, valType = b.valTy, insns = newList(), tempSlots = 0, lowered = Some(value = b.fn)))
   }
   Some(value = LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes))
 }
