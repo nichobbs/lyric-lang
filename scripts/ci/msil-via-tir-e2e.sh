@@ -130,6 +130,25 @@ check_tir_correct() {
   echo "$name: AST build faults, built via TIR, output as specified"
 }
 
+# check_spec_only <name> <expected census> <expected output (printf format, including the exit line)>
+# For a program the AST lowering does not compile correctly (or at all): only the via-TIR build is run; it lowers every function and prints
+# what the program is specified to print.
+check_spec_only() {
+  local name="$1" census="$2" expected="$3"
+  build_and_run "$name" tir
+  cat "$work/$name.tir.census.txt"
+  grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.tir.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built from TIR, output as specified"
+}
+
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
@@ -228,13 +247,13 @@ grep -q '^  wires lowered from TIR: 1' "$work/wire.tir.census.txt" || {
   exit 1
 }
 # A `bootstrap` built from the TIR (D1445): a forward read, an unannotated `val`, a `bind`, a `match` initialiser, two exposed bindings.
-check_fixture wire2 "3 of 3" 'hello ann x1 none none\nhello bob x5 some some\nexit 0\n'
+check_spec_only wire2 "3 of 3" 'hello ann x1 none none\nhello bob x5 some some\nexit 0\n'
 grep -q '^  wires lowered from TIR: 1' "$work/wire2.tir.census.txt" || {
   echo "::error::wire2: the wire's bootstrap was not lowered from TIR"
   exit 1
 }
 # A lambda in an initialiser that reads another binding captures it.
-check_fixture wire3 "1 of 1" 'hey!\nexit 0\n'
+check_spec_only wire3 "1 of 1" 'hey!\nexit 0\n'
 grep -q '^  wires lowered from TIR: 1' "$work/wire3.tir.census.txt" || {
   echo "::error::wire3: the wire's bootstrap was not lowered from TIR"
   exit 1
