@@ -291,6 +291,11 @@ check_fixture externbytes "6 of 6" '5\n'
 check_tir_output externbytesread "6 of 6" '15\n'
 # `impl` members of host interfaces that return an array (D1422): the slice is converted to the host's `byte[]` or `T[]` on every way out.
 check_fixture externarrays "7 of 7" '3:3\n1\n0\n'
+# The members of a class from a jar (`LYRIC_FFI_JARS`), among them `isOk` and `value`, the names of the `Result`/`Option` accessors (D1434).
+# Needs a JDK (`javac`, `jar`), not only a JRE.
+javac -d "$work/externjar-classes" scripts/ci/jvm-via-tir/externjar/Box.java
+jar cf "$work/externjar.jar" -C "$work/externjar-classes" .
+LYRIC_FFI_JARS="$work/externjar.jar" check_fixture externjar "4 of 4" 'true 5 10\n'
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
 check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
