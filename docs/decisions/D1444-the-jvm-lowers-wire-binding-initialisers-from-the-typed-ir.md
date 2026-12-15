@@ -14,11 +14,14 @@ as the private static method `bootstrap$init$<member>()` of the wire class, as b
 (`LWireBinding.lowered`). A read of a member inside an initialiser is `XGlobal` of its symbol (`Pkg::Wire::member`), lowered as `getstatic` of
 the wire class's field (`wireMemberOf`).
 
-The emitted class shape and the `IoWire` ABI (static `bootstrap(provided...)` and one accessor per exposed binding) are unchanged except for one
-thing: the wire class's static fields are public, not private. A lambda in an initialiser that reads another binding is a class of its
-own (`<pkg>$TirLam$<n>`, in a different runtime package than the wire class `<pkg>/<Wire>`) and reads the field with `getstatic`; with private or
-package-private fields it failed with `IllegalAccessError` at run time (the AST
-lowering rejected such a lambda with J008, so no program relied on the old access).
+The emitted class shape and the `IoWire` ABI (static `bootstrap(provided...)` and one accessor per exposed binding) are unchanged except for the
+access of the wire class's static fields: package-private, not private. A lambda in an initialiser that reads another binding is a class of its
+own, and reads the field with `getstatic` when it runs, after `bootstrap` (so a binding built after the one holding the lambda is seen, which is
+why a read inside a lambda is not a build-order dependency). Lambda classes were named after the package (`<pkg>$TirLam$<n>`, JVM package of the
+package class) and the wire class is `<pkg path>/<Wire>`, a different runtime package; the lambdas of a wire's initialisers are now named
+`<wire class>$TirLam$<n>` (`TirLowerEnv.lambdaOwner`), the wire's own runtime package, so the field needs no wider access than package-private
+and no code outside the wire's package can read or write it. (The AST lowering rejected such a lambda with J008, so no program relied on the old
+shape.)
 
 The wire is emitted from the typed IR only when every member lowers and every field type it gives is the type the AST gives (the accessor
 signatures and call sites are registered from the AST types). Otherwise the whole wire stays on the AST path and is counted:

@@ -3650,6 +3650,8 @@ func wireFromTir(
       case _ -> ()
     }
   }
+  // A member the AST gives no declared type (an unannotated `val`) has no entry in `astTys`: its field is private to the wire class and nothing
+  // outside it (the registered accessors only expose annotated bindings) reads it, so there is no registered signature to agree with.
   for p in tw.provided {
     match mapGet(astTys, p.name) {
       case Some(t) -> if typeDescriptor(t) != typeDescriptor(p.valTy) {
@@ -3677,6 +3679,7 @@ func wireFromTir(
     }
     bindings.add(LWireBinding(name = b.name, valType = b.valTy, insns = newList(), tempSlots = 0, lowered = Some(value = b.fn)))
   }
+  unit.census.wiresLowered.add(decl.name)
   Some(value = LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes))
 }
 
