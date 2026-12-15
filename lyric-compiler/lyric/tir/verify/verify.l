@@ -1446,7 +1446,6 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
 /// exposed name is a member that is not `@provided` (D1443).
 func verifyWire(c: in Ctx, w: in TWireDecl): Unit {
   val at = NodeId(id = 0)
-  requireSym(c, at, w.sym, "wire " + w.name)
   val seen: Map[String, Bool] = newMap()
   for m in w.members {
     requireSym(c, at, m.sym, "wire member " + w.name + "." + m.name)
