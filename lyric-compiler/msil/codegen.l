@@ -38016,7 +38016,20 @@ func genericMethodRegisterMsil(
     found = np
     key = bare
   }
-  if genericIfaceMethodHasByrefMsil(cctx, key) {
+  val byrefFlags: List[Bool] = newList()
+  var anyByref = false
+  match mapGet(cctx.methodParamModes, key) {
+    case Some(ms) -> {
+      for m in ms {
+        byrefFlags.add(isByrefMode(m))
+        if isByrefMode(m) {
+          anyByref = true
+        }
+      }
+    }
+    case None -> ()
+  }
+  if anyByref and byrefFlags.count != found {
     return
   }
   val mps: List[MsilType] = newList()
@@ -38038,7 +38051,14 @@ func genericMethodRegisterMsil(
       }
       genericMethods.add(
         symId,
-        TirLower.TirGenericMethod(className = className, arity = arity, name = name, params = mps, ret = rt)
+        TirLower.TirGenericMethod(
+          className = className,
+          arity = arity,
+          name = name,
+          params = mps,
+          ret = rt,
+          byref = if anyByref { byrefFlags } else { newList() }
+        )
       )
     }
     case None -> ()
@@ -38695,10 +38715,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       }
       // The instance methods a record of the unit declares in its body, by symbol id.
       val methodCounts: Map[String, Int] = newMap()
+      // The default methods of the unit's interfaces have a typed body of their own (D1419): the one function of the interface's name is
+      // the slot's own declaration, not a second method of the same name, so it does not make the slot ambiguous.
+      val ifaceOwners: Map[String, Bool] = newMap()
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkType -> if not en.isRecord {
+            match mapGet(unit.names, en.sym.id) {
+              case Some(k) -> ifaceOwners.add(k, true)
+              case None -> ()
+            }
+          }
+          case _ -> ()
+        }
+      }
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirMethodKey(key) {
-            case Some(mn) -> {
+            case Some(mn) -> if not ifaceOwners.containsKey(pkgName + "::" + mn.owner) {
               val mk = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
               match mapGet(methodCounts, mk) {
                 case Some(c) -> methodCounts.add(mk, c + 1)
