@@ -38043,11 +38043,10 @@ func genericMethodRegisterMsil(
   }
   match mapGet(cctx.methodRetTypes, key) {
     case Some(rt) -> {
-      match mapGet(cctx.methodRetIsSelf, key) {
-        case Some(true) -> {
-          return
-        }
-        case _ -> ()
+      // A `Self` result is the slot's erased `object`: the call narrows it to the closed type (D1429).
+      val retSelf = match mapGet(cctx.methodRetIsSelf, key) {
+        case Some(true) -> true
+        case _ -> false
       }
       genericMethods.add(
         symId,
@@ -38057,7 +38056,8 @@ func genericMethodRegisterMsil(
           name = name,
           params = mps,
           ret = rt,
-          byref = if anyByref { byrefFlags } else { newList() }
+          byref = if anyByref { byrefFlags } else { newList() },
+          retSelf = retSelf
         )
       )
     }
