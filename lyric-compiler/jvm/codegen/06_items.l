@@ -1536,7 +1536,8 @@ func validateExternImplMemberJvm(targetClass: in String, fn: in FunctionDecl): U
     match p.mode {
       case PMIn -> ()
       case _ -> panic(
-        "error[J014]: `impl` member '" + fn.name + "' of " + targetClass + " has an out or inout parameter '" + p.name +
+        "error[J014]: `impl` member '" + fn.name + "' of " + targetClass + " has an out or inout parameter '" +
+          p.name +
           "': a host interface method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result"
       )
     }
@@ -1545,10 +1546,7 @@ func validateExternImplMemberJvm(targetClass: in String, fn: in FunctionDecl): U
 
 func isShortArrayJvm(t: in JvmType): Bool {
   match t {
-    case JArray(el) -> match el {
-      case JShort -> true
-      case _ -> false
-    }
+    case JArray(el) -> match el { case JShort -> true; case _ -> false }
     case _ -> false
   }
 }
@@ -1640,6 +1638,13 @@ func astFuncDescriptor(
   )
 }
 
+func hasNoBodyJvm(decl: in FunctionDecl): Bool {
+  match decl.body {
+    case None -> true
+    case Some(_) -> false
+  }
+}
+
 /// The function `decl` lowered from the typed IR when that lowering covers it and agrees with the AST lowering's descriptor, tried BEFORE
 /// the AST lowering so a body the typed IR takes is never lowered from the AST (docs/70 phase 4b part 20, D1395): the AST body of a
 /// function whose generics are not specialised (`skipAstMono`) would otherwise fail to lower for nothing.  None when the AST lowering is
@@ -1662,6 +1667,11 @@ func tirFirstFunc(
       return None
     }
     case None -> ()
+  }
+  // A declaration with no body (an `@axiom` function) has no expression to lower: it is emitted as the default-return stub.
+  if hasNoBodyJvm(decl) {
+    TirLower.tirNoteExtern(tir[0], decl.name)
+    return None
   }
   val d = astFuncDescriptor(decl, pkgName, originScopedExternTypes(decl, pkgName, externTypes), aliasTargets)
   TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, d.name, d.params, d.ret)
@@ -2956,7 +2966,8 @@ func externIfaceSlotJvm(autoFfi: in AutoFfiCtx, javaFqn: in String, target: in L
         // Lyric has no `Short` element, so the member cannot read or build the host's `short[]`; the bridge to the slot would cast an `int[]`
         // to a `short[]` and fail at run time (D1436).
         panic(
-          "error[J015]: `impl " + javaFqn + "` method '" + target.name + "' takes or returns a `short[]` (slot descriptor " + m.descriptor +
+          "error[J015]: `impl " + javaFqn + "` method '" + target.name + "' takes or returns a `short[]` (slot descriptor " +
+            m.descriptor +
             "), which Lyric has no element type for; declare the interface's own types and convert in an ordinary function"
         )
       }
@@ -8684,17 +8695,39 @@ func makeRefArrayHelperFunc(): LFunc {
   insns.add(LAload(slot = 0))
   insns.add(LArraylength)
   insns.add(LAload(slot = 1))
-  insns.add(LInvokevirtual(owner = "java/lang/Object", name = "getClass", params = newList(), ret = JRef(className = "java/lang/Class")))
+  insns.add(
+    LInvokevirtual(
+      owner = "java/lang/Object",
+      name = "getClass",
+      params = newList(),
+      ret = JRef(className = "java/lang/Class")
+    )
+  )
   val cp: List[JvmType] = newList()
   cp.add(JArray(elem = JRef(className = "java/lang/Object")))
   cp.add(JInt)
   cp.add(JRef(className = "java/lang/Class"))
-  insns.add(LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = cp, ret = JArray(elem = JRef(className = "java/lang/Object"))))
+  insns.add(
+    LInvokestatic(
+      owner = "java/util/Arrays",
+      name = "copyOf",
+      params = cp,
+      ret = JArray(elem = JRef(className = "java/lang/Object"))
+    )
+  )
   insns.add(LAreturn)
   val ps: List[JvmType] = newList()
   ps.add(JArray(elem = JRef(className = "java/lang/Object")))
   ps.add(JArray(elem = JRef(className = "java/lang/Object")))
-  LFunc(flags = 0x0009, name = "__lyricRefArray", params = ps, ret = JArray(elem = JRef(className = "java/lang/Object")), insns = insns, maxStack = 4, maxLocals = 2)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricRefArray",
+    params = ps,
+    ret = JArray(elem = JRef(className = "java/lang/Object")),
+    insns = insns,
+    maxStack = 4,
+    maxLocals = 2
+  )
 }
 
 // `static Object[] __lyricBoxBytes(byte[] src)`: the `byte[]` a host passes to an `impl` member as the boxed `Byte`s of a Lyric `slice[Byte]` (D1433).
@@ -8718,7 +8751,9 @@ func makeBoxBytesHelperFunc(): LFunc {
   insns.add(LBaload)
   val vp: List[JvmType] = newList()
   vp.add(JByte)
-  insns.add(LInvokestatic(owner = "java/lang/Byte", name = "valueOf", params = vp, ret = JRef(className = "java/lang/Byte")))
+  insns.add(
+    LInvokestatic(owner = "java/lang/Byte", name = "valueOf", params = vp, ret = JRef(className = "java/lang/Byte"))
+  )
   insns.add(LAastore)
   insns.add(LIload(slot = 2))
   insns.add(LIconst(v = 1))
@@ -8730,7 +8765,15 @@ func makeBoxBytesHelperFunc(): LFunc {
   insns.add(LAreturn)
   val ps: List[JvmType] = newList()
   ps.add(JArray(elem = JByte))
-  LFunc(flags = 0x0009, name = "__lyricBoxBytes", params = ps, ret = JArray(elem = JRef(className = "java/lang/Object")), insns = insns, maxStack = 5, maxLocals = 3)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBoxBytes",
+    params = ps,
+    ret = JArray(elem = JRef(className = "java/lang/Object")),
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
 }
 
 // `static Object[] __lyricBoxArr_<X>(<X>[] src)`: the primitive array a host passes to an `impl` member as the boxed elements of a Lyric
@@ -8850,7 +8893,15 @@ func makeToByteArrayHelperFunc(): LFunc {
   insns.add(LAreturn)
   val ps: List[JvmType] = newList()
   ps.add(JArray(elem = JRef(className = "java/lang/Object")))
-  LFunc(flags = 0x0009, name = "__lyricToByteArray", params = ps, ret = JArray(elem = JByte), insns = insns, maxStack = 5, maxLocals = 3)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricToByteArray",
+    params = ps,
+    ret = JArray(elem = JByte),
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
 }
 
 // `static char __lyricCharAt(String s, int i)`: `s.charAt(i)`, throwing
@@ -10849,8 +10900,8 @@ pub func codegenPackageWithSigsSeeded(
         } else {
           match tirFirstFunc(tir, tirEnv, decl, pkgName, externTypes, aliasTargets) {
             case Some(f) -> fns.add(markHiddenExport(decl, f))
-            case None -> match findExternTarget(decl) {
-              // A wrapper of a host member is emitted from its declaration: it has no expression to lower.
+            case None -> match (if hasNoBodyJvm(decl) { Some("") } else { findExternTarget(decl) }) {
+              // A wrapper of a host member, or a function with no body, is emitted from its declaration: it has no expression to lower.
               case Some(_) -> fns.add(
                 markHiddenExport(
                   decl,
@@ -10875,9 +10926,7 @@ pub func codegenPackageWithSigsSeeded(
               )
               // The functions the checker appends to the AST after the typed IR is built (structural `toString`, covariance and range
               // checks) are nodes of the typed IR, so no function is emitted for them.
-              case None -> if not TirLower.isAstOnlyHelper(decl.name) {
-                noteNoTirLowering(tir, decl.name)
-              }
+              case None -> if not TirLower.isAstOnlyHelper(decl.name) { noteNoTirLowering(tir, decl.name) }
             }
           }
           drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)

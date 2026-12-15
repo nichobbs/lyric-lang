@@ -7,7 +7,7 @@ description: >-
 # The job sets LYRIC_JVM_TIR_REPORT=1 and LYRIC_JVM_TIR_CENSUS_FILE (which also turns the
 # per-function trace on) in its `env:` and runs this action last, under
 # `if: always()`, so a failed job still reports what it had measured.
-# Strict mode (a fallback is an error, D1124) is switched on with `strict`.
+# The `strict` input makes the census script fail on any fallback row; the compiler itself reports every one as J0010 (D1438).
 
 inputs:
   name:
