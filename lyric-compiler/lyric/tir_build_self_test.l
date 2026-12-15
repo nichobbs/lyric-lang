@@ -3519,6 +3519,18 @@ test "a wire's members build as typed initialisers that read each other as XGlob
   }
   val ds = verifyPackage(c.pkg, newList())
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  // A function that reads a wire member is rejected: the member's symbol belongs to its wire's initialisers.
+  val m0 = w.members[0]
+  val read = TExpr(id = NodeId(id = 900000001), ty = m0.ty, span = w.span, kind = XGlobal(sym = m0.sym, typeArgs = newList()))
+  val probe = c.pkg.funcs[0].copy(ret = m0.ty, params = newList(), body = Some(value = read))
+  val bad = c.pkg.copy(funcs = [probe])
+  var escaped = 0
+  for d in verifyPackage(bad, newList()) {
+    if d.rule == "wire-member-read" {
+      escaped = escaped + 1
+    }
+  }
+  assertEqualInt(escaped, 1, "a function's read of a wire member is wire-member-read")
 }
 
 test "a method call on a value of a bounded type parameter is a call through the bound's interface member (D686)" {

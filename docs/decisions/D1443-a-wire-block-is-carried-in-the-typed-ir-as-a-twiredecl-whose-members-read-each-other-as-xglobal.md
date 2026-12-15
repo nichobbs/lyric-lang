@@ -23,7 +23,7 @@ know wires keeps compiling). A `TWireDecl` holds the wire's symbol (the DefPath 
 and the exposed names. A `TWireMember` holds a symbol (`Pkg::Wire::name`, interned with `memberDefPath`), a kind
 (`TwProvided` | `TwSingleton` | `TwLocal` | `TwBind`), the declared (or, for an unannotated `val`, the checker-inferred) type and, for
 every kind but `@provided`, the initialiser as a `TExpr` of that type. A `bind` is stored under the simple name of its interface, as
-both backends already do. A `scoped` binding is not carried: no backend lowers it (#2972). A wire with parameters or a docs/58
+both backends already do. A `scoped[S]` binding is carried as `TwScoped(scope)` with its typed initialiser, so no member is outside the TIR; no backend lowers it yet (#2972) and each reports it by name rather than skipping it silently. A wire with parameters or a docs/58
 template member is counted uncovered and not carried (`Lyric.WireExpand` has removed templates before the build).
 
 A read of a member inside an initialiser is `XGlobal(sym = <member symbol>)`, not `XLocal`: the checker types a wire in one flat
@@ -40,6 +40,14 @@ Passes rewrite a member initialiser as the body of a function with no parameters
 body (so it has the declared type), that a member name is unique, that a `@provided` member has no initialiser and every other
 member has one, and that each exposed name is a binding of the wire (`wire-member-unique`, `wire-provided`, `wire-init`,
 `wire-expose`).
+
+## Cycles and member reads
+
+A member reading another in a cycle was a backend panic (`W0001`) for a program the checker accepted. It is now the type-checker
+error **T0235** (`wire '<W>' has a dependency cycle: a -> b -> a`, at the first binding of the cycle; `typechecker_wire.l`, reject
+corpus case `wire_dependency_cycle`), so the backends' sorts cannot meet one: their panic is an internal error naming T0235.
+`Tir.Verify` also enforces that a member's `XGlobal` appears only inside the initialisers of its own wire (`wire-member-read`), so no
+pass or codec that treats a global as a module value (Mono instance collection, the interface codec, native lowering) can meet one.
 
 ## Why not desugaring
 

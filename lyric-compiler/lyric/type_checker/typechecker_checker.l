@@ -6155,7 +6155,10 @@ func checkItemDeclaredInits(
         }
       }
     }
-    case IWire(decl) -> checkWireInits(tbl, sigs, diag, decl)
+    case IWire(decl) -> {
+      checkWireInits(tbl, sigs, diag, decl)
+      checkWireCycle(diag, decl)
+    }
     case IFunc(decl) -> {
       checkParamDefaults(
         tbl,

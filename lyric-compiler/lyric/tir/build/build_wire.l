@@ -86,8 +86,9 @@ func wireSources(env: in BuildEnv, decl: in WireDecl, exposes: in List[String]):
         WireSrc(name = wireBindingName(iface), kind = TwBind, ann = Some(value = iface), init = Some(value = provider), span = sp)
       )
       case WMExpose(n, _) -> exposes.add(n)
-      // A `scoped` binding is lowered by no backend (#2972); a template member was expanded away by `Lyric.WireExpand`.
-      case WMScoped(_, _, _, _, _) -> ()
+      case WMScoped(scopeName, n, te, ix, sp) -> res.add(
+        WireSrc(name = n, kind = TwScoped(scope = scopeName), ann = Some(value = te), init = Some(value = ix), span = sp)
+      )
       case _ -> {
         noteUncovered(env, "a wire member that is a template form")
         return None
