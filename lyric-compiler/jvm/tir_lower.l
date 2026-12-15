@@ -186,6 +186,10 @@ pub record TirLowerEnv {
   /// same count.  The registry keeps one signature per name and one per `name@<count>`, so an overload is linked by its count unless
   /// another has the same.
   overloadedFns: Map[String, Bool] = newMap()
+  /// For the members of a protected type's per-value class (`Ring__V3`): the value of its one value parameter and that parameter's position
+  /// among the type's parameters.  A read of the parameter (`XValueParam`) is this constant, the type applied to its own parameter (`Ring[N]`)
+  /// is the class, and the type's one generic member serves every class (D1420).  Empty elsewhere.
+  valueBinding: List[Int] = newList()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -1779,8 +1783,10 @@ func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Opt
   if args.count == 0 or isDeclaredRecord(env, sym) {
     return None
   }
-  // The one value argument names the class; a type argument beside it (`Slots[String, 2]`) is erased in the class's members.
+  // The one value argument names the class; a type argument beside it (`Slots[String, 2]`) is erased in the class's members.  Inside a
+  // per-value class the type's own value parameter (`Ring[N]`) is that class's value.
   var len: Option[Int] = None
+  var ai = 0
   for a in args {
     match a {
       case TLen(n) -> {
@@ -1789,8 +1795,15 @@ func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Opt
         }
         len = Some(value = n)
       }
+      case TParam(_, _) -> if env.valueBinding.count == 2 and env.valueBinding[1] == ai {
+        if isSome(len) {
+          return None
+        }
+        len = Some(value = env.valueBinding[0])
+      }
       case _ -> ()
     }
+    ai = ai + 1
   }
   match len {
     case Some(n) -> match recordClassOf(env, sym) {
@@ -3894,10 +3907,26 @@ func isArrayIndexTy(t: in Ty): Bool {
   }
 }
 
+/// The array type with its length parameter read as the value of the per-value class being lowered (`array[N, Int]` in `Ring__V3` is
+/// `array[3, Int]`), and its rows' too; any other type as it is.
+func withBoundLength(c: in LCtx, t: in Ty): Ty {
+  match t {
+    case TArray(len, el) -> {
+      val bound = match len {
+        case ALParam(_, _) -> if c.env.valueBinding.count >= 1 { ALKnown(n = c.env.valueBinding[0]) } else { len }
+        case _ -> len
+      }
+      TArray(len = bound, element = withBoundLength(c, el))
+    }
+    case _ -> t
+  }
+}
+
 /// The index of an access to an `array[n, T]` that is not an `Int`: it is range checked as a `Long` against `0 ..< n` and then narrowed
 /// to the `int` the JVM indexes by (a `Long` that wrapped when narrowed first would read another element).  The panic has the message
 /// of the `Int` check, with the index as the host prints it (a `ULong` unsigned).
-func lowerWideArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+func lowerWideArrayIndex(c: in LCtx, arrTy0: in Ty, idx: in TExpr): Unit {
+  val arrTy = withBoundLength(c, arrTy0)
   val n = match arrTy {
     case TArray(len, _) -> match len {
       case ALKnown(k) -> k
@@ -3980,11 +4009,12 @@ func lowerWideArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
 /// The `Int` index of an access to an `array[n, T]`, checked against `0 ..< n`: a panic with the message the AST lowering's
 /// elaborated check has (`index 3 out of range for array[3]`).  A literal inside the range needs no check; the array operand is
 /// already on the stack, which the branches leave as it is.
-func lowerArrayIndex(c: in LCtx, arrTy: in Ty, idx: in TExpr): Unit {
+func lowerArrayIndex(c: in LCtx, arrTy0: in Ty, idx: in TExpr): Unit {
   if not isIntTy(idx.ty) {
-    lowerWideArrayIndex(c, arrTy, idx)
+    lowerWideArrayIndex(c, arrTy0, idx)
     return
   }
+  val arrTy = withBoundLength(c, arrTy0)
   val n = match arrTy {
     case TArray(len, _) -> match len {
       case ALKnown(k) -> k
@@ -4976,7 +5006,8 @@ func lowerForBuffer(
 }
 
 /// `XZeroValue`: the all-zero array of a known length.
-func lowerArrayZero(c: in LCtx, t: in Ty): Unit {
+func lowerArrayZero(c: in LCtx, t0: in Ty): Unit {
+  val t = withBoundLength(c, t0)
   match t {
     case TArray(len, _) -> match (len, primArrayElemOf(t)) {
       case (ALKnown(n), Some(el)) -> {
@@ -11954,6 +11985,15 @@ func endIfNever(c: in LCtx, e: in TExpr): Unit {
   }
 }
 
+/// A read of a value parameter inside a member lowered for a per-value class: the class's value as a literal of the parameter's type.
+func lowerValueParam(c: in LCtx, e: in TExpr): Unit {
+  if c.env.valueBinding.count < 1 {
+    fail(c, "a value parameter outside a class of its value")
+    return
+  }
+  lowerExpr(c, TExpr(id = e.id, ty = e.ty, span = e.span, kind = XLit(lit = TLInt(value = c.env.valueBinding[0].toLong()))))
+}
+
 /// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
 func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   if c.failures.count > 0 {
@@ -11961,6 +12001,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
   }
   match e.kind {
     case XLit(lit) -> lowerLit(c, e, lit)
+    case XValueParam(_, _) -> lowerValueParam(c, e)
     case XLocal(l) -> {
       if c.unitLocals.containsKey(l.id) {
         return
@@ -12995,6 +13036,45 @@ func hasOwnMember(unit: in TirUnitInput, env: in TirLowerEnv, owner: in String, 
     }
   }
   false
+}
+
+/// As `tirTryProtectedMember`, for the member of the per-value class of the protected type `owner` over the value `value` (`Ring__V3`): the
+/// one generic member is lowered with the value parameter read as `value` (D1420).
+pub func tirTryProtectedMemberAt(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+  value: in Int,
+): Option[LFunc] {
+  val bound: List[Int] = newList()
+  bound.add(value)
+  bound.add(valueParamPosition(unit, env, owner))
+  tirTryProtectedMember(unit, env.copy(valueBinding = bound), owner, declName, astParams, astRet)
+}
+
+/// The position of the value parameter among the parameters of the generic protected type `owner` (the first value parameter of its members).
+func valueParamPosition(unit: in TirUnitInput, env: in TirLowerEnv, owner: in String): Int {
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match tirMethodKey(key) {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and not n.isImpl {
+          var i = 0
+          while i < f.typeParams.count and i < f.ownerParamCount {
+            if isSome(f.typeParams[i].valueTy) {
+              return i
+            }
+            i = i + 1
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  0
 }
 
 func tryMethodWith(
