@@ -30064,7 +30064,10 @@ func externDelegateSlotOfInfoMsil(
                     val erasing = arity > 0 and not declGenericArgsKnown and
                       not externGenericReifiedMsil(info, cleanFqn, arity, r.isCtor, bestInstance)
                     match delegateParamMsilType(cctx, chosen.paramTypes[bclIdx]) {
-                      case Some(MGenericInst(_, headFqn, targs)) -> {
+                      case Some(MGenericInst(_, headFqn, targs0)) -> {
+                        // A receiver (or constructed result) that is a real `List<E>` / `Dictionary<K, V>` closes the declaring type's
+                        // `!N` positions of the delegate with its own arguments (D1449).
+                        val targs = if erasing { targs0 } else { closeDeclaringArgsMsil(info, cleanFqn, r.isCtor, bestInstance, targs0) }
                         val delegateFqn = stripBracketSuffix(headFqn)
                         val hasVars = erasedVarCountMsil(targs) > 0
                         if isFuncOrActionFqnMsil(headFqn) {
@@ -30179,6 +30182,33 @@ func delegateParamFitsMsil(cctx: in CodegenCtx, pt: in Mdr.SigType, nparams: in 
     }
     case _ -> false
   }
+}
+
+/// `targs` with each `MTypeVar(k)` replaced by the k-th type argument of the concrete `List`/`Dictionary` the member's receiver (an
+/// instance call) or result (a constructor) is, when it is one of `cleanFqn`; `targs` unchanged otherwise.
+func closeDeclaringArgsMsil(
+  info: in ExternSigInfo, cleanFqn: in String, isCtor: in Bool, isInstance: in Bool, targs: in List[MsilType]
+): List[MsilType] {
+  val carrier = if isCtor { info.retTy() } else if isInstance and info.paramCount > 0 { info.param0Ty() } else { MVoid }
+  val closed: List[MsilType] = newList()
+  match carrier {
+    case MConcreteList(el) -> if cleanFqn == "System.Collections.Generic.List`1" {
+      closed.add(el)
+    }
+    case MConcreteMap(k, v) -> if cleanFqn == "System.Collections.Generic.Dictionary`2" {
+      closed.add(k)
+      closed.add(v)
+    }
+    case _ -> ()
+  }
+  if closed.count == 0 {
+    return targs
+  }
+  val out: List[MsilType] = newList()
+  for t in targs {
+    out.add(match t { case MTypeVar(k) -> if k < closed.count { closed[k] } else { t }; case _ -> t })
+  }
+  out
 }
 
 func erasedVarCountMsil(tys: in List[MsilType]): Int {
