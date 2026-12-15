@@ -13164,7 +13164,7 @@ pub record TirWireBoot {
 }
 
 pub func tirWireBootstrap(
-  unit: in TirUnitInput, env: in TirLowerEnv, name: in String, sig: in TirSig, expected: in Map[String, MsilType]
+  unit: in TirUnitInput, env: in TirLowerEnv, pkgName: in String, name: in String, sig: in TirSig, expected: in Map[String, MsilType]
 ): Option[TirWireBoot] {
   var found: Option[TWireDecl] = None
   for w in unit.pkg.wires {
@@ -13242,7 +13242,7 @@ pub func tirWireBootstrap(
       }
     }
   }
-  val ownerKey = unit.pkg.name + "::" + name
+  val ownerKey = pkgName + "::" + name
   for x in w.exposes {
     for m in w.members {
       if m.name == x {

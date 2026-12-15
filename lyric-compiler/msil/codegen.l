@@ -45645,6 +45645,7 @@ func lowerWireMsil(
     case Some(unit) -> TirLower.tirWireBootstrap(
       unit,
       tirEnvMsil(cctx, unit, pkgName),
+      pkgName,
       decl.name,
       TirLower.TirSig(params = providedTypes, ret = MVoid),
       expectedFieldTys
