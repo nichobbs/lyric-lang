@@ -869,6 +869,10 @@ pub union MInsn {
   // on the stack (the CLR resolves the exact per-instantiation
   // representation from `typeArgs` at JIT time).
   case MCallvirtGeneric(baseClassName: String, typeArgs: List[MsilType], methodName: String, paramTypes: List[MsilType], retType: MsilType)
+  // `call` of a STATIC method of an in-bundle generic class, through a MemberRef parented at the closed instantiation
+  // (docs/70 phase 4c part 24, D1425): the method-call analog of `MCallvirtGeneric` for a method with no receiver.  `paramTypes` and
+  // `retType` are the method's own VAR-form signature.
+  case MCallStaticGeneric(baseClassName: String, typeArgs: List[MsilType], methodName: String, paramTypes: List[MsilType], retType: MsilType)
   // newobj for a generic union case constructor.  TypeSpec and TypeSpec-parented
   // MemberRef are built at Phase 5 (lowering) so TypeDefs for in-bundle type
   // arguments (e.g. Lyric.Lexer.Keyword) are fully allocated before the
@@ -2832,6 +2836,25 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
       }
       emitCallvirt(mb, tokM)
     }
+    case MCallStaticGeneric(baseName, typeArgs, methodName, paramTypes, retType) -> {
+      val methodSig = buildStaticMethodSigWithCtx(paramTypes, retType, ctx)
+      var taKeyS = ""
+      for ta in typeArgs {
+        taKeyS = taKeyS + msilTypeKey(ta) + ","
+      }
+      val defRowS = findTypeDefRowByName(ctx, baseName)
+      if defRowS == 0 {
+        panic(
+          "Msil.Lowering: MCallStaticGeneric could not resolve the TypeDef for '" + baseName + "' (method '" + methodName +
+            "')"
+        )
+      }
+      val blobS = buildGenericInstBlobWithCtx(ctx, tdrTypeDef(defRowS), typeArgs)
+      val tsRowS = ctxAddTypeSpec(ctx, "typespec_callstatic_def_" + baseName + "_" + taKeyS, blobS)
+      val mrKeyS = "mr_callstatic_def_" + baseName + "_" + taKeyS + "_" + methodName + "@" + toString(paramTypes.count)
+      val mrRowS = ctxAddMemberRefForTypeSpec(ctx, tsRowS, methodName, mrKeyS, methodSig)
+      emitCall(mb, 0x0A000000 + mrRowS)
+    }
     case MNewobjGenericCase(typeRefRow, typeArgs, ctorParams) -> {
       // Build a closed GENERICINST TypeSpec and a TypeSpec-parented .ctor
       // MemberRef at Phase 5, when in-bundle TypeDefs are fully allocated.
@@ -3627,7 +3650,11 @@ pub func lowerMRecord(r: in MRecord, ctx: in LoweringCtx): Int {
     val rvasM = methodBodyRvas(ctx.bodies)
     val mRva = rvasM[ctx.bodies.count - 1]
     val sName2 = internString(sh, m.name)
-    val mSig = buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+    val mSig = if m.flags.and(0x0010) != 0 {
+      buildStaticMethodSigWithCtx(m.params, m.ret, ctx)
+    } else {
+      buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+    }
     // Arity-qualify the intern key (#1536) so same-name overloads don't collide in `internBlob`'s dedup.
     val bMSig = internBlob(bh, "meth_" + r.className + "_" + m.name + "/" + toString(m.params.count), mSig)
     val fp = t.params_.count + 1
