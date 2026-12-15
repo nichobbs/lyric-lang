@@ -9810,6 +9810,15 @@ func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Boo
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr, ahead: in Int): Unit {
   match msilTyOf(c.env, value.ty) {
+    // A `Unit` value for an `object` slot is its `null` (D271, D1325).
+    case Some(MVoid) -> if f.ty == MObject {
+      lowerExprAhead(c, value, ahead)
+      emit(c, MLdNull)
+      return
+    } else {
+      fail(c, "a Unit value for field " + f.name + " of type " + msilTypeKey(f.ty))
+      return
+    }
     case Some(t) -> if not slotTyAgrees(c.env, f.ty, t) {
       fail(c, "a value for field " + f.name + " whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(f.ty))
       return
@@ -10040,7 +10049,14 @@ func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, re
     return
   }
   val want = substTypeVars(g.fieldTys[f.index], targs)
+  var unitRead = false
   match msilTyOf(c.env, e.ty) {
+    case Some(MVoid) -> if want == MObject {
+      unitRead = true
+    } else {
+      fail(c, "a Unit field read of a field of type " + msilTypeKey(want))
+      return
+    }
     case Some(t) -> if t != want {
       fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(want))
       return
@@ -10057,6 +10073,9 @@ func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, re
     c,
     MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
   )
+  if unitRead {
+    emit(c, MPop)
+  }
 }
 
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
@@ -10132,7 +10151,14 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
       return
     }
   }
+  var unitRead = false
   match msilTyOf(c.env, e.ty) {
+    case Some(MVoid) -> if r.fields[f.index].ty == MObject {
+      unitRead = true
+    } else {
+      fail(c, "a Unit field read of a field of type " + msilTypeKey(r.fields[f.index].ty))
+      return
+    }
     case Some(t) -> if not slotTyAgrees(c.env, r.fields[f.index].ty, t) {
       fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(r.fields[f.index].ty))
       return
@@ -10144,6 +10170,9 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   }
   lowerExpr(c, recv)
   emit(c, MLdfld(fieldToken = r.fields[f.index].token))
+  if unitRead {
+    emit(c, MPop)
+  }
 }
 
 /// `base.copy(f = v, ...)` of an instance of a generic record: the closed instance's fields read through TypeSpec-parented MemberRefs
@@ -11669,7 +11698,11 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
   }
   for p in f.params {
     match msilTyOf(env, p.local.ty) {
-      case Some(MVoid) -> return "a Unit parameter"
+      // A `Unit` parameter is an `object` slot holding its `null` (D271, D1284); it cannot be passed by reference.
+      case Some(MVoid) -> match p.mode {
+        case TMIn -> ()
+        case _ -> return "a Unit parameter that is not passed by value"
+      }
       case Some(_) -> ()
       case None -> return "a parameter of type " + showTyEnv(env, p.local.ty)
     }

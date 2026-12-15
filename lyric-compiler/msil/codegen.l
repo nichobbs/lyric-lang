@@ -40576,6 +40576,7 @@ pub func tirInstancesMsil(
                 val ps: List[MsilType] = newList()
                 for p in f.params {
                   match TirLower.msilTyOf(env, p.local.ty) {
+                    case Some(MVoid) -> ps.add(MObject)
                     case Some(t) -> ps.add(t)
                     case None -> ()
                   }
