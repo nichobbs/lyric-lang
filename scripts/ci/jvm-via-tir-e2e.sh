@@ -140,7 +140,7 @@ grep -q '^  wires lowered from TIR: 1' "$work/wires.census.txt" || {
 }
 # Binding initialisers lowered from TIR (D1444): a forward read of a later binding, an unannotated `val`, a `bind`, a lambda that reads a
 # binding, a `match` in an initialiser.
-check_spec_only wires2 "3 of 3" 'hello ann x1 hey! none\nhello bob x5 hey! some\n'
+check_fixture wires2 "3 of 3" 'hello ann x1 hey! none\nhello bob x5 hey! some\n'
 grep -q '^  wires lowered from TIR: 1' "$work/wires2.census.txt" || {
   echo "::error::wires2: the wire's binding initialisers were not lowered from TIR"
   exit 1
