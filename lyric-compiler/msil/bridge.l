@@ -300,6 +300,33 @@ func msilBundleTir(
         }
       }
     }
+    // The functions the passes added without an instance row (the structural `==` of a record, `__lyric_eq_P`, D888) are placed in the instances
+    // package; each is emitted from the typed IR in the `__TirInstances` class of the package its key names, as an instance is (D1448).
+    match mapGet(placed, TirMono.instancesPackageName()) {
+      case Some(pl) -> {
+        for f in pl.funcs {
+          if not isInstance.containsKey(f.sym.id) and not ownerInfo.containsKey(f.sym.id) {
+            match defPathKeyOf(interner, f.sym) {
+              case Some(k) -> match TirLower.tirTopLevelFn(k) {
+                case Some(n) -> {
+                  val homeName = match mapGet(declared, n.pkg) { case Some(d) -> d; case None -> n.pkg }
+                  if not depNames.containsKey(n.pkg) {
+                    val fns: List[TFnDecl] = match mapGet(res.byHome, homeName) { case Some(prev) -> prev; case None -> newList() }
+                    fns.add(f)
+                    if fns.count == 1 {
+                      res.byHome.add(homeName, fns)
+                    }
+                  }
+                }
+                case None -> ()
+              }
+              case None -> ()
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
     return MsilTirBundle(
       units = res.units,
       censuses = res.censuses,
