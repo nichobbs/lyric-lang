@@ -691,10 +691,11 @@ func monoBundleCore(
         c.implInsts.add(ImplInstInfo(decl = im, args = newList(), iface = mapped.iface, target = mapped.target))
       }
     }
+    val wires = mapWires(pb.pkg.wires, { f: TFnDecl -> mFnDecl(c, noSubst(), f.sym, f) })
     val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> mFnDecl(c, noSubst(), f.sym, f) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = vals),
+        pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = vals, wires = wires),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

@@ -568,6 +568,17 @@ check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
 check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
+# An `out` or `inout` local ahead of an argument that returns (`?`) or awaits (docs/70 phase 4c part 25, D1441).
+check_fixture byref_before_exit "11 of 11" 'ok 7\nok 4\nerr bad\n8\nexit 0\n'
+
+# A call of an `impl` member of a protected type, on the type and through the interface (docs/70 phase 4c part 25, D1440).
+check_fixture protected_impl_calls "4 of 4" '5\n17\n10\nexit 0\n'
+
+# `print` of a scalar, `xor` of two `Bool`s and `String + range subtype` (docs/70 phase 4c part 25, D1442).
+check_fixture scalar_forms "2 of 2" '42true1.5\ntrue\nfalse\nage 42\nexit 0\n'
+
+# `==` on tuples, sets, maps and lists of lists or doubles (docs/70 phase 4c part 25, D1442).
+check_fixture structural_eq "6 of 6" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nexit 0\n'
 
 # The members of a protected type with fields (an `entry` and a `func`, a generic type, a `when:` barrier with a `requires:`) hold the instance lock and
 # are lowered from the typed IR (D1392); the last call's `requires:` fails at once, before the barrier is waited on (docs/08 section 8.2).

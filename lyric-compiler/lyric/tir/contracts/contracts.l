@@ -934,9 +934,16 @@ pub func elaborateBundleWith(
         elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx), release)
       }
     )
+    val wires = mapWires(
+      pb.pkg.wires,
+      { f: TFnDecl ->
+        val key = match defPathKeyOf(interner, f.sym) { case Some(k) -> k; case None -> "" }
+        elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx), release)
+      }
+    )
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = pb.pkg.impls, vals = vals),
+        pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

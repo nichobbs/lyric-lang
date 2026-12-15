@@ -12,6 +12,7 @@ import Std.Core
 import Std.Collections
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Walk
 
 /// One broken rule at one node.  `rule` is a short stable name (`closed-type`,
 /// `call-arg-type`, ...) so tests and tooling can match on it.
@@ -1426,6 +1427,10 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     requireSym(shared, NodeId(id = 0), v.sym, "module value " + v.name)
     verifyFn(shared, moduleValAsFn(v))
   }
+  for w in pkg.wires {
+    verifyWire(shared, w)
+  }
+  verifyMemberReads(shared, pkg)
   val declared: Map[Int, Bool] = newMap()
   for f in pkg.funcs {
     declared.add(f.sym.id, true)
@@ -1434,6 +1439,110 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     verifyImpl(shared, im, declared)
   }
   shared.diags
+}
+
+/// A `wire` block: each member has a symbol of the package and an initialiser of its declared type (checked as the body of a
+/// function with no parameters, as a module value's is), a `@provided` member has none, a member's name is its own, and every
+/// exposed name is a member that is not `@provided` (D1443).
+func verifyWire(c: in Ctx, w: in TWireDecl): Unit {
+  val at = NodeId(id = 0)
+  val seen: Map[String, Bool] = newMap()
+  for m in w.members {
+    requireSym(c, at, m.sym, "wire member " + w.name + "." + m.name)
+    if seen.containsKey(m.name) {
+      report(c, at, "wire-member-unique", "wire " + w.name + " declares the member " + m.name + " twice")
+    } else {
+      seen.add(m.name, true)
+    }
+    match m.kind {
+      case TwProvided -> match m.init {
+        case Some(_) -> report(
+          c,
+          at,
+          "wire-provided",
+          "wire member " + w.name + "." + m.name +
+            " is @provided and has an initialiser"
+        )
+        case None -> ()
+      }
+      case _ -> match m.init {
+        case Some(_) -> verifyFn(c, wireMemberAsFn(m))
+        case None -> report(c, at, "wire-init", "wire member " + w.name + "." + m.name + " has no initialiser")
+      }
+    }
+  }
+  for x in w.exposes {
+    var found = false
+    for m in w.members {
+      if m.name == x {
+        match m.kind {
+          case TwProvided -> ()
+          case _ -> {
+            found = true
+          }
+        }
+      }
+    }
+    if not found {
+      report(c, at, "wire-expose", "wire " + w.name + " exposes " + x + ", which is not a binding of the wire")
+    }
+  }
+}
+
+/// A wire member's symbol is read only by the initialisers of its own wire: a function, a module value or another wire that
+/// named it would read a field no package-level pass or interface knows (D1443).
+func verifyMemberReads(c: in Ctx, pkg: in TPackage): Unit {
+  if pkg.wires.count == 0 {
+    return
+  }
+  val owner: Map[Int, Int] = newMap()
+  var wi = 0
+  while wi < pkg.wires.count {
+    for m in pkg.wires[wi].members {
+      owner.add(m.sym.id, wi)
+    }
+    wi = wi + 1
+  }
+  for f in pkg.funcs {
+    memberReadsIn(c, owner, -1, f.sym, f.body)
+  }
+  for v in pkg.vals {
+    memberReadsIn(c, owner, -1, v.sym, Some(value = v.init))
+  }
+  wi = 0
+  while wi < pkg.wires.count {
+    for m in pkg.wires[wi].members {
+      memberReadsIn(c, owner, wi, m.sym, m.init)
+    }
+    wi = wi + 1
+  }
+}
+
+func memberReadsIn(c: in Ctx, owner: in Map[Int, Int], wire: in Int, at: in SymbolId, body: in Option[TExpr]): Unit {
+  val b = match body { case Some(x) -> x; case None -> return }
+  val w = newWalker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      match e.kind {
+        case XGlobal(sym, _) -> match mapGet(owner, sym.id) {
+          case Some(o) -> if o != wire {
+            c.diags.add(
+              VerifyDiag(
+                node = e.id,
+                fnSym = at,
+                rule = "wire-member-read",
+                message = "a read of the wire member #" + toString(sym.id) + " outside the initialisers of its own wire"
+              )
+            )
+          }
+          case None -> ()
+        }
+        case _ -> ()
+      }
+      e
+    }
+  )
+  val _ = walkExpr(w, b)
 }
 
 /// An `impl` block names an interface the loaded packages define, its target and arguments are well formed, and each

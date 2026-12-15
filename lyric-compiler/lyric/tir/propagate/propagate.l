@@ -239,10 +239,11 @@ pub func lowerPropagateBundle(interner: in DefPathInterner, bundle: in List[Pack
     for f in pb.pkg.funcs {
       fns.add(lowerPropagateFn(f, cs, nn, diags))
     }
+    val wires = mapWires(pb.pkg.wires, { f: TFnDecl -> lowerPropagateFn(f, cs, nn, diags) })
     val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> lowerPropagateFn(f, cs, nn, diags) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals),
+        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,
