@@ -12261,6 +12261,8 @@ pub func lowerTirFunctionWith(
   val rangeParams: List[RangeParam] = newList()
   val narrowParams: List[TParamDecl] = newList()
   val narrowSlots: List[Int] = newList()
+  val boxParams: List[TParamDecl] = newList()
+  val boxSlots: List[Int] = newList()
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
@@ -12304,9 +12306,10 @@ pub func lowerTirFunctionWith(
       val erasedSelf = not isReceiver and not isUnitParam and astIdx < astParams.count and isObjectJvm(astParams[astIdx]) and
         isClassJvm(jt)
       val arrayNarrowed = not isReceiver and astIdx < astParams.count and isNarrowerRefArray(astParams[astIdx], jt)
+      val byteArrayParam = not isReceiver and astIdx < astParams.count and isHostByteArray(astParams[astIdx], jt)
       val slotTy = if isUnitParam or erasedSelf {
         objectJvm()
-      } else if arrayNarrowed {
+      } else if arrayNarrowed or byteArrayParam {
         astParams[astIdx]
       } else {
         jt
@@ -12318,6 +12321,10 @@ pub func lowerTirFunctionWith(
       if erasedSelf {
         narrowParams.add(p)
         narrowSlots.add(slot)
+      }
+      if byteArrayParam {
+        boxParams.add(p)
+        boxSlots.add(slot)
       }
       if isUnitParam {
         c.unitLocals.add(p.local.id.id, true)
@@ -12396,6 +12403,27 @@ pub func lowerTirFunctionWith(
     val narrowSlot = allocSlot(c, np.local.id, narrowTy)
     emitStore(c, narrowSlot, narrowTy)
     ni = ni + 1
+  }
+  // A `byte[]` the host passes is read as the boxed slice a Lyric `slice[Byte]` is: converted once on entry.
+  var bi = 0
+  while bi < boxParams.count {
+    val bp = boxParams[bi]
+    val dropBox = c.slots.remove(bp.local.id.id)
+    val dropBoxTy = c.slotTys.remove(bp.local.id.id)
+    markHelper(c, "__lyricBoxBytes")
+    emitLoad(c, boxSlots[bi], JArray(elem = JByte))
+    emit(
+      c,
+      LInvokestatic(
+        owner = dottedToPath(c.env.pkg),
+        name = "__lyricBoxBytes",
+        params = [JArray(elem = JByte)],
+        ret = JArray(elem = objectJvm())
+      )
+    )
+    val boxedSlot = allocSlot(c, bp.local.id, JArray(elem = objectJvm()))
+    emitStore(c, boxedSlot, JArray(elem = objectJvm()))
+    bi = bi + 1
   }
   for rp in rangeParams {
     match rp.ty {
@@ -12541,6 +12569,20 @@ pub func lowerTirGeneratorBody(
   }
   trimDeadTail(c)
   Ok(value = c.insns)
+}
+
+/// Whether the host's parameter `ast` is a `byte[]` where the typed IR has the boxed `Object[]` of a `slice[Byte]` (D1433).
+func isHostByteArray(ast: in JvmType, tir: in JvmType): Bool {
+  match ast {
+    case JArray(ae) -> match ae {
+      case JByte -> match tir {
+        case JArray(te) -> isObjectJvm(te)
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 /// Whether the AST lowering's array parameter `ast` is an array of a class where the typed IR has an array of `Object` (a host method of an
