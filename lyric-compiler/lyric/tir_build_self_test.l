@@ -3540,6 +3540,45 @@ test "a wire's members build as typed initialisers that read each other as XGlob
   assertEqualInt(escaped, 1, "a function's read of a wire member is wire-member-read")
 }
 
+/// The names of `w`'s members in the order `wireBuildOrder` gives, joined by commas, or `cycle:` and the members left in one.
+func wireOrderShape(w: in TWireDecl): String {
+  match wireBuildOrder(w) {
+    case Ok(order) -> {
+      var names = ""
+      for i in order {
+        names = names + (if names.length > 0 { "," } else { "" }) + w.members[i].name
+      }
+      names
+    }
+    case Err(stuck) -> {
+      var names = "cycle:"
+      for n in stuck {
+        names = names + n + ";"
+      }
+      names
+    }
+  }
+}
+
+test "a wire's build order puts a member after the members its initialiser reads, ties in declaration order (D1444)" {
+  val recs = "record Node { n: Int }\n"
+  // `a` reads `b`, declared after it; `c` reads nothing and keeps its place.
+  val fwd = censusOf("package App\n" + recs + "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton c: Node = Node(n = 1)\n  singleton b: Node = Node(n = 2)\n  expose a\n}\n")
+  assertEqualInt(fwd.pkg.wires.count, 1, "one wire")
+  assertTrue(wireOrderShape(fwd.pkg.wires[0]) == "c,b,a", wireOrderShape(fwd.pkg.wires[0]))
+  // A read inside a lambda is not a dependency: `a` is built first and the lambda reads `b` when it runs.
+  val lam = censusOf(
+    "package App\nrecord H { f: (Int) -> Int }\nrecord Node { n: Int }\n" +
+      "wire W {\n  singleton a: H = H(f = { x: Int -> x + b.n })\n  singleton b: Node = Node(n = 2)\n  expose a\n}\n"
+  )
+  assertEqualInt(lam.pkg.wires.count, 1, if lam.firstErrors.count > 0 { lam.firstErrors[0] } else { "one wire" })
+  assertTrue(wireOrderShape(lam.pkg.wires[0]) == "a,b", wireOrderShape(lam.pkg.wires[0]))
+  // Eager reads in a cycle leave both members stuck (the checker reports T0235 first).
+  val cyc = censusOf("package App\n" + recs + "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton b: Node = Node(n = a.n)\n  expose a\n}\n")
+  assertEqualInt(cyc.pkg.wires.count, 1, "one wire")
+  assertTrue(wireOrderShape(cyc.pkg.wires[0]) == "cycle:a;b;", wireOrderShape(cyc.pkg.wires[0]))
+}
+
 test "a method call on a value of a bounded type parameter is a call through the bound's interface member (D686)" {
   val src = "package App\ninterface Speaker {\n  func say(self: in Self, n: in Int): Int\n}\nfunc talk[T](x: in T): Int where T: Speaker {\n  x.say(1)\n}\n"
   val r = buildFirstFn(src)
