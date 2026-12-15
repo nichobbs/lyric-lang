@@ -15,8 +15,9 @@ as the private static method `bootstrap$init$<member>()` of the wire class, as b
 the wire class's field (`wireMemberOf`).
 
 The emitted class shape and the `IoWire` ABI (static `bootstrap(provided...)` and one accessor per exposed binding) are unchanged except for one
-thing: the wire class's static fields are package-private, not private. A lambda in an initialiser that reads another binding is a class of its
-own in the same package and reads the field with `getstatic`; with private fields it failed with `IllegalAccessError` at run time (the AST
+thing: the wire class's static fields are public, not private. A lambda in an initialiser that reads another binding is a class of its
+own (`<pkg>$TirLam$<n>`, in a different runtime package than the wire class `<pkg>/<Wire>`) and reads the field with `getstatic`; with private or
+package-private fields it failed with `IllegalAccessError` at run time (the AST
 lowering rejected such a lambda with J008, so no program relied on the old access).
 
 The wire is emitted from the typed IR only when every member lowers and every field type it gives is the type the AST gives (the accessor

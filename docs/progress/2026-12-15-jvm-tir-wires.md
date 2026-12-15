@@ -2,6 +2,6 @@
 
 `Jvm.Codegen.buildWire` takes each binding initialiser from the unit's `TWireDecl` (D1443) when the typed IR lowers every member of the wire and
 its field types are the AST's: `bootstrap$init$<member>` methods lowered by `tirWireInits`, members ordered by `wireBuildOrder`, reads of members
-as `getstatic` of the wire class. The wire class's fields are package-private so a closure in an initialiser can read a binding. A wire that stays
+as `getstatic` of the wire class. The wire class's fields are public so a closure in an initialiser can read a binding. A wire that stays
 on the AST path is a census line and a strict violation (`wire fallback`); `wires lowered from TIR: N` counts the rest. `jvm-via-tir-e2e.sh`
 asserts both fixtures (`wires`, `wires2`).
