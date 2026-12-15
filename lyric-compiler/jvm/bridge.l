@@ -5339,6 +5339,21 @@ pub func compileProjectToJarBundledWithRestored(
     )
   }
 
+  // A program the host's metadata or the backend's own rules show can never build or link (D616) is refused by the builder under the backend's
+  // code (`J005`, `J008`) and has no typed-IR body; the TIR gate leaves it to the backend, which reports it as the coded abort the AST lowering
+  // used to raise (D1438).
+  for pb in tirBuilds {
+    for f in pb.failed {
+      if f.rejected and f.messages.count > 0 {
+        val msg = f.messages[0]
+        val colon = Str.indexOfRaw(msg, ":")
+        if colon > 0 {
+          panic("error[" + msg.substring(0, colon) + "]:" + msg.substring(colon + 1, msg.length - colon - 1))
+        }
+        panic("error: " + msg)
+      }
+    }
+  }
   // The typed IR is the only lowering (D1125, D1438): a function or module value it did not lower, and a reachable package it did not build,
   // is a build error.
   val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
