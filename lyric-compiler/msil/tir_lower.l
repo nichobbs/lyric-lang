@@ -3287,7 +3287,11 @@ func convBuiltin(name: in String): Option[MInsn] {
 func lowerToString(c: in LCtx, v: in TExpr): Unit {
   match v.ty {
     case TPrim(TPUnit) -> {
-      emit(c, MLdStr(token = c.env.internString("()")))
+      // The operand runs for its effects before the text is pushed, as the AST lowering has it.
+      lowerExpr(c, v)
+      if not isDead(c) {
+        emit(c, MLdStr(token = c.env.internString("()")))
+      }
       return
     }
     case _ -> ()
