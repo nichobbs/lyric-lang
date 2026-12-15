@@ -1,6 +1,8 @@
 package App
 
-record Node { next: Int }
+record Node {
+  next: Int
+}
 
 wire Graph {
   singleton a: Node = Node(next = b.next)

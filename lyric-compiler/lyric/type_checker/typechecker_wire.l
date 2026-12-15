@@ -90,10 +90,7 @@ func wireBlockReads(b: in Block, known: in Map[String, Bool], acc: in List[Strin
         wireReads(target, known, acc)
         wireReads(value, known, acc)
       }
-      case SReturn(v) -> match v {
-        case Some(x) -> wireReads(x, known, acc)
-        case None -> ()
-      }
+      case SReturn(v) -> match v { case Some(x) -> wireReads(x, known, acc); case None -> () }
       case _ -> ()
     }
   }
@@ -110,7 +107,14 @@ record WireNode {
 
 func wireNodeOf(m: in WireMember): Option[WireNode] {
   match m {
-    case WMSingleton(n, ty, ix, sp) -> Some(value = WireNode(name = n, span = sp, callable = not isListTypeExpr(ty), init = Some(value = ix)))
+    case WMSingleton(n, ty, ix, sp) -> Some(
+      value = WireNode(
+        name = n,
+        span = sp,
+        callable = not isListTypeExpr(ty),
+        init = Some(value = ix)
+      )
+    )
     case WMLocal(n, ty, ix, sp) -> Some(
       value = WireNode(
         name = n,
@@ -122,9 +126,21 @@ func wireNodeOf(m: in WireMember): Option[WireNode] {
         init = Some(value = ix)
       )
     )
-    case WMScoped(_, n, ty, ix, sp) -> Some(value = WireNode(name = n, span = sp, callable = not isListTypeExpr(ty), init = Some(value = ix)))
+    case WMScoped(_, n, ty, ix, sp) -> Some(
+      value = WireNode(
+        name = n,
+        span = sp,
+        callable = not isListTypeExpr(ty),
+        init = Some(value = ix)
+      )
+    )
     case WMBind(iface, provider, sp) -> Some(
-      value = WireNode(name = wireBindName(iface), span = sp, callable = true, init = Some(value = provider))
+      value = WireNode(
+        name = wireBindName(iface),
+        span = sp,
+        callable = true,
+        init = Some(value = provider)
+      )
     )
     case WMProvided(n, _, sp) -> Some(value = WireNode(name = n, span = sp, callable = true, init = None))
     case _ -> None
@@ -178,7 +194,9 @@ func wireCycle(nodes: in List[WireNode]): Option[List[String]] {
   None
 }
 
-func wireVisit(name: in String, deps: in Map[String, List[String]], state: in Map[String, Int], path: in List[String]): Option[List[String]] {
+func wireVisit(
+  name: in String, deps: in Map[String, List[String]], state: in Map[String, Int], path: in List[String]
+): Option[List[String]] {
   val st = match mapGet(state, name) { case Some(s) -> s; case None -> 0 }
   if st == 2 {
     return None

@@ -88,7 +88,13 @@ func mapWireMember(wm: in WireMember, m: in AstMapper): WireMember {
   match wm {
     case WMSingleton(n, ty, ix, sp) -> WMSingleton(name = n, ty = ty, init = mapExprWith(ix, m), span = sp)
     case WMLocal(n, ty, ix, sp) -> WMLocal(name = n, ty = ty, init = mapExprWith(ix, m), span = sp)
-    case WMScoped(sc, n, ty, ix, sp) -> WMScoped(scopeName = sc, name = n, ty = ty, init = mapExprWith(ix, m), span = sp)
+    case WMScoped(sc, n, ty, ix, sp) -> WMScoped(
+      scopeName = sc,
+      name = n,
+      ty = ty,
+      init = mapExprWith(ix, m),
+      span = sp
+    )
     case WMBind(iface, provider, sp) -> WMBind(iface = iface, provider = mapExprWith(provider, m), span = sp)
     case WMContributes(iface, n, ix, ord, sealed, form, sp) -> WMContributes(
       iface = iface,

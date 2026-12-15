@@ -1456,7 +1456,13 @@ func verifyWire(c: in Ctx, w: in TWireDecl): Unit {
     }
     match m.kind {
       case TwProvided -> match m.init {
-        case Some(_) -> report(c, at, "wire-provided", "wire member " + w.name + "." + m.name + " is @provided and has an initialiser")
+        case Some(_) -> report(
+          c,
+          at,
+          "wire-provided",
+          "wire member " + w.name + "." + m.name +
+            " is @provided and has an initialiser"
+        )
         case None -> ()
       }
       case _ -> match m.init {

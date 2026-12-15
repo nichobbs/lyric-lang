@@ -77,17 +77,39 @@ func wireSources(env: in BuildEnv, decl: in WireDecl, exposes: in List[String]):
   val res: List[WireSrc] = newList()
   for m in decl.members {
     match m {
-      case WMProvided(n, te, sp) -> res.add(WireSrc(name = n, kind = TwProvided, ann = Some(value = te), init = None, span = sp))
-      case WMSingleton(n, te, ix, sp) -> res.add(
-        WireSrc(name = n, kind = TwSingleton, ann = Some(value = te), init = Some(value = ix), span = sp)
+      case WMProvided(n, te, sp) -> res.add(
+        WireSrc(name = n, kind = TwProvided, ann = Some(value = te), init = None, span = sp)
       )
-      case WMLocal(n, ann, ix, sp) -> res.add(WireSrc(name = n, kind = TwLocal, ann = ann, init = Some(value = ix), span = sp))
+      case WMSingleton(n, te, ix, sp) -> res.add(
+        WireSrc(
+          name = n,
+          kind = TwSingleton,
+          ann = Some(value = te),
+          init = Some(value = ix),
+          span = sp
+        )
+      )
+      case WMLocal(n, ann, ix, sp) -> res.add(
+        WireSrc(name = n, kind = TwLocal, ann = ann, init = Some(value = ix), span = sp)
+      )
       case WMBind(iface, provider, sp) -> res.add(
-        WireSrc(name = wireBindingName(iface), kind = TwBind, ann = Some(value = iface), init = Some(value = provider), span = sp)
+        WireSrc(
+          name = wireBindingName(iface),
+          kind = TwBind,
+          ann = Some(value = iface),
+          init = Some(value = provider),
+          span = sp
+        )
       )
       case WMExpose(n, _) -> exposes.add(n)
       case WMScoped(scopeName, n, te, ix, sp) -> res.add(
-        WireSrc(name = n, kind = TwScoped(scopeName = scopeName), ann = Some(value = te), init = Some(value = ix), span = sp)
+        WireSrc(
+          name = n,
+          kind = TwScoped(scopeName = scopeName),
+          ann = Some(value = te),
+          init = Some(value = ix),
+          span = sp
+        )
       )
       case _ -> {
         noteUncovered(env, "a wire member that is a template form")
@@ -100,8 +122,14 @@ func wireSources(env: in BuildEnv, decl: in WireDecl, exposes: in List[String]):
 
 /// A wire as `TWireDecl`, or None (counted as uncovered) when a member does not build.
 func buildWireDecl(
-  ctx: in TyConvCtx, counter: in List[Int], syms: in Map[Int, TSymEntry], sums: in Map[String, Int], sites: in Map[String, String],
-  pkg: in String, decl: in WireDecl, isPub: in Bool
+  ctx: in TyConvCtx,
+  counter: in List[Int],
+  syms: in Map[Int, TSymEntry],
+  sums: in Map[String, Int],
+  sites: in Map[String, String],
+  pkg: in String,
+  decl: in WireDecl,
+  isPub: in Bool,
 ): Option[TWireDecl] {
   val env = newBuildEnvSharing(ctx, counter)
   pushScope(env)
@@ -158,14 +186,26 @@ func buildWireDecl(
   }
   absorbEnv(env, syms, sums, sites)
   Some(
-    value = TWireDecl(sym = wireSym, name = decl.name, members = built, exposes = exposes, isPub = isPub, span = decl.span)
+    value = TWireDecl(
+      sym = wireSym,
+      name = decl.name,
+      members = built,
+      exposes = exposes,
+      isPub = isPub,
+      span = decl.span
+    )
   )
 }
 
 /// Every `wire` block of `file` as TIR, in declaration order (D1443).
 pub func buildWires(
-  ctx: in TyConvCtx, counter: in List[Int], syms: in Map[Int, TSymEntry], sums: in Map[String, Int], sites: in Map[String, String],
-  pkg: in String, file: in SourceFile
+  ctx: in TyConvCtx,
+  counter: in List[Int],
+  syms: in Map[Int, TSymEntry],
+  sums: in Map[String, Int],
+  sites: in Map[String, String],
+  pkg: in String,
+  file: in SourceFile,
 ): List[TWireDecl] {
   val res: List[TWireDecl] = newList()
   for it in file.items {

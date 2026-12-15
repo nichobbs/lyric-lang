@@ -3496,11 +3496,10 @@ func wireReads(w: in TWireDecl, e: in TExpr, name: in String): Int {
 }
 
 test "a wire's members build as typed initialisers that read each other as XGlobal of the member symbol (D1443)" {
-  val src =
-    "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Adapter { n: Int }\nrecord Svc { a: Adapter, n: Int }\n" +
-      "impl Port for Adapter {\n  func n(self: in Adapter): Int { self.n }\n}\n" +
-      "wire Shop {\n  @provided cfg: Cfg\n  singleton svc: Svc = Svc(a = adapter, n = cfg.n)\n" +
-      "  singleton adapter: Adapter = Adapter(n = cfg.n)\n  bind Port -> adapter\n  val tag = \"x\"\n  expose svc\n}\n"
+  val src = "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Adapter { n: Int }\nrecord Svc { a: Adapter, n: Int }\n" +
+    "impl Port for Adapter {\n  func n(self: in Adapter): Int { self.n }\n}\n" +
+    "wire Shop {\n  @provided cfg: Cfg\n  singleton svc: Svc = Svc(a = adapter, n = cfg.n)\n" +
+    "  singleton adapter: Adapter = Adapter(n = cfg.n)\n  bind Port -> adapter\n  val tag = \"x\"\n  expose svc\n}\n"
   val c = censusOf(src)
   var why = "one wire"
   for k in mapKeys(c.uncovered) {
@@ -3524,7 +3523,12 @@ test "a wire's members build as typed initialisers that read each other as XGlob
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
   // A function that reads a wire member is rejected: the member's symbol belongs to its wire's initialisers.
   val m0 = w.members[0]
-  val read = TExpr(id = NodeId(id = 900000001), ty = m0.ty, span = w.span, kind = XGlobal(sym = m0.sym, typeArgs = newList()))
+  val read = TExpr(
+    id = NodeId(id = 900000001),
+    ty = m0.ty,
+    span = w.span,
+    kind = XGlobal(sym = m0.sym, typeArgs = newList())
+  )
   val probe = c.pkg.funcs[0].copy(ret = m0.ty, params = newList(), body = Some(value = read))
   val bad = c.pkg.copy(funcs = [probe])
   var escaped = 0
