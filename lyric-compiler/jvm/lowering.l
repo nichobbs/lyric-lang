@@ -3187,19 +3187,19 @@ pub func lowerWire(w: in LWire, pool: in Pool): ClassFile {
   val methods: List[MethodInfo] = newList()
   val cfFields: List[FieldInfo] = newList()
 
-  // Static fields (public static) for @provided params and each binding.  Provided-param fields must exist so bootstrap() can putstatic
-  // them.  Public rather than private: a lambda in a binding initialiser that reads another binding is a class of its own
-  // (`<pkg>$TirLam$<n>`, in another runtime package than the wire class `<pkg>/<Wire>`) and reads the field with `getstatic` (D1444).
+  // Static fields (package-private static) for @provided params and each binding.  Provided-param fields must exist so bootstrap() can putstatic
+  // them.  Not private: a lambda in a binding initialiser that reads another binding is a class of the wire's own runtime package
+  // (`<wire class>$TirLam$<n>`, `tirWireInits`) and reads the field with `getstatic` when it runs (D1444).
   var pfIdx = 0
   while pfIdx < w.providedParams.count {
     val pf = w.providedParams[pfIdx]
     val pfAttrs: List[Attribute] = newList()
-    cfFields.add(makeFieldInfo(ACC_PUBLIC + ACC_STATIC, pf.name, typeDescriptor(pf.valType), pfAttrs))
+    cfFields.add(makeFieldInfo(ACC_STATIC, pf.name, typeDescriptor(pf.valType), pfAttrs))
     pfIdx = pfIdx + 1
   }
   for b in w.bindings.toArray() {
     val fa: List[Attribute] = newList()
-    cfFields.add(makeFieldInfo(ACC_PUBLIC + ACC_STATIC, b.name, typeDescriptor(b.valType), fa))
+    cfFields.add(makeFieldInfo(ACC_STATIC, b.name, typeDescriptor(b.valType), fa))
   }
 
   // Private constructor (prevents external instantiation)

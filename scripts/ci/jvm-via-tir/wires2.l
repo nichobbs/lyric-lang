@@ -1,5 +1,7 @@
 //! wires2.l - the binding initialisers of a wire lowered from TIR on the JVM (docs/70 phase 4b part 26, D1444): a binding that reads a
-//! binding declared after it, an unannotated `val`, a `bind`, a lambda that reads a binding when it runs, and a `match` in an initialiser.
+//! binding declared after it, an unannotated `val`, a `bind` (`bind Greeter -> polite` stores `polite` under the interface's name, which the
+//! `Service` initialiser reads as `Greeter`), a lambda in `service` that reads `tag`, which is built after `service` (the lambda reads it when
+//! it runs, after `bootstrap`, and sees "!"), and a `match` in an initialiser.
 package Fixtures.Wires2ViaTir
 
 import Std.Core

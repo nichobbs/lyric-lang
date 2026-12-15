@@ -190,6 +190,9 @@ pub record TirLowerEnv {
   /// among the type's parameters.  A read of the parameter (`XValueParam`) is this constant, the type applied to its own parameter (`Ring[N]`)
   /// is the class, and the type's one generic member serves every class (D1420).  Empty elsewhere.
   valueBinding: List[Int] = newList()
+  /// While the initialisers of a wire are lowered (empty or one entry): the wire's class.  A lambda made in one is a class of the wire's own
+  /// runtime package (`<wire class>$TirLam$<n>`), so it reads another binding's package-private field with `getstatic` when it runs (D1444).
+  lambdaOwner: List[String] = newList()
   /// The DefPath key (`Pkg::Wire::member`) of each member of a `wire` of the unit: a read of one inside a binding initialiser is a `getstatic`
   /// of the wire class's field (`wireMemberOf`, D1444).
   wireMembers: Map[String, Bool] = newMap()
@@ -7569,6 +7572,11 @@ func emitLocalValue(c: in LCtx, l: in LocalId): Unit {
   }
 }
 
+/// The class a lambda class is named after: the package's, or, inside the initialisers of a wire, the wire's own (D1444).
+func lambdaClassBase(env: in TirLowerEnv): String {
+  if env.lambdaOwner.count > 0 { env.lambdaOwner[0] } else { dottedToPath(env.pkg) }
+}
+
 /// A lambda: a class implementing `Lyric$Lambda` whose `invoke(Object[])` unpacks the parameters from the array, reads
 /// the captures from its fields and runs the body, boxing the result.  A capture by value is a copy of the local's value;
 /// a capture by reference is the local's cell, shared with the enclosing function.
@@ -7580,7 +7588,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
       return
     }
   }
-  val cls = dottedToPath(c.env.pkg) + "$TirLam$" + toString(c.env.emitted.shapes.count)
+  val cls = lambdaClassBase(c.env) + "$TirLam$" + toString(c.env.emitted.shapes.count)
   c.env.emitted.shapes.add("lambda#" + cls, cls)
   markHelper(c, lambdaIface())
   val bodyCtx = LCtx(
@@ -8908,7 +8916,7 @@ func lowerFnRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
     fail(c, "a reference to a function with another arity than its type")
     return
   }
-  val cls = dottedToPath(c.env.pkg) + "$TirLam$" + toString(c.env.emitted.shapes.count)
+  val cls = lambdaClassBase(c.env) + "$TirLam$" + toString(c.env.emitted.shapes.count)
   c.env.emitted.shapes.add("lambda#" + cls, cls)
   markHelper(c, lambdaIface())
   val bodyCtx = LCtx(
@@ -12968,7 +12976,11 @@ pub func tirWireInits(unit: in TirUnitInput, env: in TirLowerEnv, name: in Strin
             return None
           }
         }
-        match lowerTirFunction(env, wireMemberAsFn(m), "bootstrap$init$" + m.name) {
+        env.lambdaOwner.clear()
+        env.lambdaOwner.add(dottedToPath(env.pkg) + "/" + name)
+        val lowered = lowerTirFunction(env, wireMemberAsFn(m), "bootstrap$init$" + m.name)
+        env.lambdaOwner.clear()
+        match lowered {
           case Ok(lf) -> bindings.add(TirWireBinding(name = m.name, valTy = jt, fn = lf))
           case Err(fb) -> {
             unit.census.wireFallbacks.add(name + ": the binding " + m.name + ": " + fb.reason)
@@ -12978,7 +12990,6 @@ pub func tirWireInits(unit: in TirUnitInput, env: in TirLowerEnv, name: in Strin
       }
     }
   }
-  unit.census.wiresLowered.add(name)
   Some(value = TirWireInits(provided = provided, bindings = bindings))
 }
 
