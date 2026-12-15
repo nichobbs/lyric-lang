@@ -2965,6 +2965,9 @@ pub record LWireBinding {
   // local-slot count the init expression's own FuncCtx allocated (#5011):
   // bootstrap()'s max_locals must cover the largest of these, since each
   // binding's init lowers through a fresh scratch-slot-0 FuncCtx.
+  /// The initialiser as a whole method lowered from the typed IR (D1444): emitted as `bootstrap$init$<name>` instead of one assembled from
+  /// `insns`, which are then empty.
+  func: Option[LFunc] = None
 }
 
 // A @provided parameter to the wire's bootstrap() method.
@@ -3234,26 +3237,31 @@ pub func lowerWire(w: in LWire, pool: in Pool): ClassFile {
   // bindings or with bootstrap()'s own @provided parameter slots.
   for b in w.bindings.toArray() {
     val initName = "bootstrap$init$" + b.name
-    val initInsns: List[LInsn] = newList()
-    for insn in b.insns.toArray() {
-      initInsns.add(insn)
-    }
-    initInsns.add(returnInsn(b.valType))
     val initParams: List[JvmType] = newList()
-    methods.add(
-      lowerFunc(
-        LFunc(
-          flags = ACC_PRIVATE + ACC_STATIC,
-          name = initName,
-          params = initParams,
-          ret = b.valType,
-          insns = initInsns,
-          maxStack = 0,
-          maxLocals = b.tempSlots
-        ),
-        pool
-      )
-    )
+    match b.func {
+      case Some(f) -> methods.add(lowerFunc(f.copy(flags = ACC_PRIVATE + ACC_STATIC, name = initName), pool))
+      case None -> {
+        val initInsns: List[LInsn] = newList()
+        for insn in b.insns.toArray() {
+          initInsns.add(insn)
+        }
+        initInsns.add(returnInsn(b.valType))
+        methods.add(
+          lowerFunc(
+            LFunc(
+              flags = ACC_PRIVATE + ACC_STATIC,
+              name = initName,
+              params = initParams,
+              ret = b.valType,
+              insns = initInsns,
+              maxStack = 0,
+              maxLocals = b.tempSlots
+            ),
+            pool
+          )
+        )
+      }
+    }
     lowerInsn(LInvokestatic(owner = w.className, name = initName, params = initParams, ret = b.valType), bsAsm)
     lowerInsn(LPutstatic(owner = w.className, name = b.name, t = b.valType), bsAsm)
   }

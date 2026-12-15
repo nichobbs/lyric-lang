@@ -190,6 +190,9 @@ pub record TirLowerEnv {
   /// among the type's parameters.  A read of the parameter (`XValueParam`) is this constant, the type applied to its own parameter (`Ring[N]`)
   /// is the class, and the type's one generic member serves every class (D1420).  Empty elsewhere.
   valueBinding: List[Int] = newList()
+  /// The DefPath key (`Pkg::Wire::member`) of each member of a `wire` of the unit: a read of one inside a binding initialiser is a `getstatic`
+  /// of the wire class's field (`wireMemberOf`, D1444).
+  wireMembers: Map[String, Bool] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -219,6 +222,9 @@ pub record TirCensus {
   /// The module values whose initialiser the AST lowering initialises because the typed IR's lowering does not cover it, with the reason
   /// (`tirModuleValInit`).  Not a function of the program, so not a strict violation; the trace names them.
   valFallbacks: List[String] = newList()
+  /// The `wire` blocks whose binding initialisers the AST lowering emits because the typed IR's lowering does not cover one (`tirWireInits`),
+  /// as `<Wire>: <reason>`.  Unlike a module value this is a strict violation: a wire has no AST-only reason to stay (D1444).
+  wireFallbacks: List[String] = newList()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -1111,8 +1117,22 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     sharedInstanceNames = sharedInstanceNames,
     demanded = unit.census.demandedInstances,
     bodiedInstances = bodiedInstancesOf(unit),
-    hostInstances = hostInstancesOf(unit)
+    hostInstances = hostInstancesOf(unit),
+    wireMembers = wireMemberKeysOf(unit)
   )
+}
+
+func wireMemberKeysOf(unit: in TirUnitInput): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for w in unit.pkg.wires {
+    for m in w.members {
+      match mapGet(unit.names, m.sym.id) {
+        case Some(k) -> res.add(k, true)
+        case None -> ()
+      }
+    }
+  }
+  res
 }
 
 func bodiedInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
@@ -1294,6 +1314,9 @@ pub func tirStrictViolations(label: in String, c: in TirCensus): List[String] {
       bad.add(label + ": " + f)
     }
   }
+  for w in c.wireFallbacks {
+    bad.add(label + ": wire " + w)
+  }
   bad
 }
 
@@ -1402,6 +1425,12 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     }
     for v in c.valFallbacks {
       lines.add("    fallback val " + v)
+    }
+  }
+  if c.wireFallbacks.count > 0 {
+    lines.add("  wire fallback: " + toString(c.wireFallbacks.count) + " wires kept on the AST path")
+    for w in c.wireFallbacks {
+      lines.add("    fallback wire " + w)
     }
   }
   lines
@@ -8981,6 +9010,14 @@ func pushGlobalVal(c: in LCtx, sym: in SymbolId): Unit {
     }
     case None -> ()
   }
+  match wireMemberOf(c, sym) {
+    case Some((cls, name, t)) -> {
+      emit(c, LGetstatic(owner = cls, name = name, t = t))
+      maskIfByte(c, t)
+      return
+    }
+    case None -> ()
+  }
   match globalOf(c, sym, "a global read") {
     case Some((name, t)) -> {
       emit(c, LGetstatic(owner = dottedToPath(c.env.pkg), name = name, t = t))
@@ -9016,6 +9053,36 @@ func configFieldOf(c: in LCtx, sym: in SymbolId): Option[(String, String, JvmTyp
         }
       }
     }
+  }
+}
+
+/// A member of a `wire` block of the unit's package as the wire's class, the member's name and its JVM type, from the key
+/// `Pkg::Wire::member`: a read inside a binding initialiser is a `getstatic` of the wire class's field, which `bootstrap` has stored by then
+/// (D1444).  None for a symbol that is not a member of a wire the typed IR carries.
+func wireMemberOf(c: in LCtx, sym: in SymbolId): Option[(String, String, JvmType)] {
+  val key = match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> return None }
+  val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return None }
+  if Str.substring(key, 0, sep) != c.env.pkg {
+    return None
+  }
+  val rest = Str.substring(key, sep + 2)
+  val sep2 = match Str.indexOf(rest, "::") { case Some(i) -> i; case None -> return None }
+  val wire = Str.substring(rest, 0, sep2)
+  val member = Str.substring(rest, sep2 + 2)
+  if Str.contains(member, "::") {
+    return None
+  }
+  val declared = c.env.wireMembers.containsKey(key)
+  if not declared {
+    return None
+  }
+  val ty = match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> match en.ty { case Some(t) -> t; case None -> return None }
+    case None -> return None
+  }
+  match jvmTyOf(c.env, ty) {
+    case Some(jt) -> Some(value = (dottedToPath(c.env.pkg) + "/" + wire, member, jt))
+    case None -> None
   }
 }
 
@@ -12822,6 +12889,91 @@ pub func tirModuleValInit(unit: in TirUnitInput, env: in TirLowerEnv, name: in S
     }
   }
   None
+}
+
+/// The binding initialisers of the wire `name` lowered from the typed IR (docs/70 phase 4b part 26, D1444): one private static method
+/// `bootstrap$init$<member>()` per binding, in the order `bootstrap` builds them, with the JVM type of each binding and of each `@provided`
+/// member (the type of its field).  None, counted as a wire fallback with the reason (a strict violation), when the unit has no such wire,
+/// the members read each other in a cycle, or an initialiser or a member type is not covered, and the AST lowering emits the whole wire.
+pub record TirWireBinding {
+  name: String
+  valTy: JvmType
+  fn: LFunc
+}
+
+pub record TirWireInits {
+  /// `@provided` members in declaration order, with their field types.
+  provided: List[TirWireParam]
+  bindings: List[TirWireBinding]
+}
+
+pub record TirWireParam {
+  name: String
+  valTy: JvmType
+}
+
+pub func tirWireInits(unit: in TirUnitInput, env: in TirLowerEnv, name: in String): Option[TirWireInits] {
+  var found: Option[TWireDecl] = None
+  for w in unit.pkg.wires {
+    if w.name == name {
+      found = Some(value = w)
+    }
+  }
+  val w = match found {
+    case Some(x) -> x
+    case None -> {
+      unit.census.wireFallbacks.add(name + ": the typed IR has no such wire")
+      return None
+    }
+  }
+  val order = match wireBuildOrder(w) {
+    case Ok(o) -> o
+    case Err(stuck) -> {
+      unit.census.wireFallbacks.add(name + ": a dependency cycle through " + stuck[0])
+      return None
+    }
+  }
+  val provided: List[TirWireParam] = newList()
+  for m in w.members {
+    match m.kind {
+      case TwProvided -> match jvmTyOf(env, m.ty) {
+        case Some(jt) -> provided.add(TirWireParam(name = m.name, valTy = jt))
+        case None -> {
+          unit.census.wireFallbacks.add(name + ": a @provided member " + m.name + " of type " + showTy(env, m.ty))
+          return None
+        }
+      }
+      case _ -> ()
+    }
+  }
+  val bindings: List[TirWireBinding] = newList()
+  for idx in order {
+    val m = w.members[idx]
+    match m.kind {
+      case TwProvided -> ()
+      case TwScoped(_) -> {
+        unit.census.wireFallbacks.add(name + ": the scoped binding " + m.name + " (#2972: no backend lowers scoped bindings)")
+        return None
+      }
+      case _ -> {
+        val jt = match jvmTyOf(env, m.ty) {
+          case Some(t) -> t
+          case None -> {
+            unit.census.wireFallbacks.add(name + ": the binding " + m.name + " of type " + showTy(env, m.ty))
+            return None
+          }
+        }
+        match lowerTirFunction(env, wireMemberAsFn(m), "bootstrap$init$" + m.name) {
+          case Ok(lf) -> bindings.add(TirWireBinding(name = m.name, valTy = jt, fn = lf))
+          case Err(fb) -> {
+            unit.census.wireFallbacks.add(name + ": the binding " + m.name + ": " + fb.reason)
+            return None
+          }
+        }
+      }
+    }
+  }
+  Some(value = TirWireInits(provided = provided, bindings = bindings))
 }
 
 /// The seam of the code generator: `declName` with `arity` parameters, lowered from the unit's TIR as `astName`, or

@@ -3629,6 +3629,57 @@ func wireTopoSortJvm(members: in List[WireMember]): WireTopoResult {
   WTRSorted(members = sorted)
 }
 
+// The wire `decl` as `LWire` from its typed-IR initialisers, or None (a wire fallback, counted) when a field type the typed IR gives is not the one
+// the AST gives, which the registered accessor signatures (`registerStaticWireSig`) and the call sites use.
+func wireFromTir(
+  decl: in WireDecl, pkgName: in String, className: in String, tw: in TirLower.TirWireInits, unit: in TirLower.TirUnitInput
+): Option[LWire] {
+  val astTys: Map[String, JvmType] = newMap()
+  val exposes: List[String] = newList()
+  val providedParams: List[LWireParam] = newList()
+  for m in decl.members {
+    match m {
+      case WMProvided(n, te, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
+      case WMSingleton(n, te, _, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
+      case WMLocal(n, Some(te), _, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
+      case WMBind(iface, _, _) -> {
+        val bindName = match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
+        astTys.add(bindName, typeExprToJvm(iface, pkgName))
+      }
+      case WMExpose(n, _) -> exposes.add(n)
+      case _ -> ()
+    }
+  }
+  for p in tw.provided {
+    match mapGet(astTys, p.name) {
+      case Some(t) -> if typeDescriptor(t) != typeDescriptor(p.valTy) {
+        unit.census.wireFallbacks.add(
+          decl.name + ": the @provided member " + p.name + " is " + typeDescriptor(p.valTy) + " in the typed IR and " +
+            typeDescriptor(t) + " in the AST"
+        )
+        return None
+      }
+      case None -> ()
+    }
+    providedParams.add(LWireParam(name = p.name, valType = p.valTy))
+  }
+  val bindings: List[LWireBinding] = newList()
+  for b in tw.bindings {
+    match mapGet(astTys, b.name) {
+      case Some(t) -> if typeDescriptor(t) != typeDescriptor(b.valTy) {
+        unit.census.wireFallbacks.add(
+          decl.name + ": the binding " + b.name + " is " + typeDescriptor(b.valTy) + " in the typed IR and " +
+            typeDescriptor(t) + " in the AST"
+        )
+        return None
+      }
+      case None -> ()
+    }
+    bindings.add(LWireBinding(name = b.name, valType = b.valTy, insns = newList(), tempSlots = 0, func = Some(value = b.fn)))
+  }
+  Some(value = LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes))
+}
+
 // Build a wire-block DI factory class.  Each `singleton` / `local` binding's
 // initialiser is lowered to instructions that push the constructed value (no
 // return); `lowerWire` emits a private static field per binding, a `bootstrap()`
@@ -3652,8 +3703,20 @@ func buildWire(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
 ): LWire {
   val className = pkgName + "/" + decl.name
+  // The typed IR's initialisers first (D1444): when every member lowers from it, and the field types it gives are the ones the call sites'
+  // registered signatures use, the whole wire is emitted from it and no initialiser is lowered from the AST.
+  val tirWire = if tir.count > 0 { TirLower.tirWireInits(tir[0], tirEnv, decl.name) } else { None }
+  match tirWire {
+    case Some(tw) -> match wireFromTir(decl, pkgName, className, tw, tir[0]) {
+      case Some(lw) -> return lw
+      case None -> ()
+    }
+    case None -> ()
+  }
   val bindings: List[LWireBinding] = newList()
   val exposes: List[String] = newList()
   val providedParams: List[LWireParam] = newList()
@@ -11363,7 +11426,9 @@ pub func codegenPackageWithSigsSeeded(
               opaqueTypes,
               closureAcc,
               usedRuntimeHelpers,
-              importsStdString
+              importsStdString,
+              tir,
+              tirEnv
             )
           )
         )
