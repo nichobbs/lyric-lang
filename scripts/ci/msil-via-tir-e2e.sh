@@ -197,6 +197,8 @@ check_fallbacks owner_instances '41\n7\nhi\n2\nhi\nx\nexit 0\n' 'no TIR body'
 check_fixture iface_generic_methods "15 of 15" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
 # An `out` or `inout` argument of a method of a generic type is the address of the place, at the type's arguments (docs/70 phase 4c part 24, D1428).
 check_fixture generic_byref_args "3 of 3" '7\nb\n5/9\nexit 0\n'
+# A host call whose result is a narrow or unsigned CLI integer (`SByte`, `UInt16`, `UInt32`) lowers from TIR, widened as the AST lowering widens it (docs/70 phase 4c part 24, D1431).
+check_fixture host_narrow_results "1 of 1" '-128\n65535\n4000000000\n4294967295\nexit 0\n'
 # Compound assignment to an element of a `Map` (`m[k] += v`) lowers from TIR (docs/70 phase 4c part 19, D1403).
 check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
 # Compound assignment to a range-refined variable or field: the result is range-checked before the store (docs/70 phase 4c part 22, #10049); the last call leaves the range.

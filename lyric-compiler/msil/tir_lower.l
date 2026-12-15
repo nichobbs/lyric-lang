@@ -1588,6 +1588,7 @@ func substTypeVars(t: in MsilType, targs: in List[MsilType]): MsilType {
       typeArgs = substAll(args, targs)
     )
     case MGenericInstByName(head, args) -> MGenericInstByName(headFqn = head, typeArgs = substAll(args, targs))
+    case MTuple(es) -> MTuple(elems = substAll(es, targs))
     case _ -> t
   }
 }
@@ -6282,11 +6283,12 @@ func distinctOfSym(c: in LCtx, sym: in SymbolId, what: in String): Option[TirDis
   }
 }
 
-/// A host `short` result (`System.Int16`, D1390) where the plan's signature says `int32`: a method returning `short` leaves the value
+/// A host `short`, `sbyte`, `ushort` or `uint` result (`System.Int16`, D1390; D1431) where the plan's signature says `int32` (`int64` for the `uint`): a method returning `short` leaves the value
 /// sign-extended on the evaluation stack, the same one, and the `CvFromHost` that reads it as an `Int` is a `conv.i4`.
 func isInt16ForInt(rt: in MsilType, ret: in MsilType): Bool {
   match rt {
-    case MValueTypeRef(_, fqn) -> fqn == "System.Int16" and ret == MInt
+    case MValueTypeRef(_, fqn) -> ((fqn == "System.Int16" or fqn == "System.SByte" or fqn == "System.UInt16") and ret == MInt) or
+      (fqn == "System.UInt32" and ret == MLong)
     case _ -> false
   }
 }
@@ -6717,7 +6719,9 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           // `widenNarrowPrimResult`), and the host's own `Single` and `Double` are the `Float` and `Double` they are.
           case MValueTypeRef(_, fqn) -> if to == MInt {
             emit(c, MConvI4)
-          } else if (fqn == "System.Single" and to == MFloat) or (fqn == "System.Double" and to == MDouble) {
+          } else if (fqn == "System.Single" and to == MFloat) or (fqn == "System.Double" and to == MDouble) or
+            (fqn == "System.UInt32" and to == MLong) {
+            // A `uint` the host call plan widened to `int64` (zero-extended) is the `Long` already (D1431).
             ()
           } else {
             fail(c, "a host result converted from " + showTy(c, inner.ty) + " to " + showTy(c, e.ty))
