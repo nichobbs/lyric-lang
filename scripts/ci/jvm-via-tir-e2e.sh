@@ -267,6 +267,7 @@ check_fixture externiter "3 of 3" 'xyz\na/b/c/\n'
 # A call of the member of an `impl` of a host interface, with a `slice[Byte]` argument copied into the host's `byte[]` (D1301).
 check_fixture externbytes "5 of 5" '5\n'
 # The members of a class from a jar (`LYRIC_FFI_JARS`), among them `isOk` and `value`, the names of the `Result`/`Option` accessors (D1434).
+# Needs a JDK (`javac`, `jar`), not only a JRE.
 javac -d "$work/externjar-classes" scripts/ci/jvm-via-tir/externjar/Box.java
 jar cf "$work/externjar.jar" -C "$work/externjar-classes" .
 LYRIC_FFI_JARS="$work/externjar.jar" check_fixture externjar "4 of 4" 'true 5 10\n'
