@@ -13242,7 +13242,7 @@ pub func tirWireBootstrap(
       }
     }
   }
-  val ownerKey = match mapGet(unit.names, w.sym.id) { case Some(k) -> k; case None -> name }
+  val ownerKey = unit.pkg.name + "::" + name
   for x in w.exposes {
     for m in w.members {
       if m.name == x {
