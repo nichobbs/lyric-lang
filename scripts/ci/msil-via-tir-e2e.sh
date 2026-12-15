@@ -223,6 +223,22 @@ check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [
 check_fixture distinct_ops "7 of 7" 'true\nfalse\n1000\n3\n42\n100\n2.5\ntotal=3\nexit 134\n'
 # A wire's generated `bootstrap` and exposed accessor are static calls from TIR (D1204).
 check_fixture wire "2 of 2" 'svc/3\nexit 0\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wire.tir.census.txt" || {
+  echo "::error::wire: the wire's bootstrap was not lowered from TIR"
+  exit 1
+}
+# A `bootstrap` built from the TIR (D1445): a forward read, an unannotated `val`, a `bind`, a `match` initialiser, two exposed bindings.
+check_fixture wire2 "3 of 3" 'hello ann x1 none none\nhello bob x5 some some\nexit 0\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wire2.tir.census.txt" || {
+  echo "::error::wire2: the wire's bootstrap was not lowered from TIR"
+  exit 1
+}
+# A lambda in an initialiser that reads another binding captures it.
+check_fixture wire3 "1 of 1" 'hey!\nexit 0\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wire3.tir.census.txt" || {
+  echo "::error::wire3: the wire's bootstrap was not lowered from TIR"
+  exit 1
+}
 # A function without `pub` is a hidden export: the package carries `LyricHiddenAttribute` (D1205) in both builds.
 check_fixture hidden "3 of 3" '4\nexit 0\n'
 for mode in ast tir; do

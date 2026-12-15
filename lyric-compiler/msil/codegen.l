@@ -38185,6 +38185,11 @@ func wireMemberResolverMsil(cctx: in CodegenCtx): (String) -> Option[TirLower.Ti
   { k: String -> wireMemberMsil(cctx, k) }
 }
 
+/// The token of the static field an exposed binding is stored to, by `<package>.<Wire>/<binding>` (`wireFieldTokens`): 0 for a name with none.
+func wireFieldResolverMsil(cctx: in CodegenCtx): (String) -> Int {
+  { k: String -> match mapGet(cctx.wireFieldTokens, k) { case Some(t) -> t; case None -> 0 } }
+}
+
 func wireMemberMsil(cctx: in CodegenCtx, key: in String): Option[TirLower.TirCallee] {
   val tok = match mapGet(cctx.funcTokens, key) { case Some(t) -> t; case None -> return None }
   val ps = match mapGet(cctx.funcParamTypes, key) { case Some(p) -> p; case None -> return None }
@@ -39318,6 +39323,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         monadAccessor = monadAccessorResolverMsil(cctx),
         distinct = distinctResolverMsil(cctx),
         wireMember = wireMemberResolverMsil(cctx),
+        wireField = wireFieldResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externAliases = cctx.externTypeNames,
         externOf = { id: Int ->
@@ -45627,6 +45633,25 @@ func lowerWireMsil(
   }
 
   val providedCount = providedNames.count
+  // The typed IR's bootstrap first (D1445): when it lowers, the member loop and the stores below are skipped and its body is the function's.
+  val expectedFieldTys: Map[String, MsilType] = newMap()
+  for en in wireExposedNamesMsil(decl) {
+    match mapGet(cctx.wireFieldMsilTypes, pkgName + "." + decl.name + "/" + en) {
+      case Some(t) -> expectedFieldTys.add(en, t)
+      case None -> ()
+    }
+  }
+  val tirBoot: Option[TirLower.TirWireBoot] = match mapGet(cctx.tirUnits, pkgName) {
+    case Some(unit) -> TirLower.tirWireBootstrap(
+      unit,
+      tirEnvMsil(cctx, unit, pkgName),
+      decl.name,
+      TirLower.TirSig(params = providedTypes, ret = MVoid),
+      expectedFieldTys
+    )
+    case None -> None
+  }
+  val useTir = isSome(tirBoot)
   val createInsns: List[MInsn] = newList()
   val createFctx = makeFuncCtxMsil(pkgName, pkgName, "__wire_bootstrap", providedCount, MVoid)
 
@@ -45642,7 +45667,7 @@ func lowerWireMsil(
   }
 
   var mi = 0
-  while mi < sortedMembers.count {
+  while mi < (if useTir { 0 } else { sortedMembers.count }) {
     match sortedMembers[mi] {
       case WMProvided(_, _, _) -> {
         // Already registered as a param above; no instructions needed.
@@ -45719,7 +45744,7 @@ func lowerWireMsil(
   // Store each exposed binding to its pre-allocated static field (#5021).
   val wireExposes = wireExposedNamesMsil(decl)
   var sei = 0
-  while sei < wireExposes.count {
+  while sei < (if useTir { 0 } else { wireExposes.count }) {
     val en = wireExposes[sei]
     val wKey = pkgName + "." + decl.name + "/" + en
     val fldTok = match mapGet(cctx.wireFieldTokens, wKey) { case Some(t) -> t; case None -> 0 }
@@ -45743,7 +45768,14 @@ func lowerWireMsil(
     }
     sei = sei + 1
   }
-  createInsns.add(MRet)
+  match tirBoot {
+    case Some(tb) -> {
+      for i in tb.body.insns {
+        createInsns.add(i)
+      }
+    }
+    case None -> createInsns.add(MRet)
+  }
 
   val createParams: List[MsilType] = newList()
   var cpi = 0
@@ -45760,7 +45792,7 @@ func lowerWireMsil(
       ret = MVoid,
       insns = createInsns,
       maxStack = computeMaxStackMsil(createInsns),
-      locals = createFctx.locals
+      locals = match tirBoot { case Some(tb) -> tb.body.locals; case None -> createFctx.locals }
     )
   )
 
