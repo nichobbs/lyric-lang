@@ -2422,10 +2422,6 @@ func narrowArrayResult(c: in LCtx, host: in JvmType): Unit {
   val objArr = JArray(elem = objectJvm())
   match host {
     case JArray(el) -> match el {
-      case JByte -> {
-        markHelper(c, "__lyricToByteArray")
-        emit(c, LInvokestatic(owner = owner, name = "__lyricToByteArray", params = [objArr], ret = host))
-      }
       case JRef(cls) -> {
         markHelper(c, "__lyricRefArray")
         emit(c, LIconst(v = 0))
@@ -2433,9 +2429,24 @@ func narrowArrayResult(c: in LCtx, host: in JvmType): Unit {
         emit(c, LInvokestatic(owner = owner, name = "__lyricRefArray", params = [objArr, objArr], ret = objArr))
         emit(c, LCheckcast(className = typeDescriptor(host)))
       }
-      case _ -> fail(c, "a host array result of " + typeDescriptor(host))
+      case _ -> if isBoxableHostElem(el) {
+        val name = unboxArrayHelperName(el)
+        markHelper(c, name)
+        emit(c, LInvokestatic(owner = owner, name = name, params = [objArr], ret = host))
+      } else {
+        fail(c, "a host array result of " + typeDescriptor(host))
+      }
     }
     case _ -> fail(c, "a host array result of " + typeDescriptor(host))
+  }
+}
+
+/// The package helper that unboxes the `Object[]` of a Lyric slice into the host's primitive array of element `el` (`__lyricToByteArray` for
+/// `byte[]`, D1422).
+func unboxArrayHelperName(el: in JvmType): String {
+  match el {
+    case JByte -> "__lyricToByteArray"
+    case _ -> "__lyricUnboxArr_" + typeDescriptor(el)
   }
 }
 
@@ -2453,11 +2464,8 @@ func isNarrowableRet(ast: in JvmType, tir: in JvmType): Bool {
     return true
   }
   match ast {
-    case JArray(ae) -> match ae {
-      case JByte -> match tir {
-        case JArray(te) -> isObjectJvm(te)
-        case _ -> false
-      }
+    case JArray(ae) -> match tir {
+      case JArray(te) -> isObjectJvm(te) and isBoxableHostElem(ae)
       case _ -> false
     }
     case _ -> false

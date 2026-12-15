@@ -1457,9 +1457,8 @@ func tirFirstRecordMethod(
 
 /// The `impl` member `fn` of the target class `targetClass` lowered from the typed IR, tried BEFORE the AST lowering (D1125) when the target is a
 /// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
-/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes a primitive array
-/// (`Checksum.update(byte[], ..)`) keeps the AST lowering, which passes the host's own array: the typed IR's `slice[Byte]` is a boxed copy, so a
-/// member that fills its buffer would not fill the caller's (#10051).
+/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes or returns a primitive array
+/// (`Checksum.update(byte[], ..)`) declares the host's array and converts it from or to the boxed slice the typed IR holds (D1433, D1435).
 func tirFirstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
@@ -1487,9 +1486,6 @@ func tirFirstImplMethod(
     implParamTypesToJvm(realParams, pkgName, externTypes)
   } else {
     holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
-  }
-  if isExternIface and hasUnsupportedPrimitiveArrayParam(paramTypes) {
-    return None
   }
   val owner = substring(targetClass, pkgName.length + 1)
   if isExternIface {
@@ -1523,35 +1519,52 @@ func tirFirstInterfaceDefault(
   TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// A primitive array parameter the typed IR does not lower from a host interface member: `short[]`, which has no Lyric element type (D1433
-/// lowers `byte[]`, D1435 the other primitive arrays).
-func hasUnsupportedPrimitiveArrayParam(ps: in List[JvmType]): Bool {
-  for p in ps {
-    match p {
-      case JArray(el) -> match el {
-        case JRef(_) -> ()
-        case JArray(_) -> ()
-        case JShort -> return true
-        case _ -> ()
-      }
-      case _ -> ()
+/// The members of an `impl` of a host interface that cannot cross the host boundary (docs/70 phase 4b part 23, D1436): a host method has no
+/// by-reference parameters, so an `out` or `inout` parameter has no slot to implement (J014), and a `short[]` parameter or result has no
+/// Lyric element type to read or build it with (J015).  Raised before the member is lowered, so neither lowering reaches a class that fails to
+/// verify or throws at run time.
+func validateExternImplMemberJvm(
+  targetClass: in String, fn: in FunctionDecl, pkgName: in String, externTypes: in Map[String, String]
+): Unit {
+  val realParams = stripLeadingSelfParam(fn.params)
+  for p in realParams {
+    match p.mode {
+      case PMIn -> ()
+      case _ -> panic(
+        "error[J014]: `impl` member '" + fn.name + "' of " + targetClass + " has an out or inout parameter '" + p.name +
+          "': a host interface method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result"
+      )
     }
   }
-  false
+  val paramTypes = implParamTypesToJvm(realParams, pkgName, externTypes)
+  var bad = false
+  for t in paramTypes {
+    if isShortArrayJvm(t) {
+      bad = true
+    }
+  }
+  match fn.ret {
+    case Some(te) -> if isShortArrayJvm(implTypeExprToJvm(te, pkgName, externTypes)) {
+      bad = true
+    }
+    case None -> ()
+  }
+  if bad {
+    panic(
+      "error[J015]: `impl` member '" + fn.name + "' of " + targetClass +
+        " takes or returns a `short[]`, which Lyric has no element type for; declare the interface's own types and convert in an ordinary function"
+    )
+  }
 }
 
-func hasPrimitiveArrayParam(ps: in List[JvmType]): Bool {
-  for p in ps {
-    match p {
-      case JArray(el) -> match el {
-        case JRef(_) -> ()
-        case JArray(_) -> ()
-        case _ -> return true
-      }
-      case _ -> ()
+func isShortArrayJvm(t: in JvmType): Bool {
+  match t {
+    case JArray(el) -> match el {
+      case JShort -> true
+      case _ -> false
     }
+    case _ -> false
   }
-  false
 }
 
 func lastSegOfRegistryKey(key: in String): String {
@@ -8844,6 +8857,49 @@ func makeBoxArrHelperFunc(elem: in JvmType): LFunc {
   )
 }
 
+// `static <X>[] __lyricUnboxArr_<X>(Object[] src)`: the boxed elements of a Lyric `slice[T]` as the primitive array a host interface method
+// returns (D1435; `__lyricToByteArray` is the `byte[]` one, D1422).
+pub func unboxArrHelperName(elem: in JvmType): String = "__lyricUnboxArr_" + jvmTypeToDescStr(elem)
+
+func makeUnboxArrHelperFunc(elem: in JvmType): LFunc {
+  val arrTy = JArray(elem = elem)
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  emitNewarray(insns, elem)
+  insns.add(LAstoreAs(slot = 1, className = typeDescriptor(arrTy)))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 2))
+  insns.add(LLabel(name = "__ua_top"))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LIfIcmpge(label = "__ua_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 2))
+  insns.add(LAaload)
+  coerceArgTo(insns, JRef(className = "java/lang/Object"), elem)
+  emitArrayStore(insns, elem)
+  insns.add(LIinc(slot = 2, delta = 1))
+  insns.add(LGoto(label = "__ua_top"))
+  insns.add(LLabel(name = "__ua_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  LFunc(
+    flags = 0x0009,
+    name = unboxArrHelperName(elem),
+    params = ps,
+    ret = arrTy,
+    insns = insns,
+    maxStack = 6,
+    maxLocals = 3
+  )
+}
+
 // `static byte[] __lyricToByteArray(Object[] src)`: the boxed `Byte`s of a Lyric `slice[Byte]` as the `byte[]` a host interface method returns (D1422).
 func makeToByteArrayHelperFunc(): LFunc {
   val insns: List[LInsn] = newList()
@@ -10758,6 +10814,9 @@ pub func codegenPackageWithSigsSeeded(
               // inside the body dispatch as `invokevirtual`.  `out`/`inout` params
               // are fully supported via `setupInstanceParamSlotsAndHolders` and
               // `lowerVirtualCallWithHolders` at the call site (#1763).
+              if isExternIfaceHere {
+                validateExternImplMemberJvm(targetClass, fn, pkgName, externTypes)
+              }
               val tirImpl = match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
                 case Some(f) -> f
                 case None -> lowerImplMethod(
@@ -11688,6 +11747,9 @@ pub func codegenPackageWithSigsSeeded(
     }
     if runtimeHelperUsed(usedRuntimeHelpers, boxArrHelperName(pe)) {
       fns.add(makeBoxArrHelperFunc(pe))
+    }
+    if runtimeHelperUsed(usedRuntimeHelpers, unboxArrHelperName(pe)) {
+      fns.add(makeUnboxArrHelperFunc(pe))
     }
     if runtimeHelperUsed(usedRuntimeHelpers, listToArrHelperName(pe)) {
       fns.add(makeListToArrHelperFunc(pe))
