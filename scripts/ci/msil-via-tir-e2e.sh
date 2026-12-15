@@ -195,6 +195,8 @@ check_fallbacks owner_instances '41\n7\nhi\n2\nhi\nx\nexit 0\n' 'no TIR body'
 # A method of an interface with type parameters of its own: the slot erases them to `object`, the call boxes a value-typed argument and narrows the result, and the
 # `impl` member is lowered with its parameters as `object` (docs/70 phase 4c part 24, D1426).
 check_fixture iface_generic_methods "15 of 15" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
+# The zero value of an array of a distinct scalar type and `==` of arrays of generic unions lower from TIR (docs/70 phase 4c part 24, D1430).
+check_fixture array_distinct_option "1 of 1" '0/250\ntrue\nfalse\nexit 0\n'
 # Compound assignment to an element of a `Map` (`m[k] += v`) lowers from TIR (docs/70 phase 4c part 19, D1403).
 check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
 # Compound assignment to a range-refined variable or field: the result is range-checked before the store (docs/70 phase 4c part 22, #10049); the last call leaves the range.

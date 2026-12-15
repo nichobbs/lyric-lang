@@ -7605,6 +7605,18 @@ func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
         }
         case None -> ()
       }
+      // A distinct type of a scalar is its underlying zero wrapped through its `from` (D1430).
+      match distinctOfTy(c, ty) {
+        case Some(d) -> {
+          val zero: Ty = match distinctPrimKind(d) { case Some(k) -> TPrim(kind = k); case None -> return false }
+          if not emitZeroOfTy(c, zero) {
+            return false
+          }
+          emit(c, MCall(methodToken = d.fromTok))
+          return true
+        }
+        case None -> ()
+      }
     }
     case _ -> ()
   }
