@@ -7039,6 +7039,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           // A `Float` or `Double` passed as the host's own `Single` or `Double`: the same stack value.
           case MValueTypeRef(_, fqn) -> if (fqn == "System.Single" and from == MFloat) or (fqn == "System.Double" and from == MDouble) {
             ()
+          } else if (from == MInt or from == MLong) and lowerNarrowHostInt(c, fqn, from) {
+            // An `Int` or `Long` narrowed to a CLR integer Lyric has no type for, with the range check the AST lowering makes (D1451).
           } else {
             fail(c, "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty))
           }
@@ -9805,6 +9807,28 @@ func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Boo
     }
     case _ -> false
   }
+}
+
+/// The conversion of the `Int` or `Long` on the stack to the host's own `System.SByte`, `Int16`, `UInt16`, `UInt32` or `UInt64` (a CLR integer Lyric has
+/// no type for): a checked narrowing, so a value outside the range throws `OverflowException` as the AST lowering has it (#8482); a `UInt64` is the bit
+/// pattern of a `Long` and an `Int` sign-extends to it.  False for another host type.
+func lowerNarrowHostInt(c: in LCtx, fqn: in String, from: in MsilType): Bool {
+  if fqn == "System.SByte" {
+    emit(c, MConvOvfI1)
+  } else if fqn == "System.Int16" {
+    emit(c, MConvOvfI2)
+  } else if fqn == "System.UInt16" {
+    emit(c, MConvOvfU2)
+  } else if fqn == "System.UInt32" {
+    emit(c, MConvOvfU4)
+  } else if fqn == "System.UInt64" {
+    if from == MInt {
+      emit(c, MConvI8)
+    }
+  } else {
+    return false
+  }
+  true
 }
 
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
