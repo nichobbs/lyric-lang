@@ -30204,11 +30204,11 @@ func closeDeclaringArgsMsil(
   if closed.count == 0 {
     return targs
   }
-  val out: List[MsilType] = newList()
+  val closedArgs: List[MsilType] = newList()
   for t in targs {
-    out.add(match t { case MTypeVar(k) -> if k < closed.count { closed[k] } else { t }; case _ -> t })
+    closedArgs.add(match t { case MTypeVar(k) -> if k < closed.count { closed[k] } else { t }; case _ -> t })
   }
-  out
+  closedArgs
 }
 
 func erasedVarCountMsil(tys: in List[MsilType]): Int {
