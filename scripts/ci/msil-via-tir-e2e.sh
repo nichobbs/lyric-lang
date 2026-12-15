@@ -561,6 +561,8 @@ check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
 # An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
 check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
 
+# A `for` over an async generator or a host collection whose body suspends, in an `async func` (docs/70 phase 4c part 25, D1439).
+check_fixture async_for_enumerators "7 of 7" '10\n60\n3\ngot 1\ngot 2\ngen finally\nafter loop\nexit 0\n'
 # A captured `var` passed to an erased `inout Self` parameter: the cell holds an `object` and its address is the argument (docs/70 phase 4c part 25).
 check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 

@@ -6875,6 +6875,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
             case MClassRef(_, _) -> ()
             // A closed generic host class as its non-generic base (`Task<T>` as `Task`).
             case MGenericInst(_, _, _) -> ()
+            // A record or union of the program as the extern interface its `impl` implements (`IDisposable`, `IEnumerable`): the class has
+            // the `InterfaceImpl` row, so the reference is the interface value as it is (D1439).
+            case MClass(_) -> ()
+            case MGenericInstByName(_, _) -> ()
             case _ -> fail(
               c,
               "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty)
@@ -10951,14 +10955,15 @@ func lowerForList(
 /// `for x in host { body }` over a host collection that is neither a `List` nor a slice (a `Dictionary`'s key view, a `HashSet`,
 /// `File.ReadLines`): the untyped `IEnumerable` protocol of the AST lowering's `emitIEnumerableProtocolForMsil`, `GetEnumerator`,
 /// then `MoveNext` and `get_Current` cast to the loop variable's type in a `try` whose `finally` disposes the enumerator when it is
-/// `IDisposable` (D1146).  A loop in an async function, which would suspend inside the region, stays on the AST path.
+/// `IDisposable` (D1146).  In an async function the enumerator and the unwinding flag are saved like any local read after a suspension,
+/// and Pass 1's reservation for a collection loop (`forCollectionAwaitFieldsUpperBoundMsil`) covers them (D1439).
 func lowerForHost(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, body: in TExpr): Unit {
   if c.env.tokens.ienumerableCast == 0 {
     fail(c, "a for loop over " + showTy(c, iter.ty))
     return
   }
-  if c.aw.count > 0 or c.pending[0] > 0 {
-    fail(c, "a for loop over a host collection in an async function or with operands on the evaluation stack")
+  if c.pending[0] > 0 {
+    fail(c, "a for loop over a host collection with operands on the evaluation stack")
     return
   }
   val el = match pat.kind {
@@ -11092,6 +11097,17 @@ func lowerEnumLoop(
   val suppressEnd = freshLabel(c)
   val disposed = freshLabel(c)
   beginHandler(c, finStart)
+  // A loop whose body suspends is left by the suspending `leave` too: the enumerator is disposed only while the state is negative, that is,
+  // when the loop ends or unwinds (D1088, as `lowerFinallyHandler`).
+  var skip = -1
+  if regionHasAwait(c, mark) {
+    skip = freshLabel(c)
+    emit(c, MLdarg(slot = 0))
+    emit(c, MLdfldByName(ownerFqn = c.aw[0].env.smFqn, fieldName = stateFieldOf(c)))
+    emit(c, MLdcI4(v = 0))
+    emit(c, MClt)
+    emit(c, MBrFalse(label = skip))
+  }
   emit(c, MLdloc(slot = unwinding))
   emit(c, MBrTrue(label = suppressTry))
   dispose(c)
@@ -11117,6 +11133,10 @@ func lowerEnumLoop(
   )
   emit(c, MLabel(id = disposed))
   c.dead[0] = false
+  if skip >= 0 {
+    target(c, skip)
+    emit(c, MLabel(id = skip))
+  }
   emit(c, MEndfinally)
   c.dead[0] = true
   emit(c, MLabel(id = finEnd))
@@ -11160,7 +11180,8 @@ func generatorLoop(c: in LCtx, iter: in TExpr): Option[TirCallee] {
 
 /// `for x in gen(args) { body }` over an async generator in a plain function, as the AST lowering's `emitCollectionForMsil`: the
 /// generator object is asked for its enumerator, each step blocks on `MoveNextAsync().get_Result()`, and the enumerator is disposed
-/// (its pending `finally` blocks run) whichever way the loop is left.  Inside an async function the loop stays on the AST path.
+/// (its pending `finally` blocks run) whichever way the loop is left.  In an async function the enumerator is saved across a suspension of
+/// the body like any other local (D1439).
 func lowerForGenerator(
   c: in LCtx,
   label: in Option[String],
@@ -11184,8 +11205,8 @@ func lowerForGenerator(
       return
     }
   }
-  if c.aw.count > 0 or c.pending[0] > 0 {
-    fail(c, "a for loop over an async generator in an async function or with operands on the evaluation stack")
+  if c.pending[0] > 0 {
+    fail(c, "a for loop over an async generator with operands on the evaluation stack")
     return
   }
   val genEl = match cl.ret { case MIAsyncEnumerable(e) -> e; case _ -> MObject }
@@ -12524,20 +12545,29 @@ func lowerAsyncPass(
       pi = pi + 1
       continue
     }
-    if mt != aenv.paramTys[pi] {
+    // A reference the AST lowering registers as `object` (a `List` of tuples, a closed generic class) is narrowed to the TIR type when the
+    // parameter is read from its field, as a plain function's parameter is (`lowerTirFunctionAs`).
+    val erasedField = not isGen and aenv.paramTys[pi] == MObject and narrowableErasedResult(mt)
+    if mt != aenv.paramTys[pi] and not erasedField {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
     }
     val ix = newLocalRaw(c, mt)
     c.localIx.add(p.local.id.id, ix)
     c.slotTys.add(p.local.id.id, mt)
-    if st.mode == 0 or (st.mode == 2 and intIn(st.onlySlots, ix)) {
+    if not erasedField and (st.mode == 0 or (st.mode == 2 and intIn(st.onlySlots, ix))) {
       st.reloadSlots.add(ix)
       st.reloadFields.add("__p" + toString(pi))
     }
     if not isGen {
       c.insns.add(MLdarg(slot = 0))
       c.insns.add(MLdfldByName(ownerFqn = aenv.smFqn, fieldName = "__p" + toString(pi)))
-      c.insns.add(MStloc(slot = ix))
+      if erasedField {
+        // The narrowed value lives in a field of its own type, saved by the store like any local (the `__p` field holds the `object`).
+        emitUnboxFromErased(c, mt)
+        emit(c, MStloc(slot = ix))
+      } else {
+        c.insns.add(MStloc(slot = ix))
+      }
     }
     pi = pi + 1
   }
