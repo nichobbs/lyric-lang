@@ -29291,6 +29291,23 @@ func emitGenericExternMember(
                 retArgs = Some(value = targs)
               }
             }
+            // A constructor returning a Lyric `List[E]`/`Map[K, V]` builds the real `List`1<E>`/`Dictionary`2<K,V>` its
+            // result type names, not the `<object,...>` erasure (D1449).
+            case MConcreteList(elemTy) -> {
+              if cleanFqn == "System.Collections.Generic.List`1" {
+                val la: List[MsilType] = newList()
+                la.add(elemTy)
+                retArgs = Some(value = la)
+              }
+            }
+            case MConcreteMap(keyTy, valTy) -> {
+              if cleanFqn == "System.Collections.Generic.Dictionary`2" {
+                val ma: List[MsilType] = newList()
+                ma.add(keyTy)
+                ma.add(valTy)
+                retArgs = Some(value = ma)
+              }
+            }
             case _ -> ()
           }
         } else if isInstance and paramTypes.count > 0 {
@@ -29825,6 +29842,8 @@ func externGenericReifiedMsil(
     match info.retTy() {
       case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
       case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+      case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
+      case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
       case _ -> false
     }
   } else if isInstance and info.paramCount > 0 {
@@ -30045,7 +30064,10 @@ func externDelegateSlotOfInfoMsil(
                     val erasing = arity > 0 and not declGenericArgsKnown and
                       not externGenericReifiedMsil(info, cleanFqn, arity, r.isCtor, bestInstance)
                     match delegateParamMsilType(cctx, chosen.paramTypes[bclIdx]) {
-                      case Some(MGenericInst(_, headFqn, targs)) -> {
+                      case Some(MGenericInst(_, headFqn, targs0)) -> {
+                        // A receiver (or constructed result) that is a real `List<E>` / `Dictionary<K, V>` closes the declaring type's
+                        // `!N` positions of the delegate with its own arguments (D1449).
+                        val targs = if erasing { targs0 } else { closeDeclaringArgsMsil(info, cleanFqn, r.isCtor, bestInstance, targs0) }
                         val delegateFqn = stripBracketSuffix(headFqn)
                         val hasVars = erasedVarCountMsil(targs) > 0
                         if isFuncOrActionFqnMsil(headFqn) {
@@ -30160,6 +30182,33 @@ func delegateParamFitsMsil(cctx: in CodegenCtx, pt: in Mdr.SigType, nparams: in 
     }
     case _ -> false
   }
+}
+
+/// `targs` with each `MTypeVar(k)` replaced by the k-th type argument of the concrete `List`/`Dictionary` the member's receiver (an
+/// instance call) or result (a constructor) is, when it is one of `cleanFqn`; `targs` unchanged otherwise.
+func closeDeclaringArgsMsil(
+  info: in ExternSigInfo, cleanFqn: in String, isCtor: in Bool, isInstance: in Bool, targs: in List[MsilType]
+): List[MsilType] {
+  val carrier = if isCtor { info.retTy() } else if isInstance and info.paramCount > 0 { info.param0Ty() } else { MVoid }
+  val closed: List[MsilType] = newList()
+  match carrier {
+    case MConcreteList(el) -> if cleanFqn == "System.Collections.Generic.List`1" {
+      closed.add(el)
+    }
+    case MConcreteMap(k, v) -> if cleanFqn == "System.Collections.Generic.Dictionary`2" {
+      closed.add(k)
+      closed.add(v)
+    }
+    case _ -> ()
+  }
+  if closed.count == 0 {
+    return targs
+  }
+  val closedArgs: List[MsilType] = newList()
+  for t in targs {
+    closedArgs.add(match t { case MTypeVar(k) -> if k < closed.count { closed[k] } else { t }; case _ -> t })
+  }
+  closedArgs
 }
 
 func erasedVarCountMsil(tys: in List[MsilType]): Int {
@@ -40552,7 +40601,7 @@ pub func tirInstancesMsil(
                 // and its body the host call, emitted from the stub its TIR types describe (D1166).
                 match externStubOfTirMsil(cctx, env, f, k, false) {
                   case Err(sWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + sWhy)
-                  case Ok(stub) -> match (if externHasTypedCollectionMsil(env, f) { Err(error = "a parameter or result that is a List or Dictionary host type") } else { externInstanceHeaderMsil(env, f, stub) }) {
+                  case Ok(stub) -> match externInstanceHeaderMsil(env, f, stub) {
                     case Err(hWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + hWhy)
                     case Ok(hdr) -> cands.add(
                       TirInstCand(
