@@ -1720,7 +1720,7 @@ func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync
       case _ -> return None
     }
     match msilTyOf(env, p.ty) {
-      case Some(MVoid) -> return None
+      // A `Unit` parameter of a function value is the `object` slot of the erased delegate, holding `null` (D271).
       case Some(_) -> ()
       case None -> return None
     }
@@ -6143,6 +6143,7 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
       case TArgIn(v) -> {
         lowerExprAhead(c, v, ai + 1)
         match msilTyOf(c.env, v.ty) {
+          case Some(MVoid) -> emit(c, MLdNull)
           case Some(mt) -> emitBoxForErased(c, mt)
           case None -> fail(c, "an argument of type " + showTy(c, v.ty))
         }
@@ -6307,8 +6308,16 @@ func lowerLambdaAs(
     }
     match mt {
       case MVoid -> {
-        fail(c, "a Unit lambda parameter")
-        return
+        if typed {
+          fail(c, "a Unit parameter of a lambda built as a typed delegate")
+          return
+        }
+        // The slot holds `null` and a read of a `Unit` local leaves nothing: no local is declared.
+        paramMts.add(mt)
+        objs.add(MObject)
+        bc.slotTys.add(p.id.id, MVoid)
+        pi = pi + 1
+        continue
       }
       case _ -> ()
     }
@@ -6371,8 +6380,9 @@ func lowerLambdaAs(
         return
       }
       case MVoid -> {
-        fail(c, "a captured Unit local")
-        return
+        // A read of a `Unit` local leaves nothing, so the closure keeps no field for it.
+        bc.slotTys.add(id.id, MVoid)
+        continue
       }
       case _ -> ()
     }
