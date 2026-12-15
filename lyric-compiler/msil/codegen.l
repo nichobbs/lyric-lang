@@ -38715,10 +38715,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       }
       // The instance methods a record of the unit declares in its body, by symbol id.
       val methodCounts: Map[String, Int] = newMap()
+      // The default methods of the unit's interfaces have a typed body of their own (D1419): the one function of the interface's name is
+      // the slot's own declaration, not a second method of the same name, so it does not make the slot ambiguous.
+      val ifaceOwners: Map[String, Bool] = newMap()
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkType -> if not en.isRecord {
+            match mapGet(unit.names, en.sym.id) {
+              case Some(k) -> ifaceOwners.add(k, true)
+              case None -> ()
+            }
+          }
+          case _ -> ()
+        }
+      }
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirMethodKey(key) {
-            case Some(mn) -> {
+            case Some(mn) -> if not ifaceOwners.containsKey(pkgName + "::" + mn.owner) {
               val mk = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
               match mapGet(methodCounts, mk) {
                 case Some(c) -> methodCounts.add(mk, c + 1)
