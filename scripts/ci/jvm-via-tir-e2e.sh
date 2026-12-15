@@ -636,7 +636,7 @@ check_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
 # The members of `impl Iface for P` where `P` is a protected type (D1408): the builder gives them the type's invariants, the lowering the lock and the wake-up.
 check_fixture protectedimpl "7 of 7" '2\n2\nbug\n2\nbug\n5\n5\n2\n'
 check_fixture externimplgeneric "4 of 4" 'ran\nran\n2\n'
-check_spec_only exposedmethods "5 of 5" '7\npt\n'
+check_tir_output exposedmethods "5 of 5" '7\npt\n'
 check_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # The default methods of an interface, generic or not (D1419, D1421): instance methods of the JVM interface, lowered from the typed IR; an impl inherits or overrides one.
 check_fixture ifacedefault "15 of 15" 'sq:16/48\ncustom rect/30\nsq:4\n1,2\n'
