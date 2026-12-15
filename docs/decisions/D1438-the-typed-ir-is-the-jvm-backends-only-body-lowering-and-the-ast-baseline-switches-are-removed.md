@@ -16,3 +16,5 @@ D1123 made the typed IR the default JVM lowering with a per-function fallback to
 ## What remains of the AST lowering
 
 The AST expression lowering (`codegen/02_exprs.l` to `05_stmts.l`) is still reached from `lowerWireBindingInit`: a `wire` binding's initialiser is lowered from the AST, and the typed IR does not carry wire declarations (Q-TIR-006). Deleting the lowering (D1125 step 3) waits on a typed-IR form of wires; the function and member bodies no longer reach it.
+
+- **`compileToJar`.** The AST-only single-package entry `Jvm.Bridge.compileToJar` (used only by the numbered self-tests `self_test_b130` to `self_test_b134`) ran no middle-end typed IR, so with the AST lowering gone it would have dropped every body without an error (`self_test_b131` failed with `NoSuchMethodError: TestEnum131.main()`). It now calls `compileToJarBundled`.
