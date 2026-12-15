@@ -993,6 +993,9 @@ record LamState {
   records: List[MRecord]
   /// The locals declared in this body that a lambda captures by reference: each lives in a heap cell.
   cellIds: Map[Int, Bool]
+  /// The cell locals of `cellIds` that some call passes by reference to an erased `inout Self` parameter (`object&`): their cell keeps the
+  /// value in an `object` field, whose address is the argument, and each read narrows it back.  Shared by a function and its lambdas.
+  objCells: Map[Int, Bool]
   /// The locals that are cells now (declared here, or taken from a closure field): the class of the cell.  The local's slot
   /// holds the cell and `slotTys` the type of its value.
   cells: Map[Int, String]
@@ -1000,13 +1003,89 @@ record LamState {
   boxRet: List[MsilType]
 }
 
-func lamStateFor(body: in TExpr): LamState {
-  LamState(next = [0], records = newList(), cellIds = cellIdsOf(body), cells = newMap(), boxRet = newList())
+func lamStateFor(env: in TirLowerEnv, body: in TExpr): LamState {
+  val ids = cellIdsOf(body)
+  LamState(
+    next = [0],
+    records = newList(),
+    cellIds = ids,
+    objCells = objectCellIdsOf(env, body, ids),
+    cells = newMap(),
+    boxRet = newList()
+  )
 }
 
 /// The state of a lambda body of the function whose state is `outer`.
 func lamStateInside(outer: in LamState, body: in TExpr, boxRet: in List[MsilType]): LamState {
-  LamState(next = outer.next, records = outer.records, cellIds = cellIdsOf(body), cells = newMap(), boxRet = boxRet)
+  LamState(
+    next = outer.next,
+    records = outer.records,
+    cellIds = cellIdsOf(body),
+    objCells = outer.objCells,
+    cells = newMap(),
+    boxRet = boxRet
+  )
+}
+
+/// The locals of `cellIds` a call in `body` passes as an `out` or `inout` argument to a parameter the callee erased to `object&` (the
+/// `Self` of an interface method, #7783) when the local's type is a reference the lowering narrows back (`erasedByrefTemp`).
+func objectCellIdsOf(env: in TirLowerEnv, body: in TExpr, cellIds: in Map[Int, Bool]): Map[Int, Bool] {
+  val found: Map[Int, Bool] = newMap()
+  if mapSize(cellIds) == 0 {
+    return found
+  }
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XCall(callee, args) -> {
+          val sym = match callee {
+            case Direct(s, targs) -> if targs.count == 0 { Some(value = s) } else { None }
+            case Interface(_, ifaceArgs, m, targs) -> if targs.count == 0 and ifaceArgs.count == 0 {
+              Some(value = m)
+            } else {
+              None
+            }
+            case _ -> None
+          }
+          match sym {
+            case Some(s) -> match mapGet(env.callees, s.id) {
+              case Some(cl) -> {
+                val skip = if cl.isInstance { 1 } else { 0 }
+                var ai = 0
+                for a in args {
+                  val place = match a {
+                    case TArgOut(p) -> Some(value = p)
+                    case TArgInout(p) -> Some(value = p)
+                    case TArgIn(_) -> None
+                  }
+                  match place {
+                    case Some(p) -> match p.kind {
+                      case PlLocal(id) -> if cellIds.containsKey(id.id) and ai >= skip and ai - skip < cl.params.count and cl.params[ai - skip] == MObject {
+                        match msilTyOf(env, p.ty) {
+                          case Some(inner) -> if erasedByrefTemp(inner, MObject) { found.add(id.id, true) }
+                          case None -> ()
+                        }
+                      }
+                      case _ -> ()
+                    }
+                    case None -> ()
+                  }
+                  ai = ai + 1
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  found
 }
 
 /// The locals some lambda in `body` captures by reference (every captured `var`), by local id.
@@ -1959,7 +2038,7 @@ func declareVar(c: in LCtx, id: in LocalId, t: in MsilType): Int {
   if not c.lam.cellIds.containsKey(id.id) {
     return declareLocal(c, id, t)
   }
-  val cls = cellClassFor(c, t)
+  val cls = cellClassFor(c, if c.lam.objCells.containsKey(id.id) { MObject } else { t })
   val ix = newLocal(c, closureTyOf(c.env, cls))
   c.localIx.add(id.id, ix)
   c.slotTys.add(id.id, t)
@@ -4322,9 +4401,37 @@ func lowerByrefArg(
         wbs.add(ElemWriteBack(recvSlot = 0, idxSlot = 0, tmpSlot = tmp, el = inner, kind = 1, local = Some(value = id)))
         return
       }
+      // A captured local whose cell holds an `object`: the address of the cell's field is the `object&` the callee takes, so the closure and
+      // the callee see each other's writes.
+      if ai >= skip and cl.params[ai - skip] == MObject and c.lam.objCells.containsKey(id.id) {
+        match mapGet(c.lam.cells, id.id) {
+          case Some(cls) -> match mapGet(c.localIx, id.id) {
+            case Some(ix) -> {
+              emit(c, MLdloc(slot = ix))
+              emitClosureFieldAddr(c, cls, "v")
+              return
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      // The same local passed to a typed parameter of another call: its cell holds an `object`, so the callee gets a copy that is stored back
+      // after the call, as the AST lowering's cell argument does.
+      if ai >= skip and inner == cl.params[ai - skip] and c.lam.objCells.containsKey(id.id) and isSome(mapGet(c.lam.cells, id.id)) {
+        val tmp = newLocal(c, inner)
+        if not isOut {
+          loadLocal(c, id)
+          emit(c, MStloc(slot = tmp))
+        }
+        emit(c, MLdloca(slot = tmp))
+        wbs.add(ElemWriteBack(recvSlot = 0, idxSlot = 0, tmpSlot = tmp, el = inner, kind = 1, local = Some(value = id)))
+        return
+      }
       // `cl.params` holds the pointee types: the AST lowering registers a by-reference parameter without its `MByRef`.
       if ai >= skip and inner != cl.params[ai - skip] {
-        // A captured local lives in a heap cell the closure writes during the call, which a temporary would not see: it stays on the AST path.
+        // A captured local lives in a heap cell the closure writes during the call, which a temporary would not see: one passed to an erased
+        // `object&` has an `object` cell and is handled above (D1432); another stays on the AST path.
         if erasedByrefTemp(inner, cl.params[ai - skip]) and not isSome(mapGet(c.lam.cells, id.id)) {
           val tmp = newLocal(c, MObject)
           if not isOut {
@@ -6289,7 +6396,10 @@ func distinctOfSym(c: in LCtx, sym: in SymbolId, what: in String): Option[TirDis
 /// sign-extended on the evaluation stack, the same one, and the `CvFromHost` that reads it as an `Int` is a `conv.i4`.
 func isInt16ForInt(rt: in MsilType, ret: in MsilType): Bool {
   match rt {
-    case MValueTypeRef(_, fqn) -> ((fqn == "System.Int16" or fqn == "System.SByte" or fqn == "System.UInt16") and ret == MInt) or
+    case MValueTypeRef(_, fqn) -> (
+      (fqn == "System.Int16" or fqn == "System.SByte" or fqn == "System.UInt16") and
+        ret == MInt
+    ) or
       (fqn == "System.UInt32" and ret == MLong)
     case _ -> false
   }
@@ -6721,8 +6831,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           // `widenNarrowPrimResult`), and the host's own `Single` and `Double` are the `Float` and `Double` they are.
           case MValueTypeRef(_, fqn) -> if to == MInt {
             emit(c, MConvI4)
-          } else if (fqn == "System.Single" and to == MFloat) or (fqn == "System.Double" and to == MDouble) or
-            (fqn == "System.UInt32" and to == MLong) {
+          } else if (fqn == "System.Single" and to == MFloat) or (fqn == "System.Double" and to == MDouble) or (fqn == "System.UInt32" and to == MLong) {
             // A `uint` the host call plan widened to `int64` (zero-extended) is the `Long` already (D1431).
             ()
           } else {
@@ -6936,7 +7045,15 @@ func loadLocal(c: in LCtx, id: in LocalId): Unit {
       case Some(ix) -> {
         emit(c, MLdloc(slot = ix))
         match mapGet(c.lam.cells, id.id) {
-          case Some(cls) -> emitClosureFieldLoad(c, cls, "v")
+          case Some(cls) -> {
+            emitClosureFieldLoad(c, cls, "v")
+            if c.lam.objCells.containsKey(id.id) {
+              match mapGet(c.slotTys, id.id) {
+                case Some(t) -> emitUnboxFromErased(c, t)
+                case None -> ()
+              }
+            }
+          }
           case None -> ()
         }
       }
@@ -11580,7 +11697,7 @@ func lowerTirFunctionBody(
     inFinally = [0],
     pending = [0],
     aw = newList(),
-    lam = lamStateFor(body),
+    lam = lamStateFor(env, body),
     localNames = varNamesOf(body)
   )
   var pi = 0
@@ -12381,7 +12498,7 @@ func lowerAsyncPass(
     inFinally = [0],
     pending = [0],
     aw = [st],
-    lam = lamStateFor(body)
+    lam = lamStateFor(env, body)
   )
   var pi = 0
   for p in fn.params {
