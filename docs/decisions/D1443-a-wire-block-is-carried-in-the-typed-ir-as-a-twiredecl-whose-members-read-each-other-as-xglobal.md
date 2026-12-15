@@ -23,7 +23,7 @@ know wires keeps compiling). A `TWireDecl` holds the wire's symbol (the DefPath 
 and the exposed names. A `TWireMember` holds a symbol (`Pkg::Wire::name`, interned with `memberDefPath`), a kind
 (`TwProvided` | `TwSingleton` | `TwLocal` | `TwBind`), the declared (or, for an unannotated `val`, the checker-inferred) type and, for
 every kind but `@provided`, the initialiser as a `TExpr` of that type. A `bind` is stored under the simple name of its interface, as
-both backends already do. A `scoped[S]` binding is carried as `TwScoped(scope)` with its typed initialiser, so no member is outside the TIR; no backend lowers it yet (#2972) and each reports it by name rather than skipping it silently. A wire with parameters or a docs/58
+both backends already do. A `scoped[S]` binding is carried as `TwScoped(scopeName)` with its typed initialiser, so no member is outside the TIR; no backend lowers it yet (#2972) and each reports it by name rather than skipping it silently. A wire with parameters or a docs/58
 template member is counted uncovered and not carried (`Lyric.WireExpand` has removed templates before the build).
 
 A read of a member inside an initialiser is `XGlobal(sym = <member symbol>)`, not `XLocal`: the checker types a wire in one flat

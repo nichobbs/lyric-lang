@@ -546,7 +546,7 @@ pub union TWireKind {
   case TwBind
   /// `scoped[S] name = init`: one per scope of type `S` (docs/01).  No backend lowers it yet (#2972): the declaration is carried so
   /// that no member is outside the TIR, and a backend reports it by name.
-  case TwScoped(scope: String)
+  case TwScoped(scopeName: String)
 }
 
 /// One member of a wire: a symbol (the DefPath `Pkg::Wire::name`, which a read of the member inside a later initialiser names as

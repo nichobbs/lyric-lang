@@ -87,7 +87,7 @@ func wireSources(env: in BuildEnv, decl: in WireDecl, exposes: in List[String]):
       )
       case WMExpose(n, _) -> exposes.add(n)
       case WMScoped(scopeName, n, te, ix, sp) -> res.add(
-        WireSrc(name = n, kind = TwScoped(scope = scopeName), ann = Some(value = te), init = Some(value = ix), span = sp)
+        WireSrc(name = n, kind = TwScoped(scopeName = scopeName), ann = Some(value = te), init = Some(value = ix), span = sp)
       )
       case _ -> {
         noteUncovered(env, "a wire member that is a template form")
