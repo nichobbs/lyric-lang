@@ -730,9 +730,10 @@ func tirFirstInterfaceDefault(
 /// A member or function the typed IR did not lower is counted in the unit's census when it was not already, so the build ends in `J0010` for it
 /// (D1438): there is no AST lowering to fall back to.
 func noteNoTirLowering(tir: in List[TirLower.TirUnitInput], name: in String): Unit {
-  if tir.count > 0 {
-    TirLower.tirNoteMissing(tir[0], name)
+  if tir.count == 0 {
+    panic("internal error: '" + name + "' reached the JVM backend with no typed IR")
   }
+  TirLower.tirNoteMissing(tir[0], name)
 }
 
 /// An `out` or `inout` parameter of an `impl` member of a host interface (docs/70 phase 4b part 23, D1436): a host method has no by-reference
