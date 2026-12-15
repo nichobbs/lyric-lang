@@ -42,7 +42,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy}
 import Lyric.Symbols.{SymbolId}
 import Msil.Tables
 import Msil.Ffi
@@ -953,6 +953,9 @@ pub record CodegenCtx {
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
   plainRecordClasses: Map[String, Bool] = newMap()
+  /// The classes of the package's non-generic `protected` types: the targets of `impl` blocks whose members the AST lowering moved into the
+  /// type as entries, called on the class (D1440).
+  protectedClasses: Map[String, Bool] = newMap()
   /// The closure and cell classes of the lambdas the TIR lowering made, by class name, and the cell class of each type (D1104):
   /// every package's `TirLowerEnv` shares them, and `drainLambdaClosureRecordsMsil` emits them.
   tirClosures: Map[String, MRecord] = newMap()
@@ -4760,6 +4763,9 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // like a generic record: arity first (a field of the type's own type
         // resolves through it), then VAR-form field and member signatures.
         val protGenerics = genericNamesOf(decl.generics)
+        if protGenerics.count == 0 {
+          cctx.protectedClasses.add(className, true)
+        }
         if protGenerics.count > 0 and not cctx.genericTypeArity.containsKey(className) {
           cctx.genericTypeArity.add(className, protGenerics.count)
         }
@@ -27752,6 +27758,7 @@ func insnStackDelta(insn: in MInsn): Int {
     case MUnboxAny(_) -> 0
     case MBoxTypeVar(_) -> 0
     case MUnboxAnyTypeVar(_) -> 0
+    case MInitobjTypeVar(_) -> -1
     case MNewarr(_) -> 0
     case MStelemRef -> -3
     case MStelem(_) -> -3
@@ -31712,6 +31719,55 @@ func externStubsAgree(a: in ExternStub, b: in ExternStub): Bool {
     a.ffiRetTy == b.ffiRetTy
 }
 
+/// Whether two types are the same, or one is `object` and the other a host reference type (a closed generic host class, a host class, a
+/// concrete list or map): the AST lowering erases some of them to `object` where the typed IR names them.
+func externTyAgreesErased(a: in MsilType, b: in MsilType): Bool {
+  if a == b {
+    return true
+  }
+  if a == MObject {
+    return msilTypeIsHostReference(b)
+  }
+  if b == MObject {
+    return msilTypeIsHostReference(a)
+  }
+  false
+}
+
+func msilTypeIsHostReference(t: in MsilType): Bool {
+  match t {
+    case MGenericInst(_, _, _) -> true
+    case MGenericInstByName(_, _) -> true
+    case MClassRef(_, _) -> true
+    case MConcreteList(_) -> true
+    case MConcreteMap(_, _) -> true
+    case _ -> false
+  }
+}
+
+func externTysAgreeErased(a: in List[MsilType], b: in List[MsilType]): Bool {
+  if a.count != b.count {
+    return false
+  }
+  var i = 0
+  while i < a.count {
+    if not externTyAgreesErased(a[i], b[i]) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+/// Whether two stubs emit the same body up to `externTyAgreesErased` in the types they name.
+func externStubsAgreeErased(a: in ExternStub, b: in ExternStub): Bool {
+  a.isAsync == b.isAsync and a.target == b.target and a.hint == b.hint and a.byref == b.byref and
+    externTysAgreeErased(a.defParamTys, b.defParamTys) and
+    externTysAgreeErased(a.paramTypes, b.paramTypes) and
+    externTyAgreesErased(a.retTy, b.retTy) and
+    externTyAgreesErased(a.ffiRetTy, b.ffiRetTy)
+}
+
 /// The first part in which two stubs differ, named with both values: what the census prints for a stub that stays on the AST path.
 func externStubDiff(tirStub: in ExternStub, astStub: in ExternStub): String {
   if tirStub.defParamTys != astStub.defParamTys {
@@ -31772,6 +31828,11 @@ func externStubViaTirMsil(
           case Ok(tirStub) -> if externStubsAgree(tirStub, astStub) {
             TirLower.tirCountStubLowered(unit, decl.name)
             tirStub
+          } else if externStubsAgreeErased(tirStub, astStub) {
+            // The two differ only where one has the host reference type and the other the `object` the AST lowering erases it to: the stub is
+            // emitted from the AST's types, which every caller uses, and counts as lowered (D1442).
+            TirLower.tirCountStubLowered(unit, decl.name)
+            astStub
           } else {
             TirLower.tirNoteStubFallback(
               unit,
@@ -38044,10 +38105,7 @@ func genericMethodRegisterMsil(
   match mapGet(cctx.methodRetTypes, key) {
     case Some(rt) -> {
       // A `Self` result is the slot's erased `object`: the call narrows it to the closed type (D1429).
-      val retSelf = match mapGet(cctx.methodRetIsSelf, key) {
-        case Some(true) -> true
-        case _ -> false
-      }
+      val retSelf = match mapGet(cctx.methodRetIsSelf, key) { case Some(true) -> true; case _ -> false }
       genericMethods.add(
         symId,
         TirLower.TirGenericMethod(
@@ -38175,6 +38233,42 @@ func delegateCtorResolverMsil(cctx: in CodegenCtx): (MsilType) -> Int {
 /// `lowerBuiltinMonadAccessorMsil` as a function value for the TIR lowering (a function of its own, as `hostTypeResolverMsil` is, #9682).
 func monadAccessorResolverMsil(cctx: in CodegenCtx): (List[MInsn], MsilType, String) -> Option[MsilType] {
   { insns: List[MInsn], recv: MsilType, member: String -> lowerBuiltinMonadAccessorMsil(cctx, insns, recv, member) }
+}
+
+/// `structuralEqPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func structuralEqResolverMsil(cctx: in CodegenCtx): (MsilType, Int, Int) -> Option[TirLower.StructEqPlan] {
+  { t: MsilType, locals: Int, labels: Int -> structuralEqPlanMsil(cctx, t, locals, labels) }
+}
+
+/// The structural `==` of the AST lowering (`emitStructuralCollEqMsil`) for the typed IR: run against a function context that has `locals` locals and
+/// `labels` labels already, so the instructions it emits number their own after them, and returned with the types of the locals it added (D1442).
+func structuralEqPlanMsil(
+  cctx: in CodegenCtx, t: in MsilType, locals: in Int, labels: in Int
+): Option[TirLower.StructEqPlan] {
+  if not isStructuralCollMsil(t) {
+    return None
+  }
+  val fctx = makeFuncCtxMsil("", "", "__tir_struct_eq", 0, MBool)
+  var pad = 0
+  while pad < locals {
+    fctx.locals.add(MObject)
+    fctx.slotTicker.add(0)
+    pad = pad + 1
+  }
+  var lb = 0
+  while lb < labels {
+    fctx.labelTicker.add(0)
+    lb = lb + 1
+  }
+  val insns: List[MInsn] = newList()
+  emitStructuralCollEqMsil(cctx, fctx, insns, t)
+  val added: List[MsilType] = newList()
+  var k = locals
+  while k < fctx.locals.count {
+    added.add(fctx.locals[k])
+    k = k + 1
+  }
+  Some(value = TirLower.StructEqPlan(insns = insns, locals = added, labels = fctx.labelTicker.count - labels))
 }
 
 /// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
@@ -38477,6 +38571,70 @@ func tirGenTokensMsil(cctx: in CodegenCtx): TirLower.TirGenLoopTokens {
     asTask = tokAsTask,
     taskTy = forDisposeTaskTyMsil(cctx)
   )
+}
+
+/// Whether `t` mentions an interface's `Self` (the parameter `TParam(iface, -1)`, or the interface type `iface` the checker may have put
+/// in its place) inside a type argument, a slice, an array, a tuple or a function type: a bare `Self` is erased to `object` consistently on
+/// both sides, and is not nested.
+func tyHasNestedSelf(t: in Ty, iface: in SymbolId, nested: in Bool): Bool {
+  match t {
+    case TParam(_, ix) -> nested and ix < 0
+    case TNamed(sym, args) -> (nested and sym.id == iface.id) or tysHaveNestedSelf(args, iface)
+    case TExtern(host) -> tysHaveNestedSelf(host.args, iface)
+    case TSlice(e) -> tyHasNestedSelf(e, iface, true)
+    case TArray(_, e) -> tyHasNestedSelf(e, iface, true)
+    case TTuple(es) -> tysHaveNestedSelf(es, iface)
+    case TNullable(i) -> tyHasNestedSelf(i, iface, true)
+    case TFunc(ps, r, _) -> tyHasNestedSelf(r, iface, true) or paramTysHaveNestedSelf(ps, iface)
+    case _ -> false
+  }
+}
+
+func paramTysHaveNestedSelf(ps: in List[TParamTy], iface: in SymbolId): Bool {
+  for p in ps {
+    if tyHasNestedSelf(p.ty, iface, true) {
+      return true
+    }
+  }
+  false
+}
+
+func tysHaveNestedSelf(ts: in List[Ty], iface: in SymbolId): Bool {
+  for t in ts {
+    if tyHasNestedSelf(t, iface, true) {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether the signature of the method `en` of the interface `iface` mentions `Self` nested in a type argument.
+func ifaceSigHasNestedSelf(en: in TSymEntry, iface: in SymbolId): Bool {
+  match en.sig {
+    case Some(sg) -> {
+      if tyHasNestedSelf(sg.ret, iface, false) {
+        return true
+      }
+      for p in sg.params {
+        if tyHasNestedSelf(p.ty, iface, false) {
+          return true
+        }
+      }
+      false
+    }
+    case None -> false
+  }
+}
+
+/// Whether `t` is a list, map or closed generic type (the shapes `List[Self]` erases to).
+func msilTypeIsCollectionOrGeneric(t: in MsilType): Bool {
+  match t {
+    case MConcreteList(_) -> true
+    case MConcreteMap(_, _) -> true
+    case MGenericInst(_, _, _) -> true
+    case MGenericInstByName(_, _) -> true
+    case _ -> false
+  }
 }
 
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
@@ -38815,11 +38973,30 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       // method's slot as an instance callee.
       val ifaces: Map[Int, String] = newMap()
       val genericIfaces: Map[Int, TirLower.TirGenericIface] = newMap()
+      // The interface methods whose signature has `Self` nested in a type argument: a call through the slot stays on the AST path (#7602).
+      val nestedSelf: Map[Int, Bool] = newMap()
       val genericMethods: Map[Int, TirLower.TirGenericMethod] = newMap()
       val typeEntryByKey: Map[String, TSymEntry] = newMap()
       for en in unit.pkg.symbols {
         match en.kind {
           case TSkType -> match mapGet(unit.names, en.sym.id) { case Some(k) -> typeEntryByKey.add(k, en); case None -> () }
+          case _ -> ()
+        }
+      }
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkInterfaceMethod -> match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirMethodKey(key) {
+              case Some(mn) -> if mn.pkg == pkgName {
+                match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
+                  case Some(ie) -> if ifaceSigHasNestedSelf(en, ie.sym) { nestedSelf.add(en.sym.id, true) }
+                  case None -> ()
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
           case _ -> ()
         }
       }
@@ -38851,6 +39028,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                           match mapGet(cctx.methodTokens, reg) {
                             case Some(tok) -> if mok and ie.typeParamCount == 0 {
                               ifaces.add(ie.sym.id, pkgName + "." + mn.owner)
+                              // A `Self` nested in a type argument (`List[Self]`) is erased in the slot and not in the value an `impl` returns,
+                              // so a call through the slot narrows to a type the value is not (#7602): the lowering refuses the call.
                               callees.add(en.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
                             } else if mok and not genericIfaceMethodHasByrefMsil(cctx, reg) {
                               // A generic interface (D1299): its methods are called through the closed instantiation, so the
@@ -38899,7 +39078,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirImplMethodKey(key) {
-            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner)) {
+            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner)) {
               val reg = pkgName + "." + mn.owner + "/" + mn.name
               val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
               // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
@@ -38925,7 +39104,19 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         }
                         mi = mi + 1
                       }
-                      if mok {
+                      // A protected type's member whose signature has a collection or generic type may have it from a `Self` nested in a type
+                      // argument (`List[Self]`), which the slot erases and a call through it narrows to a type the value is not (#7602): such a
+                      // call stays on the AST path.
+                      var nestedSelfRisk = false
+                      if cctx.protectedClasses.containsKey(pkgName + "." + mn.owner) {
+                        nestedSelfRisk = msilTypeIsCollectionOrGeneric(rt)
+                        for pt in mps {
+                          if msilTypeIsCollectionOrGeneric(pt) {
+                            nestedSelfRisk = true
+                          }
+                        }
+                      }
+                      if mok and not nestedSelfRisk {
                         callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
                       }
                     }
@@ -38991,6 +39182,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       val env = TirLower.TirLowerEnv(
         pkg = pkgName,
         callees = callees,
+        nestedSelfMethods = nestedSelf,
         tokens = TirLower.TirTokens(
           writeLineStr = cctx.tokWriteLineStr,
           writeLineInt = cctx.tokWriteLineInt,
@@ -39120,6 +39312,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         closures = cctx.tirClosures,
         hostTy = hostTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
+        structuralEq = structuralEqResolverMsil(cctx),
         delegateCtor = delegateCtorResolverMsil(cctx),
         funcToken = funcTokenResolverMsil(cctx),
         monadAccessor = monadAccessorResolverMsil(cctx),

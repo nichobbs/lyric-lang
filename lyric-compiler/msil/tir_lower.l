@@ -254,7 +254,13 @@ pub record TirLowerEnv {
   /// The plan of a host call (static, instance, constructor or property read) the code generator resolves from the host's
   /// metadata with the AST lowering's own resolution (D1134); `None` when it resolves nothing or needs more than the plan can
   /// express (a generic method, a value-type receiver, a `Char` result, a default that needs a scratch local).
+  /// The interface methods of the unit whose signature has `Self` nested in a type argument (`List[Self]`), by symbol id: the slot erases it and the
+  /// value an `impl` returns does not, so a call through the slot is refused (#7602).
+  nestedSelfMethods: Map[Int, Bool] = newMap()
   hostCall: (HostCallQuery) -> Option[HostCallPlan] = { q: HostCallQuery -> None }
+  /// The structural `==` of two collections of an MSIL type on the stack, as the AST lowering emits it (D172): asked with the number of locals and
+  /// labels the function has so far, so the instructions refer to the next ones; `None` for a type it does not cover (D1442).
+  structuralEq: (MsilType, Int, Int) -> Option[StructEqPlan] = { t: MsilType, locals: Int, labels: Int -> None }
   /// The `.ctor(object, native int)` token of a typed host delegate (a closed `Func`/`Action` or a named delegate) as the AST lowering builds it
   /// for a lambda passed to an extern stub (D122, D1353); 0 for a type that is no delegate.
   delegateCtor: (MsilType) -> Int = { t: MsilType -> 0 }
@@ -450,6 +456,14 @@ pub record TirUnitInput {
   hiddenFns: Map[String, Bool] = newMap()
 }
 
+/// The instructions of a structural `==` over two collections on the stack, leaving a `Bool`, with the types of the locals they added (numbered from the
+/// count the lowering gave) and how many labels they used (numbered from its next label).
+pub record StructEqPlan {
+  insns: List[MInsn]
+  locals: List[MsilType]
+  labels: Int
+}
+
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
 pub record TirFnName {
   pkg: String
@@ -505,7 +519,9 @@ func isToolchainPackage(pkg: in String): Bool {
 /// `Box[U]` is its own class, so TIR cannot lower it).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    reason == "an extern stub: no TIR body"
+    reason == "an extern stub: no TIR body" or
+    // The slot of an interface method erases a `Self` nested in a type argument and the value an `impl` returns does not (#7602, D1440).
+    reason == "a call through an interface method whose signature has Self nested in a type argument (#7602)"
 }
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
@@ -848,6 +864,13 @@ pub record TirAsyncEnv {
   /// Set for an async generator (D1091): the body is lowered into the generator class's MoveNext, `smFqn` is that class and
   /// `normalDone` its completion epilogue.
   gen: Option[TirGenEnv] = None
+}
+
+/// A parameter of an async generator that the AST lowering registers as `object` and the body reads at its TIR type: its raw local and the type.
+record NarrowedParam {
+  raw: Int
+  ty: MsilType
+  id: Int
 }
 
 /// What the lowering of an async generator needs of the code generator: the instruction sequences that box a yielded value
@@ -1784,6 +1807,8 @@ func sliceListElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       case Some(MClassRef(code, f)) -> Some(value = MClassRef(typeRefCode = code, clrFqn = f))
       // An `array[N, T]` is a `List<T>`: a slice of arrays holds each as the `List` it is.
       case Some(MConcreteList(inner)) -> Some(value = MConcreteList(elemTy = inner))
+      // A tuple is a reference like any class (the `LyricTuple` the AST lowering builds), so a slice of tuples is the same erased form (D1442).
+      case Some(MTuple(es)) -> Some(value = MTuple(elems = es))
       // A closed generic union or record (`Option[Int]`) is a reference like any class.
       case Some(MGenericInst(code, h, ta)) -> Some(
         value = MGenericInst(
@@ -2934,12 +2959,21 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
           emit(c, MLdcI4(v = 1))
           emit(c, MXor)
         }
-      } else {
+      } else if not lowerStructuralEq(c, vals, msilTyOf(c.env, vals[0].ty), op == IoNeq) {
         fail(c, "an operator on a List of " + msilTypeKey(el))
       }
       return
     }
     case _ -> ()
+  }
+  // `==` and `!=` on two tuples, sets and maps are structural (D172).
+  match msilTyOf(c.env, vals[0].ty) {
+    case Some(t) -> if (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) and isStructuralCollTy(t) {
+      if lowerStructuralEq(c, vals, Some(value = t), op == IoNeq) {
+        return
+      }
+    }
+    case None -> ()
   }
   // `==` and `!=` on values of the type parameter of the enclosing generic type are `Object.Equals` over the two boxed values (a real box for a
   // value-type instantiation, a no-op for a reference type), as the AST lowering compares them.
@@ -3026,6 +3060,23 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       return
     }
   }
+  // `==` and `!=` on a record the checker left as an operator (a record with a `var` field that does not derive `Equals`, an opaque or protected
+  // type) compare identity: the structural ones were rewritten to calls of their `equals` before the typed IR (D164, D1442).
+  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) {
+    match msilTyOf(c.env, vals[0].ty) {
+      case Some(MClass(_)) -> {
+        lowerExpr(c, vals[0])
+        lowerExprAhead(c, vals[1], 1)
+        emit(c, MCeq)
+        if op == IoNeq {
+          emit(c, MLdcI4(v = 1))
+          emit(c, MXor)
+        }
+        return
+      }
+      case _ -> ()
+    }
+  }
   // C pointers compare by address (D1162).
   if compare and (op == IoEq or op == IoNeq) {
     match (msilTyOf(c.env, vals[0].ty), msilTyOf(c.env, vals[1].ty)) {
@@ -3053,8 +3104,13 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
   val k = match primOf(c, vals[0].ty, "an operator") { case Some(k) -> k; case None -> return }
   // `s + x` with a scalar `x` is the concatenation of `s` and `x.toString()`, as the AST lowering's `+` on a `String` does (D1145).
   if not compare and k == TPString and op == IoAdd and not tyEq(vals[0].ty, vals[1].ty) {
-    match vals[1].ty {
+    val rhsTy = match distinctUnwrapped(c, vals[1]) {
+      case Some((_, u)) -> u.ty
+      case None -> withoutRefinement(vals[1].ty)
+    }
+    match rhsTy {
       case TPrim(TPUnit) -> ()
+      // A distinct type or range subtype of a scalar renders as the scalar (D1442).
       case TPrim(_) -> {
         lowerExpr(c, vals[0])
         c.pending[0] = c.pending[0] + 1
@@ -3080,7 +3136,14 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
         }
         case _ -> fail(c, "an arithmetic operator on String")
       }
-      case TPBool -> fail(c, "an arithmetic operator on Bool")
+      // `xor` of two `Bool`s is the exclusive or of their 0 and 1 (D1442); `and` and `or` are the short-circuit forms.
+      case TPBool -> if op == IoBitXor {
+        lowerExpr(c, vals[0])
+        lowerExprAhead(c, vals[1], 1)
+        emit(c, MXor)
+      } else {
+        fail(c, "an arithmetic operator on Bool")
+      }
       case TPChar -> fail(c, "an arithmetic operator on Char")
       case _ -> {
         lowerExpr(c, vals[0])
@@ -3124,6 +3187,15 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
     case None -> ()
   }
   val v = vals[0]
+  // A host value (`TimeSpan`, `DateTime`) prints as its `toString` (D1442).
+  match v.ty {
+    case TExtern(_) -> {
+      lowerToString(c, v)
+      emit(c, MCall(methodToken = if name == "println" { c.env.tokens.writeLineStr } else { c.env.tokens.writeStr }))
+      return
+    }
+    case _ -> ()
+  }
   val k = match primOf(c, v.ty, name) { case Some(k) -> k; case None -> return }
   if name == "println" and (k == TPDouble or k == TPFloat or k == TPUInt or k == TPULong) {
     lowerToString(c, v)
@@ -3159,7 +3231,12 @@ func lowerPrint(c: in LCtx, name: in String, vals: in List[TExpr]): Unit {
         lowerExpr(c, v)
         emit(c, MCall(methodToken = c.env.tokens.writeStr))
       }
-      case _ -> fail(c, "print of " + renderTy(v.ty))
+      // Any other scalar prints as its `toString`, as `println` renders it (D1442).
+      case TPUnit -> fail(c, "print of " + renderTy(v.ty))
+      case _ -> {
+        lowerToString(c, v)
+        emit(c, MCall(methodToken = c.env.tokens.writeStr))
+      }
     }
   }
 }
@@ -4011,6 +4088,13 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           emit(c, MInitobj(typeToken = 0x01000000 + code / 4))
           emit(c, MLdloc(slot = tmp))
         }
+        // A type parameter of the enclosing generic class: the zero of whatever it is instantiated with (`null` for a reference type).
+        case MTypeVar(i) -> {
+          val tmp = newLocalRaw(c, t)
+          emit(c, MLdloca(slot = tmp))
+          emit(c, MInitobjTypeVar(index = i))
+          emit(c, MLdloc(slot = tmp))
+        }
         case _ -> fail(c, "the builtin default at type " + msilTypeKey(t))
       }
       case None -> fail(c, "the builtin default at type " + showTy(c, resTy))
@@ -4690,8 +4774,36 @@ func lowerCallbackArg(c: in LCtx, e: in TExpr, v: in TExpr, ai: in Int, pins: in
 /// Whether the argument `v` is a lambda for a parameter the host types as a delegate.
 func takesTypedDelegate(param: in MsilType, v: in TExpr): Bool {
   match v.kind {
-    case XLambda(_, _, _) -> isTypedDelegateTy(param)
+    case XLambda(_, _, _) -> isTypedDelegateTy(param) and not isErasedDelegateTy(param)
     case _ -> false
+  }
+}
+
+/// Whether two closed generic types are the same type spelled with a TypeRef (`MGenericInst`) in one place and by name (`MGenericInstByName`)
+/// in the other: the erased `Func<object, object>` of a lambda and of a host parameter (D1442).
+func sameClosedGeneric(a: in MsilType, b: in MsilType): Bool {
+  match (a, b) {
+    case (MGenericInst(_, ha, ta), MGenericInstByName(hb, tb)) -> ha == hb and ta == tb
+    case (MGenericInstByName(ha, ta), MGenericInst(_, hb, tb)) -> ha == hb and ta == tb
+    case _ -> false
+  }
+}
+
+/// Whether `d` is the erased `Func<object, ..., object>` or `Action<object, ...>` of docs/52, which a lambda written without a delegate type already is.
+func isErasedDelegateTy(d: in MsilType): Bool {
+  match delegateSigOf(d) {
+    case Some(sig) -> {
+      if sig.count == 0 {
+        return false
+      }
+      for t in sig {
+        if t != MObject {
+          return false
+        }
+      }
+      true
+    }
+    case None -> false
   }
 }
 
@@ -4751,7 +4863,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
               lowerCallArg(c, v, ai)
               if ai >= skip {
                 match msilTyOf(c.env, v.ty) {
-                  case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt)) {
+                  case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt) or sameClosedGeneric(cl.params[ai - skip], mt)) {
                     fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
                   }
                   case None -> fail(c, "an argument of type " + showTy(c, v.ty))
@@ -5071,6 +5183,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
+      if c.env.nestedSelfMethods.containsKey(sym.id) {
+        fail(c, "a call of an interface method whose signature has Self nested in a type argument (#7602)")
+        return
+      }
       if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newList") {
         match listElemTy(c.env, e.ty) {
           case Some(el) -> {
@@ -5180,6 +5296,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
+      if c.env.nestedSelfMethods.containsKey(method.id) {
+        fail(c, "a call through an interface method whose signature has Self nested in a type argument (#7602)")
+        return
+      }
       if typeArgs.count > 0 {
         if ifaceArgs.count > 0 {
           match mapGet(c.env.genericMethods, method.id) {
@@ -5719,12 +5839,52 @@ func listElemEqualable(env: in TirLowerEnv, elTy: in Ty, el: in MsilType): Bool 
     case MChar -> true
     case MByte -> true
     case MString -> true
+    // `Double.Equals` and `Single.Equals` are D172's relation: `NaN` equals itself and `0.0` equals `-0.0`.
+    case MDouble -> true
+    case MFloat -> true
     case MClass(_) -> match elTy {
       case TNamed(sym, targs) -> targs.count == 0 and isSome(unionClassOf(env, sym.id))
       case _ -> false
     }
+    // A `List` of lists compares each pair of elements as lists.
+    case MConcreteList(inner) -> isHostListTy(elTy) and listElemEqualable(env, listElemTyOf(elTy), inner)
     case _ -> false
   }
+}
+
+/// Whether `t` is a tuple, set or map: the collections `==` compares by structure (D172).
+func isStructuralCollTy(t: in MsilType): Bool {
+  match t {
+    case MTuple(_) -> true
+    case MSetOf(_) -> true
+    case MMapOf(_, _) -> true
+    case MConcreteMap(_, _) -> true
+    case _ -> false
+  }
+}
+
+/// Lowers `vals[0] == vals[1]` (or `!=`) through the code generator's structural-equality instructions; false, with nothing emitted, when it has none for `t`.
+func lowerStructuralEq(c: in LCtx, vals: in List[TExpr], t: in Option[MsilType], negate: in Bool): Bool {
+  val mt = match t { case Some(x) -> x; case None -> return false }
+  val plan = match c.env.structuralEq(mt, c.locals.count, c.nextLabel[0]) {
+    case Some(p) -> p
+    case None -> return false
+  }
+  lowerExpr(c, vals[0])
+  lowerExprAhead(c, vals[1], 1)
+  for lt in plan.locals {
+    c.locals.add(lt)
+  }
+  c.nextLabel[0] = c.nextLabel[0] + plan.labels
+  for i in plan.insns {
+    c.insns.add(i)
+  }
+  c.dead[0] = false
+  if negate {
+    emit(c, MLdcI4(v = 1))
+    emit(c, MXor)
+  }
+  true
 }
 
 /// `a == b` on two `List`s of `el` on the stack: the same count and, element by element, `Object.Equals` of the boxed elements.
@@ -5753,15 +5913,28 @@ func lowerListEq(c: in LCtx, el: in MsilType): Unit {
   emit(c, MLdloc(slot = idx))
   emit(c, MLdloc(slot = n))
   emit(c, MBrGe(label = done))
-  emit(c, MLdloc(slot = la))
-  emit(c, MLdloc(slot = idx))
-  emit(c, MListOp(op = LoGetItem, elemTy = el))
-  emitBoxForErased(c, el)
-  emit(c, MLdloc(slot = lb))
-  emit(c, MLdloc(slot = idx))
-  emit(c, MListOp(op = LoGetItem, elemTy = el))
-  emitBoxForErased(c, el)
-  emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+  match el {
+    case MConcreteList(inner) -> {
+      emit(c, MLdloc(slot = la))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emit(c, MLdloc(slot = lb))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      lowerListEq(c, inner)
+    }
+    case _ -> {
+      emit(c, MLdloc(slot = la))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emitBoxForErased(c, el)
+      emit(c, MLdloc(slot = lb))
+      emit(c, MLdloc(slot = idx))
+      emit(c, MListOp(op = LoGetItem, elemTy = el))
+      emitBoxForErased(c, el)
+      emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    }
+  }
   emit(c, MBrFalse(label = fail))
   emit(c, MLdloc(slot = idx))
   emit(c, MLdcI4(v = 1))
@@ -6875,6 +7048,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
             case MClassRef(_, _) -> ()
             // A closed generic host class as its non-generic base (`Task<T>` as `Task`).
             case MGenericInst(_, _, _) -> ()
+            // A record or union of the program as the extern interface its `impl` implements (`IDisposable`, `IEnumerable`): the class has
+            // the `InterfaceImpl` row, so the reference is the interface value as it is (D1439).
+            case MClass(_) -> ()
+            case MGenericInstByName(_, _) -> ()
             case _ -> fail(
               c,
               "a value of type " + showTy(c, inner.ty) + " passed as " + showTy(c, e.ty)
@@ -7800,6 +7977,7 @@ func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
   match ty {
     case TPrim(_) -> ()
     case TNamed(_, _) -> ()
+    case TExtern(_) -> ()
     case _ -> return false
   }
   match el {
@@ -7807,6 +7985,13 @@ func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
     case MLong -> emit(c, MLdcI8(v = 0))
     case MDouble -> emit(c, MLdcR8(v = 0.0))
     case MFloat -> emit(c, MLdcR4(v = 0.0))
+    // A host struct (`TimeSpan`): the zero value, initialised in a scratch local (D1442).
+    case MValueTypeRef(code, _) -> {
+      val tmp = newLocalRaw(c, el)
+      emit(c, MLdloca(slot = tmp))
+      emit(c, MInitobj(typeToken = 0x01000000 + code / 4))
+      emit(c, MLdloc(slot = tmp))
+    }
     case _ -> return false
   }
   true
@@ -8534,6 +8719,15 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
         }
       }
       case _ -> fail(c, "a constant pattern the code generator does not know: " + keyOfSym(c, sym))
+    }
+    // `p is T` on a scrutinee that is a `T` already always holds: the inner pattern tests the scrutinee itself (D1442).
+    case TpTypeTest(inner, ty) -> match msilTyOf(c.env, ty) {
+      case Some(tt) -> if tt == t {
+        lowerPatTest(c, inner, slot, t, onFail)
+      } else {
+        fail(c, "a type test of a scrutinee that is not of the tested type")
+      }
+      case None -> fail(c, "a type test against " + showTy(c, ty))
     }
     case _ -> fail(c, "a pattern of this kind")
   }
@@ -9676,7 +9870,7 @@ func lowerGenericFieldValue(c: in LCtx, slotTy: in MsilType, value: in TExpr, ah
     }
     case Some(t) -> {
       if t != slotTy {
-        fail(c, "a value for a generic case field whose type is not the field's")
+        fail(c, "a value of type " + msilTypeKey(t) + " for a generic case field of type " + msilTypeKey(slotTy))
         return
       }
       lowerExprAhead(c, value, ahead)
@@ -10951,14 +11145,15 @@ func lowerForList(
 /// `for x in host { body }` over a host collection that is neither a `List` nor a slice (a `Dictionary`'s key view, a `HashSet`,
 /// `File.ReadLines`): the untyped `IEnumerable` protocol of the AST lowering's `emitIEnumerableProtocolForMsil`, `GetEnumerator`,
 /// then `MoveNext` and `get_Current` cast to the loop variable's type in a `try` whose `finally` disposes the enumerator when it is
-/// `IDisposable` (D1146).  A loop in an async function, which would suspend inside the region, stays on the AST path.
+/// `IDisposable` (D1146).  In an async function the enumerator and the unwinding flag are saved like any local read after a suspension,
+/// and Pass 1's reservation for a collection loop (`forCollectionAwaitFieldsUpperBoundMsil`) covers them (D1439).
 func lowerForHost(c: in LCtx, label: in Option[String], pat: in TPat, iter: in TExpr, body: in TExpr): Unit {
   if c.env.tokens.ienumerableCast == 0 {
     fail(c, "a for loop over " + showTy(c, iter.ty))
     return
   }
-  if c.aw.count > 0 or c.pending[0] > 0 {
-    fail(c, "a for loop over a host collection in an async function or with operands on the evaluation stack")
+  if c.pending[0] > 0 {
+    fail(c, "a for loop over a host collection with operands on the evaluation stack")
     return
   }
   val el = match pat.kind {
@@ -10970,7 +11165,16 @@ func lowerForHost(c: in LCtx, label: in Option[String], pat: in TPat, iter: in T
         return
       }
     }
-    case _ -> {
+    // An irrefutable tuple or record pattern destructures each element (D1442).
+    case _ -> if irrefutable(pat) {
+      match msilTyOf(c.env, pat.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a for loop pattern of type " + showTy(c, pat.ty))
+          return
+        }
+      }
+    } else {
       fail(c, "a for loop pattern")
       return
     }
@@ -11050,7 +11254,14 @@ func lowerEnumLoop(
       current(c)
       emit(c, MStloc(slot = ix))
     }
-    case _ -> ()
+    case TpWild -> ()
+    // An irrefutable tuple or record pattern: the element into a local, then the pattern's bindings.
+    case _ -> {
+      val tmp = newLocal(c, el)
+      current(c)
+      emit(c, MStloc(slot = tmp))
+      lowerPatTest(c, pat, tmp, el, freshLabel(c))
+    }
   }
   lowerExpr(c, body)
   popValue(c, body.ty)
@@ -11092,6 +11303,17 @@ func lowerEnumLoop(
   val suppressEnd = freshLabel(c)
   val disposed = freshLabel(c)
   beginHandler(c, finStart)
+  // A loop whose body suspends is left by the suspending `leave` too: the enumerator is disposed only while the state is negative, that is,
+  // when the loop ends or unwinds (D1088, as `lowerFinallyHandler`).
+  var skip = -1
+  if regionHasAwait(c, mark) {
+    skip = freshLabel(c)
+    emit(c, MLdarg(slot = 0))
+    emit(c, MLdfldByName(ownerFqn = c.aw[0].env.smFqn, fieldName = stateFieldOf(c)))
+    emit(c, MLdcI4(v = 0))
+    emit(c, MClt)
+    emit(c, MBrFalse(label = skip))
+  }
   emit(c, MLdloc(slot = unwinding))
   emit(c, MBrTrue(label = suppressTry))
   dispose(c)
@@ -11117,6 +11339,10 @@ func lowerEnumLoop(
   )
   emit(c, MLabel(id = disposed))
   c.dead[0] = false
+  if skip >= 0 {
+    target(c, skip)
+    emit(c, MLabel(id = skip))
+  }
   emit(c, MEndfinally)
   c.dead[0] = true
   emit(c, MLabel(id = finEnd))
@@ -11160,7 +11386,8 @@ func generatorLoop(c: in LCtx, iter: in TExpr): Option[TirCallee] {
 
 /// `for x in gen(args) { body }` over an async generator in a plain function, as the AST lowering's `emitCollectionForMsil`: the
 /// generator object is asked for its enumerator, each step blocks on `MoveNextAsync().get_Result()`, and the enumerator is disposed
-/// (its pending `finally` blocks run) whichever way the loop is left.  Inside an async function the loop stays on the AST path.
+/// (its pending `finally` blocks run) whichever way the loop is left.  In an async function the enumerator is saved across a suspension of
+/// the body like any other local (D1439).
 func lowerForGenerator(
   c: in LCtx,
   label: in Option[String],
@@ -11184,8 +11411,8 @@ func lowerForGenerator(
       return
     }
   }
-  if c.aw.count > 0 or c.pending[0] > 0 {
-    fail(c, "a for loop over an async generator in an async function or with operands on the evaluation stack")
+  if c.pending[0] > 0 {
+    fail(c, "a for loop over an async generator with operands on the evaluation stack")
     return
   }
   val genEl = match cl.ret { case MIAsyncEnumerable(e) -> e; case _ -> MObject }
@@ -11198,7 +11425,15 @@ func lowerForGenerator(
         return
       }
     }
-    case _ -> {
+    case _ -> if irrefutable(pat) {
+      match msilTyOf(c.env, pat.ty) {
+        case Some(t) -> t
+        case None -> {
+          fail(c, "a for loop pattern of type " + showTy(c, pat.ty))
+          return
+        }
+      }
+    } else {
       fail(c, "a for loop pattern")
       return
     }
@@ -12500,6 +12735,7 @@ func lowerAsyncPass(
     aw = [st],
     lam = lamStateFor(env, body)
   )
+  val narrowedGen: List[NarrowedParam] = newList()
   var pi = 0
   for p in fn.params {
     match p.mode {
@@ -12524,22 +12760,48 @@ func lowerAsyncPass(
       pi = pi + 1
       continue
     }
-    if mt != aenv.paramTys[pi] {
+    // A reference the AST lowering registers as `object` (a `List` of tuples, a closed generic class) is narrowed to the TIR type when the
+    // parameter is read from its field, as a plain function's parameter is (`lowerTirFunctionAs`).
+    val erasedField = not isGen and aenv.paramTys[pi] == MObject and narrowableErasedResult(mt)
+    // A generator's parameters are the first locals of its `MoveNext`, which the code generator reads from the class's own fields: the
+    // erased one stays an `object` local and the body reads a narrowed copy made after the parameters (below).
+    val erasedGenParam = isGen and aenv.paramTys[pi] == MObject and narrowableErasedResult(mt)
+    if mt != aenv.paramTys[pi] and not erasedField and not erasedGenParam {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
+    }
+    if erasedGenParam {
+      val raw = newLocalRaw(c, MObject)
+      narrowedGen.add(NarrowedParam(raw = raw, ty = mt, id = p.local.id.id))
+      pi = pi + 1
+      continue
     }
     val ix = newLocalRaw(c, mt)
     c.localIx.add(p.local.id.id, ix)
     c.slotTys.add(p.local.id.id, mt)
-    if st.mode == 0 or (st.mode == 2 and intIn(st.onlySlots, ix)) {
+    if not erasedField and (st.mode == 0 or (st.mode == 2 and intIn(st.onlySlots, ix))) {
       st.reloadSlots.add(ix)
       st.reloadFields.add("__p" + toString(pi))
     }
     if not isGen {
       c.insns.add(MLdarg(slot = 0))
       c.insns.add(MLdfldByName(ownerFqn = aenv.smFqn, fieldName = "__p" + toString(pi)))
-      c.insns.add(MStloc(slot = ix))
+      if erasedField {
+        // The narrowed value lives in a field of its own type, saved by the store like any local (the `__p` field holds the `object`).
+        emitUnboxFromErased(c, mt)
+        emit(c, MStloc(slot = ix))
+      } else {
+        c.insns.add(MStloc(slot = ix))
+      }
     }
     pi = pi + 1
+  }
+  for np in narrowedGen {
+    val nx = newLocalRaw(c, np.ty)
+    c.insns.add(MLdloc(slot = np.raw))
+    emitUnboxFromErased(c, np.ty)
+    c.insns.add(MStloc(slot = nx))
+    c.localIx.add(np.id, nx)
+    c.slotTys.add(np.id, np.ty)
   }
   var resultLocal = -1
   if retTy != MVoid and not isGen {
@@ -12751,6 +13013,21 @@ pub func tirTryProtectedMember(
         case None -> ()
       }
       case None -> ()
+    }
+  }
+  // The type has no member of that name in its body: a member of an `impl` block of the type, which the AST lowering moved into it as an
+  // entry (`mergeProtectedImpls`), carries the type's `invariant:` clauses in the typed IR (D1440).
+  if found.count == 0 {
+    for f in unit.pkg.funcs {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirImplMethodKey(key) {
+          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
+            found.add(f)
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
     }
   }
   if found.count == 0 {

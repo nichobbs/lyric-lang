@@ -129,6 +129,9 @@ func inBlock(c: in HCtx, e: in TExpr): TExpr {
 record Spine {
   ops: List[TExpr]
   rebuild: (List[TExpr]) -> TExprKind
+  /// Whether the first operand evaluates with the address of an `out` or `inout` place already on the stack: a call whose first argument
+  /// is a local or global place, which has no operand of its own, so the first operand is not on an empty stack (D1441).
+  addressAhead: Bool = false
 }
 
 func spineOf(e: in TExpr): Option[Spine] {
@@ -139,14 +142,33 @@ func spineOf(e: in TExpr): Option[Spine] {
         case Indirect(fv) -> ops.add(fv)
         case _ -> ()
       }
+      var addressAhead = false
       for a in args {
         match a {
           case TArgIn(v) -> ops.add(v)
-          case TArgOut(p) -> addPlaceOps(ops, p)
-          case TArgInout(p) -> addPlaceOps(ops, p)
+          case TArgOut(p) -> {
+            val before = ops.count
+            addPlaceOps(ops, p)
+            if before == 0 and ops.count == 0 {
+              addressAhead = true
+            }
+          }
+          case TArgInout(p) -> {
+            val before = ops.count
+            addPlaceOps(ops, p)
+            if before == 0 and ops.count == 0 {
+              addressAhead = true
+            }
+          }
         }
       }
-      Some(value = Spine(ops = ops, rebuild = { xs: List[TExpr] -> rebuildCall(callee, args, xs) }))
+      Some(
+        value = Spine(
+          ops = ops,
+          rebuild = { xs: List[TExpr] -> rebuildCall(callee, args, xs) },
+          addressAhead = addressAhead
+        )
+      )
     }
     case XConstruct(sym, fields) -> Some(
       value = Spine(
@@ -325,7 +347,10 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
           val v = norm(c, acc, sp.ops[j])
           // The first operand of a call or a construction evaluates on an empty stack, so an awaiting one stays where it is.  A list
           // literal's or tuple's first element does not: the lowerings create the value before its elements.
-          if j == 0 and last == 0 and not isListLit(e) {
+          if j == 0 and last == 0 and not isListLit(e) and not sp.addressAhead {
+            xs.add(v)
+          } else if isLiteral(v) and j < last {
+            // A literal has no effect and no value to protect: it stays in place, as the AST pass leaves it (D1441).
             xs.add(v)
           } else {
             xs.add(bindTemp(c, acc, v))
@@ -338,6 +363,16 @@ func norm(c: in HCtx, acc: in List[TStmt], e: in TExpr): TExpr {
       TExpr(id = e.id, ty = e.ty, span = e.span, kind = sp.rebuild(xs))
     }
     case None -> e
+  }
+}
+
+/// Whether `e` is a literal: it is evaluated by loading a constant, so it needs no temporary to keep its place in the evaluation order.
+func isLiteral(e: in TExpr): Bool {
+  match e.kind {
+    case XLit(_) -> true
+    // A literal widened to the parameter's type (`4` for a `Long`) is still a constant.
+    case XConvert(k, inner) -> match k { case CvWiden(_) -> isLiteral(inner); case _ -> false }
+    case _ -> false
   }
 }
 
