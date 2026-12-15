@@ -855,7 +855,7 @@ func runMiddleEnd(
     calleesOut,
     depDefaults,
     genericItemsOut,
-    TirLower.viaTirRequested(),
+    true,
     tirOut,
     tirInterner,
     rangeSubjectsOut,
@@ -906,11 +906,10 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
   }
 }
 
-/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 21, D1406): the JVM lowers every function of a strict package from the
-/// typed IR, where `Lyric.Tir.Mono` makes the instances, so nothing reads an AST specialisation (the MSIL twin is D1383).  `LYRIC_JVM_TIR_STRICT=0`
-/// and `--no-via-tir` keep the AST monomorphiser.
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 21, D1406): the JVM lowers every function from the typed IR, where
+/// `Lyric.Tir.Mono` makes the instances, so nothing reads an AST specialisation (the MSIL twin is D1383).  Every package skips it (D1438).
 func skipAstMonoJvm(label: in String): Bool {
-  pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictTirRequested())
+  pipeSkipsAstMono(label, true)
 }
 
 // The middle-end options a JVM project build checks and lowers a package
@@ -4791,9 +4790,7 @@ pub func compileProjectToJarBundledWithRestored(
   val userTirOut: List[TirBuild.PackageBuild] = newList()
   val userTirCensus = TirLower.newTirCensus()
   val userTirInterner: List[DefPathInterner] = newList()
-  if TirLower.viaTirRequested() {
-    userTirInterner.add(newDefPathInterner())
-  }
+  userTirInterner.add(newDefPathInterner())
   val userMid = runMiddleEnd(
     arrayTypedOrSelf(arrayTypedByPkg, userFile),
     importedPkgs,
@@ -5180,7 +5177,7 @@ pub func compileProjectToJarBundledWithRestored(
     unsafeFieldLockNames,
     tirUnitOf(tirUnits, userTirName)
   )
-  if TirLower.viaTirRequested() and TirLower.tirCensusRequested() {
+  if TirLower.tirCensusRequested() {
     TirLower.reportCensus(userFileName, TirLower.tirCensusLines(userTirCensus))
   }
 
@@ -5275,7 +5272,7 @@ pub func compileProjectToJarBundledWithRestored(
         unsafeFieldLockNames,
         tirUnitOf(tirUnits, m.tirName)
       )
-      if TirLower.viaTirRequested() and TirLower.tirCensusRequested() and m.tirName != "" {
+      if TirLower.tirCensusRequested() and m.tirName != "" {
         TirLower.reportCensus(userFileName, TirLower.tirBundledCensusLines(pkgName, m.census))
       }
       true
@@ -5342,29 +5339,33 @@ pub func compileProjectToJarBundledWithRestored(
     )
   }
 
-  // Strict mode (D1124, default D1308): a function that stayed on the AST path, other than for a tolerated reason, is a build error.
-  if TirLower.viaTirRequested() and TirLower.strictTirRequested() {
-    val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
-    var smi = 0
-    while smi < mids.count {
-      if mids[smi].reachable and mids[smi].tirName != "" {
-        for v in TirLower.tirStrictViolations(dottedPath(toBundle[mids[smi].index].packageDecl.path), mids[smi].census) {
+  // The typed IR is the only lowering (D1125, D1438): a function or module value it did not lower, and a reachable package it did not build,
+  // is a build error.
+  val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
+  var smi = 0
+  while smi < mids.count {
+    if mids[smi].reachable {
+      val pkgLabel = dottedPath(toBundle[mids[smi].index].packageDecl.path)
+      if mids[smi].tirName == "" {
+        strictBad.add(pkgLabel + ": the package has no typed IR")
+      } else {
+        for v in TirLower.tirStrictViolations(pkgLabel, mids[smi].census) {
           strictBad.add(v)
         }
       }
-      smi = smi + 1
     }
-    if strictBad.count > 0 {
-      for v in strictBad {
-        jvmBuildReport(
-          sink,
-          DiagError,
-          "error[J0010]: a function stayed on the AST path under LYRIC_JVM_TIR_STRICT: " + v,
-          "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above (LYRIC_JVM_TIR_STRICT=0 opts out)"
-        )
-      }
-      return false
+    smi = smi + 1
+  }
+  if strictBad.count > 0 {
+    for v in strictBad {
+      jvmBuildReport(
+        sink,
+        DiagError,
+        "error[J0010]: no typed-IR lowering: " + v,
+        "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above"
+      )
     }
+    return false
   }
 
   // Main-Class from the user package declaration.

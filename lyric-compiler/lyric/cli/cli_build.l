@@ -1417,6 +1417,7 @@ func cmdBuild(argv: in slice[String]): Int {
   var shapeArg: String = ""
   var sawAotFlag: Bool = false
   var sawViaTir: Bool = false
+  var sawNoViaTir: Bool = false
   var sawProve: Bool = false
   var sawStandaloneFlag: Bool = false
   var ridArg: Option[String] = None
@@ -1506,19 +1507,19 @@ func cmdBuild(argv: in slice[String]): Int {
       i += 1
     } else if arg == "--via-tir" {
       // docs/70 phase 4a (D520): the native backend prints the census of the functions it lowered from
-      // TIR after the build; it reads the same switch from LYRIC_NATIVE_VIA_TIR.  The JVM and .NET backends
-      // lower from TIR where they can.
+      // TIR after the build; it reads the same switch from LYRIC_NATIVE_VIA_TIR.  The JVM backend lowers every
+      // function from TIR and reports its census on LYRIC_JVM_TIR_REPORT; the .NET backend lowers from TIR where it can.
       sawViaTir = true
       Environment.setVar("LYRIC_NATIVE_VIA_TIR", "1")
-      Environment.setVar("LYRIC_JVM_VIA_TIR", "1")
+      Environment.setVar("LYRIC_JVM_TIR_REPORT", "1")
       Environment.setVar("LYRIC_MSIL_VIA_TIR", "1")
       i += 1
     } else if arg == "--no-via-tir" {
-      // The AST lowering for every function of the JVM and .NET backends: the comparison baseline of their typed-IR
-      // tests and the way to bisect a miscompile of the typed-IR lowering.  The native backend has only the typed-IR
-      // lowering, so the flag does not change a native build.
+      // The AST lowering for every function of the .NET backend: the comparison baseline of its typed-IR tests and
+      // the way to bisect a miscompile of the typed-IR lowering.  The native and JVM backends have only the typed-IR
+      // lowering, so the flag does not change a native build and is refused for a JVM one (D1438).
       sawViaTir = true
-      Environment.setVar("LYRIC_JVM_VIA_TIR", "0")
+      sawNoViaTir = true
       Environment.setVar("LYRIC_MSIL_VIA_TIR", "0")
       i += 1
     } else if arg == "--verify-ir" {
@@ -1681,6 +1682,17 @@ func cmdBuild(argv: in slice[String]): Int {
         printErr("build: --via-tir and --no-via-tir apply to --target native, --target jvm and --target dotnet")
         return 1
       }
+    }
+  }
+  if sawNoViaTir {
+    match target {
+      case Emitter.Jvm -> {
+        printErr(
+          "build: --no-via-tir does not apply to --target jvm: the JVM backend has only the typed-IR lowering (use --target dotnet for the AST baseline)"
+        )
+        return 1
+      }
+      case _ -> ()
     }
   }
   match shapeFlagConflictError(shapeArg, sawAotFlag, sawStandaloneFlag) {

@@ -1,5 +1,5 @@
 //! contracts.l - `requires:` and `ensures:` clauses lowered from TIR on the JVM (docs/70 phase 4b, D939): the clauses
-//! are asserts in the body, the postconditions run at every way out.  `jvm-via-tir-e2e.sh` runs it both ways, and
+//! are asserts in the body, the postconditions run at every way out.  `jvm-via-tir-e2e.sh` runs it, and
 //! builds a variant whose clause is violated to compare the panic message.
 package ContractsViaTirJvm
 

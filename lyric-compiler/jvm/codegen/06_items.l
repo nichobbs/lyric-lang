@@ -1519,6 +1519,14 @@ func tirFirstInterfaceDefault(
   TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
+/// A member or function the typed IR did not lower is counted in the unit's census when it was not already, so the build ends in `J0010` for it
+/// (D1438): there is no AST lowering to fall back to.
+func noteNoTirLowering(tir: in List[TirLower.TirUnitInput], name: in String): Unit {
+  if tir.count > 0 {
+    TirLower.tirNoteMissing(tir[0], name)
+  }
+}
+
 /// An `out` or `inout` parameter of an `impl` member of a host interface (docs/70 phase 4b part 23, D1436): a host method has no by-reference
 /// parameters, so there is no slot to implement (J014).  Raised before the member is lowered, so neither lowering reaches a class that throws
 /// at run time.  The `short[]` slot is J015, raised where the slot is read (`externIfaceSlotJvm`).
@@ -2206,26 +2214,7 @@ pub func lowerRecord(
             }
             match taken {
               case Some(f) -> methods.add(f)
-              case None -> methods.add(
-                lowerRecordMethod(
-                  className,
-                  fn,
-                  b,
-                  pkgName,
-                  tps,
-                  funcSigs,
-                  caseFields,
-                  ctors,
-                  externTypes,
-                  autoFfi,
-                  moduleVals,
-                  configFieldTypes,
-                  opaqueTypes,
-                  closureAcc,
-                  usedRuntimeHelpers,
-                  importsStdString
-                )
-              )
+              case None -> noteNoTirLowering(tir, fn.name)
             }
           }
           case None -> ()
@@ -3203,30 +3192,7 @@ func buildProtected(
         // wrapper.  Without it concurrent entries lost updates (#7363).
         match tirFirstProtectedMember(tir, tirEnv, decl.name, ed.name, ed.params, ed.ret, pkgName, typeParams, externTypes) {
           case Some(f) -> methods.add(f)
-          case None -> methods.add(
-            lowerProtectedMethod(
-              className,
-              0x0021,
-              ed.name,
-              ed.params,
-              ed.ret,
-              ed.body,
-              ed.annotations,
-              pkgName,
-              funcSigs,
-              caseFields,
-              ctors,
-              externTypes,
-              autoFfi,
-              moduleVals,
-              configFieldTypes,
-              opaqueTypes,
-              closureAcc,
-              usedRuntimeHelpers,
-              importsStdString,
-              typeParams
-            )
-          )
+          case None -> noteNoTirLowering(tir, ed.name)
         }
       }
       case PMFunc(fn) -> {
@@ -3234,30 +3200,7 @@ func buildProtected(
           case Some(b) -> {
             match tirFirstProtectedMember(tir, tirEnv, decl.name, fn.name, fn.params, fn.ret, pkgName, typeParams, externTypes) {
               case Some(f) -> methods.add(f)
-              case None -> methods.add(
-                lowerProtectedMethod(
-                  className,
-                  0x0021,
-                  fn.name,
-                  fn.params,
-                  fn.ret,
-                  b,
-                  fn.annotations,
-                  pkgName,
-                  funcSigs,
-                  caseFields,
-                  ctors,
-                  externTypes,
-                  autoFfi,
-                  moduleVals,
-                  configFieldTypes,
-                  opaqueTypes,
-                  closureAcc,
-                  usedRuntimeHelpers,
-                  importsStdString,
-                  typeParams
-                )
-              )
+              case None -> noteNoTirLowering(tir, fn.name)
             }
           }
           case None -> ()
@@ -8660,8 +8603,8 @@ func prelowerModuleVals(
       case IVal(decl) -> {
         match decl.pattern.kind {
           case PBinding(name, _) -> {
-            // The typed IR's initialiser first (D1395): a body it takes is never lowered from the AST, so one that calls a generic the
-            // AST has no instance of (`skipAstMono`) needs no AST copy.  The class initialiser calls `__val_init_<name>`.
+            // The initialiser is lowered from the typed IR (D1395): the class initialiser calls `__val_init_<name>`.  One it does not lower is a
+            // `J0010` (D1438).
             val tirInit = if tir.count > 0 { TirLower.tirModuleValInit(tir[0], tirEnv, name) } else { None }
             match tirInit {
               case Some(f) -> {
@@ -8676,26 +8619,8 @@ func prelowerModuleVals(
                 i = i + 1
                 continue
               }
-              case None -> ()
+              case None -> noteNoTirLowering(tir, name)
             }
-            val initInsns: List[LInsn] = newList()
-            val valTy = lowerExpr(valInitCtx, initInsns, decl.init)
-            // Resolve the declared type through the extern-type table so a
-            // module val of extern type (`val rdr: JBufferedReader = …`)
-            // carries the real JVM class, not the in-package guess
-            // (NoClassDefFoundError at <clinit>).
-            val fieldTy = match decl.ty {
-              case Some(te) -> typeExprToJvmExtern(te, pkgName, valInitCtx.externTypes)
-              case None -> valTy
-            }
-            coerceArgTo(initInsns, valTy, fieldTy)
-            // Overwrite the `collectFileVals`/`inferValType` guess with the real
-            // field type so bare reads emit the matching `getstatic` descriptor.
-            if moduleVals.containsKey(name) {
-              moduleVals.remove(name)
-            }
-            moduleVals.add(name, fieldTy)
-            lowered.add(LoweredModuleVal(name = name, field = fieldTy, insns = initInsns))
           }
           case _ -> ()
         }
@@ -10810,48 +10735,32 @@ pub func codegenPackageWithSigsSeeded(
               if isExternIfaceHere {
                 validateExternImplMemberJvm(targetClass, fn)
               }
-              val tirImpl = match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
-                case Some(f) -> f
-                case None -> lowerImplMethod(
-                  targetClass,
-                  fn,
-                  pkgName,
-                  funcSigs,
-                  caseFields,
-                  ctors,
-                  externTypes,
-                  autoFfi,
-                  moduleVals,
-                  configFieldTypes,
-                  opaqueTypes,
-                  closureAcc,
-                  usedRuntimeHelpers,
-                  importsStdString,
-                  isExternIfaceHere,
-                  genericParamNames(decl.generics)
-                )
-              }
-              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-              implFuncs.add(tirImpl)
-              if not isExternIfaceHere {
-                match implBridgeJvm(targetClass, ifaceClass, tirImpl, funcSigs) {
-                  case Some(bridge) -> implFuncs.add(bridge)
-                  case None -> ()
-                }
-              } else {
-                // The slot of an extern interface comes from its class
-                // metadata: a generic one (`Marshaller<T>`) erases `T` to
-                // `Object`, so an impl method spelling the concrete type
-                // needs the same synthetic bridge a Lyric interface gets.
-                match implIfaceExternDottedFqn(decl.iface, externTypes) {
-                  case Some(javaFqn) -> match externIfaceSlotJvm(autoFfi, javaFqn, tirImpl) {
-                    case Some(slotSig) -> match implBridgeFromSlotJvm(targetClass, tirImpl, slotSig.params, slotSig.ret) {
+              match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
+                case None -> noteNoTirLowering(tir, fn.name)
+                case Some(tirImpl) -> {
+                  drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+                  implFuncs.add(tirImpl)
+                  if not isExternIfaceHere {
+                    match implBridgeJvm(targetClass, ifaceClass, tirImpl, funcSigs) {
                       case Some(bridge) -> implFuncs.add(bridge)
                       case None -> ()
                     }
-                    case None -> ()
+                  } else {
+                    // The slot of an extern interface comes from its class
+                    // metadata: a generic one (`Marshaller<T>`) erases `T` to
+                    // `Object`, so an impl method spelling the concrete type
+                    // needs the same synthetic bridge a Lyric interface gets.
+                    match implIfaceExternDottedFqn(decl.iface, externTypes) {
+                      case Some(javaFqn) -> match externIfaceSlotJvm(autoFfi, javaFqn, tirImpl) {
+                        case Some(slotSig) -> match implBridgeFromSlotJvm(targetClass, tirImpl, slotSig.params, slotSig.ret) {
+                          case Some(bridge) -> implFuncs.add(bridge)
+                          case None -> ()
+                        }
+                        case None -> ()
+                      }
+                      case None -> ()
+                    }
                   }
-                  case None -> ()
                 }
               }
             }
@@ -10919,62 +10828,58 @@ pub func codegenPackageWithSigsSeeded(
           } else {
             None
           }
-          val bodyInsns = match tirBody {
-            case Some(b) -> {
+          match tirBody {
+            case None -> noteNoTirLowering(tir, decl.name)
+            case Some(bodyInsns) -> {
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-              b
+              val genFunc = LGenFunc(
+                generatorClass = genClass,
+                hostClass = "",
+                // pipeline adds factory to LPFuncs instead
+                methodName = decl.name,
+                elemType = elemTy,
+                params = genParams,
+                bodyInsns = bodyInsns
+              )
+              items.add(LPAsyncGenerator(g = genFunc))
+              // Factory method lives alongside main() in the functions class.
+              fns.add(makeGeneratorFactory(decl, genClass, pkgName, externTypes))
             }
-            case None -> lowerGeneratorBody(
-              decl,
-              pkgName,
-              genClass,
-              funcSigs,
-              caseFields,
-              ctors,
-              externTypes,
-              autoFfi,
-              moduleVals,
-              configFieldTypes,
-              opaqueTypes,
-              closureAcc,
-              usedRuntimeHelpers,
-              importsStdString
-            )
           }
-          val genFunc = LGenFunc(
-            generatorClass = genClass,
-            hostClass = "",
-            // pipeline adds factory to LPFuncs instead
-            methodName = decl.name,
-            elemType = elemTy,
-            params = genParams,
-            bodyInsns = bodyInsns
-          )
-          items.add(LPAsyncGenerator(g = genFunc))
-          // Factory method lives alongside main() in the functions class.
-          fns.add(makeGeneratorFactory(decl, genClass, pkgName, externTypes))
         } else {
-          val chosen = match tirFirstFunc(tir, tirEnv, decl, pkgName, externTypes, aliasTargets) {
-            case Some(f) -> f
-            case None -> lowerFunc(
-              decl,
-              pkgName,
-              funcsClass,
-              funcSigs,
-              caseFields,
-              ctors,
-              externTypes,
-              autoFfi,
-              moduleVals,
-              configFieldTypes,
-              opaqueTypes,
-              closureAcc,
-              usedRuntimeHelpers,
-              importsStdString,
-              aliasTargets
-            )
+          match tirFirstFunc(tir, tirEnv, decl, pkgName, externTypes, aliasTargets) {
+            case Some(f) -> fns.add(markHiddenExport(decl, f))
+            case None -> match findExternTarget(decl) {
+              // A wrapper of a host member is emitted from its declaration: it has no expression to lower.
+              case Some(_) -> fns.add(
+                markHiddenExport(
+                  decl,
+                  lowerFunc(
+                    decl,
+                    pkgName,
+                    funcsClass,
+                    funcSigs,
+                    caseFields,
+                    ctors,
+                    externTypes,
+                    autoFfi,
+                    moduleVals,
+                    configFieldTypes,
+                    opaqueTypes,
+                    closureAcc,
+                    usedRuntimeHelpers,
+                    importsStdString,
+                    aliasTargets
+                  )
+                )
+              )
+              // The functions the checker appends to the AST after the typed IR is built (structural `toString`, covariance and range
+              // checks) are nodes of the typed IR, so no function is emitted for them.
+              case None -> if not TirLower.isAstOnlyHelper(decl.name) {
+                noteNoTirLowering(tir, decl.name)
+              }
+            }
           }
-          fns.add(markHiddenExport(decl, chosen))
           drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
           if isMainFunc(decl) {
             hasMain = true
@@ -11299,35 +11204,10 @@ pub func codegenPackageWithSigsSeeded(
               // with the registered call-site descriptor.
               val tirDefault = tirFirstInterfaceDefault(tir, tirEnv, pkgName, decl.name, fn, ifaceEmitTps, externTypes)
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
-              concreteFuncs.add(
-                match tirDefault {
-                  case Some(f) -> f
-                  case None -> lowerImplMethod(
-                  ifClassName,
-                  fn,
-                  pkgName,
-                  funcSigs,
-                  caseFields,
-                  ctors,
-                  externTypes,
-                  autoFfi,
-                  moduleVals,
-                  configFieldTypes,
-                  opaqueTypes,
-                  closureAcc,
-                  usedRuntimeHelpers,
-                  importsStdString,
-                  // A Lyric `interface`'s own default-method body is never an
-                  // extern-interface impl (#5931's `implTypeExprToJvm`
-                  // narrowing only applies to a real `impl <Extern> for X`).
-                  false,
-                  // The interface's own type parameters erase to `Object` in
-                  // the default method's descriptor exactly as the abstract
-                  // methods' do (`ifaceEmitTps`, #9441).
-                  ifaceEmitTps
-                )
-                }
-              )
+              match tirDefault {
+                case Some(f) -> concreteFuncs.add(f)
+                case None -> noteNoTirLowering(tir, fn.name)
+              }
             }
             case IMAssoc(_) -> {
             }

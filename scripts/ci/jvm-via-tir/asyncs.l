@@ -1,5 +1,5 @@
 //! asyncs.l - `async func` and `await` on the JVM, where an async function is a synchronous method (docs/44), lowered
-//! from TIR (docs/70 phase 4b, D942).  `jvm-via-tir-e2e.sh` runs it both ways.
+//! from TIR (docs/70 phase 4b, D942).  `jvm-via-tir-e2e.sh` runs it.
 package AsyncsViaTirJvm
 
 import Std.Core

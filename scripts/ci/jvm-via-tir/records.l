@@ -1,5 +1,5 @@
 //! records.l - records lowered from TIR on the JVM (docs/70 phase 4b, D934): construction, field reads,
-//! nested records, `.copy` and assignment to a `var` field of a `ref record`.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! nested records, `.copy` and assignment to a `var` field of a `ref record`.  `jvm-via-tir-e2e.sh` runs it.
 package RecordsViaTirJvm
 
 import Std.Core

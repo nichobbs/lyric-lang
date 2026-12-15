@@ -1248,51 +1248,23 @@ func keyOfSym(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
   }
 }
 
-/// Whether the JVM TIR lowering is on: every `--target jvm` build lowers each function the typed IR covers from it and keeps
-/// the rest on the AST path (D1123), unless `LYRIC_JVM_VIA_TIR=0` (`lyric build --no-via-tir`) asks for the AST path alone.
-pub func viaTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") != "0"
-}
-
 /// Whether the build reports how many functions were lowered from TIR and why the others were not: `--via-tir`
-/// (`LYRIC_JVM_VIA_TIR=1`), the per-function trace or a census file asks for it; a default build prints what the AST path's did.
+/// (`LYRIC_JVM_TIR_REPORT=1`), the per-function trace or a census file asks for it.  A build that lowers every function prints nothing.
 pub func tirCensusRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR", "") == "1" or
+  Environment.getVarOrDefault("LYRIC_JVM_TIR_REPORT", "") == "1" or
     Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" or
     Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Whether the build refuses a function that stays on the AST path (D1124, on by default since D1308): the JVM's counterpart of native's
-/// N0007.  `LYRIC_JVM_TIR_STRICT=0` opts out, as `--no-via-tir` does for the whole lowering.
-pub func strictTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_JVM_TIR_STRICT", "") != "0"
-}
-
-/// The fallback reasons strict mode tolerates, each a prefix of the census reason, and the issue that tracks the family (D1308): a
-/// function stays on the AST path for one of these until its lowering lands, and the landing removes the entry.  The census of main's push
-/// run lists no other reason; a reason outside this set is `J0010`.
-func strictTolerated(reason: in String): Bool {
-  val tolerated: List[String] = newList()
-  // The instances of generics a restored package declares have no body for `Tir.Mono` to specialise (D1232, D1248, docs/70 phase 5).
-  tolerated.add("no TIR body")
-  for t in tolerated {
-    if Str.startsWith(reason, t) {
-      return true
-    }
-  }
-  // #9933: a receiver of a restored package's type that has no layout.
-  Str.contains(reason, ", which has no layout")
-}
-
-/// The functions of `label`'s census that stayed on the AST path for a reason strict mode does not tolerate, one line each:
-/// `<label>: <function>: <reason>`.
+/// The functions and module values of `label`'s census that have no typed-IR lowering, one line each: `<label>: <function>: <reason>`.  The
+/// typed IR is the only lowering (D1125, D1438), so each one is a `J0010`.
 pub func tirStrictViolations(label: in String, c: in TirCensus): List[String] {
   val bad: List[String] = newList()
   for f in c.fallbacks {
-    val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
-    if not strictTolerated(reason) {
-      bad.add(label + ": " + f)
-    }
+    bad.add(label + ": " + f)
+  }
+  for v in c.valFallbacks {
+    bad.add(label + ": " + v)
   }
   bad
 }
@@ -1395,7 +1367,7 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     lines.add("  fallback: " + best + " x " + toString(bestN))
     remaining = remaining - 1
   }
-  // `LYRIC_JVM_VIA_TIR_TRACE=1` names each function kept on the AST path with its reason, as the native trace does.
+  // `LYRIC_JVM_VIA_TIR_TRACE=1` names each function with no typed-IR lowering and its reason, as the native trace does.
   if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" or Environment.getVarOrDefault("LYRIC_JVM_TIR_CENSUS_FILE", "") != "" {
     for f in c.fallbacks {
       lines.add("    fallback fn " + f)
@@ -12646,8 +12618,25 @@ func typeDescriptorClass(t: in JvmType): String {
 }
 
 /// A function the checker or the contract elaborator synthesises into the AST after the TIR is built (D1006).
-func isAstOnlyHelper(name: in String): Bool {
+pub func isAstOnlyHelper(name: in String): Bool {
   Str.startsWith(name, "__lyric_str_") or Str.startsWith(name, "__lyric_cov_") or Str.startsWith(name, "__lyric_range_")
+}
+
+/// A function or member `name` that the typed IR did not lower and the lowering recorded no reason for (it returned before it looked: no
+/// unit, a target of another package) is counted as a fallback, so strict mode ends the build in `J0010` for it (D1438): there is no AST
+/// lowering left to take it.
+pub func tirNoteMissing(unit: in TirUnitInput, name: in String): Unit {
+  for f in unit.census.fallbacks {
+    if Str.startsWith(f, name + ": ") or Str.contains(f, "." + name + ": ") {
+      return
+    }
+  }
+  for f in unit.census.valFallbacks {
+    if Str.startsWith(f, name + ": ") {
+      return
+    }
+  }
+  unit.census.fallbacks.add(name + ": no typed-IR lowering")
 }
 
 /// Counts a function whose wrapper is emitted from its `@externTarget` declaration, which the TIR seam does not lower.

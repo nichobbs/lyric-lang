@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
 # tir-impl-inherits-e2e.sh - an `impl` of an interface declared in another package asserts the
-# clauses that interface's `requires:` and `ensures:` carry, on the JVM with and without the TIR path
-# (docs/70 phase 5b, D1170).  The interface's package is built first and its interface (format 9)
+# clauses that interface's `requires:` and `ensures:` carry, on the JVM and on dotnet with and without its TIR
+# path (docs/70 phase 5b, D1170).  The interface's package is built first and its interface (format 9)
 # carries the clauses; the impl member, with differently named parameters, is lowered from TIR and
-# must assert them exactly as the AST path does, and must not stay on the AST path for lack of them.
+# must assert them, and must not be refused for lack of them.
 #
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/tir-impl-inherits-e2e.sh
 # ---------------------------------------------------------------------------
 set -uo pipefail
-unset LYRIC_JVM_TIR_CENSUS_FILE LYRIC_JVM_VIA_TIR LYRIC_JVM_VIA_TIR_TRACE
+unset LYRIC_JVM_TIR_CENSUS_FILE LYRIC_JVM_TIR_REPORT LYRIC_JVM_VIA_TIR_TRACE
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
@@ -28,9 +28,8 @@ for c in "${cases[@]}"; do
   rm -rf "$work/p"
   cp -r scripts/ci/tir-impl-inherits-project "$work/p"
   sed -i "s|CASE|$expr|" "$work/p/app/app.l"
-  for path in ast tir; do
-    flag="--no-via-tir"
-    [ "$path" = tir ] && flag="--via-tir"
+  for path in tir; do
+    flag="--via-tir"
     if ! (cd "$work/p" && "$lyric_bin" build --manifest lyric.toml --target jvm $flag -o "$work/$path.jar" >"$work/$path.build" 2>"$work/$path.census"); then
       echo "FAIL ($expr) [$path]: the build failed"; cat "$work/$path.build" "$work/$path.census" | tail -5; fail=1; continue 2
     fi

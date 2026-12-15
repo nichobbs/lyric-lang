@@ -1,6 +1,6 @@
 //! astonly.l - the functions the checker synthesises after the TIR is built (docs/70 phase 4b, D1006, D1034): the structural
 //! `toString` renderers (`__lyric_str_N`) are typed functions in the TIR, so `main`, which calls them, lowers from TIR too; the
-//! census must not count a renderer as a function with no TIR body.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! census must not count a renderer as a function with no TIR body.  `jvm-via-tir-e2e.sh` runs it.
 package AstOnlyViaTir
 
 import Std.Core
