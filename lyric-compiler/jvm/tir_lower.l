@@ -12263,6 +12263,7 @@ pub func lowerTirFunctionWith(
   val narrowSlots: List[Int] = newList()
   val boxParams: List[TParamDecl] = newList()
   val boxSlots: List[Int] = newList()
+  val boxElems: List[JvmType] = newList()
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
@@ -12306,7 +12307,8 @@ pub func lowerTirFunctionWith(
       val erasedSelf = not isReceiver and not isUnitParam and astIdx < astParams.count and isObjectJvm(astParams[astIdx]) and
         isClassJvm(jt)
       val arrayNarrowed = not isReceiver and astIdx < astParams.count and isNarrowerRefArray(astParams[astIdx], jt)
-      val byteArrayParam = not isReceiver and astIdx < astParams.count and isHostByteArray(astParams[astIdx], jt)
+      val hostArrayElem = if isReceiver or astIdx >= astParams.count { None } else { hostPrimArrayElem(astParams[astIdx], jt) }
+      val byteArrayParam = hostArrayElem.isSome()
       val slotTy = if isUnitParam or erasedSelf {
         objectJvm()
       } else if arrayNarrowed or byteArrayParam {
@@ -12325,6 +12327,7 @@ pub func lowerTirFunctionWith(
       if byteArrayParam {
         boxParams.add(p)
         boxSlots.add(slot)
+        boxElems.add(unwrapOr(hostArrayElem, JByte))
       }
       if isUnitParam {
         c.unitLocals.add(p.local.id.id, true)
@@ -12404,20 +12407,22 @@ pub func lowerTirFunctionWith(
     emitStore(c, narrowSlot, narrowTy)
     ni = ni + 1
   }
-  // A `byte[]` the host passes is read as the boxed slice a Lyric `slice[Byte]` is: converted once on entry.
+  // A primitive array the host passes is read as the boxed slice a Lyric `slice[T]` is: converted once on entry.
   var bi = 0
   while bi < boxParams.count {
     val bp = boxParams[bi]
+    val boxEl = boxElems[bi]
+    val boxName = boxArrayHelperName(boxEl)
     val dropBox = c.slots.remove(bp.local.id.id)
     val dropBoxTy = c.slotTys.remove(bp.local.id.id)
-    markHelper(c, "__lyricBoxBytes")
-    emitLoad(c, boxSlots[bi], JArray(elem = JByte))
+    markHelper(c, boxName)
+    emitLoad(c, boxSlots[bi], JArray(elem = boxEl))
     emit(
       c,
       LInvokestatic(
         owner = dottedToPath(c.env.pkg),
-        name = "__lyricBoxBytes",
-        params = [JArray(elem = JByte)],
+        name = boxName,
+        params = [JArray(elem = boxEl)],
         ret = JArray(elem = objectJvm())
       )
     )
@@ -12571,17 +12576,36 @@ pub func lowerTirGeneratorBody(
   Ok(value = c.insns)
 }
 
-/// Whether the host's parameter `ast` is a `byte[]` where the typed IR has the boxed `Object[]` of a `slice[Byte]` (D1433).
-func isHostByteArray(ast: in JvmType, tir: in JvmType): Bool {
+/// The element of the host's primitive array parameter `ast` where the typed IR has the boxed `Object[]` of a `slice[T]` (D1433 for `byte[]`,
+/// D1435 for the other primitive arrays): the parameter is declared as the host's and boxed once on entry.  `short[]` has no Lyric element.
+func hostPrimArrayElem(ast: in JvmType, tir: in JvmType): Option[JvmType] {
   match ast {
-    case JArray(ae) -> match ae {
-      case JByte -> match tir {
-        case JArray(te) -> isObjectJvm(te)
-        case _ -> false
-      }
-      case _ -> false
+    case JArray(ae) -> match tir {
+      case JArray(te) -> if isObjectJvm(te) and isBoxableHostElem(ae) { Some(value = ae) } else { None }
+      case _ -> None
     }
+    case _ -> None
+  }
+}
+
+func isBoxableHostElem(el: in JvmType): Bool {
+  match el {
+    case JByte -> true
+    case JInt -> true
+    case JLong -> true
+    case JFloat -> true
+    case JDouble -> true
+    case JBoolean -> true
+    case JChar -> true
     case _ -> false
+  }
+}
+
+/// The package helper that boxes the host's primitive array of element `el` as the `Object[]` of a Lyric slice (`__lyricBoxBytes` for `byte[]`).
+func boxArrayHelperName(el: in JvmType): String {
+  match el {
+    case JByte -> "__lyricBoxBytes"
+    case _ -> "__lyricBoxArr_" + typeDescriptor(el)
   }
 }
 

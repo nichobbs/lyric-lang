@@ -1523,15 +1523,16 @@ func tirFirstInterfaceDefault(
   TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// A primitive array parameter the typed IR does not lower from a host interface member: every one but `byte[]` (D1433).
+/// A primitive array parameter the typed IR does not lower from a host interface member: `short[]`, which has no Lyric element type (D1433
+/// lowers `byte[]`, D1435 the other primitive arrays).
 func hasUnsupportedPrimitiveArrayParam(ps: in List[JvmType]): Bool {
   for p in ps {
     match p {
       case JArray(el) -> match el {
         case JRef(_) -> ()
         case JArray(_) -> ()
-        case JByte -> ()
-        case _ -> return true
+        case JShort -> return true
+        case _ -> ()
       }
       case _ -> ()
     }
@@ -8801,6 +8802,48 @@ func makeBoxBytesHelperFunc(): LFunc {
   LFunc(flags = 0x0009, name = "__lyricBoxBytes", params = ps, ret = JArray(elem = JRef(className = "java/lang/Object")), insns = insns, maxStack = 5, maxLocals = 3)
 }
 
+// `static Object[] __lyricBoxArr_<X>(<X>[] src)`: the primitive array a host passes to an `impl` member as the boxed elements of a Lyric
+// `slice[T]` (D1435; `__lyricBoxBytes` is the `byte[]` one, D1433).
+pub func boxArrHelperName(elem: in JvmType): String = "__lyricBoxArr_" + jvmTypeToDescStr(elem)
+
+func makeBoxArrHelperFunc(elem: in JvmType): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LAnewarray(className = "java/lang/Object"))
+  insns.add(LAstoreAs(slot = 1, className = "[Ljava/lang/Object;"))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 2))
+  insns.add(LLabel(name = "__ba_top"))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LIfIcmpge(label = "__ba_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 2))
+  emitArrayLoad(insns, elem)
+  boxIfNeeded(insns, elem)
+  insns.add(LAastore)
+  insns.add(LIinc(slot = 2, delta = 1))
+  insns.add(LGoto(label = "__ba_top"))
+  insns.add(LLabel(name = "__ba_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = elem))
+  LFunc(
+    flags = 0x0009,
+    name = boxArrHelperName(elem),
+    params = ps,
+    ret = JArray(elem = JRef(className = "java/lang/Object")),
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
+}
+
 // `static byte[] __lyricToByteArray(Object[] src)`: the boxed `Byte`s of a Lyric `slice[Byte]` as the `byte[]` a host interface method returns (D1422).
 func makeToByteArrayHelperFunc(): LFunc {
   val insns: List[LInsn] = newList()
@@ -11642,6 +11685,9 @@ pub func codegenPackageWithSigsSeeded(
   for pe in primitiveArrayHelperElems() {
     if runtimeHelperUsed(usedRuntimeHelpers, arrToListHelperName(pe)) {
       fns.add(makeArrToListHelperFunc(pe))
+    }
+    if runtimeHelperUsed(usedRuntimeHelpers, boxArrHelperName(pe)) {
+      fns.add(makeBoxArrHelperFunc(pe))
     }
     if runtimeHelperUsed(usedRuntimeHelpers, listToArrHelperName(pe)) {
       fns.add(makeListToArrHelperFunc(pe))
