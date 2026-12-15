@@ -3622,7 +3622,7 @@ func buildWire(
     case WTRSorted(sm) -> sm
     case WTRCycle(path) -> {
       val cycleStr = if path.count > 0 { path[0] } else { "<unknown>" }
-      panic("W0001: wire '" + decl.name + "' has a dependency cycle involving: " + cycleStr)
+      panic("internal error: wire '" + decl.name + "' has a dependency cycle involving " + cycleStr + "; the type checker reports it as T0235 before codegen")
     }
   }
 

@@ -83,6 +83,32 @@ func mapFileWith(file: in SourceFile, m: in AstMapper): SourceFile {
   )
 }
 
+/// A wire member with its initialiser rebuilt (D1443): the typed IR builds those expressions, so they carry node ids like any other.
+func mapWireMember(wm: in WireMember, m: in AstMapper): WireMember {
+  match wm {
+    case WMSingleton(n, ty, ix, sp) -> WMSingleton(name = n, ty = ty, init = mapExprWith(ix, m), span = sp)
+    case WMLocal(n, ty, ix, sp) -> WMLocal(name = n, ty = ty, init = mapExprWith(ix, m), span = sp)
+    case WMScoped(sc, n, ty, ix, sp) -> WMScoped(
+      scopeName = sc,
+      name = n,
+      ty = ty,
+      init = mapExprWith(ix, m),
+      span = sp
+    )
+    case WMBind(iface, provider, sp) -> WMBind(iface = iface, provider = mapExprWith(provider, m), span = sp)
+    case WMContributes(iface, n, ix, ord, sealed, form, sp) -> WMContributes(
+      iface = iface,
+      name = n,
+      init = mapExprWith(ix, m),
+      ordering = ord,
+      isSealed = sealed,
+      form = form,
+      span = sp
+    )
+    case other -> other
+  }
+}
+
 func mapItem(it: in Item, m: in AstMapper): Item {
   val kind: ItemKind = match it.kind {
     case IFunc(fn) -> IFunc(decl = mapFunction(fn, m))
@@ -210,6 +236,13 @@ func mapItem(it: in Item, m: in AstMapper): Item {
         span = decl.span
       )
     )
+    case IWire(decl) -> {
+      val members: List[WireMember] = newList()
+      for wm in decl.members {
+        members.add(mapWireMember(wm, m))
+      }
+      IWire(decl = WireDecl(name = decl.name, params = decl.params, members = members, span = decl.span))
+    }
     case ITest(decl) -> ITest(
       decl = TestDecl(
         title = decl.title,
