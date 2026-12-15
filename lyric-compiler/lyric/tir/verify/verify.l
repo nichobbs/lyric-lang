@@ -1443,7 +1443,7 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
 
 /// A `wire` block: each member has a symbol of the package and an initialiser of its declared type (checked as the body of a
 /// function with no parameters, as a module value's is), a `@provided` member has none, a member's name is its own, and every
-/// exposed name is a member that is not `@provided` (D1443).
+/// exposed name is a member of the wire, a `@provided` one included (D1443, relaxed in D1445: `Lyric.WireExpand` accepts it).
 func verifyWire(c: in Ctx, w: in TWireDecl): Unit {
   val at = NodeId(id = 0)
   val seen: Map[String, Bool] = newMap()
@@ -1475,16 +1475,11 @@ func verifyWire(c: in Ctx, w: in TWireDecl): Unit {
     var found = false
     for m in w.members {
       if m.name == x {
-        match m.kind {
-          case TwProvided -> ()
-          case _ -> {
-            found = true
-          }
-        }
+        found = true
       }
     }
     if not found {
-      report(c, at, "wire-expose", "wire " + w.name + " exposes " + x + ", which is not a binding of the wire")
+      report(c, at, "wire-expose", "wire " + w.name + " exposes " + x + ", which is not a member of the wire")
     }
   }
 }

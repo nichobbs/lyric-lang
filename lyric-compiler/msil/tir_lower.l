@@ -13203,6 +13203,13 @@ pub func tirWireBootstrap(
       case _ -> ()
     }
   }
+  val memberIds: Map[Int, Bool] = newMap()
+  for k in mapKeys(locals) {
+    match mapGet(locals, k) {
+      case Some(d) -> memberIds.add(d.id.id, d.mutable)
+      case None -> ()
+    }
+  }
   val stmts: List[TStmt] = newList()
   var nid = 900000000
   // Every binding is a variable declared before any is built and assigned in build order: a lambda that reads one captures its cell (by
@@ -13233,7 +13240,7 @@ pub func tirWireBootstrap(
           kind = XAssign(
             place = TPlace(ty = m.ty, kind = PlLocal(local = d.id)),
             op = AkSet,
-            value = wireReadsAsLocals(init, locals)
+            value = wireReadsAsLocals(init, locals, memberIds)
           )
         )
         nid = nid + 1
@@ -13246,42 +13253,38 @@ pub func tirWireBootstrap(
   for x in w.exposes {
     for m in w.members {
       if m.name == x {
-        match m.kind {
-          case TwProvided -> ()
-          case _ -> {
-            val d = match mapGet(locals, m.sym.id) { case Some(l) -> l; case None -> return None }
-            match msilTyOf(env, m.ty) {
-              case Some(mt) -> {
-                match mapGet(expected, x) {
-                  case Some(want) -> if msilTypeKey(want) != msilTypeKey(mt) {
-                    unit.census.wireFallbacks.add(
-                      name + ": the exposed binding " + x + " is " + msilTypeKey(mt) + " in the typed IR and " + msilTypeKey(want) +
-                        " in the AST"
-                    )
-                    return None
-                  }
-                  case None -> ()
-                }
-                exposedTys.add(x, mt)
-              }
-              case None -> {
-                unit.census.wireFallbacks.add(name + ": the exposed binding " + x + " of type " + showTyEnv(env, m.ty))
+        // A `@provided` member may be exposed too, as the AST path stores every exposed name: its local is the parameter.
+        val d = match mapGet(locals, m.sym.id) { case Some(l) -> l; case None -> return None }
+        match msilTyOf(env, m.ty) {
+          case Some(mt) -> {
+            match mapGet(expected, x) {
+              case Some(want) -> if msilTypeKey(want) != msilTypeKey(mt) {
+                unit.census.wireFallbacks.add(
+                  name + ": the exposed binding " + x + " is " + msilTypeKey(mt) + " in the typed IR and " + msilTypeKey(want) +
+                    " in the AST"
+                )
                 return None
               }
+              case None -> ()
             }
-            val read = TExpr(id = NodeId(id = nid), ty = m.ty, span = m.span, kind = XLocal(local = d.id))
-            nid = nid + 1
-            val store = TExpr(
-              id = NodeId(id = nid),
-              ty = tyUnit(),
-              span = m.span,
-              kind = XCall(callee = Intrinsic(op = IoWire(owner = ownerKey, member = "$store$" + x)), args = [TArgIn(value = read)])
-            )
-            nid = nid + 1
-            stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsExpr(expr = store)))
-            nid = nid + 1
+            exposedTys.add(x, mt)
+          }
+          case None -> {
+            unit.census.wireFallbacks.add(name + ": the exposed binding " + x + " of type " + showTyEnv(env, m.ty))
+            return None
           }
         }
+        val read = TExpr(id = NodeId(id = nid), ty = m.ty, span = m.span, kind = XLocal(local = d.id))
+        nid = nid + 1
+        val store = TExpr(
+          id = NodeId(id = nid),
+          ty = tyUnit(),
+          span = m.span,
+          kind = XCall(callee = Intrinsic(op = IoWire(owner = ownerKey, member = "$store$" + x)), args = [TArgIn(value = read)])
+        )
+        nid = nid + 1
+        stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsExpr(expr = store)))
+        nid = nid + 1
       }
     }
   }
@@ -13310,14 +13313,7 @@ pub func tirWireBootstrap(
 }
 
 /// `e` with each read of a wire member (`XGlobal` of its symbol) a read of the member's local, and each lambda that reads one capturing it.
-func wireReadsAsLocals(e: in TExpr, locals: in Map[Int, LocalDecl]): TExpr {
-  val ids: Map[Int, Bool] = newMap()
-  for k in mapKeys(locals) {
-    match mapGet(locals, k) {
-      case Some(d) -> ids.add(d.id.id, d.mutable)
-      case None -> ()
-    }
-  }
+func wireReadsAsLocals(e: in TExpr, locals: in Map[Int, LocalDecl], ids: in Map[Int, Bool]): TExpr {
   val w = newWalker(
     pre = { x: TExpr -> None },
     post = { x: TExpr -> wireReadNode(x, locals, ids) }

@@ -1,5 +1,5 @@
 //! wire2.l - the `bootstrap` of a wire lowered from TIR on dotnet (docs/70 phase 4c part 26, D1445): a binding that reads a binding declared
-//! after it, an unannotated `val`, a `bind`, a `match` in an initialiser, two exposed bindings and a `@provided` value of a record type.
+//! after it, an unannotated `val`, a `bind`, a `match` in an initialiser, two exposed bindings and an exposed `@provided` value (its accessor is not callable from source yet, so the store is unobservable).
 package Wire2ViaTirMsil
 
 record Config {
@@ -39,6 +39,7 @@ wire App {
   }
   expose service
   expose label
+  expose config
 }
 
 func run(name: in String, retries: in Int): String {

@@ -27,6 +27,11 @@ same issue.
 `scripts/ci/msil-via-tir-e2e.sh` asserts the `wire`, `wire2` (forward read, unannotated `val`, `bind`, `match`, two exposed bindings) and `wire3`
 (a lambda in `service` reading `tag`, which is built after it) fixtures lower their wire from TIR and print the specified output.
 
+A `@provided` member may be exposed (`Lyric.WireExpand` accepts it, and the AST path stores every exposed name): the `bootstrap` stores its
+parameter to the static field like any binding. `Tir.Verify`'s `wire-expose` rule (D1443) said an exposed name had to be a binding, which
+rejected that program as I0003; it now requires a member of the wire. The accessor of an exposed `@provided` member cannot be called from source
+yet (the builder types the accessor of an exposed `singleton` or annotated `val` only), so the store is unobservable until it can.
+
 ## Not done here
 
 The AST path of `lowerWireMsil` stays until the strict census is zero across the compiler self-test steps and the ecosystem suites; deleting it
