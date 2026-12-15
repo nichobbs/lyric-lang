@@ -188,8 +188,6 @@ pub record TirGenericMethod {
   ret: MsilType
   /// Which parameters are `out` or `inout` (their `params` entry is the pointee type): empty when none is (D1428).
   byref: List[Bool] = newList()
-  /// The method returns `Self`: the slot's result is the erased `object`, narrowed by the call to the closed type (D1429).
-  retSelf: Bool = false
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -5214,7 +5212,7 @@ func lowerGenericMethodCallWith(
   val closedRet = substTypeVars(gm.ret, targs)
   var narrowErased: Option[MsilType] = None
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if (erased or gm.retSelf) and closedRet == MObject and rt != MObject {
+    case Some(rt) -> if erased and closedRet == MObject and rt != MObject {
       narrowErased = Some(value = rt)
     } else if not slotTyAgrees(c.env, closedRet, rt) {
       fail(
@@ -9427,7 +9425,6 @@ func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
     case (MObject, MConcreteMap(_, _)) -> true
     // A class passed to the `object` parameter the AST lowering registers for a `Self` in a non-receiver position of an `impl` method.
     case (MObject, MClass(_)) -> true
-    case (MObject, MGenericInstByName(_, _)) -> true
     case _ -> false
   }
 }
