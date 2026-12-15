@@ -38710,6 +38710,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case None -> ()
         }
       }
+      val unitFuncSyms: Map[Int, Bool] = newMap()
+      for f in unit.pkg.funcs {
+        unitFuncSyms.add(f.sym.id, true)
+      }
       val recordClasses: Map[String, Bool] = newMap()
       // The classes of the unit's non-generic unions: the targets of `impl` blocks whose members are called on them (D1313).
       val unionClassNames: Map[String, Bool] = newMap()
@@ -38798,7 +38802,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                   case Some(ie) -> if not ie.isRecord {
                     val nParams = ifaceMethodArity(en, mn.arity)
                     val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(nParams - 1)
-                    val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
+                    // A default method of the interface is a member of the unit under the interface's own symbol (D1419): it is the
+                    // method itself, not a second one of that name.
+                    val declared = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
+                    val others = if unitFuncSyms.containsKey(en.sym.id) { declared - 1 } else { declared }
                     if others == 0 and cctx.methodTokens.containsKey(reg) {
                       match mapGet(cctx.methodRetTypes, reg) {
                         case Some(rt) -> {
