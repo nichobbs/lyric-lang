@@ -10575,7 +10575,7 @@ func buildMethodCall(
       env,
       sym,
       gi,
-      match fn.kind { case EMember(_, mname) -> mname; case _ -> "" },
+      callMemberName(fn),
       site
     )
     case None -> {
@@ -10604,6 +10604,15 @@ func buildMethodCall(
     }
   }
   Some(value = withPrelude(env, e, stmts, mkExpr(e, ty, XCall(callee = callee, args = all))))
+}
+
+/// The member a call names: `m` of `recv.m(..)`, or the bare name of a call inside a member (`next()` for `self.next()`, D1421).
+func callMemberName(fn: in Expr): String {
+  match fn.kind {
+    case EMember(_, mname) -> mname
+    case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { "" }
+    case _ -> ""
+  }
 }
 
 /// `forall` and `exists`: the binders are locals of the quantifier's own scope, typed by their

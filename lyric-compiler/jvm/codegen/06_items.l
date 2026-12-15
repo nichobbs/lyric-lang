@@ -1499,7 +1499,7 @@ func tirFirstImplMethod(
   }
 }
 
-/// The default method `fn` of the non-generic or generic interface `ifaceName`, lowered from the typed IR as the interface's own
+/// The default method `fn` of the (generic or not) interface `ifaceName`, lowered from the typed IR as the interface's own
 /// instance method (docs/70 phase 4b part 22, D1419): the descriptor is the AST lowering's (the interface's type parameters erase to
 /// `Object`), and the receiver is the interface.  None when the AST lowering is to run.
 func tirFirstInterfaceDefault(
@@ -1511,8 +1511,7 @@ func tirFirstInterfaceDefault(
   ifaceTypeParams: in List[String],
   externTypes: in Map[String, String],
 ): Option[LFunc] {
-  // A generic interface's default is not built from the typed IR yet (#10064): it is not asked for, so it is not counted as a fallback.
-  if tir.count == 0 or ifaceTypeParams.count > 0 {
+  if tir.count == 0 {
     return None
   }
   val typeParams = withOwnGenericsJvm(ifaceTypeParams, fn.generics)

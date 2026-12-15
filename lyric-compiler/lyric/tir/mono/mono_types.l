@@ -40,6 +40,12 @@ pub record InstanceInfo {
   origin: SymbolId
   args: List[Ty]
   inst: SymbolId
+  /// The generic type whose parameters the instance's arguments name (docs/70 phase 4c part 24, D1425): the instance is a member of
+  /// that type's class, a call of a free generic made inside a member of `Box[T]` at `T` (`ident[param(Box,0)]`).  `None` for
+  /// every other instance.
+  ownerOf: Option[SymbolId] = None
+  /// The number of type parameters of `ownerOf`'s type.
+  ownerArity: Int = 0
 }
 
 /// One row of the table of impl methods that have type parameters of their own (D901): the call `x.m[T1..Tn](..)`
@@ -180,6 +186,11 @@ record MCtx {
   /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
   /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
   var erasedArgInstances: Bool = false
+  /// The owner instances (D1425): the owner's symbol and arity of each instance of a free generic made at the parameters of the
+  /// generic type its caller belongs to, by the instance's symbol id.  Under MSIL's policy (`ownParamInstances`) such a call has an
+  /// instance that is a static method of the owner's class, where `TParam(Box, 0)` is the class's `!0`.
+  ownerInstOf: Map[Int, SymbolId] = newMap()
+  ownerInstArity: Map[Int, Int] = newMap()
   /// The elements the zero values being expanded may still write (D1359): one budget for a whole zero value, however many arrays and
   /// records it passes through.
   zeroBudget: List[Int] = [0]
@@ -965,6 +976,69 @@ func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
   }
 }
 
+/// The generic type the function being rewritten belongs to: its owner symbol and parameter count.  A member of a generic type is
+/// asked of its declaration; an owner instance is the one the pass recorded.
+record OwnerContext {
+  owner: SymbolId
+  arity: Int
+}
+
+func ownerContextOf(c: in MCtx): Option[OwnerContext] {
+  val cur = c.cur[0]
+  match mapGet(c.ownerInstOf, cur) {
+    case Some(o) -> {
+      val ar = match mapGet(c.ownerInstArity, cur) { case Some(a) -> a; case None -> 0 }
+      return Some(value = OwnerContext(owner = o, arity = ar))
+    }
+    case None -> ()
+  }
+  match mapGet(c.decls, cur) {
+    case Some(d) -> if d.ownerParamCount > 0 {
+      Some(value = OwnerContext(owner = substOwnerOf(c, d), arity = d.ownerParamCount))
+    } else {
+      None
+    }
+    case None -> None
+  }
+}
+
+/// Whether every parameter `t` mentions is a parameter of the type `owner`.
+func onlyOwnerParams1(t: in Ty, owner: in SymbolId): Bool {
+  match t {
+    case TPrim(_) -> true
+    case TTuple(xs) -> onlyOwnerParams(xs, owner)
+    case TNullable(i) -> onlyOwnerParams1(i, owner)
+    case TFunc(ps, r, _) -> {
+      var ok = onlyOwnerParams1(r, owner)
+      for p in ps {
+        if not onlyOwnerParams1(p.ty, owner) {
+          ok = false
+        }
+      }
+      ok
+    }
+    case TArray(len, e) -> (match len { case ALParam(o, _) -> symbolIdEq(o, owner); case _ -> true }) and
+      onlyOwnerParams1(e, owner)
+    case TSlice(e) -> onlyOwnerParams1(e, owner)
+    case TNamed(_, args) -> onlyOwnerParams(args, owner)
+    case TParam(o, _) -> symbolIdEq(o, owner)
+    case TRefined(u, _, _, _, _, _) -> onlyOwnerParams1(u, owner)
+    case TLen(_) -> true
+    case TNever -> true
+    case TException -> true
+    case TExtern(h) -> onlyOwnerParams(h.args, owner)
+  }
+}
+
+func onlyOwnerParams(xs: in List[Ty], owner: in SymbolId): Bool {
+  for x in xs {
+    if not onlyOwnerParams1(x, owner) {
+      return false
+    }
+  }
+  true
+}
+
 /// Whether the call of the member `d` at `args` is instantiated although the policy keeps members erased (D1320): the mode is
 /// on, `d` has type parameters of its own beside its owner's, and every argument is closed.
 func instancesOwnParams(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Bool {
@@ -982,6 +1056,25 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
   }
   match declOfGeneric(c, sym) {
     case Some(d) -> {
+      // A call of a free generic made inside a member of a generic type (or inside such an instance) at that type's own parameters
+      // has an owner instance (D1425).
+      if c.ownParamInstances and d.ownerParamCount == 0 and not isMemberFn(c, d) and d.typeParams.count == args.count and anyParam(args) {
+        match ownerContextOf(c) {
+          case Some(oc) -> if onlyOwnerParams(args, oc.owner) {
+            match instFn(c, d, args) {
+              case Some(inst) -> {
+                if not c.ownerInstOf.containsKey(inst.id) {
+                  c.ownerInstOf.add(inst.id, oc.owner)
+                  c.ownerInstArity.add(inst.id, oc.arity)
+                }
+                return Some(value = inst)
+              }
+              case None -> return None
+            }
+          }
+          case None -> ()
+        }
+      }
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
       val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
