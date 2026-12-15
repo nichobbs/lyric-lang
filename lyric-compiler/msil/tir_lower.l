@@ -186,6 +186,8 @@ pub record TirGenericMethod {
   name: String
   params: List[MsilType]
   ret: MsilType
+  /// Which parameters are `out` or `inout` (their `params` entry is the pointee type): empty when none is (D1428).
+  byref: List[Bool] = newList()
 }
 
 /// What the lowering needs from the code generator: the callable symbols of the unit, keyed by `SymbolId.id`, the
@@ -5194,9 +5196,15 @@ func lowerGenericMethodCallWith(
           }
         }
       }
-      case _ -> {
-        fail(c, "an out or inout argument of a call of a method of a generic type")
-        return
+      case TArgOut(place) -> {
+        if not lowerGenericByrefArg(c, gm, targs, place, ai, true) {
+          return
+        }
+      }
+      case TArgInout(place) -> {
+        if not lowerGenericByrefArg(c, gm, targs, place, ai, false) {
+          return
+        }
       }
     }
     ai = ai + 1
@@ -5218,13 +5226,23 @@ func lowerGenericMethodCallWith(
       return
     }
   }
+  val sigParams: List[MsilType] = newList()
+  var pi = 0
+  for pt in gm.params {
+    if pi < gm.byref.count and gm.byref[pi] {
+      sigParams.add(MByRef(inner = pt))
+    } else {
+      sigParams.add(pt)
+    }
+    pi = pi + 1
+  }
   emit(
     c,
     MCallvirtGeneric(
       baseClassName = gm.className + "`" + toString(gm.arity),
       typeArgs = targs,
       methodName = gm.name,
-      paramTypes = gm.params,
+      paramTypes = sigParams,
       retType = gm.ret
     )
   )
@@ -5232,6 +5250,34 @@ func lowerGenericMethodCallWith(
     case Some(rt) -> emitUnboxFromErased(c, rt)
     case None -> ()
   }
+}
+
+/// An `out` or `inout` argument of a method of a generic type (D1428): the address of the place, whose type must be the parameter's at the type's
+/// arguments.  A place that needs a temporary and a write-back stays on the AST path.  False after a failure.
+func lowerGenericByrefArg(
+  c: in LCtx,
+  gm: in TirGenericMethod,
+  targs: in List[MsilType],
+  place: in TPlace,
+  ai: in Int,
+  isOut: in Bool,
+): Bool {
+  if ai < 1 or ai - 1 >= gm.byref.count or not gm.byref[ai - 1] {
+    fail(c, "an out or inout argument of a call of a method of a generic type")
+    return false
+  }
+  val closed: List[MsilType] = newList()
+  for p in gm.params {
+    closed.add(substTypeVars(p, targs))
+  }
+  val cl = TirCallee(token = 0, params = closed, ret = MVoid, isInstance = true)
+  val wbs: List[ElemWriteBack] = newList()
+  lowerByrefArg(c, place, ai, 1, cl, isOut, wbs)
+  if wbs.count > 0 {
+    fail(c, "an out or inout argument of a method of a generic type that needs a temporary")
+    return false
+  }
+  true
 }
 
 /// A call of a method of an interface that has type parameters of its own (D1426): the slot erases them to `object`, so a value-typed
