@@ -13154,13 +13154,13 @@ func tryMethodWith(
 
 /// The `bootstrap` of a wire lowered from the typed IR (docs/70 phase 4c part 26, D1445): the `TWireDecl`'s members as one function.  Its
 /// parameters are the `@provided` members in declaration order, its body binds each other member to a local in the order `wireBuildOrder`
-/// gives (a read of a member is a read of its local, a lambda that reads one captures it) and ends by storing each exposed binding to the
-/// wire's static field with the `$store$<binding>` wire intrinsic (`lowerWireStore`).  `exposed` has the type of each exposed binding for
+/// gives (a read of a member is a read of its local, a lambda that reads one captures its cell) and ends by storing each exposed binding to the
+/// wire's static field with the `$store$<binding>` wire intrinsic (`lowerWireStore`).  `exposedTys` has the type of each exposed binding for
 /// the code generator to compare with the field's.  None, counted as a wire fallback with the reason (a strict failure), when the unit has
 /// no such wire, a member is a `scoped` binding (#2972) or not covered, or the lowering refuses the body.
 pub record TirWireBoot {
   body: TirBody
-  exposed: Map[String, MsilType]
+  exposedTys: Map[String, MsilType]
 }
 
 pub func tirWireBootstrap(
@@ -13190,7 +13190,8 @@ pub func tirWireBootstrap(
   val params: List[TParamDecl] = newList()
   var li = 0
   for m in w.members {
-    val d = LocalDecl(id = LocalId(id = 2000000 + li), name = m.name, ty = m.ty, mutable = false)
+    val isBinding = match m.kind { case TwProvided -> false; case _ -> true }
+    val d = LocalDecl(id = LocalId(id = 2000000 + li), name = m.name, ty = m.ty, mutable = isBinding)
     li = li + 1
     locals.add(m.sym.id, d)
     match m.kind {
@@ -13204,7 +13205,20 @@ pub func tirWireBootstrap(
   }
   val stmts: List[TStmt] = newList()
   var nid = 900000000
-  val exposed: Map[String, MsilType] = newMap()
+  // Every binding is a variable declared before any is built and assigned in build order: a lambda that reads one captures its cell (by
+  // reference), so it sees the value when it runs, as the JVM's lambda reads the wire's field, and a read inside a lambda is not an ordering
+  // dependency (D1445).
+  for m in w.members {
+    match m.kind {
+      case TwProvided -> ()
+      case _ -> {
+        val d = match mapGet(locals, m.sym.id) { case Some(x) -> x; case None -> return None }
+        stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsVar(decl = d, init = None)))
+        nid = nid + 1
+      }
+    }
+  }
+  val exposedTys: Map[String, MsilType] = newMap()
   for idx in order {
     val m = w.members[idx]
     match m.kind {
@@ -13212,11 +13226,18 @@ pub func tirWireBootstrap(
       case _ -> {
         val init = match m.init { case Some(x) -> x; case None -> return None }
         val d = match mapGet(locals, m.sym.id) { case Some(x) -> x; case None -> return None }
-        val pat = TPat(id = NodeId(id = nid), ty = m.ty, span = m.span, kind = TpBind(decl = d, inner = None))
-        nid = nid + 1
-        stmts.add(
-          TStmt(id = NodeId(id = nid), span = m.span, kind = TsLet(pat = pat, init = wireReadsAsLocals(init, locals)))
+        val assign = TExpr(
+          id = NodeId(id = nid),
+          ty = tyUnit(),
+          span = m.span,
+          kind = XAssign(
+            place = TPlace(ty = m.ty, kind = PlLocal(local = d.id)),
+            op = AkSet,
+            value = wireReadsAsLocals(init, locals)
+          )
         )
+        nid = nid + 1
+        stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsExpr(expr = assign)))
         nid = nid + 1
       }
     }
@@ -13241,7 +13262,7 @@ pub func tirWireBootstrap(
                   }
                   case None -> ()
                 }
-                exposed.add(x, mt)
+                exposedTys.add(x, mt)
               }
               case None -> {
                 unit.census.wireFallbacks.add(name + ": the exposed binding " + x + " of type " + showTyEnv(env, m.ty))
@@ -13279,7 +13300,7 @@ pub func tirWireBootstrap(
   match lowerTirFunction(env, fn, sig) {
     case Ok(b) -> {
       unit.census.wiresLowered.add(name)
-      Some(value = TirWireBoot(body = b, exposed = exposed))
+      Some(value = TirWireBoot(body = b, exposedTys = exposedTys))
     }
     case Err(fb) -> {
       unit.census.wireFallbacks.add(name + ": " + fb.reason)
@@ -13293,7 +13314,7 @@ func wireReadsAsLocals(e: in TExpr, locals: in Map[Int, LocalDecl]): TExpr {
   val ids: Map[Int, Bool] = newMap()
   for k in mapKeys(locals) {
     match mapGet(locals, k) {
-      case Some(d) -> ids.add(d.id.id, true)
+      case Some(d) -> ids.add(d.id.id, d.mutable)
       case None -> ()
     }
   }
@@ -13302,6 +13323,14 @@ func wireReadsAsLocals(e: in TExpr, locals: in Map[Int, LocalDecl]): TExpr {
     post = { x: TExpr -> wireReadNode(x, locals, ids) }
   )
   walkExpr(w, e)
+}
+
+/// How a lambda captures a wire member's local: by reference for a binding (a variable assigned in build order), by value for a `@provided` parameter.
+func captureModeOf(ids: in Map[Int, Bool], id: in Int): CaptureMode {
+  match mapGet(ids, id) {
+    case Some(isBinding) -> if isBinding { CmByRef } else { CmByValue }
+    case None -> CmByValue
+  }
 }
 
 func wireReadNode(x: in TExpr, locals: in Map[Int, LocalDecl], ids: in Map[Int, Bool]): TExpr {
@@ -13346,7 +13375,7 @@ func wireReadNode(x: in TExpr, locals: in Map[Int, LocalDecl], ids: in Map[Int, 
           all.add(cp)
         }
         for u in used {
-          all.add(Capture(local = LocalId(id = u), mode = CmByValue))
+          all.add(Capture(local = LocalId(id = u), mode = captureModeOf(ids, u)))
         }
         TExpr(id = x.id, ty = x.ty, span = x.span, kind = XLambda(params = ps, captures = all, body = body))
       }

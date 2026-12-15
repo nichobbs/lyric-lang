@@ -7,12 +7,15 @@ Third slice of the typed-IR wires (D1443, D1444, docs/70 §13).
 ## Decision
 
 `Msil.TirLower.tirWireBootstrap` builds the `bootstrap` of a `TWireDecl` as one function in the backend (not part of the package's TIR): its
-parameters are the `@provided` members in declaration order, its body binds each other member to a local (`TsLet`) in the order
-`wireBuildOrder` gives (D1444), a read of a member (`XGlobal` of its symbol) is a read of that local, and a lambda that reads one captures it
-(`CmByValue`; the bindings are immutable). It ends with one store per exposed binding, written as the wire intrinsic `IoWire(<Wire key>,
-"$store$<binding>")` on the binding's local, which `lowerWireStore` lowers to the value and `stsfld` of the static field the code generator
-pre-allocated (`wireFieldTokens`, exposed to the lowering as `TirLowerEnv.wireField`). The intrinsic is internal to this function: no source
-program or package interface writes it.
+parameters are the `@provided` members in declaration order; its body first declares each other member as a variable (`TsVar` with no
+initialiser), then assigns each in the order `wireBuildOrder` gives (D1444), and ends with one store per exposed binding. A read of a member
+(`XGlobal` of its symbol) is a read of that local, and a lambda that reads one captures it **by reference** (`CmByRef`, the captured-local cell
+of D1432): the lambda sees the value when it runs, after `bootstrap`, exactly as the JVM's lambda reads the wire's field (D1444). So a read
+inside a lambda is not a build-order dependency on either target: a lambda in `a` that reads `b`, with `b` reading `a` eagerly, builds on both,
+and only eager reads make a cycle (T0235, D1443). The stores to the static fields are the wire intrinsic `IoWire(<Wire key>, "$store$<binding>")`
+on the binding's local, which `lowerWireStore` lowers to the value and `stsfld` of the static field the code generator pre-allocated
+(`wireFieldTokens`, exposed to the lowering as `TirLowerEnv.wireField`). The intrinsic is internal to this function: no source program or package
+interface writes it.
 
 `lowerWireMsil` uses the lowered body as the function's body and locals when the lowering covers every member and the type of each exposed
 binding is the field's type the AST registered (`wireFieldMsilTypes`); the exposed static fields, the accessors and the `IoWire` call ABI
@@ -22,7 +25,7 @@ others. A `scoped[S]` binding is a wire fallback naming #2972 (as on the JVM, D1
 same issue.
 
 `scripts/ci/msil-via-tir-e2e.sh` asserts the `wire`, `wire2` (forward read, unannotated `val`, `bind`, `match`, two exposed bindings) and `wire3`
-(a lambda reading a binding) fixtures lower their wire from TIR and print the specified output.
+(a lambda in `service` reading `tag`, which is built after it) fixtures lower their wire from TIR and print the specified output.
 
 ## Not done here
 

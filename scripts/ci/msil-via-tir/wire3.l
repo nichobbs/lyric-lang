@@ -1,5 +1,5 @@
 //! wire3.l - a lambda in a wire binding initialiser that reads another binding, lowered from TIR on dotnet (docs/70 phase 4c part 26,
-//! D1445): the lambda captures the binding's local of the `bootstrap`.
+//! D1445): `service` is built before `tag`, and its lambda captures the cell of `tag`'s local, so it sees "!" when it runs after `bootstrap`.
 package Wire3ViaTirMsil
 
 record Service {
