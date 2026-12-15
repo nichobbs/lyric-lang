@@ -8688,6 +8688,62 @@ func emitJvmThrowWithMessage(insns: in List[LInsn], cls: in String, msg: in Stri
   insns.add(LAthrow)
 }
 
+// `static Object[] __lyricRefArray(Object[] src, Object[] proto)`: `src` copied into an array of `proto`'s class (D1422): the boxed array a Lyric
+// `slice[T]` is, as the `T[]` of an `impl` member of a host interface that returns one.
+func makeRefArrayHelperFunc(): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LAload(slot = 1))
+  insns.add(LInvokevirtual(owner = "java/lang/Object", name = "getClass", params = newList(), ret = JRef(className = "java/lang/Class")))
+  val cp: List[JvmType] = newList()
+  cp.add(JArray(elem = JRef(className = "java/lang/Object")))
+  cp.add(JInt)
+  cp.add(JRef(className = "java/lang/Class"))
+  insns.add(LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = cp, ret = JArray(elem = JRef(className = "java/lang/Object"))))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  LFunc(flags = 0x0009, name = "__lyricRefArray", params = ps, ret = JArray(elem = JRef(className = "java/lang/Object")), insns = insns, maxStack = 4, maxLocals = 2)
+}
+
+// `static byte[] __lyricToByteArray(Object[] src)`: the boxed `Byte`s of a Lyric `slice[Byte]` as the `byte[]` a host interface method returns (D1422).
+func makeToByteArrayHelperFunc(): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LNewarray(typeCode = 8))
+  insns.add(LAstoreAs(slot = 1, className = "[B"))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 2))
+  insns.add(LLabel(name = "__tb_top"))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LIfIcmpge(label = "__tb_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 2))
+  insns.add(LAaload)
+  insns.add(LCheckcast(className = "java/lang/Byte"))
+  insns.add(LInvokevirtual(owner = "java/lang/Byte", name = "byteValue", params = newList(), ret = JByte))
+  insns.add(LBastore)
+  insns.add(LIload(slot = 2))
+  insns.add(LIconst(v = 1))
+  insns.add(LIadd)
+  insns.add(LIstore(slot = 2))
+  insns.add(LGoto(label = "__tb_top"))
+  insns.add(LLabel(name = "__tb_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  LFunc(flags = 0x0009, name = "__lyricToByteArray", params = ps, ret = JArray(elem = JByte), insns = insns, maxStack = 5, maxLocals = 3)
+}
+
 // `static char __lyricCharAt(String s, int i)`: `s.charAt(i)`, throwing
 // `StringIndexOutOfBoundsException` — the exception an out-of-range `i`
 // already raises — when the unit is a surrogate.
@@ -11429,6 +11485,12 @@ pub func codegenPackageWithSigsSeeded(
     )
   }
 
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricRefArray") {
+    fns.add(makeRefArrayHelperFunc())
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricToByteArray") {
+    fns.add(makeToByteArrayHelperFunc())
+  }
   // Checked `Char` helpers (D-progress-1006), each only when called.
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricCharAt") {
     fns.add(makeCharAtHelperFunc())
