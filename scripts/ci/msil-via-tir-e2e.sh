@@ -350,8 +350,8 @@ check_fixture externstubs "8 of 8" '9\n1024\nabcd\ntrue\nfalse\n2\nexit 0\n'
 check_fixture externstubs_nullable "2 of 2" 'a/b\nnone\nexit 0\n'
 # Instances of generic `@externTarget` functions over a closed generic host class lower from their TIR types; the generic originals and copies the AST middle end makes have no TIR body and are the only fallbacks (D1166).
 check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n' 'an extern stub: no TIR body'
-# An instance whose signature is an extern alias of a `List` host class stays on the AST copy, with its reason (D1166).
-check_fallbacks externgeneric_list '3\nexit 0\n' 'a parameter or result that is a List or Dictionary host type'
+# An instance whose signature is an extern alias of a `List` host class lowers from its TIR types: the closed `List<T>` is the one representation (D1449).
+check_fallbacks externgeneric_list '3\nexit 0\n' 'an extern stub: no TIR body'
 # A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller is built as that delegate, a closed `Func` or a named delegate over host types (D1353).
 check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
@@ -601,6 +601,8 @@ check_fixture async_for_enumerators "7 of 7" '10\n60\n3\ngot 1\ngot 2\ngen final
 # A captured `var` passed to an erased `inout Self` parameter: the cell holds an `object` and its address is the argument (docs/70 phase 4c part 25).
 check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 
+# `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
+check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
 # An `out` or `inout` local ahead of an argument that returns (`?`) or awaits (docs/70 phase 4c part 25, D1441).
 check_fixture byref_before_exit "11 of 11" 'ok 7\nok 4\nerr bad\n8\nexit 0\n'
 
