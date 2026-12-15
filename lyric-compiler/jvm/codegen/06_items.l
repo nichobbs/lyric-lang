@@ -1519,13 +1519,10 @@ func tirFirstInterfaceDefault(
   TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// The members of an `impl` of a host interface that cannot cross the host boundary (docs/70 phase 4b part 23, D1436): a host method has no
-/// by-reference parameters, so an `out` or `inout` parameter has no slot to implement (J014), and a `short[]` parameter or result has no
-/// Lyric element type to read or build it with (J015).  Raised before the member is lowered, so neither lowering reaches a class that fails to
-/// verify or throws at run time.
-func validateExternImplMemberJvm(
-  targetClass: in String, fn: in FunctionDecl, pkgName: in String, externTypes: in Map[String, String]
-): Unit {
+/// An `out` or `inout` parameter of an `impl` member of a host interface (docs/70 phase 4b part 23, D1436): a host method has no by-reference
+/// parameters, so there is no slot to implement (J014).  Raised before the member is lowered, so neither lowering reaches a class that throws
+/// at run time.  The `short[]` slot is J015, raised where the slot is read (`externIfaceSlotJvm`).
+func validateExternImplMemberJvm(targetClass: in String, fn: in FunctionDecl): Unit {
   val realParams = stripLeadingSelfParam(fn.params)
   for p in realParams {
     match p.mode {
@@ -1535,25 +1532,6 @@ func validateExternImplMemberJvm(
           "': a host interface method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result"
       )
     }
-  }
-  val paramTypes = implParamTypesToJvm(realParams, pkgName, externTypes)
-  var bad = false
-  for t in paramTypes {
-    if isShortArrayJvm(t) {
-      bad = true
-    }
-  }
-  match fn.ret {
-    case Some(te) -> if isShortArrayJvm(implTypeExprToJvm(te, pkgName, externTypes)) {
-      bad = true
-    }
-    case None -> ()
-  }
-  if bad {
-    panic(
-      "error[J015]: `impl` member '" + fn.name + "' of " + targetClass +
-        " takes or returns a `short[]`, which Lyric has no element type for; declare the interface's own types and convert in an ordinary function"
-    )
   }
 }
 
@@ -2978,7 +2956,22 @@ func externIfaceSlotJvm(autoFfi: in AutoFfiCtx, javaFqn: in String, target: in L
       for pd in parseDescriptorParams(m.descriptor) {
         params.add(descStrToJvmType(pd))
       }
-      Some(value = ExternSlotJvm(params = params, ret = descStrToJvmType(returnDescFromMethodDesc(m.descriptor))))
+      val slotRet = descStrToJvmType(returnDescFromMethodDesc(m.descriptor))
+      var hasShortArray = isShortArrayJvm(slotRet)
+      for sp in params {
+        if isShortArrayJvm(sp) {
+          hasShortArray = true
+        }
+      }
+      if hasShortArray {
+        // Lyric has no `Short` element, so the member cannot read or build the host's `short[]`; the bridge to the slot would cast an `int[]`
+        // to a `short[]` and fail at run time (D1436).
+        panic(
+          "error[J015]: `impl " + javaFqn + "` method '" + target.name + "' takes or returns a `short[]` (slot descriptor " + m.descriptor +
+            "), which Lyric has no element type for; declare the interface's own types and convert in an ordinary function"
+        )
+      }
+      Some(value = ExternSlotJvm(params = params, ret = slotRet))
     }
   }
 }
@@ -10815,7 +10808,7 @@ pub func codegenPackageWithSigsSeeded(
               // are fully supported via `setupInstanceParamSlotsAndHolders` and
               // `lowerVirtualCallWithHolders` at the call site (#1763).
               if isExternIfaceHere {
-                validateExternImplMemberJvm(targetClass, fn, pkgName, externTypes)
+                validateExternImplMemberJvm(targetClass, fn)
               }
               val tirImpl = match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
                 case Some(f) -> f

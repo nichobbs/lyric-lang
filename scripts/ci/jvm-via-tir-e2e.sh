@@ -297,7 +297,7 @@ javac -d "$work/externprim-classes" scripts/ci/jvm-via-tir/externprim/*.java
 jar cf "$work/externprim.jar" -C "$work/externprim-classes" .
 LYRIC_FFI_JARS="$work/externprim.jar" check_tir_output externprimarrays "8 of 8" '6 30 2 1 2 ab\n'
 # ... and that return primitive arrays other than `byte[]` (D1435).
-LYRIC_FFI_JARS="$work/externprim.jar" check_tir_output externprimreturns "RET_CENSUS" 'RET_OUT\n'
+LYRIC_FFI_JARS="$work/externprim.jar" check_tir_output externprimreturns "7 of 7" '3:7 5000000000 2.5 1.5 truefalse ok\n'
 # An `out` or `inout` parameter, or a `short[]`, of a member of a host interface cannot be implemented: J014 and J015 (D1436).
 check_rejects() { # check_rejects <fixture> <code>
   local name="$1" code="$2"
