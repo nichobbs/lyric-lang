@@ -566,6 +566,9 @@ check_fixture async_for_enumerators "7 of 7" '10\n60\n3\ngot 1\ngot 2\ngen final
 # A captured `var` passed to an erased `inout Self` parameter: the cell holds an `object` and its address is the argument (docs/70 phase 4c part 25).
 check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 
+# `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
+check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
+
 # The members of a protected type with fields (an `entry` and a `func`, a generic type, a `when:` barrier with a `requires:`) hold the instance lock and
 # are lowered from the typed IR (D1392); the last call's `requires:` fails at once, before the barrier is waited on (docs/08 section 8.2).
 check_fixture protected_members "11 of 11" '3\n-1\n3\ncaught\n4\ntrue\n7\n7\nfalse\nb\nexit 134\n'
