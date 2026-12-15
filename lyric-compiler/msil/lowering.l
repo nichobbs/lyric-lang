@@ -826,6 +826,9 @@ pub union MInsn {
   // lowering time, so the TIR lowering (which holds no token for it) can pass a `T` value through an erased `object` slot (D1314).
   case MBoxTypeVar(index: Int)
   case MUnboxAnyTypeVar(index: Int)
+  // `initobj !n` over the address on the stack: the zero value of the enclosing generic class's type parameter `n`, whatever it is
+  // instantiated with (D1442).
+  case MInitobjTypeVar(index: Int)
   // ldfld on a field of a generic type instantiation.  TypeSpec, TypeSpec-
   // parented MemberRef, AND the FIELD signature blob itself are all built at
   // lowering time (Phase 5) so all TypeDefs are available.  `fieldMsilType`
@@ -2727,6 +2730,12 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
       bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
       bufU1(w, idx)
       emitUnbox_Any(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_cast_obj_var_" + toString(idx), bufToList(w)))
+    }
+    case MInitobjTypeVar(idx) -> {
+      val w = bufNew()
+      bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
+      bufU1(w, idx)
+      emitInitobj(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_never_default_var_" + toString(idx), bufToList(w)))
     }
     case MCastclassGeneric(name, typeArgs) -> {
       // Build a closed GENERICINST TypeSpec and emit `castclass TypeSpec`.
