@@ -561,6 +561,9 @@ check_fixture async_generic_instance "5 of 5" 'answer 42 x\nexit 0\n'
 # An operator on a host `short` result and an `Int` (D1390): `System.Int16.Parse(s) + 1`, the .NET counterpart of the JVM's hostshortop (D1373).
 check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
 
+# A `for` over an async generator or a host collection whose body suspends, in an `async func` (docs/70 phase 4c part 25, D1439).
+check_fixture async_for_enumerators "7 of 7" '10\n60\n3\ngot 1\ngot 2\ngen finally\nafter loop\nexit 0\n'
+
 # The members of a protected type with fields (an `entry` and a `func`, a generic type, a `when:` barrier with a `requires:`) hold the instance lock and
 # are lowered from the typed IR (D1392); the last call's `requires:` fails at once, before the barrier is waited on (docs/08 section 8.2).
 check_fixture protected_members "11 of 11" '3\n-1\n3\ncaught\n4\ntrue\n7\n7\nfalse\nb\nexit 134\n'
