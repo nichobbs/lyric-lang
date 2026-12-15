@@ -195,6 +195,8 @@ check_fallbacks owner_instances '41\n7\nhi\n2\nhi\nx\nexit 0\n' 'no TIR body'
 # A method of an interface with type parameters of its own: the slot erases them to `object`, the call boxes a value-typed argument and narrows the result, and the
 # `impl` member is lowered with its parameters as `object` (docs/70 phase 4c part 24, D1426).
 check_fixture iface_generic_methods "15 of 15" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
+# The zero value of an array of a distinct scalar type and `==` of arrays of generic unions lower from TIR (docs/70 phase 4c part 24, D1430).
+check_fixture array_distinct_option "1 of 1" '0/250\ntrue\nfalse\nexit 0\n'
 # An `out` or `inout` argument of a method of a generic type is the address of the place, at the type's arguments (docs/70 phase 4c part 24, D1428).
 check_fixture generic_byref_args "3 of 3" '7\nb\n5/9\nexit 0\n'
 # A host call whose result is a narrow or unsigned CLI integer (`SByte`, `UInt16`, `UInt32`) lowers from TIR, widened as the AST lowering widens it (docs/70 phase 4c part 24, D1431).

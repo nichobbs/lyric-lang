@@ -7303,6 +7303,29 @@ func arrayIndexWide(t: in Ty): Option[Bool] {
   }
 }
 
+/// Whether `t` is an instance of a generic union (`Option[Int]`) whose payloads compare by `Object.Equals` as `==` does: every type argument is a
+/// scalar or a `String` (a record or union payload may hold a list, which the same `Equals` would compare by reference).  A list, an array or a tuple inside the payload is compared by reference there, which `==` is not
+/// (D1430).
+func isGenericUnionTy(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, targs) -> if targs.count > 0 {
+      for a in targs {
+        match a {
+          case TPrim(_) -> ()
+          case _ -> return false
+        }
+      }
+      match c.env.externOf(sym.id) {
+        case ExGenericUnion(_) -> true
+        case _ -> false
+      }
+    } else {
+      false
+    }
+    case _ -> false
+  }
+}
+
 /// `a == b` (`negate` false) or `a != b` of two arrays of `N` elements.
 func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   lowerExpr(c, vals[0])
@@ -7349,6 +7372,8 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
       }
       case _ -> -1
     }
+    // An instance of a generic union (`Option[List[Int]]`) is structural through the `Equals` override its case classes carry (D1430).
+    case MGenericInst(_, _, _) | MGenericInstByName(_, _) -> if isGenericUnionTy(c, elTy) { 1 } else { -1 }
     case _ -> -1
   }
   if kind < 0 {
@@ -7740,18 +7765,34 @@ func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
       if args.count > 0 {
         return false
       }
-      val r = match recordById(c.env, sym.id) { case Some(r) -> r; case None -> return false }
-      val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(t) -> t; case None -> return false }
-      if tys.count != r.fields.count {
-        return false
-      }
-      for t in tys {
-        if not emitZeroOfTy(c, t) {
-          return false
+      // A distinct type of a scalar is its underlying zero wrapped through its `from` (D1430).
+      match distinctOfTy(c, ty) {
+        case Some(d) -> {
+          val zero: Ty = match distinctPrimKind(d) { case Some(k) -> TPrim(kind = k); case None -> return false }
+          if not emitZeroOfTy(c, zero) {
+            return false
+          }
+          emit(c, MCall(methodToken = d.fromTok))
+          return true
         }
+        case None -> ()
       }
-      emit(c, MNewobj(ctorToken = r.ctor))
-      return true
+      match recordById(c.env, sym.id) {
+        case Some(r) -> {
+          val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(t) -> t; case None -> return false }
+          if tys.count != r.fields.count {
+            return false
+          }
+          for t in tys {
+            if not emitZeroOfTy(c, t) {
+              return false
+            }
+          }
+          emit(c, MNewobj(ctorToken = r.ctor))
+          return true
+        }
+        case None -> ()
+      }
     }
     case _ -> ()
   }
