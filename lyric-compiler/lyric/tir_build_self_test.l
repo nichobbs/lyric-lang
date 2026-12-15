@@ -3497,13 +3497,16 @@ func wireReads(w: in TWireDecl, e: in TExpr, name: in String): Int {
 
 test "a wire's members build as typed initialisers that read each other as XGlobal of the member symbol (D1443)" {
   val src =
-    "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Adapter { n: Int }\n" +
+    "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Adapter { n: Int }\nrecord Svc { a: Adapter, n: Int }\n" +
       "impl Port for Adapter {\n  func n(self: in Adapter): Int { self.n }\n}\n" +
       "wire Shop {\n  @provided cfg: Cfg\n  singleton svc: Svc = Svc(a = adapter, n = cfg.n)\n" +
-      "  singleton adapter: Adapter = Adapter(n = cfg.n)\n  bind Port -> adapter\n  val tag = \"x\"\n  expose svc\n}\n" +
-      "record Svc { a: Adapter, n: Int }\n"
+      "  singleton adapter: Adapter = Adapter(n = cfg.n)\n  bind Port -> adapter\n  val tag = \"x\"\n  expose svc\n}\n"
   val c = censusOf(src)
-  assertEqualInt(c.pkg.wires.count, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "one wire" })
+  var why = "one wire"
+  for k in mapKeys(c.uncovered) {
+    why = why + " | " + k
+  }
+  assertEqualInt(c.pkg.wires.count, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { why })
   val w = c.pkg.wires[0]
   assertTrue(w.name == "Shop", "the wire's name")
   assertEqualInt(w.members.count, 5, "cfg, svc, adapter, the bind and tag")
