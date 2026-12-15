@@ -97,6 +97,9 @@ pub record BuildEnv {
   memberPublic: List[Bool] = newList()
   /// Holds `true` while a member of a `pub` protected type is built: its `requires:` stays under the release policy.
   memberTypePublic: List[Bool] = newList()
+  /// While a `wire` member's initialiser is built: the wire's members by name, each a symbol a read of the name is built as
+  /// `XGlobal` of (D1443).
+  wireMembers: Map[String, SymbolId] = newMap()
 }
 
 /// A value-generic parameter a body may read by name: its position among the member's type
@@ -1608,6 +1611,10 @@ func buildRefPath(env: in BuildEnv, e: in Expr, ty: in Ty): Option[TExpr] {
       }
     }
     case None -> {
+      match wireMemberRead(env, e, ty) {
+        case Some(w) -> return Some(value = w)
+        case None -> ()
+      }
       // A protected member names a field of its receiver without `self.`.
       val bare = match e.kind {
         case EPath(p) -> if p.segments.count == 1 { bareSelfField(env, e, p.segments[0]) } else { None }

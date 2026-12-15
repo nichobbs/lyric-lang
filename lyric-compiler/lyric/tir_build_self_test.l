@@ -3471,6 +3471,75 @@ test "a call of a wire's bootstrap and of an exposed binding's accessor build as
   assertTrue(wireCallShape(pb.body) == "App::Shop|bootstrap|1", wireCallShape(pb.body))
 }
 
+/// How many `XGlobal` reads of a member of the wire `w` the expression holds, by the member's name.
+func wireReads(w: in TWireDecl, e: in TExpr, name: in String): Int {
+  val n: List[Int] = newList()
+  n.add(0)
+  val walker = newWalker(
+    pre = { x: TExpr -> None },
+    post = { x: TExpr ->
+      match x.kind {
+        case XGlobal(sym, _) -> {
+          for m in w.members {
+            if m.name == name and symbolIdEq(m.sym, sym) {
+              n[0] = n[0] + 1
+            }
+          }
+        }
+        case _ -> ()
+      }
+      x
+    }
+  )
+  val _ = walkExpr(walker, e)
+  n[0]
+}
+
+test "a wire's members build as typed initialisers that read each other as XGlobal of the member symbol (D1443)" {
+  val src = "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Adapter { n: Int }\nrecord Svc { a: Adapter, n: Int }\n" +
+    "impl Port for Adapter {\n  func n(self: in Adapter): Int { self.n }\n}\n" +
+    "wire Shop {\n  @provided cfg: Cfg\n  singleton svc: Svc = Svc(a = adapter, n = cfg.n)\n" +
+    "  singleton adapter: Adapter = Adapter(n = cfg.n)\n  bind Port -> adapter\n  val tag = \"x\"\n  expose svc\n}\n"
+  val c = censusOf(src)
+  var why = "one wire"
+  for k in mapKeys(c.uncovered) {
+    why = why + " | " + k
+  }
+  assertEqualInt(c.pkg.wires.count, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { why })
+  val w = c.pkg.wires[0]
+  assertTrue(w.name == "Shop", "the wire's name")
+  assertEqualInt(w.members.count, 5, "cfg, svc, adapter, the bind and tag")
+  assertTrue(w.members[0].name == "cfg" and w.members[0].init.isNone(), "a @provided member has no initialiser")
+  assertTrue(w.members[3].name == "Port", "a bind is stored under its interface")
+  assertEqualInt(w.exposes.count, 1, "one exposed name")
+  match w.members[1].init {
+    case Some(i) -> {
+      assertEqualInt(wireReads(w, i, "adapter"), 1, "svc reads the later member adapter")
+      assertEqualInt(wireReads(w, i, "cfg"), 1, "svc reads the provided member cfg")
+    }
+    case None -> assertTrue(false, "svc has an initialiser")
+  }
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  // A function that reads a wire member is rejected: the member's symbol belongs to its wire's initialisers.
+  val m0 = w.members[0]
+  val read = TExpr(
+    id = NodeId(id = 900000001),
+    ty = m0.ty,
+    span = w.span,
+    kind = XGlobal(sym = m0.sym, typeArgs = newList())
+  )
+  val probe = c.pkg.funcs[0].copy(ret = m0.ty, params = newList(), body = Some(value = read))
+  val bad = c.pkg.copy(funcs = [probe])
+  var escaped = 0
+  for d in verifyPackage(bad, newList()) {
+    if d.rule == "wire-member-read" {
+      escaped = escaped + 1
+    }
+  }
+  assertEqualInt(escaped, 1, "a function's read of a wire member is wire-member-read")
+}
+
 test "a method call on a value of a bounded type parameter is a call through the bound's interface member (D686)" {
   val src = "package App\ninterface Speaker {\n  func say(self: in Self, n: in Int): Int\n}\nfunc talk[T](x: in T): Int where T: Speaker {\n  x.say(1)\n}\n"
   val r = buildFirstFn(src)
