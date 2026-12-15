@@ -225,6 +225,8 @@ pub record TirCensus {
   /// The `wire` blocks whose binding initialisers the AST lowering emits because the typed IR's lowering does not cover one (`tirWireInits`),
   /// as `<Wire>: <reason>`.  Unlike a module value this is a strict violation: a wire has no AST-only reason to stay (D1444).
   wireFallbacks: List[String] = newList()
+  /// The `wire` blocks whose binding initialisers were lowered from the typed IR, by name.
+  wiresLowered: List[String] = newList()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -1426,6 +1428,9 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     for v in c.valFallbacks {
       lines.add("    fallback val " + v)
     }
+  }
+  if c.wiresLowered.count > 0 {
+    lines.add("  wires lowered from TIR: " + toString(c.wiresLowered.count))
   }
   if c.wireFallbacks.count > 0 {
     lines.add("  wire fallback: " + toString(c.wireFallbacks.count) + " wires kept on the AST path")
@@ -12973,6 +12978,7 @@ pub func tirWireInits(unit: in TirUnitInput, env: in TirLowerEnv, name: in Strin
       }
     }
   }
+  unit.census.wiresLowered.add(name)
   Some(value = TirWireInits(provided = provided, bindings = bindings))
 }
 

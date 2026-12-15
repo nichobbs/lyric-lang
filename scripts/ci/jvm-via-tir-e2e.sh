@@ -209,6 +209,17 @@ check_fixture cbinding "2 of 2" '42\n'
 check_fixture hostiter "4 of 4" 'a/b\na!b?\n10000000014\n'
 # A wire's generated factory: `bootstrap(provided...)` and the accessor of an exposed binding (D1132).
 check_fixture wires "3 of 3" 'LOG\nDEBUG\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wires.census.txt" || {
+  echo "::error::wires: the wire's binding initialisers were not lowered from TIR"
+  exit 1
+}
+# Binding initialisers lowered from TIR (D1444): a forward read of a later binding, an unannotated `val`, a `bind`, a lambda that reads a
+# binding, a `match` in an initialiser.
+check_fixture wires2 "3 of 3" 'hello ann x1 hey! none\nhello bob x5 hey! some\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wires2.census.txt" || {
+  echo "::error::wires2: the wire's binding initialisers were not lowered from TIR"
+  exit 1
+}
 # A Byte captured by a closure, `m[k] op= v` on a Map, a type-test pattern and Std.Environment.args (D1128).
 check_fixture morelower "5 of 5" '251\n252\n16\n5000000007\n7\n0\n'
 # A lambda passed to a host functional interface (D1126).
