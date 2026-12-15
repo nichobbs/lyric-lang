@@ -7588,7 +7588,18 @@ func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
       if args.count > 0 {
         return false
       }
-      // A named type that is no record (a distinct type of a scalar, D1430) is zero as its underlying scalar is, below.
+      // A distinct type of a scalar is its underlying zero wrapped through its `from` (D1430).
+      match distinctOfTy(c, ty) {
+        case Some(d) -> {
+          val zero: Ty = match distinctPrimKind(d) { case Some(k) -> TPrim(kind = k); case None -> return false }
+          if not emitZeroOfTy(c, zero) {
+            return false
+          }
+          emit(c, MCall(methodToken = d.fromTok))
+          return true
+        }
+        case None -> ()
+      }
       match recordById(c.env, sym.id) {
         case Some(r) -> {
           val tys = match mapGet(c.env.recordFieldTys, sym.id) { case Some(t) -> t; case None -> return false }
@@ -7601,18 +7612,6 @@ func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
             }
           }
           emit(c, MNewobj(ctorToken = r.ctor))
-          return true
-        }
-        case None -> ()
-      }
-      // A distinct type of a scalar is its underlying zero wrapped through its `from` (D1430).
-      match distinctOfTy(c, ty) {
-        case Some(d) -> {
-          val zero: Ty = match distinctPrimKind(d) { case Some(k) -> TPrim(kind = k); case None -> return false }
-          if not emitZeroOfTy(c, zero) {
-            return false
-          }
-          emit(c, MCall(methodToken = d.fromTok))
           return true
         }
         case None -> ()
