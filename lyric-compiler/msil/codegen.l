@@ -38731,13 +38731,6 @@ func registerValueProtectedClassesMsil(
 ): Unit {
   val classesOf: Map[String, List[String]] = newMap()
   for en in unit.pkg.symbols {
-      match mapGet(unit.names, en.sym.id) {
-        case Some(key) -> Console.error("DBGVP sym " + key + " tp=" + toString(en.typeParamCount))
-        case None -> ()
-      }
-    }
-  }
-  for en in unit.pkg.symbols {
     match en.kind {
       case TSkType -> {
         match mapGet(unit.names, en.sym.id) {
