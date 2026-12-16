@@ -6413,13 +6413,6 @@ func lowerLambdaAs(
           fail(c, "a captured out or inout parameter that is erased or celled")
           return
         }
-        match cap.mode {
-          case CmByRef -> {
-            fail(c, "a captured out or inout parameter captured by reference")
-            return
-          }
-          case CmByValue -> ()
-        }
       }
       case MVoid -> {
         // A read of a `Unit` local leaves nothing, so the closure keeps no field for it.
@@ -6461,8 +6454,14 @@ func lowerLambdaAs(
       case None -> {
         match cap.mode {
           case CmByRef -> {
-            fail(c, "a local captured by reference that has no cell")
-            return
+            // An `out` or `inout` parameter has no cell: the closure holds its value (above).
+            match lt {
+              case MByRef(_) -> ()
+              case _ -> {
+                fail(c, "a local captured by reference that has no cell")
+                return
+              }
+            }
           }
           case CmByValue -> ()
         }
