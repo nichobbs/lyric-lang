@@ -36,7 +36,7 @@ import Std.Collections
 import Resilience
 import Std.Time
 import Std.HttpServer
-import Web
+import Web.Jobs
 import Ws
 import Ws.Kernel.Net as WsNet
 
@@ -111,7 +111,7 @@ pub func checkRateLimit(endpoint: in String, requestsPerMinute: in Int, burstSiz
 /// exactly the failure mode `serve`/`serveStreaming`'s accept loops are
 /// already hardened against (#5261). A failing tick is logged and the
 /// loop keeps going on its next interval.
-pub func startWorkerLoop(intervalMs: in Int, worker: in Web.Worker): Unit {
+pub func startWorkerLoop(intervalMs: in Int, worker: in Worker): Unit {
   WsNet.runBackground({ -> while true { sleepMillis(intervalMs); tickGuarded(worker) } })
 }
 
@@ -122,7 +122,7 @@ pub func startWorkerLoop(intervalMs: in Int, worker: in Web.Worker): Unit {
 /// the discarded `Task` is never left holding an unobserved exception. The job
 /// is invoked through its interface method, not a captured closure value (see
 /// `startWorkerLoop`).
-pub func spawnRequestJob(job: in Web.RequestJob): Unit {
+pub func spawnRequestJob(job: in RequestJob): Unit {
   WsNet.runBackground({ -> runJobGuarded(job) })
 }
 

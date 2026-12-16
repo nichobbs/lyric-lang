@@ -1,0 +1,3 @@
+# lyric-web: the kernel no longer imports Web (no import cycle)
+
+`Web` imported `Web.Kernel.Runtime` and the kernel imported `Web` back, for the `Worker`, `RequestJob` and `AcceptLoop` interfaces: the one package import cycle among the repository's manifests, which B0020 (docs/20, #10104) will make an error. The three interfaces now live in a leaf package, `Web.Jobs` (`lyric-web/src/jobs.l`); the kernel imports it instead of `Web`, and `Web` re-exports it (`pub use Web.Jobs`), so `Web.Worker`, `Web.RequestJob` and `Web.AcceptLoop` resolve as before. lyric-web's tests pass on dotnet and the JVM.
