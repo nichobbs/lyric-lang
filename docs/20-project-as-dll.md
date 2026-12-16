@@ -200,8 +200,13 @@ The `output = "single"` driver:
 
 1. **Discover** every package declared by `[project.packages]` (or
    the glob default).
-2. **Topologically sort** packages by intra-project import order.
-   Cycles raise `B0020 — circular intra-project package dependency`.
+2. **Order** packages by intra-project import order: each package is
+   checked after the project packages it imports (D1459), so a call that
+   leaves out an argument a dependency declares reads the default that
+   package's interface carries. Results stay in the manifest's order, since
+   entry-point selection is positional. Packages that import each other are
+   not an error (each sees the other's surface): the members of a cycle keep
+   their manifest positions.
 3. **Compile each package** as today (lex / parse / merged
    multi-file-package symbol table / type-check), but defer codegen
    into one shared `PersistedAssemblyBuilder`.
