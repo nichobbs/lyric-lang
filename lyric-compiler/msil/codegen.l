@@ -28334,10 +28334,8 @@ func buildValueTaskGenericMsilTypeFromClrFqn(cctx: in CodegenCtx, declaredClrFqn
   val prefix = "System.Threading.Tasks.ValueTask`1["
   val innerFqn = declaredClrFqn.substring(prefix.length, declaredClrFqn.length - prefix.length - 1)
   ensureMetadataIndex(cctx)
-  val innerSp = splitTypeFqn(innerFqn)
-  val innerAsm = assemblyForTypeMsil(cctx, innerFqn)
-  val innerRow = internFfiTypeRef(cctx, innerAsm, innerSp.ns, innerSp.name)
-  val innerTy = MClassRef(typeRefCode = (innerRow * 4) + 1, clrFqn = innerFqn)
+  // The type argument is a class, a struct or a scalar as the host's metadata says (`ValueTask<int>` is not `ValueTask<class Int32>`, D1465).
+  val innerTy = argFqnToMsil(cctx, innerFqn)
   // Reuse the ALREADY-REGISTERED `cctx.trValueTask1` row (added once at
   // CodegenCtx init via `ctxAddTypeRef`, ~line 1638, for the
   // IAsyncEnumerator/MoveNextAsync interop path) instead of interning a
@@ -29438,19 +29436,17 @@ func emitGenericExternMember(
       // fire it against an empty stack for a ctor wrapper that takes arguments
       // (#3419); only the zero-argument ctor happened to be correct.
       if isInstance and isValType {
-        // An instance member of a struct is called on the address of the receiver with `call` (a `callvirt` on a managed pointer is invalid
-        // IL, ECMA-335 III.4.2): the closed struct argument is addressed in place and an `object`-erased receiver is unboxed into a
-        // temporary first (D1465).  The temporary is typed as the closed struct, the same instantiation the MemberRef's TypeSpec names.
+        // An instance member of a struct is called on the address of the receiver with `call` (a `callvirt` on a managed pointer is invalid IL,
+        // ECMA-335 III.4.2).  The receiver is the closed struct itself, declared through a bracketed alias (`ValueTask`1[System.Int32]`): its
+        // argument slot is addressed in place (D1465).  A receiver erased to `object` has no instantiation to unbox to, so it stays declined.
         match paramTypes[0] {
           case MValueTypeGenericInst(_, _, _) -> insns.add(MLdarga(slot = 0))
-          case _ -> {
-            val tmp = fctx.locals.count
-            fctx.locals.add(MValueTypeGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = cleanFqn, typeArgs = objArgs))
-            insns.add(MLdarg(slot = 0))
-            insns.add(MUnboxAny(typeToken = tsTok))
-            insns.add(MStloc(slot = tmp))
-            insns.add(MLdloca(slot = tmp))
-          }
+          case _ -> panic(
+            "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
+              "' is an INSTANCE call on a value-type generic-declaring type whose receiver is erased to object — unsupported: " +
+              "declare the receiver with the closed alias of the struct (an `extern type` over `" + cleanFqn +
+              "[...]`), whose address the call takes (D1465, docs/50)."
+          )
         }
       } else if isInstance {
         insns.add(MLdarg(slot = 0))

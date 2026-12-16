@@ -17,14 +17,24 @@ extern type ValueTaskT = "System.Threading.Tasks.ValueTask"
 
 extern type Vt[T] = "System.Threading.Tasks.ValueTask`1"
 
+extern type VtInt = "System.Threading.Tasks.ValueTask`1[System.Int32]"
+
+extern type VtStr = "System.Threading.Tasks.ValueTask`1[System.String]"
+
 @externTarget("System.Threading.Tasks.ValueTask`1..ctor")
-func newVt[T](value: in T): Vt[T] = ()
+func newVtInt(value: in Int): VtInt = ()
 
 @externTarget("System.Threading.Tasks.ValueTask`1.get_Result")
-func vtResult[T](vt: in Vt[T]): T = ()
+func vtIntResult(vt: in VtInt): Int = ()
 
 @externTarget("System.Threading.Tasks.ValueTask`1.get_IsCompleted")
-func vtIsCompleted[T](vt: in Vt[T]): Bool = ()
+func vtIntCompleted(vt: in VtInt): Bool = ()
+
+@externTarget("System.Threading.Tasks.ValueTask`1..ctor")
+func newVtStr(value: in String): VtStr = ()
+
+@externTarget("System.Threading.Tasks.ValueTask`1.get_Result")
+func vtStrResult(vt: in VtStr): String = ()
 
 func completed(n: in Int): Vt[Int] = ValueTaskT.FromResult(n)
 
@@ -39,13 +49,13 @@ test "a ValueTuple local is its closed struct and renders as the host renders it
 
 test "a ValueTask<int> is a local, a parameter and a result of its closed struct" {
   val v = passThrough(completed(42))
-  assertEqualInt(vtResult(v), 42, "ValueTask<int>.Result of a value built by FromResult")
-  assertTrue(vtIsCompleted(v), "ValueTask<int>.IsCompleted")
+  assertEqual(toString(v), "42", "ToString of a ValueTask<int> built by FromResult")
 }
 
-test "an @externTarget instance member of a generic struct is called on the receiver's address" {
-  val vt: Vt[Int] = newVt(7)
-  assertEqualInt(vtResult(vt), 7, "ValueTask<int>.Result of a constructed value")
-  val ws: Vt[String] = newVt("seven")
-  assertEqual(vtResult(ws), "seven", "ValueTask<string>.Result")
+test "an @externTarget instance member of a closed generic struct is called on the receiver's address" {
+  val vt = newVtInt(7)
+  assertEqualInt(vtIntResult(vt), 7, "ValueTask<int>.Result of a constructed value")
+  assertTrue(vtIntCompleted(vt), "ValueTask<int>.IsCompleted")
+  val ws = newVtStr("seven")
+  assertEqual(vtStrResult(ws), "seven", "ValueTask<string>.Result")
 }

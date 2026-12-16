@@ -3625,7 +3625,18 @@ func lowerElem(c: in LCtx, el: in MsilType, v: in TExpr, ahead: in Int): Unit {
     return
   }
   match msilTyOf(c.env, v.ty) {
-    case Some(t) -> if t != el { fail(c, "a list element whose type is not the list's"); return }
+    case Some(t) -> if t != el {
+      // A collection of erased elements (a map with a tuple in a position, D1466) holds each as `object`: a scalar is boxed on the way in.
+      if el == MObject and not isUnitTy(v.ty) {
+        lowerExprAhead(c, v, ahead)
+        if not isDead(c) {
+          emitBoxForErased(c, t)
+        }
+        return
+      }
+      fail(c, "a list element whose type is not the list's")
+      return
+    }
     case None -> {
       fail(c, "a list element of type " + showTy(c, v.ty))
       return
