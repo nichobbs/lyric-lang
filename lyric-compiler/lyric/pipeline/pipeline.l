@@ -2956,6 +2956,78 @@ pub func pipeNewDepDefaults(): TirBuild.DepDefaults {
   TirBuild.newDepDefaults()
 }
 
+func pipePackageName(f: in SourceFile): String {
+  var acc = ""
+  var i = 0
+  while i < f.packageDecl.path.segments.count {
+    if i > 0 {
+      acc = acc + "."
+    }
+    acc = acc + f.packageDecl.path.segments[i]
+    i = i + 1
+  }
+  acc
+}
+
+/// The order a project's packages are checked in, as indices into `files`: each package after the project packages it imports, ties in
+/// input order, so a consumer reads the defaults its dependency's interface carries (D482, D617) whatever order the manifest lists
+/// them in.  Project packages that import each other are not an error (each sees the other's surface), so the packages of an import cycle keep their
+/// input positions after the packages that can be placed.  The caller keeps its results indexed by the original
+/// position, so entry-point selection, which is positional (#2885), is unchanged.
+pub func pipeDependencyOrder(files: in List[SourceFile]): List[Int] {
+  val names: List[String] = newList()
+  for f in files {
+    names.add(pipePackageName(f))
+  }
+  val order: List[Int] = newList()
+  val placed: List[Bool] = newList()
+  for _f in files {
+    placed.add(false)
+  }
+  var progress = true
+  while order.count < files.count and progress {
+    progress = false
+    var i = 0
+    while i < files.count {
+      if not placed[i] {
+        var ready = true
+        for imp in files[i].imports {
+          var dep = ""
+          var si = 0
+          while si < imp.path.segments.count {
+            if si > 0 {
+              dep = dep + "."
+            }
+            dep = dep + imp.path.segments[si]
+            si = si + 1
+          }
+          var j = 0
+          while j < files.count {
+            if j != i and names[j] == dep and not placed[j] {
+              ready = false
+            }
+            j = j + 1
+          }
+        }
+        if ready {
+          order.add(i)
+          placed[i] = true
+          progress = true
+        }
+      }
+      i = i + 1
+    }
+  }
+  var k = 0
+  while k < files.count {
+    if not placed[k] {
+      order.add(k)
+    }
+    k = k + 1
+  }
+  order
+}
+
 /// The position `line:column` a message ends in (`... at 5:3`, `(at 35:3)`), as a span within `within`'s
 /// file; `within` itself when the message names none.
 func pipeSpanOfMessage(msg: in String, within: in Span): Span {

@@ -1955,56 +1955,6 @@ pub func compileProjectToNativeWithFlags(
   )
 }
 
-/// The order a native project's packages are checked in: each after the own packages it imports, ties in
-/// input order (a package in an import cycle, which the checker reports, keeps its input position).  A
-/// consumer reads the defaults its dependency's interface carries (D347, D617), so the dependency is checked
-/// first whatever order the manifest lists them in.
-func nativeDependencyOrder(files: in List[SourceFile]): List[Int] {
-  val names: List[String] = newList()
-  for f in files {
-    names.add(dottedPath(f.packageDecl.path))
-  }
-  val order: List[Int] = newList()
-  val placed: List[Bool] = newList()
-  for _f in files {
-    placed.add(false)
-  }
-  var progress = true
-  while order.count < files.count and progress {
-    progress = false
-    var i = 0
-    while i < files.count {
-      if not placed[i] {
-        var ready = true
-        for imp in files[i].imports {
-          val dep = dottedPath(imp.path)
-          var j = 0
-          while j < files.count {
-            if j != i and names[j] == dep and not placed[j] {
-              ready = false
-            }
-            j = j + 1
-          }
-        }
-        if ready {
-          order.add(i)
-          placed[i] = true
-          progress = true
-        }
-      }
-      i = i + 1
-    }
-  }
-  var k = 0
-  while k < files.count {
-    if not placed[k] {
-      order.add(k)
-    }
-    k = k + 1
-  }
-  order
-}
-
 /// `compileProjectToNativeWithFlags` with the output shape (see
 /// `compileToNativeWithShape`).
 pub func compileProjectToNativeWithShape(
@@ -2025,7 +1975,7 @@ pub func compileProjectToNativeWithShape(
     case Some(f) -> f
     case None -> return false
   }
-  val checkOrder = nativeDependencyOrder(fe.ownFiles)
+  val checkOrder = pipeDependencyOrder(fe.ownFiles)
   val ownFiles0: List[SourceFile] = newList()
   val pk: List[NativeSourcePackage] = newList()
   for oi in checkOrder {
