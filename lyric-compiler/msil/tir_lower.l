@@ -23,7 +23,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Walk
-import Lyric.Tir.Build.{hostArrayName}
+import Lyric.Tir.Build.{hostArrayName, recordEqFnKey}
 import Msil.Lowering
 
 /// Why a function stayed on the AST path.
@@ -7753,6 +7753,22 @@ func isGenericUnionTy(c: in LCtx, t: in Ty): Bool {
   }
 }
 
+/// The structural equality function of the record `sym` (`Pkg::__lyric_eq_R(R,R)`, `Lyric.Tir.Build.buildRecordEqFn`), as the code generator
+/// registered it; `None` for a record without one (compared by identity) and for one declared in another package.
+func recordEqCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+  val rk = match c.env.keyOf(sym.id) { case Some(k) -> k; case None -> return None }
+  val ek = match recordEqFnKey(rk) { case Some(k) -> k; case None -> return None }
+  for id in mapKeys(c.env.keys) {
+    match mapGet(c.env.keys, id) {
+      case Some(k) -> if k == ek {
+        return mapGet(c.env.callees, id)
+      }
+      case None -> ()
+    }
+  }
+  None
+}
+
 /// `a == b` (`negate` false) or `a != b` of two arrays of `N` elements.
 func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   lowerExpr(c, vals[0])
@@ -7794,6 +7810,8 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     case MClass(_) -> match elTy {
       case TNamed(sym, targs) -> if targs.count == 0 and isSome(unionClassOf(c.env, sym.id)) {
         1
+      } else if targs.count == 0 and isSome(recordEqCallee(c, sym)) {
+        3
       } else {
         -1
       }
@@ -7835,6 +7853,14 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     emit(c, MBrFalse(label = falseL))
   } else if kind == 1 {
     emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 3 {
+    // A record compares through its own `__lyric_eq_` function, as `==` on one record does (D888).
+    val eqTok = match elTy {
+      case TNamed(sym, _) -> match recordEqCallee(c, sym) { case Some(cl) -> cl.token; case None -> 0 }
+      case _ -> 0
+    }
+    emit(c, MCall(methodToken = eqTok))
     emit(c, MBrFalse(label = falseL))
   } else {
     match el {
@@ -7892,47 +7918,54 @@ func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
       return
     }
   }
-  // An array of buffers shares each buffer in turn (D226), which stays on the AST path.
-  if isSome(bufferElemTy(c.env, elTy)) {
-    fail(c, "a copy of an array of buffers")
-    return
-  }
   match elTy {
-    case TArray(_, _) -> {
-      val src = newLocal(c, MConcreteList(elemTy = el))
-      val dst = newLocal(c, MConcreteList(elemTy = el))
-      val i = newLocal(c, MInt)
-      val inner = newLocal(c, el)
-      val loopL = freshLabel(c)
-      val doneL = freshLabel(c)
-      emit(c, MStloc(slot = src))
-      emit(c, MListOp(op = LoCtor, elemTy = el))
-      emit(c, MStloc(slot = dst))
-      emit(c, MLdcI4(v = 0))
-      emit(c, MStloc(slot = i))
-      emit(c, MLabel(id = loopL))
-      emit(c, MLdloc(slot = i))
-      emit(c, MLdloc(slot = src))
-      emit(c, MListOp(op = LoGetCount, elemTy = el))
-      emit(c, MBrGe(label = doneL))
-      emit(c, MLdloc(slot = src))
-      emit(c, MLdloc(slot = i))
-      emit(c, MListOp(op = LoGetItem, elemTy = el))
-      emitArrayCopyOnStack(c, elTy)
-      emit(c, MStloc(slot = inner))
-      emit(c, MLdloc(slot = dst))
-      emit(c, MLdloc(slot = inner))
-      emit(c, MListOp(op = LoAdd, elemTy = el))
-      emit(c, MLdloc(slot = i))
-      emit(c, MLdcI4(v = 1))
-      emit(c, MAdd)
-      emit(c, MStloc(slot = i))
-      emit(c, MBr(label = loopL))
-      emit(c, MLabel(id = doneL))
-      emit(c, MLdloc(slot = dst))
+    case TArray(_, _) -> emitListCopyEach(c, el, elTy)
+    // An array of buffers shares each buffer in turn (D226).
+    case _ -> if isSome(bufferElemTy(c.env, elTy)) {
+      emitListCopyEach(c, el, elTy)
+    } else {
+      emitListCopyOnStack(c, el)
     }
-    case _ -> emitListCopyOnStack(c, el)
   }
+}
+
+/// The `List<el>` on the stack replaced by a new list of its elements each copied: an element that is an array is copied as an array is,
+/// one that is a buffer is shared (a fresh handle over the same storage, D226).
+func emitListCopyEach(c: in LCtx, el: in MsilType, elTy: in Ty): Unit {
+  val src = newLocal(c, MConcreteList(elemTy = el))
+  val dst = newLocal(c, MConcreteList(elemTy = el))
+  val i = newLocal(c, MInt)
+  val inner = newLocal(c, el)
+  val loopL = freshLabel(c)
+  val doneL = freshLabel(c)
+  emit(c, MStloc(slot = src))
+  emit(c, MListOp(op = LoCtor, elemTy = el))
+  emit(c, MStloc(slot = dst))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = i))
+  emit(c, MLabel(id = loopL))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdloc(slot = src))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MBrGe(label = doneL))
+  emit(c, MLdloc(slot = src))
+  emit(c, MLdloc(slot = i))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  match bufferElemTy(c.env, elTy) {
+    case Some(be) -> emitBufferShareOnStack(c, be)
+    case None -> emitArrayCopyOnStack(c, elTy)
+  }
+  emit(c, MStloc(slot = inner))
+  emit(c, MLdloc(slot = dst))
+  emit(c, MLdloc(slot = inner))
+  emit(c, MListOp(op = LoAdd, elemTy = el))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = i))
+  emit(c, MBr(label = loopL))
+  emit(c, MLabel(id = doneL))
+  emit(c, MLdloc(slot = dst))
 }
 
 /// `XArrayCopy`: a new array with the elements of `inner` (see `emitArrayCopyOnStack`).
@@ -7949,18 +7982,14 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
   emitArrayCopyOnStack(c, inner.ty)
 }
 
-/// The element type of `buffer[T]` (symbol id -2): `None` for another type, for `Unit`, and for an element that is itself an array,
-/// whose nested copies on the first write to either level (D226) stay on the AST path.
+/// The element type of `buffer[T]` (symbol id -2): `None` for another type and for `Unit`.
 func bufferElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 {
-      match args[0] {
-        case TArray(_, _) -> None
-        case _ -> match msilTyOf(env, args[0]) {
-          case Some(MVoid) -> None
-          case Some(m) -> Some(value = m)
-          case None -> None
-        }
+      match msilTyOf(env, args[0]) {
+        case Some(MVoid) -> None
+        case Some(m) -> Some(value = m)
+        case None -> None
       }
     } else {
       None
@@ -8016,7 +8045,7 @@ func emitBufferShareOnStack(c: in LCtx, el: in MsilType): Unit {
 }
 
 /// Before a write: a handle marked as shared takes a private copy of its storage and drops the mark.  The handle is in `h`.
-func emitBufferUnique(c: in LCtx, el: in MsilType, h: in Int): Unit {
+func emitBufferUnique(c: in LCtx, bufTy: in Ty, el: in MsilType, h: in Int): Unit {
   val handleEl = MConcreteList(elemTy = el)
   val doneL = freshLabel(c)
   emit(c, MLdloc(slot = h))
@@ -8027,12 +8056,85 @@ func emitBufferUnique(c: in LCtx, el: in MsilType, h: in Int): Unit {
   emit(c, MLdcI4(v = 0))
   emit(c, MLdloc(slot = h))
   emitBufferStorage(c, el)
-  emitListCopyOnStack(c, el)
+  // A buffer of arrays copies its arrays with its storage, since a write reaches the row it holds (D226).
+  match bufferRowTy(bufTy) {
+    case Some(row) -> emitListCopyEach(c, el, row)
+    case None -> emitListCopyOnStack(c, el)
+  }
   emit(c, MListOp(op = LoSetItem, elemTy = handleEl))
   emit(c, MLdloc(slot = h))
   emit(c, MLdcI4(v = 1))
   emit(c, MListOp(op = LoRemoveAt, elemTy = handleEl))
   emit(c, MLabel(id = doneL))
+}
+
+/// The element type of `buffer[array[N, T]]` as the array type, `None` for any other type.
+func bufferRowTy(t: in Ty): Option[Ty] {
+  match t {
+    case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 {
+      match args[0] {
+        case TArray(len, el) -> Some(value = TArray(len = len, element = el))
+        case _ -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether the place `e` reads a place with no side effect, so evaluating it twice is the same as once: a local or a global, or a field or an
+/// array element of one.
+func isPurePlaceRead(e: in TExpr): Bool {
+  match e.kind {
+    case XLocal(_) -> true
+    case XGlobal(_, _) -> true
+    case XField(recv, _) -> isPurePlaceRead(recv)
+    case XIndex(recv, idx, how) -> match how {
+      case IkBuffer -> false
+      case _ -> isPurePlaceRead(recv) and isSimpleIndexExpr(idx)
+    }
+    case _ -> false
+  }
+}
+
+func isSimpleIndexExpr(idx: in TExpr): Bool {
+  match idx.kind {
+    case XLit(_) -> true
+    case XLocal(_) -> true
+    case _ -> false
+  }
+}
+
+/// A write to an element of an array that is itself an element of a buffer (`rows[0][1] = v`): the buffer's storage is made private first,
+/// copying its arrays with it (D226), so the write reaches only this handle's row; the row is then read from the private storage as the
+/// write's receiver is lowered.  False, with nothing emitted, for a shape this does not cover (a field of the element, a buffer expression
+/// with a side effect).
+func makeBufferElementPrivate(c: in LCtx, recv: in TExpr): Bool {
+  match recv.kind {
+    case XIndex(buf, _, how) -> match how {
+      case IkBuffer -> {
+        if not isPurePlaceRead(buf) {
+          return false
+        }
+        match recv.ty {
+          case TArray(_, _) -> ()
+          case _ -> return false
+        }
+        val el = match bufferElemTy(c.env, buf.ty) {
+          case Some(el) -> el
+          case None -> return false
+        }
+        val handle = newLocal(c, MConcreteList(elemTy = MConcreteList(elemTy = el)))
+        lowerExpr(c, buf)
+        emit(c, MStloc(slot = handle))
+        emitBufferUnique(c, buf.ty, el, handle)
+        true
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 /// A check of the `Int` in `ix` against the length of the storage in `store` that panics as the AST lowering's checked index does:
@@ -8148,7 +8250,7 @@ func lowerBufferWrite(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKi
   emit(c, MStloc(slot = ix))
   lowerElem(c, el, value, 0)
   emit(c, MStloc(slot = v))
-  emitBufferUnique(c, el, handle)
+  emitBufferUnique(c, recv.ty, el, handle)
   emit(c, MLdloc(slot = handle))
   emitBufferStorage(c, el)
   emit(c, MStloc(slot = store))
@@ -8534,7 +8636,10 @@ func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, v
   // A write through an element of a buffer (an array or a record inside it) would have to make the buffer's storage private first
   // (D226): the AST lowering keeps those.
   match place.kind {
-    case PlIndex(recv, _, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
+    case PlIndex(recv, _, _) -> if throughBuffer(recv) and not makeBufferElementPrivate(c, recv) {
+      fail(c, "a write through an element of a buffer")
+      return
+    }
     case PlField(recv, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
     case _ -> ()
   }
@@ -10520,14 +10625,39 @@ func lowerGenericRecordCopy(
   val targs = match genericRecordInstance(c, e.ty, g, "a copy") { case Some(a) -> a; case None -> return }
   val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
   val baseTy = match msilTyOf(c.env, base.ty) { case Some(t) -> t; case None -> return }
+  // A carried field of a list type may hold an `array[N, T]` (or be a `buffer[T]`), which a copy must not share: the declared field type,
+  // with the instance's arguments for a bare type parameter, says which (an array and a `List[T]` are the same MSIL type).
+  val tyArgs: List[Ty] = match base.ty { case TNamed(_, a) -> a; case _ -> newList() }
+  val declTys: List[Ty] = match base.ty {
+    case TNamed(sym, _) -> match mapGet(c.env.recordFieldTys, sym.id) { case Some(tys) -> tys; case None -> newList() }
+    case _ -> newList()
+  }
+  val carried: List[Option[Ty]] = newList()
+  var ci = 0
   for ft in g.fieldTys {
+    var actual: Option[Ty] = None
     match substTypeVars(ft, targs) {
       case MConcreteList(_) -> {
-        fail(c, "a copy of a record whose list field may be an array")
-        return
+        if ci >= declTys.count {
+          fail(c, "a copy of a record whose list field may be an array")
+          return
+        }
+        match declTys[ci] {
+          case TParam(_, ix) -> if ix >= 0 and ix < tyArgs.count {
+            actual = Some(value = tyArgs[ix])
+          } else {
+            fail(c, "a copy of a record whose list field may be an array")
+            return
+          }
+          case dt -> {
+            actual = Some(value = dt)
+          }
+        }
       }
       case _ -> ()
     }
+    carried.add(actual)
+    ci = ci + 1
   }
   val baseSlot = newLocal(c, baseTy)
   lowerExpr(c, base)
@@ -10555,6 +10685,13 @@ func lowerGenericRecordCopy(
           c,
           MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = g.fieldNames[i], fieldMsilType = g.fieldTys[i])
         )
+        match carried[i] {
+          case Some(ft) -> match ft {
+            case TArray(_, _) -> emitArrayCopyOnStack(c, ft)
+            case _ -> match bufferElemTy(c.env, ft) { case Some(be) -> emitBufferShareOnStack(c, be); case None -> () }
+          }
+          case None -> ()
+        }
       }
     }
     i = i + 1
