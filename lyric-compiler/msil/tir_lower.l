@@ -1986,6 +1986,13 @@ func mapElemTys(k: in MsilType, v: in MsilType): List[MsilType] {
   }
 }
 
+/// Whether the signature slot `slot` the AST lowering registered holds a value the typed IR holds as `got` erased: an `object`, or a map with a
+/// tuple in a position (`MMapOf(O, O)`, the same `Dictionary<object, object>` as the typed IR's `MConcreteMap(O, O)`, D1466).  A parameter is
+/// narrowed with a cast on entry and a result after the call.
+func erasesTo(slot: in MsilType, got: in MsilType): Bool {
+  slot == MObject or erasedMapAgrees(slot, got)
+}
+
 /// Whether the map `slot` of a signature the AST lowering registered (`MMapOf(O, O)`) and the map `got` the typed-IR lowering holds
 /// (`MConcreteMap(O, O)`) are the same `Dictionary<object, object>` (D1466).
 func erasedMapAgrees(slot: in MsilType, got: in MsilType): Bool {
@@ -5046,7 +5053,7 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
       case Some(rt) -> if isHostStructOverObject(cl.ret, rt) {
         boxStruct = true
       } else if not slotTyAgrees(c.env, cl.ret, rt) {
-        if cl.ret == MObject and narrowableErasedResult(rt) {
+        if erasesTo(cl.ret, rt) and narrowableErasedResult(rt) {
           narrow = Some(value = rt)
         } else {
           fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
@@ -5720,7 +5727,7 @@ func lowerErasedGenericCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in 
   }
   var narrow: Option[MsilType] = None
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if cl.ret == MObject and rt != MObject {
+    case Some(rt) -> if erasesTo(cl.ret, rt) and rt != MObject {
       narrow = Some(value = rt)
     } else if not slotTyAgrees(c.env, cl.ret, rt) {
       fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
@@ -7682,7 +7689,18 @@ func emitArrayIndexCheckAs(c: in LCtx, n: in Int, wide: in Bool, unsigned: in Bo
   emit(c, MLabel(id = failL))
   emit(c, MLdStr(token = c.env.internString("index ")))
   emit(c, MLdloc(slot = ix))
-  emit(c, MBox(typeToken = if unsigned and c.env.tokens.boxULong != 0 { c.env.tokens.boxULong } else if wide { c.env.tokens.boxLong } else { c.env.tokens.boxInt }))
+  emit(
+    c,
+    MBox(
+      typeToken = if unsigned and c.env.tokens.boxULong != 0 {
+        c.env.tokens.boxULong
+      } else if wide {
+        c.env.tokens.boxLong
+      } else {
+        c.env.tokens.boxInt
+      }
+    )
+  )
   emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
   emit(c, MCall(methodToken = c.env.tokens.concat2))
   emit(c, MLdStr(token = c.env.internString(" out of range for array[" + toString(n) + "]")))
@@ -10072,6 +10090,7 @@ func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
   match (param, got) {
     case (MObject, MConcreteList(_)) -> true
     case (MObject, MConcreteMap(_, _)) -> true
+    case (MMapOf(MObject, MObject), MConcreteMap(MObject, MObject)) -> true
     // A class passed to the `object` parameter the AST lowering registers for a `Self` in a non-receiver position of an `impl` method.
     case (MObject, MClass(_)) -> true
     case (MObject, MGenericInstByName(_, _)) -> true
@@ -10080,7 +10099,7 @@ func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
 }
 
 func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
-  if slot == got or erasedMapAgrees(slot, got) {
+  if slot == got {
     return true
   }
   match (slot, got) {
@@ -12334,7 +12353,7 @@ func lowerTirFunctionBody(
           )
         )
       }
-    } else if not byref and sig.params[if isMethod { pi - 1 } else { pi }] == MObject and narrowableErasedResult(mt) {
+    } else if not byref and erasesTo(sig.params[if isMethod { pi - 1 } else { pi }], mt) and narrowableErasedResult(mt) {
       // A reference the AST lowering registers as `object` (a `List` of tuples, a closed generic class): narrowed to the TIR type in a local
       // the body reads in place of the argument.
       emit(c, MLdarg(slot = pi))
@@ -12352,7 +12371,7 @@ func lowerTirFunctionBody(
       c.slotTys.add(p.local.id.id, MByRef(inner = MObject))
       pi = pi + 1
       continue
-    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) and not erasedMapAgrees(sig.params[if isMethod { pi - 1 } else { pi }], mt) {
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
       return Err(
         error = TirFallback(
           sym = fn.sym,
@@ -13157,11 +13176,11 @@ func lowerAsyncPass(
     }
     // A reference the AST lowering registers as `object` (a `List` of tuples, a closed generic class) is narrowed to the TIR type when the
     // parameter is read from its field, as a plain function's parameter is (`lowerTirFunctionAs`).
-    val erasedField = not isGen and aenv.paramTys[pi] == MObject and narrowableErasedResult(mt)
+    val erasedField = not isGen and erasesTo(aenv.paramTys[pi], mt) and narrowableErasedResult(mt)
     // A generator's parameters are the first locals of its `MoveNext`, which the code generator reads from the class's own fields: the
     // erased one stays an `object` local and the body reads a narrowed copy made after the parameters (below).
-    val erasedGenParam = isGen and aenv.paramTys[pi] == MObject and narrowableErasedResult(mt)
-    if mt != aenv.paramTys[pi] and not erasedField and not erasedGenParam and not erasedMapAgrees(aenv.paramTys[pi], mt) {
+    val erasedGenParam = isGen and erasesTo(aenv.paramTys[pi], mt) and narrowableErasedResult(mt)
+    if mt != aenv.paramTys[pi] and not erasedField and not erasedGenParam {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
     }
     if erasedGenParam {
