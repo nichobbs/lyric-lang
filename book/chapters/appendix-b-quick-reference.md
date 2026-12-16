@@ -1779,7 +1779,7 @@ profile/shape codes); see those docs for their own F-series ranges.
 
 | Code | Meaning |
 |---|---|
-| `B0020` | Packages of one project import each other (a cycle, or a package that imports itself), D1460. Reported before any package is checked, on every target, naming every package of the cycle. Move what they share into a package both import. |
+| `B0020` | Packages of one project import each other (a cycle, or a package that imports itself), D1460. Reported before any package is checked, on every target and by `build`, `run`, `test`, `check` and `prove`, naming every package of the cycle once. Move what they share into a package both import. |
 
 ### JVM codegen diagnostics (J-series)
 

@@ -2472,10 +2472,7 @@ func isNarrowableRet(ast: in JvmType, tir: in JvmType): Bool {
     return true
   }
   match ast {
-    case JArray(ae) -> match tir {
-      case JArray(te) -> isObjectJvm(te) and isBoxableHostElem(ae)
-      case _ -> false
-    }
+    case JArray(ae) -> match tir { case JArray(te) -> isObjectJvm(te) and isBoxableHostElem(ae); case _ -> false }
     case _ -> false
   }
 }
@@ -3929,7 +3926,11 @@ func withBoundLength(c: in LCtx, t: in Ty): Ty {
   match t {
     case TArray(len, el) -> {
       val bound = match len {
-        case ALParam(_, _) -> if c.env.valueBinding.count >= 1 { ALKnown(n = c.env.valueBinding[0]) } else { len }
+        case ALParam(_, _) -> if c.env.valueBinding.count >= 1 {
+          ALKnown(n = c.env.valueBinding[0])
+        } else {
+          len
+        }
         case _ -> len
       }
       TArray(len = bound, element = withBoundLength(c, el))
@@ -7546,7 +7547,11 @@ func emitLocalValue(c: in LCtx, l: in LocalId): Unit {
 
 /// The class a lambda class is named after: the package's, or, inside the initialisers of a wire, the wire's own (D1444).
 func lambdaClassBase(env: in TirLowerEnv): String {
-  if env.lambdaOwner.count > 0 { env.lambdaOwner[0] } else { dottedToPath(env.pkg) }
+  if env.lambdaOwner.count > 0 {
+    env.lambdaOwner[0]
+  } else {
+    dottedToPath(env.pkg)
+  }
 }
 
 /// A lambda: a class implementing `Lyric$Lambda` whose `invoke(Object[])` unpacks the parameters from the array, reads
@@ -10497,7 +10502,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       }
       match mapGet(c.refParams, l.id) {
         case Some(elem) -> {
-          requireSameTy(c, value.ty, place.ty, "an assignment")
+          // A compound operand has the place's underlying type (the result is checked into the range where it is combined).
+          match op {
+            case AkSet -> requireSameTy(c, value.ty, place.ty, "an assignment")
+            case _ -> ()
+          }
           // The operand is evaluated before the place is read (the operand may write the place): it goes to a temp first.
           val operand = match op { case AkSet -> value; case _ -> spillValue(c, value) }
           emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
@@ -12050,7 +12059,10 @@ func lowerValueParam(c: in LCtx, e: in TExpr): Unit {
     fail(c, "a value parameter outside a class of its value")
     return
   }
-  lowerExpr(c, TExpr(id = e.id, ty = e.ty, span = e.span, kind = XLit(lit = TLInt(value = c.env.valueBinding[0].toLong()))))
+  lowerExpr(
+    c,
+    TExpr(id = e.id, ty = e.ty, span = e.span, kind = XLit(lit = TLInt(value = c.env.valueBinding[0].toLong())))
+  )
 }
 
 /// Lowers `e`, leaving its value on the stack (nothing for `Unit` and `Never`).
@@ -12326,18 +12338,8 @@ pub func lowerTirFunctionWith(
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
-    // An `out` or `inout` parameter of an inline range type is checked as it enters and leaves, which the entry guard below does not do.
-    match p.local.ty {
-      case TRefined(_, _, _, _, _, _) -> if isRef {
-        return Err(
-          error = TirFallback(
-            sym = fn.sym,
-            reason = "an out or inout parameter of the inline range type " + showTy(env, p.local.ty)
-          )
-        )
-      }
-      case _ -> ()
-    }
+    // An `out` or `inout` parameter of an inline range type holds the caller's place, which is in its range already; a write to it in the body
+    // is a check of its own, with the parameter's name as the subject, and nothing else checks it (the entry guard below is for `in` ones).
     val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
@@ -12366,7 +12368,11 @@ pub func lowerTirFunctionWith(
       val erasedSelf = not isReceiver and not isUnitParam and astIdx < astParams.count and isObjectJvm(astParams[astIdx]) and
         isClassJvm(jt)
       val arrayNarrowed = not isReceiver and astIdx < astParams.count and isNarrowerRefArray(astParams[astIdx], jt)
-      val hostArrayElem = if isReceiver or astIdx >= astParams.count { None } else { hostPrimArrayElem(astParams[astIdx], jt) }
+      val hostArrayElem = if isReceiver or astIdx >= astParams.count {
+        None
+      } else {
+        hostPrimArrayElem(astParams[astIdx], jt)
+      }
       val byteArrayParam = hostArrayElem.isSome()
       val slotTy = if isUnitParam or erasedSelf {
         objectJvm()
@@ -12520,7 +12526,11 @@ pub func lowerTirFunctionWith(
     }
   }
   val declaredRet = match astRet {
-    case Some(a) -> if (isObjectJvm(a) and isClassJvm(retTy)) or isNarrowableRet(a, retTy) { a } else { retTy }
+    case Some(a) -> if (isObjectJvm(a) and isClassJvm(retTy)) or isNarrowableRet(a, retTy) {
+      a
+    } else {
+      retTy
+    }
     case None -> retTy
   }
   Ok(
@@ -12640,7 +12650,11 @@ pub func lowerTirGeneratorBody(
 func hostPrimArrayElem(ast: in JvmType, tir: in JvmType): Option[JvmType] {
   match ast {
     case JArray(ae) -> match tir {
-      case JArray(te) -> if isObjectJvm(te) and isBoxableHostElem(ae) { Some(value = ae) } else { None }
+      case JArray(te) -> if isObjectJvm(te) and isBoxableHostElem(ae) {
+        Some(value = ae)
+      } else {
+        None
+      }
       case _ -> None
     }
     case _ -> None
@@ -12673,10 +12687,7 @@ func boxArrayHelperName(el: in JvmType): String {
 /// declared as the AST's, and the body reads it as the `Object[]` it is (arrays are covariant).
 func isNarrowerRefArray(ast: in JvmType, tir: in JvmType): Bool {
   match ast {
-    case JArray(ae) -> match tir {
-      case JArray(te) -> isClassJvm(ae) and isObjectJvm(te)
-      case _ -> false
-    }
+    case JArray(ae) -> match tir { case JArray(te) -> isClassJvm(ae) and isObjectJvm(te); case _ -> false }
     case _ -> false
   }
 }
@@ -12702,21 +12713,23 @@ pub func isAstOnlyHelper(name: in String): Bool {
   Str.startsWith(name, "__lyric_str_") or Str.startsWith(name, "__lyric_cov_") or Str.startsWith(name, "__lyric_range_")
 }
 
-/// A function or member `name` that the typed IR did not lower and the lowering recorded no reason for (it returned before it looked: no
-/// unit, a target of another package) is counted as a fallback, so strict mode ends the build in `J0010` for it (D1438): there is no AST
-/// lowering left to take it.
-pub func tirNoteMissing(unit: in TirUnitInput, name: in String): Unit {
+/// A function (`owner` "") or a member of the type `owner` called `name` that the typed IR did not lower and the lowering recorded no
+/// reason for (it returned before it looked: no unit, a target of another package) is counted as a fallback, so strict mode ends the
+/// build in `J0010` for it (D1438): there is no AST lowering left to take it.  The census names a member `owner.name` and a function
+/// `name`, so only that exact entry hides the miss: a lowered member of another type with the same name does not.
+pub func tirNoteMissing(unit: in TirUnitInput, owner: in String, name: in String): Unit {
+  val label = if owner.length == 0 { name } else { owner + "." + name }
   for f in unit.census.fallbacks {
-    if Str.startsWith(f, name + ": ") or Str.contains(f, "." + name + ": ") {
+    if Str.startsWith(f, label + ": ") {
       return
     }
   }
   for f in unit.census.valFallbacks {
-    if Str.startsWith(f, name + ": ") {
+    if Str.startsWith(f, label + ": ") {
       return
     }
   }
-  unit.census.fallbacks.add(name + ": no typed-IR lowering")
+  unit.census.fallbacks.add(label + ": no typed-IR lowering")
 }
 
 /// Counts a function whose wrapper is emitted from its `@externTarget` declaration, which the TIR seam does not lower.
@@ -12944,7 +12957,8 @@ pub func tirWireInits(
       case Some(jt) -> match mapGet(astTys, m.name) {
         case Some(at) -> if typeDescriptor(at) != typeDescriptor(jt) {
           unit.census.wireFallbacks.add(
-            name + ": the member " + m.name + " is " + typeDescriptor(jt) + " in the typed IR and " + typeDescriptor(at) + " in the AST"
+            name + ": the member " + m.name + " is " + typeDescriptor(jt) + " in the typed IR and " + typeDescriptor(at) +
+              " in the AST"
           )
           return None
         }

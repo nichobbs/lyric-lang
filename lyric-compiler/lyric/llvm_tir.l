@@ -1709,7 +1709,14 @@ func mapGetOrPanic(c: in LCtx, m: in Val, k: in Val, valTy: in NType, line: in I
 /// The value `cur op rhs` for a compound assignment to an element of type `placeTy`: a scalar
 /// through the operator, a `String` by concatenation (a fresh owned string).
 func compoundElem(
-  c: in LCtx, op: in AssignKind, placeTy: in Ty, nt: in NType, cur: in Val, rhs: in Val, line: in Int
+  c: in LCtx,
+  op: in AssignKind,
+  placeTy: in Ty,
+  nt: in NType,
+  cur: in Val,
+  rhs: in Val,
+  line: in Int,
+  sp: in Lex.Span,
 ): Option[Val] {
   if isStringN(nt) {
     match op {
@@ -1725,12 +1732,18 @@ func compoundElem(
     return None
   }
   match assignOp(op) {
+    // A range-typed element is checked after the operation, as a local or a field is (`assignSlot`).
     case Some(iop) -> Some(
-      value = rangeCheckedResult(
+      value = checkRangeValue(
         c,
         placeTy,
-        lowerBinary(c, iop, opTy(c, placeTy), nt, cur.value, rhs.value, line),
-        line
+        rangeCheckedResult(
+          c,
+          placeTy,
+          lowerBinary(c, iop, opTy(c, placeTy), nt, cur.value, rhs.value, line),
+          line
+        ),
+        sp
       )
     )
     case None -> None
@@ -1740,7 +1753,15 @@ func compoundElem(
 /// `m[k] = v` and `m[k] op= v`: the kernel retains the new value and releases the old one.  A
 /// compound assignment reads the current value first (the key must be present), after the
 /// right-hand side is evaluated.
-func lowerMapSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr): Val {
+func lowerMapSet(
+  c: in LCtx,
+  placeTy: in Ty,
+  sp: in Lex.Span,
+  recv: in TExpr,
+  idx: in TExpr,
+  op: in AssignKind,
+  value: in TExpr,
+): Val {
   if not tyLowers(c.env, recv.ty) {
     return unsupported(c, "assignment to an element of " + renderTy(recv.ty))
   }
@@ -1756,7 +1777,7 @@ func lowerMapSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, v
       }
       val rhs = lowerExpr(c, value)
       val cur = mapGetOrPanic(c, m, k, kv[1], line)
-      match compoundElem(c, op, value.ty, kv[1], cur, rhs, line) {
+      match compoundElem(c, op, placeTy, kv[1], cur, rhs, line, sp) {
         case Some(nv) -> borrow(c, nv)
         case None -> return unitVal()
       }
@@ -6606,7 +6627,15 @@ func lowerHeapArrayIndex(c: in LCtx, recv: in TExpr, idx: in TExpr, line: in Int
 
 /// `a[i] = v` and `a[i] op= v` on an array held as a list; the kernel retains the new element and
 /// releases the old one.
-func lowerHeapArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr, line: in Int): Val {
+func lowerHeapArraySet(
+  c: in LCtx,
+  sp: in Lex.Span,
+  recv: in TExpr,
+  idx: in TExpr,
+  op: in AssignKind,
+  value: in TExpr,
+  line: in Int,
+): Val {
   val n = match heapArrayLen(recv.ty) {
     case Some(k) -> k
     case None -> return unsupported(c, "assignment to an element of " + renderTy(recv.ty))
@@ -6625,7 +6654,7 @@ func lowerHeapArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignK
       val rhs = lowerExpr(c, value)
       val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, NLocal(name = wide)))
       val cur = fromSlot(c, slot, el)
-      match compoundElem(c, op, value.ty, el, cur, rhs, line) {
+      match compoundElem(c, op, elemTyOf(recv.ty), el, cur, rhs, line, sp) {
         case Some(nv) -> borrow(c, nv)
         case None -> return unitVal()
       }
@@ -7213,22 +7242,23 @@ func lowerHeapArrayZero(c: in LCtx, ty: in Ty): Val {
 
 /// `a[i] = v` and `a[i] op= v` on an inline array.  The right-hand side is evaluated after the
 /// index and before the element is read.
-func lowerArraySet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr, line: in Int): Val {
+func lowerArraySet(
+  c: in LCtx,
+  sp: in Lex.Span,
+  recv: in TExpr,
+  idx: in TExpr,
+  op: in AssignKind,
+  value: in TExpr,
+  line: in Int,
+): Val {
   if isHeapArray(c, recv.ty) {
-    return lowerHeapArraySet(c, recv, idx, op, value, line)
+    return lowerHeapArraySet(c, sp, recv, idx, op, value, line)
   }
   uniqueBufferChain(c, recv)
   match arrayElemPlace(c, recv, idx, line) {
     case None -> unitVal()
     case Some(p) -> match p.value {
-      case NLocal(name) -> assignSlot(
-        c,
-        Slot(ptr = name, ty = p.ty),
-        elemTyOf(recv.ty),
-        op,
-        value,
-        idx.span
-      )
+      case NLocal(name) -> assignSlot(c, Slot(ptr = name, ty = p.ty), elemTyOf(recv.ty), op, value, sp)
       case _ -> unsupported(c, "an assignment to an array element")
     }
   }
@@ -9002,7 +9032,15 @@ func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, va
 
 /// `xs[i] = v` and `xs[i] op= v` on a `List`; the kernel retains the new element and releases
 /// the old one.  A compound assignment evaluates the right-hand side, then reads the element.
-func lowerListSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr): Val {
+func lowerListSet(
+  c: in LCtx,
+  placeTy: in Ty,
+  sp: in Lex.Span,
+  recv: in TExpr,
+  idx: in TExpr,
+  op: in AssignKind,
+  value: in TExpr,
+): Val {
   if not tyLowers(c.env, recv.ty) {
     return unsupported(c, "assignment to an element of " + renderTy(recv.ty))
   }
@@ -9018,7 +9056,7 @@ func lowerListSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, 
       val rhs = lowerExpr(c, value)
       val slot = callRt(c, "lyric_list_get", NI64, arg2(i8ptr(), listAsI8(c, l), NI64, i))
       val cur = fromSlot(c, slot, el)
-      match compoundElem(c, op, value.ty, el, cur, rhs, idx.span.startPos.line) {
+      match compoundElem(c, op, placeTy, el, cur, rhs, idx.span.startPos.line, sp) {
         case Some(nv) -> borrow(c, nv)
         case None -> return unitVal()
       }
@@ -9033,19 +9071,6 @@ func lowerListSet(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, 
 }
 
 func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExpr, sp: in Lex.Span): Val {
-  match op {
-    case AkSet -> ()
-    case _ -> match place.kind {
-      case PlIndex(_, _, how) -> match how {
-        case IkArray -> ()
-        case _ -> match place.ty {
-          case TRefined(_, _, _, _, _, _) -> return unsupported(c, "a compound assignment to an element of a range type")
-          case _ -> ()
-        }
-      }
-      case _ -> ()
-    }
-  }
   match place.kind {
     case PlLocal(id) -> match mapGet(c.slots, id.id) {
       case None -> unsupported(c, "an assignment to a local with no slot")
@@ -9072,9 +9097,9 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       }
     }
     case PlIndex(recv, idx, how) -> match how {
-      case IkList -> lowerListSet(c, recv, idx, op, value)
-      case IkMap -> lowerMapSet(c, recv, idx, op, value)
-      case IkArray -> lowerArraySet(c, recv, idx, op, value, idx.span.startPos.line)
+      case IkList -> lowerListSet(c, place.ty, sp, recv, idx, op, value)
+      case IkMap -> lowerMapSet(c, place.ty, sp, recv, idx, op, value)
+      case IkArray -> lowerArraySet(c, sp, recv, idx, op, value, idx.span.startPos.line)
       case IkBuffer -> lowerBufferSet(c, recv, idx, op, value, idx.span.startPos.line)
       case _ -> unsupported(c, "an assignment to an element or global")
     }

@@ -1708,10 +1708,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   for pf in parsedPkgs {
     parsedFiles.add(pf.file)
   }
-  if not pipeReportPackageCycles(parsedFiles) {
-    return false
-  }
-  val checkOrder = pipeDependencyOrder(parsedFiles)
+  val checkOrder = match pipeDependencyOrder(sink, parsedFiles) { case Some(o) -> o; case None -> return false }
   var ti = 0
   while ti < parsedPkgs.count {
     val pp: ParsedUserPkg = parsedPkgs[checkOrder[ti]]
@@ -2718,6 +2715,10 @@ func projectFrontEnd(
   while cpi < parsedPkgs.count {
     parsedPkgs[cpi] = parsedPkgs[cpi].copy(file = canonicalFiles[cpi])
     cpi = cpi + 1
+  }
+  // B0020 (D1460, D1479): packages of the project that import each other are an error, before any package is checked, on a build and on a type check alike.
+  if not pipeCheckPackageCycles(frontEndSink(collect, located), canonicalFiles) {
+    return None
   }
 
   // docs/58 (D121): collect wire/config templates across every in-bundle

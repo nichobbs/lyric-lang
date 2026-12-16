@@ -1975,10 +1975,10 @@ pub func compileProjectToNativeWithShape(
     case Some(f) -> f
     case None -> return false
   }
-  if not pipeReportPackageCycles(fe.ownFiles) {
-    return false
+  val checkOrder = match pipeDependencyOrder(printDiagnostics(), fe.ownFiles) {
+    case Some(o) -> o
+    case None -> return false
   }
-  val checkOrder = pipeDependencyOrder(fe.ownFiles)
   val ownFiles0: List[SourceFile] = newList()
   val pk: List[NativeSourcePackage] = newList()
   for oi in checkOrder {
@@ -2547,6 +2547,10 @@ func nativeProjectFrontEnd(
   while cci < canonicalCfg.count {
     cfgFiles[cci] = canonicalCfg[cci]
     cci = cci + 1
+  }
+  // B0020 (D1460, D1479): packages of the project that import each other are an error, before any package is checked, on a build and on a type check alike.
+  if not pipeCheckPackageCycles(sink, cfgFiles) {
+    return None
   }
   // A component build expands its `@plugin` package into exports and host
   // imports first, against every source package (docs/69 §9.3).

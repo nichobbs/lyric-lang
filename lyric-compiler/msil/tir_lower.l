@@ -1212,9 +1212,10 @@ func refinedHazard(fn: in TFnDecl, checksEntryAndResult: in Bool = false): Optio
   for p in fn.params {
     match p.local.ty {
       case TRefined(_, _, _, _, _, _) -> {
-        // The plain lowering checks an `in` parameter on entry (`emitParamRangeGuards`); an `out` or `inout` one is checked as it leaves too.
-        val isIn = match p.mode { case TMIn -> true; case _ -> false }
-        if not (checksEntryAndResult and isIn) {
+        // The plain lowering checks an `in` parameter on entry (`emitParamRangeGuards`).  An `out` or `inout` one holds the caller's
+        // place, which is in its range already, and a write to it in the body is an assignment to a refined place, checked where it
+        // is lowered like any other: the AST lowering emits no other check for it (D1470).
+        if not checksEntryAndResult {
           return Some(value = "a refined parameter")
         }
       }
@@ -7793,11 +7794,7 @@ func lowerFieldAssign(
 ): Unit {
   match c.env.externOf(f.owner.id) {
     case ExGenericRecord(g) -> {
-      if refusesRefinedCompound(placeTy, op) {
-        fail(c, "an assignment to a refined place")
-        return
-      }
-      lowerGenericRecordFieldSet(c, g, recv, f, op, value)
+      lowerGenericRecordFieldSet(c, sp, placeTy, g, recv, f, op, value)
       return
     }
     case _ -> ()
@@ -10744,6 +10741,8 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
 /// A compound assignment reads the field first (D1364).
 func lowerGenericRecordFieldSet(
   c: in LCtx,
+  sp: in Span,
+  placeTy: in Ty,
   g: in TirGenericRecord,
   recv: in TExpr,
   f: in FieldRef,
@@ -10800,6 +10799,8 @@ func lowerGenericRecordFieldSet(
         emit(c, MCall(methodToken = c.env.tokens.concat2))
       } else {
         lowerArith(c, k, iop)
+        // A range-typed field is checked after the operation, with the subject the checker recorded for the assignment.
+        guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
       }
     }
   }
@@ -12812,6 +12813,10 @@ func lowerTirFunctionBody(
     lam = lamStateFor(env, body),
     localNames = varNamesOf(body)
   )
+  // A write to a parameter of a range type is checked with the parameter's name as the subject, as one to a `var` is.
+  for p in fn.params {
+    c.localNames.add(p.local.id.id, p.local.name)
+  }
   var pi = 0
   for p in fn.params {
     val byref = match p.mode { case TMIn -> false; case _ -> true }

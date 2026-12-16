@@ -51590,12 +51590,7 @@ func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in Strin
     // package this one imports: the interface is then the one the scope tiers pick for its last segment, as for a bare name.
     val joined = joinSegsMsil(segs, ".")
     val last = segs[segs.count - 1]
-    var qual = ""
-    var qi = 0
-    while qi < segs.count - 1 {
-      qual = if qi == 0 { segs[qi] } else { qual + "." + segs[qi] }
-      qi = qi + 1
-    }
+    val qual = modulePathQualifier(segs)
     val importsQualifier = match mapGet(cctx.pkgImports, pkgName) {
       case Some(imps) -> imps.contains(qual)
       case None -> false
