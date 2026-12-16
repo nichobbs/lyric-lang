@@ -6666,4 +6666,13 @@ pub record HostCallPlan {
   /// message the surrogate guard throws with (0 when the plan needs no guard); the lowering that owns the labels emits the guard.
   charGuardCtor: Int = 0
   charGuardMsg: Int = 0
+  /// The types of the scratch locals the tail needs (a struct default argument is built in one: `ldloca`, `initobj`, `ldloc`).  The tail
+  /// names scratch local `i` as slot `hostScratchSlotBase() + i`; the lowering that owns the locals allocates one per entry and rewrites those slots.
+  scratchTys: List[MsilType] = newList()
+  /// The method is declared by a reference type the struct receiver derives from (`Enum.GetHashCode`, `ValueType.ToString`): the receiver is boxed and the
+  /// call is `callvirt`, not the address of the struct and `call`.
+  boxReceiver: Bool = false
 }
+
+/// The slot number a host call plan's tail uses for its first scratch local (`HostCallPlan.scratchTys`): far above any real slot.
+pub func hostScratchSlotBase(): Int = 1073741824

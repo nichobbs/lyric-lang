@@ -2,7 +2,8 @@
 //! build-time panic on INSTANCE-method `@externTarget` calls whose declaring
 //! generic type is a value type (D-progress-686 / #5809, #5825).
 //!
-//! `Msil.Codegen.emitGenericExternMember` deliberately panics (rather than
+//! (D1465) The instance call now compiles and runs: the test below builds the fixture and executes it. The remaining text records the
+//! original refusal, which `emitGenericExternMember` made (rather than
 //! silently falling through to a shape that would compile clean and fault at
 //! runtime/verification) when an `@externTarget` names an INSTANCE member on
 //! a value-type-declaring generic BCL type — e.g. `ValueTask`1.get_Result` —
@@ -121,7 +122,7 @@ func valueTypeInstanceExternSource(): String {
     "}\n"
 }
 
-test "instance-method extern on a value-type generic-declaring type fails the build cleanly, no thrown Bug" {
+test "instance-method extern on a value-type generic-declaring type compiles and runs end-to-end (D1465)" {
   val dir = freshTempDir("vt-instance")
   defer {
     cleanup(dir)
@@ -148,45 +149,33 @@ test "instance-method extern on a value-type generic-declaring type fails the bu
     packageFeatures = Emitter.noPackageFeatures(),
     contractsEnabled = true
   )
-  var threw = false
-  var produced = false
+  val res = Emitter.emitProject(req)
   var diagText = ""
-  try {
-    val res = Emitter.emitProject(req)
-    match res.outputPath {
-      case Some(_) -> {
-        produced = true
-      }
-      case None -> ()
-    }
-    var di = 0
-    while di < res.diagnostics.count {
-      diagText = diagText + res.diagnostics[di].code + ": " + res.diagnostics[di].message + "\n"
-      di = di + 1
-    }
-  } catch Bug as b {
-    threw = true
+  var di = 0
+  while di < res.diagnostics.count {
+    diagText = diagText + res.diagnostics[di].code + ": " + res.diagnostics[di].message + "\n"
+    di = di + 1
   }
-  assertFalse(
-    threw,
-    "value-type generic instance extern: the codegen refusal must be contained inside emitProject, never thrown to the caller"
+  match res.outputPath {
+    case None -> panic("value-type generic instance extern: build failed unexpectedly (diagnostics: " + diagText + ")")
+    case Some(_) -> ()
+  }
+  writeRuntimeConfig(dllPath)
+  val args: List[String] = newList()
+  args.add("exec")
+  args.add(dllPath)
+  val captured = Capture.runCaptureWithDiagnostics("dotnet", args, "")
+  assertEqualInt(
+    captured.exitCode,
+    0,
+    "value-type generic instance extern: `ValueTask`1.get_Result` runs to completion (stderr=" + captured.stderr + ")"
   )
-  assertFalse(
-    produced,
-    "value-type generic instance extern: emitProject reports build failure (no output artifact), not success"
-  )
-  // #6462: the contained refusal is a structured T0120 diagnostic in
-  // `EmitResult.diagnostics` (the emitter boundary's generic wrapper — this
-  // refusal carries no `T0NNN` code of its own), naming the unsupported
-  // shape verbatim — the exact-message specificity the old escaping-panic
-  // assertion had, restored through the result instead of a stderr seam.
-  assertTrue(
-    Str.contains(diagText, "T0120"),
-    "value-type generic instance extern: EmitResult.diagnostics carries the T0120 wrapper (got: " + diagText + ")"
-  )
-  assertTrue(
-    Str.contains(diagText, "INSTANCE call on a value-type generic-declaring type"),
-    "value-type generic instance extern: the diagnostic names the unsupported shape (got: " + diagText + ")"
+  assertEqual(
+    Str.trim(captured.stdout),
+    "42",
+    "value-type generic instance extern: the boxed receiver is unboxed and read on its address (stdout=" +
+      captured.stdout +
+      ")"
   )
 }
 
