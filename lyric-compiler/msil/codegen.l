@@ -29171,27 +29171,6 @@ func emitGenericExternMember(
       if not convOk or expectedDeclParams != stub.paramTypes.count {
         return false
       }
-      // Instance calls on a value-type declaring generic are unsupported:
-      // the receiver arrives `object`-boxed with no marshaling path back to
-      // a managed pointer implemented here, and the receiver-loading code
-      // below unconditionally emits `MCastclass` — valid only for a
-      // reference type (ECMA-335 §III.4.6). Returning `false` here would
-      // only hand the call to the "legacy" (non-generic-member) resolution
-      // path below, which has no TypeSpec-parent concept either and could
-      // just as easily emit a different runtime-faulting shape instead of a
-      // genuine build-time error. Panic instead, so this unsupported shape
-      // fails loudly at compile time rather than producing a binary that
-      // compiles clean and faults at runtime/verification (#5809).
-      if isValType and isInstance {
-        panic(
-          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
-            "' is an INSTANCE call on a value-type generic-declaring type — unsupported (the receiver " +
-            "arrives object-boxed with no marshaling path to the managed pointer an instance call on a " +
-            "struct requires). Only constructor calls and static members are currently supported for " +
-            "value-type generic-declaring externs; see D-progress-686 / #5809."
-        )
-      }
-
       // A member that is BOTH on a generic-declaring type AND has its OWN
       // method-level generic parameters (e.g. `List<T>.ConvertAll<TOutput>`)
       // needs a MethodSpec (ECMA-335 §II.23.2.29) to instantiate the
@@ -29315,11 +29294,14 @@ func emitGenericExternMember(
             case _ -> ()
           }
         } else if isInstance and paramTypes.count > 0 {
-          // No `MValueTypeGenericInst` arm here: the `isValType and isInstance`
-          // panic guard above already excludes every path that reaches this
-          // branch from a value-type declaring type, so a matching receiver
-          // instantiation can only ever surface as `MGenericInst` (#5848).
           match paramTypes[0] {
+            // A receiver that is the closed struct itself (not the `object` an erased `VT[T]` is): the call's TypeSpec is that
+            // instantiation, so the address of the receiver agrees with it (D1465).
+            case MValueTypeGenericInst(_, headFqn, targs) -> {
+              if headFqn == cleanFqn and targs.count == arity {
+                retArgs = Some(value = targs)
+              }
+            }
             case MGenericInst(_, headFqn, targs) -> {
               if headFqn == cleanFqn and targs.count == arity {
                 retArgs = Some(value = targs)
@@ -29455,7 +29437,22 @@ func emitGenericExternMember(
       // or `newobj`.  Emitting `newobj` ahead of the argument-push loop would
       // fire it against an empty stack for a ctor wrapper that takes arguments
       // (#3419); only the zero-argument ctor happened to be correct.
-      if isInstance {
+      if isInstance and isValType {
+        // An instance member of a struct is called on the address of the receiver with `call` (a `callvirt` on a managed pointer is invalid
+        // IL, ECMA-335 III.4.2): the closed struct argument is addressed in place and an `object`-erased receiver is unboxed into a
+        // temporary first (D1465).  The temporary is typed as the closed struct, the same instantiation the MemberRef's TypeSpec names.
+        match paramTypes[0] {
+          case MValueTypeGenericInst(_, _, _) -> insns.add(MLdarga(slot = 0))
+          case _ -> {
+            val tmp = fctx.locals.count
+            fctx.locals.add(MValueTypeGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = cleanFqn, typeArgs = objArgs))
+            insns.add(MLdarg(slot = 0))
+            insns.add(MUnboxAny(typeToken = tsTok))
+            insns.add(MStloc(slot = tmp))
+            insns.add(MLdloca(slot = tmp))
+          }
+        }
+      } else if isInstance {
         insns.add(MLdarg(slot = 0))
         insns.add(MCastclass(typeToken = tsTok))
       }
@@ -29541,7 +29538,7 @@ func emitGenericExternMember(
       }
       if r.isCtor {
         insns.add(MNewobj(ctorToken = mrTok))
-      } else if isInstance {
+      } else if isInstance and not isValType {
         insns.add(MCallvirt(methodToken = mrTok))
       } else {
         insns.add(MCall(methodToken = mrTok))
@@ -38202,6 +38199,26 @@ func ifaceMethodArity(en: in TSymEntry, keyArity: in Int): Int {
   }
 }
 
+/// The closed `GENERICINST VALUETYPE` of the host generic `headFqn` (`System.ValueTuple`2`) over `args` when the host's metadata says the head is
+/// a struct, for the TIR lowering (D1465); `None` for a generic class.  One place for the value-type-ness test, never a name list.
+func hostGenericTypeMsil(cctx: in CodegenCtx, headFqn: in String, args: in List[MsilType]): Option[MsilType] {
+  if String.startsWith(headFqn, "Lyric.") {
+    return None
+  }
+  ensureMetadataIndex(cctx)
+  if Mdr.isValueTypeFqn(cctx.metadataVtypeSet, headFqn) {
+    val row = internFfiTypeRefNested(cctx, headFqn)
+    Some(value = MValueTypeGenericInst(typeRefCode = tdrTypeRef(row), headFqn = headFqn, typeArgs = args))
+  } else {
+    None
+  }
+}
+
+/// `hostGenericTypeMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func hostGenericTypeResolverMsil(cctx: in CodegenCtx): (String, List[MsilType]) -> Option[MsilType] {
+  { n: String, a: List[MsilType] -> hostGenericTypeMsil(cctx, n, a) }
+}
+
 /// `hostTypeMsil` as a function value (a function of its own: the stage-0 seed cannot take a third lambda literal in the
 /// `TirLowerEnv` literal, #9682).
 func hostTypeResolverMsil(cctx: in CodegenCtx): (String) -> Option[MsilType] {
@@ -38369,7 +38386,13 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
     case None -> None
     case Some(re) -> {
       if q.kind == 0 or q.kind == 2 or q.kind == 4 {
-        if q.kind != 2 and (not re.sig.isStatic or re.sig.genericArity > 0) {
+        if q.kind != 2 and not re.sig.isStatic {
+          return None
+        }
+        if q.kind == 0 and re.sig.genericArity > 0 {
+          return planResolvedGenericAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig)
+        }
+        if q.kind != 2 and re.sig.genericArity > 0 {
           return None
         }
         planResolvedAutoFfi(
@@ -39374,6 +39397,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
         closures = cctx.tirClosures,
         hostTy = hostTypeResolverMsil(cctx),
+        hostGenericTy = hostGenericTypeResolverMsil(cctx),
         hostCall = hostCallPlanResolverMsil(cctx),
         structuralEq = structuralEqResolverMsil(cctx),
         delegateCtor = delegateCtorResolverMsil(cctx),
@@ -49872,6 +49896,27 @@ func emitResolvedGenericAutoFfi(
   argTys: in List[MsilType],
   m: in Mdr.ResolvedMethod,
 ): Option[MsilType] {
+  match planResolvedGenericAutoFfi(cctx, fctxOpt, asmName, clrFqn, clrMethodName, argTys, m) {
+    case None -> None
+    case Some(plan) -> {
+      emitHostCallPlanMsil(insns, argBufs, plan)
+      Some(value = plan.ret)
+    }
+  }
+}
+
+/// The plan of a call of a static generic host method (`Array.IndexOf<T>`), its method type arguments read off the argument types: the
+/// per-argument coercions and a tail of the `call` through the `MethodSpec`.  The AST lowering emits it around buffered arguments
+/// (`emitResolvedGenericAutoFfi`) and the TIR lowering lowers its arguments in place (`hostCallPlanMsil`, D1465).  `None` to fall back.
+func planResolvedGenericAutoFfi(
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  asmName: in String,
+  clrFqn: in String,
+  clrMethodName: in String,
+  argTys: in List[MsilType],
+  m: in Mdr.ResolvedMethod,
+): Option[HostCallPlan] {
   if argTys.count != m.paramTypes.count {
     return None
   }
@@ -49954,15 +49999,10 @@ func emitResolvedGenericAutoFfi(
     wi = wi + 1
   }
   val specRow = ctxAddMethodSpec(cctx.lctx, mdorMemberRef(mrRow), specKey, buildMethodSpecBlob(specArgs))
-  var bi = 0
-  while bi < argBufs.count {
-    appendInsnsMsil(insns, argBufs[bi])
-    appendInsnsMsil(insns, coercions[bi])
-    bi = bi + 1
-  }
-  insns.add(MCall(methodToken = 0x2B000000 + specRow))
+  val tail: List[MInsn] = newList()
+  tail.add(MCall(methodToken = 0x2B000000 + specRow))
   val closedRet = substMethodTypeVarsMsil(retOpen, specArgs)
-  Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, closedRet)))
+  hostCallPlanOf(cctx, fctxOpt, coercions, tail, guardAutoFfiCharResultMsil(cctx, fctxOpt, tail, widenNarrowPrimResult(tail, closedRet)))
 }
 
 // Emit a metadata-resolved auto-FFI call, or None to fall back.  `argBufs`

@@ -253,6 +253,9 @@ pub record TirLowerEnv {
   /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
   /// otherwise; `None` for a name no `extern type` of the build declares.
   hostTy: (String) -> Option[MsilType] = { n: String -> None }
+  /// The closed `GENERICINST VALUETYPE` of a host generic struct (`ValueTuple`2`, `KeyValuePair`2`) over the MSIL types of its arguments,
+  /// its value-type-ness read from the host's metadata (D1465); `None` for a generic class, which the AST lowering erases to `object`.
+  hostGenericTy: (String, List[MsilType]) -> Option[MsilType] = { n: String, a: List[MsilType] -> None }
   /// The plan of a host call (static, instance, constructor or property read) the code generator resolves from the host's
   /// metadata with the AST lowering's own resolution (D1134); `None` when it resolves nothing or needs more than the plan can
   /// express (a generic method, a value-type receiver, a `Char` result, a default that needs a scratch local).
@@ -1416,6 +1419,22 @@ func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
 }
 
 /// The MSIL type of `t`: a scalar (`Unit` and `Never` are `MVoid`), or a non-generic record, union or enum.
+/// The closed value type of a host generic struct over the MSIL types of its type arguments (D1465): `ValueTuple<int, int>` is a local, a
+/// parameter and a result of its own struct, not `object`.  `None` for a generic class and when an argument has no MSIL type.
+func hostGenericValueTy(env: in TirLowerEnv, host: in HostTypeRef): Option[MsilType] {
+  if host.args.count == 0 {
+    return None
+  }
+  val args: List[MsilType] = newList()
+  for a in host.args {
+    match msilTyOf(env, a) {
+      case Some(t) -> args.add(t)
+      case None -> return None
+    }
+  }
+  env.hostGenericTy(host.name, args)
+}
+
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> {
@@ -1544,9 +1563,12 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           // of it, its type arguments erased (D1166); a host struct keeps its own type and has none here.
           // The counterpart guard is `externHasTypedCollectionMsil` (codegen.l): an instance whose signature is a `List` or
           // `Dictionary` host type, which the AST erases differently, is refused.
-          match env.hostTy(host.name) {
-            case Some(MClassRef(_, _)) -> Some(value = MObject)
-            case _ -> None
+          match hostGenericValueTy(env, host) {
+            case Some(vt) -> Some(value = vt)
+            case None -> match env.hostTy(host.name) {
+              case Some(MClassRef(_, _)) -> Some(value = MObject)
+              case _ -> None
+            }
           }
         }
       }
@@ -5759,8 +5781,8 @@ func keyHead(key: in String): String {
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
-  if member.owner.args.count > 0 or member.typeArgs.count > 0 {
-    fail(c, "a call of a member of a generic host type or a generic host method")
+  if member.owner.args.count > 0 {
+    fail(c, "a call of a member of a generic host type")
     return
   }
   val kind = match member.kind {
