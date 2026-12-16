@@ -10650,7 +10650,7 @@ func lowerGenericRecordCopy(
             return
           }
           case dt -> {
-            actual = Some(value = dt)
+            actual = Some(value = match base.ty { case TNamed(sym, _) -> substOwnerArgs(dt, sym, tyArgs); case _ -> dt })
           }
         }
       }

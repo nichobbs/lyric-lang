@@ -543,6 +543,42 @@ func eqFnOf(c: in MCtx, rec: in SymbolId): Option[SymbolId] {
   Some(value = fsym)
 }
 
+/// `a == b` on two arrays whose elements are records (or arrays of them): a backend compares the elements through each record's own
+/// `__lyric_eq_` function, so the function is added to the output here, as a call of it would have.
+func noteArrayEqRecords(c: in MCtx, callee: in Callee, args: in List[TArg]): Unit {
+  match callee {
+    case Intrinsic(op) -> match op {
+      case IoEq -> ()
+      case IoNeq -> ()
+      case _ -> return
+    }
+    case _ -> return
+  }
+  if args.count != 2 {
+    return
+  }
+  match args[0] {
+    case TArgIn(v) -> noteArrayElemEq(c, v.ty)
+    case _ -> ()
+  }
+}
+
+func noteArrayElemEq(c: in MCtx, t: in Ty): Unit {
+  match t {
+    case TArray(_, el) -> match el {
+      case TNamed(sym, targs) -> if targs.count == 0 {
+        match eqFnOf(c, sym) {
+          case Some(_) -> ()
+          case None -> ()
+        }
+      }
+      case TArray(_, _) -> noteArrayElemEq(c, el)
+      case _ -> ()
+    }
+    case _ -> ()
+  }
+}
+
 /// `a == b` or `a != b` whose operands, once a type parameter is replaced, are a record with a structural
 /// `__lyric_eq_` function (`Lyric.Tir.Build.buildRecordEqFn`, D888, D889): a call of that function, negated for `!=`.
 /// The builder expanded the comparison where the operands were a record already, so a generic body is the one place an
@@ -949,7 +985,10 @@ func mExprCore(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
         case Some(shown) -> shown
         case None -> match eqAtRecord(c, e, mc, argList) {
           case Some(rewritten) -> rewritten
-          case None -> XCall(callee = mc, args = argList)
+          case None -> {
+            noteArrayEqRecords(c, mc, argList)
+            XCall(callee = mc, args = argList)
+          }
         }
       }
     }
