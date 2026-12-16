@@ -12,7 +12,7 @@ D1411 lowered `age += 1` and `d.level *= 2` on a refined local or a field of a n
 
 ## Verification
 
-`scripts/ci/msil-via-tir/refined_elem_compound.l` (1 of 1 from TIR; output identical to the AST build, the last compound assignment leaves the range and exits 134 with the same first line of the message).
+`scripts/ci/msil-via-tir/refined_elem_compound.l` (2 of 14 functions from TIR, the others being the AST-only `__lyric_range_N` helpers; output identical to the AST build, the last compound assignment leaves the range and exits 134 with the same first line of the message).
 
 ## Remaining
 
