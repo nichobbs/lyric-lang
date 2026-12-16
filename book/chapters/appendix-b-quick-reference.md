@@ -1775,6 +1775,12 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |
 
+### Project build diagnostics (B-series)
+
+| Code | Meaning |
+|---|---|
+| `B0020` | Packages of one project import each other (a cycle, or a package that imports itself), D1460. Reported before any package is checked, on every target, naming every package of the cycle. Move what they share into a package both import. |
+
 ### JVM codegen diagnostics (J-series)
 
 Compile-time errors raised by the self-hosted JVM backend while it lowers a package. The ones about the host interface boundary:

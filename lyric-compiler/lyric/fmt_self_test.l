@@ -1809,6 +1809,25 @@ test "config from clause round trips" {
   assertTrue(Str.contains(acc, "config Assets from Web.StaticFiles {"), "config-from: header preserved")
 }
 
+// #10122: every member form of a wire formats into text that parses back to the same wire (`bind` was written with `=`, `scoped[S]` without
+// its brackets).
+test "every wire member form round trips" {
+  val src = "package P\n\nwire W {\n" + "  @provided config: Config\n" + "  singleton polite: Polite = Polite(tries = 1)\n" +
+    "  bind Greeter -> polite\n" +
+    "  bind Port? -> polite\n" +
+    "  val count = 2\n" +
+    "  val label: String = \"x\"\n" +
+    "  scoped[Request] conn: Conn = open()\n" +
+    "  expose polite\n" +
+    "}\n"
+  val c = formatSourceChecked(src)
+  assertTrue(fmtCheckIsOk(c), "wire members: round-trips")
+  val acc = format(parse(src))
+  assertTrue(Str.contains(acc, "bind Greeter -> polite"), "wire members: bind keeps its arrow")
+  assertTrue(Str.contains(acc, "scoped[Request] conn: Conn = open()"), "wire members: scoped keeps its brackets")
+  assertTrue(isFormatted(acc, parse(acc)), "wire members: idempotent")
+}
+
 test "contributes entries with ordering clauses round trip" {
   val src = "package P\n\nwire W {\n" + "  contributes[Mw] cors = make()\n" + "  sealed contributes[Mw] auth = make()\n" +
     "    inside: cors\n" +

@@ -1975,6 +1975,9 @@ pub func compileProjectToNativeWithShape(
     case Some(f) -> f
     case None -> return false
   }
+  if not pipeReportPackageCycles(fe.ownFiles) {
+    return false
+  }
   val checkOrder = pipeDependencyOrder(fe.ownFiles)
   val ownFiles0: List[SourceFile] = newList()
   val pk: List[NativeSourcePackage] = newList()

@@ -1723,6 +1723,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   for pf in parsedPkgs {
     parsedFiles.add(pf.file)
   }
+  if not pipeReportPackageCycles(parsedFiles) {
+    return false
+  }
   val checkOrder = pipeDependencyOrder(parsedFiles)
   var ti = 0
   while ti < parsedPkgs.count {
