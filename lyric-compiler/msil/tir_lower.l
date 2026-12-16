@@ -12000,13 +12000,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XField(recv, f) -> lowerField(c, e, recv, f)
     case XCopy(base, updates) -> lowerCopy(c, e, base, updates)
     case XArrayCopy(inner) -> lowerArrayCopy(c, inner)
-    case XZeroValue(ty) -> match ty {
-      case TArray(_, _) -> lowerZeroValue(c, ty)
-      // A host struct (`TimeSpan`) or any other type with a zero (D1442): its zero in a scratch local.
-      case _ -> if not emitZeroOfTy(c, ty) and c.failures.count == 0 {
-        fail(c, "the zero value of " + showTy(c, ty))
-      }
-    }
+    case XZeroValue(ty) -> lowerZeroValue(c, ty)
     case XLambda(ps, caps, body) -> lowerLambda(c, e, ps, caps, body)
     case _ -> fail(c, "expression " + exprKindName(e))
   }
