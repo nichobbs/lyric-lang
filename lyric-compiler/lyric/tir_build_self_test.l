@@ -3587,6 +3587,18 @@ test "a wire may expose a @provided member, and the package still verifies (D144
   assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
 }
 
+test "the accessor of an exposed @provided member and of an exposed bind builds as a wire intrinsic of the member's type (D1447)" {
+  val src =
+    "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Impl { n: Int }\n" +
+      "impl Port for Impl {\n  func n(self: in Impl): Int { self.n }\n}\n" +
+      "wire W {\n  @provided cfg: Cfg\n  singleton impl: Impl = Impl(n = cfg.n)\n  bind Port -> impl\n  expose cfg\n  expose Port\n}\n" +
+      "func run(): Int {\n  W.bootstrap(Cfg(n = 3))\n  val c = W.cfg()\n  val p = W.Port()\n  c.n + p.n()\n}\n"
+  val pb = buildFirstFn(src)
+  assertEqualInt(pb.diagnostics, 0, "checks clean")
+  assertTrue(pb.env.errors.count == 0, if pb.env.errors.count > 0 { pb.env.errors[0] } else { "no I0002" })
+  assertTrue(pb.body.isSome(), "the body builds")
+}
+
 test "a method call on a value of a bounded type parameter is a call through the bound's interface member (D686)" {
   val src = "package App\ninterface Speaker {\n  func say(self: in Self, n: in Int): Int\n}\nfunc talk[T](x: in T): Int where T: Speaker {\n  x.say(1)\n}\n"
   val r = buildFirstFn(src)

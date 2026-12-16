@@ -3186,7 +3186,7 @@ record WireCall {
 
 /// `W.bootstrap(provided...)` or `W.binding()` where `W` is a wire declared in the package and no local
 /// shadows the name.  `bootstrap` takes the wire's `@provided` members in declaration order and yields `Unit`;
-/// an exposed `singleton` or annotated `val` binding is a zero-argument accessor of its declared type
+/// an exposed `singleton`, annotated `val`, `bind` or `@provided` member is a zero-argument accessor of its declared type
 /// (the signatures the backends register).  The checker records neither a type nor a callee for these.
 func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
   val fn = match e.kind { case ECall(f, _) -> f; case _ -> return None }
@@ -3238,6 +3238,19 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
             case None -> None
           }
           case None -> return None
+        }
+      }
+      // An exposed `@provided` member reads back the value given to `bootstrap`; an exposed `bind` is named by its interface (D1447).
+      case WMProvided(pn, te, _) -> if pn == name {
+        return match annotatedTy(env, te) {
+          case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
+          case None -> None
+        }
+      }
+      case WMBind(iface, _, _) -> if wireBindingName(iface) == name {
+        return match annotatedTy(env, iface) {
+          case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
+          case None -> None
         }
       }
       case _ -> ()

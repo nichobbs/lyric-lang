@@ -247,7 +247,7 @@ grep -q '^  wires lowered from TIR: 1' "$work/wire.tir.census.txt" || {
   exit 1
 }
 # A `bootstrap` built from the TIR (D1445): a forward read, an unannotated `val`, a `bind`, a `match` initialiser, two exposed bindings.
-check_spec_only wire2 "3 of 3" 'hello ann x1 none none\nhello bob x5 some some\nexit 0\n'
+check_spec_only wire2 "3 of 3" 'hello ann x1 none none 0 hello ann x1\nhello bob x5 some some 4 hello bob x5\nexit 0\n'
 grep -q '^  wires lowered from TIR: 1' "$work/wire2.tir.census.txt" || {
   echo "::error::wire2: the wire's bootstrap was not lowered from TIR"
   exit 1
