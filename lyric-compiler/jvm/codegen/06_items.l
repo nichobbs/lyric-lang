@@ -3014,6 +3014,45 @@ func constraintRefToJvmClass(cr: in ConstraintRef, pkgName: in String, externTyp
   }
 }
 
+// A qualified interface name of an `impl` that names no declared interface but whose qualifier is a package the file imports is a name that
+// package re-exports (`impl Web.Worker`, declared by `Web.Jobs` and re-exported by `Web` with `pub use`, D1461): the interface is the one
+// of that simple name the imported packages declare.  A declared interface's own FQN (`~ifaceK~`), a host class and a qualifier that is not
+// an imported package are left as `named` resolved them.
+func reexportedIfaceClassJvm(
+  cr: in ConstraintRef,
+  imports: in List[ImportDecl],
+  externTypes: in Map[String, String],
+  named: in String,
+): String {
+  val segs = cr.head.segments
+  if segs.count < 2 {
+    return named
+  }
+  val joined = joinSegments(segs, ".")
+  if externTypes.containsKey("~ifaceK~" + joined) {
+    return named
+  }
+  var qual = ""
+  var qi = 0
+  while qi < segs.count - 1 {
+    qual = if qi == 0 { segs[qi] } else { qual + "." + segs[qi] }
+    qi = qi + 1
+  }
+  var qualifierImported = false
+  for imp in imports {
+    if joinSegments(imp.path.segments, ".") == qual {
+      qualifierImported = true
+    }
+  }
+  if not qualifierImported {
+    return named
+  }
+  match mapGet(externTypes, "~lyriciface~" + segs[segs.count - 1]) {
+    case Some(javaFqn) -> javaFqn.replace(".", "/")
+    case None -> named
+  }
+}
+
 // True iff `cr` (an `impl <cr> for …` interface reference) resolves through
 // `externTypes` to a real JDK type — i.e. it is a single-segment name that
 // was declared via `extern type` / `import extern`.  A multi-segment path is
@@ -8688,7 +8727,12 @@ pub func codegenPackageWithSigsSeeded(
       case IImpl(decl) -> {
         validateImplTargetIsInterfaceJvm(decl, pkgName, externTypes, autoFfi)
         val targetClass = typeExprToJvmClass(decl.target, pkgName)
-        val ifaceClass = constraintRefToJvmClass(decl.iface, pkgName, externTypes)
+        val ifaceClass = reexportedIfaceClassJvm(
+          decl.iface,
+          file.imports,
+          externTypes,
+          constraintRefToJvmClass(decl.iface, pkgName, externTypes)
+        )
         // #5931: see `implTypeExprToJvm`'s doc comment — only an EXTERN
         // interface impl needs the slice-narrowing type resolution.
         val isExternIfaceHere = match implIfaceExternDottedFqn(decl.iface, externTypes) {
