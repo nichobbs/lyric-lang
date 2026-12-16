@@ -1785,6 +1785,7 @@ Compile-time errors raised by the self-hosted JVM backend while it lowers a pack
 | `J013` | `impl <ExternInterface>`: the interface has several abstract overloads of the member's name and arity and the member's own descriptor matches none of them, so there is no slot to bridge to. Spell the parameter and return types of one overload exactly. |
 | `J014` | `impl <ExternInterface>`: a member has an `out` or `inout` parameter (array or scalar). A host method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result. |
 | `J015` | `impl <ExternInterface>`: a member takes or returns a `short[]`. Lyric has no `Short` element to read or build it with; declare the interface's own types and convert in an ordinary function. |
+| `J016` | A `LYRIC_FFI_JARS` entry names a path that does not exist, is not a file, or is not a readable jar. The error names the path; it is reported when the list is read, before any lowering. |
 
 ### Native codegen / build diagnostics (N-series)
 
