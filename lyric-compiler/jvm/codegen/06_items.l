@@ -4412,6 +4412,18 @@ pub func collectFileSigsSeeded(
                 registerStaticWireSig(into, decl.name, wireClass, bname, newList(), rt)
               }
             }
+            // An exposed `@provided` member or `bind` has an accessor too (`lowerWire`, D1447).
+            case WMProvided(pname, pty, _) -> {
+              if wireExposes(decl, pname) {
+                registerStaticWireSig(into, decl.name, wireClass, pname, newList(), typeExprToJvm(pty, owner))
+              }
+            }
+            case WMBind(iface, _, _) -> {
+              val bindName = match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
+              if wireExposes(decl, bindName) {
+                registerStaticWireSig(into, decl.name, wireClass, bindName, newList(), typeExprToJvm(iface, owner))
+              }
+            }
             case _ -> ()
           }
           mi = mi + 1

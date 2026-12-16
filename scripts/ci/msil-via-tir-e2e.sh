@@ -196,6 +196,8 @@ check_fixture tochar "7 of 7" 'A\nB\nC\nD\n55295\nE\n233\nexit 134\n'
 check_fixture impl_bare_call "7 of 7" 'abab\n54\n101\nexit 0\n'
 # `UInt` and `ULong`: literals past the sign bit, the unsigned orderings and division, the checked `+`, `-` and `*`; the last call carries (docs/70 phase 4c part 10).
 check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3000000000\n18000000000000000000\na=3000000000\nexit 134\n'
+# Instances of a generic async generator: the MoveNext of the AST copy is lowered from the instance (D1452).
+check_fixture genericgen "3 of 3" '14\n105\nexit 0\n'
 # An `Int` or `Long` narrowed to a host `SByte`, `Int16`, `UInt16`, `UInt32` or `UInt64` argument, with the range check (D1451); the last call is out of range.
 check_fixture narrowhost "1 of 1" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nexit 134\n'
 # The unsigned chain `Byte < UInt < ULong`: zero-extending widenings, `toULong`, `toInt`, `Byte.toUInt` and logical shifts (docs/70 phase 4c part 10).
@@ -249,7 +251,7 @@ grep -q '^  wires lowered from TIR: 1' "$work/wire.tir.census.txt" || {
   exit 1
 }
 # A `bootstrap` built from the TIR (D1445): a forward read, an unannotated `val`, a `bind`, a `match` initialiser, two exposed bindings.
-check_spec_only wire2 "3 of 3" 'hello ann x1 none none\nhello bob x5 some some\nexit 0\n'
+check_spec_only wire2 "3 of 3" 'hello ann x1 none none 0 hello ann x1\nhello bob x5 some some 4 hello bob x5\nexit 0\n'
 grep -q '^  wires lowered from TIR: 1' "$work/wire2.tir.census.txt" || {
   echo "::error::wire2: the wire's bootstrap was not lowered from TIR"
   exit 1
@@ -604,6 +606,11 @@ check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
 check_fixture async_for_enumerators "7 of 7" '10\n60\n3\ngot 1\ngot 2\ngen finally\nafter loop\nexit 0\n'
 # A captured `var` passed to an erased `inout Self` parameter: the cell holds an `object` and its address is the argument (docs/70 phase 4c part 25).
 check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
+
+# The singles of the strict census (docs/70 phase 4c part 27, D1453): a `Never` operand of an interpolation and of a tuple, `spawn` of an operand that
+# is not a call, a record pattern of a generic record of the build, an `inout Self` record field reached another way, an `inout` parameter a lambda
+# captures.
+check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\nexit 0\n'
 
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
 check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
