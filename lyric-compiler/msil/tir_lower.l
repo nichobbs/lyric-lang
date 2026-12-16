@@ -253,9 +253,8 @@ pub record TirLowerEnv {
   /// result, local or field declared with it (docs/66, D1105): a `valuetype` for a struct or enum, a class reference
   /// otherwise; `None` for a name no `extern type` of the build declares.
   hostTy: (String) -> Option[MsilType] = { n: String -> None }
-  /// The closed `GENERICINST VALUETYPE` of a host generic struct (`ValueTuple`2`, `KeyValuePair`2`) over the MSIL types of its arguments,
-  /// its value-type-ness read from the host's metadata (D1465); `None` for a generic class, which the AST lowering erases to `object`.
-  hostGenericTy: (String, List[MsilType]) -> Option[MsilType] = { n: String, a: List[MsilType] -> None }
+  /// The `box` token of a closed host struct (`MValueTypeGenericInst`, its TypeSpec), for a host call result a generic struct holds as `object` (D1465).
+  valueTypeToken: (MsilType) -> Int = { t: MsilType -> 0 }
   /// The plan of a host call (static, instance, constructor or property read) the code generator resolves from the host's
   /// metadata with the AST lowering's own resolution (D1134); `None` when it resolves nothing or needs more than the plan can
   /// express (a generic method, a value-type receiver, a `Char` result, a default that needs a scratch local).
@@ -1419,20 +1418,14 @@ func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
 }
 
 /// The MSIL type of `t`: a scalar (`Unit` and `Never` are `MVoid`), or a non-generic record, union or enum.
-/// The closed value type of a host generic struct over the MSIL types of its type arguments (D1465): `ValueTuple<int, int>` is a local, a
-/// parameter and a result of its own struct, not `object`.  `None` for a generic class and when an argument has no MSIL type.
-func hostGenericValueTy(env: in TirLowerEnv, host: in HostTypeRef): Option[MsilType] {
-  if host.args.count == 0 {
-    return None
+/// A generic host type of type arguments, a class or a struct, as the AST lowering holds a value of it: `object`, its type arguments erased
+/// (D1166, D1465).  A host call that returns the struct boxes it (`lowerHostCall`).
+func hostGenericErased(env: in TirLowerEnv, host: in HostTypeRef): Option[MsilType] {
+  match env.hostTy(host.name) {
+    case Some(MClassRef(_, _)) -> Some(value = MObject)
+    case Some(MValueTypeRef(_, _)) -> Some(value = MObject)
+    case _ -> None
   }
-  val args: List[MsilType] = newList()
-  for a in host.args {
-    match msilTyOf(env, a) {
-      case Some(t) -> args.add(t)
-      case None -> return None
-    }
-  }
-  env.hostGenericTy(host.name, args)
 }
 
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
@@ -1554,22 +1547,21 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           env.hostTy(host.name)
         } else if (host.name == valueTaskName() or host.name == "System.Threading.Tasks.ValueTask") and host.args.count == 1 {
           // `ValueTask<T>` of a host class is the closed value type the AST lowering gives its result (`valueTaskTypeOfFqnMsil`, D1353).
-          match host.args[0] {
+          val ofClass = match host.args[0] {
             case TExtern(a) -> if a.args.count == 0 { env.hostTy(valueTaskName() + "[" + a.name + "]") } else { None }
             case _ -> None
+          }
+          // Over any other argument it is `object`, the type its type arguments erased as the AST lowering holds it (D1465).
+          match ofClass {
+            case Some(vt) -> Some(value = vt)
+            case None -> hostGenericErased(env, host)
           }
         } else {
           // A generic host class (`ConcurrentDictionary`2` over its arguments) is `object` where the AST lowering holds a value
           // of it, its type arguments erased (D1166); a host struct keeps its own type and has none here.
           // The counterpart guard is `externHasTypedCollectionMsil` (codegen.l): an instance whose signature is a `List` or
           // `Dictionary` host type, which the AST erases differently, is refused.
-          match hostGenericValueTy(env, host) {
-            case Some(vt) -> Some(value = vt)
-            case None -> match env.hostTy(host.name) {
-              case Some(MClassRef(_, _)) -> Some(value = MObject)
-              case _ -> None
-            }
-          }
+          hostGenericErased(env, host)
         }
       }
     }
@@ -1967,12 +1959,31 @@ func setElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         case Some(MByte) -> Some(value = MByte)
         case Some(MString) -> Some(value = MObject)
         case Some(MClass(_)) -> Some(value = MObject)
+        // A tuple is an `object` in the set's storage, as a class is (D1466).
+        case Some(MTuple(_)) -> Some(value = MObject)
         case _ -> None
       }
     } else {
       None
     }
     case _ -> None
+  }
+}
+
+/// The key and value types a map is held with, from the MSIL types of its key and value: a map with a tuple in either position is the AST lowering's
+/// `Dictionary<object, object>` (`MMapOf(O, O)` in its signatures), every element boxed, so a function of either lowering reads the other's maps
+/// (D1466).  The one place that mapping lives: every map operation takes its element types from `mapTys`.
+func mapElemTys(k: in MsilType, v: in MsilType): List[MsilType] {
+  val isTuple = match k { case MTuple(_) -> true; case _ -> match v { case MTuple(_) -> true; case _ -> false } }
+  if isTuple { [MObject, MObject] } else { [k, v] }
+}
+
+/// Whether the map `slot` of a signature the AST lowering registered (`MMapOf(O, O)`) and the map `got` the typed-IR lowering holds
+/// (`MConcreteMap(O, O)`) are the same `Dictionary<object, object>` (D1466).
+func erasedMapAgrees(slot: in MsilType, got: in MsilType): Bool {
+  match (slot, got) {
+    case (MMapOf(MObject, MObject), MConcreteMap(MObject, MObject)) -> true
+    case _ -> false
   }
 }
 
@@ -1986,10 +1997,10 @@ func mapTys(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
           case Some(MVoid) -> None
           case Some(k) -> match msilTyOf(env, host.args[1]) {
             case Some(MVoid) -> match unitSlotTy(host.args[1]) {
-              case Some(v) -> Some(value = [k, v])
+              case Some(v) -> Some(value = mapElemTys(k, v))
               case None -> None
             }
-            case Some(v) -> Some(value = [k, v])
+            case Some(v) -> Some(value = mapElemTys(k, v))
             case None -> None
           }
           case None -> None
@@ -3482,6 +3493,13 @@ func lowerHostValueToString(c: in LCtx, v: in TExpr): Unit {
       fail(c, "toString of " + renderTy(v.ty))
       return
     }
+  }
+  // A generic host struct is held boxed as `object` (D1465): its own `ToString`.
+  val isGenericHost = match v.ty { case TExtern(h) -> h.args.count > 0; case _ -> false }
+  if t == MObject and isGenericHost {
+    lowerExpr(c, v)
+    emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
+    return
   }
   val isDateTime = match t { case MValueTypeRef(_, fqn) -> fqn == "System.DateTime"; case _ -> false }
   val isValue = match t { case MValueTypeRef(_, _) -> true; case _ -> false }
@@ -4982,7 +5000,10 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
               lowerCallArg(c, v, ai)
               if ai >= skip {
                 match msilTyOf(c.env, v.ty) {
-                  case Some(mt) -> if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt) or sameClosedGeneric(cl.params[ai - skip], mt)) {
+                  case Some(mt) -> if isHostStructOverObject(cl.params[ai - skip], mt) {
+                    // A parameter the callee takes as the closed host struct, held here as `object` (D1465).
+                    emit(c, MUnboxAny(typeToken = c.env.valueTypeToken(cl.params[ai - skip])))
+                  } else if not (slotTyAgrees(c.env, cl.params[ai - skip], mt) or erasedParamTakes(cl.params[ai - skip], mt) or sameClosedGeneric(cl.params[ai - skip], mt)) {
                     fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(cl.params[ai - skip]))
                   }
                   case None -> fail(c, "an argument of type " + showTy(c, v.ty))
@@ -5000,9 +5021,12 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   // A callee the AST lowering registered as returning `object` (a generic result it erases) has its result narrowed to the closed
   // reference type the TIR gives the call, as the AST lowering's `castObjectToMsil` does (D1258).
   var narrow: Option[MsilType] = None
+  var boxStruct = false
   if checkResult {
     match msilTyOf(c.env, e.ty) {
-      case Some(rt) -> if not slotTyAgrees(c.env, cl.ret, rt) {
+      case Some(rt) -> if isHostStructOverObject(cl.ret, rt) {
+        boxStruct = true
+      } else if not slotTyAgrees(c.env, cl.ret, rt) {
         if cl.ret == MObject and narrowableErasedResult(rt) {
           narrow = Some(value = rt)
         } else {
@@ -5020,6 +5044,9 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   match narrow {
     case Some(rt) -> emitUnboxFromErased(c, rt)
     case None -> ()
+  }
+  if boxStruct {
+    emit(c, MBox(typeToken = c.env.valueTypeToken(cl.ret)))
   }
   for pin in pins {
     val skip = freshLabel(c)
@@ -5850,10 +5877,22 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     fail(c, "a host call whose plan covers a different number of arguments")
     return
   }
+  // A generic struct the host returns (`ValueTuple<int, int>` from `ValueTuple.Create`) is held as `object`, its type arguments erased as the AST
+  // lowering holds it: the result is boxed (D1465).
+  var boxResult = false
   match msilTyOf(c.env, e.ty) {
     // A reference the host returns where the AST lowering's signature says `object` (a `Task[T]`, whose MSIL type is erased) is the same
     // reference: no conversion is needed to widen it.
-    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) and not isInt16ForInt(rt, plan.ret) and not (rt == MByte and plan.ret == MInt) {
+    case Some(MObject) -> match plan.ret {
+      case MValueTypeGenericInst(_, _, _) -> {
+        boxResult = true
+      }
+      case _ -> if not isHostReference(plan.ret) and not isObjectTy(plan.ret) {
+        fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(MObject))
+        return
+      }
+    }
+    case Some(rt) -> if rt != plan.ret and not (rt == MObject and isHostReference(plan.ret)) and not (isObjectTy(rt) and isObjectTy(plan.ret)) and not isInt16ForInt(rt, plan.ret) and not (rt == MByte and plan.ret == MInt) and not (kind == 7 and rt == MChar and plan.ret == MInt) {
       fail(c, "a host call whose result type " + msilTypeKey(plan.ret) + " is not " + msilTypeKey(rt))
       return
     }
@@ -5886,11 +5925,39 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     }
     ai = ai + 1
   }
+  val scratchSlots: List[Int] = newList()
+  for st in plan.scratchTys {
+    scratchSlots.add(newLocal(c, st))
+  }
   for ins in plan.tail {
-    emit(c, ins)
+    emit(c, withScratchSlots(ins, scratchSlots))
   }
   if plan.charGuardCtor != 0 {
     emitSurrogateGuard(c, plan.charGuardCtor, plan.charGuardMsg)
+  }
+  if boxResult {
+    emit(c, MBox(typeToken = c.env.valueTypeToken(plan.ret)))
+  }
+}
+
+/// The instruction `ins` of a host call plan's tail with a scratch slot of the plan (`hostScratchSlotBase() + i`) named by the local the lowering
+/// allocated for it (`scratchSlots[i]`).
+func withScratchSlots(ins: in MInsn, scratchSlots: in List[Int]): MInsn {
+  val base = hostScratchSlotBase()
+  match ins {
+    case MLdloca(slot) -> if slot >= base { MLdloca(slot = scratchSlots[slot - base]) } else { ins }
+    case MLdloc(slot) -> if slot >= base { MLdloc(slot = scratchSlots[slot - base]) } else { ins }
+    case MStloc(slot) -> if slot >= base { MStloc(slot = scratchSlots[slot - base]) } else { ins }
+    case _ -> ins
+  }
+}
+
+/// Whether a callee's slot `slot` is a closed host struct (`ValueTask<int>`) that the TIR lowering holds as `object` (`got`): the value is unboxed
+/// where it is passed and boxed where it is returned (D1465).
+func isHostStructOverObject(slot: in MsilType, got: in MsilType): Bool {
+  match slot {
+    case MValueTypeGenericInst(_, _, _) -> got == MObject
+    case _ -> false
   }
 }
 
@@ -9984,7 +10051,7 @@ func erasedParamTakes(param: in MsilType, got: in MsilType): Bool {
 }
 
 func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Bool {
-  if slot == got {
+  if slot == got or erasedMapAgrees(slot, got) {
     return true
   }
   match (slot, got) {
@@ -11901,7 +11968,13 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XField(recv, f) -> lowerField(c, e, recv, f)
     case XCopy(base, updates) -> lowerCopy(c, e, base, updates)
     case XArrayCopy(inner) -> lowerArrayCopy(c, inner)
-    case XZeroValue(ty) -> lowerZeroValue(c, ty)
+    case XZeroValue(ty) -> match ty {
+      case TArray(_, _) -> lowerZeroValue(c, ty)
+      // A host struct (`TimeSpan`) or any other type with a zero (D1442): its zero in a scratch local.
+      case _ -> if not emitZeroOfTy(c, ty) and c.failures.count == 0 {
+        fail(c, "the zero value of " + showTy(c, ty))
+      }
+    }
     case XLambda(ps, caps, body) -> lowerLambda(c, e, ps, caps, body)
     case _ -> fail(c, "expression " + exprKindName(e))
   }
@@ -12168,7 +12241,7 @@ func lowerTirFunctionBody(
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a result of type " + showTyEnv(env, fn.ret)))
   }
   // A reference result the AST lowering registers as `object` (a nullable `String` of an extern stub, a host `Task`) is the same reference.
-  if retTy != sig.ret and not (sig.ret == MObject and isHostReference(retTy)) {
+  if retTy != sig.ret and not (sig.ret == MObject and isHostReference(retTy)) and not erasedMapAgrees(sig.ret, retTy) {
     return Err(
       error = TirFallback(
         sym = fn.sym,
@@ -12253,7 +12326,7 @@ func lowerTirFunctionBody(
       c.slotTys.add(p.local.id.id, MByRef(inner = MObject))
       pi = pi + 1
       continue
-    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) {
+    } else if mt != sig.params[if isMethod { pi - 1 } else { pi }] and not (byref and MByRef(inner = mt) == sig.params[if isMethod { pi - 1 } else { pi }]) and not erasedMapAgrees(sig.params[if isMethod { pi - 1 } else { pi }], mt) {
       return Err(
         error = TirFallback(
           sym = fn.sym,
@@ -13059,7 +13132,7 @@ func lowerAsyncPass(
     // A generator's parameters are the first locals of its `MoveNext`, which the code generator reads from the class's own fields: the
     // erased one stays an `object` local and the body reads a narrowed copy made after the parameters (below).
     val erasedGenParam = isGen and aenv.paramTys[pi] == MObject and narrowableErasedResult(mt)
-    if mt != aenv.paramTys[pi] and not erasedField and not erasedGenParam {
+    if mt != aenv.paramTys[pi] and not erasedField and not erasedGenParam and not erasedMapAgrees(aenv.paramTys[pi], mt) {
       return Err(error = TirFallback(sym = fn.sym, reason = "a parameter type that differs from the AST lowering's"))
     }
     if erasedGenParam {
