@@ -12361,7 +12361,7 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
         }
         case _ -> ()
       }
-      fail(c, "an await of an operand that is not a call")
+      fail(c, "an await of an operand that is not a call: of type " + showTy(c, inner.ty))
       None
     }
   }
@@ -12477,11 +12477,35 @@ func lowerBlockingAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// a completed task, as the AST lowering does (D1090).
 func lowerSpawn(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   val te = match c.env.tasks { case Some(t) -> t; case None -> { fail(c, "a spawn"); return } }
-  val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+  // An operand that is not a call (`spawn if c { 1 } else { 2 }`) runs in place and its value is wrapped in a resolved task, as the AST
+  // lowering does (D1453); a call is awaited by `lowerAwaitOperand` and a local of a `Task[T]` type is the handle itself.
+  val notCall = match inner.kind { case XCall(_, _) -> false; case _ -> true }
+  val taskTy = if notCall and not isTaskHandleTy(inner.ty) {
+    match msilTyOf(c.env, inner.ty) {
+      case Some(t) -> {
+        lowerExpr(c, inner)
+        t
+      }
+      case None -> {
+        fail(c, "a spawn of an operand of type " + showTy(c, inner.ty))
+        return
+      }
+    }
+  } else {
+    match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+  }
   val handleTy = if te.isTask(taskTy) { taskTy } else { te.wrapResolved(c.insns, taskTy) }
   match msilTyOf(c.env, e.ty) {
     case Some(rt) -> if rt != handleTy { fail(c, "a spawn whose handle type is not the call's task") }
     case None -> fail(c, "a spawn of type " + showTy(c, e.ty))
+  }
+}
+
+/// Whether `t` is the built-in `Task[T]` handle type of a spawn.
+func isTaskHandleTy(t: in Ty): Bool {
+  match t {
+    case TNamed(sym, args) -> sym.id == -1 and args.count == 1
+    case _ -> false
   }
 }
 
