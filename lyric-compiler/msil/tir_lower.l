@@ -7761,7 +7761,13 @@ func recordEqCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
   for id in mapKeys(c.env.keys) {
     match mapGet(c.env.keys, id) {
       case Some(k) -> if k == ek {
-        return mapGet(c.env.callees, id)
+        match mapGet(c.env.callees, id) {
+          case Some(cl) -> return Some(value = cl)
+          case None -> match c.env.externOf(id) {
+            case ExCallee(cl) -> return Some(value = cl)
+            case _ -> return None
+          }
+        }
       }
       case None -> ()
     }
@@ -7822,7 +7828,7 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     case _ -> -1
   }
   if kind < 0 {
-    fail(c, "an equality of arrays of " + msilTypeKey(el))
+    fail(c, "an equality of arrays of " + msilTypeKey(el) + " (" + showTy(c, elTy) + ")")
     return false
   }
   val a = newLocal(c, MConcreteList(elemTy = el))
