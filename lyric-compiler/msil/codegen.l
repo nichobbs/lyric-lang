@@ -30216,10 +30216,17 @@ func closeDeclaringArgsMsil(
 
 // The delegate type arguments of a member of a generic host type whose own arguments the target names
 // (`List`1[System.Int32]`): each `!N` is the N-th declared argument, so `Predicate<!0>` is `Predicate<int>` (D1477).
-func closeWithDeclaredArgsMsil(cctx: in CodegenCtx, declaredFqns: in List[String], targs: in List[MsilType]): List[MsilType] {
+func closeWithDeclaredArgsMsil(
+  cctx: in CodegenCtx, declaredFqns: in List[String], targs: in List[MsilType]
+): List[MsilType] {
   val closedArgs: List[MsilType] = newList()
   for t in targs {
-    closedArgs.add(match t { case MTypeVar(k) -> if k < declaredFqns.count { argFqnToMsil(cctx, declaredFqns[k]) } else { t }; case _ -> t })
+    closedArgs.add(
+      match t {
+        case MTypeVar(k) -> if k < declaredFqns.count { argFqnToMsil(cctx, declaredFqns[k]) } else { t }
+        case _ -> t
+      }
+    )
   }
   closedArgs
 }
