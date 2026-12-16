@@ -7,7 +7,7 @@
 # `impl Web.Worker for ...`.  The library is built on its own and restored by
 # the application.
 #
-#   bash scripts/ci/reexported-iface-impl-e2e.sh [target...]   (default: dotnet jvm)
+#   bash scripts/ci/reexported-iface-impl-e2e.sh [target...]   (default: dotnet jvm; native is run by native-backend-self-tests.sh)
 # LYRIC_BIN overrides the binary (default: the AOT build for BUILD_CONFIG).
 # ---------------------------------------------------------------------------
 set -uo pipefail
@@ -87,7 +87,8 @@ EOF
 
 fail=0
 for t in "${targets[@]}"; do
-  if ! "$lyric_bin" build --manifest "$work/lib/lyric.toml" --target "$t" >"$work/lib.$t.log" 2>&1; then
+  # A native build is one whole program that compiles the dependency from source (a library alone has no `main` to link).
+  if [ "$t" != "native" ] && ! "$lyric_bin" build --manifest "$work/lib/lyric.toml" --target "$t" >"$work/lib.$t.log" 2>&1; then
     echo "FAIL: the library did not build on $t"; cat "$work/lib.$t.log"; fail=1; continue
   fi
   out="$("$lyric_bin" run --manifest "$work/app/lyric.toml" --target "$t" 2>&1)"
