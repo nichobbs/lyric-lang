@@ -1898,7 +1898,7 @@ func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     case TExtern(host) -> {
       if host.name == "System.Collections.Generic.List`1" and host.args.count == 1 {
         match msilTyOf(env, host.args[0]) {
-          case Some(MVoid) -> None
+          case Some(MVoid) -> unitSlotTy(host.args[0])
           case Some(el) -> Some(value = el)
           case None -> None
         }
@@ -1907,6 +1907,22 @@ func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case _ -> None
+  }
+}
+
+/// The storage type of a `Unit` element of a `List` or `Map` value: an `object` slot holding `null` (the AST lowering's `List<object>`, D1450); `None` for a
+/// `Never`, which has no value to store.
+func unitSlotTy(t: in Ty): Option[MsilType] {
+  match t {
+    case TPrim(TPUnit) -> Some(value = MObject)
+    case _ -> None
+  }
+}
+
+func isUnitTy(t: in Ty): Bool {
+  match t {
+    case TPrim(TPUnit) -> true
+    case _ -> false
   }
 }
 
@@ -1947,7 +1963,10 @@ func mapTys(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
         match msilTyOf(env, host.args[0]) {
           case Some(MVoid) -> None
           case Some(k) -> match msilTyOf(env, host.args[1]) {
-            case Some(MVoid) -> None
+            case Some(MVoid) -> match unitSlotTy(host.args[1]) {
+              case Some(v) -> Some(value = [k, v])
+              case None -> None
+            }
             case Some(v) -> Some(value = [k, v])
             case None -> None
           }
@@ -3557,6 +3576,14 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 
 /// Lowers `v` as an element of a `List` whose element type is `el`: its type must be the element type.
 func lowerElem(c: in LCtx, el: in MsilType, v: in TExpr, ahead: in Int): Unit {
+  // A `Unit` element runs for its effects and is stored as `null` (D1456).
+  if isUnitTy(v.ty) and el == MObject {
+    lowerExprAhead(c, v, ahead)
+    if not isDead(c) {
+      emit(c, MLdNull)
+    }
+    return
+  }
   match msilTyOf(c.env, v.ty) {
     case Some(t) -> if t != el { fail(c, "a list element whose type is not the list's"); return }
     case None -> {
@@ -11174,8 +11201,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
       }
+      val unitRead = isUnitTy(e.ty) and el == MObject
       match msilTyOf(c.env, e.ty) {
-        case Some(t) -> if t != el { fail(c, "a list element read whose type is not the list's"); return }
+        case Some(t) -> if t != el and not unitRead { fail(c, "a list element read whose type is not the list's"); return }
         case None -> {
           fail(c, "a list element read of type " + showTy(c, e.ty))
           return
@@ -11184,6 +11212,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       lowerExpr(c, recv)
       lowerExprAhead(c, idx, 1)
       emit(c, MListOp(op = LoGetItem, elemTy = el))
+      if unitRead {
+        emit(c, MPop)
+      }
     }
     case IkMap -> {
       val kv = match mapTys(c.env, recv.ty) {
@@ -11193,8 +11224,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
       }
+      val unitMapRead = isUnitTy(e.ty) and kv[1] == MObject
       match msilTyOf(c.env, e.ty) {
-        case Some(t) -> if t != kv[1] { fail(c, "a map element read whose type is not the map's"); return }
+        case Some(t) -> if t != kv[1] and not unitMapRead { fail(c, "a map element read whose type is not the map's"); return }
         case None -> {
           fail(c, "a map element read of type " + showTy(c, e.ty))
           return
@@ -11203,6 +11235,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       lowerExpr(c, recv)
       lowerElem(c, kv[0], idx, 1)
       emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
+      if unitMapRead {
+        emit(c, MPop)
+      }
     }
     case IkString -> {
       if c.env.tokens.stringGetChars == 0 or c.env.tokens.indexOorCtor == 0 {
