@@ -81,10 +81,21 @@ run_tests() {
   done
 }
 run_tests "library packages first"
+# A manifest that lists a package before the package it imports builds the same (#10025): the packages are checked in
+# dependency order, and the results stay in the manifest's order.
+cp "$work/lyric.toml" "$work/lyric.toml.listed"
+misorder_manifest() {
+  sed -i '/^"OrderBase" = "base\/base.l"$/d' "$work/lyric.toml"
+  sed -i 's|^"OrderTop" = "top/top.l"$|"OrderTop" = "top/top.l"\n"OrderBase" = "base/base.l"|' "$work/lyric.toml"
+  grep -n '^"Order' "$work/lyric.toml"
+}
+restore_manifest() { cp "$work/lyric.toml.listed" "$work/lyric.toml"; }
+misorder_manifest
+run_tests "the manifest lists a package before its dependency"
+restore_manifest
 # A library package that declares `main` must not take over the entry point (#2885): the entry's
-# synthesised runner `main` stays first, so the tests still run.  That shape keeps the entry's package
-# first, so a call there that leaves out another package's default is still counted (#10025); this
-# case leaves none out.
+# synthesised runner `main` stays first, and a call that leaves out another package's default still takes the default its
+# interface carries, because each front end checks a package after the packages it imports (#10025).
 cat >> "$work/base/base.l" <<'LYR'
 pub func main(): Int { 7 }
 LYR
@@ -94,11 +105,16 @@ package OrderTop
 import Std.Core
 import Std.Testing
 import OrderBase
-test "the entry's runner stays the entry point" {
-  assertTrue(retriesOf(Cfg(name = "a", tags = [], limit = None, retries = 3)) == 3, "retries")
+test "the entry's runner stays the entry point and the defaults are carried" {
+  val c = Cfg(name = "a")
+  assertTrue(retriesOf(c) == 3, "the literal field default")
+  assertTrue(total() == 4, "the parameter default")
 }
 LYR
 run_tests "a library package declares main" skip-native
+misorder_manifest
+run_tests "a library package declares main and the manifest lists a package before its dependency" skip-native
+restore_manifest
 # A doc comment that shows `func main()` is not a `main`: the library stays before the tests, so a protected
 # type whose fields default to a call (`newMap()`) and a record with such a field, declared by a library
 # package, are constructed in a separate test package with the defaults their interface carries (#10032).

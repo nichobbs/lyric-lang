@@ -1701,9 +1701,17 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     dti = dti + 1
   }
 
+  // The packages are checked each after the packages it imports, so a call that leaves out an argument a dependency declares reads the
+  // default that package's interface carries (D482, #10025); the results below are indexed by the manifest's order again afterwards,
+  // since entry-point selection is positional (#2885).
+  val parsedFiles: List[SourceFile] = newList()
+  for pf in parsedPkgs {
+    parsedFiles.add(pf.file)
+  }
+  val checkOrder = pipeDependencyOrder(parsedFiles)
   var ti = 0
   while ti < parsedPkgs.count {
-    val pp: ParsedUserPkg = parsedPkgs[ti]
+    val pp: ParsedUserPkg = parsedPkgs[checkOrder[ti]]
 
     // Middle end through mono (`Lyric.Pipeline` owns the order); the
     // weave runs in Phase 3 below, after aspect templates are collected
@@ -1792,6 +1800,16 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
 
     ti = ti + 1
   }
+  restoreManifestOrder(perPkgFiles, checkOrder)
+  restoreManifestOrder(perPkgCallArities, checkOrder)
+  restoreManifestOrder(perPkgCalleeSites, checkOrder)
+  restoreManifestOrder(perPkgRecvClasses, checkOrder)
+  restoreManifestOrder(perPkgTypeArgCallees, checkOrder)
+  restoreManifestOrder(perPkgChecked, checkOrder)
+  restoreManifestOrder(perPkgIface, checkOrder)
+  restoreManifestOrder(perPkgTir, checkOrder)
+  restoreManifestOrder(perPkgRange, checkOrder)
+  restoreManifestOrder(perPkgNames, checkOrder)
 
   // Phase 3: weave + lambda-lift + token pre-scan for every package against
   // ONE shared cctx — the persistent `nextMethodDefRow` / `nextFieldDefRow`
@@ -3337,6 +3355,29 @@ pub func collectStdlibInferenceOnlyGenericFuncs(pkgs: in List[StdlibPkg]): List[
     pi = pi + 1
   }
   genFuncs
+}
+
+/// `items`, built in the order `checkOrder` visited the packages (`checkOrder[k]` is the manifest index of the k-th package visited), put back
+/// in the manifest's order in place.
+func restoreManifestOrder[T](items: in List[T], checkOrder: in List[Int]): Unit {
+  val visited: List[T] = newList()
+  for it in items {
+    visited.add(it)
+  }
+  items.clear()
+  var i = 0
+  while i < checkOrder.count {
+    var k = 0
+    var found = 0
+    while k < checkOrder.count {
+      if checkOrder[k] == i {
+        found = k
+      }
+      k = k + 1
+    }
+    items.add(visited[found])
+    i = i + 1
+  }
 }
 
 // Collect every generic `pub func` with a block body from all parsed in-bundle
