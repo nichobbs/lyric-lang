@@ -38730,7 +38730,7 @@ func registerValueProtectedClassesMsil(
   val classesOf: Map[String, List[String]] = newMap()
   for en in unit.pkg.symbols {
     match en.kind {
-      case TSkType -> if en.typeParamCount > 0 and en.fields.count > 0 {
+      case TSkType -> {
         match mapGet(unit.names, en.sym.id) {
           case Some(key) -> match TirLower.tirTypeKey(key) {
             case Some(tn) -> if tn.pkg == pkgName {
@@ -38740,19 +38740,30 @@ func registerValueProtectedClassesMsil(
                 if pk.startsWith(base + "__V") and isLengthSuffixMsil(pk.substring(base.length, pk.length - base.length)) {
                   val fields: List[TirLower.TirField] = newList()
                   var complete = cctx.recordCtorTokens.containsKey(pk)
-                  for f in en.fields {
-                    val fk = pk + "/" + f.name
-                    match mapGet(cctx.fieldTokens, fk) {
-                      case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
-                        case Some(mt) -> fields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
-                        case None -> {
-                          complete = false
+                  // The fields in declaration order, as the AST lowering registered them by position.
+                  var fpos = 0
+                  while cctx.fieldDeclaredNames.containsKey(pk + "/field" + toString(fpos)) {
+                    val fname = mapGet(cctx.fieldDeclaredNames, pk + "/field" + toString(fpos))
+                    match fname {
+                      case Some(fnm) -> {
+                        val fk = pk + "/" + fnm
+                        match mapGet(cctx.fieldTokens, fk) {
+                          case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                            case Some(mt) -> fields.add(TirLower.TirField(name = fnm, token = tok, ty = mt))
+                            case None -> {
+                              complete = false
+                            }
+                          }
+                          case None -> {
+                            complete = false
+                          }
                         }
                       }
                       case None -> {
                         complete = false
                       }
                     }
+                    fpos = fpos + 1
                   }
                   if complete {
                     match mapGet(cctx.recordCtorTokens, pk) {
