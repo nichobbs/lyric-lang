@@ -23,7 +23,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Walk
-import Lyric.Tir.Build.{hostArrayName}
+import Lyric.Tir.Build.{hostArrayName, recordEqFnKey}
 import Msil.Lowering
 
 /// Why a function stayed on the AST path.
@@ -210,6 +210,19 @@ pub record TirLowerEnv {
   /// The declared field types of the unit's records by symbol id, in declaration order: what tells an `array[N, T]` field from a `List[T]`
   /// one, which share a representation.
   recordFieldTys: Map[Int, List[Ty]] = newMap()
+  /// The value-generic protected types of the unit (`Ring[N: Nat]`, D169) by symbol id, to the class name the declaration is specialised
+  /// from: each length is its own class, `<class>__V<n>` (`Ring__V3`), as on the AST path.
+  valueClasses: Map[Int, String] = newMap()
+  /// The layout of each per-length class of such a type by class name (`Pkg.Ring__V3`).
+  valueClassRecs: Map[String, TirRecord] = newMap()
+  /// The generic per-length classes (`Slots[T, N: Nat]` at length 2 is the generic class `Slots__V2` over `T`) by class name, and their members by
+  /// `<class>#<method symbol id>`.
+  valueGenericRecs: Map[String, TirGenericRecord] = newMap()
+  valueGenericMethods: Map[String, TirGenericMethod] = newMap()
+  /// The members of those types by method symbol id, to the class name of the declaration they belong to.
+  valueMembers: Map[Int, String] = newMap()
+  /// The members of each per-length class as the code generator registered them, by `<class>/<name>` (`Pkg.Ring__V3/push`).
+  valueCallees: Map[String, TirCallee] = newMap()
   /// The unit's non-generic unions (symbol id to class) and their cases (case symbol id to case).
   unions: Map[Int, String] = newMap()
   cases: Map[Int, TirCase] = newMap()
@@ -1415,6 +1428,59 @@ func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
   }
 }
 
+/// A value-generic protected type applied to lengths and, beside them, to type arguments (`Slots[String, 2]`): the per-length class and those
+/// type arguments in order.
+record ValueInst {
+  cls: String
+  rest: List[Ty]
+}
+
+/// The per-length class (`Ring[3]` is `Pkg.Ring__V3`, as on the AST path) a type names and its type arguments, when the code generator
+/// registered the class; `None` for any other type, for an argument that is a parameter of an enclosing declaration, and for a length it has no
+/// class for.
+func valueInstOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[ValueInst] {
+  match mapGet(env.valueClasses, sym.id) {
+    case Some(base) -> {
+      var name = base
+      var lengths = 0
+      val rest: List[Ty] = newList()
+      for a in args {
+        match a {
+          case TLen(n) -> {
+            name = name + "__V" + toString(n)
+            lengths = lengths + 1
+          }
+          case TParam(_, _) -> return None
+          case _ -> rest.add(a)
+        }
+      }
+      if lengths == 0 {
+        return None
+      }
+      if rest.count == 0 and env.valueClassRecs.containsKey(name) {
+        return Some(value = ValueInst(cls = name, rest = rest))
+      }
+      match mapGet(env.valueGenericRecs, name) {
+        case Some(g) -> if g.arity == rest.count {
+          Some(value = ValueInst(cls = name, rest = rest))
+        } else {
+          None
+        }
+        case None -> None
+      }
+    }
+    case None -> None
+  }
+}
+
+/// The class of a value-generic protected type applied to lengths alone (`Ring[3]`).
+func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[String] {
+  match valueInstOf(env, sym, args) {
+    case Some(vi) -> if vi.rest.count == 0 { Some(value = vi.cls) } else { None }
+    case None -> None
+  }
+}
+
 /// The MSIL type of `t`: a scalar (`Unit` and `Never` are `MVoid`), or a non-generic record, union or enum.
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
@@ -1435,6 +1501,27 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case Some(el) -> return Some(value = MConcreteList(elemTy = MConcreteList(elemTy = el)))
           case None -> return None
         }
+      }
+      match valueInstOf(env, sym, args) {
+        case Some(vi) -> {
+          if vi.rest.count == 0 {
+            return Some(value = MClass(className = vi.cls))
+          }
+          match mapGet(env.valueGenericRecs, vi.cls) {
+            case Some(g) -> {
+              val targs: List[MsilType] = newList()
+              for a in vi.rest {
+                match msilTyOf(env, a) {
+                  case Some(t) -> targs.add(t)
+                  case None -> return None
+                }
+              }
+              return Some(value = MGenericInstByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs))
+            }
+            case None -> ()
+          }
+        }
+        case None -> ()
       }
       // A value-generic type's instance (`Ints[3]`, `FixedVec[String, 2]`, D169) is the CLR type of the declaration with its length
       // arguments erased (D173): one class for every length.
@@ -5276,6 +5363,58 @@ func isImplicitBlockingAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
   }
 }
 
+/// The member of a per-length class of a value-generic protected type that a call names (`push` of `Ring[3]` is `Ring__V3`'s), from the type
+/// of its receiver.
+func perLengthCalleeOf(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[ValueInst] {
+  if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
+    return None
+  }
+  val recvTy = match args[0] {
+    case TArgIn(v) -> v.ty
+    case TArgInout(p) -> p.ty
+    case TArgOut(p) -> p.ty
+  }
+  match recvTy {
+    case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
+    case _ -> None
+  }
+}
+
+/// The call of a member of a generic per-length class (`Slots[String, 2].put`): through the closed instantiation of the receiver's class.
+func lowerPerLengthGenericCall(c: in LCtx, e: in TExpr, sym: in SymbolId, args: in List[TArg]): Bool {
+  match perLengthCalleeOf(c, sym, args) {
+    case Some(vi) -> if vi.rest.count > 0 {
+      match mapGet(c.env.valueGenericMethods, vi.cls + "#" + toString(sym.id)) {
+        case Some(gm) -> {
+          lowerGenericMethodCall(c, e, gm, vi.rest, args)
+          return true
+        }
+        case None -> ()
+      }
+    }
+    case None -> ()
+  }
+  false
+}
+
+func perLengthCallee(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[TirCallee] {
+  if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
+    return None
+  }
+  val recvTy = match args[0] {
+    case TArgIn(v) -> v.ty
+    case TArgInout(p) -> p.ty
+    case TArgOut(p) -> p.ty
+  }
+  match recvTy {
+    case TNamed(ts, targs) -> match valueClassOf(c.env, ts, targs) {
+      case Some(cn) -> mapGet(c.env.valueCallees, cn + "#" + toString(sym.id))
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -5348,6 +5487,19 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         }
       }
       if typeArgs.count > 0 {
+        // A member of a per-length class of a value-generic protected type: the lengths are the class, not type arguments of the call.
+        match perLengthCallee(c, sym, args) {
+          case Some(cl) -> {
+            lowerKnownCall(c, e, cl, args)
+            return
+          }
+          case None -> ()
+        }
+        if lowerPerLengthGenericCall(c, e, sym, args) {
+          return
+        }
+      }
+      if typeArgs.count > 0 {
         // A method of an `impl` with type parameters of its own is an instance method whose parameters the slot erases (D1426).
         match mapGet(c.env.callees, sym.id) {
           case Some(cl) -> if cl.isInstance { lowerErasedGenericCall(c, e, cl, args); return }
@@ -5364,9 +5516,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case None -> ()
       }
       val neverReturns = isNever(e.ty)
-      val known = match mapGet(c.env.callees, sym.id) {
+      val known = match perLengthCallee(c, sym, args) {
         case Some(cl) -> Some(value = cl)
-        case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+        case None -> match mapGet(c.env.callees, sym.id) {
+          case Some(cl) -> Some(value = cl)
+          case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+        }
       }
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
@@ -7634,6 +7789,112 @@ func isGenericUnionTy(c: in LCtx, t: in Ty): Bool {
   }
 }
 
+/// The structural equality function of the record `sym` (`Pkg::__lyric_eq_R(R,R)`, `Lyric.Tir.Build.buildRecordEqFn`), as the code generator
+/// registered it; `None` for a record without one (compared by identity) and for one declared in another package.
+func recordEqCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+  val rk = match c.env.keyOf(sym.id) { case Some(k) -> k; case None -> return None }
+  val ek = match recordEqFnKey(rk) { case Some(k) -> k; case None -> return None }
+  // An equality function is an instance the typed IR added to the unit (D1448): its callee is known by the symbol the instance was given,
+  // and the key table answers for it.
+  for id in mapKeys(c.env.callees) {
+    match c.env.keyOf(id) {
+      case Some(k) -> if k == ek {
+        return mapGet(c.env.callees, id)
+      }
+      case None -> ()
+    }
+  }
+  None
+}
+
+/// The two `Option[T]` on the stack replaced by whether they are equal: both `None`, or both `Some` of equal payloads, which compare as an element
+/// of an array does (a payload that holds a list or an array is compared by its elements, which the `Equals` override of the case classes does not do).
+func emitOptionEqOnStack(c: in LCtx, ty: in Ty): Bool {
+  val ol = match optionOf(c, ty) {
+    case Some(o) -> o
+    case None -> {
+      fail(c, "an equality of " + showTy(c, ty))
+      return false
+    }
+  }
+  val pty = match ty {
+    case TNamed(_, a) -> if a.count == 1 { a[0] } else { fail(c, "an equality of " + showTy(c, ty)); return false }
+    case _ -> {
+      fail(c, "an equality of " + showTy(c, ty))
+      return false
+    }
+  }
+  val x = newLocal(c, ol.ty)
+  val y = newLocal(c, ol.ty)
+  val xs = newLocal(c, MBool)
+  val ys = newLocal(c, MBool)
+  val cls = genericClassName(ol.some, ol.ty)
+  val falseL = freshLabel(c)
+  val trueL = freshLabel(c)
+  val endL = freshLabel(c)
+  emit(c, MStloc(slot = y))
+  emit(c, MStloc(slot = x))
+  emit(c, MLdloc(slot = x))
+  emit(c, MIsinstGeneric(className = cls, typeArgs = ol.targs))
+  emit(c, MLdNull)
+  emit(c, MCeq)
+  emit(c, MLdcI4(v = 1))
+  emit(c, MXor)
+  emit(c, MStloc(slot = xs))
+  emit(c, MLdloc(slot = y))
+  emit(c, MIsinstGeneric(className = cls, typeArgs = ol.targs))
+  emit(c, MLdNull)
+  emit(c, MCeq)
+  emit(c, MLdcI4(v = 1))
+  emit(c, MXor)
+  emit(c, MStloc(slot = ys))
+  emit(c, MLdloc(slot = xs))
+  emit(c, MLdloc(slot = ys))
+  emit(c, MCeq)
+  emit(c, MBrFalse(label = falseL))
+  emit(c, MLdloc(slot = xs))
+  emit(c, MBrFalse(label = trueL))
+  var k = 0
+  while k < 2 {
+    emit(c, MLdloc(slot = if k == 0 { x } else { y }))
+    emit(c, MCastclassGeneric(className = cls, typeArgs = ol.targs))
+    emit(
+      c,
+      MLdfldGeneric(
+        baseClassName = cls,
+        typeArgs = ol.targs,
+        fieldName = ol.some.fieldNames[0],
+        fieldMsilType = ol.some.ctorParams[0]
+      )
+    )
+    k = k + 1
+  }
+  match pty {
+    case TArray(_, _) -> if not emitArrayEqOnStack(c, pty) {
+      return false
+    }
+    case TPrim(TPInt) -> emit(c, MCeq)
+    case TPrim(TPLong) -> emit(c, MCeq)
+    case TPrim(TPBool) -> emit(c, MCeq)
+    case TPrim(TPChar) -> emit(c, MCeq)
+    case TPrim(TPByte) -> emit(c, MCeq)
+    case TPrim(TPString) -> emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    case _ -> {
+      fail(c, "an equality of an option of " + showTy(c, pty))
+      return false
+    }
+  }
+  emit(c, MBr(label = endL))
+  emit(c, MLabel(id = trueL))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MBr(label = endL))
+  emit(c, MLabel(id = falseL))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MLabel(id = endL))
+  c.dead[0] = false
+  true
+}
+
 /// `a == b` (`negate` false) or `a != b` of two arrays of `N` elements.
 func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   lowerExpr(c, vals[0])
@@ -7675,17 +7936,25 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     case MClass(_) -> match elTy {
       case TNamed(sym, targs) -> if targs.count == 0 and isSome(unionClassOf(c.env, sym.id)) {
         1
+      } else if targs.count == 0 and isSome(recordEqCallee(c, sym)) {
+        3
       } else {
         -1
       }
       case _ -> -1
     }
     // An instance of a generic union (`Option[List[Int]]`) is structural through the `Equals` override its case classes carry (D1430).
-    case MGenericInst(_, _, _) | MGenericInstByName(_, _) -> if isGenericUnionTy(c, elTy) { 1 } else { -1 }
+    case MGenericInst(_, _, _) | MGenericInstByName(_, _) -> if isGenericUnionTy(c, elTy) {
+      1
+    } else if isSome(optionOf(c, elTy)) {
+      4
+    } else {
+      -1
+    }
     case _ -> -1
   }
   if kind < 0 {
-    fail(c, "an equality of arrays of " + msilTypeKey(el))
+    fail(c, "an equality of arrays of " + msilTypeKey(el) + " (" + showTy(c, elTy) + ")")
     return false
   }
   val a = newLocal(c, MConcreteList(elemTy = el))
@@ -7716,6 +7985,19 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     emit(c, MBrFalse(label = falseL))
   } else if kind == 1 {
     emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 4 {
+    if not emitOptionEqOnStack(c, elTy) {
+      return false
+    }
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 3 {
+    // A record compares through its own `__lyric_eq_` function, as `==` on one record does (D888).
+    val eqTok = match elTy {
+      case TNamed(sym, _) -> match recordEqCallee(c, sym) { case Some(cl) -> cl.token; case None -> 0 }
+      case _ -> 0
+    }
+    emit(c, MCall(methodToken = eqTok))
     emit(c, MBrFalse(label = falseL))
   } else {
     match el {
@@ -7773,47 +8055,54 @@ func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
       return
     }
   }
-  // An array of buffers shares each buffer in turn (D226), which stays on the AST path.
-  if isSome(bufferElemTy(c.env, elTy)) {
-    fail(c, "a copy of an array of buffers")
-    return
-  }
   match elTy {
-    case TArray(_, _) -> {
-      val src = newLocal(c, MConcreteList(elemTy = el))
-      val dst = newLocal(c, MConcreteList(elemTy = el))
-      val i = newLocal(c, MInt)
-      val inner = newLocal(c, el)
-      val loopL = freshLabel(c)
-      val doneL = freshLabel(c)
-      emit(c, MStloc(slot = src))
-      emit(c, MListOp(op = LoCtor, elemTy = el))
-      emit(c, MStloc(slot = dst))
-      emit(c, MLdcI4(v = 0))
-      emit(c, MStloc(slot = i))
-      emit(c, MLabel(id = loopL))
-      emit(c, MLdloc(slot = i))
-      emit(c, MLdloc(slot = src))
-      emit(c, MListOp(op = LoGetCount, elemTy = el))
-      emit(c, MBrGe(label = doneL))
-      emit(c, MLdloc(slot = src))
-      emit(c, MLdloc(slot = i))
-      emit(c, MListOp(op = LoGetItem, elemTy = el))
-      emitArrayCopyOnStack(c, elTy)
-      emit(c, MStloc(slot = inner))
-      emit(c, MLdloc(slot = dst))
-      emit(c, MLdloc(slot = inner))
-      emit(c, MListOp(op = LoAdd, elemTy = el))
-      emit(c, MLdloc(slot = i))
-      emit(c, MLdcI4(v = 1))
-      emit(c, MAdd)
-      emit(c, MStloc(slot = i))
-      emit(c, MBr(label = loopL))
-      emit(c, MLabel(id = doneL))
-      emit(c, MLdloc(slot = dst))
+    case TArray(_, _) -> emitListCopyEach(c, el, elTy)
+    // An array of buffers shares each buffer in turn (D226).
+    case _ -> if isSome(bufferElemTy(c.env, elTy)) {
+      emitListCopyEach(c, el, elTy)
+    } else {
+      emitListCopyOnStack(c, el)
     }
-    case _ -> emitListCopyOnStack(c, el)
   }
+}
+
+/// The `List<el>` on the stack replaced by a new list of its elements each copied: an element that is an array is copied as an array is,
+/// one that is a buffer is shared (a fresh handle over the same storage, D226).
+func emitListCopyEach(c: in LCtx, el: in MsilType, elTy: in Ty): Unit {
+  val src = newLocal(c, MConcreteList(elemTy = el))
+  val dst = newLocal(c, MConcreteList(elemTy = el))
+  val i = newLocal(c, MInt)
+  val inner = newLocal(c, el)
+  val loopL = freshLabel(c)
+  val doneL = freshLabel(c)
+  emit(c, MStloc(slot = src))
+  emit(c, MListOp(op = LoCtor, elemTy = el))
+  emit(c, MStloc(slot = dst))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MStloc(slot = i))
+  emit(c, MLabel(id = loopL))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdloc(slot = src))
+  emit(c, MListOp(op = LoGetCount, elemTy = el))
+  emit(c, MBrGe(label = doneL))
+  emit(c, MLdloc(slot = src))
+  emit(c, MLdloc(slot = i))
+  emit(c, MListOp(op = LoGetItem, elemTy = el))
+  match bufferElemTy(c.env, elTy) {
+    case Some(be) -> emitBufferShareOnStack(c, be)
+    case None -> emitArrayCopyOnStack(c, elTy)
+  }
+  emit(c, MStloc(slot = inner))
+  emit(c, MLdloc(slot = dst))
+  emit(c, MLdloc(slot = inner))
+  emit(c, MListOp(op = LoAdd, elemTy = el))
+  emit(c, MLdloc(slot = i))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MAdd)
+  emit(c, MStloc(slot = i))
+  emit(c, MBr(label = loopL))
+  emit(c, MLabel(id = doneL))
+  emit(c, MLdloc(slot = dst))
 }
 
 /// `XArrayCopy`: a new array with the elements of `inner` (see `emitArrayCopyOnStack`).
@@ -7830,18 +8119,14 @@ func lowerArrayCopy(c: in LCtx, inner: in TExpr): Unit {
   emitArrayCopyOnStack(c, inner.ty)
 }
 
-/// The element type of `buffer[T]` (symbol id -2): `None` for another type, for `Unit`, and for an element that is itself an array,
-/// whose nested copies on the first write to either level (D226) stay on the AST path.
+/// The element type of `buffer[T]` (symbol id -2): `None` for another type and for `Unit`.
 func bufferElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 {
-      match args[0] {
-        case TArray(_, _) -> None
-        case _ -> match msilTyOf(env, args[0]) {
-          case Some(MVoid) -> None
-          case Some(m) -> Some(value = m)
-          case None -> None
-        }
+      match msilTyOf(env, args[0]) {
+        case Some(MVoid) -> None
+        case Some(m) -> Some(value = m)
+        case None -> None
       }
     } else {
       None
@@ -7897,7 +8182,7 @@ func emitBufferShareOnStack(c: in LCtx, el: in MsilType): Unit {
 }
 
 /// Before a write: a handle marked as shared takes a private copy of its storage and drops the mark.  The handle is in `h`.
-func emitBufferUnique(c: in LCtx, el: in MsilType, h: in Int): Unit {
+func emitBufferUnique(c: in LCtx, bufTy: in Ty, el: in MsilType, h: in Int): Unit {
   val handleEl = MConcreteList(elemTy = el)
   val doneL = freshLabel(c)
   emit(c, MLdloc(slot = h))
@@ -7908,12 +8193,85 @@ func emitBufferUnique(c: in LCtx, el: in MsilType, h: in Int): Unit {
   emit(c, MLdcI4(v = 0))
   emit(c, MLdloc(slot = h))
   emitBufferStorage(c, el)
-  emitListCopyOnStack(c, el)
+  // A buffer of arrays copies its arrays with its storage, since a write reaches the row it holds (D226).
+  match bufferRowTy(bufTy) {
+    case Some(row) -> emitListCopyEach(c, el, row)
+    case None -> emitListCopyOnStack(c, el)
+  }
   emit(c, MListOp(op = LoSetItem, elemTy = handleEl))
   emit(c, MLdloc(slot = h))
   emit(c, MLdcI4(v = 1))
   emit(c, MListOp(op = LoRemoveAt, elemTy = handleEl))
   emit(c, MLabel(id = doneL))
+}
+
+/// The element type of `buffer[array[N, T]]` as the array type, `None` for any other type.
+func bufferRowTy(t: in Ty): Option[Ty] {
+  match t {
+    case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 {
+      match args[0] {
+        case TArray(len, el) -> Some(value = TArray(len = len, element = el))
+        case _ -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether the place `e` reads a place with no side effect, so evaluating it twice is the same as once: a local or a global, or a field or an
+/// array element of one.
+func isPurePlaceRead(e: in TExpr): Bool {
+  match e.kind {
+    case XLocal(_) -> true
+    case XGlobal(_, _) -> true
+    case XField(recv, _) -> isPurePlaceRead(recv)
+    case XIndex(recv, idx, how) -> match how {
+      case IkBuffer -> false
+      case _ -> isPurePlaceRead(recv) and isSimpleIndexExpr(idx)
+    }
+    case _ -> false
+  }
+}
+
+func isSimpleIndexExpr(idx: in TExpr): Bool {
+  match idx.kind {
+    case XLit(_) -> true
+    case XLocal(_) -> true
+    case _ -> false
+  }
+}
+
+/// A write to an element of an array that is itself an element of a buffer (`rows[0][1] = v`): the buffer's storage is made private first,
+/// copying its arrays with it (D226), so the write reaches only this handle's row; the row is then read from the private storage as the
+/// write's receiver is lowered.  False, with nothing emitted, for a shape this does not cover (a field of the element, a buffer expression
+/// with a side effect).
+func makeBufferElementPrivate(c: in LCtx, recv: in TExpr): Bool {
+  match recv.kind {
+    case XIndex(buf, _, how) -> match how {
+      case IkBuffer -> {
+        if not isPurePlaceRead(buf) {
+          return false
+        }
+        match recv.ty {
+          case TArray(_, _) -> ()
+          case _ -> return false
+        }
+        val el = match bufferElemTy(c.env, buf.ty) {
+          case Some(el) -> el
+          case None -> return false
+        }
+        val handle = newLocal(c, MConcreteList(elemTy = MConcreteList(elemTy = el)))
+        lowerExpr(c, buf)
+        emit(c, MStloc(slot = handle))
+        emitBufferUnique(c, buf.ty, el, handle)
+        true
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
 }
 
 /// A check of the `Int` in `ix` against the length of the storage in `store` that panics as the AST lowering's checked index does:
@@ -8029,7 +8387,7 @@ func lowerBufferWrite(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKi
   emit(c, MStloc(slot = ix))
   lowerElem(c, el, value, 0)
   emit(c, MStloc(slot = v))
-  emitBufferUnique(c, el, handle)
+  emitBufferUnique(c, recv.ty, el, handle)
   emit(c, MLdloc(slot = handle))
   emitBufferStorage(c, el)
   emit(c, MStloc(slot = store))
@@ -8429,7 +8787,10 @@ func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, v
   // A write through an element of a buffer (an array or a record inside it) would have to make the buffer's storage private first
   // (D226): the AST lowering keeps those.
   match place.kind {
-    case PlIndex(recv, _, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
+    case PlIndex(recv, _, _) -> if throughBuffer(recv) and not makeBufferElementPrivate(c, recv) {
+      fail(c, "a write through an element of a buffer")
+      return
+    }
     case PlField(recv, _) -> if throughBuffer(recv) { fail(c, "a write through an element of a buffer"); return }
     case _ -> ()
   }
@@ -10333,7 +10694,28 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case _ -> ()
   }
-  val r = match recordOf(c, sym, "a construction") { case Some(r) -> r; case None -> return }
+  val inst = match e.ty {
+    case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
+    case _ -> None
+  }
+  match inst {
+    case Some(vi) -> match mapGet(c.env.valueGenericRecs, vi.cls) {
+      case Some(g) -> {
+        lowerGenericRecordConstruct(c, e, g, fields)
+        return
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  val perLength = match inst {
+    case Some(vi) -> mapGet(c.env.valueClassRecs, vi.cls)
+    case None -> None
+  }
+  val r = match perLength {
+    case Some(vr) -> vr
+    case None -> match recordOf(c, sym, "a construction") { case Some(r) -> r; case None -> return }
+  }
   if r.fields.count != fields.count {
     fail(c, "a construction with " + toString(fields.count) + " fields of a record of " + toString(r.fields.count))
     return
@@ -10407,14 +10789,39 @@ func lowerGenericRecordCopy(
   val targs = match genericRecordInstance(c, e.ty, g, "a copy") { case Some(a) -> a; case None -> return }
   val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
   val baseTy = match msilTyOf(c.env, base.ty) { case Some(t) -> t; case None -> return }
+  // A carried field of a list type may hold an `array[N, T]` (or be a `buffer[T]`), which a copy must not share: the declared field type,
+  // with the instance's arguments for a bare type parameter, says which (an array and a `List[T]` are the same MSIL type).
+  val tyArgs: List[Ty] = match base.ty { case TNamed(_, a) -> a; case _ -> newList() }
+  val declTys: List[Ty] = match base.ty {
+    case TNamed(sym, _) -> match mapGet(c.env.recordFieldTys, sym.id) { case Some(tys) -> tys; case None -> newList() }
+    case _ -> newList()
+  }
+  val carried: List[Option[Ty]] = newList()
+  var ci = 0
   for ft in g.fieldTys {
+    var actual: Option[Ty] = None
     match substTypeVars(ft, targs) {
       case MConcreteList(_) -> {
-        fail(c, "a copy of a record whose list field may be an array")
-        return
+        if ci >= declTys.count {
+          fail(c, "a copy of a record whose list field may be an array")
+          return
+        }
+        match declTys[ci] {
+          case TParam(_, ix) -> if ix >= 0 and ix < tyArgs.count {
+            actual = Some(value = tyArgs[ix])
+          } else {
+            fail(c, "a copy of a record whose list field may be an array")
+            return
+          }
+          case dt -> {
+            actual = Some(value = match base.ty { case TNamed(sym, _) -> substOwnerArgs(dt, sym, tyArgs); case _ -> dt })
+          }
+        }
       }
       case _ -> ()
     }
+    carried.add(actual)
+    ci = ci + 1
   }
   val baseSlot = newLocal(c, baseTy)
   lowerExpr(c, base)
@@ -10442,6 +10849,13 @@ func lowerGenericRecordCopy(
           c,
           MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = g.fieldNames[i], fieldMsilType = g.fieldTys[i])
         )
+        match carried[i] {
+          case Some(ft) -> match ft {
+            case TArray(_, _) -> emitArrayCopyOnStack(c, ft)
+            case _ -> match bufferElemTy(c.env, ft) { case Some(be) -> emitBufferShareOnStack(c, be); case None -> () }
+          }
+          case None -> ()
+        }
       }
     }
     i = i + 1

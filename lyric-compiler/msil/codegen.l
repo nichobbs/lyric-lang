@@ -38104,6 +38104,7 @@ func genericMethodRegisterMsil(
   name: in String,
   keyArity: in Int,
   declaredOnce: in Bool,
+  exact: in Bool,
 ): Unit {
   if not declaredOnce {
     return
@@ -38112,7 +38113,10 @@ func genericMethodRegisterMsil(
   var key = ""
   var found = -1
   var n = keyArity - 1
-  while n <= keyArity {
+  // `exact`: `keyArity` counts the receiver, so the registered parameters are one fewer and no other count is this method's (an overload of
+  // another arity is another method).
+  val hi = if exact { keyArity - 1 } else { keyArity }
+  while n <= hi {
     if n >= 0 and cctx.methodRetTypes.containsKey(bare + "/" + toString(n)) {
       if found >= 0 {
         return
@@ -38127,7 +38131,7 @@ func genericMethodRegisterMsil(
     while cctx.methodParamTypes.containsKey(bare + "#" + toString(np)) {
       np = np + 1
     }
-    if np != keyArity - 1 and np != keyArity {
+    if np != keyArity - 1 and (exact or np != keyArity) {
       return
     }
     found = np
@@ -38698,6 +38702,229 @@ func msilTypeIsCollectionOrGeneric(t: in MsilType): Bool {
   }
 }
 
+/// Whether `rest` is the tail of a per-length class name after the declaration's name: one or more `__V<digits>`.
+func isLengthSuffixMsil(rest: in String): Bool {
+  if not rest.startsWith("__V") {
+    return false
+  }
+  var i = 0
+  while i < rest.length {
+    val ch = rest.substring(i, 1)
+    if ch != "_" and ch != "V" and not "0123456789".contains(ch) {
+      return false
+    }
+    i = i + 1
+  }
+  "0123456789".contains(rest.substring(rest.length - 1, 1))
+}
+
+/// The per-length classes of the unit's value-generic protected types (`Ring[N: Nat]` is `Ring__V3`, `Ring__V4`, one class per length the program
+/// uses, D169): the layout of each, and the members of each as the AST lowering registered them, so a construction, a local and a call at a length
+/// lower from the typed IR.  A class over a type parameter beside the length is generic and stays with the AST lowering.
+func registerValueProtectedClassesMsil(
+  cctx: in CodegenCtx,
+  unit: in TirLower.TirUnitInput,
+  pkgName: in String,
+  valueClasses: in Map[Int, String],
+  valueClassRecs: in Map[String, TirLower.TirRecord],
+  valueMembers: in Map[Int, String],
+  valueCallees: in Map[String, TirLower.TirCallee],
+  valueGenericRecs: in Map[String, TirLower.TirGenericRecord],
+  valueGenericMethods: in Map[String, TirLower.TirGenericMethod],
+): Unit {
+  val classesOf: Map[String, List[String]] = newMap()
+  for en in unit.pkg.symbols {
+    match en.kind {
+      case TSkType -> {
+        match mapGet(unit.names, en.sym.id) {
+          case Some(key) -> match TirLower.tirTypeKey(key) {
+            case Some(tn) -> if tn.pkg == pkgName {
+              val base = pkgName + "." + tn.name
+              val classes: List[String] = newList()
+              for pk in mapKeys(cctx.protectedClasses) {
+                if pk.startsWith(base + "__V") and isLengthSuffixMsil(pk.substring(base.length, pk.length - base.length)) {
+                  val fields: List[TirLower.TirField] = newList()
+                  var complete = cctx.recordCtorTokens.containsKey(pk)
+                  // The fields in declaration order, as the AST lowering registered them by position.
+                  var fpos = 0
+                  while cctx.fieldDeclaredNames.containsKey(pk + "/field" + toString(fpos)) {
+                    val fname = mapGet(cctx.fieldDeclaredNames, pk + "/field" + toString(fpos))
+                    match fname {
+                      case Some(fnm) -> {
+                        val fk = pk + "/" + fnm
+                        match mapGet(cctx.fieldTokens, fk) {
+                          case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                            case Some(mt) -> fields.add(TirLower.TirField(name = fnm, token = tok, ty = mt))
+                            case None -> {
+                              complete = false
+                            }
+                          }
+                          case None -> {
+                            complete = false
+                          }
+                        }
+                      }
+                      case None -> {
+                        complete = false
+                      }
+                    }
+                    fpos = fpos + 1
+                  }
+                  if complete {
+                    match mapGet(cctx.recordCtorTokens, pk) {
+                      case Some(ctor) -> {
+                        valueClassRecs.add(pk, TirLower.TirRecord(className = pk, ctor = ctor, fields = fields))
+                        classes.add(pk)
+                      }
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              for gk in mapKeys(cctx.genericTypeArity) {
+                if gk.startsWith(base + "__V") and isLengthSuffixMsil(gk.substring(base.length, gk.length - base.length)) {
+                  match genericRecordLayoutMsil(cctx, gk) {
+                    case Some(g) -> {
+                      valueGenericRecs.add(gk, g)
+                      classes.add(gk)
+                    }
+                    case None -> ()
+                  }
+                }
+              }
+              if classes.count > 0 {
+                valueClasses.add(en.sym.id, base)
+                classesOf.add(base, classes)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  if classesOf.count == 0 {
+    return
+  }
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> {
+        var owner = ""
+        var name = ""
+        var arity = 0
+        var found = false
+        match TirLower.tirMethodKey(key) {
+          case Some(mn) -> if mn.pkg == pkgName {
+            owner = mn.owner
+            name = mn.name
+            arity = mn.arity
+            found = true
+          }
+          case None -> match TirLower.tirImplMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName {
+              owner = mn.owner
+              name = mn.name
+              arity = mn.arity
+              found = true
+            }
+            case None -> ()
+          }
+        }
+        if found {
+          val base = pkgName + "." + owner
+          match mapGet(classesOf, base) {
+            case Some(classes) -> {
+              valueMembers.add(f.sym.id, base)
+              for cn in classes {
+                match mapGet(valueGenericRecs, cn) {
+                  case Some(g) -> {
+                    val tmp: Map[Int, TirLower.TirGenericMethod] = newMap()
+                    genericMethodRegisterMsil(cctx, tmp, f.sym.id, cn, g.arity, name, arity, true, false)
+                    match mapGet(tmp, f.sym.id) {
+                      case Some(gm) -> valueGenericMethods.add(cn + "#" + toString(f.sym.id), gm)
+                      case None -> ()
+                    }
+                  }
+                  case None -> ()
+                }
+                val reg = cn + "/" + name
+                var np = 0
+                while cctx.methodParamTypes.containsKey(reg + "#" + toString(np)) {
+                  np = np + 1
+                }
+                if np == arity - 1 or np == arity {
+                  match mapGet(cctx.methodTokens, reg) {
+                    case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                      case Some(rt) -> {
+                        val mps: List[MsilType] = newList()
+                        var mi = 0
+                        var mok = true
+                        while mi < np {
+                          match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                            case Some(pt) -> mps.add(pt)
+                            case None -> {
+                              mok = false
+                            }
+                          }
+                          mi = mi + 1
+                        }
+                        if mok {
+                          valueCallees.add(
+                            cn + "#" + toString(f.sym.id),
+                            TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true)
+                          )
+                        }
+                      }
+                      case None -> ()
+                    }
+                    case None -> ()
+                  }
+                }
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
+/// The callee of the top-level function `pkg.name` of `arity` parameters as the code generator registered it: a function of the build or the
+/// standard library under `<fqn>/<arity>`, a restored one only under `<fqn>` (its scalar parameters recorded as `object` for the AST path's own
+/// coercions: its real parameter types are in `restoredFuncParamTypes`).  Also an instance `Tir.Mono` made, which is registered the same way.
+func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, arity: in Int): Option[TirLower.TirCallee] {
+  val bare = pkg + "." + name
+  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(arity)) {
+    bare + "/" + toString(arity)
+  } else {
+    bare
+  }
+  match mapGet(cctx.funcTokens, reg) {
+    case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
+      case Some(rt) -> {
+        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
+          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
+          case None -> mapGet(cctx.funcParamTypes, reg)
+        }
+        match ps {
+          case Some(pts) -> if pts.count == arity {
+            Some(value = TirLower.TirCallee(token = tok, params = pts, ret = rt))
+          } else {
+            None
+          }
+          case None -> None
+        }
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
   match mapGet(cctx.tirEnvs, pkgName) {
     case Some(env) -> env
@@ -38793,6 +39020,15 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           }
         }
       }
+      val valueClasses: Map[Int, String] = newMap()
+      val valueClassRecs: Map[String, TirLower.TirRecord] = newMap()
+      val valueMembers: Map[Int, String] = newMap()
+      val valueCallees: Map[String, TirLower.TirCallee] = newMap()
+      val valueGenericRecs: Map[String, TirLower.TirGenericRecord] = newMap()
+      val valueGenericMethods: Map[String, TirLower.TirGenericMethod] = newMap()
+      registerValueProtectedClassesMsil(
+        cctx, unit, pkgName, valueClasses, valueClassRecs, valueMembers, valueCallees, valueGenericRecs, valueGenericMethods
+      )
       val unions: Map[Int, String] = newMap()
       val tirCases: Map[Int, TirLower.TirCase] = newMap()
       val enums: Map[Int, Bool] = newMap()
@@ -39199,7 +39435,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirGenericImplMethodKey(key) {
             case Some(m) -> {
-              val mk = m.owner + "/" + m.name
+              val mk = m.owner + "/" + m.name + "/" + toString(f.params.count)
               match mapGet(genericMethodCounts, mk) {
                 case Some(c) -> genericMethodCounts.add(mk, c + 1)
                 case None -> genericMethodCounts.add(mk, 1)
@@ -39220,7 +39456,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
             match mn {
               case Some(m) -> match mapGet(typeEntryByKey, pkgName + "::" + m.owner) {
                 case Some(te) -> if m.pkg == pkgName and te.typeParamCount > 0 and te.isRecord and f.typeParams.count == f.ownerParamCount {
-                  val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name) { case Some(c) -> c; case None -> 1 }
+                  // An overload of another parameter count is another method; the receiver is a parameter of the typed function, so its
+                  // count is the key's whether or not the source writes `self`.
+                  val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name + "/" + toString(f.params.count)) {
+                    case Some(c) -> c
+                    case None -> 1
+                  }
                   genericMethodRegisterMsil(
                     cctx,
                     genericMethods,
@@ -39228,8 +39469,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                     pkgName + "." + m.owner,
                     te.typeParamCount,
                     m.name,
-                    m.arity,
-                    declared == 1
+                    f.params.count,
+                    declared == 1,
+                    true
                   )
                 }
                 case None -> ()
@@ -39342,6 +39584,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         checkedArith = unit.checkedArith,
         rangeSubjects = unit.rangeSubjects,
         records = records,
+        valueClasses = valueClasses,
+        valueClassRecs = valueClassRecs,
+        valueMembers = valueMembers,
+        valueCallees = valueCallees,
+        valueGenericRecs = valueGenericRecs,
+        valueGenericMethods = valueGenericMethods,
         recordFieldTys = recordFieldTys,
         unions = unions,
         cases = tirCases,
@@ -39388,36 +39636,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
             case Some(acl) -> TirLower.ExCallee(target = acl)
             case None -> match unit.keyOf(id) {
               case Some(key) -> match TirLower.tirTopLevelFn(key) {
-                case Some(n) -> {
-                  val bare = n.pkg + "." + n.name
-                  // A function of the build or the standard library is registered under `<fqn>/<arity>`; a restored
-                  // one only under `<fqn>`, with its scalar parameters recorded as `object` for the AST path's own
-                  // coercions: its real parameter types are in `restoredFuncParamTypes`.
-                  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) {
-                    bare + "/" + toString(n.arity)
-                  } else {
-                    bare
-                  }
-                  match mapGet(cctx.funcTokens, reg) {
-                    case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
-                      case Some(rt) -> {
-                        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
-                          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
-                          case None -> mapGet(cctx.funcParamTypes, reg)
-                        }
-                        match ps {
-                          case Some(pts) -> if pts.count == n.arity {
-                            TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = pts, ret = rt))
-                          } else {
-                            TirLower.ExNone
-                          }
-                          case None -> TirLower.ExNone
-                        }
-                      }
-                      case None -> TirLower.ExNone
-                    }
-                    case None -> TirLower.ExNone
-                  }
+                case Some(n) -> match topLevelCalleeMsil(cctx, n.pkg, n.name, n.arity) {
+                  case Some(cl) -> TirLower.ExCallee(target = cl)
+                  case None -> TirLower.ExNone
                 }
                 case None -> match TirLower.tirTypeKey(key) {
                   case Some(tn) -> {
@@ -39755,7 +39976,7 @@ func externMemberMsil(cctx: in CodegenCtx, mn: in TirLower.TirMethodName): TirLo
   match ownerArity {
     case Some(arity) -> {
       val one: Map[Int, TirLower.TirGenericMethod] = newMap()
-      genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true)
+      genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true, false)
       match mapGet(one, 0) {
         case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
         // A method of a generic owner the registration cannot express (declared twice, `out`/`inout`, `Self` result) stays on the AST
