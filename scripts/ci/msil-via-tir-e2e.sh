@@ -718,6 +718,8 @@ if grep -E 'I0004|rawHandle' "$tlsdir/log"; then
   exit 1
 fi
 echo "tls accessors: the sibling kernels build under strict mode"
+# A `ULong` index of a fixed-size array is checked at 64 bits and the panic names it unsigned; `T.new()` of a host value type is its zero (docs/70 phase 4c part 27, D1455).
+check_fixture ulong_index_zero "2 of 2" '3\n00:00:00\nexit 134\n'
 # `List[Unit]` and `Map[_, Unit]`: a `Unit` element is `null` in an `object` slot (docs/70 phase 4c part 27, D1456).
 check_fixture list_unit "3 of 3" '3\n2\n2\n()\nexit 0\n'
 # Strict only: the AST lowering emits an invalid program for a `Map[_, Unit]` assignment and read.

@@ -51299,7 +51299,25 @@ func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in Strin
   } else if segs.count == 1 {
     resolveTypeFqn(cctx, pkgName, segs[0])
   } else {
-    joinSegsMsil(segs, ".")
+    // A qualified name is a declared type's own FQN, a host type's, or a name a package re-exports (`impl Web.Worker`, declared by
+    // `Web.Jobs` and re-exported by `Web` with `pub use`).  Only in the last case is it no registered candidate while its qualifier is a
+    // package this one imports: the interface is then the one the scope tiers pick for its last segment, as for a bare name.
+    val joined = joinSegsMsil(segs, ".")
+    val last = segs[segs.count - 1]
+    var qual = ""
+    var qi = 0
+    while qi < segs.count - 1 {
+      qual = if qi == 0 { segs[qi] } else { qual + "." + segs[qi] }
+      qi = qi + 1
+    }
+    val importsQualifier = match mapGet(cctx.pkgImports, pkgName) {
+      case Some(imps) -> imps.contains(qual)
+      case None -> false
+    }
+    match mapGet(cctx.typeFqnCandidates, last) {
+      case Some(cands) -> if importsQualifier and not cands.contains(joined) { resolveTypeFqn(cctx, pkgName, last) } else { joined }
+      case None -> joined
+    }
   }
 }
 
