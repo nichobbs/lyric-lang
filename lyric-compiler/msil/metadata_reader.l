@@ -4308,6 +4308,7 @@ func resolveExternWalk(
   member: in String,
   argTypes: in List[SigType],
   argBases: in List[List[String]],
+  throughValueBases: in Bool,
 ): Option[ResolvedExtern] {
   // Walk the TypeDef Extends chain (#5562): a member inherited from a base
   // type (e.g. `Process.Dispose()` declared on
@@ -4318,9 +4319,10 @@ func resolveExternWalk(
   // so the emitter parents the MemberRef there (as C# does).  Guards:
   //   - `.ctor` never walks: a base-class ctor constructs the BASE type, so
   //     inheriting it through `newobj` would silently build the wrong object;
-  //   - the walk stops at System.ValueType / System.Enum: a struct or enum
-  //     receiver would need `constrained.` dispatch for the System.Object
-  //     members above them, which the auto-FFI emitter does not produce;
+  //   - the walk stops at System.ValueType / System.Enum unless `throughValueBases`:
+  //     the AST lowering's struct receiver is an address called with `call`, which is
+  //     invalid for a member a reference base declares; the typed-IR lowering boxes
+  //     the receiver for such a member (D1465) and walks on;
   //   - a depth cap bounds the loop against malformed cyclic metadata.
   var curFqn = typeFqn
   var depth = 0
@@ -4334,7 +4336,8 @@ func resolveExternWalk(
           match step.found {
             case Some(m) -> return Some(value = ResolvedExtern(assemblyName = asmName, declaringFqn = curFqn, sig = m))
             case None -> {
-              if member == ".ctor" or step.baseFqn.length == 0 or step.baseFqn == "System.ValueType" or step.baseFqn == "System.Enum" {
+              if member == ".ctor" or step.baseFqn.length == 0 or
+                (not throughValueBases and (step.baseFqn == "System.ValueType" or step.baseFqn == "System.Enum")) {
                 return None
               }
               curFqn = step.baseFqn
@@ -4361,6 +4364,19 @@ func resolveExternWalk(
 // same-arity base-typed overload has not been observed to misresolve a real
 // BCL call; if it ever does, the fix is to score both passes together
 // instead of committing to the first pass's winner.
+/// `resolveExtern` for an instance member of a struct or enum receiver that a reference base declares (`Enum.GetHashCode`, `ValueType.ToString`,
+/// `Object.GetType`): the walk goes on past `System.ValueType` and `System.Enum`.  The caller boxes the receiver and calls `callvirt` (D1465).
+pub func resolveExternThroughValueBases(
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  typeFqn: in String,
+  member: in String,
+  argTypes: in List[SigType],
+): Option[ResolvedExtern] {
+  val noBases: List[List[String]] = newList()
+  resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, noBases, true)
+}
+
 pub func resolveExtern(
   typeIndex: in Map[String, String],
   pathIndex: in Map[String, String],
@@ -4369,7 +4385,7 @@ pub func resolveExtern(
   argTypes: in List[SigType],
 ): Option[ResolvedExtern] {
   val noBases: List[List[String]] = newList()
-  match resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, noBases) {
+  match resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, noBases, false) {
     case Some(r) -> Some(value = r)
     case None -> {
       // Second-chance pass (#5605): the exact/widening scoring found nothing,
@@ -4394,7 +4410,7 @@ pub func resolveExtern(
         i = i + 1
       }
       if anyChain {
-        resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, bases)
+        resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, bases, false)
       } else {
         None
       }

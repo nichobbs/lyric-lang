@@ -38415,7 +38415,17 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
   if q.kind == 5 or q.kind == 6 {
     return hostSetterPlanMsil(cctx, q)
   }
-  match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs) {
+  val plainResolved = Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs)
+  // An instance member of a struct or enum receiver that a reference base declares (`Enum.GetHashCode`): found past `ValueType`/`Enum` (D1465).
+  val resolved = match plainResolved {
+    case Some(r) -> Some(value = r)
+    case None -> if (q.kind == 1 or q.kind == 3) and isValueTypeReceiverRecv(q.recvTy) {
+      Mdr.resolveExternThroughValueBases(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs)
+    } else {
+      None
+    }
+  }
+  match resolved {
     case None -> None
     case Some(re) -> {
       if q.kind == 0 or q.kind == 2 or q.kind == 4 {
@@ -38463,6 +38473,13 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
         }
       }
     }
+  }
+}
+
+func isValueTypeReceiverRecv(recvTy: in Option[MsilType]): Bool {
+  match recvTy {
+    case Some(rt) -> isValueTypeReceiverMsil(rt)
+    case None -> false
   }
 }
 
