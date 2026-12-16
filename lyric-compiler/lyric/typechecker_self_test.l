@@ -15826,6 +15826,9 @@ func fakeHostHierarchy(): FakeHostHierarchy {
     "java.io.ByteArrayInputStream#proxy#0#m",
     EMTType(elem = EIEHost(hostName = "java.net.Unbound", args = noArgs))
   )
+  members.add("host.Pair`2#First#0#p", EMTType(elem = EIEArg(index = 0)))
+  members.add("host.Pair`2#Second#0#p", EMTType(elem = EIEArg(index = 1)))
+  members.add("host.Box`1#Value#0#p", EMTType(elem = EIEArg(index = 0)))
   FakeHostHierarchy(known = known, members = members)
 }
 
@@ -16472,4 +16475,36 @@ test "propagate in a lambda inside a defer or finally, and in a try or catch bod
   assertEqualInt(countDiagCode(parseCheck(lam), "T0234"), 0, "a lambda's ? is its own")
   val body = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  try {\n    val a = g()?\n    Ok(value = a)\n  } catch e {\n    Ok(value = 0)\n  } finally {\n    println(\"x\")\n  }\n}\n"
   assertEqualInt(countDiagCode(parseCheck(body), "T0234"), 0, "? in try bodies is fine")
+}
+
+// ─── Members of a closed generic extern type (docs/70 phase 4c, #10114) ─────
+test "a member of a generic extern type is typed with the receiver's type arguments substituted" {
+  val head = "package P\nextern type Pr[A, B] = \"host.Pair`2\"\n"
+  assertEqual(
+    diagCodesOf(parseCheckWithHost(head + "func f(p: in Pr[Int, String]): Int {\n  p.First\n}\n")),
+    "",
+    "the first type argument"
+  )
+  assertEqual(
+    diagCodesOf(parseCheckWithHost(head + "func f(p: in Pr[Int, String]): String {\n  p.Second\n}\n")),
+    "",
+    "the second type argument"
+  )
+  assertTrue(
+    diagCodesOf(parseCheckWithHost(head + "func f(p: in Pr[Int, String]): String {\n  p.First\n}\n")) != "",
+    "and not the other one"
+  )
+}
+
+test "a member of an extern type that spells its instantiation is typed with the bracketed arguments" {
+  val head = "package P\nextern type BoxInt = \"host.Box`1[System.Int32]\"\n"
+  assertEqual(
+    diagCodesOf(parseCheckWithHost(head + "func f(b: in BoxInt): Int {\n  b.Value\n}\n")),
+    "",
+    "the bracketed argument"
+  )
+  assertTrue(
+    diagCodesOf(parseCheckWithHost(head + "func f(b: in BoxInt): String {\n  b.Value\n}\n")) != "",
+    "and not another type"
+  )
 }

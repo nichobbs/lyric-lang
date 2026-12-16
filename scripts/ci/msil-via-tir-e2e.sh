@@ -469,6 +469,20 @@ LYRIC_LOAD_COMPILER=1 LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --target dotnet 
   exit 1
 }
 echo "msil_codegen_diag_self_test: the extern stub diagnostics survive strict mode"
+# Members of a closed generic host type read from source (`ValueTuple<int, int>.Item1`, `Equals`, `KeyValuePair<int, string>.Key`,
+# `ValueTask<int>.Result`, D1478, #10114): a project package builds strict (the AST lowering reports T0121 for each), and the program prints the
+# members' values.  A single-file build keeps the AST lowering's diagnostics, so the fixture is a project.
+hostgeneric_dir="$work/hostgeneric"
+mkdir -p "$hostgeneric_dir"
+cp -r scripts/ci/msil-via-tir-hostgeneric/. "$hostgeneric_dir/"
+hostgeneric_lyric="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
+(cd "$hostgeneric_dir" && LYRIC_MSIL_TIR_STRICT=1 "$hostgeneric_lyric" build --manifest lyric.toml --target dotnet -o "$hostgeneric_dir/out.dll" > "$work/hostgeneric.build.txt" 2>&1) || {
+  cat "$work/hostgeneric.build.txt"
+  echo "::error::the generic host member fixture fails with strict mode on"
+  exit 1
+}
+printf '3\n4\ntrue\n7\nseven\n9\n' | diff -u - <(cd "$hostgeneric_dir" && dotnet exec out.dll)
+echo "msil-via-tir-hostgeneric: members of closed generic host types lower strict and print as specified"
 # A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
 check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).

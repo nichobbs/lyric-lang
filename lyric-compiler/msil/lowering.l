@@ -6652,6 +6652,8 @@ pub record HostCallQuery {
   kind: Int
   recvTy: Option[MsilType]
   argTys: List[MsilType]
+  /// The type arguments of a closed generic host owner (`List<int>`, `ValueTuple<int, int>`), empty for any other.
+  ownerArgs: List[MsilType] = newList()
 }
 
 /// How to emit a host call whose arguments the caller lowers in place: after argument `i` the instructions `coercions[i]` adapt
@@ -6672,6 +6674,11 @@ pub record HostCallPlan {
   /// The method is declared by a reference type the struct receiver derives from (`Enum.GetHashCode`, `ValueType.ToString`): the receiver is boxed and the
   /// call is `callvirt`, not the address of the struct and `call`.
   boxReceiver: Bool = false
+  /// The token of the closed generic type an instance member's receiver is converted to when it arrives as `object` (a generic host type is held
+  /// erased): a class is cast to it, a struct (`recvLocalTy` is its type) is unboxed into a temporary whose address is the receiver.  0 when the
+  /// receiver already is the closed type.
+  recvTypeTok: Int = 0
+  recvLocalTy: Option[MsilType] = None
 }
 
 /// The slot number a host call plan's tail uses for its first scratch local (`HostCallPlan.scratchTys`): far above any real slot.
