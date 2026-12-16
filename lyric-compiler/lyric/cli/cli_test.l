@@ -2522,45 +2522,18 @@ func cmdTestManifest(
     val result = match linkedResult {
       case Some(r) -> r
       case None -> {
-        // The library packages in manifest order, the entry's package after them (or in place of the one it
-        // merges into): a package is built after the packages it imports, whose interfaces carry the defaults a
-        // call that leaves an argument out takes (D482, D1400).  Entry-point selection is positional (the first
-        // package declaring `main` wins, #2885), so when a library package declares a `main` of its own the
-        // entry's package stays first and the library's `main` stays ignored, as before.  The scan is
-        // `Release.declaresEntryMain`, which skips comments and string literals: a doc-comment example of
-        // `func main()` in a library (lyric-ui's host_web.l) must not put the entry's package first, since a
-        // package built before the ones it imports cannot read their carried defaults (#10032).
+        // The entry's package first, then the library packages (or the one it merges into is the entry itself): entry-point
+        // selection is positional (the first package declaring `main` wins, #2885), so a library's own `main` stays ignored.  Each
+        // front end checks a package after the packages it imports whatever the order they are listed in, so a call that leaves
+        // out an argument a dependency declares reads the default that package's interface carries (D482, D1400, #10025).
         val ordered: List[Emitter.ProjectPackage] = newList()
-        var libDeclaresMain = false
-        for lp in libPkgs {
-          for src in lp.sources {
-            if Release.declaresEntryMain(src) {
-              libDeclaresMain = true
-            }
+        ordered.add(allPkgs[0])
+        var oi = 0
+        while oi < libPkgs.count {
+          if oi != mergeIdx {
+            ordered.add(libPkgs[oi])
           }
-        }
-        if libDeclaresMain {
-          ordered.add(allPkgs[0])
-          var oi = 0
-          while oi < libPkgs.count {
-            if oi != mergeIdx {
-              ordered.add(libPkgs[oi])
-            }
-            oi += 1
-          }
-        } else {
-          var si = 0
-          while si < libPkgs.count {
-            if si == mergeIdx {
-              ordered.add(allPkgs[0])
-            } else {
-              ordered.add(libPkgs[si])
-            }
-            si += 1
-          }
-          if mergeIdx < 0 {
-            ordered.add(allPkgs[0])
-          }
+          oi += 1
         }
         if targetNative {
           Emitter.emitNativeProject(
