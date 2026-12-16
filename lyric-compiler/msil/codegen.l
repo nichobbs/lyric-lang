@@ -38105,6 +38105,7 @@ func genericMethodRegisterMsil(
   name: in String,
   keyArity: in Int,
   declaredOnce: in Bool,
+  exact: in Bool,
 ): Unit {
   if not declaredOnce {
     return
@@ -38113,7 +38114,10 @@ func genericMethodRegisterMsil(
   var key = ""
   var found = -1
   var n = keyArity - 1
-  while n <= keyArity {
+  // `exact`: `keyArity` counts the receiver, so the registered parameters are one fewer and no other count is this method's (an overload of
+  // another arity is another method).
+  val hi = if exact { keyArity - 1 } else { keyArity }
+  while n <= hi {
     if n >= 0 and cctx.methodRetTypes.containsKey(bare + "/" + toString(n)) {
       if found >= 0 {
         return
@@ -38128,7 +38132,7 @@ func genericMethodRegisterMsil(
     while cctx.methodParamTypes.containsKey(bare + "#" + toString(np)) {
       np = np + 1
     }
-    if np != keyArity - 1 and np != keyArity {
+    if np != keyArity - 1 and (exact or np != keyArity) {
       return
     }
     found = np
@@ -38838,7 +38842,7 @@ func registerValueProtectedClassesMsil(
                 match mapGet(valueGenericRecs, cn) {
                   case Some(g) -> {
                     val tmp: Map[Int, TirLower.TirGenericMethod] = newMap()
-                    genericMethodRegisterMsil(cctx, tmp, f.sym.id, cn, g.arity, name, arity, true)
+                    genericMethodRegisterMsil(cctx, tmp, f.sym.id, cn, g.arity, name, arity, true, false)
                     match mapGet(tmp, f.sym.id) {
                       case Some(gm) -> valueGenericMethods.add(cn + "#" + toString(f.sym.id), gm)
                       case None -> ()
@@ -39432,7 +39436,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirGenericImplMethodKey(key) {
             case Some(m) -> {
-              val mk = m.owner + "/" + m.name
+              val mk = m.owner + "/" + m.name + "/" + toString(f.params.count)
               match mapGet(genericMethodCounts, mk) {
                 case Some(c) -> genericMethodCounts.add(mk, c + 1)
                 case None -> genericMethodCounts.add(mk, 1)
@@ -39453,7 +39457,12 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
             match mn {
               case Some(m) -> match mapGet(typeEntryByKey, pkgName + "::" + m.owner) {
                 case Some(te) -> if m.pkg == pkgName and te.typeParamCount > 0 and te.isRecord and f.typeParams.count == f.ownerParamCount {
-                  val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name) { case Some(c) -> c; case None -> 1 }
+                  // An overload of another parameter count is another method; the receiver is a parameter of the typed function, so its
+                  // count is the key's whether or not the source writes `self`.
+                  val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name + "/" + toString(f.params.count)) {
+                    case Some(c) -> c
+                    case None -> 1
+                  }
                   genericMethodRegisterMsil(
                     cctx,
                     genericMethods,
@@ -39461,8 +39470,9 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                     pkgName + "." + m.owner,
                     te.typeParamCount,
                     m.name,
-                    m.arity,
-                    declared == 1
+                    f.params.count,
+                    declared == 1,
+                    true
                   )
                 }
                 case None -> ()
@@ -39967,7 +39977,7 @@ func externMemberMsil(cctx: in CodegenCtx, mn: in TirLower.TirMethodName): TirLo
   match ownerArity {
     case Some(arity) -> {
       val one: Map[Int, TirLower.TirGenericMethod] = newMap()
-      genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true)
+      genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true, false)
       match mapGet(one, 0) {
         case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
         // A method of a generic owner the registration cannot express (declared twice, `out`/`inout`, `Self` result) stays on the AST
