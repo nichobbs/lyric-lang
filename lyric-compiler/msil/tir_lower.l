@@ -1464,11 +1464,7 @@ func valueInstOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Opti
         return Some(value = ValueInst(cls = name, rest = rest))
       }
       match mapGet(env.valueGenericRecs, name) {
-        case Some(g) -> if g.arity == rest.count {
-          Some(value = ValueInst(cls = name, rest = rest))
-        } else {
-          None
-        }
+        case Some(g) -> if g.arity == rest.count { Some(value = ValueInst(cls = name, rest = rest)) } else { None }
         case None -> None
       }
     }
@@ -5446,11 +5442,7 @@ func perLengthCalleeOf(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Optio
   if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
     return None
   }
-  val recvTy = match args[0] {
-    case TArgIn(v) -> v.ty
-    case TArgInout(p) -> p.ty
-    case TArgOut(p) -> p.ty
-  }
+  val recvTy = match args[0] { case TArgIn(v) -> v.ty; case TArgInout(p) -> p.ty; case TArgOut(p) -> p.ty }
   match recvTy {
     case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
     case _ -> None
@@ -5478,11 +5470,7 @@ func perLengthCallee(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[
   if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
     return None
   }
-  val recvTy = match args[0] {
-    case TArgIn(v) -> v.ty
-    case TArgInout(p) -> p.ty
-    case TArgOut(p) -> p.ty
-  }
+  val recvTy = match args[0] { case TArgIn(v) -> v.ty; case TArgInout(p) -> p.ty; case TArgOut(p) -> p.ty }
   match recvTy {
     case TNamed(ts, targs) -> match valueClassOf(c.env, ts, targs) {
       case Some(cn) -> mapGet(c.env.valueCallees, cn + "#" + toString(sym.id))
@@ -5597,7 +5585,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case Some(cl) -> Some(value = cl)
         case None -> match mapGet(c.env.callees, sym.id) {
           case Some(cl) -> Some(value = cl)
-          case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+          case None -> match c.env.externOf(sym.id) {
+            case ExCallee(cl) -> Some(value = cl)
+            case _ -> None
+          }
         }
       }
       match known {
@@ -5991,8 +5982,15 @@ func keyHead(key: in String): String {
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
-  if member.owner.args.count > 0 {
-    fail(c, "a call of a member of a generic host type")
+  val instanceMember = not member.isStatic and
+    match member.kind {
+      case HMMethod -> true
+      case HMPropertyGet -> true
+      case HMFieldGet -> true
+      case _ -> false
+    }
+  if member.owner.args.count > 0 and not instanceMember {
+    fail(c, "a call of a static member or a constructor of a generic host type")
     return
   }
   val kind = match member.kind {
@@ -6042,7 +6040,24 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     argTys.add(tys[k])
     k = k + 1
   }
-  val q = HostCallQuery(clrFqn = member.owner.name, name = member.name, kind = kind, recvTy = recvTy, argTys = argTys)
+  val ownerArgs: List[MsilType] = newList()
+  for oa in member.owner.args {
+    match msilTyOf(c.env, oa) {
+      case Some(ot) -> ownerArgs.add(ot)
+      case None -> {
+        fail(c, "a host owner type argument of type " + showTy(c, oa))
+        return
+      }
+    }
+  }
+  val q = HostCallQuery(
+    clrFqn = member.owner.name,
+    name = member.name,
+    kind = kind,
+    recvTy = recvTy,
+    argTys = argTys,
+    ownerArgs = ownerArgs
+  )
   val plan = match c.env.hostCall(q) {
     case Some(p) -> p
     case None -> {
@@ -6096,6 +6111,18 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
         if ai >= skip {
           for ins in plan.coercions[ai - skip] {
             emit(c, ins)
+          }
+        } else if plan.recvTypeTok != 0 {
+          // A closed generic host type is held as `object`: a class is cast to its closed type, a struct unboxed into a temporary whose address
+          // the call takes.
+          match plan.recvLocalTy {
+            case Some(lt) -> {
+              emit(c, MUnboxAny(typeToken = plan.recvTypeTok))
+              val tmp = newLocal(c, lt)
+              emit(c, MStloc(slot = tmp))
+              emit(c, MLdloca(slot = tmp))
+            }
+            case None -> emit(c, MCastclass(typeToken = plan.recvTypeTok))
           }
         } else if hostValueReceiver(recvTy) and plan.boxReceiver {
           // A method the struct inherits from a reference type is called on the boxed value (D1465).
@@ -7922,9 +7949,7 @@ func recordEqCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
   // and the key table answers for it.
   for id in mapKeys(c.env.callees) {
     match c.env.keyOf(id) {
-      case Some(k) -> if k == ek {
-        return mapGet(c.env.callees, id)
-      }
+      case Some(k) -> if k == ek { return mapGet(c.env.callees, id) }
       case None -> ()
     }
   }
@@ -7942,7 +7967,12 @@ func emitOptionEqOnStack(c: in LCtx, ty: in Ty): Bool {
     }
   }
   val pty = match ty {
-    case TNamed(_, a) -> if a.count == 1 { a[0] } else { fail(c, "an equality of " + showTy(c, ty)); return false }
+    case TNamed(_, a) -> if a.count == 1 {
+      a[0]
+    } else {
+      fail(c, "an equality of " + showTy(c, ty))
+      return false
+    }
     case _ -> {
       fail(c, "an equality of " + showTy(c, ty))
       return false
@@ -7994,9 +8024,7 @@ func emitOptionEqOnStack(c: in LCtx, ty: in Ty): Bool {
     k = k + 1
   }
   match pty {
-    case TArray(_, _) -> if not emitArrayEqOnStack(c, pty) {
-      return false
-    }
+    case TArray(_, _) -> if not emitArrayEqOnStack(c, pty) { return false }
     case TPrim(TPInt) -> emit(c, MCeq)
     case TPrim(TPLong) -> emit(c, MCeq)
     case TPrim(TPBool) -> emit(c, MCeq)
@@ -8182,11 +8210,7 @@ func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
   match elTy {
     case TArray(_, _) -> emitListCopyEach(c, el, elTy)
     // An array of buffers shares each buffer in turn (D226).
-    case _ -> if isSome(bufferElemTy(c.env, elTy)) {
-      emitListCopyEach(c, el, elTy)
-    } else {
-      emitListCopyOnStack(c, el)
-    }
+    case _ -> if isSome(bufferElemTy(c.env, elTy)) { emitListCopyEach(c, el, elTy) } else { emitListCopyOnStack(c, el) }
   }
 }
 
@@ -8382,10 +8406,7 @@ func makeBufferElementPrivate(c: in LCtx, recv: in TExpr): Bool {
           case TArray(_, _) -> ()
           case _ -> return false
         }
-        val el = match bufferElemTy(c.env, buf.ty) {
-          case Some(el) -> el
-          case None -> return false
-        }
+        val el = match bufferElemTy(c.env, buf.ty) { case Some(el) -> el; case None -> return false }
         val handle = newLocal(c, MConcreteList(elemTy = MConcreteList(elemTy = el)))
         lowerExpr(c, buf)
         emit(c, MStloc(slot = handle))
@@ -10812,10 +10833,7 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case _ -> ()
   }
-  val inst = match e.ty {
-    case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
-    case _ -> None
-  }
+  val inst = match e.ty { case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs); case _ -> None }
   match inst {
     case Some(vi) -> match mapGet(c.env.valueGenericRecs, vi.cls) {
       case Some(g) -> {
@@ -10826,10 +10844,7 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case None -> ()
   }
-  val perLength = match inst {
-    case Some(vi) -> mapGet(c.env.valueClassRecs, vi.cls)
-    case None -> None
-  }
+  val perLength = match inst { case Some(vi) -> mapGet(c.env.valueClassRecs, vi.cls); case None -> None }
   val r = match perLength {
     case Some(vr) -> vr
     case None -> match recordOf(c, sym, "a construction") { case Some(r) -> r; case None -> return }
@@ -10911,7 +10926,10 @@ func lowerGenericRecordCopy(
   // with the instance's arguments for a bare type parameter, says which (an array and a `List[T]` are the same MSIL type).
   val tyArgs: List[Ty] = match base.ty { case TNamed(_, a) -> a; case _ -> newList() }
   val declTys: List[Ty] = match base.ty {
-    case TNamed(sym, _) -> match mapGet(c.env.recordFieldTys, sym.id) { case Some(tys) -> tys; case None -> newList() }
+    case TNamed(sym, _) -> match mapGet(c.env.recordFieldTys, sym.id) {
+      case Some(tys) -> tys
+      case None -> newList()
+    }
     case _ -> newList()
   }
   val carried: List[Option[Ty]] = newList()
@@ -10970,7 +10988,10 @@ func lowerGenericRecordCopy(
         match carried[i] {
           case Some(ft) -> match ft {
             case TArray(_, _) -> emitArrayCopyOnStack(c, ft)
-            case _ -> match bufferElemTy(c.env, ft) { case Some(be) -> emitBufferShareOnStack(c, be); case None -> () }
+            case _ -> match bufferElemTy(c.env, ft) {
+              case Some(be) -> emitBufferShareOnStack(c, be)
+              case None -> ()
+            }
           }
           case None -> ()
         }

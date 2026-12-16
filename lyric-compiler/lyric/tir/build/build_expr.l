@@ -3446,7 +3446,8 @@ func hostChainResult(
             // the host's own class too.
             // A host `short` result (`Int16.Parse(s)` on .NET) is the host's `System.Int16`, as the JVM's is `java.lang.Short`
             // (D1324): an operand beside an `Int` widens (D1373), the checker leaves it unchecked on purpose (D1390).
-            val unmappedFuture = rname == "java.util.concurrent.Future" or isJvmBoxedName(rname) or rname == "System.Char" or rname == "System.Int16"
+            val unmappedFuture = rname == "java.util.concurrent.Future" or isJvmBoxedName(rname) or rname == "System.Char" or
+              rname == "System.Int16"
             if not unmappedFuture and not isPlainHostResult(rname) and not (isHostObject(rname) and (host.args.count == 0 or allTypeParams(host.args))) {
               return None
             }
@@ -7590,11 +7591,22 @@ func hostOf(env: in BuildEnv, t: in Ty): Option[HostTypeRef] {
   }
 }
 
+/// `h` named as the metadata names its open type: an `extern type` that spells its instantiation in brackets
+/// (`ValueTask`1[System.Int32]`) is the host name without the arity suffix applied to its arguments, and the members of
+/// the open type are read under the suffixed name (`ValueTask`1`).
+func hostWithArity(h: in HostTypeRef): HostTypeRef {
+  if h.args.count > 0 and not Str.contains(h.name, "`") {
+    HostTypeRef(name = h.name + "`" + toString(h.args.count), args = h.args)
+  } else {
+    h
+  }
+}
+
 /// `recv.name` where `recv` is a host value and `name` one of its properties or public fields: a call of the
 /// getter (or a read of the field) with the receiver first.  None, counting nothing, when the host metadata has
 /// no such instance member or its result is not one the checker's type fits.
 func buildHostPropertyRead(env: in BuildEnv, e: in Expr, ty: in Ty, rt: in TExpr, name: in String): Option[TExpr] {
-  val host = match hostOf(env, rt.ty) { case Some(h) -> h; case None -> return None }
+  val host = match hostOf(env, rt.ty) { case Some(h) -> hostWithArity(h); case None -> return None }
   val cands = match env.ctx.tbl.externIterResolver[0].resolveMemberSigs(host.name, name, 0, true) {
     case Some(c) -> c
     case None -> return None
@@ -10630,13 +10642,7 @@ func buildMethodCall(
   }
   val genericIface: Option[SymbolId] = if ifaceArgs.count > 0 { ifaceSym } else { None }
   match genericIface {
-    case Some(gi) -> noteGenericIfaceMethodSym(
-      env,
-      sym,
-      gi,
-      callMemberName(fn),
-      site
-    )
+    case Some(gi) -> noteGenericIfaceMethodSym(env, sym, gi, callMemberName(fn), site)
     case None -> {
       val noteMode: Option[ParamMode] = if isEntry or isImplMember or (isSome(ifaceSym) and not isSome(site.sig.recvMode)) {
         Some(value = PMIn)
