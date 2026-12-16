@@ -8644,6 +8644,44 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
     }
     case TpRecord(sym, fieldPats) -> {
+      // A record of the build that has type parameters: each field read through the closed instance, as `lowerGenericRecordField` reads it (D1453).
+      match c.env.externOf(sym.id) {
+        case ExGenericRecord(g) -> {
+          val targs = match genericRecordInstance(c, pat.ty, g, "a record pattern") {
+            case Some(a) -> a
+            case None -> return
+          }
+          val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
+          for fp in fieldPats {
+            match fp.pat.kind {
+              case TpWild -> ()
+              case _ -> {
+                if fp.field.index < 0 or fp.field.index >= g.fieldTys.count or g.fieldNames[fp.field.index] != fp.field.name {
+                  fail(c, "a record pattern on a field the code generator does not know")
+                  return
+                }
+                val want = substTypeVars(g.fieldTys[fp.field.index], targs)
+                val fslot = newLocal(c, want)
+                emit(c, MLdloc(slot = slot))
+                emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+                emit(
+                  c,
+                  MLdfldGeneric(
+                    baseClassName = head,
+                    typeArgs = targs,
+                    fieldName = fp.field.name,
+                    fieldMsilType = g.fieldTys[fp.field.index]
+                  )
+                )
+                emit(c, MStloc(slot = fslot))
+                lowerPatTest(c, fp.pat, fslot, want, onFail)
+              }
+            }
+          }
+          return
+        }
+        case _ -> ()
+      }
       val r = match recordOf(c, sym, "a record pattern") { case Some(r) -> r; case None -> return }
       for fp in fieldPats {
         match fp.pat.kind {
