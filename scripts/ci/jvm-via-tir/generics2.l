@@ -1,6 +1,6 @@
 //! generics2.l - the members of a generic type and calls of them lowered from TIR on the JVM (docs/70 phase 4b, D1022): a method of
 //! `Box[T]` is lowered once with `T` as the `Object` every generic signature erases it to, and a call on a `Box[Int]` casts the receiver and
-//! unerases the result.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! unerases the result.  `jvm-via-tir-e2e.sh` runs it.
 package Generics2ViaTirJvm
 
 import Std.Core

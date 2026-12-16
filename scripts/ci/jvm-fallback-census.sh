@@ -3,7 +3,7 @@
 # jvm-fallback-census.sh - aggregate the JVM TIR census over every `--target jvm`
 # build a CI job (or a local run) performed (docs/70 phase 4b, D1122).
 #
-# Set `LYRIC_JVM_VIA_TIR=1` and `LYRIC_JVM_TIR_CENSUS_FILE=<path>` for the whole job:
+# Set `LYRIC_JVM_TIR_REPORT=1` and `LYRIC_JVM_TIR_CENSUS_FILE=<path>` for the whole job:
 # every build then writes its census to `<path>.<millis>.<tag>` as `<label><TAB><line>`
 # (the label is the file the build compiled; the per-function trace is on too).  This
 # script reads those files and prints, most frequent first, the

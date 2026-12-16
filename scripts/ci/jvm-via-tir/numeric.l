@@ -1,5 +1,5 @@
 //! numeric.l - unsigned arithmetic and module-level `val`s lowered from TIR on the JVM (docs/70 phase 4b, D940).
-//! `jvm-via-tir-e2e.sh` runs it both ways.
+//! `jvm-via-tir-e2e.sh` runs it.
 package NumericViaTirJvm
 
 import Std.Core

@@ -1,6 +1,6 @@
 //! byteslots.l - a `Byte` in a boxed or erased slot and `slice[Byte]` lowered from TIR on the JVM (docs/70 phase 4b, D1024): a `Byte` is the unsigned 0..255 in
 //! an int, boxed as the signed `java.lang.Byte` and masked when unboxed, so values of 128 and above round-trip through a slice, an `Option` payload, a
-//! `List` and a record field.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! `List` and a record field.  `jvm-via-tir-e2e.sh` runs it.
 package ByteSlotsViaTirJvm
 
 import Std.Core
