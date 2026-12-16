@@ -7771,6 +7771,94 @@ func recordEqCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
   None
 }
 
+/// The two `Option[T]` on the stack replaced by whether they are equal: both `None`, or both `Some` of equal payloads, which compare as an element
+/// of an array does (a payload that holds a list or an array is compared by its elements, which the `Equals` override of the case classes does not do).
+func emitOptionEqOnStack(c: in LCtx, ty: in Ty): Bool {
+  val ol = match optionOf(c, ty) {
+    case Some(o) -> o
+    case None -> {
+      fail(c, "an equality of " + showTy(c, ty))
+      return false
+    }
+  }
+  val pty = match ty {
+    case TNamed(_, a) -> if a.count == 1 { a[0] } else { fail(c, "an equality of " + showTy(c, ty)); return false }
+    case _ -> {
+      fail(c, "an equality of " + showTy(c, ty))
+      return false
+    }
+  }
+  val x = newLocal(c, ol.ty)
+  val y = newLocal(c, ol.ty)
+  val xs = newLocal(c, MBool)
+  val ys = newLocal(c, MBool)
+  val cls = genericClassName(ol.some, ol.ty)
+  val falseL = freshLabel(c)
+  val trueL = freshLabel(c)
+  val endL = freshLabel(c)
+  emit(c, MStloc(slot = y))
+  emit(c, MStloc(slot = x))
+  emit(c, MLdloc(slot = x))
+  emit(c, MIsinstGeneric(className = cls, typeArgs = ol.targs))
+  emit(c, MLdNull)
+  emit(c, MCeq)
+  emit(c, MLdcI4(v = 1))
+  emit(c, MXor)
+  emit(c, MStloc(slot = xs))
+  emit(c, MLdloc(slot = y))
+  emit(c, MIsinstGeneric(className = cls, typeArgs = ol.targs))
+  emit(c, MLdNull)
+  emit(c, MCeq)
+  emit(c, MLdcI4(v = 1))
+  emit(c, MXor)
+  emit(c, MStloc(slot = ys))
+  emit(c, MLdloc(slot = xs))
+  emit(c, MLdloc(slot = ys))
+  emit(c, MCeq)
+  emit(c, MBrFalse(label = falseL))
+  emit(c, MLdloc(slot = xs))
+  emit(c, MBrFalse(label = trueL))
+  var k = 0
+  while k < 2 {
+    emit(c, MLdloc(slot = if k == 0 { x } else { y }))
+    emit(c, MCastclassGeneric(className = cls, typeArgs = ol.targs))
+    emit(
+      c,
+      MLdfldGeneric(
+        baseClassName = cls,
+        typeArgs = ol.targs,
+        fieldName = ol.some.fieldNames[0],
+        fieldMsilType = ol.some.ctorParams[0]
+      )
+    )
+    k = k + 1
+  }
+  match pty {
+    case TArray(_, _) -> if not emitArrayEqOnStack(c, pty) {
+      return false
+    }
+    case TPrim(TPInt) -> emit(c, MCeq)
+    case TPrim(TPLong) -> emit(c, MCeq)
+    case TPrim(TPBool) -> emit(c, MCeq)
+    case TPrim(TPChar) -> emit(c, MCeq)
+    case TPrim(TPByte) -> emit(c, MCeq)
+    case TPrim(TPString) -> emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    case _ -> {
+      fail(c, "an equality of an option of " + showTy(c, pty))
+      return false
+    }
+  }
+  emit(c, MBr(label = endL))
+  emit(c, MLabel(id = trueL))
+  emit(c, MLdcI4(v = 1))
+  emit(c, MBr(label = endL))
+  emit(c, MLabel(id = falseL))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MLabel(id = endL))
+  c.dead[0] = false
+  true
+}
+
 /// `a == b` (`negate` false) or `a != b` of two arrays of `N` elements.
 func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
   lowerExpr(c, vals[0])
@@ -7820,7 +7908,13 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
       case _ -> -1
     }
     // An instance of a generic union (`Option[List[Int]]`) is structural through the `Equals` override its case classes carry (D1430).
-    case MGenericInst(_, _, _) | MGenericInstByName(_, _) -> if isGenericUnionTy(c, elTy) { 1 } else { -1 }
+    case MGenericInst(_, _, _) | MGenericInstByName(_, _) -> if isGenericUnionTy(c, elTy) {
+      1
+    } else if isSome(optionOf(c, elTy)) {
+      4
+    } else {
+      -1
+    }
     case _ -> -1
   }
   if kind < 0 {
@@ -7855,6 +7949,11 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     emit(c, MBrFalse(label = falseL))
   } else if kind == 1 {
     emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 4 {
+    if not emitOptionEqOnStack(c, elTy) {
+      return false
+    }
     emit(c, MBrFalse(label = falseL))
   } else if kind == 3 {
     // A record compares through its own `__lyric_eq_` function, as `==` on one record does (D888).
