@@ -173,7 +173,9 @@ test "instance-method extern on a value-type generic-declaring type compiles and
   assertEqual(
     Str.trim(captured.stdout),
     "42",
-    "value-type generic instance extern: the boxed receiver is unboxed and read on its address (stdout=" + captured.stdout + ")"
+    "value-type generic instance extern: the boxed receiver is unboxed and read on its address (stdout=" +
+      captured.stdout +
+      ")"
   )
 }
 

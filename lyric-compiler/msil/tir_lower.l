@@ -1548,7 +1548,11 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         } else if (host.name == valueTaskName() or host.name == "System.Threading.Tasks.ValueTask") and host.args.count == 1 {
           // `ValueTask<T>` of a host class is the closed value type the AST lowering gives its result (`valueTaskTypeOfFqnMsil`, D1353).
           val ofClass = match host.args[0] {
-            case TExtern(a) -> if a.args.count == 0 { env.hostTy(valueTaskName() + "[" + a.name + "]") } else { None }
+            case TExtern(a) -> if a.args.count == 0 {
+              env.hostTy(valueTaskName() + "[" + a.name + "]")
+            } else {
+              None
+            }
             case _ -> None
           }
           // Over any other argument it is `object`, the type its type arguments erased as the AST lowering holds it (D1465).
@@ -1975,7 +1979,11 @@ func setElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
 /// (D1466).  The one place that mapping lives: every map operation takes its element types from `mapTys`.
 func mapElemTys(k: in MsilType, v: in MsilType): List[MsilType] {
   val isTuple = match k { case MTuple(_) -> true; case _ -> match v { case MTuple(_) -> true; case _ -> false } }
-  if isTuple { [MObject, MObject] } else { [k, v] }
+  if isTuple {
+    [MObject, MObject]
+  } else {
+    [k, v]
+  }
 }
 
 /// Whether the map `slot` of a signature the AST lowering registered (`MMapOf(O, O)`) and the map `got` the typed-IR lowering holds
@@ -6572,10 +6580,7 @@ func lowerLambdaAs(
       }
     }
     // An `out` or `inout` parameter is captured by value: the closure holds the value the place had when it was created (D1453).
-    val ft = match lt {
-      case MByRef(inner) -> inner
-      case _ -> lt
-    }
+    val ft = match lt { case MByRef(inner) -> inner; case _ -> lt }
     match lt {
       case MByRef(_) -> {
         if isSome(mapGet(c.erasedByref, id.id)) or isSome(mapGet(c.lam.cells, id.id)) {
@@ -8846,10 +8851,7 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       // A record of the build that has type parameters: each field read through the closed instance, as `lowerGenericRecordField` reads it (D1453).
       match c.env.externOf(sym.id) {
         case ExGenericRecord(g) -> {
-          val targs = match genericRecordInstance(c, pat.ty, g, "a record pattern") {
-            case Some(a) -> a
-            case None -> return
-          }
+          val targs = match genericRecordInstance(c, pat.ty, g, "a record pattern") { case Some(a) -> a; case None -> return }
           val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
           for fp in fieldPats {
             match fp.pat.kind {
@@ -9778,14 +9780,7 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
       // `return match n { ... every arm returns ... }`, the body `@derive(Hash)` writes for a union, has type `Never`: it ends the path and
       // returns nothing itself (D1454).
       match v {
-        case Some(x) -> if isNever(x.ty) {
-          lowerExpr(c, x)
-          if not isDead(c) {
-            emit(c, MLdNull)
-            emit(c, MThrow)
-          }
-          return
-        }
+        case Some(x) -> if isNever(x.ty) { lowerExpr(c, x); if not isDead(c) { emit(c, MLdNull); emit(c, MThrow) }; return }
         case None -> ()
       }
       match v {
@@ -11303,7 +11298,10 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       }
       val unitMapRead = isUnitTy(e.ty) and kv[1] == MObject
       match msilTyOf(c.env, e.ty) {
-        case Some(t) -> if t != kv[1] and not unitMapRead { fail(c, "a map element read whose type is not the map's"); return }
+        case Some(t) -> if t != kv[1] and not unitMapRead {
+          fail(c, "a map element read whose type is not the map's")
+          return
+        }
         case None -> {
           fail(c, "a map element read of type " + showTy(c, e.ty))
           return
@@ -12781,7 +12779,10 @@ func lowerSpawn(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
       }
     }
   } else {
-    match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+    match lowerAwaitOperand(c, e, inner) {
+      case Some(t) -> t
+      case None -> return
+    }
   }
   val handleTy = if te.isTask(taskTy) { taskTy } else { te.wrapResolved(c.insns, taskTy) }
   match msilTyOf(c.env, e.ty) {
@@ -13486,7 +13487,6 @@ func tryMethodWith(
   }
 }
 
-
 /// The `bootstrap` of a wire lowered from the typed IR (docs/70 phase 4c part 26, D1445): the `TWireDecl`'s members as one function.  Its
 /// parameters are the `@provided` members in declaration order, its body binds each other member to a local in the order `wireBuildOrder`
 /// gives (a read of a member is a read of its local, a lambda that reads one captures its cell) and ends by storing each exposed binding to the
@@ -13499,7 +13499,12 @@ pub record TirWireBoot {
 }
 
 pub func tirWireBootstrap(
-  unit: in TirUnitInput, env: in TirLowerEnv, pkgName: in String, name: in String, sig: in TirSig, expected: in Map[String, MsilType]
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  pkgName: in String,
+  name: in String,
+  sig: in TirSig,
+  expected: in Map[String, MsilType],
 ): Option[TirWireBoot] {
   var found: Option[TWireDecl] = None
   for w in unit.pkg.wires {
@@ -13615,7 +13620,10 @@ pub func tirWireBootstrap(
           id = NodeId(id = nid),
           ty = tyUnit(),
           span = m.span,
-          kind = XCall(callee = Intrinsic(op = IoWire(owner = ownerKey, member = "$store$" + x)), args = [TArgIn(value = read)])
+          kind = XCall(
+            callee = Intrinsic(op = IoWire(owner = ownerKey, member = "$store$" + x)),
+            args = [TArgIn(value = read)]
+          )
         )
         nid = nid + 1
         stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsExpr(expr = store)))
@@ -13649,10 +13657,7 @@ pub func tirWireBootstrap(
 
 /// `e` with each read of a wire member (`XGlobal` of its symbol) a read of the member's local, and each lambda that reads one capturing it.
 func wireReadsAsLocals(e: in TExpr, locals: in Map[Int, LocalDecl], ids: in Map[Int, Bool]): TExpr {
-  val w = newWalker(
-    pre = { x: TExpr -> None },
-    post = { x: TExpr -> wireReadNode(x, locals, ids) }
-  )
+  val w = newWalker(pre = { x: TExpr -> None }, post = { x: TExpr -> wireReadNode(x, locals, ids) })
   walkExpr(w, e)
 }
 
@@ -13680,10 +13685,7 @@ func wireReadNode(x: in TExpr, locals: in Map[Int, LocalDecl], ids: in Map[Int, 
         pre = { y: TExpr -> None },
         post = { y: TExpr ->
           match y.kind {
-            case XLocal(l) -> if ids.containsKey(l.id) and not seen.containsKey(l.id) {
-              seen.add(l.id, true)
-              used.add(l.id)
-            }
+            case XLocal(l) -> if ids.containsKey(l.id) and not seen.containsKey(l.id) { seen.add(l.id, true); used.add(l.id) }
             case XLambda(_, inner, _) -> {
               for ic in inner {
                 if ids.containsKey(ic.local.id) and not seen.containsKey(ic.local.id) {
