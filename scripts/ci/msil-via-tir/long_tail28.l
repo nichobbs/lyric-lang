@@ -41,7 +41,7 @@ record Vec {
   y: Int
 }
 
-record Box[T] {
+ref record Box[T] {
   var items: array[2, T]
   tag: Int
 
