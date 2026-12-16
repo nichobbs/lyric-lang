@@ -31617,6 +31617,28 @@ func externRetTyOfTirMsil(
   }
 }
 
+/// The closed `GENERICINST VALUETYPE` of a generic host struct `t` (`ValueTask<int>`) that is held as `object` (`plain`), from the bracket-suffixed
+/// name of its type arguments and the host's metadata; `plain` for any other type (D1465).
+func structReceiverTyOfTirMsil(cctx: in CodegenCtx, t: in Ty, plain: in MsilType): MsilType {
+  match plain {
+    case MObject -> match t {
+      case TExtern(host) -> if host.args.count > 0 {
+        match hostBracketFqn(t) {
+          case Some(fqn) -> match bracketGenericInstOfFqnMsil(cctx, fqn) {
+            case Some(MValueTypeGenericInst(code, head, targs)) -> MValueTypeGenericInst(typeRefCode = code, headFqn = head, typeArgs = targs)
+            case _ -> plain
+          }
+          case None -> plain
+        }
+      } else {
+        plain
+      }
+      case _ -> plain
+    }
+    case _ -> plain
+  }
+}
+
 /// The stub of the `@externTarget` function `fn` read from its TIR types and its `externTarget`/`externHint` (D1095,
 /// D1097), named `name` in messages, or why those do not describe it.  The TIR front half of `ExternStub` (D1163): a
 /// function-typed parameter becomes the typed `Func`/`Action` or named delegate the member's metadata asks for, a
@@ -31727,7 +31749,10 @@ func externStubOfTirMsil(
     val isFn = fnArity[pi] >= 0
     byref.add(isRef)
     defParamTys.add(if isRef or isFn { MVoid } else { argTys[pi] })
-    paramTypes.add(if isRef { MByRef(inner = baseTy) } else { baseTy })
+    // The receiver of a member of a generic struct is the closed struct its own instantiation names, though the wrapper's parameter is `object`
+    // (D1465): the member's TypeSpec takes its type arguments from it.
+    val bodyTy = if pi == 0 and not isRef and not isFn { structReceiverTyOfTirMsil(cctx, p.local.ty, baseTy) } else { baseTy }
+    paramTypes.add(if isRef { MByRef(inner = baseTy) } else { bodyTy })
     pi = pi + 1
   }
   val ffiRetTy = match fn.ret {

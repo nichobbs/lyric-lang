@@ -2163,7 +2163,7 @@ test "instance call on a closed value-type generic extern receiver compiles (D14
     panicked = true
     panicMsg = b.message
   }
-  val built = File.exists(dllPath)
+  val built = File.fileExists(dllPath)
   cleanup(dir)
   assertFalse(panicked, "value-type instance-call extern: compileProjectToMsil builds (got: " + panicMsg + ")")
   assertTrue(built, "value-type instance-call extern: the assembly is written")
