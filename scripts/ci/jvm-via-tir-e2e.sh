@@ -146,7 +146,7 @@ grep -q '^  wires lowered from TIR: 1' "$work/wires2.census.txt" || {
   exit 1
 }
 # The accessors of an exposed `@provided` member and of an exposed `bind` (D1447).
-check_spec_only wires3 "2 of 2" '4\nhello x5\n'
+check_fixture wires3 "2 of 2" '4\nhello x5\n'
 # A Byte captured by a closure, `m[k] op= v` on a Map, a type-test pattern and Std.Environment.args (D1128).
 check_fixture morelower "5 of 5" '251\n252\n16\n5000000007\n7\n0\n'
 # A lambda passed to a host functional interface (D1126).
