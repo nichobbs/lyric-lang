@@ -175,7 +175,7 @@ check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
 # What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a fixed-size
 # `slice.toList` (D961; was a generic record until D1206 and a fixed-size array until D1241).
-check_fallbacks fallbacks '8\n2\n7\n7\nexit 0\n' 'an equality of arrays of'
+check_fallbacks fallbacks '8\n2\n2\n7\n7\nexit 0\n' 'an equality of arrays of'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -611,6 +611,10 @@ check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 # is not a call, a record pattern of a generic record of the build, an `inout Self` record field reached another way, an `inout` parameter a lambda
 # captures.
 check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\nexit 0\n'
+# Value-generic protected types are one class per length (`Ring[3]` is `Ring__V3`, with a type argument beside the length a generic class `Slots__V2`),
+# a buffer of arrays and an array of buffers copy as D226 says, `==` of arrays of records and of options holding arrays is structural, the carried array
+# of a generic record's copy is its own, and the overloads of a generic record's method are each their own method (docs/70 phase 4c part 28, D1462).
+check_fallbacks long_tail28 '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n' 'no TIR body'
 
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
 check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'

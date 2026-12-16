@@ -59,10 +59,8 @@ test "a call that leaves out another package's defaults takes them" {
 }
 LYR
 run_tests() {
-  local variant="$1" skipNative="${2:-}" t
+  local variant="$1" t
   for t in "${targets[@]}"; do
-    # A native test build is one whole-program compile, so a library `main` collides with the runner's (#10026).
-    if [ "$skipNative" = "skip-native" ] && [ "$t" = "native" ]; then continue; fi
     echo "== lyric test --target $t (strict, $variant)"
     out="$(LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --manifest "$work/lyric.toml" --target "$t" 2>&1)" || {
       echo "$out"
@@ -109,11 +107,12 @@ test "the entry's runner stays the entry point and the defaults are carried" {
   val c = Cfg(name = "a")
   assertTrue(retriesOf(c) == 3, "the literal field default")
   assertTrue(total() == 4, "the parameter default")
+  assertTrue(OrderBase.main() == 7, "the library's main is an ordinary function, not the entry")
 }
 LYR
-run_tests "a library package declares main" skip-native
+run_tests "a library package declares main"
 misorder_manifest
-run_tests "a library package declares main and the manifest lists a package before its dependency" skip-native
+run_tests "a library package declares main and the manifest lists a package before its dependency"
 restore_manifest
 # A doc comment that shows `func main()` is not a `main`: the library stays before the tests, so a protected
 # type whose fields default to a call (`newMap()`) and a record with such a field, declared by a library

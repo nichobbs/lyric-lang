@@ -2297,8 +2297,12 @@ pub func compileProjectToNativeWithShape(
   // project with no runnable entry point).
   var mainOwnIdx = -1
   var moi = 0
-  while moi < ownFiles.count and mainOwnIdx < 0 {
-    if not prunedPkg[moi] and fileHasTopLevelMain(ownFiles[moi]) {
+  while moi < ownFiles.count {
+    // `ownFiles` is in dependency order, so the first package declaring `main` there can be a library the entry
+    // imports (#10026).  The entry is the package listed first in the manifest that declares one, as on dotnet
+    // (positional, #2885) and the JVM; any other package's `main` keeps its package-qualified symbol and stays an
+    // ordinary function.
+    if not prunedPkg[moi] and fileHasTopLevelMain(ownFiles[moi]) and (mainOwnIdx < 0 or checkOrder[moi] < checkOrder[mainOwnIdx]) {
       mainOwnIdx = moi
     }
     moi = moi + 1
