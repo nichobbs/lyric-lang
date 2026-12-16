@@ -6402,10 +6402,24 @@ func lowerLambdaAs(
         return
       }
     }
+    // An `out` or `inout` parameter is captured by value: the closure holds the value the place had when it was created (D1453).
+    val ft = match lt {
+      case MByRef(inner) -> inner
+      case _ -> lt
+    }
     match lt {
       case MByRef(_) -> {
-        fail(c, "a captured out or inout parameter")
-        return
+        if isSome(mapGet(c.erasedByref, id.id)) or isSome(mapGet(c.lam.cells, id.id)) {
+          fail(c, "a captured out or inout parameter that is erased or celled")
+          return
+        }
+        match cap.mode {
+          case CmByRef -> {
+            fail(c, "a captured out or inout parameter captured by reference")
+            return
+          }
+          case CmByValue -> ()
+        }
       }
       case MVoid -> {
         // A read of a `Unit` local leaves nothing, so the closure keeps no field for it.
@@ -6434,12 +6448,12 @@ func lowerLambdaAs(
             bc.lam.cells.add(id.id, cellCls)
           }
           case CmByValue -> {
-            fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
+            fields.add(MField(flags = 0x0006, name = fname, fieldType = ft))
             loadLocal(c, id)
-            emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, lt)
+            emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, ft)
             emit(bc, MLdarg(slot = 0))
-            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, lt)
-            val ix = declareLocal(bc, id, lt)
+            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, ft)
+            val ix = declareLocal(bc, id, ft)
             emit(bc, MStloc(slot = ix))
           }
         }
@@ -6452,12 +6466,12 @@ func lowerLambdaAs(
           }
           case CmByValue -> ()
         }
-        fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
+        fields.add(MField(flags = 0x0006, name = fname, fieldType = ft))
         loadLocal(c, id)
-        emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, lt)
+        emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, ft)
         emit(bc, MLdarg(slot = 0))
-        emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, lt)
-        val ix = declareLocal(bc, id, lt)
+        emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, ft)
+        val ix = declareLocal(bc, id, ft)
         emit(bc, MStloc(slot = ix))
       }
     }
