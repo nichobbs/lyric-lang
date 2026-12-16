@@ -250,6 +250,9 @@ pub record TirLowerEnv {
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
   externOf: (Int) -> TirExtern = { id: Int -> ExNone }
+  /// The callee of the top-level function a DefPath key names, as registered (an instance `Tir.Mono` made and the functions the builder
+  /// synthesises included), for a function the lowering names by key rather than by symbol.
+  calleeOfKey: (String) -> Option[TirCallee] = { k: String -> None }
   /// The layouts of the standard library's `Option` cases, which the inlined `mapGet`, `isSome`, `isNone` and `unwrapOr`
   /// build and test (not closures: a record literal of the stage-0 seed cannot take a third closure field, #9682).
   optionSome: Option[TirGenericCase] = None
@@ -7758,21 +7761,7 @@ func isGenericUnionTy(c: in LCtx, t: in Ty): Bool {
 func recordEqCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
   val rk = match c.env.keyOf(sym.id) { case Some(k) -> k; case None -> return None }
   val ek = match recordEqFnKey(rk) { case Some(k) -> k; case None -> return None }
-  for id in mapKeys(c.env.keys) {
-    match mapGet(c.env.keys, id) {
-      case Some(k) -> if k == ek {
-        match mapGet(c.env.callees, id) {
-          case Some(cl) -> return Some(value = cl)
-          case None -> match c.env.externOf(id) {
-            case ExCallee(cl) -> return Some(value = cl)
-            case _ -> return None
-          }
-        }
-      }
-      case None -> ()
-    }
-  }
-  None
+  c.env.calleeOfKey(ek)
 }
 
 /// `a == b` (`negate` false) or `a != b` of two arrays of `N` elements.

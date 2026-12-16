@@ -38890,6 +38890,38 @@ func registerValueProtectedClassesMsil(
   }
 }
 
+/// The callee of the top-level function `pkg.name` of `arity` parameters as the code generator registered it: a function of the build or the
+/// standard library under `<fqn>/<arity>`, a restored one only under `<fqn>` (its scalar parameters recorded as `object` for the AST path's own
+/// coercions: its real parameter types are in `restoredFuncParamTypes`).  Also an instance `Tir.Mono` made, which is registered the same way.
+func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, arity: in Int): TirLower.TirExtern {
+  val bare = pkg + "." + name
+  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(arity)) {
+    bare + "/" + toString(arity)
+  } else {
+    bare
+  }
+  match mapGet(cctx.funcTokens, reg) {
+    case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
+      case Some(rt) -> {
+        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
+          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
+          case None -> mapGet(cctx.funcParamTypes, reg)
+        }
+        match ps {
+          case Some(pts) -> if pts.count == arity {
+            TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = pts, ret = rt))
+          } else {
+            TirLower.ExNone
+          }
+          case None -> TirLower.ExNone
+        }
+      }
+      case None -> TirLower.ExNone
+    }
+    case None -> TirLower.ExNone
+  }
+}
+
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
   match mapGet(cctx.tirEnvs, pkgName) {
     case Some(env) -> env
@@ -39590,42 +39622,21 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         wireField = wireFieldResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externAliases = cctx.externTypeNames,
+        calleeOfKey = { key: String ->
+          match TirLower.tirTopLevelFn(key) {
+            case Some(n) -> match topLevelCalleeMsil(cctx, n.pkg, n.name, n.arity) {
+              case TirLower.ExCallee(cl) -> Some(value = cl)
+              case _ -> None
+            }
+            case None -> None
+          }
+        },
         externOf = { id: Int ->
           match asyncInstCalleeMsil(cctx, id) {
             case Some(acl) -> TirLower.ExCallee(target = acl)
             case None -> match unit.keyOf(id) {
               case Some(key) -> match TirLower.tirTopLevelFn(key) {
-                case Some(n) -> {
-                  val bare = n.pkg + "." + n.name
-                  // A function of the build or the standard library is registered under `<fqn>/<arity>`; a restored
-                  // one only under `<fqn>`, with its scalar parameters recorded as `object` for the AST path's own
-                  // coercions: its real parameter types are in `restoredFuncParamTypes`.
-                  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(n.arity)) {
-                    bare + "/" + toString(n.arity)
-                  } else {
-                    bare
-                  }
-                  match mapGet(cctx.funcTokens, reg) {
-                    case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
-                      case Some(rt) -> {
-                        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
-                          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
-                          case None -> mapGet(cctx.funcParamTypes, reg)
-                        }
-                        match ps {
-                          case Some(pts) -> if pts.count == n.arity {
-                            TirLower.ExCallee(target = TirLower.TirCallee(token = tok, params = pts, ret = rt))
-                          } else {
-                            TirLower.ExNone
-                          }
-                          case None -> TirLower.ExNone
-                        }
-                      }
-                      case None -> TirLower.ExNone
-                    }
-                    case None -> TirLower.ExNone
-                  }
-                }
+                case Some(n) -> topLevelCalleeMsil(cctx, n.pkg, n.name, n.arity)
                 case None -> match TirLower.tirTypeKey(key) {
                   case Some(tn) -> {
                     val className = tn.pkg + "." + tn.name
