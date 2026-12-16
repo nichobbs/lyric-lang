@@ -444,6 +444,17 @@ for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test;
     echo "$fast: the same test counts with the switch on and off"
   fi
 done
+# Host generic structs (`ValueTuple`, `ValueTask`), generic static host methods, struct default arguments in scratch locals, instance members of
+# a closed generic struct called on the receiver's address (D1465), and sets and maps of tuples, which the AST lowering holds as
+# `HashSet<object>` and `Dictionary<object, object>` (D1466): each self-test builds strict, so a function the lowering refuses fails the build.
+for strict_test in host_generic_value_self_test auto_ffi_self_test structural_equality_collections_self_test erased_receiver_narrowing_self_test; do
+  LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$strict_test.l" > "$work/$strict_test.strict.txt" 2>&1 || {
+    cat "$work/$strict_test.strict.txt"
+    echo "::error::$strict_test fails with strict mode on"
+    exit 1
+  }
+  echo "$strict_test: builds and passes strict"
+done
 # A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
 check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).
