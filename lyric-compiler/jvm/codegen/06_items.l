@@ -667,6 +667,15 @@ func tirFirstRecordMethod(
 /// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
 /// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes or returns a primitive array
 /// (`Checksum.update(byte[], ..)`) declares the host's array and converts it from or to the boxed slice the typed IR holds (D1433, D1435).
+/// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
+func implOwnerName(pkgName: in String, targetClass: in String): String {
+  if startsWith(targetClass, pkgName + "/") {
+    substring(targetClass, pkgName.length + 1)
+  } else {
+    targetClass
+  }
+}
+
 func tirFirstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
@@ -695,7 +704,7 @@ func tirFirstImplMethod(
   } else {
     holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
   }
-  val owner = substring(targetClass, pkgName.length + 1)
+  val owner = implOwnerName(pkgName, targetClass)
   if isExternIface {
     TirLower.tirTryExternImplMethod(tir[0], env, owner, fn.name, paramTypes, retTy)
   } else {
@@ -729,11 +738,14 @@ func tirFirstInterfaceDefault(
 
 /// A member or function the typed IR did not lower is counted in the unit's census when it was not already, so the build ends in `J0010` for it
 /// (D1438): there is no AST lowering to fall back to.
-func noteNoTirLowering(tir: in List[TirLower.TirUnitInput], name: in String): Unit {
+///
+/// `owner` is the type a member belongs to, spelt as the lowering labels it, and "" for a function of the package: a member is
+/// counted by `owner.name`, so a lowered member of another type with the same name does not hide this one.
+func noteNoTirLowering(tir: in List[TirLower.TirUnitInput], owner: in String, name: in String): Unit {
   if tir.count == 0 {
     panic("internal error: '" + name + "' reached the JVM backend with no typed IR")
   }
-  TirLower.tirNoteMissing(tir[0], name)
+  TirLower.tirNoteMissing(tir[0], owner, name)
 }
 
 /// An `out` or `inout` parameter of an `impl` member of a host interface (docs/70 phase 4b part 23, D1436): a host method has no by-reference
@@ -1225,7 +1237,7 @@ pub func lowerRecord(
             }
             match taken {
               case Some(f) -> methods.add(f)
-              case None -> noteNoTirLowering(tir, fn.name)
+              case None -> noteNoTirLowering(tir, decl.name, fn.name)
             }
           }
           case None -> ()
@@ -1814,7 +1826,7 @@ func buildProtected(
         // wrapper.  Without it concurrent entries lost updates (#7363).
         match tirFirstProtectedMember(tir, tirEnv, decl.name, ed.name, ed.params, ed.ret, pkgName, typeParams, externTypes) {
           case Some(f) -> methods.add(f)
-          case None -> noteNoTirLowering(tir, ed.name)
+          case None -> noteNoTirLowering(tir, decl.name, ed.name)
         }
       }
       case PMFunc(fn) -> {
@@ -1822,7 +1834,7 @@ func buildProtected(
           case Some(b) -> {
             match tirFirstProtectedMember(tir, tirEnv, decl.name, fn.name, fn.params, fn.ret, pkgName, typeParams, externTypes) {
               case Some(f) -> methods.add(f)
-              case None -> noteNoTirLowering(tir, fn.name)
+              case None -> noteNoTirLowering(tir, decl.name, fn.name)
             }
           }
           case None -> ()
@@ -3032,12 +3044,7 @@ func reexportedIfaceClassJvm(
   if externTypes.containsKey("~ifaceK~" + joined) {
     return named
   }
-  var qual = ""
-  var qi = 0
-  while qi < segs.count - 1 {
-    qual = if qi == 0 { segs[qi] } else { qual + "." + segs[qi] }
-    qi = qi + 1
-  }
+  val qual = modulePathQualifier(segs)
   var qualifierImported = false
   for imp in imports {
     if joinSegments(imp.path.segments, ".") == qual {
@@ -6628,7 +6635,7 @@ func prelowerModuleVals(
                 i = i + 1
                 continue
               }
-              case None -> noteNoTirLowering(tir, name)
+              case None -> noteNoTirLowering(tir, "", name)
             }
           }
           case _ -> ()
@@ -8754,7 +8761,7 @@ pub func codegenPackageWithSigsSeeded(
                 validateExternImplMemberJvm(targetClass, fn)
               }
               match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
-                case None -> noteNoTirLowering(tir, fn.name)
+                case None -> noteNoTirLowering(tir, implOwnerName(pkgName, targetClass), fn.name)
                 case Some(tirImpl) -> {
                   drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
                   implFuncs.add(tirImpl)
@@ -8847,7 +8854,7 @@ pub func codegenPackageWithSigsSeeded(
             None
           }
           match tirBody {
-            case None -> noteNoTirLowering(tir, decl.name)
+            case None -> noteNoTirLowering(tir, "", decl.name)
             case Some(bodyInsns) -> {
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               val genFunc = LGenFunc(
@@ -8893,7 +8900,7 @@ pub func codegenPackageWithSigsSeeded(
               )
               // The functions the checker appends to the AST after the typed IR is built (structural `toString`, covariance and range
               // checks) are nodes of the typed IR, so no function is emitted for them.
-              case None -> if not TirLower.isAstOnlyHelper(decl.name) { noteNoTirLowering(tir, decl.name) }
+              case None -> if not TirLower.isAstOnlyHelper(decl.name) { noteNoTirLowering(tir, "", decl.name) }
             }
           }
           drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
@@ -9222,7 +9229,7 @@ pub func codegenPackageWithSigsSeeded(
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               match tirDefault {
                 case Some(f) -> concreteFuncs.add(f)
-                case None -> noteNoTirLowering(tir, fn.name)
+                case None -> noteNoTirLowering(tir, decl.name, fn.name)
               }
             }
             case IMAssoc(_) -> {
