@@ -3286,6 +3286,15 @@ func convBuiltin(name: in String): Option[MInsn] {
 /// in the invariant culture, the other scalars through `Object.ToString()` of the boxed value.
 func lowerToString(c: in LCtx, v: in TExpr): Unit {
   match v.ty {
+    // A value that never exists (`"${Err(error = e)?}"`): the operand ends the path and there is nothing to render (D1453).
+    case TNever -> {
+      lowerExpr(c, v)
+      if not isDead(c) {
+        emit(c, MLdNull)
+        emit(c, MThrow)
+      }
+      return
+    }
     case TPrim(TPUnit) -> {
       // The operand runs for its effects before the text is pushed, as the AST lowering has it.
       lowerExpr(c, v)
@@ -10832,8 +10841,16 @@ func lowerTuple(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
         }
         emit(c, MDup)
         lowerExprAhead(c, v, 2)
-        emitBoxForErased(c, tys[i])
-        emit(c, MListOp(op = LoAdd, elemTy = MObject))
+        if isNever(v.ty) {
+          // An element that never exists (`(Err(error = e)?, 1)`) ends the path; nothing is boxed or added (D1453).
+          if not isDead(c) {
+            emit(c, MLdNull)
+            emit(c, MThrow)
+          }
+        } else {
+          emitBoxForErased(c, tys[i])
+          emit(c, MListOp(op = LoAdd, elemTy = MObject))
+        }
         i = i + 1
       }
     }
