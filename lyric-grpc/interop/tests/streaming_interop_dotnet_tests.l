@@ -170,6 +170,10 @@ func noToken(): PeerToken = ()
 func taskWait(t: in PeerTask): Unit = ()
 
 @externInstance
+@externTarget("System.Threading.Tasks.Task.Wait")
+func taskWaitFor(t: in PeerTask, milliseconds: in Int): Bool = ()
+
+@externInstance
 @externTarget("System.Threading.Tasks.Task`1.get_Result")
 func boolResult(t: in PeerTaskBool): Bool = ()
 
@@ -288,6 +292,27 @@ func clientWrite(c: in PeerClientStream, message: in slice[Byte]): Result[Unit, 
   try {
     taskWait(writeAsync(c.writer, message))
     Ok(value = ())
+  } catch Bug as b {
+    Err(error = statusFromException(b.typeName, b.message))
+  }
+}
+
+/// A write that gives the call `milliseconds` to take the message: `Ok(true)` when it completed, `Ok(false)` when it is
+/// still pending after that. Grpc.Net.Client 2.65 leaves a write that was blocked on flow control pending for good when
+/// the server ends the call first (a trailers-only response, then RST_STREAM(NO_ERROR), RFC 9113 section 8.1), so a
+/// test of that ending must not wait on the write without a bound (#10019).
+func clientWriteWithin(c: in PeerClientStream, message: in slice[Byte], milliseconds: in Int): Result[Bool, GrpcStatus] {
+  try {
+    Ok(value = taskWaitFor(writeAsync(c.writer, message), milliseconds))
+  } catch Bug as b {
+    Err(error = statusFromException(b.typeName, b.message))
+  }
+}
+
+/// The call's single response, or the status the call ended with, without completing the request stream.
+func clientResponseOrStatus(c: in PeerClientStream): Result[slice[Byte], GrpcStatus] {
+  try {
+    Ok(value = bytesResult(clientResponse(c.call)))
   } catch Bug as b {
     Err(error = statusFromException(b.typeName, b.message))
   }
@@ -528,18 +553,21 @@ test "Grpc.Net.Client: a handler status chosen mid-stream reaches the client wit
   val server = startStreamServer()
   val peer = peerOpen(server)
   val c = streamOk(peer, "FailAfterTwo", 30000)
-  var failed = false
+  var ended = false
   var i = 0
-  while not failed and i < 100 {
-    match clientWrite(c, repeated(60000, i)) {
-      case Std.Core.Ok(_) -> ()
+  while not ended and i < 100 {
+    match clientWriteWithin(c, repeated(60000, i), 5000) {
+      case Std.Core.Ok(done) -> {
+        ended = not done
+      }
       case Std.Core.Err(_) -> {
-        failed = true
+        ended = true
       }
     }
     i = i + 1
   }
-  match clientFinish(c) {
+  assertTrue(ended, "the client was never stopped by the server's answer")
+  match clientResponseOrStatus(c) {
     case Std.Core.Ok(_) -> assertTrue(false, "finish succeeded")
     case Std.Core.Err(st) -> {
       assertEqualInt(code(st), 9, "FAILED_PRECONDITION: " + st.message)
