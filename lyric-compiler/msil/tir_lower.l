@@ -7607,11 +7607,7 @@ func lowerFieldAssign(
 ): Unit {
   match c.env.externOf(f.owner.id) {
     case ExGenericRecord(g) -> {
-      if refusesRefinedCompound(placeTy, op) {
-        fail(c, "an assignment to a refined place")
-        return
-      }
-      lowerGenericRecordFieldSet(c, g, recv, f, op, value)
+      lowerGenericRecordFieldSet(c, sp, placeTy, g, recv, f, op, value)
       return
     }
     case _ -> ()
@@ -10555,6 +10551,8 @@ func lowerGenericRecordConstruct(c: in LCtx, e: in TExpr, g: in TirGenericRecord
 /// A compound assignment reads the field first (D1364).
 func lowerGenericRecordFieldSet(
   c: in LCtx,
+  sp: in Span,
+  placeTy: in Ty,
   g: in TirGenericRecord,
   recv: in TExpr,
   f: in FieldRef,
@@ -10611,6 +10609,8 @@ func lowerGenericRecordFieldSet(
         emit(c, MCall(methodToken = c.env.tokens.concat2))
       } else {
         lowerArith(c, k, iop)
+        // A range-typed field is checked after the operation, with the subject the checker recorded for the assignment.
+        guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
       }
     }
   }
