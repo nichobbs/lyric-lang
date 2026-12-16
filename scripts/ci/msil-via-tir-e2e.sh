@@ -611,6 +611,10 @@ check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 # is not a call, a record pattern of a generic record of the build, an `inout Self` record field reached another way, an `inout` parameter a lambda
 # captures.
 check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\nexit 0\n'
+# Value-generic protected types are one class per length (`Ring[3]` is `Ring__V3`, with a type argument beside the length a generic class `Slots__V2`),
+# a buffer of arrays and an array of buffers copy as D226 says, `==` of arrays of records and of options holding arrays is structural, the carried array
+# of a generic record's copy is its own, and the overloads of a generic record's method are each their own method (docs/70 phase 4c part 28, D1462).
+check_fallbacks long_tail28 '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n' 'no TIR body'
 
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
 check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
