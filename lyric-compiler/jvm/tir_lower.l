@@ -10497,7 +10497,11 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       }
       match mapGet(c.refParams, l.id) {
         case Some(elem) -> {
-          requireSameTy(c, value.ty, place.ty, "an assignment")
+          // A compound operand has the place's underlying type (the result is checked into the range where it is combined).
+          match op {
+            case AkSet -> requireSameTy(c, value.ty, place.ty, "an assignment")
+            case _ -> ()
+          }
           // The operand is evaluated before the place is read (the operand may write the place): it goes to a temp first.
           val operand = match op { case AkSet -> value; case _ -> spillValue(c, value) }
           emitLoad(c, slot, JRef(className = refIfaceOf(elem)))
