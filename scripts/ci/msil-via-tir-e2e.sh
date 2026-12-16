@@ -469,7 +469,8 @@ echo "msil_codegen_diag_self_test: the extern stub diagnostics survive strict mo
 hostgeneric_dir="$work/hostgeneric"
 mkdir -p "$hostgeneric_dir"
 cp -r scripts/ci/msil-via-tir-hostgeneric/. "$hostgeneric_dir/"
-(cd "$hostgeneric_dir" && LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --manifest lyric.toml --target dotnet -o "$hostgeneric_dir/out.dll" > "$work/hostgeneric.build.txt" 2>&1) || {
+hostgeneric_lyric="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
+(cd "$hostgeneric_dir" && LYRIC_MSIL_TIR_STRICT=1 "$hostgeneric_lyric" build --manifest lyric.toml --target dotnet -o "$hostgeneric_dir/out.dll" > "$work/hostgeneric.build.txt" 2>&1) || {
   cat "$work/hostgeneric.build.txt"
   echo "::error::the generic host member fixture fails with strict mode on"
   exit 1
