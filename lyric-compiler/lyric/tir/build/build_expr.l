@@ -5001,8 +5001,10 @@ func buildForIter(env: in BuildEnv, iter: in Expr): Option[TExpr] {
       match parts {
         case None -> uncoveredExpr(env, iter, "an open-ended range")
         case Some((lo, hi, inclusive)) -> {
-          val l = match buildExpr(env, lo) { case Some(x) -> x; case None -> return None }
-          val h = match buildExpr(env, hi) { case Some(x) -> x; case None -> return None }
+          // A bound of a range type is read as its underlying type, so a range of a refined and a plain bound has one element type (the
+          // loop variable's) and the verifier's bounds check holds.
+          val l = match buildExpr(env, lo) { case Some(x) -> unrefineOperand(env, x); case None -> return None }
+          val h = match buildExpr(env, hi) { case Some(x) -> unrefineOperand(env, x); case None -> return None }
           Some(value = mkExpr(iter, l.ty, XRange(lo = l, hi = h, inclusive = inclusive)))
         }
       }
@@ -9067,14 +9069,31 @@ func retypeConstruct(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] {
         return None
       }
       val en = match mapGet(env.syms, sym.id) { case Some(e) -> e; case None -> return None }
-      val sig = match en.sig { case Some(s) -> s; case None -> return None }
-      if sig.params.count != fields.count {
+      // A case's payload types, or a record's own field types: a record built here is built fresh, so building it again at the other
+      // instance (`Box(v = 3)` where a `Box[Int range 0 ..= 10]` is wanted, whatever its `var` fields) has no alias to disturb.
+      val paramTys: List[Ty] = newList()
+      match en.sig {
+        case Some(sg) -> {
+          for p in sg.params {
+            paramTys.add(p.ty)
+          }
+        }
+        case None -> {
+          if sym.id != parent.id {
+            return None
+          }
+          for f in en.fields {
+            paramTys.add(f.ty)
+          }
+        }
+      }
+      if paramTys.count != fields.count {
         return None
       }
       val nf: List[TExpr] = newList()
       var i = 0
       while i < fields.count {
-        val target = substOwnerArgs(sig.params[i].ty, parent, want)
+        val target = substOwnerArgs(paramTys[i], parent, want)
         match convertValue(env, fields[i], target) {
           case Some(c) -> nf.add(c)
           case None -> return None

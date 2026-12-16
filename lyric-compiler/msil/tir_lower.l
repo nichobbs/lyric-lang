@@ -1210,9 +1210,10 @@ func refinedHazard(fn: in TFnDecl, checksEntryAndResult: in Bool = false): Optio
   for p in fn.params {
     match p.local.ty {
       case TRefined(_, _, _, _, _, _) -> {
-        // The plain lowering checks an `in` parameter on entry (`emitParamRangeGuards`); an `out` or `inout` one is checked as it leaves too.
-        val isIn = match p.mode { case TMIn -> true; case _ -> false }
-        if not (checksEntryAndResult and isIn) {
+        // The plain lowering checks an `in` parameter on entry (`emitParamRangeGuards`).  An `out` or `inout` one holds the caller's
+        // place, which is in its range already, and a write to it in the body is an assignment to a refined place, checked where it
+        // is lowered like any other: the AST lowering emits no other check for it (D1470).
+        if not checksEntryAndResult {
           return Some(value = "a refined parameter")
         }
       }
