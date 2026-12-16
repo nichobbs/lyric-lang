@@ -2969,6 +2969,116 @@ func pipePackageName(f: in SourceFile): String {
   acc
 }
 
+func pipeImportedPackageNames(f: in SourceFile): List[String] {
+  val names: List[String] = newList()
+  for imp in f.imports {
+    var dep = ""
+    var si = 0
+    while si < imp.path.segments.count {
+      if si > 0 {
+        dep = dep + "."
+      }
+      dep = dep + imp.path.segments[si]
+      si = si + 1
+    }
+    names.add(dep)
+  }
+  names
+}
+
+/// The groups of project packages that import each other, as the names of the packages of each group in the manifest's order (a package
+/// that imports itself is a group of one).  A package is in a group when it can reach itself through the imports among the project's own
+/// packages.
+pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]] {
+  val n = files.count
+  val names: List[String] = newList()
+  for f in files {
+    names.add(pipePackageName(f))
+  }
+  // reach[i * n + j]: package i imports package j, directly or through other project packages.
+  val reach: List[Bool] = newList()
+  var k = 0
+  while k < n * n {
+    reach.add(false)
+    k = k + 1
+  }
+  var i = 0
+  while i < n {
+    for dep in pipeImportedPackageNames(files[i]) {
+      var j = 0
+      while j < n {
+        if names[j] == dep {
+          reach[i * n + j] = true
+        }
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  var m = 0
+  while m < n {
+    var a = 0
+    while a < n {
+      if reach[a * n + m] {
+        var b = 0
+        while b < n {
+          if reach[m * n + b] {
+            reach[a * n + b] = true
+          }
+          b = b + 1
+        }
+      }
+      a = a + 1
+    }
+    m = m + 1
+  }
+  val groups: List[List[String]] = newList()
+  val placed: List[Bool] = newList()
+  for _f in files {
+    placed.add(false)
+  }
+  var p = 0
+  while p < n {
+    if not placed[p] and reach[p * n + p] {
+      val group: List[String] = newList()
+      var q = 0
+      while q < n {
+        if reach[p * n + q] and reach[q * n + p] {
+          group.add(names[q])
+          placed[q] = true
+        }
+        q = q + 1
+      }
+      groups.add(group)
+    }
+    p = p + 1
+  }
+  groups
+}
+
+/// B0020 (docs/20): packages of one project that import each other are an error, reported once per group naming every package in it,
+/// before any package is checked.  True when the project has no such group.
+pub func pipeReportPackageCycles(files: in List[SourceFile]): Bool {
+  val groups = pipeProjectPackageCycles(files)
+  for g in groups {
+    var listed = ""
+    var gi = 0
+    while gi < g.count {
+      if gi > 0 {
+        listed = listed + ", "
+      }
+      listed = listed + g[gi]
+      gi = gi + 1
+    }
+    Console.error(
+      "error[B0020]: circular intra-project package dependency: " + listed +
+        (if g.count == 1 { " imports itself" } else { " import each other" }) +
+        "; break the cycle by moving what they share into a package both import"
+    )
+  }
+  groups.count == 0
+}
+
 /// The order a project's packages are checked in, as indices into `files`: each package after the project packages it imports, ties in
 /// input order, so a consumer reads the defaults its dependency's interface carries (D482, D617) whatever order the manifest lists
 /// them in.  Project packages that import each other are not an error (each sees the other's surface), so the packages of an import cycle keep their

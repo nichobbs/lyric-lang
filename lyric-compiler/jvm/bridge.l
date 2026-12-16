@@ -3190,6 +3190,10 @@ func jvmProjectFrontEnd(
     userFiles[cui] = canonicalUser[cui]
     cui = cui + 1
   }
+  // B0020 (D1460): packages of the project that import each other are an error, before any package is checked.
+  if not pipeReportPackageCycles(userFiles) {
+    return None
+  }
 
   // docs/58 (D121): collect wire/config templates across every project
   // package and path-dependency source package, then expand each project

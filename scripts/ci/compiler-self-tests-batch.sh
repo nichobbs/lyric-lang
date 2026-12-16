@@ -150,6 +150,7 @@ declare -A WEIGHT=(
   [scripts/ci/byte-println-e2e.sh]=12
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
+  [scripts/ci/package-cycle-e2e.sh]=6
 )
 selftest_files=(
   lyric-compiler/lyric/lexer_self_test.l
@@ -416,6 +417,7 @@ e2e_entries=(
   scripts/ci/restored-dependency-codegen-e2e.sh
   scripts/ci/unit-lambda-cross-package-e2e.sh
   scripts/ci/generic-opaque-restored-e2e.sh
+  scripts/ci/package-cycle-e2e.sh
   scripts/ci/search-consumer-e2e.sh
   scripts/ci/println-stringify-e2e.sh
   scripts/ci/multi-file-package-merge-e2e.sh
@@ -623,6 +625,11 @@ if run_here "scripts/ci/unit-lambda-cross-package-e2e.sh"; then
   ran="$ran unit-lambda-cross-package-e2e"
 fi
 # #8187: a generic opaque type from a separately built dependency.
+if run_here "scripts/ci/package-cycle-e2e.sh"; then
+  echo "=== scripts/ci/package-cycle-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/package-cycle-e2e.sh dotnet jvm
+  ran="$ran package-cycle-e2e"
+fi
 if run_here "scripts/ci/generic-opaque-restored-e2e.sh"; then
   echo "=== scripts/ci/generic-opaque-restored-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/generic-opaque-restored-e2e.sh
