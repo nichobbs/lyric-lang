@@ -12326,18 +12326,8 @@ pub func lowerTirFunctionWith(
   var selfSeen = false
   for p in fn.params {
     val isRef = match p.mode { case TMIn -> false; case _ -> true }
-    // An `out` or `inout` parameter of an inline range type is checked as it enters and leaves, which the entry guard below does not do.
-    match p.local.ty {
-      case TRefined(_, _, _, _, _, _) -> if isRef {
-        return Err(
-          error = TirFallback(
-            sym = fn.sym,
-            reason = "an out or inout parameter of the inline range type " + showTy(env, p.local.ty)
-          )
-        )
-      }
-      case _ -> ()
-    }
+    // An `out` or `inout` parameter of an inline range type holds the caller's place, which is in its range already; a write to it in the body
+    // is a check of its own, with the parameter's name as the subject, and nothing else checks it (the entry guard below is for `in` ones).
     val jt = match jvmTyOf(env, p.local.ty) {
       case Some(t) -> t
       case None -> return Err(error = TirFallback(sym = fn.sym, reason = "a parameter of type " + showTy(env, p.local.ty)))
