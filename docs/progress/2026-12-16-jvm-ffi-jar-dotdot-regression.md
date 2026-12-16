@@ -1,0 +1,3 @@
+# JVM auto-FFI: a `..` in a `LYRIC_FFI_JARS` entry is checked (#10080)
+
+#10080 reported that a jar path containing `..` made member lookups fail with `I0002`. It does not reproduce on main: `/a/x/../box.jar`, a `..` through a directory that does not exist, and a relative path with `..` all resolve the jar and build `externjar.l`. The failure seen while fixing D1434 was that reserved-accessor bug, not the path. `jvm-via-tir-e2e.sh` now builds the `externjar` fixture a second time with a `..` entry so the case stays covered. A jar that does not exist still ends in the `I0002` internal-error message for the extern call that needed it, not one naming the path; that is a separate diagnostic gap, not part of #10080.
