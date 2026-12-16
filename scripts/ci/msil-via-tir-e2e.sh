@@ -130,6 +130,25 @@ check_tir_correct() {
   echo "$name: AST build faults, built via TIR, output as specified"
 }
 
+# check_spec_only <name> <expected census> <expected output (printf format, including the exit line)>
+# For a program the AST lowering does not compile correctly (or at all): only the via-TIR build is run; it lowers every function and prints
+# what the program is specified to print.
+check_spec_only() {
+  local name="$1" census="$2" expected="$3"
+  build_and_run "$name" tir
+  cat "$work/$name.tir.census.txt"
+  grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
+    echo "::error::$name: expected the census '$census functions lowered from TIR'"
+    exit 1
+  }
+  if grep -q '^  fallback:' "$work/$name.tir.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  printf "$expected" | diff -u - "$work/$name.tir.out"
+  echo "$name: built from TIR, output as specified"
+}
+
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
@@ -223,6 +242,22 @@ check_fixture distinct "6 of 6" '41\nok 7\nerr Age.tryFrom: value out of range [
 check_fixture distinct_ops "7 of 7" 'true\nfalse\n1000\n3\n42\n100\n2.5\ntotal=3\nexit 134\n'
 # A wire's generated `bootstrap` and exposed accessor are static calls from TIR (D1204).
 check_fixture wire "2 of 2" 'svc/3\nexit 0\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wire.tir.census.txt" || {
+  echo "::error::wire: the wire's bootstrap was not lowered from TIR"
+  exit 1
+}
+# A `bootstrap` built from the TIR (D1445): a forward read, an unannotated `val`, a `bind`, a `match` initialiser, two exposed bindings.
+check_spec_only wire2 "3 of 3" 'hello ann x1 none none\nhello bob x5 some some\nexit 0\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wire2.tir.census.txt" || {
+  echo "::error::wire2: the wire's bootstrap was not lowered from TIR"
+  exit 1
+}
+# A lambda in an initialiser that reads another binding captures it.
+check_spec_only wire3 "1 of 1" 'hey!\nexit 0\n'
+grep -q '^  wires lowered from TIR: 1' "$work/wire3.tir.census.txt" || {
+  echo "::error::wire3: the wire's bootstrap was not lowered from TIR"
+  exit 1
+}
 # A function without `pub` is a hidden export: the package carries `LyricHiddenAttribute` (D1205) in both builds.
 check_fixture hidden "3 of 3" '4\nexit 0\n'
 for mode in ast tir; do
@@ -522,6 +557,8 @@ check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
 # A `Unit` parameter is the `object` of the AST lowering's signature that nothing reads, and a `Unit` argument is evaluated for its effects and passed
 # as `null` (D271, D1284).
 check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
+# Generics at `Unit`, a `Unit` field, a function value over `Unit` and a captured `Unit` local (D1450); the generic originals the AST middle end copies have no TIR body.
+check_fallbacks unitgeneric '()\neffect\n()\napplied\n5\nexit 0\n' 'no TIR body'
 # A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
 # A host overload chosen from a `Float` argument (D1374): the `Single` overload is the exact fit, not the widening to `Double`.

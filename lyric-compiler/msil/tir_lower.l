@@ -279,6 +279,8 @@ pub record TirLowerEnv {
   /// A wire's generated static (`bootstrap` or an exposed binding's accessor) by `<package>.<Wire>.<member>/<arity>`, as the code
   /// generator registered it (a closure value, put behind a function for the stage-0 seed, #9682).
   wireMember: (String) -> Option[TirCallee] = { k: String -> None }
+  /// The token of the static field a wire stores an exposed binding to, by `<package>.<Wire>/<binding>`; 0 for a name with none (D1445).
+  wireField: (String) -> Int = { k: String -> 0 }
   /// See `TirUnitInput.rangeSubjects`.
   rangeSubjects: Map[String, String] = newMap()
 }
@@ -432,6 +434,10 @@ pub record TirCensus {
   /// The generic functions `Tir.Mono` made instances of, by the function's own name, with the most type arguments any instance
   /// has: what a `no TIR body` copy the AST monomorphiser made (`isSome__String`) is matched against (D1234).
   instArgs: Map[String, Int] = newMap()
+  /// The `wire` blocks whose `bootstrap` the AST lowering emits because the typed IR's lowering does not cover one, as `<Wire>: <reason>` (D1445).
+  wireFallbacks: List[String] = newList()
+  /// The `wire` blocks whose `bootstrap` was lowered from the typed IR, by name.
+  wiresLowered: List[String] = newList()
 }
 
 pub func newTirCensus(): TirCensus {
@@ -533,6 +539,9 @@ pub func strictFailures(c: in TirCensus): List[String] {
       refused.add(f)
     }
   }
+  for w in c.wireFallbacks {
+    refused.add("wire " + w)
+  }
   refused
 }
 
@@ -585,6 +594,15 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
     )
     for u in cover.uncovered {
       lines.add("  uncovered copy: " + u)
+    }
+  }
+  if c.wiresLowered.count > 0 {
+    lines.add("  wires lowered from TIR: " + toString(c.wiresLowered.count))
+  }
+  if c.wireFallbacks.count > 0 {
+    lines.add("  wire fallback: " + toString(c.wireFallbacks.count) + " wires kept on the AST path")
+    for w in c.wireFallbacks {
+      lines.add("    fallback wire " + w)
     }
   }
   lines
@@ -1720,7 +1738,7 @@ func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync
       case _ -> return None
     }
     match msilTyOf(env, p.ty) {
-      case Some(MVoid) -> return None
+      // A `Unit` parameter of a function value is the `object` slot of the erased delegate, holding `null` (D271).
       case Some(_) -> ()
       case None -> return None
     }
@@ -3287,7 +3305,11 @@ func convBuiltin(name: in String): Option[MInsn] {
 func lowerToString(c: in LCtx, v: in TExpr): Unit {
   match v.ty {
     case TPrim(TPUnit) -> {
-      emit(c, MLdStr(token = c.env.internString("()")))
+      // The operand runs for its effects before the text is pushed, as the AST lowering has it.
+      lowerExpr(c, v)
+      if not isDead(c) {
+        emit(c, MLdStr(token = c.env.internString("()")))
+      }
       return
     }
     case _ -> ()
@@ -4691,11 +4713,35 @@ func lowerWire(c: in LCtx, e: in TExpr, owner: in String, member: in String, arg
       return
     }
   }
+  if Str.startsWith(member, "$store$") {
+    lowerWireStore(c, owner, split, Str.substring(member, 7), args)
+    return
+  }
   val key = Str.substring(owner, 0, split) + "." + Str.substring(owner, split + 2) + "." + member + "/" +
     toString(args.count)
   match c.env.wireMember(key) {
     case Some(cl) -> lowerKnownCall(c, e, cl, args)
     case None -> fail(c, "a call of the wire member " + key + " the code generator does not know")
+  }
+}
+
+/// The store of an exposed binding to the wire's static field, at the end of the `bootstrap` the typed IR builds for a wire (`tirWireBootstrap`):
+/// the binding's value, then `stsfld`.  A call of the wire intrinsic that no source program writes (D1445).
+func lowerWireStore(c: in LCtx, owner: in String, split: in Int, binding: in String, args: in List[TArg]): Unit {
+  val key = Str.substring(owner, 0, split) + "." + Str.substring(owner, split + 2) + "/" + binding
+  val tok = c.env.wireField(key)
+  if tok == 0 or args.count != 1 {
+    fail(c, "a store of the wire binding " + key + " the code generator has no field for")
+    return
+  }
+  match args[0] {
+    case TArgIn(v) -> {
+      lowerExpr(c, v)
+      if not isDead(c) {
+        emit(c, MStsfld(fieldToken = tok))
+      }
+    }
+    case _ -> fail(c, "an out or inout argument of a wire store")
   }
 }
 
@@ -6143,6 +6189,7 @@ func lowerIndirectCall(c: in LCtx, e: in TExpr, fnValue: in TExpr, args: in List
       case TArgIn(v) -> {
         lowerExprAhead(c, v, ai + 1)
         match msilTyOf(c.env, v.ty) {
+          case Some(MVoid) -> emit(c, MLdNull)
           case Some(mt) -> emitBoxForErased(c, mt)
           case None -> fail(c, "an argument of type " + showTy(c, v.ty))
         }
@@ -6307,8 +6354,16 @@ func lowerLambdaAs(
     }
     match mt {
       case MVoid -> {
-        fail(c, "a Unit lambda parameter")
-        return
+        if typed {
+          fail(c, "a Unit parameter of a lambda built as a typed delegate")
+          return
+        }
+        // The slot holds `null` and a read of a `Unit` local leaves nothing: no local is declared.
+        paramMts.add(mt)
+        objs.add(MObject)
+        bc.slotTys.add(p.id.id, MVoid)
+        pi = pi + 1
+        continue
       }
       case _ -> ()
     }
@@ -6371,8 +6426,9 @@ func lowerLambdaAs(
         return
       }
       case MVoid -> {
-        fail(c, "a captured Unit local")
-        return
+        // A read of a `Unit` local leaves nothing, so the closure keeps no field for it.
+        bc.slotTys.add(id.id, MVoid)
+        continue
       }
       case _ -> ()
     }
@@ -9810,6 +9866,15 @@ func slotTyAgrees(env: in TirLowerEnv, slot: in MsilType, got: in MsilType): Boo
 /// Lowers `value` for the field `f` of a record: its type must be the type the field was registered with.
 func lowerFieldValue(c: in LCtx, f: in TirField, value: in TExpr, ahead: in Int): Unit {
   match msilTyOf(c.env, value.ty) {
+    // A `Unit` value for an `object` slot is its `null` (D271, D1325).
+    case Some(MVoid) -> if f.ty == MObject {
+      lowerExprAhead(c, value, ahead)
+      emit(c, MLdNull)
+      return
+    } else {
+      fail(c, "a Unit value for field " + f.name + " of type " + msilTypeKey(f.ty))
+      return
+    }
     case Some(t) -> if not slotTyAgrees(c.env, f.ty, t) {
       fail(c, "a value for field " + f.name + " whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(f.ty))
       return
@@ -10040,7 +10105,14 @@ func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, re
     return
   }
   val want = substTypeVars(g.fieldTys[f.index], targs)
+  var unitRead = false
   match msilTyOf(c.env, e.ty) {
+    case Some(MVoid) -> if want == MObject {
+      unitRead = true
+    } else {
+      fail(c, "a Unit field read of a field of type " + msilTypeKey(want))
+      return
+    }
     case Some(t) -> if t != want {
       fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(want))
       return
@@ -10057,6 +10129,9 @@ func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, re
     c,
     MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
   )
+  if unitRead {
+    emit(c, MPop)
+  }
 }
 
 func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
@@ -10132,7 +10207,14 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
       return
     }
   }
+  var unitRead = false
   match msilTyOf(c.env, e.ty) {
+    case Some(MVoid) -> if r.fields[f.index].ty == MObject {
+      unitRead = true
+    } else {
+      fail(c, "a Unit field read of a field of type " + msilTypeKey(r.fields[f.index].ty))
+      return
+    }
     case Some(t) -> if not slotTyAgrees(c.env, r.fields[f.index].ty, t) {
       fail(c, "a field read whose type " + msilTypeKey(t) + " is not the field's " + msilTypeKey(r.fields[f.index].ty))
       return
@@ -10144,6 +10226,9 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
   }
   lowerExpr(c, recv)
   emit(c, MLdfld(fieldToken = r.fields[f.index].token))
+  if unitRead {
+    emit(c, MPop)
+  }
 }
 
 /// `base.copy(f = v, ...)` of an instance of a generic record: the closed instance's fields read through TypeSpec-parented MemberRefs
@@ -11669,7 +11754,11 @@ pub func tirInstanceHeaderProblem(env: in TirLowerEnv, f: in TFnDecl): String {
   }
   for p in f.params {
     match msilTyOf(env, p.local.ty) {
-      case Some(MVoid) -> return "a Unit parameter"
+      // A `Unit` parameter is an `object` slot holding its `null` (D271, D1284); it cannot be passed by reference.
+      case Some(MVoid) -> match p.mode {
+        case TMIn -> ()
+        case _ -> return "a Unit parameter that is not passed by value"
+      }
       case Some(_) -> ()
       case None -> return "a parameter of type " + showTyEnv(env, p.local.ty)
     }
@@ -13106,5 +13195,234 @@ func tryMethodWith(
       unit.census.lowered.add(label)
       Some(value = body)
     }
+  }
+}
+
+
+/// The `bootstrap` of a wire lowered from the typed IR (docs/70 phase 4c part 26, D1445): the `TWireDecl`'s members as one function.  Its
+/// parameters are the `@provided` members in declaration order, its body binds each other member to a local in the order `wireBuildOrder`
+/// gives (a read of a member is a read of its local, a lambda that reads one captures its cell) and ends by storing each exposed binding to the
+/// wire's static field with the `$store$<binding>` wire intrinsic (`lowerWireStore`).  `exposedTys` has the type of each exposed binding for
+/// the code generator to compare with the field's.  None, counted as a wire fallback with the reason (a strict failure), when the unit has
+/// no such wire, a member is a `scoped` binding (#2972) or not covered, or the lowering refuses the body.
+pub record TirWireBoot {
+  body: TirBody
+  exposedTys: Map[String, MsilType]
+}
+
+pub func tirWireBootstrap(
+  unit: in TirUnitInput, env: in TirLowerEnv, pkgName: in String, name: in String, sig: in TirSig, expected: in Map[String, MsilType]
+): Option[TirWireBoot] {
+  var found: Option[TWireDecl] = None
+  for w in unit.pkg.wires {
+    if w.name == name {
+      found = Some(value = w)
+    }
+  }
+  val w = match found {
+    case Some(x) -> x
+    case None -> {
+      unit.census.wireFallbacks.add(name + ": the typed IR has no such wire")
+      return None
+    }
+  }
+  val order = match wireBuildOrder(w) {
+    case Ok(o) -> o
+    case Err(stuck) -> {
+      unit.census.wireFallbacks.add(name + ": a dependency cycle through " + stuck[0])
+      return None
+    }
+  }
+  val locals: Map[Int, LocalDecl] = newMap()
+  val params: List[TParamDecl] = newList()
+  var li = 0
+  for m in w.members {
+    val isBinding = match m.kind { case TwProvided -> false; case _ -> true }
+    val d = LocalDecl(id = LocalId(id = 2000000 + li), name = m.name, ty = m.ty, mutable = isBinding)
+    li = li + 1
+    locals.add(m.sym.id, d)
+    match m.kind {
+      case TwProvided -> params.add(TParamDecl(local = d, mode = TMIn, dflt = None))
+      case TwScoped(_) -> {
+        unit.census.wireFallbacks.add(name + ": the scoped binding " + m.name + " (#2972: no backend lowers scoped bindings)")
+        return None
+      }
+      case _ -> ()
+    }
+  }
+  val memberIds: Map[Int, Bool] = newMap()
+  for k in mapKeys(locals) {
+    match mapGet(locals, k) {
+      case Some(d) -> memberIds.add(d.id.id, d.mutable)
+      case None -> ()
+    }
+  }
+  val stmts: List[TStmt] = newList()
+  var nid = 900000000
+  // Every binding is a variable declared before any is built and assigned in build order: a lambda that reads one captures its cell (by
+  // reference), so it sees the value when it runs, as the JVM's lambda reads the wire's field, and a read inside a lambda is not an ordering
+  // dependency (D1445).
+  for m in w.members {
+    match m.kind {
+      case TwProvided -> ()
+      case _ -> {
+        val d = match mapGet(locals, m.sym.id) { case Some(x) -> x; case None -> return None }
+        stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsVar(decl = d, init = None)))
+        nid = nid + 1
+      }
+    }
+  }
+  val exposedTys: Map[String, MsilType] = newMap()
+  for idx in order {
+    val m = w.members[idx]
+    match m.kind {
+      case TwProvided -> ()
+      case _ -> {
+        val init = match m.init { case Some(x) -> x; case None -> return None }
+        val d = match mapGet(locals, m.sym.id) { case Some(x) -> x; case None -> return None }
+        val assign = TExpr(
+          id = NodeId(id = nid),
+          ty = tyUnit(),
+          span = m.span,
+          kind = XAssign(
+            place = TPlace(ty = m.ty, kind = PlLocal(local = d.id)),
+            op = AkSet,
+            value = wireReadsAsLocals(init, locals, memberIds)
+          )
+        )
+        nid = nid + 1
+        stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsExpr(expr = assign)))
+        nid = nid + 1
+      }
+    }
+  }
+  val ownerKey = pkgName + "::" + name
+  for x in w.exposes {
+    for m in w.members {
+      if m.name == x {
+        // A `@provided` member may be exposed too, as the AST path stores every exposed name: its local is the parameter.
+        val d = match mapGet(locals, m.sym.id) { case Some(l) -> l; case None -> return None }
+        match msilTyOf(env, m.ty) {
+          case Some(mt) -> {
+            match mapGet(expected, x) {
+              case Some(want) -> if msilTypeKey(want) != msilTypeKey(mt) {
+                unit.census.wireFallbacks.add(
+                  name + ": the exposed binding " + x + " is " + msilTypeKey(mt) + " in the typed IR and " + msilTypeKey(want) +
+                    " in the AST"
+                )
+                return None
+              }
+              case None -> ()
+            }
+            exposedTys.add(x, mt)
+          }
+          case None -> {
+            unit.census.wireFallbacks.add(name + ": the exposed binding " + x + " of type " + showTyEnv(env, m.ty))
+            return None
+          }
+        }
+        val read = TExpr(id = NodeId(id = nid), ty = m.ty, span = m.span, kind = XLocal(local = d.id))
+        nid = nid + 1
+        val store = TExpr(
+          id = NodeId(id = nid),
+          ty = tyUnit(),
+          span = m.span,
+          kind = XCall(callee = Intrinsic(op = IoWire(owner = ownerKey, member = "$store$" + x)), args = [TArgIn(value = read)])
+        )
+        nid = nid + 1
+        stmts.add(TStmt(id = NodeId(id = nid), span = m.span, kind = TsExpr(expr = store)))
+        nid = nid + 1
+      }
+    }
+  }
+  val block = TExpr(id = NodeId(id = nid), ty = tyUnit(), span = w.span, kind = XBlock(stmts = stmts, tail = None))
+  val fn = TFnDecl(
+    sym = w.sym,
+    typeParams = newList(),
+    params = params,
+    ret = tyUnit(),
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = block),
+    span = w.span
+  )
+  match lowerTirFunction(env, fn, sig) {
+    case Ok(b) -> {
+      unit.census.wiresLowered.add(name)
+      Some(value = TirWireBoot(body = b, exposedTys = exposedTys))
+    }
+    case Err(fb) -> {
+      unit.census.wireFallbacks.add(name + ": " + fb.reason)
+      None
+    }
+  }
+}
+
+/// `e` with each read of a wire member (`XGlobal` of its symbol) a read of the member's local, and each lambda that reads one capturing it.
+func wireReadsAsLocals(e: in TExpr, locals: in Map[Int, LocalDecl], ids: in Map[Int, Bool]): TExpr {
+  val w = newWalker(
+    pre = { x: TExpr -> None },
+    post = { x: TExpr -> wireReadNode(x, locals, ids) }
+  )
+  walkExpr(w, e)
+}
+
+/// How a lambda captures a wire member's local: by reference for a binding (a variable assigned in build order), by value for a `@provided` parameter.
+func captureModeOf(ids: in Map[Int, Bool], id: in Int): CaptureMode {
+  match mapGet(ids, id) {
+    case Some(isBinding) -> if isBinding { CmByRef } else { CmByValue }
+    case None -> CmByValue
+  }
+}
+
+func wireReadNode(x: in TExpr, locals: in Map[Int, LocalDecl], ids: in Map[Int, Bool]): TExpr {
+  match x.kind {
+    case XGlobal(sym, _) -> match mapGet(locals, sym.id) {
+      case Some(d) -> TExpr(id = x.id, ty = x.ty, span = x.span, kind = XLocal(local = d.id))
+      case None -> x
+    }
+    case XLambda(ps, caps, body) -> {
+      val used: List[Int] = newList()
+      val seen: Map[Int, Bool] = newMap()
+      for cp in caps {
+        seen.add(cp.local.id, true)
+      }
+      val scan = newWalker(
+        pre = { y: TExpr -> None },
+        post = { y: TExpr ->
+          match y.kind {
+            case XLocal(l) -> if ids.containsKey(l.id) and not seen.containsKey(l.id) {
+              seen.add(l.id, true)
+              used.add(l.id)
+            }
+            case XLambda(_, inner, _) -> {
+              for ic in inner {
+                if ids.containsKey(ic.local.id) and not seen.containsKey(ic.local.id) {
+                  seen.add(ic.local.id, true)
+                  used.add(ic.local.id)
+                }
+              }
+            }
+            case _ -> ()
+          }
+          y
+        }
+      )
+      val _ = walkExpr(scan, body)
+      if used.count == 0 {
+        x
+      } else {
+        val all: List[Capture] = newList()
+        for cp in caps {
+          all.add(cp)
+        }
+        for u in used {
+          all.add(Capture(local = LocalId(id = u), mode = captureModeOf(ids, u)))
+        }
+        TExpr(id = x.id, ty = x.ty, span = x.span, kind = XLambda(params = ps, captures = all, body = body))
+      }
+    }
+    case _ -> x
   }
 }
