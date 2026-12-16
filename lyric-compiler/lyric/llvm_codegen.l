@@ -8084,6 +8084,14 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
 func tirUnitMaps(
   ctx: in Ctx, sigs: in Map[String, NFuncSig], inputs: in List[LlvmTir.TirUnitInput], unitPkg: in String
 ): TirUnitMaps {
+  // A wire has no native lowering yet (D1446, #10090): refuse it where it is declared, not only where it is called, so a program that
+  // declares one fails to build rather than carrying a block nothing can use.
+  for w in inputs[0].pkg.wires {
+    panic(
+      "Lyric.LlvmCodegen: the wire " + unitPkg + "." + w.name +
+        " cannot be built for --target native: wire blocks have no native lowering yet (#10090); build for --target dotnet or --target jvm"
+    )
+  }
   val input = if inputs.count > 1 { withInstanceNames(inputs[0], inputs[1]) } else { inputs[0] }
   val fnNames: Map[Int, String] = newMap()
   // A type's DefPath key is `Pkg::Name` and a union case's `Pkg::Union::Case`: the code
