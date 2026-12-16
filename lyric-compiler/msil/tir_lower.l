@@ -12620,6 +12620,10 @@ func lowerTirFunctionBody(
     lam = lamStateFor(env, body),
     localNames = varNamesOf(body)
   )
+  // A write to a parameter of a range type is checked with the parameter's name as the subject, as one to a `var` is.
+  for p in fn.params {
+    c.localNames.add(p.local.id.id, p.local.name)
+  }
   var pi = 0
   for p in fn.params {
     val byref = match p.mode { case TMIn -> false; case _ -> true }
