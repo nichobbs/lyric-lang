@@ -615,6 +615,9 @@ check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\
 # a buffer of arrays and an array of buffers copy as D226 says, `==` of arrays of records and of options holding arrays is structural, the carried array
 # of a generic record's copy is its own, and the overloads of a generic record's method are each their own method (docs/70 phase 4c part 28, D1462).
 check_fallbacks long_tail28 '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n' 'no TIR body'
+# A compound assignment to a range-typed array, list or map element is checked after the operation (`element must be in Int range 0 ..= 10`), as the
+# AST path's assert is; the last statement leaves the range (docs/70 phase 4c part 28, D1464, closes #10049).
+check_fixture refined_elem_compound "1 of 1" '2\n6\n0\nexit 134\n'
 
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
 check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
