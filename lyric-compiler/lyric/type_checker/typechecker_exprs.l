@@ -8988,10 +8988,50 @@ func resolveExprPath(
       }
     }
     case None -> {
-      diag.add(errorDiagnostic("T0020", "unknown name '" + name + "'" + symTableHiddenImportHint(tbl, name), span))
+      val declarers = hiddenEnumCaseDeclarers(tbl, name)
+      if declarers.count >= 2 {
+        diag.add(errorDiagnostic("T0222", ambiguousBareEnumCaseMessage(name, symTableScopePkg(tbl), declarers), span))
+      } else {
+        diag.add(errorDiagnostic("T0020", "unknown name '" + name + "'" + symTableHiddenImportHint(tbl, name), span))
+      }
     }
   }
   tyErrorSilent()
+}
+
+// The `<package>.<Enum>` of every enum, in registration order, that declares a
+// case `name` which the file cannot see: the enums a bare `name` with no
+// expected type could mean were one of them visible (T0222).
+func hiddenEnumCaseDeclarers(tbl: in SymbolTable, name: in String): List[String] {
+  val seen: List[String] = newList()
+  for other in symTableTryFindAllNamed(tbl, name) {
+    match other.kind {
+      case DKEnumCase(opid, _) -> {
+        val owner = other.originPackage + "." + typeNameOfId(tbl, opid)
+        if not listContainsStr(seen, owner) {
+          seen.add(owner)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  seen
+}
+
+// T0222: a bare enum case two or more enums declare, none of them the current
+// package's or imported by it, with no expected enum type to say which is
+// meant.
+func ambiguousBareEnumCaseMessage(caseName: in String, currentPkg: in String, declarers: in List[String]): String {
+  var names = ""
+  for d in declarers {
+    if names.length > 0 {
+      names = names + ", "
+    }
+    names = names + d
+  }
+  "ambiguous enum case '" + caseName + "' in package '" + currentPkg + "': it is declared by " + names +
+    ", and none of those enums is declared in this package or imported by it, so the compiler cannot tell which one is meant.  " +
+    "Qualify the case with its enum (`Enum." + caseName + "`) or import the package that declares the enum you mean."
 }
 
 // The enum a qualified case value `Color.Red` / `Pkg.Color.Red` is a value of
