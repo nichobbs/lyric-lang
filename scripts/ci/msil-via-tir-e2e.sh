@@ -607,6 +607,11 @@ check_fixture async_for_enumerators "7 of 7" '10\n60\n3\ngot 1\ngot 2\ngen final
 # A captured `var` passed to an erased `inout Self` parameter: the cell holds an `object` and its address is the argument (docs/70 phase 4c part 25).
 check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 
+# The singles of the strict census (docs/70 phase 4c part 27, D1453): a `Never` operand of an interpolation and of a tuple, `spawn` of an operand that
+# is not a call, a record pattern of a generic record of the build, an `inout Self` record field reached another way, an `inout` parameter a lambda
+# captures.
+check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\nexit 0\n'
+
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
 check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
 # An `out` or `inout` local ahead of an argument that returns (`?`) or awaits (docs/70 phase 4c part 25, D1441).

@@ -252,7 +252,28 @@ func findJarPaths(): List[String] {
   if raw.length == 0 {
     return newList()
   }
-  splitPathList(raw)
+  val paths = splitPathList(raw)
+  for p in paths {
+    checkFfiJarReadable(p)
+  }
+  paths
+}
+
+// A `LYRIC_FFI_JARS` entry that is not a readable jar is `J016` naming the path, reported when the list is read and before any lowering:
+// left alone, the class it should have supplied is not found and the build ends in an internal-error message about an extern call (#10080).
+func checkFfiJarReadable(path: in String): Unit {
+  if not File.fileExists(path) {
+    panic("error[J016]: LYRIC_FFI_JARS names '" + path + "', which does not exist or is not a file")
+  }
+  match File.readBytes(path) {
+    case Ok(bytes) -> match Zip.readPrefixedZipDirectory(bytes, archiveZipLimits()) {
+      case Ok(_) -> ()
+      case Err(_) -> panic(
+        "error[J016]: LYRIC_FFI_JARS names '" + path + "', which is not a readable jar"
+      )
+    }
+    case Err(_) -> panic("error[J016]: LYRIC_FFI_JARS names '" + path + "', which cannot be read")
+  }
 }
 
 /// Build the auto-FFI context.  Discovers the JDK runtime image and the jmods

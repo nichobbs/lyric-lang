@@ -8113,9 +8113,13 @@ func isCertainlyRefTypeMsil(t: in MsilType): Bool {
 // (`byrefReinterpretableMsil`); the callee stores only values of the place's
 // own type, which the type checker guarantees.
 func emitByrefReinterpretMsil(cctx: in CodegenCtx, insns: in List[MInsn], fromTy: in MsilType, toTy: in MsilType): Unit {
+  insns.add(MCallUnsafeAsByref(asMrRow = unsafeAsByrefRowMsil(cctx), fromTy = fromTy, toTy = toTy))
+}
+
+// The MemberRef row of `Unsafe.As<TFrom, TTo>(ref TFrom)`, shared by the AST lowering and the typed IR's.
+func unsafeAsByrefRowMsil(cctx: in CodegenCtx): Int {
   val unsafeRef = internFfiTypeRef(cctx, "System.Runtime", "System.Runtime.CompilerServices", "Unsafe")
-  val mrRow = ctxAddMemberRef(cctx.lctx, unsafeRef, "As", "unsafe_as_byref_open", buildUnsafeAsByrefOpenSig())
-  insns.add(MCallUnsafeAsByref(asMrRow = mrRow, fromTy = fromTy, toTy = toTy))
+  ctxAddMemberRef(cctx.lctx, unsafeRef, "As", "unsafe_as_byref_open", buildUnsafeAsByrefOpenSig())
 }
 
 // Push a closure-captured `var`'s heap cell (#1479 v2) and return its logical
@@ -39268,6 +39272,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           gcFromIntPtr = gcHandleMemberTokMsil(cctx, "FromIntPtr"),
           gcFree = gcHandleMemberTokMsil(cctx, "Free"),
           gcHandleTy = gcHandleTyMsil(cctx),
+          unsafeAsRow = unsafeAsByrefRowMsil(cctx),
           invariantCulture = cctx.tokInvariantCulture,
           doubleToStringInv = cctx.tokDoubleToStringInv,
           singleToStringInv = cctx.tokSingleToStringInv,
