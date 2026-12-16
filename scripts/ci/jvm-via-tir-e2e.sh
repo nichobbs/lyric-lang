@@ -234,6 +234,9 @@ check_fixture externarrays "7 of 7" '3:3\n1\n0\n'
 javac -d "$work/externjar-classes" scripts/ci/jvm-via-tir/externjar/Box.java
 jar cf "$work/externjar.jar" -C "$work/externjar-classes" .
 LYRIC_FFI_JARS="$work/externjar.jar" check_fixture externjar "4 of 4" 'true 5 10\n'
+# A `..` in a `LYRIC_FFI_JARS` entry resolves the same jar (#10080).
+mkdir -p "$work/externjar-up"
+LYRIC_FFI_JARS="$work/externjar-up/../externjar.jar" check_fixture externjar "4 of 4" 'true 5 10\n'
 # `impl` members of a host interface with `int[]`, `long[]`, `double[]`, `float[]`, `boolean[]` and `char[]` parameters (D1435).
 # Needs a JDK (`javac`, `jar`), not only a JRE.
 javac -d "$work/externprim-classes" scripts/ci/jvm-via-tir/externprim/*.java

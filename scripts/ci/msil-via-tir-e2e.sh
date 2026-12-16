@@ -720,3 +720,17 @@ grep -q "^msil via-TIR: 3 of 3 functions lowered from TIR" "$work/mapunit.census
 dotnet exec "$work/mapunit.dll" > "$work/mapunit.out"
 printf '2\n1\n2\n' | diff -u - "$work/mapunit.out"
 echo "map_unit: a Map[_, Unit] stores and reads Unit values"
+# `return` of a `Never` value, the derived `Hash` of a union (docs/70 phase 4c part 27, D1454).
+check_fixture never_return "3 of 3" 'true\ntrue\n2\nexit 0\n'
+# An integer literal initialising an annotated `Long` module value is pushed at the value's width.  Strict only: the AST lowering registers it at `Int`
+# and prints 3 for the sum, so the program is built from the typed IR alone and run.
+LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+  "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/module_val_long.l -o "$work/mvl.dll" 2> "$work/mvl.census.txt" >/dev/null
+cat "$work/mvl.census.txt"
+grep -q "^msil via-TIR: 1 of 1 functions lowered from TIR" "$work/mvl.census.txt" || {
+  echo "::error::module_val_long: expected 1 of 1 functions lowered from TIR"
+  exit 1
+}
+dotnet exec "$work/mvl.dll" > "$work/mvl.out"
+printf '3000000002\n1\n' | diff -u - "$work/mvl.out"
+echo "module_val_long: a Long module value initialised by an Int literal reads at its own width"
