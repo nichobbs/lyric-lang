@@ -40,10 +40,7 @@ wire App {
   bind Greeter -> polite
   val count = config.retries + 1
   val tag = "!"
-  val label: String = match config.retries {
-    case 0 -> "none"
-    case _ -> "some"
-  }
+  val label: String = match config.retries { case 0 -> "none"; case _ -> "some" }
   expose service
 }
 

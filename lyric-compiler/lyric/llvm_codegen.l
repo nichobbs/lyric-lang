@@ -7250,6 +7250,8 @@ record TirUnitMaps {
   cExterns: Map[String, Bool] = newMap()
   /// The module-level values resolved so far, by symbol (`resolveTirGlobal`).
   globals: Map[Int, LlvmTir.TirGlobalRef] = newMap()
+  /// `LlvmTir.TirLowerEnv.wireSlots`: the slot of each member of the unit's wires, by the member's symbol.
+  wireSlots: Map[Int, String] = newMap()
 }
 
 /// An interface as the TIR lowering reads it: the box and vtable types the code generator chose
@@ -7880,7 +7882,6 @@ func registerTirInstancePass(
   }
 }
 
-
 /// The instances of generic functions the AST monomorphiser also specialised (`name__Arg`): the IR
 /// name of the AST copy stands for the instance, so a call from TIR reaches it, and the copy is lowered
 /// from the instance's TIR body (`tirTry` finds it by `instFns`).  An instance whose AST copy is not
@@ -8001,8 +8002,34 @@ func registerTirInstanceFns(
       }
     }
   }
-  registerTirInstancePass(sigs, inst, names, byInst, unitCalls, copies, intrinsics, fnNames, instFns, asyncFns, unitPkg, true)
-  registerTirInstancePass(sigs, inst, names, byInst, unitCalls, copies, intrinsics, fnNames, instFns, asyncFns, unitPkg, false)
+  registerTirInstancePass(
+    sigs,
+    inst,
+    names,
+    byInst,
+    unitCalls,
+    copies,
+    intrinsics,
+    fnNames,
+    instFns,
+    asyncFns,
+    unitPkg,
+    true
+  )
+  registerTirInstancePass(
+    sigs,
+    inst,
+    names,
+    byInst,
+    unitCalls,
+    copies,
+    intrinsics,
+    fnNames,
+    instFns,
+    asyncFns,
+    unitPkg,
+    false
+  )
   // An AST copy whose name the spelling above does not reproduce (`start__in__Ui_Grid__Customer` for `start[Customer]`):
   // an unnamed instance the unit calls takes the one unit-package copy of its generic that no instance claimed, when
   // no other unnamed instance of that name and arity competes for it.
@@ -8084,13 +8111,20 @@ func withInstanceNames(unit: in LlvmTir.TirUnitInput, inst: in LlvmTir.TirUnitIn
 func tirUnitMaps(
   ctx: in Ctx, sigs: in Map[String, NFuncSig], inputs: in List[LlvmTir.TirUnitInput], unitPkg: in String
 ): TirUnitMaps {
-  // A wire has no native lowering yet (D1446, #10090): refuse it where it is declared, not only where it is called, so a program that
-  // declares one fails to build rather than carrying a block nothing can use.
+  // A wire member is an assignable global slot the wire's `bootstrap` fills (D1469); a `scoped` binding has no lowering on any
+  // backend (#2972) and is refused where it is declared, so a wire nothing calls is not skipped.
+  val wireSlots: Map[Int, String] = newMap()
   for w in inputs[0].pkg.wires {
-    panic(
-      "Lyric.LlvmCodegen: the wire " + unitPkg + "." + w.name +
-        " cannot be built for --target native: wire blocks have no native lowering yet (#10090); build for --target dotnet or --target jvm"
-    )
+    for m in w.members {
+      match m.kind {
+        case Tir.TwScoped(_) -> panic(
+          "Lyric.LlvmCodegen: the wire " + unitPkg + "." + w.name + " binding " + m.name +
+            " is scoped; no backend lowers scoped bindings yet (#2972)"
+        )
+        case _ -> ()
+      }
+      wireSlots.add(m.sym.id, LlvmTir.wireSlotIrName(unitPkg + "::" + w.name, m.name))
+    }
   }
   val input = if inputs.count > 1 { withInstanceNames(inputs[0], inputs[1]) } else { inputs[0] }
   val fnNames: Map[Int, String] = newMap()
@@ -8557,7 +8591,8 @@ func tirUnitMaps(
     checkedArith = input.checkedArith,
     rangeSubjects = input.rangeSubjects,
     contractsElaborated = input.contractsElaborated,
-    cExterns = externIrNames(sigs)
+    cExterns = externIrNames(sigs),
+    wireSlots = wireSlots
   )
   if inputs.count > 1 {
     tirGenericImplVtables(ctx, maps, inputs[1], instIr, ifaceInfoById)
@@ -9503,6 +9538,7 @@ func lowerWithTuples(
       rangeSubjects = maps.rangeSubjects,
       contractsElaborated = maps.contractsElaborated,
       globals = maps.globals,
+      wireSlots = maps.wireSlots,
       cExterns = maps.cExterns,
       cabi = if cAbiArch(ctx.abiTriple).length > 0 { Some(value = tirCAbiHooks(ctx)) } else { None }
     )
@@ -9846,6 +9882,101 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
           }
         }
       }
+    }
+  }
+}
+
+/// Lower each wire of `u` (D1469): the zero-initialised global slot behind each member, `bootstrap` and the accessor of each exposed member.
+/// Every wire is lowered, called or not; one the lowering refuses fails the build with the wire's name.  The synthetic symbols of the
+/// functions are numbered above every real symbol and are never reused.
+func lowerUnitWires(ctx: in Ctx, maps: in TirUnitMaps, u: in CodegenUnit, fns: in List[NFunc]): Unit {
+  for w in u.tir[0].pkg.wires {
+    val key = u.pkgName + "::" + w.name
+    val label = u.pkgName + "." + w.name
+    val symBase = 1900000000 + maps.fnNames.count
+    val built = match LlvmTir.tirWireFns(w, symBase) {
+      case Ok(x) -> x
+      case Err(why) -> panic(
+        "Lyric.LlvmCodegen: the wire " + label + " cannot be built for --target native: " +
+          why
+      )
+    }
+    var ai = 0
+    for m in w.members {
+      val accessor = built.accessors[ai]
+      val name = LlvmTir.wireFnIrName(key, m.name)
+      maps.fnNames.add(accessor.sym.id, name)
+      val l = lowerWireFn(ctx, maps, label, accessor)
+      match l.fn.retTy {
+        case NVoid -> panic(
+          "Lyric.LlvmCodegen: the wire " + label + " member " + m.name + " has type Unit, which has no slot"
+        )
+        case slotTy -> ctx.globals.add(
+          NGlobalDef(
+            name = LlvmTir.wireSlotIrName(key, m.name),
+            linkage = "internal global",
+            tyStr = nTypeToIrString(slotTy),
+            initStr = "zeroinitializer",
+            align = 8
+          )
+        )
+      }
+      var isOut = false
+      for x in w.exposes {
+        if x == m.name {
+          isOut = true
+        }
+      }
+      if isOut {
+        fns.add(
+          NFunc(
+            name = name,
+            params = l.fn.params,
+            retTy = l.fn.retTy,
+            isPublic = false,
+            isExtern = false,
+            body = l.fn.body,
+            attributes = l.fn.attributes
+          )
+        )
+      }
+      ai = ai + 1
+    }
+    val bootName = LlvmTir.wireFnIrName(key, "bootstrap")
+    maps.fnNames.add(built.bootstrap.sym.id, bootName)
+    val b = lowerWireFn(ctx, maps, label, built.bootstrap)
+    fns.add(
+      NFunc(
+        name = bootName,
+        params = b.fn.params,
+        retTy = b.fn.retTy,
+        isPublic = false,
+        isExtern = false,
+        body = b.fn.body,
+        attributes = b.fn.attributes
+      )
+    )
+  }
+}
+
+/// One function of a wire lowered from its synthesised declaration, its globals and closures added to the module.
+func lowerWireFn(ctx: in Ctx, maps: in TirUnitMaps, label: in String, d: in Tir.TFnDecl): LlvmTir.TirLowered {
+  match lowerWithTuples(ctx, maps, d) {
+    case Err(f) -> panic("Lyric.LlvmCodegen: the wire " + label + " cannot be built for --target native: " + f.reason)
+    case Ok(l) -> {
+      for g in l.globals {
+        ctx.globals.add(g)
+      }
+      for xf in l.extraFns {
+        ctx.moduleFns.add(xf)
+      }
+      for cd in l.closures {
+        ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
+        if cd.dtor.length > 0 {
+          ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
+        }
+      }
+      l
     }
   }
 }
@@ -10212,6 +10343,9 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
         mainIsAsync = fn.isAsync
       }
       fi = fi + 1
+    }
+    if u.tir.count > 0 {
+      lowerUnitWires(ctx, tirMaps, u, fns)
     }
     ui = ui + 1
   }

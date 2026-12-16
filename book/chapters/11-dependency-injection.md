@@ -137,6 +137,8 @@ The compiler checks four things at compile time:
 
 The tradeoff is that the wire is static: you cannot add or swap bindings at runtime without recompiling. For the services Lyric targets — long-running backend services where configuration is a deployment concern, not a runtime concern — this is the right trade. D008 records the full reasoning.
 :::
+Wires build on `--target dotnet`, `--target jvm` and `--target native`. On native each member is a global slot that `bootstrap` fills: calling `bootstrap` again replaces the bindings (the old ones are released), and an accessor called before `bootstrap` reads the zero value of its type, as the unset static field of the other targets does. A `scoped[S]` binding builds on no target yet (#2972).
+
 
 ## §11.4 What the compiler generates
 

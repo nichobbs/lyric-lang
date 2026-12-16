@@ -444,6 +444,25 @@ for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test;
     echo "$fast: the same test counts with the switch on and off"
   fi
 done
+# Host generic structs (`ValueTuple`, `ValueTask`), generic static host methods, struct default arguments in scratch locals, instance members of
+# a closed generic struct called on the receiver's address (D1465), and sets and maps of tuples, which the AST lowering holds as
+# `HashSet<object>` and `Dictionary<object, object>` (D1466): each self-test builds strict, so a function the lowering refuses fails the build.
+for strict_test in host_generic_value_self_test auto_ffi_self_test structural_equality_collections_self_test erased_receiver_narrowing_self_test; do
+  LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$strict_test.l" > "$work/$strict_test.strict.txt" 2>&1 || {
+    cat "$work/$strict_test.strict.txt"
+    echo "::error::$strict_test fails with strict mode on"
+    exit 1
+  }
+  echo "$strict_test: builds and passes strict"
+done
+# The diagnostics of an `@externTarget` stub (F0015, F0027) survive strict mode: the stub is counted as lowered when its stub is built, which
+# must not make the build drop the diagnostics of its own body.  The test compiles with the self-hosted compiler bundle.
+LYRIC_LOAD_COMPILER=1 LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --target dotnet lyric-compiler/lyric/msil_codegen_diag_self_test.l > "$work/codegen_diag.strict.txt" 2>&1 || {
+  cat "$work/codegen_diag.strict.txt"
+  echo "::error::msil_codegen_diag_self_test fails with strict mode on"
+  exit 1
+}
+echo "msil_codegen_diag_self_test: the extern stub diagnostics survive strict mode"
 # A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
 check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).
@@ -615,6 +634,9 @@ check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\
 # a buffer of arrays and an array of buffers copy as D226 says, `==` of arrays of records and of options holding arrays is structural, the carried array
 # of a generic record's copy is its own, and the overloads of a generic record's method are each their own method (docs/70 phase 4c part 28, D1462).
 check_fallbacks long_tail28 '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n' 'no TIR body'
+# A compound assignment to a range-typed array, list or map element is checked after the operation (`element must be in Int range 0 ..= 10`), as the
+# AST path's assert is; the last statement leaves the range (docs/70 phase 4c part 28, D1464, closes #10049).
+check_fallbacks refined_elem_compound '2\n6\n0\nexit 134\n' 'no TIR body'
 # A `Map` field of a generic type is the field's slot type with the type's arguments substituted (docs/70 phase 4c part 28, D1463).
 check_fallbacks generic_map_field '2\n10\ntrue\nexit 0\n' 'no TIR body'
 
