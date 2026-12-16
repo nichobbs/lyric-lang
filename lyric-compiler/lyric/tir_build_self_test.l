@@ -3591,7 +3591,7 @@ test "the accessor of an exposed @provided member and of an exposed bind builds 
   val src =
     "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Impl { n: Int }\n" +
       "impl Port for Impl {\n  func n(self: in Impl): Int { self.n }\n}\n" +
-      "wire W {\n  @provided cfg: Cfg\n  singleton impl: Impl = Impl(n = cfg.n)\n  bind Port -> impl\n  expose cfg\n  expose Port\n}\n" +
+      "wire W {\n  @provided cfg: Cfg\n  singleton inst: Impl = Impl(n = cfg.n)\n  bind Port -> inst\n  expose cfg\n  expose Port\n}\n" +
       "func run(): Int {\n  W.bootstrap(Cfg(n = 3))\n  val c = W.cfg()\n  val p = W.Port()\n  c.n + p.n()\n}\n"
   val pb = buildFirstFn(src)
   assertEqualInt(pb.diagnostics, 0, "checks clean")
