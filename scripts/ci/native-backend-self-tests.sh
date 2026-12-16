@@ -262,6 +262,7 @@ bash scripts/ci/install-tool.sh apt libx11-dev libxext-dev libxcursor-dev libxi-
   libxrender-dev libxtst-dev xvfb x11-apps imagemagick xdotool
 # #10013, D1400: `lyric test` builds a project's packages in dependency order, on native too.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/test-package-order-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/reexported-iface-impl-e2e.sh native
 sdl3_prefix="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sdl3"
 bash scripts/ci/build-sdl3.sh --x11 "$sdl3_prefix"
 LYRIC_BIN="$lyric_bin" SDL3_PREFIX="$sdl3_prefix" bash scripts/ci/window-examples-e2e.sh
