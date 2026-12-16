@@ -730,6 +730,8 @@ printf '2\n1\n2\n' | diff -u - "$work/mapunit.out"
 echo "map_unit: a Map[_, Unit] stores and reads Unit values"
 # `return` of a `Never` value, the derived `Hash` of a union (docs/70 phase 4c part 27, D1454).
 check_fixture never_return "3 of 3" 'true\ntrue\n2\nexit 0\n'
+# A refined `inout` parameter, an annotated generic record at a range-typed instance (`BoxV[Int range 0 ..= 3]`) with a compound assignment to its field, and a `for` over range-typed bounds lower from TIR (docs/70 phase 4c part 30, D1470); the last call leaves the range.
+check_fallbacks refined_shapes '3\n3\n11\nexit 134\n' 'no TIR body'
 # An integer literal initialising an annotated `Long` module value is pushed at the value's width.  Strict only: the AST lowering registers it at `Int`
 # and prints 3 for the sum, so the program is built from the typed IR alone and run.
 LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
