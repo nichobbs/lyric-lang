@@ -1539,7 +1539,7 @@ func dispatchDataToStream(
     case H2SIdle -> reclaimAndStreamFail(state, events, outb, st.id, wireLength)
     case H2SHalfClosedRemote -> reclaimAndStreamFail(state, events, outb, st.id, wireLength)
     case H2SClosed -> {
-      if isClientRole(state) and st.resetLocal {
+      if st.resetLocal {
         reclaimConnectionWindow(state, outb, wireLength)
       } else {
         reclaimAndStreamFail(state, events, outb, st.id, wireLength)

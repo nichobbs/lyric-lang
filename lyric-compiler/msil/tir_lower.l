@@ -1798,6 +1798,7 @@ func substTypeVars(t: in MsilType, targs: in List[MsilType]): MsilType {
     case MTypeVar(i) -> if i < targs.count { unitStorageSlotType(targs[i]) } else { t }
     case MArray(e) -> MArray(elemTy = substTypeVars(e, targs))
     case MConcreteList(e) -> MConcreteList(elemTy = substTypeVars(e, targs))
+    case MConcreteMap(k, v) -> MConcreteMap(keyTy = substTypeVars(k, targs), valTy = substTypeVars(v, targs))
     case MGenericInst(trc, head, args) -> MGenericInst(
       typeRefCode = trc,
       headFqn = head,
