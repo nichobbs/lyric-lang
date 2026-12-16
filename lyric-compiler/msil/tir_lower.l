@@ -5378,6 +5378,16 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         }
       }
       if typeArgs.count > 0 {
+        // A member of a per-length class of a value-generic protected type: the lengths are the class, not type arguments of the call.
+        match perLengthCallee(c, sym, args) {
+          case Some(cl) -> {
+            lowerKnownCall(c, e, cl, args)
+            return
+          }
+          case None -> ()
+        }
+      }
+      if typeArgs.count > 0 {
         // A method of an `impl` with type parameters of its own is an instance method whose parameters the slot erases (D1426).
         match mapGet(c.env.callees, sym.id) {
           case Some(cl) -> if cl.isInstance { lowerErasedGenericCall(c, e, cl, args); return }

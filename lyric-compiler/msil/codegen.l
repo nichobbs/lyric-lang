@@ -49,7 +49,6 @@ import Msil.Ffi
 import Msil.Kernel
 import Msil.MetadataReader as Mdr
 import Std.Console as Console
-import Std.Environment as Environment
 import Std.Path as Path
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -38729,11 +38728,7 @@ func registerValueProtectedClassesMsil(
   valueCallees: in Map[String, TirLower.TirCallee],
 ): Unit {
   val classesOf: Map[String, List[String]] = newMap()
-  if Environment.getVarOrDefault("LYRIC_DBG_VALPROT", "") == "1" {
-    for pk in mapKeys(cctx.protectedClasses) {
-      Console.error("DBGVP protectedClass " + pk + " pkg=" + pkgName)
-    }
-    for en in unit.pkg.symbols {
+  for en in unit.pkg.symbols {
       match mapGet(unit.names, en.sym.id) {
         case Some(key) -> Console.error("DBGVP sym " + key + " tp=" + toString(en.typeParamCount))
         case None -> ()
