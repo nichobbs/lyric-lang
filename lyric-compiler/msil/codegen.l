@@ -40493,6 +40493,23 @@ func dropAstDiagnosticsOfTirBodyMsil(
   diagMark: in Int,
   tirMark: in Int,
 ): Unit {
+  // F0026 (a function value for a typed-delegate parameter, the erased `Func`/`Action` the AST lowering passes as it is) is the AST
+  // lowering's refusal of what the typed IR re-wraps as the host's delegate (D1474): it stands only when the typed IR did not take the
+  // function, in a package that skips AST mono or not.
+  if tirLoweredCountMsil(cctx, pkgName) > tirMark and cctx.diagnostics.count > diagMark {
+    val keepAll: List[Diagnostic] = newList()
+    var k = 0
+    while k < cctx.diagnostics.count {
+      if k < diagMark or cctx.diagnostics[k].code != "F0026" {
+        keepAll.add(cctx.diagnostics[k])
+      }
+      k = k + 1
+    }
+    cctx.diagnostics.clear()
+    for d in keepAll {
+      cctx.diagnostics.add(d)
+    }
+  }
   // Only a package that skips AST mono has dead AST bodies; every other build keeps all its diagnostics.
   if cctx.deadAstBodies.count == 0 or tirLoweredCountMsil(cctx, pkgName) <= tirMark {
     return

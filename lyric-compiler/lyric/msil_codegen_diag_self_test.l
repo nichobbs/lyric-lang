@@ -427,18 +427,19 @@ test "@externTarget literal-constant field with a matching declared return type 
   assertTrue(compiles("F0015Good", src), "Math.PI declared as Double must still compile cleanly")
 }
 
-// ─── F0026: @externTarget typed-delegate parameter passed a non-literal ────
+// ─── F0026 retired (D1474): a function value for a typed-delegate parameter ──
 // A function-typed `@externTarget` parameter that binds to a real closed
-// `System.Action`N`/`System.Func`N`` delegate (docs/50/D122) only builds
-// that typed delegate for a lambda LITERAL passed directly at the call
-// site — any other argument shape (here, a `val`-bound lambda passed by
-// name) would still carry the pre-existing uniform boxed ABI value, which
-// no longer matches the callee's now-really-typed parameter. `Task.
-// ContinueWith(Action<Task>)` is a real, minimal BCL target for this: a
-// one-param, `Unit`-returning delegate is a genuinely *generic* `Action`1`
-// instantiation (not the always-safe zero-arg `System.Action` shape),
-// so it is at risk of the mismatch this check exists to catch.
-test "F0026: @externTarget typed-delegate parameter passed a val-bound lambda (not a literal) fails cleanly" {
+// `System.Action`N`/`System.Func`N`` delegate (docs/50/D122) takes the typed
+// delegate for a lambda LITERAL directly.  Any other function value (here a
+// `val`-bound function value passed by name, the erased `Func`/`Action` of
+// docs/52) used to be F0026, because it did not match the callee's
+// now-really-typed parameter.  The typed-IR lowering now re-wraps it as the
+// delegate (`{ p -> f(p) }` built as the host's delegate type), so the
+// program compiles, as it does on the JVM (D1126); `msil-via-tir/delegate_adapt.l`
+// runs the same shapes.  `Task.ContinueWith(Action<Task>)` is a real, minimal
+// BCL target: a one-param, `Unit`-returning delegate is a genuinely *generic*
+// `Action`1` instantiation, not the always-safe zero-arg `System.Action`.
+test "@externTarget typed-delegate parameter passed a val-bound function value compiles" {
   val src = "package F0026App\n" + "\n" + "extern type Task0026 = \"System.Threading.Tasks.Task\"\n" + "\n" +
     "@externStatic\n" +
     "@externTarget(\"System.Threading.Tasks.Task.Delay\")\n" +
@@ -457,21 +458,10 @@ test "F0026: @externTarget typed-delegate parameter passed a val-bound lambda (n
     "  val cb = makeAction0026()\n" +
     "  val _ = continueWith0026(t, cb)\n" +
     "}\n"
-  val diags: List[Diagnostic] = newList()
-  val ok = compileDiag("F0026Bad", src, diags)
   assertTrue(
-    not ok,
-    "an @externTarget typed-delegate parameter passed a val-bound (non-literal) lambda must be rejected, not panic"
+    compiles("F0026App", src),
+    "an @externTarget typed-delegate parameter passed a val-bound function value is re-wrapped as the delegate and compiles"
   )
-  var found = false
-  var i = 0
-  while i < diags.count {
-    if diags[i].code == "F0026" {
-      found = true
-    }
-    i = i + 1
-  }
-  assertTrue(found, "F0026: a val-bound lambda passed to a typed-delegate @externTarget parameter must raise F0026")
 }
 
 // Companion "good" case: the same target, called with a direct lambda
