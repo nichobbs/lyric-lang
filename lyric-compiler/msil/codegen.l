@@ -38726,6 +38726,8 @@ func registerValueProtectedClassesMsil(
   valueClassRecs: in Map[String, TirLower.TirRecord],
   valueMembers: in Map[Int, String],
   valueCallees: in Map[String, TirLower.TirCallee],
+  valueGenericRecs: in Map[String, TirLower.TirGenericRecord],
+  valueGenericMethods: in Map[String, TirLower.TirGenericMethod],
 ): Unit {
   val classesOf: Map[String, List[String]] = newMap()
   for en in unit.pkg.symbols {
@@ -38783,6 +38785,17 @@ func registerValueProtectedClassesMsil(
                   }
                 }
               }
+              for gk in mapKeys(cctx.genericTypeArity) {
+                if gk.startsWith(base + "__V") and isLengthSuffixMsil(gk.substring(base.length, gk.length - base.length)) {
+                  match genericRecordLayoutMsil(cctx, gk) {
+                    case Some(g) -> {
+                      valueGenericRecs.add(gk, g)
+                      classes.add(gk)
+                    }
+                    case None -> ()
+                  }
+                }
+              }
               if classes.count > 0 {
                 valueClasses.add(en.sym.id, base)
                 classesOf.add(base, classes)
@@ -38829,6 +38842,17 @@ func registerValueProtectedClassesMsil(
             case Some(classes) -> {
               valueMembers.add(f.sym.id, base)
               for cn in classes {
+                match mapGet(valueGenericRecs, cn) {
+                  case Some(g) -> {
+                    val tmp: Map[Int, TirLower.TirGenericMethod] = newMap()
+                    genericMethodRegisterMsil(cctx, tmp, f.sym.id, cn, g.arity, name, arity, true)
+                    match mapGet(tmp, f.sym.id) {
+                      case Some(gm) -> valueGenericMethods.add(cn + "#" + toString(f.sym.id), gm)
+                      case None -> ()
+                    }
+                  }
+                  case None -> ()
+                }
                 val reg = cn + "/" + name
                 var np = 0
                 while cctx.methodParamTypes.containsKey(reg + "#" + toString(np)) {
@@ -38972,8 +38996,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       val valueClassRecs: Map[String, TirLower.TirRecord] = newMap()
       val valueMembers: Map[Int, String] = newMap()
       val valueCallees: Map[String, TirLower.TirCallee] = newMap()
+      val valueGenericRecs: Map[String, TirLower.TirGenericRecord] = newMap()
+      val valueGenericMethods: Map[String, TirLower.TirGenericMethod] = newMap()
       registerValueProtectedClassesMsil(
-        cctx, unit, pkgName, valueClasses, valueClassRecs, valueMembers, valueCallees
+        cctx, unit, pkgName, valueClasses, valueClassRecs, valueMembers, valueCallees, valueGenericRecs, valueGenericMethods
       )
       val unions: Map[Int, String] = newMap()
       val tirCases: Map[Int, TirLower.TirCase] = newMap()
@@ -39528,6 +39554,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         valueClassRecs = valueClassRecs,
         valueMembers = valueMembers,
         valueCallees = valueCallees,
+        valueGenericRecs = valueGenericRecs,
+        valueGenericMethods = valueGenericMethods,
         recordFieldTys = recordFieldTys,
         unions = unions,
         cases = tirCases,

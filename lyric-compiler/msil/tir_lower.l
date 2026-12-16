@@ -215,6 +215,10 @@ pub record TirLowerEnv {
   valueClasses: Map[Int, String] = newMap()
   /// The layout of each per-length class of such a type by class name (`Pkg.Ring__V3`).
   valueClassRecs: Map[String, TirRecord] = newMap()
+  /// The generic per-length classes (`Slots[T, N: Nat]` at length 2 is the generic class `Slots__V2` over `T`) by class name, and their members by
+  /// `<class>#<method symbol id>`.
+  valueGenericRecs: Map[String, TirGenericRecord] = newMap()
+  valueGenericMethods: Map[String, TirGenericMethod] = newMap()
   /// The members of those types by method symbol id, to the class name of the declaration they belong to.
   valueMembers: Map[Int, String] = newMap()
   /// The members of each per-length class as the code generator registered them, by `<class>/<name>` (`Pkg.Ring__V3/push`).
@@ -1424,26 +1428,55 @@ func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
   }
 }
 
-/// The class of a value-generic protected type applied to lengths (`Ring[3]` is `Pkg.Ring__V3`, as on the AST path), when the code generator
-/// registered it; `None` for any other type, for one applied to a type or a parameter beside the lengths, and for a length it has no class for.
-func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[String] {
+/// A value-generic protected type applied to lengths and, beside them, to type arguments (`Slots[String, 2]`): the per-length class and those
+/// type arguments in order.
+record ValueInst {
+  cls: String
+  rest: List[Ty]
+}
+
+/// The per-length class (`Ring[3]` is `Pkg.Ring__V3`, as on the AST path) a type names and its type arguments, when the code generator
+/// registered the class; `None` for any other type, for an argument that is a parameter of an enclosing declaration, and for a length it has no
+/// class for.
+func valueInstOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[ValueInst] {
   match mapGet(env.valueClasses, sym.id) {
     case Some(base) -> {
       var name = base
+      var lengths = 0
+      val rest: List[Ty] = newList()
       for a in args {
         match a {
           case TLen(n) -> {
             name = name + "__V" + toString(n)
+            lengths = lengths + 1
           }
-          case _ -> return None
+          case TParam(_, _) -> return None
+          case _ -> rest.add(a)
         }
       }
-      if args.count > 0 and env.valueClassRecs.containsKey(name) {
-        Some(value = name)
-      } else {
-        None
+      if lengths == 0 {
+        return None
+      }
+      if rest.count == 0 and env.valueClassRecs.containsKey(name) {
+        return Some(value = ValueInst(cls = name, rest = rest))
+      }
+      match mapGet(env.valueGenericRecs, name) {
+        case Some(g) -> if g.arity == rest.count {
+          Some(value = ValueInst(cls = name, rest = rest))
+        } else {
+          None
+        }
+        case None -> None
       }
     }
+    case None -> None
+  }
+}
+
+/// The class of a value-generic protected type applied to lengths alone (`Ring[3]`).
+func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[String] {
+  match valueInstOf(env, sym, args) {
+    case Some(vi) -> if vi.rest.count == 0 { Some(value = vi.cls) } else { None }
     case None -> None
   }
 }
@@ -1469,8 +1502,25 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case None -> return None
         }
       }
-      match valueClassOf(env, sym, args) {
-        case Some(cn) -> return Some(value = MClass(className = cn))
+      match valueInstOf(env, sym, args) {
+        case Some(vi) -> {
+          if vi.rest.count == 0 {
+            return Some(value = MClass(className = vi.cls))
+          }
+          match mapGet(env.valueGenericRecs, vi.cls) {
+            case Some(g) -> {
+              val targs: List[MsilType] = newList()
+              for a in vi.rest {
+                match msilTyOf(env, a) {
+                  case Some(t) -> targs.add(t)
+                  case None -> return None
+                }
+              }
+              return Some(value = MGenericInstByName(headFqn = g.className + "`" + toString(g.arity), typeArgs = targs))
+            }
+            case None -> ()
+          }
+        }
         case None -> ()
       }
       // A value-generic type's instance (`Ints[3]`, `FixedVec[String, 2]`, D169) is the CLR type of the declaration with its length
@@ -5288,6 +5338,38 @@ func isImplicitBlockingAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
 
 /// The member of a per-length class of a value-generic protected type that a call names (`push` of `Ring[3]` is `Ring__V3`'s), from the type
 /// of its receiver.
+func perLengthCalleeOf(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[ValueInst] {
+  if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
+    return None
+  }
+  val recvTy = match args[0] {
+    case TArgIn(v) -> v.ty
+    case TArgInout(p) -> p.ty
+    case TArgOut(p) -> p.ty
+  }
+  match recvTy {
+    case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
+    case _ -> None
+  }
+}
+
+/// The call of a member of a generic per-length class (`Slots[String, 2].put`): through the closed instantiation of the receiver's class.
+func lowerPerLengthGenericCall(c: in LCtx, e: in TExpr, sym: in SymbolId, args: in List[TArg]): Bool {
+  match perLengthCalleeOf(c, sym, args) {
+    case Some(vi) -> if vi.rest.count > 0 {
+      match mapGet(c.env.valueGenericMethods, vi.cls + "#" + toString(sym.id)) {
+        case Some(gm) -> {
+          lowerGenericMethodCall(c, e, gm, vi.rest, args)
+          return true
+        }
+        case None -> ()
+      }
+    }
+    case None -> ()
+  }
+  false
+}
+
 func perLengthCallee(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[TirCallee] {
   if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
     return None
@@ -5385,6 +5467,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             return
           }
           case None -> ()
+        }
+        if lowerPerLengthGenericCall(c, e, sym, args) {
+          return
         }
       }
       if typeArgs.count > 0 {
@@ -10340,12 +10425,23 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case _ -> ()
   }
-  val perLength = match e.ty {
-    case TNamed(ts, targs) -> match valueClassOf(c.env, ts, targs) {
-      case Some(cn) -> mapGet(c.env.valueClassRecs, cn)
-      case None -> None
-    }
+  val inst = match e.ty {
+    case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
     case _ -> None
+  }
+  match inst {
+    case Some(vi) -> match mapGet(c.env.valueGenericRecs, vi.cls) {
+      case Some(g) -> {
+        lowerGenericRecordConstruct(c, e, g, fields)
+        return
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  val perLength = match inst {
+    case Some(vi) -> mapGet(c.env.valueClassRecs, vi.cls)
+    case None -> None
   }
   val r = match perLength {
     case Some(vr) -> vr
