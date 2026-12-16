@@ -1921,19 +1921,12 @@ func buildWire(
   if tir.count == 0 {
     panic("internal error: wire '" + decl.name + "' reached the JVM backend with no typed IR")
   }
-  // The typed IR's initialisers (D1444) are the only ones: a wire it does not lower is a `J0010` naming it and the reason the census recorded
-  // (D1125, D1438); no class is emitted for it.
+  // The typed IR's initialisers (D1444) are the only ones.  `tirWireInits` counts a wire it does not lower in the unit's census
+  // (`wireFallbacks`, with the reason), so the build ends in `J0010` naming it, as for a function (D1125, D1438); the placeholder returned
+  // for it is never written.
   match TirLower.tirWireInits(tir[0], tirEnv, decl.name, wireAstTypes(decl, pkgName)) {
     case Some(tw) -> wireFromTir(decl, className, tw, tir[0])
-    case None -> {
-      var why = "the typed IR does not lower it"
-      for w in tir[0].census.wireFallbacks {
-        if w.startsWith(decl.name + ": ") {
-          why = w
-        }
-      }
-      panic("error[J0010]: no typed-IR lowering: " + pkgName.replace("/", ".") + ": wire " + why)
-    }
+    case None -> LWire(className = className, providedParams = newList(), bindings = newList(), exposes = newList())
   }
 }
 

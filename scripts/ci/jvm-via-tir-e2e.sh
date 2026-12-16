@@ -255,6 +255,11 @@ check_rejects() { # check_rejects <fixture> <code>
     cat "$work/$name.log"
     exit 1
   }
+  if grep -qiE "panic|exception|stack ?trace|^[[:space:]]+at [A-Za-z]" "$work/$name.log"; then
+    echo "::error::$name was refused with $code but the output has panic or stack text"
+    cat "$work/$name.log"
+    exit 1
+  fi
   echo "$name: refused with $code"
 }
 check_rejects externshort J015
