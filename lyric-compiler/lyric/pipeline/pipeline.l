@@ -2986,8 +2986,7 @@ func pipeImportedPackageNames(f: in SourceFile): List[String] {
   names
 }
 
-/// The groups of project packages that import each other, as the names of the packages of each group in the manifest's order (a package
-/// that imports itself is a group of one).  A package is in a group when it can reach itself through the imports among the project's own
+/// The groups of project packages that import each other, as the names of the packages of each group in the manifest's order (a package that imports its own package, as a `@test_module` merged into it does, is not a cycle).  A package is in a group when it can reach itself through the imports among the project's own
 /// packages.
 pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]] {
   val n = files.count
@@ -3007,7 +3006,7 @@ pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]
     for dep in pipeImportedPackageNames(files[i]) {
       var j = 0
       while j < n {
-        if names[j] == dep {
+        if j != i and names[j] == dep {
           reach[i * n + j] = true
         }
         j = j + 1
@@ -3071,8 +3070,7 @@ pub func pipeReportPackageCycles(files: in List[SourceFile]): Bool {
       gi = gi + 1
     }
     Console.error(
-      "error[B0020]: circular intra-project package dependency: " + listed +
-        (if g.count == 1 { " imports itself" } else { " import each other" }) +
+      "error[B0020]: circular intra-project package dependency: " + listed + " import each other" +
         "; break the cycle by moving what they share into a package both import"
     )
   }

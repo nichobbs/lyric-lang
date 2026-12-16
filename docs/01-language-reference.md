@@ -2316,7 +2316,7 @@ A package of several files is compiled as the union of its files' own parses (do
 
 Sub-packages live in subdirectories: `account/` is package `Account`, `account/internal/` is package `Account.Internal`. In a project, a sub-package is its own `[project.packages]` entry, and its parent entry's directory leaves the sub-package's directory out; a subdirectory that is no entry of its own holds more files of the parent package.
 
-**Packages of one project may not import each other (B0020, D1460).** When the packages a `lyric.toml` lists form an import cycle (`A` imports `B`, `B` imports `A`, or a longer ring, or a package imports itself), the build stops before any package is checked, on every target, with `error[B0020]: circular intra-project package dependency: A, B import each other`, naming every package of the cycle; move what they share into a package both import. A package is checked after the project packages it imports, whatever order the manifest lists them in (D1459); the manifest's order still selects the entry point.
+**Packages of one project may not import each other (B0020, D1460).** When the packages a `lyric.toml` lists form an import cycle (`A` imports `B`, `B` imports `A`, or a longer ring; a package that imports its own package, as a merged `@test_module` does, is not a cycle), the build stops before any package is checked, on every target, with `error[B0020]: circular intra-project package dependency: A, B import each other`, naming every package of the cycle; move what they share into a package both import. A package is checked after the project packages it imports, whatever order the manifest lists them in (D1459); the manifest's order still selects the entry point.
 
 ### 9.2 Imports
 
