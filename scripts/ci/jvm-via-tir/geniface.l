@@ -1,5 +1,5 @@
 //! geniface.l - a call through a generic interface lowered from TIR on the JVM (docs/70 phase 4b, D1023): a value of `Source[Int]` is an `Object`, the
-//! receiver is cast to the interface class and the erased result is unerased at the call.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! receiver is cast to the interface class and the erased result is unerased at the call.  `jvm-via-tir-e2e.sh` runs it.
 package GenIfaceViaTirJvm
 
 import Std.Core

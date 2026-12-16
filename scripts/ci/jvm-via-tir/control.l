@@ -1,5 +1,5 @@
 //! control.l - `try`/`catch`, `throw`, uninitialised `var`s and the line number table lowered from TIR on the JVM
-//! (docs/70 phase 4b, D938).  `jvm-via-tir-e2e.sh` runs it both ways.
+//! (docs/70 phase 4b, D938).  `jvm-via-tir-e2e.sh` runs it.
 package ControlViaTirJvm
 
 import Std.Core

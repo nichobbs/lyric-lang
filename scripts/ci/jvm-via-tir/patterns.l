@@ -1,5 +1,5 @@
 //! patterns.l - record patterns, destructuring `val` and `?` lowered from TIR on the JVM (docs/70 phase 4b, D937).
-//! `jvm-via-tir-e2e.sh` runs it both ways.
+//! `jvm-via-tir-e2e.sh` runs it.
 package PatternsViaTirJvm
 
 import Std.Core

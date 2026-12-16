@@ -1,5 +1,5 @@
 //! enums.l - enum values, equality and matches lowered from TIR on the JVM (docs/70 phase 4b, D944): an enum is a
-//! class with one static instance per case; a case pattern compares the reference.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! class with one static instance per case; a case pattern compares the reference.  `jvm-via-tir-e2e.sh` runs it.
 package EnumsViaTirJvm
 
 import Std.Core

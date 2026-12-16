@@ -3579,6 +3579,14 @@ test "a wire's build order puts a member after the members its initialiser reads
   assertTrue(wireOrderShape(cyc.pkg.wires[0]) == "cycle:a;b;", wireOrderShape(cyc.pkg.wires[0]))
 }
 
+test "a wire may expose a @provided member, and the package still verifies (D1445)" {
+  val c = censusOf("package App\nrecord Cfg { n: Int }\nwire W {\n  @provided cfg: Cfg\n  singleton twice: Int = cfg.n + cfg.n\n  expose cfg\n  expose twice\n}\n")
+  assertEqualInt(c.pkg.wires.count, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "one wire" })
+  assertEqualInt(c.pkg.wires[0].exposes.count, 2, "both names are exposed")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
 test "a method call on a value of a bounded type parameter is a call through the bound's interface member (D686)" {
   val src = "package App\ninterface Speaker {\n  func say(self: in Self, n: in Int): Int\n}\nfunc talk[T](x: in T): Int where T: Speaker {\n  x.say(1)\n}\n"
   val r = buildFirstFn(src)

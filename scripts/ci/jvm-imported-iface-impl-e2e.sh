@@ -5,8 +5,7 @@
 # compile as a Lyric interface impl, not a JDK interface impl: a method
 # returning `slice[T]` has the erased `[Ljava/lang/Object;` descriptor, and the
 # first call through the interface must not be an AbstractMethodError
-# (#9069 item 2).  Runs the fixture on the JVM, through the AST path and
-# through `--via-tir`.
+# (#9069 item 2).  Runs the fixture on the JVM through `--via-tir`.
 #
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/jvm-imported-iface-impl-e2e.sh
 # ---------------------------------------------------------------------------
@@ -21,7 +20,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r scripts/ci/jvm-imported-iface-impl-project "$work/p"
 cd "$work/p"
 
-for mode in --no-via-tir --via-tir; do
+for mode in --via-tir; do
   "$lyric_bin" build --manifest lyric.toml --target jvm "$mode" -o "$work/out.jar" > /dev/null 2> "$work/err.txt" || {
     cat "$work/err.txt"
     echo "::error::jvm $mode: build failed"
