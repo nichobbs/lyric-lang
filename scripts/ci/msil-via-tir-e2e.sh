@@ -150,6 +150,10 @@ check_spec_only() {
 }
 
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
+# The default methods of an interface and the members of an `impl` of an extern CLR interface lower from TIR (D1473).
+check_fixture ifacedefault "15 of 15" 'sq:16/48\ncustom rect/30\nsq:4\n1,2\nexit 0\n'
+check_fixture externimpl "4 of 4" 'r:1\nr:2\nr:3\n3\nexit 0\n'
+check_fixture cctor_inits "5 of 5" 'hello\n1.5\n7\n14\n2\ntrue\nx\nexit 0\n'
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
 check_fixture strings "8 of 8" 'Hello, world\nabab\nneg\nzero\npos\nfirst\nsecond\nother\n-1\n0\n1\nneg,zero,pos,\nhey!\ntrue\nfalse\nx\ntrue\n\nexit 0\n'
@@ -168,7 +172,7 @@ check_fixture xrecords "4 of 4" 'k=v\nstring\nexit 0\n'
 # `toString` of each scalar, interpolation of numbers, `println` of floating point (D964).
 check_fixture tostring "7 of 7" '7,-7\n5000000000\ntruefalse\nq\n1.5/2.25\nn=3 s=x half=1.5\n3.14\n0.30000000000000004\n10000000000\nexit 0\n'
 # Module-level `val`s: an inlined `Int` literal, a `String`, a `Double` and a `Long` static field (D965).
-check_fixture globals "4 of 4" '100\n7\nhi there\n5\n5000000001\nexit 0\n'
+check_fixture globals "7 of 7" '100\n7\nhi there\n5\n5000000001\nexit 0\n'
 # Instance methods a record declares in its body, and calls of them (D966).
 check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 # Records and unions nested in records and unions, with nested constructor patterns (D962).
@@ -217,7 +221,7 @@ check_fallbacks value_generic_arrays '6\n11\n1\n42\nexit 0\n' 'no TIR body'
 check_fallbacks owner_instances '41\n7\nhi\n2\nhi\nx\nexit 0\n' 'no TIR body'
 # A method of an interface with type parameters of its own: the slot erases them to `object`, the call boxes a value-typed argument and narrows the result, and the
 # `impl` member is lowered with its parameters as `object` (docs/70 phase 4c part 24, D1426).
-check_fixture iface_generic_methods "15 of 15" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
+check_fixture iface_generic_methods "16 of 16" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
 # The zero value of an array of a distinct scalar type and `==` of arrays of generic unions lower from TIR (docs/70 phase 4c part 24, D1430).
 check_fixture array_distinct_option "1 of 1" '0/250\ntrue\nfalse\nexit 0\n'
 # An `out` or `inout` argument of a method of a generic type is the address of the place, at the type's arguments (docs/70 phase 4c part 24, D1428).
@@ -231,7 +235,7 @@ check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
 # Compound assignment to a range-refined variable or field: the result is range-checked before the store (docs/70 phase 4c part 22, #10049); the last call leaves the range.
 check_fallbacks refined_compound '3\n2\n10\n0.75\n3\nexit 134\n' 'no TIR body'
 # Range patterns on Double and Float (a NaN matches none), a float constant pattern, List.toList and List.remove lower from TIR (docs/70 phase 4c part 22, #10047).
-check_fixture float_patterns_lists "5 of 5" '1\n1\n0\n0\n1\ntrue\nfalse\n44\nexit 0\n'
+check_fixture float_patterns_lists "6 of 6" '1\n1\n0\n0\n1\ntrue\nfalse\n44\nexit 0\n'
 # A Long index at an inout array element, a Byte module value and Int.toInt lower from TIR (docs/70 phase 4c part 22, #10047).
 check_fixture index_widths "2 of 2" '4\n7\n42\n3\nexit 134\n'
 # Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
@@ -494,7 +498,7 @@ check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 
 # the AST monomorphiser's copies of `readAny` stay on the AST path.
 check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n' 'no TIR body'
 # The members of an `impl` of a non-generic union and calls of them (D1313).
-check_fixture impl_union "4 of 4" '3\n16\n32\nexit 0\n'
+check_fixture impl_union "5 of 5" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
 # generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
 # generic over the type's parameters; the AST monomorphiser's copy of `readAny` stays on the AST path.

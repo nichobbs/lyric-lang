@@ -5842,7 +5842,7 @@ func isLiteralI4ExprMsil(e: in Expr): Bool {
 // segment matches a previously-seen `val` name.  Lets `val b = a` (with
 // `val a = 7`) resolve to literal, so the pre-scan does not allocate a
 // phantom `.cctor` (which would shift MethodDef tokens for all later IFuncs).
-func isLiteralI4ExprMsilWithEnv(e: in Expr, env: in Map[String, Bool]): Bool {
+pub func isLiteralI4ExprMsilWithEnv(e: in Expr, env: in Map[String, Bool]): Bool {
   match e.kind {
     case ELiteral(lit) -> match lit {
       case LInt(v, suffix, _) -> match suffix {
@@ -40057,6 +40057,158 @@ func tirTryRecordMethodMsil(
   }
 }
 
+/// The seam for the default methods of an interface (D1419): the body of `astFn`, the AST lowering of the default `decl` of the interface
+/// `className`, lowered from TIR when it covers it.  The typed IR builds the default as a member of the interface with the interface as its
+/// receiver, so a call to another member of the interface through `self` is a call through the interface.
+func tirTryInterfaceDefaultMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  className: in String,
+  astFn: in MFunc,
+): MFunc {
+  tirTryRecordMethodMsil(cctx, decl, pkgName, className, newList(), astFn)
+}
+
+/// The name of the method a module value's initialiser was hoisted into (`moduleValInitFuncsMsil`), or "" when `init` is not the call of one.
+func hoistedValInitNameMsil(init: in Expr): String {
+  match init.kind {
+    case ECall(fn, args) -> if args.count == 0 {
+      match fn.kind {
+        case EPath(path) -> if path.segments.count == 1 and String.startsWith(path.segments[0], "__val_init_") {
+          path.segments[0]
+        } else {
+          ""
+        }
+        case _ -> ""
+      }
+    } else {
+      ""
+    }
+    case _ -> ""
+  }
+}
+
+/// The instructions that leave a module value's initial value on the stack, appended to `insns` (the `.cctor`'s initialiser of `name`), and its
+/// type (D1473).  An initialiser hoisted into a `__val_init_<name>()` method (D1346) is a call of it, which the typed IR lowers; a literal the
+/// pre-scan folds into one `ldc` is built here, with no expression lowering.  Any other initialiser (a pattern-bound value, a non-literal `const`)
+/// is still lowered by the AST lowering, and the census says so, so strict mode refuses it rather than losing the fact.
+func lowerCctorInitMsil(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  init: in Expr,
+  pkgName: in String,
+  name: in String,
+): MsilType {
+  val hoisted = hoistedValInitNameMsil(init)
+  if hoisted.length > 0 {
+    match mapGet(cctx.funcTokens, pkgName + "." + hoisted + "/0") {
+      case Some(tok) -> {
+        insns.add(MCall(methodToken = tok))
+        return match mapGet(cctx.funcRetTypes, pkgName + "." + hoisted + "/0") { case Some(t) -> t; case None -> MObject }
+      }
+      case None -> ()
+    }
+  }
+  match literalInitMsil(cctx, init) {
+    case Some(lit) -> {
+      insns.add(lit.insn)
+      return lit.ty
+    }
+    case None -> ()
+  }
+  noteAstOnlyBodyMsil(cctx, pkgName, pkgName + "." + name, "a module-level initialiser lowered by the AST lowering")
+  lowerExprMsil(cctx, fctx, insns, init)
+}
+
+record LiteralInitMsil {
+  insn: MInsn
+  ty: MsilType
+}
+
+/// The single instruction of an `Int`, `Bool`, `Char` or `Unit` literal (possibly parenthesised), as `lowerExprMsil` lowers it.
+func literalInitMsil(cctx: in CodegenCtx, e: in Expr): Option[LiteralInitMsil] {
+  match e.kind {
+    case EParen(inner) -> literalInitMsil(cctx, inner)
+    case ELiteral(lit) -> match lit {
+      case LInt(v, suffix, _) -> match suffix {
+        case I64 | U64 -> None
+        case U32 -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcI4(
+              v = int32BitsOfUnsignedMsil(v)
+            ),
+            ty = MInt
+          )
+        )
+        case U8 -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcI4(v = v.toInt()),
+            ty = MByte
+          )
+        )
+        case _ -> if v >= -2147483648i64 and v <= 2147483647i64 {
+          Some(value = LiteralInitMsil(insn = MLdcI4(v = v.toInt()), ty = MInt))
+        } else {
+          None
+        }
+      }
+      case LBool(b) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdcI4(v = if b { 1 } else { 0 }),
+          ty = MBool
+        )
+      )
+      case LChar(cp) -> Some(value = LiteralInitMsil(insn = MLdcI4(v = cp), ty = MChar))
+      case LUnit -> Some(value = LiteralInitMsil(insn = MLdNull, ty = MObject))
+      case LString(text) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdStr(token = ctxInternUs(cctx.lctx, text)),
+          ty = MString
+        )
+      )
+      case LTripleString(text) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdStr(token = ctxInternUs(cctx.lctx, text)),
+          ty = MString
+        )
+      )
+      case LRawString(text) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdStr(token = ctxInternUs(cctx.lctx, text)),
+          ty = MString
+        )
+      )
+      case LFloat(v, sfx, _) -> match sfx {
+        case F32 -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcR4(v = v),
+            ty = MFloat
+          )
+        )
+        case _ -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcR8(v = v),
+            ty = MDouble
+          )
+        )
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// A body the AST lowering still lowers where the typed IR does not: counted in the census (`<label>: <reason>`), so strict mode refuses it.
+func noteAstOnlyBodyMsil(cctx: in CodegenCtx, pkgName: in String, label: in String, reason: in String): Unit {
+  if TirLower.viaTirRequested() {
+    match mapGet(cctx.tirUnits, pkgName) {
+      case Some(unit) -> unit.census.fallbacks.add(label + ": " + reason)
+      case None -> ()
+    }
+  }
+}
+
 /// A generic interface of a restored package, as a closed use of it needs it (D1348).
 func genericIfaceByFqnMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
   match mapGet(cctx.genericIfaceArity, className) {
@@ -52236,11 +52388,7 @@ pub func collectImplEntriesMsil(
               val diagMark = cctx.diagnostics.count
               val tirMark = tirLoweredCountMsil(cctx, pkgName)
               val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
-              val implFn = if isExternal {
-                astImpl
-              } else {
-                tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
-              }
+              val implFn = tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
               dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, fn.params.count, diagMark, tirMark)
               methods.add(implFn)
               implNames.add(fn.name)
@@ -53385,7 +53533,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         // constant; other types (Float, String, etc.) use FDA_INIT_ONLY with
         // .cctor initialisation — same observable semantics, simpler blob format.
         val initInsns: List[MInsn] = newList()
-        val constLitTy = lowerExprMsil(cctx, cctorInitFctx, initInsns, decl.init)
+        val constLitTy = lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, decl.name)
         val fieldTy = typeExprToMsilCtx(cctx, decl.ty, pkgName)
         if isLiteralI4ExprMsil(decl.init) {
           val constVal = match initInsns.count {
@@ -53467,12 +53615,12 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               val annTy = typeExprToMsilCtx(cctx, annTe, pkgName)
               val savedH = pushAnnoHintTyArgs(cctorInitFctx, annTy)
               pushCollExpect(cctorInitFctx, annTy)
-              val initTy = lowerExprMsil(cctx, cctorInitFctx, initInsns, decl.init)
+              val initTy = lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, fieldName)
               popCollExpect(cctorInitFctx)
               restoreHintTyArgs(cctorInitFctx, savedH)
               initTy
             }
-            case None -> lowerExprMsil(cctx, cctorInitFctx, initInsns, decl.init)
+            case None -> lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, fieldName)
           }
         }
         val fieldTy = match decl.ty { case Some(te) -> typeExprToMsilCtx(cctx, te, pkgName); case None -> valTy }
@@ -53621,7 +53769,17 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               // a concrete DIM MethodDef (Virtual+HideBySig+NewSlot, no Abstract),
               // in the same declaration-order position so token numbers match the
               // addPackageTokens pre-pass.
-              ifaceMembers.add(MIDim(fn = lowerImplMethodMsil(cctx, fn, pkgName, ifaceFqn, ifaceGenerics)))
+              ifaceMembers.add(
+                MIDim(
+                  fn = tirTryInterfaceDefaultMsil(
+                    cctx,
+                    fn,
+                    pkgName,
+                    ifaceFqn,
+                    lowerImplMethodMsil(cctx, fn, pkgName, ifaceFqn, ifaceGenerics)
+                  )
+                )
+              )
             }
             case IMAssoc(_) -> {
             }
