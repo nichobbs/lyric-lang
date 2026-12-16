@@ -588,9 +588,19 @@ check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
 # Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): each type has its own copy
 # (`unbox__Same_A_Logic_Msg`, `unbox__Same_B_Logic_Msg`), where one shared copy was an invalid program. The same project runs
 # on the JVM in jvm-via-tir-e2e.sh and on native in native-via-tir-e2e.sh, with the same output.
-"$lyric_bin" build --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet -o "$work/samename.dll" >/dev/null
+"$lyric_bin" build --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet --via-tir -o "$work/samename.dll" 2> "$work/samename.census.txt" >/dev/null
+cat "$work/samename.census.txt"
 dotnet exec "$work/samename.dll" > "$work/samename.out"
 printf '1\nx\n3\nx!!\n' | diff -u - "$work/samename.out"
+# The only functions left to the AST lowering are its specialisation copies of the generic, which have a TIR instance of the same generic.
+if grep '^  fallback:' "$work/samename.census.txt" | grep -qv 'no TIR body'; then
+  echo "::error::samename has a TIR fallback other than the AST specialisation copies"
+  exit 1
+fi
+grep -q 'AST specialisation copies: 6 of 6 have a Tir.Mono instance' "$work/samename.census.txt" || {
+  echo "::error::samename: the AST specialisation copies are not all covered by a TIR instance"
+  exit 1
+}
 echo "samename: output as specified"
 # An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
