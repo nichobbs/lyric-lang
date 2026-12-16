@@ -17,7 +17,7 @@
 
 ## Not done
 
-Members of a generic host struct called from Lyric source (`pair.Item1`, `task.Result`) need the checker and the builder to type them; today both refuse (`T0121`, "the builder has no case for a member access"). The `constrained.` prefix for interface and virtual members of a struct is not emitted: no reachable shape needs it. Both are tracked on #8613.
+Members of a generic host struct called from Lyric source (`pair.Item1`, `task.Result`) need the checker and the builder to type them; today both refuse (`T0121`, "the builder has no case for a member access"). The `constrained.` prefix for interface and virtual members of a struct is not emitted: no reachable shape needs it. The first is tracked in #10114 and both on #8613.
 
 ## Verification
 
