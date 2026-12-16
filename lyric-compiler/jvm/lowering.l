@@ -3296,6 +3296,20 @@ pub func lowerWire(w: in LWire, pool: in Pool): ClassFile {
     }
   }
 
+  // The accessor of an exposed `@provided` member: the value `bootstrap` was given (D1447).
+  for p in w.providedParams.toArray() {
+    if isExposed(p.name, w.exposes) {
+      val accAsm = newAssembler(pool)
+      lowerInsn(LGetstatic(owner = w.className, name = p.name, t = p.valType), accAsm)
+      lowerInsn(returnInsn(p.valType), accAsm)
+      val accCode = assembleCode(accAsm, 1, 0)
+      val accAttrs: List[Attribute] = newList()
+      accAttrs.add(accCode)
+      val accParamsEmpty: List[JvmType] = newList()
+      methods.add(makeMethodInfo(ACC_PUBLIC + ACC_STATIC, p.name, buildDescriptor(accParamsEmpty, p.valType), accAttrs))
+    }
+  }
+
   makeFinalClass(w.className, cfFields, methods)
 }
 
