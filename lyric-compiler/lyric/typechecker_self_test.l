@@ -15990,6 +15990,31 @@ test "a shared case name is checked against an expected non-enum type (#8845)" {
   assertEqualInt(errorCount(right), 0, "an owning enum still picks its own case: " + diagCodesOf(right))
 }
 
+test "a bare case several enums declare, none visible, is T0222 naming every declarer (D1475)" {
+  val src = "package App\nfunc f(): Int {\n  val x = On\n  0\n}\n"
+  val cr = checkWithImportedPackages(parse(src).file, enumCasePackages())
+  assertTrue(Str.contains(diagCodesOf(cr), "T0222"), "hidden shared case is T0222: " + diagCodesOf(cr))
+  assertFalse(Str.contains(diagCodesOf(cr), "T0020"), "and no longer the generic unknown name: " + diagCodesOf(cr))
+  var found = false
+  for d in cr.diagnostics {
+    if d.code == "T0222" {
+      found = true
+      assertEqualInt(d.span.startPos.line, 3, "positioned at the reference line")
+      assertEqualInt(d.span.startPos.column, 11, "positioned at the reference column")
+      assertTrue(Str.contains(d.message, "Lib.Beam"), "names the first declaring enum")
+      assertTrue(Str.contains(d.message, "Lib.Ray"), "names the second declaring enum")
+    }
+  }
+  assertTrue(found, "a T0222 diagnostic was reported")
+}
+
+test "a bare case only one enum declares and no import shows stays T0020 (D1475)" {
+  val src = "package App\nfunc f(): Int {\n  val x = Slow\n  0\n}\n"
+  val cr = checkWithImportedPackages(parse(src).file, enumCasePackages())
+  assertTrue(Str.contains(diagCodesOf(cr), "T0020"), "unshared hidden case is unknown: " + diagCodesOf(cr))
+  assertFalse(Str.contains(diagCodesOf(cr), "T0222"), "one declarer is not ambiguous: " + diagCodesOf(cr))
+}
+
 func checkSharedCaseCalls(decls: in String, body: in String): CheckResult {
   val src = "package App\nimport Lib\n" + decls + "func f(): Int {\n" + body + "\n  0\n}\n"
   checkWithImportedPackages(parse(src).file, enumCasePackages())
