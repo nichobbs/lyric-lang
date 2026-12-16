@@ -8677,7 +8677,7 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
 
 /// `map[k] op= v`: the map, the key and the value once (in that order, as the list form does), the entry read, combined with `v`,
 /// and stored back with `set_Item`.  An absent key is the read's own failure, as `map[k]` is.
-func lowerMapElemCompound(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr): Unit {
+func lowerMapElemCompound(c: in LCtx, placeTy: in Ty, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr): Unit {
   val kv = match mapTys(c.env, recv.ty) {
     case Some(kv) -> kv
     case None -> {
@@ -8723,17 +8723,18 @@ func lowerMapElemCompound(c: in LCtx, recv: in TExpr, idx: in TExpr, op: in Assi
     case TPString -> emit(c, MCall(methodToken = c.env.tokens.concat2))
     case _ -> lowerArith(c, k, iop)
   }
+  guardRefinedResult(c, placeTy, Some(value = "element"))
   emit(c, MDictOp(op = DoSetItem, keyTy = kv[0], valTy = kv[1]))
 }
 
 /// `list[i] op= v` and `array[i] op= v`: the receiver and the index once, the element read, combined with `v` as a local of the same
 /// type is, and stored back.  A scalar element: `+` also concatenates `String`s.
 func lowerElemCompound(
-  c: in LCtx, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
+  c: in LCtx, placeTy: in Ty, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
 ): Unit {
   match how {
     case IkMap -> {
-      lowerMapElemCompound(c, recv, idx, op, value)
+      lowerMapElemCompound(c, placeTy, recv, idx, op, value)
       return
     }
     case _ -> ()
@@ -8813,6 +8814,8 @@ func lowerElemCompound(
     case TPString -> emit(c, MCall(methodToken = c.env.tokens.concat2))
     case _ -> lowerArith(c, k, iop)
   }
+  // A range-typed element is checked after the operation, as the AST path's assert is: `element must be in <range>` (the checker's subject).
+  guardRefinedResult(c, placeTy, Some(value = "element"))
   emit(c, MListOp(op = LoSetItem, elemTy = el))
 }
 
@@ -8836,11 +8839,7 @@ func lowerIndexAssign(
   match op {
     case AkSet -> ()
     case _ -> {
-      if refusesRefinedCompound(placeTy, op) {
-        fail(c, "an assignment to a refined place")
-        return
-      }
-      lowerElemCompound(c, recv, idx, how, op, value)
+      lowerElemCompound(c, placeTy, recv, idx, how, op, value)
       return
     }
   }

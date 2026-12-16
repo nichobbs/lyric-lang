@@ -634,6 +634,9 @@ check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\
 # a buffer of arrays and an array of buffers copy as D226 says, `==` of arrays of records and of options holding arrays is structural, the carried array
 # of a generic record's copy is its own, and the overloads of a generic record's method are each their own method (docs/70 phase 4c part 28, D1462).
 check_fallbacks long_tail28 '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n' 'no TIR body'
+# A compound assignment to a range-typed array, list or map element is checked after the operation (`element must be in Int range 0 ..= 10`), as the
+# AST path's assert is; the last statement leaves the range (docs/70 phase 4c part 28, D1464, closes #10049).
+check_fallbacks refined_elem_compound '2\n6\n0\nexit 134\n' 'no TIR body'
 # A `Map` field of a generic type is the field's slot type with the type's arguments substituted (docs/70 phase 4c part 28, D1463).
 check_fallbacks generic_map_field '2\n10\ntrue\nexit 0\n' 'no TIR body'
 
