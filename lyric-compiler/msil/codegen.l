@@ -49545,7 +49545,11 @@ func argCoercionInsns(cctx: in CodegenCtx, argTy: in MsilType, paramSig: in Mdr.
     }
   } else {
     val argByte = msilToElemByte(argTy)
-    if argByte == paramByte {
+    // An argument the checker typed as the host's own narrow integer (`System.SByte`, `System.Int16`, `System.UInt64`: a literal at an
+    // `extern type` alias of one) already is the parameter's type, its value an `int32` or `int64` on the stack (D1451).
+    if narrowPrimElemByte(externRefFqn(argTy)) == paramByte {
+      Some(value = acc)
+    } else if argByte == paramByte {
       Some(value = acc)  // exact: no coercion
     } else if paramByte == 0x1C {
       boxIfNeededMsil(cctx, acc, argTy)  // object param: box value types
