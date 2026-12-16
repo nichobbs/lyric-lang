@@ -38900,12 +38900,7 @@ func registerValueProtectedClassesMsil(
         var arity = 0
         var found = false
         match TirLower.tirMethodKey(key) {
-          case Some(mn) -> if mn.pkg == pkgName {
-            owner = mn.owner
-            name = mn.name
-            arity = mn.arity
-            found = true
-          }
+          case Some(mn) -> if mn.pkg == pkgName { owner = mn.owner; name = mn.name; arity = mn.arity; found = true }
           case None -> match TirLower.tirImplMethodKey(key) {
             case Some(mn) -> if mn.pkg == pkgName {
               owner = mn.owner
@@ -38982,11 +38977,7 @@ func registerValueProtectedClassesMsil(
 /// coercions: its real parameter types are in `restoredFuncParamTypes`).  Also an instance `Tir.Mono` made, which is registered the same way.
 func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, arity: in Int): Option[TirLower.TirCallee] {
   val bare = pkg + "." + name
-  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(arity)) {
-    bare + "/" + toString(arity)
-  } else {
-    bare
-  }
+  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(arity)) { bare + "/" + toString(arity) } else { bare }
   match mapGet(cctx.funcTokens, reg) {
     case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
       case Some(rt) -> {
@@ -39111,7 +39102,15 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       val valueGenericRecs: Map[String, TirLower.TirGenericRecord] = newMap()
       val valueGenericMethods: Map[String, TirLower.TirGenericMethod] = newMap()
       registerValueProtectedClassesMsil(
-        cctx, unit, pkgName, valueClasses, valueClassRecs, valueMembers, valueCallees, valueGenericRecs, valueGenericMethods
+        cctx,
+        unit,
+        pkgName,
+        valueClasses,
+        valueClassRecs,
+        valueMembers,
+        valueCallees,
+        valueGenericRecs,
+        valueGenericMethods
       )
       val unions: Map[Int, String] = newMap()
       val tirCases: Map[Int, TirLower.TirCase] = newMap()
@@ -51574,12 +51573,7 @@ func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in Strin
     // package this one imports: the interface is then the one the scope tiers pick for its last segment, as for a bare name.
     val joined = joinSegsMsil(segs, ".")
     val last = segs[segs.count - 1]
-    var qual = ""
-    var qi = 0
-    while qi < segs.count - 1 {
-      qual = if qi == 0 { segs[qi] } else { qual + "." + segs[qi] }
-      qi = qi + 1
-    }
+    val qual = modulePathQualifier(segs)
     val importsQualifier = match mapGet(cctx.pkgImports, pkgName) {
       case Some(imps) -> imps.contains(qual)
       case None -> false

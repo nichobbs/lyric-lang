@@ -31,6 +31,22 @@ pub func modulePathJoin(segs: in List[String]): String {
   s
 }
 
+/// The qualifier of a qualified name, every segment but the last joined with `.` (`["Web", "Worker"]` -> `"Web"`); a name of one
+/// segment, or none, has the qualifier `""`.  What a backend compares to a file's imported packages to tell a name a package
+/// re-exports from a declared type's own full name (D1461, D1479).
+pub func modulePathQualifier(segs: in List[String]): String {
+  if segs.count < 2 {
+    return ""
+  }
+  var s = segs[0]
+  var i = 1
+  while i < segs.count - 1 {
+    s = s + "." + segs[i]
+    i = i + 1
+  }
+  s
+}
+
 pub union Visibility {
   case VisPub(span: Span)
   case VisInternal(span: Span)

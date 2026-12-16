@@ -272,28 +272,33 @@ check_rejects externinout J014
 # A wire the typed IR cannot lower (D1125): a diagnostic naming it, no jar.
 check_rejects wirescoped J0010
 # A `LYRIC_FFI_JARS` entry that is not a readable jar is J016 naming the path (D1458), before any lowering: no jar, no I0002, no panic text.
-check_bad_ffi_jar() { # check_bad_ffi_jar <label> <entry>
+check_bad_ffi_jar() { # check_bad_ffi_jar <label> <entry> [flags...]: the flags are given to `lyric build` (`--via-tir`)
   local label="$1" entry="$2"
-  rm -f "$work/badjar-$label.jar"
-  if LYRIC_FFI_JARS="$entry" "$lyric_bin" build --target jvm scripts/ci/jvm-via-tir/externjar.l -o "$work/badjar-$label.jar" > "$work/badjar-$label.log" 2>&1; then
-    echo "::error::badjar-$label built, but LYRIC_FFI_JARS=$entry is not a readable jar"
+  shift 2
+  local name="badjar-$label${1:+-tir}"
+  rm -f "$work/$name.jar"
+  if LYRIC_FFI_JARS="$entry" "$lyric_bin" build --target jvm "$@" scripts/ci/jvm-via-tir/externjar.l -o "$work/$name.jar" > "$work/$name.log" 2>&1; then
+    echo "::error::$name built, but LYRIC_FFI_JARS=$entry is not a readable jar"
     exit 1
   fi
-  grep -q "error\[J016\].*$entry" "$work/badjar-$label.log" || {
-    echo "::error::badjar-$label was not refused with J016 naming the path"
-    cat "$work/badjar-$label.log"
+  grep -q "error\[J016\].*$entry" "$work/$name.log" || {
+    echo "::error::$name was not refused with J016 naming the path"
+    cat "$work/$name.log"
     exit 1
   }
-  if [ -e "$work/badjar-$label.jar" ] || grep -qiE "I0002|panic|exception|^[[:space:]]+at [A-Za-z]" "$work/badjar-$label.log"; then
-    echo "::error::badjar-$label wrote a jar or the output has I0002, panic or stack text"
-    cat "$work/badjar-$label.log"
+  if [ -e "$work/$name.jar" ] || grep -qiE "I0002|panic|exception|^[[:space:]]+at [A-Za-z]" "$work/$name.log"; then
+    echo "::error::$name wrote a jar or the output has I0002, panic or stack text"
+    cat "$work/$name.log"
     exit 1
   fi
-  echo "badjar-$label: refused with J016"
+  echo "$name: refused with J016"
 }
 check_bad_ffi_jar missing "$work/no-such-dir/missing.jar"
 echo "not a jar" > "$work/notajar.jar"
 check_bad_ffi_jar notajar "$work/notajar.jar"
+# The same refusal on the typed-IR path, which `--via-tir` selects.
+check_bad_ffi_jar missing "$work/no-such-dir/missing.jar" --via-tir
+check_bad_ffi_jar notajar "$work/notajar.jar" --via-tir
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
 check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
