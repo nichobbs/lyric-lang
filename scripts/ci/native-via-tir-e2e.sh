@@ -1349,16 +1349,29 @@ LYRIC
 done
 echo "generic invariant type through a carried generic: ok"
 
-# A wire has no native lowering yet (D1446, #10090): a program that declares one is refused where the wire is declared, naming the issue.
-if "$lyric_bin" build --target native scripts/ci/jvm-via-tir/wires.l -o "$work/wires" > /dev/null 2> "$work/wires.err"; then
-  echo "::error::a program with a wire was expected to be refused on --target native"
-  exit 1
-fi
-grep -q 'wire Fixtures.WiresViaTir.AppWire cannot be built for --target native.*#10090' "$work/wires.err" || {
-  echo "::error::the native refusal of a wire did not name the wire and #10090"
-  cat "$work/wires.err"
-  exit 1
+# Wires (D1469, #10090): `bootstrap` fills one global slot per member, an accessor reads it, and a lambda reads the slot when it runs.  Each
+# fixture prints the output it is specified to print (the same text as on the JVM and MSIL), every function of the program is lowered from
+# TIR, and the IR is run again under AddressSanitizer so a leak or a double release of a binding `bootstrap` replaces fails the run.
+check_wire_fixture() {
+  local name="$1" expected="$2"
+  LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "scripts/ci/native-via-tir/$name.l" -o "$work/$name" 2> "$work/$name.census.txt" >/dev/null
+  cat "$work/$name.census.txt"
+  "$work/$name" > "$work/$name.out"
+  printf "$expected" | diff -u - "$work/$name.out"
+  if grep -q '^  fallback:' "$work/$name.census.txt"; then
+    echo "::error::$name has a TIR fallback"
+    exit 1
+  fi
+  clang -O1 -g -fsanitize=address -Wno-override-module "$work/$name.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/${name}_asan"
+  "$work/${name}_asan" > "$work/${name}_asan.out"
+  diff -u "$work/$name.out" "$work/${name}_asan.out"
+  echo "$name under AddressSanitizer: clean"
 }
-echo "a wire is refused on native with its issue: ok"
+check_wire_fixture wires 'LOG\nDEBUG\n'
+check_wire_fixture wires2 'hello ann x1 hey! none\nhello bob x5 hey! some\n'
+check_wire_fixture wires3 '4\nhello x5\n'
+# `bootstrap` three times: each binding it replaces is released, and an exposed scalar reads back zero before the first.
+check_wire_fixture wires4 '0\ncfg0! 2 cfg02 2\ncfg1! 2 cfg12 4\ncfg2! 2 cfg22 6\n'
+echo "wires on native: ok"
 
 echo "native-via-tir-e2e: ok"

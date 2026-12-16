@@ -435,6 +435,10 @@ pub record TirLowerEnv {
   needGlobals: List[Int] = newList()
   /// The module-level `val`/`const`s, keyed by symbol.
   globals: Map[Int, TirGlobalRef] = newMap()
+  /// The assignable slot of each wire member, keyed by the member's symbol: the IR name of the zero-initialised global the wire's
+  /// `bootstrap` fills (D1469).  The code generator defines the global; a read is a load and a write retains the new value and
+  /// releases the previous one.
+  wireSlots: Map[Int, String] = newMap()
   /// The DefPath key of each symbol, for naming a type in a fallback reason.
   symNames: Map[Int, String] = newMap()
   /// The async functions' IR names, keyed by symbol.  They are kept out of `fnNames`: a call to
@@ -2934,6 +2938,10 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, targs: in List[Ty]):
   if targs.count > 0 {
     return unsupported(c, "a generic module-level value")
   }
+  match mapGet(c.env.wireSlots, sym.id) {
+    case Some(slotName) -> return lowerWireSlotRead(c, e, slotName)
+    case None -> ()
+  }
   match mapGet(c.env.globals, sym.id) {
     case None -> {
       if isSome(mapGet(c.env.fnNames, sym.id)) or isSome(mapGet(c.env.asyncFns, sym.id)) {
@@ -2958,6 +2966,164 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, targs: in List[Ty]):
         val d = tmp(c)
         c.insns.add(NLoad(dest = d, ty = g.ty, ptr = NGlobal(name = "mv." + g.initIr)))
         Val(ty = g.ty, value = NLocal(name = d))
+      }
+    }
+  }
+}
+
+/// A read of a wire member: a load of its slot (borrowed, as a module value's is).
+func lowerWireSlotRead(c: in LCtx, e: in TExpr, slotName: in String): Val {
+  match tyToN(c.env, e.ty) {
+    case None -> unsupported(c, "a wire member of type " + renderTyIn(c.env, e.ty))
+    case Some(nt) -> match nt {
+      case NVoid -> unitVal()
+      case _ -> {
+        val d = tmp(c)
+        c.insns.add(NLoad(dest = d, ty = nt, ptr = NGlobal(name = slotName)))
+        Val(ty = nt, value = NLocal(name = d))
+      }
+    }
+  }
+}
+
+/// The IR name of a wire's `bootstrap` or of the accessor of an exposed member (D1469): `wire.<Pkg>.<Wire>.<member>`, from the wire's
+/// DefPath key (`Pkg::Wire`).
+pub func wireFnIrName(key: in String, member: in String): String {
+  "wire." + Str.replace(key, "::", ".") + "." + member
+}
+
+/// The IR name of the slot behind member `member` of the wire `key`.
+pub func wireSlotIrName(key: in String, member: in String): String {
+  "wireslot." + Str.replace(key, "::", ".") + "." + member
+}
+
+/// The functions a wire is lowered to (D1469): `bootstrap`, and one accessor per member that returns the member's slot (the code generator
+/// lowers each accessor to learn the slot's type, and keeps the ones of exposed members).  Built from the wire's `TWireDecl` as
+/// `Msil.TirLower.tirWireBootstrap` is (D1445), except that a member is an assignable global slot, not a variable: `bootstrap` stores each
+/// `@provided` argument and then each binding in `wireBuildOrder`, and a read of a member, in an initialiser or a lambda that runs after
+/// `bootstrap`, is a load of its slot.
+pub record TirWireFns {
+  bootstrap: TFnDecl
+  /// In the order of the wire's members.
+  accessors: List[TFnDecl]
+}
+
+pub func tirWireFns(w: in TWireDecl, symBase: in Int): Result[TirWireFns, String] {
+  val order = match TirWalk.wireBuildOrder(w) {
+    case Ok(o) -> o
+    case Err(stuck) -> return Err(error = "a dependency cycle through " + stuck[0])
+  }
+  val params: List[TParamDecl] = newList()
+  val stmts: List[TStmt] = newList()
+  var nid = 910000000
+  var li = 0
+  for m in w.members {
+    match m.kind {
+      case TwProvided -> {
+        val d = LocalDecl(id = LocalId(id = 2100000 + li), name = m.name, ty = m.ty, mutable = false)
+        params.add(TParamDecl(local = d, mode = TMIn, dflt = None))
+        stmts.add(
+          wireSlotStore(nid, m, TExpr(id = NodeId(id = nid + 2), ty = m.ty, span = m.span, kind = XLocal(local = d.id)))
+        )
+        nid = nid + 3
+      }
+      case _ -> ()
+    }
+    li = li + 1
+  }
+  for idx in order {
+    val m = w.members[idx]
+    match m.kind {
+      case TwProvided -> ()
+      case _ -> match m.init {
+        case Some(init) -> {
+          stmts.add(wireSlotStore(nid, m, init))
+          nid = nid + 2
+        }
+        case None -> return Err(error = "the binding " + m.name + " has no initialiser")
+      }
+    }
+  }
+  val block = TExpr(id = NodeId(id = nid), ty = tyUnit(), span = w.span, kind = XBlock(stmts = stmts, tail = None))
+  val bootstrap = TFnDecl(
+    sym = SymbolId(id = symBase),
+    typeParams = newList(),
+    params = params,
+    ret = tyUnit(),
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = block),
+    span = w.span
+  )
+  val accessors: List[TFnDecl] = newList()
+  var ai = 0
+  for m in w.members {
+    val noTypeArgs: List[Ty] = newList()
+    val read = TExpr(
+      id = NodeId(id = nid + 1),
+      ty = m.ty,
+      span = m.span,
+      kind = XGlobal(sym = m.sym, typeArgs = noTypeArgs)
+    )
+    val body = TExpr(
+      id = NodeId(id = nid + 2),
+      ty = m.ty,
+      span = m.span,
+      kind = XBlock(stmts = newList(), tail = Some(value = read))
+    )
+    nid = nid + 3
+    accessors.add(
+      TFnDecl(
+        sym = SymbolId(id = symBase + 1 + ai),
+        typeParams = newList(),
+        params = newList(),
+        ret = m.ty,
+        isAsync = false,
+        preconds = newList(),
+        postconds = newList(),
+        body = Some(value = body),
+        span = m.span
+      )
+    )
+    ai = ai + 1
+  }
+  Ok(value = TirWireFns(bootstrap = bootstrap, accessors = accessors))
+}
+
+func wireSlotStore(nid: in Int, m: in TWireMember, value: in TExpr): TStmt {
+  val assign = TExpr(
+    id = NodeId(id = nid + 1),
+    ty = tyUnit(),
+    span = m.span,
+    kind = XAssign(place = TPlace(ty = m.ty, kind = PlGlobal(sym = m.sym)), op = AkSet, value = value)
+  )
+  TStmt(id = NodeId(id = nid), span = m.span, kind = TsExpr(expr = assign))
+}
+
+/// A call of a wire's `bootstrap(provided...)` or of the accessor of an exposed member: a call of the function the code generator built
+/// from the wire's declaration.  The arguments are borrowed; a reference result is owned by the caller.
+func lowerWireCall(c: in LCtx, e: in TExpr, key: in String, member: in String, ins: in List[TExpr]): Val {
+  val irName = wireFnIrName(key, member)
+  val nargs: List[NArg] = newList()
+  for a in ins {
+    val av = borrow(c, lowerExpr(c, a))
+    nargs.add(NArg(ty = av.ty, value = av.value))
+  }
+  match tyToN(c.env, e.ty) {
+    case None -> unsupported(
+      c,
+      "a call through the wire " + key + "." + member + " returning " + renderTyIn(c.env, e.ty)
+    )
+    case Some(rt) -> match rt {
+      case NVoid -> {
+        c.insns.add(NCallVoid(fn = NGlobal(name = irName), args = nargs))
+        unitVal()
+      }
+      case _ -> {
+        val d = tmp(c)
+        c.insns.add(NCall(dest = d, retTy = rt, fn = NGlobal(name = irName), args = nargs))
+        Val(ty = rt, value = NLocal(name = d), owned = isRefN(rt))
       }
     }
   }
@@ -3887,7 +4053,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       match op {
         case IoTryFrom -> return lowerTryFrom(c, e, ins, line)
         case IoBuiltin(name) -> return lowerBuiltin(c, name, ins, line, e.ty)
-        case IoWire(w, m) -> return unsupported(c, "a call through the wire " + w + "." + m)
+        case IoWire(w, m) -> return lowerWireCall(c, e, w, m, ins)
         case _ -> ()
       }
       if ins.count == 2 {
@@ -8911,6 +9077,31 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
       case IkArray -> lowerArraySet(c, recv, idx, op, value, idx.span.startPos.line)
       case IkBuffer -> lowerBufferSet(c, recv, idx, op, value, idx.span.startPos.line)
       case _ -> unsupported(c, "an assignment to an element or global")
+    }
+    case PlGlobal(sym) -> match mapGet(c.env.wireSlots, sym.id) {
+      case None -> unsupported(
+        c,
+        "an assignment to the module-level value " + renderGlobalName(c.env, sym)
+      )
+      case Some(slotName) -> match tyToN(c.env, place.ty) {
+        case None -> unsupported(
+          c,
+          "an assignment to a wire member of type " +
+            renderTyIn(c.env, place.ty)
+        )
+        case Some(nt) -> match nt {
+          case NVoid -> {
+            discard(c, lowerExpr(c, value))
+            unitVal()
+          }
+          case _ -> {
+            // The slot is a global: `assignSlot` takes the address as a local name.
+            val addr = tmp(c)
+            c.insns.add(NBitcast(dest = addr, fromTy = i8ptr(), value = NGlobal(name = slotName), toTy = i8ptr()))
+            assignSlot(c, Slot(ptr = addr, ty = nt), place.ty, op, value, sp)
+          }
+        }
+      }
     }
     case _ -> unsupported(c, "an assignment to an element or global")
   }
