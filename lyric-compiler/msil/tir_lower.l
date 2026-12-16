@@ -153,6 +153,8 @@ pub record TirTokens {
   gcFromIntPtr: Int = 0
   gcFree: Int = 0
   gcHandleTy: MsilType = MObject
+  /// The MemberRef row of `Unsafe.As<TFrom, TTo>(ref TFrom)`, which reinterprets a managed pointer to a reference type as another (D183).
+  unsafeAsRow: Int = 0
 }
 
 /// A distinct or range subtype as the code generator laid it out (`lowerMDistinctType`): a sealed class wrapping one `value`
@@ -527,8 +529,12 @@ pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
     reason == "an extern stub: no TIR body" or
     // The slot of an interface method erases a `Self` nested in a type argument and the value an `impl` returns does not (#7602, D1440).
-    reason == "a call through an interface method whose signature has Self nested in a type argument (#7602)"
+    reason == selfNestedReason()
 }
+
+/// The reason of the one call shape the code generator leaves to the AST copy: an interface method whose signature has `Self` nested in a type
+/// argument (the slot erases it and the value an `impl` returns does not, #7602).  One string, so the lowering and `strictTolerated` cannot differ.
+func selfNestedReason(): String = "a call through an interface method whose signature has Self nested in a type argument (#7602)"
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
 pub func strictFailures(c: in TirCensus): List[String] {
@@ -3304,6 +3310,15 @@ func convBuiltin(name: in String): Option[MInsn] {
 /// in the invariant culture, the other scalars through `Object.ToString()` of the boxed value.
 func lowerToString(c: in LCtx, v: in TExpr): Unit {
   match v.ty {
+    // A value that never exists (`"${Err(error = e)?}"`): the operand ends the path and there is nothing to render (D1453).
+    case TNever -> {
+      lowerExpr(c, v)
+      if not isDead(c) {
+        emit(c, MLdNull)
+        emit(c, MThrow)
+      }
+      return
+    }
     case TPrim(TPUnit) -> {
       // The operand runs for its effects before the text is pushed, as the AST lowering has it.
       lowerExpr(c, v)
@@ -4457,7 +4472,7 @@ record ElemWriteBack {
   tmpSlot: Int
   el: MsilType
   /// 0: an element of a list or array (`recvSlot`, `idxSlot`); 1: a local that is not captured, the temporary narrowed to `el` and stored back
-  /// (the erased `object&` parameter of an interface method that takes `Self`).
+  /// (the erased `object&` parameter of an interface method that takes `Self`)
   kind: Int = 0
   local: Option[LocalId] = None
 }
@@ -4618,6 +4633,15 @@ func lowerByrefArg(
           fail(c, "an out or inout field argument through a receiver of type " + showTy(c, recv.ty))
           return
         }
+      }
+      // A field passed to an erased `object&` parameter (an interface method taking `Self` by reference): its own address, reinterpreted as the
+      // parameter's pointee as the AST lowering does (`emitByrefReinterpretMsil`, D183), so the callee and the field alias and a write the callee makes
+      // to the field another way is not overwritten by a write-back (D1453).
+      if ai >= skip and fld.ty != cl.params[ai - skip] and erasedByrefTemp(fld.ty, cl.params[ai - skip]) {
+        lowerExprAhead(c, recv, ai)
+        emit(c, MLdflda(fieldToken = fld.token))
+        emit(c, MCallUnsafeAsByref(asMrRow = c.env.tokens.unsafeAsRow, fromTy = fld.ty, toTy = cl.params[ai - skip]))
+        return
       }
       if ai >= skip and fld.ty != cl.params[ai - skip] {
         // A field is not copied through a temporary: the callee may reach the same place another way, and the write-back would overwrite it.
@@ -5230,7 +5254,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
       if c.env.nestedSelfMethods.containsKey(sym.id) {
-        fail(c, "a call of an interface method whose signature has Self nested in a type argument (#7602)")
+        fail(c, selfNestedReason())
         return
       }
       if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newList") {
@@ -5343,7 +5367,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
       if c.env.nestedSelfMethods.containsKey(method.id) {
-        fail(c, "a call through an interface method whose signature has Self nested in a type argument (#7602)")
+        fail(c, selfNestedReason())
         return
       }
       if typeArgs.count > 0 {
@@ -6420,10 +6444,17 @@ func lowerLambdaAs(
         return
       }
     }
+    // An `out` or `inout` parameter is captured by value: the closure holds the value the place had when it was created (D1453).
+    val ft = match lt {
+      case MByRef(inner) -> inner
+      case _ -> lt
+    }
     match lt {
       case MByRef(_) -> {
-        fail(c, "a captured out or inout parameter")
-        return
+        if isSome(mapGet(c.erasedByref, id.id)) or isSome(mapGet(c.lam.cells, id.id)) {
+          fail(c, "a captured out or inout parameter that is erased or celled")
+          return
+        }
       }
       case MVoid -> {
         // A read of a `Unit` local leaves nothing, so the closure keeps no field for it.
@@ -6452,12 +6483,12 @@ func lowerLambdaAs(
             bc.lam.cells.add(id.id, cellCls)
           }
           case CmByValue -> {
-            fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
+            fields.add(MField(flags = 0x0006, name = fname, fieldType = ft))
             loadLocal(c, id)
-            emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, lt)
+            emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, ft)
             emit(bc, MLdarg(slot = 0))
-            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, lt)
-            val ix = declareLocal(bc, id, lt)
+            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, ft)
+            val ix = declareLocal(bc, id, ft)
             emit(bc, MStloc(slot = ix))
           }
         }
@@ -6465,17 +6496,23 @@ func lowerLambdaAs(
       case None -> {
         match cap.mode {
           case CmByRef -> {
-            fail(c, "a local captured by reference that has no cell")
-            return
+            // An `out` or `inout` parameter has no cell: the closure holds its value (above).
+            match lt {
+              case MByRef(_) -> ()
+              case _ -> {
+                fail(c, "a local captured by reference that has no cell")
+                return
+              }
+            }
           }
           case CmByValue -> ()
         }
-        fields.add(MField(flags = 0x0006, name = fname, fieldType = lt))
+        fields.add(MField(flags = 0x0006, name = fname, fieldType = ft))
         loadLocal(c, id)
-        emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, lt)
+        emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, ft)
         emit(bc, MLdarg(slot = 0))
-        emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, lt)
-        val ix = declareLocal(bc, id, lt)
+        emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, ft)
+        val ix = declareLocal(bc, id, ft)
         emit(bc, MStloc(slot = ix))
       }
     }
@@ -8679,6 +8716,44 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       }
     }
     case TpRecord(sym, fieldPats) -> {
+      // A record of the build that has type parameters: each field read through the closed instance, as `lowerGenericRecordField` reads it (D1453).
+      match c.env.externOf(sym.id) {
+        case ExGenericRecord(g) -> {
+          val targs = match genericRecordInstance(c, pat.ty, g, "a record pattern") {
+            case Some(a) -> a
+            case None -> return
+          }
+          val head = if g.byName { g.className + "`" + toString(g.arity) } else { g.className }
+          for fp in fieldPats {
+            match fp.pat.kind {
+              case TpWild -> ()
+              case _ -> {
+                if fp.field.index < 0 or fp.field.index >= g.fieldTys.count or g.fieldNames[fp.field.index] != fp.field.name {
+                  fail(c, "a record pattern on a field the code generator does not know")
+                  return
+                }
+                val want = substTypeVars(g.fieldTys[fp.field.index], targs)
+                val fslot = newLocal(c, want)
+                emit(c, MLdloc(slot = slot))
+                emit(c, MCastclassGeneric(className = head, typeArgs = targs))
+                emit(
+                  c,
+                  MLdfldGeneric(
+                    baseClassName = head,
+                    typeArgs = targs,
+                    fieldName = fp.field.name,
+                    fieldMsilType = g.fieldTys[fp.field.index]
+                  )
+                )
+                emit(c, MStloc(slot = fslot))
+                lowerPatTest(c, fp.pat, fslot, want, onFail)
+              }
+            }
+          }
+          return
+        }
+        case _ -> ()
+      }
       val r = match recordOf(c, sym, "a record pattern") { case Some(r) -> r; case None -> return }
       for fp in fieldPats {
         match fp.pat.kind {
@@ -10898,8 +10973,16 @@ func lowerTuple(c: in LCtx, e: in TExpr, elems: in List[TExpr]): Unit {
         }
         emit(c, MDup)
         lowerExprAhead(c, v, 2)
-        emitBoxForErased(c, tys[i])
-        emit(c, MListOp(op = LoAdd, elemTy = MObject))
+        if isNever(v.ty) {
+          // An element that never exists (`(Err(error = e)?, 1)`) ends the path; nothing is boxed or added (D1453).
+          if not isDead(c) {
+            emit(c, MLdNull)
+            emit(c, MThrow)
+          }
+        } else {
+          emitBoxForErased(c, tys[i])
+          emit(c, MListOp(op = LoAdd, elemTy = MObject))
+        }
         i = i + 1
       }
     }
@@ -12410,7 +12493,7 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
         }
         case _ -> ()
       }
-      fail(c, "an await of an operand that is not a call")
+      fail(c, "an await of an operand that is not a call: of type " + showTy(c, inner.ty))
       None
     }
   }
@@ -12526,11 +12609,35 @@ func lowerBlockingAwait(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
 /// a completed task, as the AST lowering does (D1090).
 func lowerSpawn(c: in LCtx, e: in TExpr, inner: in TExpr): Unit {
   val te = match c.env.tasks { case Some(t) -> t; case None -> { fail(c, "a spawn"); return } }
-  val taskTy = match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+  // An operand that is not a call (`spawn if c { 1 } else { 2 }`) runs in place and its value is wrapped in a resolved task, as the AST
+  // lowering does (D1453); a call is awaited by `lowerAwaitOperand` and a local of a `Task[T]` type is the handle itself.
+  val notCall = match inner.kind { case XCall(_, _) -> false; case _ -> true }
+  val taskTy = if notCall and not isTaskHandleTy(inner.ty) {
+    match msilTyOf(c.env, inner.ty) {
+      case Some(t) -> {
+        lowerExpr(c, inner)
+        t
+      }
+      case None -> {
+        fail(c, "a spawn of an operand of type " + showTy(c, inner.ty))
+        return
+      }
+    }
+  } else {
+    match lowerAwaitOperand(c, e, inner) { case Some(t) -> t; case None -> return }
+  }
   val handleTy = if te.isTask(taskTy) { taskTy } else { te.wrapResolved(c.insns, taskTy) }
   match msilTyOf(c.env, e.ty) {
     case Some(rt) -> if rt != handleTy { fail(c, "a spawn whose handle type is not the call's task") }
     case None -> fail(c, "a spawn of type " + showTy(c, e.ty))
+  }
+}
+
+/// Whether `t` is the built-in `Task[T]` handle type of a spawn.
+func isTaskHandleTy(t: in Ty): Bool {
+  match t {
+    case TNamed(sym, args) -> sym.id == -1 and args.count == 1
+    case _ -> false
   }
 }
 
