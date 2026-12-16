@@ -38403,6 +38403,9 @@ func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[Ho
 /// method (its type arguments come from the arguments, `emitResolvedGenericAutoFfi`), a value-type receiver (it needs its address).
 func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
   ensureMetadataIndex(cctx)
+  if (q.kind == 1 or q.kind == 3 or q.kind == 8) and q.ownerArgs.count > 0 {
+    return hostGenericMemberPlanMsil(cctx, q, q.ownerArgs)
+  }
   if q.kind == 7 {
     return hostStaticReadPlanMsil(cctx, q)
   }
@@ -38476,6 +38479,205 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
         }
       }
     }
+  }
+}
+
+/// The type arguments of `t` when it is a closed instantiation of the host generic type `fqn` (`ValueTuple`2<int, int>`, `List`1<int>`).
+func closedGenericArgsMsil(t: in MsilType, fqn: in String): Option[List[MsilType]] {
+  match t {
+    case MValueTypeGenericInst(_, head, targs) -> if head == fqn { Some(value = targs) } else { None }
+    case MGenericInst(_, head, targs) -> if head == fqn { Some(value = targs) } else { None }
+    case MConcreteList(e) -> if fqn == "System.Collections.Generic.List`1" {
+      val la: List[MsilType] = newList()
+      la.add(e)
+      Some(value = la)
+    } else {
+      None
+    }
+    case MConcreteMap(k, v) -> if fqn == "System.Collections.Generic.Dictionary`2" {
+      val ma: List[MsilType] = newList()
+      ma.add(k)
+      ma.add(v)
+      Some(value = ma)
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether `t` mentions a type parameter of the declaring type (`!n`).
+func mentionsOwnerTypeVarMsil(t: in MsilType): Bool {
+  match t {
+    case MTypeVar(_) -> true
+    case MArray(e) -> mentionsOwnerTypeVarMsil(e)
+    case MByRef(e) -> mentionsOwnerTypeVarMsil(e)
+    case MConcreteList(e) -> mentionsOwnerTypeVarMsil(e)
+    case MConcreteMap(k, v) -> mentionsOwnerTypeVarMsil(k) or mentionsOwnerTypeVarMsil(v)
+    case MGenericInst(_, _, args) -> anyMentionsOwnerTypeVarMsil(args)
+    case MValueTypeGenericInst(_, _, args) -> anyMentionsOwnerTypeVarMsil(args)
+    case _ -> false
+  }
+}
+
+func anyMentionsOwnerTypeVarMsil(ts: in List[MsilType]): Bool {
+  for t in ts {
+    if mentionsOwnerTypeVarMsil(t) {
+      return true
+    }
+  }
+  false
+}
+
+/// `t`, a member's declared type, with the declaring type's parameters replaced by the receiver's arguments: the type the value has on the
+/// stack.  None for a shape that mentions a parameter below a closed generic (the plan declines, never guesses).
+func closeOwnerTypeVarsMsil(t: in MsilType, targs: in List[MsilType]): Option[MsilType] {
+  match t {
+    case MTypeVar(i) -> if i >= 0 and i < targs.count { Some(value = targs[i]) } else { None }
+    case MArray(e) -> match closeOwnerTypeVarsMsil(e, targs) {
+      case Some(x) -> Some(value = MArray(elemTy = x))
+      case None -> None
+    }
+    case _ -> if mentionsOwnerTypeVarMsil(t) { None } else { Some(value = t) }
+  }
+}
+
+/// The plan of a call of an instance member (a method, a property getter, a public field) of a closed generic host type: the member is
+/// resolved on the open type from the host's metadata, its signature kept open (`!0`), and called through a MemberRef whose parent is the
+/// receiver's closed TypeSpec (the shape of `emitGenericExternMember`); the stack types are the signature with the receiver's arguments
+/// substituted.  A struct receiver is called with `call` on its address (the lowering supplies the address), a class with `callvirt`.
+/// None for a member that is generic itself, that has default arguments, or whose arguments need a conversion the plan does not make.
+func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: in List[MsilType]): Option[HostCallPlan] {
+  val asmName = assemblyForTypeMsil(cctx, q.clrFqn)
+  val path = match mapGet(cctx.metadataPathIndex, asmName) { case Some(p) -> p; case None -> return None }
+  val isValType = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, q.clrFqn)
+  val memberParams: List[MsilType] = newList()
+  var memberRet: MsilType = MVoid
+  var name = q.name
+  var isField = false
+  if q.kind == 8 {
+    val fi = match Mdr.findFieldExtern(path, q.clrFqn, q.name) { case Some(f) -> f; case None -> return None }
+    if fi.isStatic or fi.isLiteral {
+      return None
+    }
+    memberRet = match genericMemberSigToMsil(cctx, fi.fieldType) { case Some(m) -> m; case None -> return None }
+    isField = true
+  } else {
+    val argSigs: List[Mdr.SigType] = newList()
+    for t in q.argTys {
+      match argTyToSig(t) {
+        case Some(sg) -> argSigs.add(sg)
+        case None -> return None
+      }
+    }
+    name = if q.kind == 3 { "get_" + q.name } else { q.name }
+    // The argument-scored resolution first (it tells same-arity overloads apart); a member with no argument to score, or that no overload
+    // scores, is found by name and arity as `emitGenericExternMember` finds it.
+    // Both resolutions take the wrapper's whole argument list, the receiver first (scored against the tail alone).
+    val fullArgSigs: List[Mdr.SigType] = newList()
+    fullArgSigs.add(Mdr.STNamed(fqn = "System.Object", valueType = false))
+    for sg in argSigs {
+      fullArgSigs.add(sg)
+    }
+    val scored = Mdr.resolveExternMethodScoredCached(
+      cctx.metadataParsedPaths,
+      cctx.metadataParsedAssemblies,
+      path,
+      q.clrFqn,
+      name,
+      fullArgSigs
+    )
+    val sig = match scored {
+      case Some(sg) -> sg
+      case None -> match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, q.clrFqn, name, q.argTys.count + 1) {
+        case Some(sg) -> sg
+        case None -> return None
+      }
+    }
+    if not sig.hasThis or sig.isGeneric or sig.paramTypes.count != q.argTys.count {
+      return None
+    }
+    for p in sig.paramTypes {
+      val pm = match genericMemberSigToMsil(cctx, p) { case Some(m) -> m; case None -> return None }
+      memberParams.add(pm)
+    }
+    memberRet = match genericMemberSigToMsil(cctx, sig.returnType) { case Some(m) -> m; case None -> return None }
+  }
+  val coercions: List[List[MInsn]] = newList()
+  var i = 0
+  while i < memberParams.count {
+    val want = match closeOwnerTypeVarsMsil(memberParams[i], targs) { case Some(w) -> w; case None -> return None }
+    if want != q.argTys[i] {
+      return None
+    }
+    coercions.add(newList())
+    i = i + 1
+  }
+  val stackRet = match closeOwnerTypeVarsMsil(memberRet, targs) { case Some(r) -> r; case None -> return None }
+  val typeRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
+  var tsKey = "ts_hostgen_" + q.clrFqn
+  for a in targs {
+    tsKey = tsKey + "_" + msilTypeKeyStr(a)
+  }
+  val tsBlob = if isValType {
+    buildValueTypeGenericInstBlobWithCtx(cctx.lctx, tdrTypeRef(typeRefRow), targs)
+  } else {
+    buildGenericInstBlobWithCtx(cctx.lctx, tdrTypeRef(typeRefRow), targs)
+  }
+  val tsRow = ctxAddTypeSpec(cctx.lctx, tsKey, tsBlob)
+  val tail: List[MInsn] = newList()
+  var mrKey = "mr_hostgen_" + tsKey + "." + name + "/" + toString(memberParams.count)
+  for p in memberParams {
+    mrKey = mrKey + "_" + msilTypeKeyStr(p)
+  }
+  mrKey = mrKey + "_ret_" + msilTypeKeyStr(memberRet)
+  if isField {
+    val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildFieldSigWithCtx(memberRet, cctx.lctx))
+    tail.add(MLdfld(fieldToken = 0x0A000000 + mrRow))
+  } else {
+    val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildInstanceMethodSig(memberParams, memberRet))
+    if isValType {
+      tail.add(MCall(methodToken = 0x0A000000 + mrRow))
+    } else {
+      tail.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
+    }
+  }
+  // The receiver as the lowering holds it: the closed type itself (a struct local, a typed list), or `object` for a generic host type, which is
+  // converted to the closed type before the call.
+  var recvTok = 0
+  var recvLocal: Option[MsilType] = None
+  match q.recvTy {
+    case Some(rt) -> match closedGenericArgsMsil(rt, q.clrFqn) {
+      case Some(_) -> ()
+      case None -> if isObjectMsilTy(rt) {
+        recvTok = 0x1B000000 + tsRow
+        if isValType {
+          recvLocal = Some(
+            value = MValueTypeGenericInst(
+              typeRefCode = tdrTypeRef(typeRefRow),
+              headFqn = q.clrFqn,
+              typeArgs = targs
+            )
+          )
+        }
+      } else {
+        return None
+      }
+    }
+    case None -> return None
+  }
+  val noFctx: Option[FuncCtx] = None
+  match hostCallPlanOf(cctx, noFctx, coercions, tail, newList(), stackRet) {
+    case Some(plan) -> Some(value = plan.copy(recvTypeTok = recvTok, recvLocalTy = recvLocal))
+    case None -> None
+  }
+}
+
+func isObjectMsilTy(t: in MsilType): Bool {
+  match t {
+    case MObject -> true
+    case MClassRef(_, "System.Object") -> true
+    case _ -> false
   }
 }
 

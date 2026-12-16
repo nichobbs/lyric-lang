@@ -5157,10 +5157,23 @@ func isHostObjectElem(e: in ExternIterElem): Bool {
 // bridge cannot read, disagreeing overloads, a host result no `extern type`
 // names) is left unchecked, explicitly (`tyErrorHost`), never guessed.
 func externMemberResult(
-  tbl: in SymbolTable, er: in ExternReceiver, member: in String, argc: in Int, isProperty: in Bool
+  tbl: in SymbolTable,
+  er0: in ExternReceiver,
+  member: in String,
+  argc: in Int,
+  isProperty: in Bool,
 ): Type {
   if tbl.externIterResolver.count == 0 {
     return tyErrorHost()
+  }
+  // An `extern type` that spells its instantiation (`ValueTask`1[System.Int32]`) is the open host type applied to the arguments in its brackets.
+  var er = er0
+  if externDeclIsInstantiation(er0.decl) {
+    val bracketArgs = match bracketedExternArgs(tbl, er0.decl.clrName) {
+      case Some(a) -> a
+      case None -> return tyErrorHost()
+    }
+    er = ExternReceiver(decl = er0.decl.copy(clrName = beforeBracket(er0.decl.clrName)), targs = bracketArgs)
   }
   match tbl.externIterResolver[0].resolveMember(er.decl.clrName, member, argc, isProperty) {
     case None -> tyErrorHost()
@@ -5175,6 +5188,77 @@ func externMemberResult(
         case None -> tyErrorHost()
       }
     }
+  }
+}
+
+// The host name up to its instantiation brackets.
+func beforeBracket(clrName: in String): String {
+  var i = 0
+  while i < clrName.length {
+    if clrName.substring(i, 1) == "[" {
+      return clrName.substring(0, i)
+    }
+    i = i + 1
+  }
+  clrName
+}
+
+// The type arguments written in the brackets of an instantiated host name (`ValueTask`1[System.Int32]`): a host primitive is the Lyric
+// primitive, any other the `extern type` bound to it.  None for a nested instantiation or an argument with no type to name it.
+func bracketedExternArgs(tbl: in SymbolTable, clrName: in String): Option[List[Type]] {
+  var open = -1
+  var i = 0
+  while i < clrName.length and open < 0 {
+    if clrName.substring(i, 1) == "[" {
+      open = i
+    }
+    i = i + 1
+  }
+  if open < 0 or not clrName.endsWith("]") {
+    return None
+  }
+  val body = clrName.substring(open + 1, clrName.length - open - 2)
+  val found: List[Type] = newList()
+  var start = 0
+  var k = 0
+  while k <= body.length {
+    if k == body.length or body.substring(k, 1) == "," {
+      val part = body.substring(start, k - start)
+      start = k + 1
+      val prim = hostPrimitiveTypeOfName(part)
+      match prim {
+        case Some(t) -> found.add(t)
+        case None -> {
+          if part.length == 0 or externHostBase(part) != beforeBracket(part) {
+            return None
+          }
+          match findExternTypeForHost(tbl, externHostBase(part), newList()) {
+            case Some(t) -> found.add(t)
+            case None -> return None
+          }
+        }
+      }
+    }
+    k = k + 1
+  }
+  Some(value = found)
+}
+
+func hostPrimitiveTypeOfName(n: in String): Option[Type] {
+  if n == "System.Int32" {
+    Some(value = TyPrim(pt = PtInt))
+  } else if n == "System.Int64" {
+    Some(value = TyPrim(pt = PtLong))
+  } else if n == "System.String" {
+    Some(value = TyPrim(pt = PtString))
+  } else if n == "System.Boolean" {
+    Some(value = TyPrim(pt = PtBool))
+  } else if n == "System.Double" {
+    Some(value = TyPrim(pt = PtDouble))
+  } else if n == "System.Byte" {
+    Some(value = TyPrim(pt = PtByte))
+  } else {
+    None
   }
 }
 
@@ -7680,7 +7764,12 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
 }
 
 func typeExprForUserType(
-  tbl: in SymbolTable, tid: in SymbolId, args: in List[Type], sp: in Span, vars: in Bool, whole: in Bool
+  tbl: in SymbolTable,
+  tid: in SymbolId,
+  args: in List[Type],
+  sp: in Span,
+  vars: in Bool,
+  whole: in Bool,
 ): Option[TypeExpr] {
   match symTableTypeSymbolOf(tbl, tid) {
     case Some(sym) -> {
@@ -7737,7 +7826,9 @@ func typeExprForUserType(
   }
 }
 
-func typeExprsForRefV(tbl: in SymbolTable, ts: in List[Type], sp: in Span, vars: in Bool, whole: in Bool): Option[List[TypeExpr]] {
+func typeExprsForRefV(
+  tbl: in SymbolTable, ts: in List[Type], sp: in Span, vars: in Bool, whole: in Bool
+): Option[List[TypeExpr]] {
   val acc: List[TypeExpr] = newList()
   var i = 0
   while i < ts.count {
@@ -20367,9 +20458,7 @@ func recordReceiverCallSolution(tbl: in SymbolTable, fn: in Expr, closedRecv: in
     return
   }
   match mapGet(tbl.unsolvedCallSites, key) {
-    case Some(site) -> if not site.ctor and not site.indeterminate {
-      recordSolutionFrom(tbl, site, closedRecv)
-    }
+    case Some(site) -> if not site.ctor and not site.indeterminate { recordSolutionFrom(tbl, site, closedRecv) }
     case None -> ()
   }
 }

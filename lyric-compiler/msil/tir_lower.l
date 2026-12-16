@@ -6062,8 +6062,15 @@ func keyHead(key: in String): String {
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
-  if member.owner.args.count > 0 {
-    fail(c, "a call of a member of a generic host type")
+  val instanceMember = not member.isStatic and
+    match member.kind {
+      case HMMethod -> true
+      case HMPropertyGet -> true
+      case HMFieldGet -> true
+      case _ -> false
+    }
+  if member.owner.args.count > 0 and not instanceMember {
+    fail(c, "a call of a static member or a constructor of a generic host type")
     return
   }
   val kind = match member.kind {
@@ -6113,7 +6120,24 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     argTys.add(tys[k])
     k = k + 1
   }
-  val q = HostCallQuery(clrFqn = member.owner.name, name = member.name, kind = kind, recvTy = recvTy, argTys = argTys)
+  val ownerArgs: List[MsilType] = newList()
+  for oa in member.owner.args {
+    match msilTyOf(c.env, oa) {
+      case Some(ot) -> ownerArgs.add(ot)
+      case None -> {
+        fail(c, "a host owner type argument of type " + showTy(c, oa))
+        return
+      }
+    }
+  }
+  val q = HostCallQuery(
+    clrFqn = member.owner.name,
+    name = member.name,
+    kind = kind,
+    recvTy = recvTy,
+    argTys = argTys,
+    ownerArgs = ownerArgs
+  )
   val plan = match c.env.hostCall(q) {
     case Some(p) -> p
     case None -> {
@@ -6167,6 +6191,18 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
         if ai >= skip {
           for ins in plan.coercions[ai - skip] {
             emit(c, ins)
+          }
+        } else if plan.recvTypeTok != 0 {
+          // A closed generic host type is held as `object`: a class is cast to its closed type, a struct unboxed into a temporary whose address
+          // the call takes.
+          match plan.recvLocalTy {
+            case Some(lt) -> {
+              emit(c, MUnboxAny(typeToken = plan.recvTypeTok))
+              val tmp = newLocal(c, lt)
+              emit(c, MStloc(slot = tmp))
+              emit(c, MLdloca(slot = tmp))
+            }
+            case None -> emit(c, MCastclass(typeToken = plan.recvTypeTok))
           }
         } else if hostValueReceiver(recvTy) and plan.boxReceiver {
           // A method the struct inherits from a reference type is called on the boxed value (D1465).
