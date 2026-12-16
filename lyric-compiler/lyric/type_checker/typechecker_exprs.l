@@ -2398,6 +2398,13 @@ func wireFactoryType(
               case None -> ()
             }
           }
+          // An exposed `@provided` member is read back as the value given to `bootstrap`; an exposed `bind` is named by its interface (D1447).
+          case WMProvided(pn, te, _) -> if pn == name {
+            result = Some(value = resolveType(tbl, newGenericContext(), scratch, te))
+          }
+          case WMBind(iface, _, _) -> if wireBindName(iface) == name {
+            result = Some(value = resolveType(tbl, newGenericContext(), scratch, iface))
+          }
           case _ -> ()
         }
       }
