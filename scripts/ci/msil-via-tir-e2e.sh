@@ -455,6 +455,14 @@ for strict_test in host_generic_value_self_test auto_ffi_self_test structural_eq
   }
   echo "$strict_test: builds and passes strict"
 done
+# The diagnostics of an `@externTarget` stub (F0015, F0027) survive strict mode: the stub is counted as lowered when its stub is built, which
+# must not make the build drop the diagnostics of its own body.  The test compiles with the self-hosted compiler bundle.
+LYRIC_LOAD_COMPILER=1 LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --target dotnet lyric-compiler/lyric/msil_codegen_diag_self_test.l > "$work/codegen_diag.strict.txt" 2>&1 || {
+  cat "$work/codegen_diag.strict.txt"
+  echo "::error::msil_codegen_diag_self_test fails with strict mode on"
+  exit 1
+}
+echo "msil_codegen_diag_self_test: the extern stub diagnostics survive strict mode"
 # A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
 check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).

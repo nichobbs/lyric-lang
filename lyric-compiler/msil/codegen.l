@@ -38458,17 +38458,12 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
         // A method a struct inherits from a reference type (`Enum.GetHashCode`, `Object.ToString`) is called on the boxed receiver: `call` on the address
         // of the struct is for the struct's own methods only (D1465).
         val declaredByStruct = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, re.declaringFqn)
-        match planResolvedInstanceAutoFfi(
-          cctx,
-          None,
-          re.assemblyName,
-          re.declaringFqn,
-          resolveName,
-          q.argTys,
-          re.sig,
-          valueRecv and declaredByStruct
-        ) {
-          case Some(plan) -> if valueRecv and not declaredByStruct { Some(value = plan.copy(boxReceiver = true)) } else { Some(value = plan) }
+        match planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, valueRecv and declaredByStruct) {
+          case Some(plan) -> if valueRecv and not declaredByStruct {
+            Some(value = plan.copy(boxReceiver = true))
+          } else {
+            Some(value = plan)
+          }
           case None -> None
         }
       }
@@ -51369,7 +51364,11 @@ func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in Strin
       case None -> false
     }
     match mapGet(cctx.typeFqnCandidates, last) {
-      case Some(cands) -> if importsQualifier and not cands.contains(joined) { resolveTypeFqn(cctx, pkgName, last) } else { joined }
+      case Some(cands) -> if importsQualifier and not cands.contains(joined) {
+        resolveTypeFqn(cctx, pkgName, last)
+      } else {
+        joined
+      }
       case None -> joined
     }
   }
@@ -52938,7 +52937,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val diagMark = cctx.diagnostics.count
           val tirMark = tirLoweredCountMsil(cctx, pkgName)
           val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
-          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, decl.params.count, diagMark, tirMark)
+          // An `@externTarget` stub is counted as lowered when its stub is built (`externStubViaTirMsil`) but its body is emitted by the one
+          // emitter both front halves share, so its diagnostics (F0015, F0027) are the build's own and are kept.
+          if not hasExternTargetMsil(decl.annotations) {
+            dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, decl.params.count, diagMark, tirMark)
+          }
           fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {
