@@ -1,5 +1,5 @@
 //! scalars.l - a program whose helper functions are all scalar, so `--via-tir` lowers them from
-//! TIR on the JVM (docs/70 phase 4b, D930); `jvm-via-tir-e2e.sh` runs it both ways.
+//! TIR on the JVM (docs/70 phase 4b, D930); `jvm-via-tir-e2e.sh` runs it.
 package ScalarsViaTirJvm
 
 import Std.Core

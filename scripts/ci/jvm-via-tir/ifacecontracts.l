@@ -1,6 +1,6 @@
 //! ifacecontracts.l - the clauses an `impl` member inherits from an interface of its own file, on the JVM (docs/70 phase 4b, D1032, D1159):
 //! the member asserts the interface's `requires:` and `ensures:` over its own parameter names, lowered from TIR.
-//! The last call violates the inherited `ensures:`; `jvm-via-tir-e2e.sh` requires the AST path's panic message.
+//! The last call violates the inherited `ensures:`; `jvm-via-tir-e2e.sh` requires the clause's panic message.
 package IfaceContractsViaTirJvm
 
 import Std.Core

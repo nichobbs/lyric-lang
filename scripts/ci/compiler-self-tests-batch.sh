@@ -55,7 +55,6 @@ export PATH="$npm_pm_tools/node_modules/.bin:$PATH"
 # entry's runtime changes a lot.
 DEFAULT_WEIGHT=5
 declare -A WEIGHT=(
-  [scripts/ci/jvm-skip-ast-mono-e2e.sh]=700
   [scripts/ci/msil-via-tir-e2e.sh]=758
   [scripts/ci/msil-via-tir-census.sh]=736
   [scripts/ci/release-contracts-e2e.sh]=202
@@ -429,7 +428,6 @@ e2e_entries=(
   scripts/ci/cli-args-e2e.sh
   scripts/ci/public-api-diff-e2e.sh
   scripts/ci/publish-stability-e2e.sh
-  scripts/ci/jvm-skip-ast-mono-e2e.sh
 )
 declare -A SHARD_OF
 declare -a SHARD_LOAD
@@ -713,13 +711,6 @@ if run_here "scripts/ci/publish-stability-e2e.sh"; then
   echo "=== scripts/ci/publish-stability-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/publish-stability-e2e.sh
   ran="$ran publish-stability-e2e"
-fi
-# docs/70 phase 4b part 21, D1406: the default JVM build, which skips the AST monomorphiser for strict packages, builds and runs every
-# fixture of scripts/ci/jvm-via-tir/ as the build that keeps it (`LYRIC_JVM_TIR_STRICT=0`) does (Java 21, as above).
-if run_here "scripts/ci/jvm-skip-ast-mono-e2e.sh"; then
-  echo "=== scripts/ci/jvm-skip-ast-mono-e2e.sh ==="
-  LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-skip-ast-mono-e2e.sh
-  ran="$ran jvm-skip-ast-mono-e2e"
 fi
 if [[ -z "$ran" ]]; then
   echo "::error::shard ${SHARD_K}/${SHARD_N} selected no files" >&2

@@ -1,6 +1,6 @@
 //! unions.l - unions lowered from TIR on the JVM (docs/70 phase 4b, D935): cases with and without payloads,
 //! `match` with bindings, wildcards and guards, a generic union whose payload slot is erased.  `jvm-via-tir-e2e.sh`
-//! runs it both ways.
+//! runs it.
 package UnionsViaTirJvm
 
 import Std.Core

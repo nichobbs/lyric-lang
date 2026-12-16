@@ -3,7 +3,7 @@
 # jvm-fallback-report.sh - run a JVM CI script with the TIR census on and report
 # every function that stayed on the AST path (docs/70 phase 4b, D930, D943).
 #
-# `LYRIC_JVM_VIA_TIR=1` makes every `--target jvm` build print its census
+# `LYRIC_JVM_TIR_REPORT=1` makes every `--target jvm` build print its census
 # (`jvm via-TIR: N of M functions lowered from TIR` and one `  fallback: <reason>
 # x <count>` line per reason); the wrapper ends with the distinct reasons and
 # their counts (also written to the job summary).  It is the inventory that
@@ -26,7 +26,7 @@ fi
 log="$(mktemp "${TMPDIR:-/tmp}/jvm-fallback.XXXXXX")"
 trap 'rm -f "$log"' EXIT
 
-LYRIC_JVM_VIA_TIR=1 bash "$@" 2>&1 | tee "$log"
+LYRIC_JVM_TIR_REPORT=1 bash "$@" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 
 # A symbol id is per build, so it is dropped before counting.

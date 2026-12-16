@@ -1349,4 +1349,16 @@ LYRIC
 done
 echo "generic invariant type through a carried generic: ok"
 
+# A wire has no native lowering yet (D1446, #10090): a program that declares one is refused where the wire is declared, naming the issue.
+if "$lyric_bin" build --target native scripts/ci/jvm-via-tir/wires.l -o "$work/wires" > /dev/null 2> "$work/wires.err"; then
+  echo "::error::a program with a wire was expected to be refused on --target native"
+  exit 1
+fi
+grep -q 'wire Fixtures.WiresViaTir.AppWire cannot be built for --target native.*#10090' "$work/wires.err" || {
+  echo "::error::the native refusal of a wire did not name the wire and #10090"
+  cat "$work/wires.err"
+  exit 1
+}
+echo "a wire is refused on native with its issue: ok"
+
 echo "native-via-tir-e2e: ok"
