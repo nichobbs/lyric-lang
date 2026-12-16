@@ -353,7 +353,8 @@ func valInitName(name: in String): String {
   "__val_init_" + name
 }
 
-/// A module-level `val` with a declared type whose initialiser is a call becomes a call of a static method `__val_init_<name>()`
+/// A module-level `val` with a declared type whose initialiser is not a literal the code generator folds into one `ldc` (a call, a string or
+/// float literal, an operator, a list or record literal, ...) becomes a call of a static method `__val_init_<name>()`
 /// that holds the initialiser, placed just before the value.  The method is an ordinary function to everything after this point: it
 /// has a predicted row, a header and a body the typed IR lowers (`msilBundleTir` adds its `TFnDecl` from the `TModuleVal`), and the
 /// AST lowering is its fallback, so the `.cctor` only calls it, in the value's own position (source order is unchanged).  An
@@ -368,11 +369,25 @@ func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
     }
   }
   val items: List[Item] = newList()
+  // The names of the module values an initialiser folds through, as the code generator's own pre-scan sees them (`addPackageTokens`).
+  val litEnv: Map[String, Bool] = newMap()
   for it in file.items {
     match it.kind {
+      case IConst(cdecl) -> {
+        litEnv.add(cdecl.name, isLiteralI4ExprMsilWithEnv(cdecl.init, litEnv))
+        items.add(it)
+      }
       case IVal(decl) -> {
-        val callInit = match decl.init.kind { case ECall(_, _) -> true; case _ -> false }
         val named = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "" }
+        val foldsToLdc = if hasAnnotationMsil(it.annotations, "asyncLocal") {
+          false
+        } else {
+          isLiteralI4ExprMsilWithEnv(decl.init, litEnv)
+        }
+        if named.length > 0 {
+          litEnv.add(named, foldsToLdc)
+        }
+        val callInit = not foldsToLdc
         if callInit and named.length > 0 and isSome(decl.ty) and not hasAnnotationMsil(it.annotations, "asyncLocal") and not taken.containsKey(valInitName(named)) {
           val fname = valInitName(named)
           val noAnns: List[Annotation] = newList()
