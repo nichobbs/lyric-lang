@@ -707,3 +707,16 @@ if grep -E 'I0004|rawHandle' "$tlsdir/log"; then
   exit 1
 fi
 echo "tls accessors: the sibling kernels build under strict mode"
+# `List[Unit]` and `Map[_, Unit]`: a `Unit` element is `null` in an `object` slot (docs/70 phase 4c part 27, D1456).
+check_fixture list_unit "3 of 3" '3\n2\n2\n()\nexit 0\n'
+# Strict only: the AST lowering emits an invalid program for a `Map[_, Unit]` assignment and read.
+LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+  "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/map_unit.l -o "$work/mapunit.dll" 2> "$work/mapunit.census.txt" >/dev/null
+cat "$work/mapunit.census.txt"
+grep -q "^msil via-TIR: 3 of 3 functions lowered from TIR" "$work/mapunit.census.txt" || {
+  echo "::error::map_unit: expected 3 of 3 functions lowered from TIR"
+  exit 1
+}
+dotnet exec "$work/mapunit.dll" > "$work/mapunit.out"
+printf '2\n1\n2\n' | diff -u - "$work/mapunit.out"
+echo "map_unit: a Map[_, Unit] stores and reads Unit values"
