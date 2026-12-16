@@ -1898,7 +1898,7 @@ func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     case TExtern(host) -> {
       if host.name == "System.Collections.Generic.List`1" and host.args.count == 1 {
         match msilTyOf(env, host.args[0]) {
-          case Some(MVoid) -> None
+          case Some(MVoid) -> unitSlotTy(host.args[0])
           case Some(el) -> Some(value = el)
           case None -> None
         }
@@ -1907,6 +1907,22 @@ func listElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
       }
     }
     case _ -> None
+  }
+}
+
+/// The storage type of a `Unit` element of a `List` or `Map` value: an `object` slot holding `null` (the AST lowering's `List<object>`, D1450); `None` for a
+/// `Never`, which has no value to store.
+func unitSlotTy(t: in Ty): Option[MsilType] {
+  match t {
+    case TPrim(TPUnit) -> Some(value = MObject)
+    case _ -> None
+  }
+}
+
+func isUnitTy(t: in Ty): Bool {
+  match t {
+    case TPrim(TPUnit) -> true
+    case _ -> false
   }
 }
 
@@ -1947,7 +1963,10 @@ func mapTys(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
         match msilTyOf(env, host.args[0]) {
           case Some(MVoid) -> None
           case Some(k) -> match msilTyOf(env, host.args[1]) {
-            case Some(MVoid) -> None
+            case Some(MVoid) -> match unitSlotTy(host.args[1]) {
+              case Some(v) -> Some(value = [k, v])
+              case None -> None
+            }
             case Some(v) -> Some(value = [k, v])
             case None -> None
           }
@@ -3557,6 +3576,14 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
 
 /// Lowers `v` as an element of a `List` whose element type is `el`: its type must be the element type.
 func lowerElem(c: in LCtx, el: in MsilType, v: in TExpr, ahead: in Int): Unit {
+  // A `Unit` element runs for its effects and is stored as `null` (D1456).
+  if isUnitTy(v.ty) and el == MObject {
+    lowerExprAhead(c, v, ahead)
+    if not isDead(c) {
+      emit(c, MLdNull)
+    }
+    return
+  }
   match msilTyOf(c.env, v.ty) {
     case Some(t) -> if t != el { fail(c, "a list element whose type is not the list's"); return }
     case None -> {
@@ -4705,7 +4732,7 @@ func lowerByrefArg(
       emit(c, MStloc(slot = r))
       lowerExprAhead(c, idx, ai)
       match arrayLen {
-        case Some(n) -> emitArrayIndexCheckAs(c, n, wideIdx)
+        case Some(n) -> emitArrayIndexCheckAs(c, n, wideIdx, isULongTy(idx.ty))
         case None -> ()
       }
       emit(c, MStloc(slot = i))
@@ -7523,7 +7550,7 @@ func lowerFieldAssign(
 /// With an index on the stack above the array's list: panics unless `0 <= i < n`, with the AST lowering's message
 /// (`index i out of range for array[N]`, `Lyric.ContractElaborator`'s array lowering), and leaves the index in place as an `Int`.
 /// `wide` says the index is a `Long`, which is compared at its own width and then narrowed.
-func emitArrayIndexCheckAs(c: in LCtx, n: in Int, wide: in Bool): Unit {
+func emitArrayIndexCheckAs(c: in LCtx, n: in Int, wide: in Bool, unsigned: in Bool = false): Unit {
   val ix = newLocal(c, if wide { MLong } else { MInt })
   val okL = freshLabel(c)
   val failL = freshLabel(c)
@@ -7550,7 +7577,7 @@ func emitArrayIndexCheckAs(c: in LCtx, n: in Int, wide: in Bool): Unit {
   emit(c, MLabel(id = failL))
   emit(c, MLdStr(token = c.env.internString("index ")))
   emit(c, MLdloc(slot = ix))
-  emit(c, MBox(typeToken = if wide { c.env.tokens.boxLong } else { c.env.tokens.boxInt }))
+  emit(c, MBox(typeToken = if unsigned and c.env.tokens.boxULong != 0 { c.env.tokens.boxULong } else if wide { c.env.tokens.boxLong } else { c.env.tokens.boxInt }))
   emit(c, MCallvirt(methodToken = c.env.tokens.objToString))
   emit(c, MCall(methodToken = c.env.tokens.concat2))
   emit(c, MLdStr(token = c.env.internString(" out of range for array[" + toString(n) + "]")))
@@ -7571,7 +7598,16 @@ func arrayIndexWide(t: in Ty): Option[Bool] {
     case TPrim(TPInt) -> Some(value = false)
     case TPrim(TPByte) -> Some(value = false)
     case TPrim(TPLong) -> Some(value = true)
+    // A `ULong` is compared as the `int64` it is stored in: a value of 2^63 or more is negative there, which is out of range as it is (D1455).
+    case TPrim(TPULong) -> Some(value = true)
     case _ -> None
+  }
+}
+
+func isULongTy(t: in Ty): Bool {
+  match t {
+    case TPrim(TPULong) -> true
+    case _ -> false
   }
 }
 
@@ -8095,6 +8131,20 @@ func emitZeroOfTy(c: in LCtx, ty: in Ty): Bool {
 /// `XZeroValue` of `array[N, T]`: a list of `N` zeros, filled by a loop (`N` any length), the way the AST lowering fills it.  The loop's
 /// operands are locals, so the evaluation stack is the one the expression had.
 func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
+  // The zero of a host value type (`TimeSpan`, `Guid`): a local initialised in place, as `default(T)` is (D1455).
+  match msilTyOf(c.env, ty) {
+    case Some(vt) -> match vt {
+      case MValueTypeRef(code, _) -> {
+        val slot = newLocal(c, vt)
+        emit(c, MLdloca(slot = slot))
+        emit(c, MInitobj(typeToken = 0x01000000 + code / 4))
+        emit(c, MLdloc(slot = slot))
+        return
+      }
+      case _ -> ()
+    }
+    case None -> ()
+  }
   val n = match arrayLenOf(ty) {
     case Some(n) -> n
     case None -> {
@@ -8260,7 +8310,7 @@ func lowerElemCompound(
   emit(c, MStloc(slot = r))
   lowerExpr(c, idx)
   match arrayLen {
-    case Some(n) -> emitArrayIndexCheckAs(c, n, wideIdx)
+    case Some(n) -> emitArrayIndexCheckAs(c, n, wideIdx, isULongTy(idx.ty))
     case None -> ()
   }
   emit(c, MStloc(slot = i))
@@ -8354,7 +8404,7 @@ func lowerIndexAssign(
       }
       lowerExpr(c, recv)
       lowerExprAhead(c, idx, 1)
-      emitArrayIndexCheckAs(c, n, wide)
+      emitArrayIndexCheckAs(c, n, wide, isULongTy(idx.ty))
       lowerElem(c, el, value, 2)
       emit(c, MListOp(op = LoSetItem, elemTy = el))
     }
@@ -11151,8 +11201,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
       }
+      val unitRead = isUnitTy(e.ty) and el == MObject
       match msilTyOf(c.env, e.ty) {
-        case Some(t) -> if t != el { fail(c, "a list element read whose type is not the list's"); return }
+        case Some(t) -> if t != el and not unitRead { fail(c, "a list element read whose type is not the list's"); return }
         case None -> {
           fail(c, "a list element read of type " + showTy(c, e.ty))
           return
@@ -11161,6 +11212,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       lowerExpr(c, recv)
       lowerExprAhead(c, idx, 1)
       emit(c, MListOp(op = LoGetItem, elemTy = el))
+      if unitRead {
+        emit(c, MPop)
+      }
     }
     case IkMap -> {
       val kv = match mapTys(c.env, recv.ty) {
@@ -11170,8 +11224,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
       }
+      val unitMapRead = isUnitTy(e.ty) and kv[1] == MObject
       match msilTyOf(c.env, e.ty) {
-        case Some(t) -> if t != kv[1] { fail(c, "a map element read whose type is not the map's"); return }
+        case Some(t) -> if t != kv[1] and not unitMapRead { fail(c, "a map element read whose type is not the map's"); return }
         case None -> {
           fail(c, "a map element read of type " + showTy(c, e.ty))
           return
@@ -11180,6 +11235,9 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       lowerExpr(c, recv)
       lowerElem(c, kv[0], idx, 1)
       emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
+      if unitMapRead {
+        emit(c, MPop)
+      }
     }
     case IkString -> {
       if c.env.tokens.stringGetChars == 0 or c.env.tokens.indexOorCtor == 0 {
@@ -11249,7 +11307,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
       }
       lowerExpr(c, recv)
       lowerExprAhead(c, idx, 1)
-      emitArrayIndexCheckAs(c, n, wide)
+      emitArrayIndexCheckAs(c, n, wide, isULongTy(idx.ty))
       emit(c, MListOp(op = LoGetItem, elemTy = el))
     }
     case _ -> fail(c, "an index of this kind")

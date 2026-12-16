@@ -30191,18 +30191,17 @@ func delegateParamFitsMsil(cctx: in CodegenCtx, pt: in Mdr.SigType, nparams: in 
 /// `targs` with each `MTypeVar(k)` replaced by the k-th type argument of the concrete `List`/`Dictionary` the member's receiver (an
 /// instance call) or result (a constructor) is, when it is one of `cleanFqn`; `targs` unchanged otherwise.
 func closeDeclaringArgsMsil(
-  info: in ExternSigInfo, cleanFqn: in String, isCtor: in Bool, isInstance: in Bool, targs: in List[MsilType]
+  info: in ExternSigInfo,
+  cleanFqn: in String,
+  isCtor: in Bool,
+  isInstance: in Bool,
+  targs: in List[MsilType],
 ): List[MsilType] {
   val carrier = if isCtor { info.retTy() } else if isInstance and info.paramCount > 0 { info.param0Ty() } else { MVoid }
   val closed: List[MsilType] = newList()
   match carrier {
-    case MConcreteList(el) -> if cleanFqn == "System.Collections.Generic.List`1" {
-      closed.add(el)
-    }
-    case MConcreteMap(k, v) -> if cleanFqn == "System.Collections.Generic.Dictionary`2" {
-      closed.add(k)
-      closed.add(v)
-    }
+    case MConcreteList(el) -> if cleanFqn == "System.Collections.Generic.List`1" { closed.add(el) }
+    case MConcreteMap(k, v) -> if cleanFqn == "System.Collections.Generic.Dictionary`2" { closed.add(k); closed.add(v) }
     case _ -> ()
   }
   if closed.count == 0 {
@@ -40231,7 +40230,14 @@ func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[S
   }
   // An async generator instance is joined by its parameters alone: its AST copy returns the generator object, not a task of the element.
   val isGen = inst.fn.isGenerator
-  val wantRet = if isGen { MVoid } else { match TirLower.msilTyOf(env, inst.fn.ret) { case Some(t) -> t; case None -> return None } }
+  val wantRet = if isGen {
+    MVoid
+  } else {
+    match TirLower.msilTyOf(env, inst.fn.ret) {
+      case Some(t) -> t
+      case None -> return None
+    }
+  }
   val prefix = inst.home + "." + inst.genericName + "__"
   val suffix = "/" + toString(inst.fn.params.count)
   var found: Option[String] = None
@@ -45671,7 +45677,10 @@ func lowerWireMsil(
     case WTRSorted(sm) -> sm
     case WTRCycle(path) -> {
       val cycleStr = if path.count > 0 { path[0] } else { "<unknown>" }
-      panic("internal error: wire '" + decl.name + "' has a dependency cycle involving " + cycleStr + "; the type checker reports it as T0235 before codegen")
+      panic(
+        "internal error: wire '" + decl.name + "' has a dependency cycle involving " + cycleStr +
+          "; the type checker reports it as T0235 before codegen"
+      )
     }
   }
 
@@ -45710,7 +45719,10 @@ func lowerWireMsil(
       tirEnvMsil(cctx, unit, pkgName),
       pkgName,
       decl.name,
-      TirLower.TirSig(params = providedTypes, ret = MVoid),
+      TirLower.TirSig(
+        params = providedTypes,
+        ret = MVoid
+      ),
       expectedFieldTys
     )
     case None -> None
@@ -51211,7 +51223,25 @@ func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in Strin
   } else if segs.count == 1 {
     resolveTypeFqn(cctx, pkgName, segs[0])
   } else {
-    joinSegsMsil(segs, ".")
+    // A qualified name is a declared type's own FQN, a host type's, or a name a package re-exports (`impl Web.Worker`, declared by
+    // `Web.Jobs` and re-exported by `Web` with `pub use`).  Only in the last case is it no registered candidate while its qualifier is a
+    // package this one imports: the interface is then the one the scope tiers pick for its last segment, as for a bare name.
+    val joined = joinSegsMsil(segs, ".")
+    val last = segs[segs.count - 1]
+    var qual = ""
+    var qi = 0
+    while qi < segs.count - 1 {
+      qual = if qi == 0 { segs[qi] } else { qual + "." + segs[qi] }
+      qi = qi + 1
+    }
+    val importsQualifier = match mapGet(cctx.pkgImports, pkgName) {
+      case Some(imps) -> imps.contains(qual)
+      case None -> false
+    }
+    match mapGet(cctx.typeFqnCandidates, last) {
+      case Some(cands) -> if importsQualifier and not cands.contains(joined) { resolveTypeFqn(cctx, pkgName, last) } else { joined }
+      case None -> joined
+    }
   }
 }
 

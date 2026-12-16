@@ -707,6 +707,21 @@ if grep -E 'I0004|rawHandle' "$tlsdir/log"; then
   exit 1
 fi
 echo "tls accessors: the sibling kernels build under strict mode"
+# A `ULong` index of a fixed-size array is checked at 64 bits and the panic names it unsigned; `T.new()` of a host value type is its zero (docs/70 phase 4c part 27, D1455).
+check_fixture ulong_index_zero "2 of 2" '3\n00:00:00\nexit 134\n'
+# `List[Unit]` and `Map[_, Unit]`: a `Unit` element is `null` in an `object` slot (docs/70 phase 4c part 27, D1456).
+check_fixture list_unit "3 of 3" '3\n2\n2\n()\nexit 0\n'
+# Strict only: the AST lowering emits an invalid program for a `Map[_, Unit]` assignment and read.
+LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+  "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/map_unit.l -o "$work/mapunit.dll" 2> "$work/mapunit.census.txt" >/dev/null
+cat "$work/mapunit.census.txt"
+grep -q "^msil via-TIR: 3 of 3 functions lowered from TIR" "$work/mapunit.census.txt" || {
+  echo "::error::map_unit: expected 3 of 3 functions lowered from TIR"
+  exit 1
+}
+dotnet exec "$work/mapunit.dll" > "$work/mapunit.out"
+printf '2\n1\n2\n' | diff -u - "$work/mapunit.out"
+echo "map_unit: a Map[_, Unit] stores and reads Unit values"
 # `return` of a `Never` value, the derived `Hash` of a union (docs/70 phase 4c part 27, D1454).
 check_fixture never_return "3 of 3" 'true\ntrue\n2\nexit 0\n'
 # An integer literal initialising an annotated `Long` module value is pushed at the value's width.  Strict only: the AST lowering registers it at `Int`
