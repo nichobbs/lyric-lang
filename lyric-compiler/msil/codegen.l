@@ -36431,7 +36431,11 @@ func tirTryGeneratorMsil(
         awaitUnsafe = { t: MsilType -> MPop },
         gen = Some(value = genEnv)
       )
-      match TirLower.tirTryGenerator(unit, env, decl.name, decl.params.count, aenv) {
+      val lowered = match asyncInstOfCopyMsil(cctx, decl, pkgName) {
+        case Some(inst) -> TirLower.tirTryAsyncInstance(unit, env, inst.fn, decl.name, aenv)
+        case None -> TirLower.tirTryGenerator(unit, env, decl.name, decl.params.count, aenv)
+      }
+      match lowered {
         case None -> None
         case Some(body) -> {
           // The class gets a field for the four fixed members, each parameter and each hoisted local (and the exception
@@ -40220,7 +40224,9 @@ func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[S
       case None -> return None
     }
   }
-  val wantRet = match TirLower.msilTyOf(env, inst.fn.ret) { case Some(t) -> t; case None -> return None }
+  // An async generator instance is joined by its parameters alone: its AST copy returns the generator object, not a task of the element.
+  val isGen = inst.fn.isGenerator
+  val wantRet = if isGen { MVoid } else { match TirLower.msilTyOf(env, inst.fn.ret) { case Some(t) -> t; case None -> return None } }
   val prefix = inst.home + "." + inst.genericName + "__"
   val suffix = "/" + toString(inst.fn.params.count)
   var found: Option[String] = None
@@ -40229,7 +40235,7 @@ func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[S
     if String.startsWith(k, prefix) and String.endsWith(k, suffix) {
       match mapGet(cctx.funcParamTypes, k) {
         case Some(ps) -> match mapGet(cctx.funcRetTypes, k) {
-          case Some(rt) -> if ps.count == want.count and isTaskTypeMsil(cctx, rt) {
+          case Some(rt) -> if ps.count == want.count and (if isGen { not isTaskTypeMsil(cctx, rt) } else { isTaskTypeMsil(cctx, rt) }) {
             var same = true
             var i = 0
             while i < ps.count {
@@ -40239,7 +40245,7 @@ func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[S
               i = i + 1
             }
             val res = taskResultType(rt)
-            if same and (msilTypeKey(res) == msilTypeKey(wantRet) or (res == MVoid and (wantRet == MVoid or wantRet == MObject))) {
+            if same and (isGen or msilTypeKey(res) == msilTypeKey(wantRet) or (res == MVoid and (wantRet == MVoid or wantRet == MObject))) {
               found = Some(value = k)
               count = count + 1
             }
@@ -40567,11 +40573,13 @@ pub func tirInstancesMsil(
               }
               // An instance of an `async` generic is the MoveNext body of the AST copy of the generic that has its types and a call of it is a
               // call of that copy's kickoff, so it has no method of its own (D1378).
-              if f.isAsync and not f.isGenerator and f.externTarget == "" and asyncInstGenericName(k) != "" {
+              if f.isAsync and f.externTarget == "" and asyncInstGenericName(k) != "" {
                 val ai = AsyncInstMsil(fn = f, home = home, genericName = asyncInstGenericName(k), key = k)
                 if asyncInstCopyKeyMsil(cctx, ai).isSome() {
                   cctx.asyncInstBySym.add(f.sym.id, cctx.asyncInstances.count)
                   cctx.asyncInstances.add(ai)
+                } else if f.isGenerator {
+                  census.fallbacks.add("instance " + k + ": an async generator instance with no unique AST copy")
                 } else {
                   // No AST copy has its types: it is a state machine of its own (the AST monomorphiser did not run, or made no
                   // unique copy).
