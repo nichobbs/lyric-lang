@@ -38922,6 +38922,17 @@ func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, ar
   }
 }
 
+/// The callee of the top-level function a DefPath key names, `None` for any other key or a function the code generator did not register.
+func calleeOfKeyMsil(cctx: in CodegenCtx, key: in String): Option[TirLower.TirCallee] {
+  match TirLower.tirTopLevelFn(key) {
+    case Some(n) -> match topLevelCalleeMsil(cctx, n.pkg, n.name, n.arity) {
+      case TirLower.ExCallee(cl) -> Some(value = cl)
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
   match mapGet(cctx.tirEnvs, pkgName) {
     case Some(env) -> env
@@ -39622,15 +39633,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         wireField = wireFieldResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externAliases = cctx.externTypeNames,
-        calleeOfKey = { key: String ->
-          match TirLower.tirTopLevelFn(key) {
-            case Some(n) -> match topLevelCalleeMsil(cctx, n.pkg, n.name, n.arity) {
-              case TirLower.ExCallee(cl) -> Some(value = cl)
-              case _ -> None
-            }
-            case None -> None
-          }
-        },
+        calleeOfKey = { k: String -> calleeOfKeyMsil(cctx, k) },
         externOf = { id: Int ->
           match asyncInstCalleeMsil(cctx, id) {
             case Some(acl) -> TirLower.ExCallee(target = acl)
