@@ -58,6 +58,16 @@ record Duo[A, B] {
 
 func at(n: in Int): Int = n
 
+record BoxV[T] {
+  var v: T
+}
+
+func mapOne(): Map[String, Int range 0 ..= 3] {
+  val m: Map[String, Int range 0 ..= 3] = newMap()
+  m.add("k", at(1))
+  m
+}
+
 func takeOpt(o: in Option[Int range 0 ..= 3]): Int = 1
 
 func takeDuo(d: in Duo[Int, Int range 0 ..= 3]): Int = 1
@@ -72,6 +82,10 @@ cases=(
   "copy|val ok = Slot(i = at(1)).copy(i = at(2))|val bad = ok.copy(i = at(10))|RangeViolated: Slot field i must be in Int range 0 ..= 3"
   "assign|val d = Dial(level = at(0))|d.level = at(10)|RangeViolated: Dial field level must be in Int range 0 ..= 3"
   "compound|val d = Dial(level = at(3))|d.level += at(1)|RangeViolated: Dial field level must be in Int range 0 ..= 3"
+  "elemcompound|var xs: List[Int range 0 ..= 3] = [at(1)]|xs[0] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
+  "mapcompound|val m = mapOne()|m[\"k\"] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
+  "arraycompound|var a: array[2, Int range 0 ..= 3] = [at(1), at(2)]|a[0] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
+  "genericvar|val ok: BoxV[Int range 0 ..= 3] = BoxV(v = at(3))|val bad: BoxV[Int range 0 ..= 3] = BoxV(v = at(10))|RangeViolated: BoxV field v must be in Int range 0 ..= 3"
   "payload|val ok = Move(steps = at(3))|val bad = Move(steps = at(10))|RangeViolated: Move field steps must be in Int range 0 ..= 3"
   "lambda|val f = { k: Int range 0 ..= 3 -> k }|val bad = f(at(10))|RangeViolated: argument 1 must be in Int range 0 ..= 3"
   "add|var xs: List[Int range 0 ..= 3] = [at(1)]|xs.add(at(10))|RangeViolated: element must be in Int range 0 ..= 3"
