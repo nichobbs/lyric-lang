@@ -150,8 +150,8 @@ check_spec_only() {
 }
 
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
-# A function value that is not a lambda literal, for a parameter the host types as a delegate, is re-wrapped as that delegate (D1474, F0026 retired).
-check_spec_only delegate_adapt "9 of 9" 'worker one\na[1]b[22]\nx<7>\niteration 5\nexit 0\n'
+# A function value that is not a lambda literal, for a parameter the host types as a delegate, is re-wrapped as that delegate (D1474, F0026 retired; a closed generic host member's delegate is closed with the declared type arguments, `Predicate<int>` of `List<int>.FindIndex`, D1477).
+check_spec_only delegate_adapt "13 of 13" 'worker one\na[1]b[22]\nx<7>\niteration 5\n1\n-1\nexit 0\n'
 # The default methods of an interface and the members of an `impl` of an extern CLR interface lower from TIR (D1473).
 check_fixture ifacedefault "15 of 15" 'sq:16/48\ncustom rect/30\nsq:4\n1,2\nexit 0\n'
 check_fixture externimpl "4 of 4" 'r:1\nr:2\nr:3\n3\nexit 0\n'
