@@ -29437,17 +29437,14 @@ func emitGenericExternMember(
       // (#3419); only the zero-argument ctor happened to be correct.
       if isInstance and isValType {
         // An instance member of a struct is called on the address of the receiver with `call` (a `callvirt` on a managed pointer is invalid IL,
-        // ECMA-335 III.4.2).  The receiver is the closed struct itself, declared through a bracketed alias (`ValueTask`1[System.Int32]`): its
-        // argument slot is addressed in place (D1465).  A receiver erased to `object` has no instantiation to unbox to, so it stays declined.
-        match paramTypes[0] {
-          case MValueTypeGenericInst(_, _, _) -> insns.add(MLdarga(slot = 0))
-          case _ -> panic(
-            "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
-              "' is an INSTANCE call on a value-type generic-declaring type whose receiver is erased to object — unsupported: " +
-              "declare the receiver with the closed alias of the struct (an `extern type` over `" + cleanFqn +
-              "[...]`), whose address the call takes (D1465, docs/50)."
-          )
-        }
+        // ECMA-335 III.4.2).  The receiver arrives boxed (the signature of a function over a generic struct is `object`): it is unboxed into a
+        // temporary typed as the closed struct, the instantiation the MemberRef's TypeSpec names, and the temporary's address is the receiver (D1465).
+        val tmp = fctx.locals.count
+        fctx.locals.add(MValueTypeGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = cleanFqn, typeArgs = objArgs))
+        insns.add(MLdarg(slot = 0))
+        insns.add(MUnboxAny(typeToken = tsTok))
+        insns.add(MStloc(slot = tmp))
+        insns.add(MLdloca(slot = tmp))
       } else if isInstance {
         insns.add(MLdarg(slot = 0))
         insns.add(MCastclass(typeToken = tsTok))
