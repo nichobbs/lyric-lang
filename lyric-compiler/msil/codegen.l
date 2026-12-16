@@ -28640,7 +28640,11 @@ func decimalDigitValue(c: in Char): Int {
   }
 }
 
-func genericArityOfName(simpleName: in String): Int {
+// The arity a CLR generic type name carries (`Dictionary`2` is 2).  A closed
+// instantiation `List`1[System.Int32]` is read from its head: the digits of
+// the type arguments (`Int32`) and a backtick inside them are not the arity (#10131).
+func genericArityOfName(name: in String): Int {
+  val simpleName = stripBracketSuffix(name)
   val bt = String.lastIndexOfRaw(simpleName, "`")
   if bt < 0 {
     return 0

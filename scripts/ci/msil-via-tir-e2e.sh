@@ -364,6 +364,8 @@ check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n'
 check_fallbacks externgeneric_list '3\nexit 0\n' 'an extern stub: no TIR body'
 # A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller is built as that delegate, a closed `Func` or a named delegate over host types (D1353).
 check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
+# The constructor, a method and a property of a closed generic host type (`List`1[System.Int32]`): the arity is that of the type's head, not of its type arguments (D1476, #10131).
+check_spec_only externgeneric_closed "4 of 4" '2\nexit 0\n'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).
