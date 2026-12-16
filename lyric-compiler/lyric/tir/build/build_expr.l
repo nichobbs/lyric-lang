@@ -9054,6 +9054,26 @@ func retypeListLiteral(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] 
   Some(value = TExpr(id = t.id, ty = ty, span = t.span, kind = XListLit(elems = converted)))
 }
 
+/// The declared field types of the generic record `parent`, over the record's own type parameters, in declaration order.
+func recordFieldTysOf(env: in BuildEnv, parent: in SymbolId): Option[List[Ty]] {
+  val sym = match symbolOfDefId(env.ctx.tbl, parent) { case Some(x) -> x; case None -> return None }
+  match sym.kind {
+    case DKRecord(_, _) -> ()
+    case _ -> return None
+  }
+  val names = recordGenericNamesOf(env.ctx.tbl, parent)
+  val ctx = newTyConvCtx(env.ctx.tbl)
+  tyConvBind(ctx, sym.name, parent, names)
+  val res: List[Ty] = newList()
+  for f in fieldsOfRecord(env.ctx.tbl, parent) {
+    match tyOfType(ctx, f.ty) {
+      case Ok(ft) -> res.add(ft)
+      case Err(_) -> return None
+    }
+  }
+  Some(value = res)
+}
+
 /// A union-case construction used at the same union with other type arguments (`Some(value = x)`
 /// of an `Option[Sub]` where an `Option[Iface]` is expected, `None` of any `Option`): the case
 /// is built again at the arguments of `ty`, each field converted to its type there.  None for a
@@ -9068,23 +9088,23 @@ func retypeConstruct(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] {
       if parent.id != wantParent.id or haveArgs.count != want.count or want.count == 0 {
         return None
       }
-      val en = match mapGet(env.syms, sym.id) { case Some(e) -> e; case None -> return None }
       // A case's payload types, or a record's own field types: a record built here is built fresh, so building it again at the other
       // instance (`Box(v = 3)` where a `Box[Int range 0 ..= 10]` is wanted, whatever its `var` fields) has no alias to disturb.
       val paramTys: List[Ty] = newList()
-      match en.sig {
-        case Some(sg) -> {
-          for p in sg.params {
-            paramTys.add(p.ty)
+      if sym.id == parent.id {
+        match recordFieldTysOf(env, parent) {
+          case Some(tys) -> {
+            for t0 in tys {
+              paramTys.add(t0)
+            }
           }
+          case None -> return None
         }
-        case None -> {
-          if sym.id != parent.id {
-            return None
-          }
-          for f in en.fields {
-            paramTys.add(f.ty)
-          }
+      } else {
+        val en = match mapGet(env.syms, sym.id) { case Some(e) -> e; case None -> return None }
+        val sig = match en.sig { case Some(s0) -> s0; case None -> return None }
+        for p in sig.params {
+          paramTys.add(p.ty)
         }
       }
       if paramTys.count != fields.count {
