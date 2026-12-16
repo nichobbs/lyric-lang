@@ -243,7 +243,11 @@ LYRIC_FFI_JARS="$work/externprim.jar" check_tir_output externprimreturns "7 of 7
 check_rejects() { # check_rejects <fixture> <code>
   local name="$1" code="$2"
   if LYRIC_FFI_JARS="$work/externprim.jar" "$lyric_bin" build --target jvm --via-tir "scripts/ci/jvm-via-tir/rejects/$name.l" -o "$work/$name.jar" > "$work/$name.log" 2>&1; then
-    echo "::error::$name built, but its host-interface impl member cannot be implemented ($code)"
+    echo "::error::$name built, but it must be refused with $code"
+    exit 1
+  fi
+  if [ -e "$work/$name.jar" ]; then
+    echo "::error::$name was refused ($code) but a jar was written"
     exit 1
   fi
   grep -q "error\[$code\]" "$work/$name.log" || {
@@ -255,6 +259,8 @@ check_rejects() { # check_rejects <fixture> <code>
 }
 check_rejects externshort J015
 check_rejects externinout J014
+# A wire the typed IR cannot lower (D1125): a diagnostic naming it, no jar.
+check_rejects wirescoped J0010
 # The long tail's single lowerings (D1300): toSlice of a bracket literal, a Char widened at a host parameter, toString of a Never.
 check_fixture tailmisc "4 of 4" '3\n3\nb\nn=4\nZ\n'
 # `Unit` locals: no slot, the initializer and assignments run for their effects (D1055); a lambda that captures one reads it as a
