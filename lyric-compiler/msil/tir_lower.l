@@ -5940,6 +5940,9 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
           for ins in plan.coercions[ai - skip] {
             emit(c, ins)
           }
+        } else if hostValueReceiver(recvTy) and plan.boxReceiver {
+          // A method the struct inherits from a reference type is called on the boxed value (D1465).
+          emitBoxForErased(c, tys[0])
         } else if hostValueReceiver(recvTy) {
           // The method of a value type takes its receiver by address: the value goes in a temporary whose address is passed (D1259).
           val tmp = newLocal(c, tys[0])

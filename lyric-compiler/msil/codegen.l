@@ -31820,6 +31820,28 @@ func msilTypeIsHostReference(t: in MsilType): Bool {
   }
 }
 
+/// The header parameter types of two stubs: as `externTysAgreeErased`, and a closed generic struct (`ValueTask<object>`) against the `object` the AST
+/// lowering's header gives it.  The AST lowering supplies the header (D1163) and a value of a generic host struct crosses a signature boxed, so the
+/// body the typed IR emits reads the argument as the boxed struct (D1465).
+func externHeaderTysAgree(a: in List[MsilType], b: in List[MsilType]): Bool {
+  if a.count != b.count {
+    return false
+  }
+  var i = 0
+  while i < a.count {
+    val structVsObject = match a[i] {
+      case MValueTypeGenericInst(_, _, _) -> b[i] == MObject
+      case MObject -> match b[i] { case MValueTypeGenericInst(_, _, _) -> true; case _ -> false }
+      case _ -> false
+    }
+    if not (externTyAgreesErased(a[i], b[i]) or structVsObject) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 func externTysAgreeErased(a: in List[MsilType], b: in List[MsilType]): Bool {
   if a.count != b.count {
     return false
@@ -31837,7 +31859,7 @@ func externTysAgreeErased(a: in List[MsilType], b: in List[MsilType]): Bool {
 /// Whether two stubs emit the same body up to `externTyAgreesErased` in the types they name.
 func externStubsAgreeErased(a: in ExternStub, b: in ExternStub): Bool {
   a.isAsync == b.isAsync and a.target == b.target and a.hint == b.hint and a.byref == b.byref and
-    externTysAgreeErased(a.defParamTys, b.defParamTys) and
+    externHeaderTysAgree(a.defParamTys, b.defParamTys) and
     externTysAgreeErased(a.paramTypes, b.paramTypes) and
     externTyAgreesErased(a.retTy, b.retTy) and
     externTyAgreesErased(a.ffiRetTy, b.ffiRetTy)
@@ -38423,7 +38445,22 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
         // A value-type receiver is passed by address and the method is called with `call` (the lowering stores the receiver in a
         // temporary and takes its address, D1259).
         val valueRecv = match q.recvTy { case Some(rt) -> isValueTypeReceiverMsil(rt); case None -> return None }
-        planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, valueRecv)
+        // A method a struct inherits from a reference type (`Enum.GetHashCode`, `Object.ToString`) is called on the boxed receiver: `call` on the address
+        // of the struct is for the struct's own methods only (D1465).
+        val declaredByStruct = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, re.declaringFqn)
+        match planResolvedInstanceAutoFfi(
+          cctx,
+          None,
+          re.assemblyName,
+          re.declaringFqn,
+          resolveName,
+          q.argTys,
+          re.sig,
+          valueRecv and declaredByStruct
+        ) {
+          case Some(plan) -> if valueRecv and not declaredByStruct { Some(value = plan.copy(boxReceiver = true)) } else { Some(value = plan) }
+          case None -> None
+        }
       }
     }
   }
