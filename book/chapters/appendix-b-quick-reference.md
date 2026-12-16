@@ -1101,19 +1101,20 @@ lyric build --target native --via-tir <file.l>  # the native backend lowers ever
                                        # the build (N0007) with its reason. --via-tir
                                        # (LYRIC_NATIVE_VIA_TIR=1) also prints how many functions were
                                        # lowered, per package and for the bundled standard library;
-                                       # --no-via-tir is accepted and ignored for native;
+                                       # --no-via-tir is accepted and ignored for native (and refused for jvm);
                                        # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions
-lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers every function the typed IR covers from
-                                       # the typed IR (docs/70 phase 4b) and keeps the others on the AST path;
-                                       # since D1123 this is the default, and --via-tir only adds the report: how
-                                       # many functions were lowered that way, with each fallback and its reason.
-                                       # --no-via-tir (LYRIC_JVM_VIA_TIR=0) is the AST baseline.
+lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers every function from the typed IR
+                                       # (docs/70 phase 4b, D1125): it is the only lowering, so a function it
+                                       # does not lower fails the build (J0010) with its reason. --via-tir
+                                       # (LYRIC_JVM_TIR_REPORT=1) also prints how many functions were
+                                       # lowered, per package. --no-via-tir is an error with --target jvm
+                                       # (the AST baseline is for --target dotnet).
                                        # LYRIC_JVM_TIR_CENSUS_FILE=<path> writes that report to
                                        # <path>.<millis>-<nanos>.<tag> instead of stderr (with the per-function
                                        # trace), and scripts/ci/jvm-fallback-census.sh <path> aggregates
                                        # the files of every build a job ran (D1122);
-                                       # LYRIC_JVM_VIA_TIR_SKIP=<name|pkg.name|pkg.>,... keeps the named functions
-                                       # on the AST path to bisect a difference between the two
+                                       # LYRIC_JVM_VIA_TIR_SKIP=<name|pkg.name|pkg.>,... makes the lowering
+                                       # refuse the named functions, a test hook for J0010
 lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the functions the typed IR covers
                                        # (docs/70 phase 4c): scalars, strings, records, unions (including the
                                        # generic Option and Result and `?`), lists, impl members and more, each
@@ -1780,6 +1781,7 @@ Compile-time errors raised by the self-hosted JVM backend while it lowers a pack
 
 | Code | Meaning |
 |---|---|
+| `J0010` | A function or module value has no typed-IR lowering (D1125, D1438): the typed IR is the JVM backend's only lowering, so the build fails with one line per function naming it and the reason. File the construct named. |
 | `J013` | `impl <ExternInterface>`: the interface has several abstract overloads of the member's name and arity and the member's own descriptor matches none of them, so there is no slot to bridge to. Spell the parameter and return types of one overload exactly. |
 | `J014` | `impl <ExternInterface>`: a member has an `out` or `inout` parameter (array or scalar). A host method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result. |
 | `J015` | `impl <ExternInterface>`: a member takes or returns a `short[]`. Lyric has no `Short` element to read or build it with; declare the interface's own types and convert in an ordinary function. |

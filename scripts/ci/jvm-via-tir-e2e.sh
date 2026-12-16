@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
 # jvm-via-tir-e2e.sh - `lyric build --target jvm --via-tir` end to end
-# (docs/70 phase 4b, D930): the functions TIR covers are lowered from TIR, the
-# rest stay on the AST path, and the program prints what the AST path's does.
+# (docs/70 phase 4b, D930, D1438): the typed IR is the JVM's only lowering, so
+# every function of a fixture is lowered from TIR and a function it does not
+# lower is a build error (J0010).
 #
-# Builds each fixture of scripts/ci/jvm-via-tir/ twice (plain and --via-tir), runs
-# both under `java`, requires identical output and the output the program is
-# specified to print, and requires the via-TIR build's census to report every
-# function lowered from TIR (a fallback is a regression of the lowering, printed
-# with its reason).
+# Builds each fixture of scripts/ci/jvm-via-tir/ with --via-tir, runs it under
+# `java`, requires the output the program is specified to print, and requires
+# the build's census to report every function lowered from TIR.
 #
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/jvm-via-tir-e2e.sh
 # ---------------------------------------------------------------------------
@@ -16,7 +15,7 @@ set -euo pipefail
 
 # These scripts read the census a build prints on stderr, so a job that collects the census in files
 # (LYRIC_JVM_TIR_CENSUS_FILE, D1122) does not apply to them; every build below names its own path with a flag.
-unset LYRIC_JVM_TIR_CENSUS_FILE LYRIC_JVM_VIA_TIR LYRIC_JVM_VIA_TIR_TRACE
+unset LYRIC_JVM_TIR_CENSUS_FILE LYRIC_JVM_TIR_REPORT LYRIC_JVM_VIA_TIR_TRACE
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
@@ -29,12 +28,9 @@ trap 'rm -rf "$work"' EXIT
 check_fixture() {
   local name="$1" census="$2" expected="$3"
   local src="scripts/ci/jvm-via-tir/$name.l"
-  "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null
   "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
   cat "$work/$name.census.txt"
-  java -jar "$work/$name.ast.jar" > "$work/$name.ast.out"
   java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
-  diff -u "$work/$name.ast.out" "$work/$name.tir.out"
   grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
     echo "::error::$name: expected the census '$census functions lowered from TIR'"
     exit 1
@@ -43,61 +39,13 @@ check_fixture() {
     echo "::error::$name has a TIR fallback"
     exit 1
   fi
-  # The output the program is specified to print (not only equal to the AST path's).
+  # The output the program is specified to print.
   printf "$expected" | diff -u - "$work/$name.tir.out"
-  echo "$name: outputs identical and as specified"
-}
-
-# check_tir_only <name> <expected census line> <expected output (printf format)>
-# For a program only the TIR lowering can compile: the AST build fails, the via-TIR build lowers every function and prints what the program
-# is specified to print.
-check_tir_only() {
-  local name="$1" census="$2" expected="$3"
-  local src="scripts/ci/jvm-via-tir/$name.l"
-  if "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null 2>&1; then
-    echo "::error::$name: the AST build was expected to fail"
-    exit 1
-  fi
-  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
-  cat "$work/$name.census.txt"
-  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
-    echo "::error::$name: expected the census '$census functions lowered from TIR'"
-    exit 1
-  }
-  if grep -q '^  fallback:' "$work/$name.census.txt"; then
-    echo "::error::$name has a TIR fallback"
-    exit 1
-  fi
-  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
-  printf "$expected" | diff -u - "$work/$name.tir.out"
-  echo "$name: built from TIR only, output as specified"
-}
-
-# check_spec_only <name> <expected census line> <expected output (printf format)>
-# For a program whose AST build succeeds but is wrong (the AST monomorphiser does not specialise a generic call in an `exposed record`
-# method, so the program fails at run time with NoClassDefFoundError): the default (typed IR) build lowers every function and prints what
-# the program is specified to print.
-check_spec_only() {
-  local name="$1" census="$2" expected="$3"
-  local src="scripts/ci/jvm-via-tir/$name.l"
-  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
-  cat "$work/$name.census.txt"
-  grep -q "^jvm via-TIR: $census functions lowered from TIR" "$work/$name.census.txt" || {
-    echo "::error::$name: expected the census '$census functions lowered from TIR'"
-    exit 1
-  }
-  if grep -q '^  fallback:' "$work/$name.census.txt"; then
-    echo "::error::$name has a TIR fallback"
-    exit 1
-  fi
-  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
-  printf "$expected" | diff -u - "$work/$name.tir.out"
-  echo "$name: built from TIR, output as specified"
+  echo "$name: output as specified"
 }
 
 # check_tir_output <name> <expected census line> <expected output (printf format)>
-# For a program whose AST build runs but whose output is wrong or fails verification (a defect of the AST lowering that is being deleted): only the
-# via-TIR build is run, lowers every function, and prints what the program is specified to print.
+# For a program whose output is checked only against what it is specified to print: the via-TIR build is run, lowers every function, and prints it.
 check_tir_output() {
   local name="$1" census="$2" expected="$3"
   local src="scripts/ci/jvm-via-tir/$name.l"
@@ -116,29 +64,6 @@ check_tir_output() {
   echo "$name: built from TIR, output as specified"
 }
 
-# check_fallbacks <name> <expected output (printf format)> <fallback reason fragment>...
-# Like check_fixture for a program with functions that must stay on the AST path: the output is the AST path's and the
-# census names each fragment as the reason of a fallback.
-check_fallbacks() {
-  local name="$1" expected="$2"
-  shift 2
-  local src="scripts/ci/jvm-via-tir/$name.l"
-  "$lyric_bin" build --target jvm --no-via-tir "$src" -o "$work/$name.ast.jar" >/dev/null
-  "$lyric_bin" build --target jvm --via-tir "$src" -o "$work/$name.tir.jar" 2> "$work/$name.census.txt" >/dev/null
-  cat "$work/$name.census.txt"
-  java -jar "$work/$name.ast.jar" > "$work/$name.ast.out"
-  java -jar "$work/$name.tir.jar" > "$work/$name.tir.out"
-  diff -u "$work/$name.ast.out" "$work/$name.tir.out"
-  local frag
-  for frag in "$@"; do
-    grep -q "^  fallback: .*$frag" "$work/$name.census.txt" || {
-      echo "::error::$name: expected a fallback for '$frag'"
-      exit 1
-    }
-  done
-  printf "$expected" | diff -u - "$work/$name.tir.out"
-  echo "$name: outputs identical, as specified, and the fallbacks are the expected ones"
-}
 
 # Scalar functions (docs/70 phase 4b, D932): arithmetic, comparisons, `if`, `match`, loops, calls.
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\n'
@@ -161,7 +86,7 @@ check_fixture numeric "10 of 10" '105\nhi ann\ntrue\nfalse\n1333333333\n3\n18446
 # `async func` and `await` as the synchronous methods the JVM has (D942).
 check_fixture asyncs "6 of 6" '42\nhello ann!\n48\n'
 # An async function bound to a local and awaited through it, with parameters, a `Unit` result, an implicit await and a generic instance (D1410, #10034).
-check_tir_only async_func_values "8 of 8" '8\n12\n7\na\nunit value\n'
+check_tir_output async_func_values "8 of 8" '8\n12\n7\na\nunit value\n'
 # Enums (D944).
 check_fixture enums "5 of 5" '10\n20\n10\ntrue\nfalse\nfalse\ntrue\n'
 # Record-body methods (D945): instance methods with `this` in slot 0, calls through `invokevirtual`, a method that mutates a `var` field.
@@ -215,7 +140,7 @@ grep -q '^  wires lowered from TIR: 1' "$work/wires.census.txt" || {
 }
 # Binding initialisers lowered from TIR (D1444): a forward read of a later binding, an unannotated `val`, a `bind`, a lambda that reads a
 # binding, a `match` in an initialiser.
-check_spec_only wires2 "3 of 3" 'hello ann x1 hey! none\nhello bob x5 hey! some\n'
+check_fixture wires2 "3 of 3" 'hello ann x1 hey! none\nhello bob x5 hey! some\n'
 grep -q '^  wires lowered from TIR: 1' "$work/wires2.census.txt" || {
   echo "::error::wires2: the wire's binding initialisers were not lowered from TIR"
   exit 1
@@ -235,11 +160,11 @@ if grep -q "no TIR body" "$work/astonly.census.txt"; then
   echo "::error::astonly: the checker's synthesised helpers are counted as 'no TIR body'"
   exit 1
 fi
-# `LYRIC_JVM_VIA_TIR_TRACE=1` names each fallback function: a function named in `LYRIC_JVM_VIA_TIR_SKIP` stays on the AST path.
-# The default would reject the skipped function (D1308), so the build that names it opts out.
-LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null
+# `LYRIC_JVM_VIA_TIR_TRACE=1` names each function with no typed-IR lowering: a function named in `LYRIC_JVM_VIA_TIR_SKIP` is refused as if it had none.
+# The build fails (J0010), so the trace is read from stderr whatever its status.
+LYRIC_JVM_VIA_TIR_SKIP=useIface LYRIC_JVM_VIA_TIR_TRACE=1 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/unitgeneric.trace.jar" 2> "$work/unitgeneric.trace.txt" >/dev/null || true
 grep -q '^    fallback fn useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP' "$work/unitgeneric.trace.txt" || {
-  echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the fallback function"
+  echo "::error::unitgeneric: LYRIC_JVM_VIA_TIR_TRACE=1 did not name the function with no typed-IR lowering"
   exit 1
 }
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
@@ -427,22 +352,15 @@ check_fixture valuegeneric "7 of 7" '24\n50\n66\n5\n7\n6\n1\n'
 # A call on the concrete type of an `impl` member whose defaults differ from its interface's, across packages (D1040): the
 # impl member's default (3), not the interface method's (2); a call through the interface still takes the interface's.
 idf=scripts/ci/jvm-via-tir/impldefaults/lyric.toml
-"$lyric_bin" build --manifest "$idf" --target jvm --no-via-tir -o "$work/id_ast.jar" >/dev/null
 "$lyric_bin" build --manifest "$idf" --target jvm --via-tir -o "$work/id_tir.jar" >/dev/null
-java -jar "$work/id_ast.jar" > "$work/id_ast.out" 2>/dev/null
 java -jar "$work/id_tir.jar" > "$work/id_tir.out" 2>/dev/null
-diff -u "$work/id_ast.out" "$work/id_tir.out"
 printf '12\n8\n' | diff -u - "$work/id_tir.out"
 # A generic of a third package is instantiated at types of two packages, and a function of another package is used as a value (D1257):
-# the AST copies are matched to their instances and `A.update` is a function reference. Outputs are identical to the AST path's and
-# every function is lowered from TIR.
+# the AST copies are matched to their instances and `A.update` is a function reference. Every function is lowered from TIR.
 ssf=scripts/ci/jvm-via-tir/crosspkgvalue/lyric.toml
-"$lyric_bin" build --manifest "$ssf" --target jvm --no-via-tir -o "$work/ss_ast.jar" >/dev/null
 "$lyric_bin" build --manifest "$ssf" --target jvm --via-tir -o "$work/ss_tir.jar" 2> "$work/ss_census.txt" >/dev/null
 cat "$work/ss_census.txt"
-java -jar "$work/ss_ast.jar" > "$work/ss_ast.out" 2>/dev/null
 java -jar "$work/ss_tir.jar" > "$work/ss_tir.out" 2>/dev/null
-diff -u "$work/ss_ast.out" "$work/ss_tir.out"
 printf '3\nx!!\n' | diff -u - "$work/ss_tir.out"
 if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
   echo "::error::crosspkgvalue has a TIR fallback"
@@ -450,28 +368,22 @@ if grep -q '^  bundled fallback:\|^  fallback:' "$work/ss_census.txt"; then
 fi
 # A generic interface and a value-generic opaque type of another package (docs/70 phase 5b part 4, #9933, #9934): a parameter, argument and
 # call through `Holder[Int]` (a default method included) and a field read of `Win[2]` in the consumer's instance of `Win.sum` are lowered from
-# TIR, with the classes and descriptors the declaring package emits.  Outputs are identical to the AST path's and every function is lowered.
+# TIR, with the classes and descriptors the declaring package emits.  Every function is lowered.
 rgf=scripts/ci/jvm-via-tir/restoredgeneric/lyric.toml
-"$lyric_bin" build --manifest "$rgf" --target jvm --no-via-tir -o "$work/rg_ast.jar" >/dev/null
 "$lyric_bin" build --manifest "$rgf" --target jvm --via-tir -o "$work/rg_tir.jar" 2> "$work/rg_census.txt" >/dev/null
 cat "$work/rg_census.txt"
-java -jar "$work/rg_ast.jar" > "$work/rg_ast.out" 2>/dev/null
 java -jar "$work/rg_tir.jar" > "$work/rg_tir.out" 2>/dev/null
-diff -u "$work/rg_ast.out" "$work/rg_tir.out"
 printf '3\n4\n9\nz\n9\n' | diff -u - "$work/rg_tir.out"
 if grep -q '^  bundled fallback:\|^  fallback:' "$work/rg_census.txt"; then
   echo "::error::restoredgeneric has a TIR fallback"
   exit 1
 fi
 # Arithmetic on a range-typed operand is of the underlying type and is checked where it is assigned, so the fourth increment of a
-# variable in `0 ..= 3` panics on both lowerings with the same message (D1281); a sum bound to an unrefined `val` and a negation are
+# variable in `0 ..= 3` panics (D1281); a sum bound to an unrefined `val` and a negation are
 # not checked.
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.ast.jar" >/dev/null
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangearith.l -o "$work/ra.tir.jar" 2> "$work/ra.census.txt" >/dev/null
 cat "$work/ra.census.txt"
-java -jar "$work/ra.ast.jar" > "$work/ra.ast.out" 2> "$work/ra.ast.err" && { echo "::error::rangearith (AST) did not panic"; exit 1; }
 java -jar "$work/ra.tir.jar" > "$work/ra.tir.out" 2> "$work/ra.tir.err" && { echo "::error::rangearith (TIR) did not panic"; exit 1; }
-diff -u "$work/ra.ast.out" "$work/ra.tir.out"
 printf '3\n11\n-2\n' | diff -u - "$work/ra.tir.out"
 grep -q 'RangeViolated' "$work/ra.tir.err" || { echo "::error::rangearith: the panic is not RangeViolated"; cat "$work/ra.tir.err"; exit 1; }
 grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/ra.census.txt" || { echo "::error::rangearith: expected every function lowered from TIR"; exit 1; }
@@ -483,12 +395,9 @@ fi
 # by each argument's whole package path, so each type has its own copy and the AST lowering no longer rejects (J009) or
 # miscompiles (ClassCastException) the program. Outputs are identical on both lowerings and every function is lowered from TIR.
 snf=scripts/ci/jvm-via-tir/samename/lyric.toml
-"$lyric_bin" build --manifest "$snf" --target jvm --no-via-tir -o "$work/sn_ast.jar" >/dev/null
 "$lyric_bin" build --manifest "$snf" --target jvm --via-tir -o "$work/sn_tir.jar" 2> "$work/sn_census.txt" >/dev/null
 cat "$work/sn_census.txt"
-java -jar "$work/sn_ast.jar" > "$work/sn_ast.out" 2>/dev/null
 java -jar "$work/sn_tir.jar" > "$work/sn_tir.out" 2>/dev/null
-diff -u "$work/sn_ast.out" "$work/sn_tir.out"
 printf '1\nx\n3\nx!!\n' | diff -u - "$work/sn_tir.out"
 if grep -q '^  bundled fallback:\|^  fallback:' "$work/sn_census.txt"; then
   echo "::error::samename has a TIR fallback"
@@ -505,9 +414,9 @@ check_fixture thunks "5 of 5" 'x!\n6\n'
 check_fixture convs "8 of 8" 'hello 3\nhello 4\nerr bad\nnot called\n'
 # An instance of a generic function at an array type is found under the AST lowering's `ArrV2_Int` spelling (D1150).
 check_fixture arrayinst "3 of 3" '1\n'
-# A function without `pub` is `public static` and `ACC_SYNTHETIC`, a `pub` one and `main` are not, on both lowerings (D1222).
+# A function without `pub` is `public static` and `ACC_SYNTHETIC`, a `pub` one and `main` are not (D1222).
 check_fixture hidden "3 of 3" '2\n'
-for kind in ast tir; do
+for kind in tir; do
   javap -p -v -cp "$work/hidden.$kind.jar" Fixtures.HiddenViaTir > "$work/hidden.$kind.javap"
   grep -A2 ' helper(int);' "$work/hidden.$kind.javap" | grep -q 'ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC' || {
     echo "::error::hidden ($kind): the private helper is not public static synthetic"; grep -A2 ' helper(int);' "$work/hidden.$kind.javap"; exit 1
@@ -529,77 +438,65 @@ check_fixture externobject "2 of 2" '[]\n'
 check_fixture recordcopyarray "3 of 3" 'zb|ay|22|1\n'
 # `String + <scalar>` renders the operand as `toString` renders it (D1195).
 check_fixture strconcat "8 of 8" 'n=-42\nl=9000000000\nb=true\ny=200\nu=3000000000 v=18446744073709551615\nd=1500\na1b2c\n'
-# Integer overflow panics (D163): the last line overflows uncaught, with the AST path's message.
+# Integer overflow panics (D163): the last line overflows uncaught.
 overflow_expected='3\noverflow\n12\noverflow\n-2\noverflow\n1000000000000\noverflow\n-5\noverflow\n3\noverflow\n3\noverflow\n4294836225\noverflow\n42\n'
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.ast.jar" >/dev/null
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/overflow.l -o "$work/o.tir.jar" 2> "$work/o.census.txt" >/dev/null
 cat "$work/o.census.txt"
 grep -q '^jvm via-TIR: 10 of 10 functions lowered from TIR' "$work/o.census.txt" || {
   echo "::error::expected every function of overflow.l to be lowered from TIR"
   exit 1
 }
-java -jar "$work/o.ast.jar" > "$work/o.ast.out" 2> "$work/o.ast.err" || true
 java -jar "$work/o.tir.jar" > "$work/o.tir.out" 2> "$work/o.tir.err" || true
-diff -u "$work/o.ast.out" "$work/o.tir.out"
 printf "$overflow_expected" | diff -u - "$work/o.tir.out"
-ast_msg="$(grep -m1 -E 'Exception|Error' "$work/o.ast.err" | grep -v 'Picked up' || true)"
 tir_msg="$(grep -m1 -E 'Exception|Error' "$work/o.tir.err" | grep -v 'Picked up' || true)"
-[ -n "$ast_msg" ] && [ "$ast_msg" = "$tir_msg" ] || { echo "::error::the uncaught overflow differs: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
-echo "overflow: outputs identical and the final overflow panics alike"
-# Contract clauses (D939): the same fixture with a violated precondition panics with the AST path's message.
+want_msg='Exception in thread "main" java.lang.RuntimeException: arithmetic overflow: Int addition'
+[ "$tir_msg" = "$want_msg" ] || { echo "::error::the uncaught overflow is '$tir_msg', expected '$want_msg'"; exit 1; }
+echo "overflow: output as specified and the final overflow panics"
+# Contract clauses (D939): the fixture with a violated precondition panics with the clause's message.
 contracts_expected='5\n10\n0\n4\n'
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/contracts.l -o "$work/c.ast.jar" >/dev/null
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/contracts.l -o "$work/c.tir.jar" 2> "$work/c.census.txt" >/dev/null
 cat "$work/c.census.txt"
 grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/c.census.txt" || {
   echo "::error::expected every function of contracts.l to be lowered from TIR"
   exit 1
 }
-java -jar "$work/c.ast.jar" > "$work/c.ast.out" 2> "$work/c.ast.err" || true
 java -jar "$work/c.tir.jar" > "$work/c.tir.out" 2> "$work/c.tir.err" || true
-diff -u "$work/c.ast.out" "$work/c.tir.out"
 printf "$contracts_expected" | diff -u - "$work/c.tir.out"
-# The violated clause (half(-4)): both builds panic with the same message.
-ast_msg="$(grep -m1 -E 'Exception|Error' "$work/c.ast.err" | grep -v 'Picked up' || true)"
+# The violated clause (half(-4)) panics with the clause's message.
 tir_msg="$(grep -m1 -E 'Exception|Error' "$work/c.tir.err" | grep -v 'Picked up' || true)"
-[ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated precondition"; exit 1; }
-[ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
-echo "contracts: outputs identical and the violation panics alike"
+want_msg='Exception in thread "main" java.lang.RuntimeException: PreconditionViolated: ContractsViaTirJvm.half requires n >= 0'
+[ "$tir_msg" = "$want_msg" ] || { echo "::error::the violated precondition panics with '$tir_msg', expected '$want_msg'"; exit 1; }
+echo "contracts: output as specified and the violation panics"
 # The clauses an `impl` member inherits from an interface of its own file (D1032, D1159): the member lowers from TIR
-# and asserts them; a violated inherited `ensures:` panics with the AST path's message.
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/ifacecontracts.l -o "$work/i.ast.jar" >/dev/null
+# and asserts them; a violated inherited `ensures:` panics with the clause's message.
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/ifacecontracts.l -o "$work/i.tir.jar" 2> "$work/i.census.txt" >/dev/null
 cat "$work/i.census.txt"
 grep -qE '^jvm via-TIR: ([0-9]+) of \1 functions lowered from TIR' "$work/i.census.txt" || {
   echo "::error::expected every function of ifacecontracts.l to be lowered from TIR"
   exit 1
 }
-java -jar "$work/i.ast.jar" > "$work/i.ast.out" 2> "$work/i.ast.err" || true
 java -jar "$work/i.tir.jar" > "$work/i.tir.out" 2> "$work/i.tir.err" || true
-diff -u "$work/i.ast.out" "$work/i.tir.out"
 printf '5\n3\n' | diff -u - "$work/i.tir.out"
-ast_msg="$(grep -m1 -E 'Exception|Error' "$work/i.ast.err" | grep -v 'Picked up' || true)"
 tir_msg="$(grep -m1 -E 'Exception|Error' "$work/i.tir.err" | grep -v 'Picked up' || true)"
-[ -n "$ast_msg" ] || { echo "::error::the AST build did not panic on the violated inherited clause"; exit 1; }
-[ "$ast_msg" = "$tir_msg" ] || { echo "::error::panic messages differ: AST '$ast_msg' vs TIR '$tir_msg'"; exit 1; }
-echo "ifacecontracts: outputs identical and the inherited violation panics alike"
-# A derived result outside a distinct type's range panics through `from`, with the AST path's message (D1255).
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/distinctoverflow.l -o "$work/do.ast.jar" >/dev/null
+want_msg='Exception in thread "main" java.lang.RuntimeException: PostconditionViolated: IfaceContractsViaTirJvm.Plain.half ensures result <= x'
+[ "$tir_msg" = "$want_msg" ] || { echo "::error::the violated inherited clause panics with '$tir_msg', expected '$want_msg'"; exit 1; }
+echo "ifacecontracts: output as specified and the inherited violation panics"
+# A derived result outside a distinct type's range panics through `from` (D1255).
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/distinctoverflow.l -o "$work/do.tir.jar" 2> "$work/do.census.txt" >/dev/null
 grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/do.census.txt" || {
   echo "::error::expected every function of distinctoverflow.l to be lowered from TIR"
   cat "$work/do.census.txt"
   exit 1
 }
-java -jar "$work/do.ast.jar" > "$work/do.ast.out" 2> "$work/do.ast.err" || true
 java -jar "$work/do.tir.jar" > "$work/do.tir.out" 2> "$work/do.tir.err" || true
 printf '700\n' | diff -u - "$work/do.tir.out"
-diff -u "$work/do.ast.out" "$work/do.tir.out"
-do_ast="$(grep -m1 -E 'Exception|Error' "$work/do.ast.err" | grep -v 'Picked up' || true)"
 do_tir="$(grep -m1 -E 'Exception|Error' "$work/do.tir.err" | grep -v 'Picked up' || true)"
-[ -n "$do_ast" ] && [ "$do_ast" = "$do_tir" ] || { echo "::error::the distinct overflow differs: AST '$do_ast' vs TIR '$do_tir'"; exit 1; }
-echo "distinctoverflow: the range violation panics alike"
+do_want='Exception in thread "main" java.lang.RuntimeException: Cents.from: value out of range [0, 1000]'
+[ "$do_tir" = "$do_want" ] || { echo "::error::the distinct overflow panics with '$do_tir', expected '$do_want'"; exit 1; }
+echo "distinctoverflow: the range violation panics"
 
+# The inferred result of a lambda over a range-typed parameter is not range-checked (D1285): `f(two())` yields 4, outside the range.
+check_fixture lamrange "2 of 2" 'true\n'
 # A `UInt` range with bounds above 2^31 compares unsigned (D1265).  The AST path's signed check is wrong for it (#9786), so only the TIR path runs.
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unsignedhigh.l -o "$work/uh.tir.jar" 2> "$work/uh.census.txt" >/dev/null
 grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/uh.census.txt" || {
@@ -646,22 +543,14 @@ grep -q '^jvm via-TIR: 4 of 4 functions lowered from TIR' "$work/nsa.census.txt"
 # Inline range types over `Double` and `Float`: the bounds are floating on the typed IR (D1327), so the checks lower from TIR on a parameter, a
 # binding and a compound assignment.
 check_fixture doublerange "6 of 6" '0.25\n0.5\n50\n-1.5\n1.25\n0.999\n1\n'
-# A NaN lies in no range: it panics `RangeViolated` on both lowerings, naming the same range.
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.ast.jar" >/dev/null
+# A NaN lies in no range: it panics `RangeViolated`, naming the range.
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/doublerangepanic.l -o "$work/dp.tir.jar" 2> "$work/dp.census.txt" >/dev/null
 cat "$work/dp.census.txt"
-java -jar "$work/dp.ast.jar" > "$work/dp.ast.out" 2> "$work/dp.ast.err" && { echo "::error::doublerangepanic (AST) did not panic"; exit 1; }
 java -jar "$work/dp.tir.jar" > "$work/dp.tir.out" 2> "$work/dp.tir.err" && { echo "::error::doublerangepanic (TIR) did not panic"; exit 1; }
-diff -u "$work/dp.ast.out" "$work/dp.tir.out"
 printf '0.75\n' | diff -u - "$work/dp.tir.out"
 grep -q 'RangeViolated: .* must be in Double range 0.0 ..= 1.0' "$work/dp.tir.err" || {
   echo "::error::doublerangepanic: the TIR panic is not RangeViolated for Double range 0.0 ..= 1.0"
   cat "$work/dp.tir.err"
-  exit 1
-}
-grep -q 'RangeViolated: .* must be in Double range 0.0 ..= 1.0' "$work/dp.ast.err" || {
-  echo "::error::doublerangepanic: the AST panic is not RangeViolated for Double range 0.0 ..= 1.0"
-  cat "$work/dp.ast.err"
   exit 1
 }
 grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/dp.census.txt" || {
@@ -673,42 +562,31 @@ check_fixture implgenericmember "3 of 3" '8\nz\n3a\n'
 # Zero-filled arrays of an enum, of a record with an enum field and of `ref record`s: written out as nodes under the JVM policy (D1362).
 check_fixture arrayzeros "1 of 1" 'true\ntrue\n0\n5\n0\n'
 # The `Float` form: a NaN lies in no range either (D1327).
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.ast.jar" >/dev/null
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/floatrangepanic.l -o "$work/fp.tir.jar" 2> "$work/fp.census.txt" >/dev/null
 cat "$work/fp.census.txt"
-java -jar "$work/fp.ast.jar" > "$work/fp.ast.out" 2> "$work/fp.ast.err" && { echo "::error::floatrangepanic (AST) did not panic"; exit 1; }
 java -jar "$work/fp.tir.jar" > "$work/fp.tir.out" 2> "$work/fp.tir.err" && { echo "::error::floatrangepanic (TIR) did not panic"; exit 1; }
-diff -u "$work/fp.ast.out" "$work/fp.tir.out"
 printf '0.75\n' | diff -u - "$work/fp.tir.out"
-for side in ast tir; do
-  grep -q 'RangeViolated: .* must be in Float range 0.0 ..= 1.0' "$work/fp.$side.err" || {
-    echo "::error::floatrangepanic: the $side panic is not RangeViolated for Float range 0.0 ..= 1.0"
-    cat "$work/fp.$side.err"
-    exit 1
-  }
-done
+grep -q 'RangeViolated: .* must be in Float range 0.0 ..= 1.0' "$work/fp.tir.err" || {
+  echo "::error::floatrangepanic: the panic is not RangeViolated for Float range 0.0 ..= 1.0"
+  cat "$work/fp.tir.err"
+  exit 1
+}
 grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/fp.census.txt" || {
   echo "::error::expected every function of floatrangepanic.l to be lowered from TIR"
   exit 1
 }
-# A compound assignment that leaves the range panics `RangeViolated` on both paths; the TIR path names the subject `value` where the AST path
-# names the variable, so the messages are compared up to the subject.
-"$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.ast.jar" >/dev/null
+# A compound assignment that leaves the range panics `RangeViolated`; the subject is `value`, so the message is compared up to the subject.
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.tir.jar" 2> "$work/rp.census.txt" >/dev/null
 grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/rp.census.txt" || {
   echo "::error::expected every function of rangeopspanic.l to be lowered from TIR"
   cat "$work/rp.census.txt"
   exit 1
 }
-java -jar "$work/rp.ast.jar" > "$work/rp.ast.out" 2> "$work/rp.ast.err" || true
 java -jar "$work/rp.tir.jar" > "$work/rp.tir.out" 2> "$work/rp.tir.err" || true
 printf '2\n' | diff -u - "$work/rp.tir.out"
-diff -u "$work/rp.ast.out" "$work/rp.tir.out"
-rp_ast="$(grep -m1 -E 'Exception|Error' "$work/rp.ast.err" | grep -v 'Picked up' | sed -E 's/RangeViolated: [A-Za-z0-9_.]+( [A-Za-z0-9_]+)? must/RangeViolated: SUBJECT must/' || true)"
 rp_tir="$(grep -m1 -E 'Exception|Error' "$work/rp.tir.err" | grep -v 'Picked up' | sed -E 's/RangeViolated: [A-Za-z0-9_.]+( [A-Za-z0-9_]+)? must/RangeViolated: SUBJECT must/' || true)"
 case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *) echo "::error::the range panic is not RangeViolated: TIR '$rp_tir'"; exit 1;; esac
-[ "$rp_ast" = "$rp_tir" ] || { echo "::error::the range panics differ: AST '$rp_ast' vs TIR '$rp_tir'"; exit 1; }
-echo "rangeopspanic: the range violation panics alike"
+echo "rangeopspanic: the range violation panics"
 
 # An array element with a `Long` index passed `inout`, and `==` on slices (D1323).
 check_fixture longindexslice "5 of 5" 'index=11\nsame=true\nother=true\n'
@@ -719,12 +597,9 @@ check_fixture captureinout "3 of 3" 'run=15\n'
 # A member of a generic record of another package called at two instantiations in one function (#9952, D1351): the member's declared
 # signature is recorded from its declaration, not from the first call, so the second call verifies and lowers from TIR.
 tif=scripts/ci/jvm-via-tir/twoinst/lyric.toml
-"$lyric_bin" build --manifest "$tif" --target jvm --no-via-tir -o "$work/ti_ast.jar" >/dev/null
 "$lyric_bin" build --manifest "$tif" --target jvm --via-tir -o "$work/ti_tir.jar" 2> "$work/ti_census.txt" >/dev/null
 cat "$work/ti_census.txt"
-java -jar "$work/ti_ast.jar" > "$work/ti_ast.out" 2>/dev/null
 java -jar "$work/ti_tir.jar" > "$work/ti_tir.out" 2>/dev/null
-diff -u "$work/ti_ast.out" "$work/ti_tir.out"
 printf '3\nq\n' | diff -u - "$work/ti_tir.out"
 if grep -q '^  bundled fallback:\|^  fallback:' "$work/ti_census.txt"; then
   echo "::error::twoinst has a TIR fallback"
@@ -774,29 +649,39 @@ check_fixture protectedbarrier "5 of 5" '4\n9\n1\n'
 # The members of `impl Iface for P` where `P` is a protected type (D1408): the builder gives them the type's invariants, the lowering the lock and the wake-up.
 check_fixture protectedimpl "7 of 7" '2\n2\nbug\n2\nbug\n5\n5\n2\n'
 check_fixture externimplgeneric "4 of 4" 'ran\nran\n2\n'
-check_spec_only exposedmethods "5 of 5" '7\npt\n'
+check_tir_output exposedmethods "5 of 5" '7\npt\n'
 check_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # The default methods of an interface, generic or not (D1419, D1421): instance methods of the JVM interface, lowered from the typed IR; an impl inherits or overrides one.
 check_fixture ifacedefault "15 of 15" 'sq:16/48\ncustom rect/30\nsq:4\n1,2\n'
-# Strict mode (D1124, the default since D1308): a function that stays on the AST path is a build error, apart from the tolerated families.  a function named in
-# `LYRIC_JVM_VIA_TIR_SKIP` stays on it, so strict mode refuses `unitgeneric` then; `charops` lowers every function and builds.
+# The typed IR is the only lowering (D1125, D1438): a function it does not lower is a build error, J0010.  A function named in
+# `LYRIC_JVM_VIA_TIR_SKIP` (a test hook) is one the lowering refuses, so `unitgeneric` does not build then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then
-  echo "::error::strict mode built a program with a function on the AST path"
+  echo "::error::a program with a function the typed IR does not lower was built"
   exit 1
 fi
-grep -q "error\[J0010\]: a function stayed on the AST path under LYRIC_JVM_TIR_STRICT" "$work/strict.bad.log" || {
-  echo "::error::strict mode did not report J0010"
+grep -q "error\[J0010\]: no typed-IR lowering: .*useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP" "$work/strict.bad.log" || {
+  echo "::error::a function with no typed-IR lowering was not reported as J0010"
   cat "$work/strict.bad.log"
   exit 1
 }
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/strict.ok.jar" > /dev/null 2>&1 || {
-  echo "::error::strict mode refused a program every function of which lowers from TIR"
+  echo "::error::a program every function of which lowers from TIR was refused"
   exit 1
 }
-# Strict mode is the default (D1308); `LYRIC_JVM_TIR_STRICT=0` opts out and the function stays on the AST path.
-LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.off.jar" > /dev/null 2>&1 || {
-  echo "::error::LYRIC_JVM_TIR_STRICT=0 did not opt out of strict mode"
+# `LYRIC_JVM_TIR_STRICT=0` and `LYRIC_JVM_VIA_TIR=0` no longer opt out of anything.
+if LYRIC_JVM_TIR_STRICT=0 LYRIC_JVM_VIA_TIR=0 LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.off.jar" > /dev/null 2>&1; then
+  echo "::error::LYRIC_JVM_TIR_STRICT=0 or LYRIC_JVM_VIA_TIR=0 still lets a function stay unlowered"
+  exit 1
+fi
+# `--no-via-tir` is the .NET backend's flag: with `--target jvm` it is an error that names the flag, not ignored.
+if "$lyric_bin" build --target jvm --no-via-tir scripts/ci/jvm-via-tir/charops.l -o "$work/novia.jar" > "$work/novia.log" 2>&1; then
+  echo "::error::--no-via-tir was accepted with --target jvm"
+  exit 1
+fi
+grep -q -- "--no-via-tir does not apply to --target jvm" "$work/novia.log" || {
+  echo "::error::--no-via-tir with --target jvm was refused without naming the flag"
+  cat "$work/novia.log"
   exit 1
 }
-echo "strict mode: the default, refuses a fallback (J0010), accepts a fully lowered program, LYRIC_JVM_TIR_STRICT=0 opts out"
+echo "typed-IR only: a function with no lowering is J0010, the old switches opt out of nothing, --no-via-tir is refused for the JVM"
 echo "jvm via-TIR e2e: ok"

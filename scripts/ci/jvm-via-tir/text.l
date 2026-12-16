@@ -1,5 +1,5 @@
 //! text.l - string interpolation, matching a String against literals and `toString` of the scalars lowered
-//! from TIR on the JVM (docs/70 phase 4b, D933); `jvm-via-tir-e2e.sh` runs it both ways.
+//! from TIR on the JVM (docs/70 phase 4b, D933); `jvm-via-tir-e2e.sh` runs it.
 package TextViaTirJvm
 
 import Std.Core

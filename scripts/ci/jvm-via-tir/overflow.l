@@ -1,6 +1,6 @@
 //! overflow.l - integer overflow panics (D163) lowered from TIR on the JVM (docs/70 phase 4b, D941): `+`, `-`, `*` and
 //! unary `-` on `Int`, `Long`, `UInt` and `ULong` panic in a user package, with the AST path's message.
-//! `jvm-via-tir-e2e.sh` runs it both ways.
+//! `jvm-via-tir-e2e.sh` runs it.
 package OverflowViaTirJvm
 
 import Std.Core

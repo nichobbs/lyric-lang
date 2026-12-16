@@ -1,7 +1,7 @@
 //! rangebinary.l - an operator on an operand of an inline range type lowers from TIR (docs/70 phase 3c part 14, D1281): the type checker gives
 //! `c + 1` the range type of `c`, and the typed IR builder gives an arithmetic result the underlying type, so the range check sits where it is
 //! assigned to a range-typed `var` (`c = c + 1`), as on the AST path.  Until D1281 the function stayed on the AST path (D1267).
-//! `jvm-via-tir-e2e.sh` runs it both ways.
+//! `jvm-via-tir-e2e.sh` runs it.
 package Fixtures.RangeBinaryViaTir
 
 import Std.Core

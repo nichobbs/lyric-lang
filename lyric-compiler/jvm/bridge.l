@@ -275,215 +275,9 @@ pub func compileToJar(
   stdlibSources: in List[String],
   packageVersion: in String,
 ): Bool {
-  // Parse + `@cfg` erasure with an empty active set (plus the `target.jvm`
-  // pseudo-feature, D-N-013) — the same semantics a manifest build with no
-  // `--features` applies via `compileProjectToJarBundledWithFeatures`
-  // (docs/59 §5.4; the declared set stays empty so the F0013 typo guard is
-  // off, matching a manifest with no `[features]` table).
-  val noFeatures: List[String] = newList()
-  val jvmDefines = BD.decodeDefines(newList())
-  val noLegacyFiles: List[String] = newList()
-  val cfgFile = match pipeParseAndErase(source, "jvm", noFeatures, noFeatures, jvmDefines, "", noLegacyFiles) {
-    case Some(f) -> f
-    case None -> return false
-  }
-
-  // Reject func main(): Long/Double before codegen: the JVM main wrapper emits
-  // a single-slot POP to discard the return value, which would corrupt the operand
-  // stack for 2-slot types (VerifyError at class load).  Surface the error here
-  // as a clean compiler diagnostic rather than a panic inside codegenPackage.
-  match mainReturns2SlotType(cfgFile) {
-    case Some(ty) -> {
-      Console.error("error[J001]: `func main(): " + ty + "` is not supported on the JVM target")
-      Console.error("  hint: use `func main(): Int` (exit code) or `func main(): Unit`")
-      return false
-    }
-    case None -> ()
-  }
-
-  // ── Middle-end (Band 1 + Band 6 of docs/41 §9) ─────────────────────────
-  // Run the self-hosted type checker with stdlib imports, mode checker, and
-  // contract elaborator before codegen.
-  //
-  // Band 6: collect each stdlib source's type declarations (functions are
-  // skipped — many share a name, e.g. toString), grouped by declaring package
-  // so same-named cross-package types (Std.Regex/Std.RegexSafe RegexError)
-  // resolve against their own package rather than colliding.
-  val importedPkgs: List[ImportedPackage] = newList()
-  // Parsed stdlib source files, retained so `collectStdlibGenericFuncsJvm`
-  // can feed the stdlib's pure-Lyric generic `pub func`s to the
-  // monomorphizer (M-5 cross-package specialisation; parity with the
-  // MSIL bridge's `collectStdlibGenericFuncs`).
-  val stdlibFiles: List[SourceFile] = newList()
-  var si = 0
-  while si < stdlibSources.count {
-    val stdPr = parse(stdlibSources[si])
-    // Invariant construction checkers (#7222): the compiled stdlib carries
-    // them, so code built against these sources must see them as well.
-    val stdPrInv = synthesizeInvariantCheckers(stdPr.file)
-    // Surface stdlib parse diagnostics — advisory, not fatal (#914).
-    // See the matching block in `lyric-compiler/msil/bridge.l` for the
-    // rationale: self-hosted `Lyric.Parser` has known gaps vs. the
-    // stdlib source files, so promoting these to fatal would break
-    // every user build until the parser reaches stdlib parity.
-    DiagUtil.diagReport(stdPr.diagnostics)
-    val pkgItems: List[Item] = newList()
-    var ii = 0
-    while ii < stdPrInv.items.count {
-      val it = stdPrInv.items[ii]
-      if pipeIsCrossPackageItemProject(it) {
-        pkgItems.add(it)
-      }
-      ii = ii + 1
-    }
-    importedPkgs.add(
-      ImportedPackage(
-        name = dottedPath(stdPrInv.packageDecl.path),
-        stdlib = true,
-        items = pkgItems,
-        imports = collectImportNames(stdPrInv.imports),
-        wholeImports = collectWholeImportNames(stdPrInv.imports),
-        importDecls = stdPrInv.imports,
-        reexports = collectReexportNames(stdPrInv.imports)
-      )
-    )
-    stdlibFiles.add(stdPrInv)
-    si = si + 1
-  }
-
-  // Pre-typecheck rewrite chain (`Lyric.Pipeline` owns the order): docs/58
-  // wire-template expansion, alias rewrite, `@stubbable` synthesis, then
-  // `injectWeaveImports` (JVM-only: ensures `import Std.Time` is present
-  // before any import-driven resolution when an aspect references
-  // `call.elapsed`, #1298 — the weave itself runs inside `pipeMiddleEnd`).
-  val weWires: Map[String, WireExpand.CollectedWireTemplate] = newMap()
-  val weConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
-  WireExpand.collectWireTemplates(cfgFile.items, dottedPath(cfgFile.packageDecl.path), weWires, weConfigs)
-  val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
-  PluginExpand.collectPluginPackage(cfgFile, plugins)
-  val file0 = resolveTypeAliases(
-    match pipeExpandAndRewriteFor("jvm", cfgFile, weWires, weConfigs, plugins, "", noLegacyFiles) {
-      case Some(f) -> f
-      case None -> return false
-    }
-  )
-
-  // Middle end.  Type-check errors on the user's own file gate fatally,
-  // matching the MSIL bridge — a build that prints error[T00xx] and still
-  // reports "built" ships a miscompiled program (#5609 item 1).  Mode
-  // check, `?`-propagation, mono, and weave gate as before.  Mono is fed
-  // the stdlib's pure-Lyric generic `pub func`s plus the imported
-  // interface / record decls (#3813), and the non-generic stdlib `pub
-  // func`s for inference only (parity with the MSIL bridge's
-  // `stdlibNonGenFuncs`, #5196/#5970 follow-up — see
-  // `collectStdlibNonGenericFuncsJvm`'s doc comment). This legacy path
-  // derives without imported items (`deriveImports` empty), matching its
-  // historical `deriveFile` call.
-  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(stdlibFiles)
-  val stdlibNonGenFuncs = collectStdlibNonGenericFuncsJvm(stdlibFiles)
-  val allMonoFuncs: List[FunctionDecl] = newList()
-  var amgi = 0
-  while amgi < stdlibGenFuncs.count {
-    allMonoFuncs.add(stdlibGenFuncs[amgi])
-    amgi = amgi + 1
-  }
-  var amfi = 0
-  while amfi < stdlibNonGenFuncs.count {
-    allMonoFuncs.add(stdlibNonGenFuncs[amfi])
-    amfi = amfi + 1
-  }
-  // Inference-only union-case ctor decls and the `mapGet` intrinsic stub,
-  // appended AFTER real functions so a real function always wins the
-  // monomorphizer's first-wins name merge — matching
-  // `Msil.Bridge.collectStdlibGenericFuncs`'s exact ordering (#7123).
-  val stdlibUnionCtors = collectStdlibUnionCtorDeclsJvm(stdlibFiles)
-  var amuci = 0
-  while amuci < stdlibUnionCtors.count {
-    allMonoFuncs.add(stdlibUnionCtors[amuci])
-    amuci = amuci + 1
-  }
-  val stdlibInferenceOnlyFuncs = collectStdlibInferenceOnlyGenericFuncsJvm(stdlibFiles)
-  var amif = 0
-  while amif < stdlibInferenceOnlyFuncs.count {
-    allMonoFuncs.add(stdlibInferenceOnlyFuncs[amif])
-    amif = amif + 1
-  }
-  val importedItems = flattenImportedItems(importedPkgs)
-  val noDeriveImports: List[Item] = newList()
-  val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
-  val noFiles: List[String] = newList()
-  val optsCheckedOut: List[SourceFile] = newList()
-  val recvClasses: Map[String, String] = newMap()
-  val callArities: Map[String, Int] = newMap()
-  val callees: Map[String, String] = newMap()
-  // The shared options (#7198: `awaitInTryIsHazard` is off on the JVM; see `jvmMiddleEndOptions`).
-  val opts = jvmMiddleEndOptions(
-    tcFatal = true,
-    pkgLabel = "",
-    files = noFiles,
-    checkedOut = optsCheckedOut,
-    recvClassesOut = recvClasses,
-    aritiesOut = callArities,
-    ioForbiddenReason = "",
-    contractsEnabled = true,
-    quietWarnings = false,
-    externIter = jvmIterResolver(newJvmHostIterIndex(buildAutoFfiCtx())),
-    calleesOut = callees
-  )
-  val file = match pipeMiddleEnd(file0, importedPkgs, noDeriveImports, allMonoFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), noTemplates, opts, None) {
-    case Some(f) -> pipeCBindingsToFuncs(f)
-    case None -> return false
-  }
-
-  val noSeed: Map[String, String] = newMap()
-  val pkg = codegenPackage(file, withRecvClasses(noSeed, recvClasses, callArities, callees))
-  val pool = poolNew()
-  val classFiles = lowerPackage(pkg, pool)
-
-  val classes: List[BuiltClass] = newList()
-  var j = 0
-  while j < classFiles.count {
-    val cf = classFiles[j]
-    classes.add(BuiltClass(binaryName = cf.thisClass, bytes = serializeClassWithPool(cf, pool)))
-    j = j + 1
-  }
-
-  // Derive the JVM `Main-Class` from the source's `package` declaration.
-  // ModulePath segments are joined with "." (JVM manifest convention).
-  // Falls back to the F#-supplied packageName when the file has no package
-  // declaration (only the synthetic stdlib bootstrap can hit that path).
-  // Use the post-mono `file` rather than the raw parse tree so that
-  // future package-renaming passes in the middle-end stay authoritative.
-  val segs = file.packageDecl.path.segments
-  var mainClassName: String = packageName
-  if segs.count > 0 {
-    var k = 0
-    var acc = ""
-    while k < segs.count {
-      if k > 0 {
-        acc = acc + "."
-      }
-      acc = acc + segs[k]
-      k = k + 1
-    }
-    mainClassName = acc
-  }
-
-  // Empty `packageVersion` (ad-hoc compiles with no manifest in scope, e.g.
-  // the internal self-tests) falls back to the JVM path's legacy "0.1.0"
-  // default, kept for backward compatibility with existing no-manifest
-  // callers. Note `Msil.Bridge` uses "0.0.0" for the same situation — the
-  // placeholder values intentionally differ per target (#5834).
-  val jarVersion = if packageVersion.length == 0 { "0.1.0" } else { packageVersion }
-  val req = BuildRequest(
-    packageName = packageName,
-    mainClass = mainClassName,
-    version = jarVersion,
-    outPath = outputPath,
-    classpathJars = newList()
-  )
-
-  writeJarFromClasses(req, classes)
+  // The typed IR is the only body lowering (D1125, D1438): the AST-only path this entry used to run has no lowering left, so it is the
+  // bundled build, which builds the typed IR of every package.
+  compileToJarBundled(source, outputPath, packageName, stdlibSources, packageVersion)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -855,7 +649,7 @@ func runMiddleEnd(
     calleesOut,
     depDefaults,
     genericItemsOut,
-    TirLower.viaTirRequested(),
+    true,
     tirOut,
     tirInterner,
     rangeSubjectsOut,
@@ -906,11 +700,10 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
   }
 }
 
-/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 21, D1406): the JVM lowers every function of a strict package from the
-/// typed IR, where `Lyric.Tir.Mono` makes the instances, so nothing reads an AST specialisation (the MSIL twin is D1383).  `LYRIC_JVM_TIR_STRICT=0`
-/// and `--no-via-tir` keep the AST monomorphiser.
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 21, D1406): the JVM lowers every function from the typed IR, where
+/// `Lyric.Tir.Mono` makes the instances, so nothing reads an AST specialisation (the MSIL twin is D1383).  Every package skips it (D1438).
 func skipAstMonoJvm(label: in String): Bool {
-  pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictTirRequested())
+  pipeSkipsAstMono(label, true)
 }
 
 // The middle-end options a JVM project build checks and lowers a package
@@ -1919,7 +1712,14 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
     }
   }
   first.copy(
-    pkg = TPackage(name = first.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = first.pkg.vals, wires = first.pkg.wires),
+    pkg = TPackage(
+      name = first.pkg.name,
+      symbols = syms,
+      funcs = fns,
+      impls = impls,
+      vals = first.pkg.vals,
+      wires = first.pkg.wires
+    ),
     names = names,
     cases = cases
   )
@@ -3011,6 +2811,25 @@ func collectMonoSpecializedSigs(
 // Back-compat forwarder: no feature flags, so no `@cfg` erasure runs.  Callers
 // that thread a manifest's `[features]` table (the in-process CLI path) use
 // `compileToJarBundledWithFeatures`.
+/// The coded abort for a builder rejection (`CODE: text at line:col`).  `J007` and `J009` carry the owning package ahead of
+/// `line:col`, the form the AST lowering raised them in (#6422, #6427); the other codes keep `error[CODE]: text`.
+func rejectionDiagnostic(pkg: in String, msg: in String): String {
+  val colon = Str.indexOfRaw(msg, ":")
+  if colon <= 0 {
+    return "error: " + msg
+  }
+  val code = msg.substring(0, colon)
+  val rest = msg.substring(colon + 1, msg.length - colon - 1)
+  if code == "J007" or code == "J009" {
+    val at = Str.lastIndexOfRaw(rest, " at ")
+    if at >= 0 {
+      val pos = rest.substring(at + 4, rest.length - at - 4)
+      return "error[" + code + "]: " + pkg.replace("/", ".") + ":" + pos + ":" + rest.substring(0, at)
+    }
+  }
+  "error[" + code + "]:" + rest
+}
+
 pub func compileToJarBundled(
   source: in String,
   outputPath: in String,
@@ -4791,9 +4610,7 @@ pub func compileProjectToJarBundledWithRestored(
   val userTirOut: List[TirBuild.PackageBuild] = newList()
   val userTirCensus = TirLower.newTirCensus()
   val userTirInterner: List[DefPathInterner] = newList()
-  if TirLower.viaTirRequested() {
-    userTirInterner.add(newDefPathInterner())
-  }
+  userTirInterner.add(newDefPathInterner())
   val userMid = runMiddleEnd(
     arrayTypedOrSelf(arrayTypedByPkg, userFile),
     importedPkgs,
@@ -5180,7 +4997,7 @@ pub func compileProjectToJarBundledWithRestored(
     unsafeFieldLockNames,
     tirUnitOf(tirUnits, userTirName)
   )
-  if TirLower.viaTirRequested() and TirLower.tirCensusRequested() {
+  if TirLower.tirCensusRequested() {
     TirLower.reportCensus(userFileName, TirLower.tirCensusLines(userTirCensus))
   }
 
@@ -5275,7 +5092,7 @@ pub func compileProjectToJarBundledWithRestored(
         unsafeFieldLockNames,
         tirUnitOf(tirUnits, m.tirName)
       )
-      if TirLower.viaTirRequested() and TirLower.tirCensusRequested() and m.tirName != "" {
+      if TirLower.tirCensusRequested() and m.tirName != "" {
         TirLower.reportCensus(userFileName, TirLower.tirBundledCensusLines(pkgName, m.census))
       }
       true
@@ -5342,29 +5159,43 @@ pub func compileProjectToJarBundledWithRestored(
     )
   }
 
-  // Strict mode (D1124, default D1308): a function that stayed on the AST path, other than for a tolerated reason, is a build error.
-  if TirLower.viaTirRequested() and TirLower.strictTirRequested() {
-    val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
-    var smi = 0
-    while smi < mids.count {
-      if mids[smi].reachable and mids[smi].tirName != "" {
-        for v in TirLower.tirStrictViolations(dottedPath(toBundle[mids[smi].index].packageDecl.path), mids[smi].census) {
+  // A program the host's metadata or the backend's own rules show can never build or link (D616) is refused by the builder under the backend's
+  // code (`J005`, `J008`) and has no typed-IR body; the TIR gate leaves it to the backend, which reports it as the coded abort the AST lowering
+  // used to raise (D1438).
+  for pb in tirBuilds {
+    for f in pb.failed {
+      if f.rejected and f.messages.count > 0 {
+        panic(rejectionDiagnostic(pb.pkg.name, f.messages[0]))
+      }
+    }
+  }
+  // The typed IR is the only lowering (D1125, D1438): a function or module value it did not lower, and a reachable package it did not build,
+  // is a build error.
+  val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
+  var smi = 0
+  while smi < mids.count {
+    if mids[smi].reachable {
+      val pkgLabel = dottedPath(toBundle[mids[smi].index].packageDecl.path)
+      if mids[smi].tirName == "" {
+        strictBad.add(pkgLabel + ": the package has no typed IR")
+      } else {
+        for v in TirLower.tirStrictViolations(pkgLabel, mids[smi].census) {
           strictBad.add(v)
         }
       }
-      smi = smi + 1
     }
-    if strictBad.count > 0 {
-      for v in strictBad {
-        jvmBuildReport(
-          sink,
-          DiagError,
-          "error[J0010]: a function stayed on the AST path under LYRIC_JVM_TIR_STRICT: " + v,
-          "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above (LYRIC_JVM_TIR_STRICT=0 opts out)"
-        )
-      }
-      return false
+    smi = smi + 1
+  }
+  if strictBad.count > 0 {
+    for v in strictBad {
+      jvmBuildReport(
+        sink,
+        DiagError,
+        "error[J0010]: no typed-IR lowering: " + v,
+        "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above"
+      )
     }
+    return false
   }
 
   // Main-Class from the user package declaration.

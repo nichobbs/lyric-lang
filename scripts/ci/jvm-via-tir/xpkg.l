@@ -1,6 +1,6 @@
 //! xpkg.l - the unions of another package (`Option` and `Result` of `Std.Core`) built and matched from TIR on the JVM
 //! (docs/70 phase 4b, D936), with the symbols and layouts of the dependency read through the DefPath interner and the
-//! code generator's registry.  `jvm-via-tir-e2e.sh` runs it both ways.
+//! code generator's registry.  `jvm-via-tir-e2e.sh` runs it.
 package XpkgViaTirJvm
 
 import Std.Core

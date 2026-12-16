@@ -1,4 +1,4 @@
-//! selfbound.l - a bound call of an interface method that takes and returns `Self` lowered from TIR on the JVM (docs/70 phase 3c, D1230).  `jvm-via-tir-e2e.sh` runs it both ways.
+//! selfbound.l - a bound call of an interface method that takes and returns `Self` lowered from TIR on the JVM (docs/70 phase 3c, D1230).  `jvm-via-tir-e2e.sh` runs it.
 package SelfBoundViaTirJvm
 
 import Std.Core

@@ -196,6 +196,8 @@ check_fixture tochar "7 of 7" 'A\nB\nC\nD\n55295\nE\n233\nexit 134\n'
 check_fixture impl_bare_call "7 of 7" 'abab\n54\n101\nexit 0\n'
 # `UInt` and `ULong`: literals past the sign bit, the unsigned orderings and division, the checked `+`, `-` and `*`; the last call carries (docs/70 phase 4c part 10).
 check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3000000000\n18000000000000000000\na=3000000000\nexit 134\n'
+# An `Int` or `Long` narrowed to a host `SByte`, `Int16`, `UInt16`, `UInt32` or `UInt64` argument, with the range check (D1451); the last call is out of range.
+check_fixture narrowhost "1 of 1" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nexit 134\n'
 # The unsigned chain `Byte < UInt < ULong`: zero-extending widenings, `toULong`, `toInt`, `Byte.toUInt` and logical shifts (docs/70 phase 4c part 10).
 check_fixture unsigned_conv "9 of 9" '3000000000\n3000000000\n200\n255\n-1294967296\n187500000\n9223372036854775808\ntrue\nexit 0\n'
 # The checked `ULong.toLong` (D278), `ULong.toDouble`, and `UInt.toLong`/`toDouble` zero-extended, over `Tir.Unsigned`'s `CvReinterpret` blocks (docs/70 phase 4c part 11); the last call panics.
