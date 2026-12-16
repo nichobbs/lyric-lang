@@ -112,6 +112,7 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/version_self_test.l]=30
   [scripts/ci/overflow-profile-e2e.sh]=30
   [lyric-compiler/lyric/cfg_self_test.l]=29
+  [lyric-compiler/lyric/pipeline_package_cycles_self_test.l]=29
   [lyric-compiler/lyric/cli_shared_self_test.l]=29
   [lyric-compiler/lyric/tir_unsigned_self_test.l]=29
   [lyric-compiler/lyric/annotation_meta_emit_self_test.l]=28
@@ -180,6 +181,7 @@ selftest_files=(
   lyric-compiler/lyric/module_val_destructure_self_test.l
   lyric-compiler/lyric/cfg_self_test.l
   lyric-compiler/lyric/cfg_single_file_self_test.l
+  lyric-compiler/lyric/pipeline_package_cycles_self_test.l
   lyric-compiler/lyric/package_merge_self_test.l
   lyric-compiler/lyric/lint_self_test.l
   lyric-compiler/lyric/build_defines_self_test.l
@@ -626,12 +628,13 @@ if run_here "scripts/ci/unit-lambda-cross-package-e2e.sh"; then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/unit-lambda-cross-package-e2e.sh dotnet jvm
   ran="$ran unit-lambda-cross-package-e2e"
 fi
-# #8187: a generic opaque type from a separately built dependency.
+# B0020 (D1460, D1479): packages of one project that import each other, through every command that builds a project.
 if run_here "scripts/ci/package-cycle-e2e.sh"; then
   echo "=== scripts/ci/package-cycle-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/package-cycle-e2e.sh dotnet jvm
   ran="$ran package-cycle-e2e"
 fi
+# #8187: a generic opaque type from a separately built dependency.
 if run_here "scripts/ci/generic-opaque-restored-e2e.sh"; then
   echo "=== scripts/ci/generic-opaque-restored-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/generic-opaque-restored-e2e.sh
