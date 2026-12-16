@@ -2987,13 +2987,27 @@ func pipeImportedPackageNames(f: in SourceFile): List[String] {
 }
 
 /// The groups of project packages that import each other, as the names of the packages of each group in the manifest's order (a package that imports its own package, as a `@test_module` merged into it does, is not a cycle).  A package is in a group when it can reach itself through the imports among the project's own
-/// packages.
+/// packages.  A package is one node however many files carry its name: the files with one package name are merged, their imports
+/// unioned, and the package is named once in its group.
 pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]] {
-  val n = files.count
   val names: List[String] = newList()
-  for f in files {
-    names.add(pipePackageName(f))
+  val firstFile: List[Int] = newList()
+  var fi = 0
+  while fi < files.count {
+    val nm = pipePackageName(files[fi])
+    var seen = false
+    for have in names {
+      if have == nm {
+        seen = true
+      }
+    }
+    if not seen {
+      names.add(nm)
+      firstFile.add(fi)
+    }
+    fi = fi + 1
   }
+  val n = names.count
   // reach[i * n + j]: package i imports package j, directly or through other project packages.
   val reach: List[Bool] = newList()
   var k = 0
@@ -3001,18 +3015,23 @@ pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]
     reach.add(false)
     k = k + 1
   }
-  var i = 0
-  while i < n {
-    for dep in pipeImportedPackageNames(files[i]) {
-      var j = 0
-      while j < n {
-        if j != i and names[j] == dep {
-          reach[i * n + j] = true
+  for f in files {
+    val ownName = pipePackageName(f)
+    var i = 0
+    while i < n {
+      if names[i] == ownName {
+        for dep in pipeImportedPackageNames(f) {
+          var j = 0
+          while j < n {
+            if j != i and names[j] == dep {
+              reach[i * n + j] = true
+            }
+            j = j + 1
+          }
         }
-        j = j + 1
       }
+      i = i + 1
     }
-    i = i + 1
   }
   var m = 0
   while m < n {
@@ -3033,7 +3052,7 @@ pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]
   }
   val groups: List[List[String]] = newList()
   val placed: List[Bool] = newList()
-  for _f in files {
+  for _nm in names {
     placed.add(false)
   }
   var p = 0
@@ -3055,34 +3074,49 @@ pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]
   groups
 }
 
+func pipeJoinNames(names: in List[String]): String {
+  var listed = ""
+  var gi = 0
+  while gi < names.count {
+    if gi > 0 {
+      listed = listed + ", "
+    }
+    listed = listed + names[gi]
+    gi = gi + 1
+  }
+  listed
+}
+
 /// B0020 (docs/20): packages of one project that import each other are an error, reported once per group naming every package in it,
-/// before any package is checked.  True when the project has no such group.
-pub func pipeReportPackageCycles(files: in List[SourceFile]): Bool {
+/// before any package is checked, into `sink` (printed by a build, collected for a check).  True when the project has no such group.
+/// The one check every project front end (dotnet, the JVM, native) runs, so a build, a test, a workspace member, a type check and the
+/// language server all refuse the same projects (D1479).  A single-file build has one package and cannot cycle.
+pub func pipeCheckPackageCycles(sink: in DiagSink, files: in List[SourceFile]): Bool {
   val groups = pipeProjectPackageCycles(files)
   for g in groups {
-    var listed = ""
-    var gi = 0
-    while gi < g.count {
-      if gi > 0 {
-        listed = listed + ", "
-      }
-      listed = listed + g[gi]
-      gi = gi + 1
+    val message = "circular intra-project package dependency: " + pipeJoinNames(g) + " import each other" +
+      "; break the cycle by moving what they share into a package both import"
+    if sink.collect {
+      sink.located.add(
+        DiagUtil.LocatedDiagnostic(
+          path = g[0],
+          diagnostic = errorDiagnostic("B0020", message, makeSpan(initialPosition(), initialPosition()))
+        )
+      )
+    } else {
+      Console.error("error[B0020]: " + message)
     }
-    Console.error(
-      "error[B0020]: circular intra-project package dependency: " + listed + " import each other" +
-        "; break the cycle by moving what they share into a package both import"
-    )
   }
   groups.count == 0
 }
 
 /// The order a project's packages are checked in, as indices into `files`: each package after the project packages it imports, ties in
 /// input order, so a consumer reads the defaults its dependency's interface carries (D482, D617) whatever order the manifest lists
-/// them in.  Project packages that import each other are not an error (each sees the other's surface), so the packages of an import cycle keep their
-/// input positions after the packages that can be placed.  The caller keeps its results indexed by the original
-/// position, so entry-point selection, which is positional (#2885), is unchanged.
-pub func pipeDependencyOrder(files: in List[SourceFile]): List[Int] {
+/// them in.  The caller keeps its results indexed by the original position, so entry-point selection, which is positional (#2885), is
+/// unchanged.  Every front end has refused import cycles (B0020, `pipeCheckPackageCycles`) before it asks, so a package that cannot be
+/// placed is a hole in the compiler, not in the program: it is the internal error I0001 into `sink` and the result is None, never an
+/// order that checks a package before one it imports (D1479).
+pub func pipeDependencyOrder(sink: in DiagSink, files: in List[SourceFile]): Option[List[Int]] {
   val names: List[String] = newList()
   for f in files {
     names.add(pipePackageName(f))
@@ -3099,16 +3133,7 @@ pub func pipeDependencyOrder(files: in List[SourceFile]): List[Int] {
     while i < files.count {
       if not placed[i] {
         var ready = true
-        for imp in files[i].imports {
-          var dep = ""
-          var si = 0
-          while si < imp.path.segments.count {
-            if si > 0 {
-              dep = dep + "."
-            }
-            dep = dep + imp.path.segments[si]
-            si = si + 1
-          }
+        for dep in pipeImportedPackageNames(files[i]) {
           var j = 0
           while j < files.count {
             if j != i and names[j] == dep and not placed[j] {
@@ -3126,14 +3151,30 @@ pub func pipeDependencyOrder(files: in List[SourceFile]): List[Int] {
       i = i + 1
     }
   }
-  var k = 0
-  while k < files.count {
-    if not placed[k] {
-      order.add(k)
+  if order.count < files.count {
+    val stuck: List[String] = newList()
+    var k = 0
+    while k < files.count {
+      if not placed[k] {
+        stuck.add(names[k])
+      }
+      k = k + 1
     }
-    k = k + 1
+    val message = "internal compiler error: the packages " + pipeJoinNames(stuck) +
+      " could not be put in dependency order although no import cycle was reported (B0020)"
+    if sink.collect {
+      sink.located.add(
+        DiagUtil.LocatedDiagnostic(
+          path = stuck[0],
+          diagnostic = errorDiagnostic("I0001", message, makeSpan(initialPosition(), initialPosition()))
+        )
+      )
+    } else {
+      Console.error("error[I0001]: " + message)
+    }
+    return None
   }
-  order
+  Some(value = order)
 }
 
 /// The position `line:column` a message ends in (`... at 5:3`, `(at 35:3)`), as a span within `within`'s

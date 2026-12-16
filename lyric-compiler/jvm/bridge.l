@@ -3191,7 +3191,7 @@ func jvmProjectFrontEnd(
     cui = cui + 1
   }
   // B0020 (D1460): packages of the project that import each other are an error, before any package is checked.
-  if not pipeReportPackageCycles(userFiles) {
+  if not pipeCheckPackageCycles(sink, userFiles) {
     return None
   }
 

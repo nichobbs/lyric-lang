@@ -1,0 +1,9 @@
+[package]
+name = "reject-package-cycle-multifile"
+version = "0.1.0"
+[project]
+name = "RejectPackageCycleMultifile"
+[project.packages]
+"RingA" = "a"
+"RingB" = "b"
+"RingC" = "c"
