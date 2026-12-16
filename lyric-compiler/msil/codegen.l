@@ -38699,6 +38699,162 @@ func msilTypeIsCollectionOrGeneric(t: in MsilType): Bool {
   }
 }
 
+/// Whether `rest` is the tail of a per-length class name after the declaration's name: one or more `__V<digits>`.
+func isLengthSuffixMsil(rest: in String): Bool {
+  if not rest.startsWith("__V") {
+    return false
+  }
+  var i = 0
+  while i < rest.length {
+    val ch = rest.substring(i, 1)
+    if ch != "_" and ch != "V" and not "0123456789".contains(ch) {
+      return false
+    }
+    i = i + 1
+  }
+  "0123456789".contains(rest.substring(rest.length - 1, 1))
+}
+
+/// The per-length classes of the unit's value-generic protected types (`Ring[N: Nat]` is `Ring__V3`, `Ring__V4`, one class per length the program
+/// uses, D169): the layout of each, and the members of each as the AST lowering registered them, so a construction, a local and a call at a length
+/// lower from the typed IR.  A class over a type parameter beside the length is generic and stays with the AST lowering.
+func registerValueProtectedClassesMsil(
+  cctx: in CodegenCtx,
+  unit: in TirLower.TirUnitInput,
+  pkgName: in String,
+  valueClasses: in Map[Int, String],
+  valueClassRecs: in Map[String, TirLower.TirRecord],
+  valueMembers: in Map[Int, String],
+  valueCallees: in Map[String, TirLower.TirCallee],
+): Unit {
+  val classesOf: Map[String, List[String]] = newMap()
+  for en in unit.pkg.symbols {
+    match en.kind {
+      case TSkType -> if en.typeParamCount > 0 and en.fields.count > 0 {
+        match mapGet(unit.names, en.sym.id) {
+          case Some(key) -> match TirLower.tirTypeKey(key) {
+            case Some(tn) -> if tn.pkg == pkgName {
+              val base = pkgName + "." + tn.name
+              val classes: List[String] = newList()
+              for pk in mapKeys(cctx.protectedClasses) {
+                if pk.startsWith(base + "__V") and isLengthSuffixMsil(pk.substring(base.length, pk.length - base.length)) {
+                  val fields: List[TirLower.TirField] = newList()
+                  var complete = cctx.recordCtorTokens.containsKey(pk)
+                  for f in en.fields {
+                    val fk = pk + "/" + f.name
+                    match mapGet(cctx.fieldTokens, fk) {
+                      case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                        case Some(mt) -> fields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
+                        case None -> {
+                          complete = false
+                        }
+                      }
+                      case None -> {
+                        complete = false
+                      }
+                    }
+                  }
+                  if complete {
+                    match mapGet(cctx.recordCtorTokens, pk) {
+                      case Some(ctor) -> {
+                        valueClassRecs.add(pk, TirLower.TirRecord(className = pk, ctor = ctor, fields = fields))
+                        classes.add(pk)
+                      }
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              if classes.count > 0 {
+                valueClasses.add(en.sym.id, base)
+                classesOf.add(base, classes)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  if classesOf.count == 0 {
+    return
+  }
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> {
+        var owner = ""
+        var name = ""
+        var arity = 0
+        var found = false
+        match TirLower.tirMethodKey(key) {
+          case Some(mn) -> if mn.pkg == pkgName {
+            owner = mn.owner
+            name = mn.name
+            arity = mn.arity
+            found = true
+          }
+          case None -> match TirLower.tirImplMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName {
+              owner = mn.owner
+              name = mn.name
+              arity = mn.arity
+              found = true
+            }
+            case None -> ()
+          }
+        }
+        if found {
+          val base = pkgName + "." + owner
+          match mapGet(classesOf, base) {
+            case Some(classes) -> {
+              valueMembers.add(f.sym.id, base)
+              for cn in classes {
+                val reg = cn + "/" + name
+                var np = 0
+                while cctx.methodParamTypes.containsKey(reg + "#" + toString(np)) {
+                  np = np + 1
+                }
+                if np == arity - 1 or np == arity {
+                  match mapGet(cctx.methodTokens, reg) {
+                    case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                      case Some(rt) -> {
+                        val mps: List[MsilType] = newList()
+                        var mi = 0
+                        var mok = true
+                        while mi < np {
+                          match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                            case Some(pt) -> mps.add(pt)
+                            case None -> {
+                              mok = false
+                            }
+                          }
+                          mi = mi + 1
+                        }
+                        if mok {
+                          valueCallees.add(
+                            cn + "#" + toString(f.sym.id),
+                            TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true)
+                          )
+                        }
+                      }
+                      case None -> ()
+                    }
+                    case None -> ()
+                  }
+                }
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
 func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
   match mapGet(cctx.tirEnvs, pkgName) {
     case Some(env) -> env
@@ -38794,6 +38950,13 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           }
         }
       }
+      val valueClasses: Map[Int, String] = newMap()
+      val valueClassRecs: Map[String, TirLower.TirRecord] = newMap()
+      val valueMembers: Map[Int, String] = newMap()
+      val valueCallees: Map[String, TirLower.TirCallee] = newMap()
+      registerValueProtectedClassesMsil(
+        cctx, unit, pkgName, valueClasses, valueClassRecs, valueMembers, valueCallees
+      )
       val unions: Map[Int, String] = newMap()
       val tirCases: Map[Int, TirLower.TirCase] = newMap()
       val enums: Map[Int, Bool] = newMap()
@@ -39343,6 +39506,10 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         checkedArith = unit.checkedArith,
         rangeSubjects = unit.rangeSubjects,
         records = records,
+        valueClasses = valueClasses,
+        valueClassRecs = valueClassRecs,
+        valueMembers = valueMembers,
+        valueCallees = valueCallees,
         recordFieldTys = recordFieldTys,
         unions = unions,
         cases = tirCases,

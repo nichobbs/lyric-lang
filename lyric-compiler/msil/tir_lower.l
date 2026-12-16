@@ -210,6 +210,15 @@ pub record TirLowerEnv {
   /// The declared field types of the unit's records by symbol id, in declaration order: what tells an `array[N, T]` field from a `List[T]`
   /// one, which share a representation.
   recordFieldTys: Map[Int, List[Ty]] = newMap()
+  /// The value-generic protected types of the unit (`Ring[N: Nat]`, D169) by symbol id, to the class name the declaration is specialised
+  /// from: each length is its own class, `<class>__V<n>` (`Ring__V3`), as on the AST path.
+  valueClasses: Map[Int, String] = newMap()
+  /// The layout of each per-length class of such a type by class name (`Pkg.Ring__V3`).
+  valueClassRecs: Map[String, TirRecord] = newMap()
+  /// The members of those types by method symbol id, to the class name of the declaration they belong to.
+  valueMembers: Map[Int, String] = newMap()
+  /// The members of each per-length class as the code generator registered them, by `<class>/<name>` (`Pkg.Ring__V3/push`).
+  valueCallees: Map[String, TirCallee] = newMap()
   /// The unit's non-generic unions (symbol id to class) and their cases (case symbol id to case).
   unions: Map[Int, String] = newMap()
   cases: Map[Int, TirCase] = newMap()
@@ -1415,6 +1424,30 @@ func caseById(env: in TirLowerEnv, id: in Int): Option[TirCase] {
   }
 }
 
+/// The class of a value-generic protected type applied to lengths (`Ring[3]` is `Pkg.Ring__V3`, as on the AST path), when the code generator
+/// registered it; `None` for any other type, for one applied to a type or a parameter beside the lengths, and for a length it has no class for.
+func valueClassOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Option[String] {
+  match mapGet(env.valueClasses, sym.id) {
+    case Some(base) -> {
+      var name = base
+      for a in args {
+        match a {
+          case TLen(n) -> {
+            name = name + "__V" + toString(n)
+          }
+          case _ -> return None
+        }
+      }
+      if args.count > 0 and env.valueClassRecs.containsKey(name) {
+        Some(value = name)
+      } else {
+        None
+      }
+    }
+    case None -> None
+  }
+}
+
 /// The MSIL type of `t`: a scalar (`Unit` and `Never` are `MVoid`), or a non-generic record, union or enum.
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
@@ -1435,6 +1468,10 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
           case Some(el) -> return Some(value = MConcreteList(elemTy = MConcreteList(elemTy = el)))
           case None -> return None
         }
+      }
+      match valueClassOf(env, sym, args) {
+        case Some(cn) -> return Some(value = MClass(className = cn))
+        case None -> ()
       }
       // A value-generic type's instance (`Ints[3]`, `FixedVec[String, 2]`, D169) is the CLR type of the declaration with its length
       // arguments erased (D173): one class for every length.
@@ -5249,6 +5286,26 @@ func isImplicitBlockingAwait(c: in LCtx, e: in TExpr, cl: in TirCallee): Bool {
   }
 }
 
+/// The member of a per-length class of a value-generic protected type that a call names (`push` of `Ring[3]` is `Ring__V3`'s), from the type
+/// of its receiver.
+func perLengthCallee(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[TirCallee] {
+  if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
+    return None
+  }
+  val recvTy = match args[0] {
+    case TArgIn(v) -> v.ty
+    case TArgInout(p) -> p.ty
+    case TArgOut(p) -> p.ty
+  }
+  match recvTy {
+    case TNamed(ts, targs) -> match valueClassOf(c.env, ts, targs) {
+      case Some(cn) -> mapGet(c.env.valueCallees, cn + "#" + toString(sym.id))
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
@@ -5337,9 +5394,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case None -> ()
       }
       val neverReturns = isNever(e.ty)
-      val known = match mapGet(c.env.callees, sym.id) {
+      val known = match perLengthCallee(c, sym, args) {
         case Some(cl) -> Some(value = cl)
-        case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+        case None -> match mapGet(c.env.callees, sym.id) {
+          case Some(cl) -> Some(value = cl)
+          case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+        }
       }
       match known {
         case None -> fail(c, "a call of a function the code generator does not know: " + keyOfSym(c, sym))
@@ -10270,7 +10330,17 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case _ -> ()
   }
-  val r = match recordOf(c, sym, "a construction") { case Some(r) -> r; case None -> return }
+  val perLength = match e.ty {
+    case TNamed(ts, targs) -> match valueClassOf(c.env, ts, targs) {
+      case Some(cn) -> mapGet(c.env.valueClassRecs, cn)
+      case None -> None
+    }
+    case _ -> None
+  }
+  val r = match perLength {
+    case Some(vr) -> vr
+    case None -> match recordOf(c, sym, "a construction") { case Some(r) -> r; case None -> return }
+  }
   if r.fields.count != fields.count {
     fail(c, "a construction with " + toString(fields.count) + " fields of a record of " + toString(r.fields.count))
     return
