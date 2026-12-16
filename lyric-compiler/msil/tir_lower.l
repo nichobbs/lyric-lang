@@ -153,6 +153,8 @@ pub record TirTokens {
   gcFromIntPtr: Int = 0
   gcFree: Int = 0
   gcHandleTy: MsilType = MObject
+  /// The MemberRef row of `Unsafe.As<TFrom, TTo>(ref TFrom)`, which reinterprets a managed pointer to a reference type as another (D183).
+  unsafeAsRow: Int = 0
 }
 
 /// A distinct or range subtype as the code generator laid it out (`lowerMDistinctType`): a sealed class wrapping one `value`
@@ -521,8 +523,12 @@ pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
     reason == "an extern stub: no TIR body" or
     // The slot of an interface method erases a `Self` nested in a type argument and the value an `impl` returns does not (#7602, D1440).
-    reason == "a call through an interface method whose signature has Self nested in a type argument (#7602)"
+    reason == selfNestedReason()
 }
+
+/// The reason of the one call shape the code generator leaves to the AST copy: an interface method whose signature has `Self` nested in a type
+/// argument (the slot erases it and the value an `impl` returns does not, #7602).  One string, so the lowering and `strictTolerated` cannot differ.
+func selfNestedReason(): String = "a call through an interface method whose signature has Self nested in a type argument (#7602)"
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
 pub func strictFailures(c: in TirCensus): List[String] {
@@ -4448,7 +4454,7 @@ record ElemWriteBack {
   tmpSlot: Int
   el: MsilType
   /// 0: an element of a list or array (`recvSlot`, `idxSlot`); 1: a local that is not captured, the temporary narrowed to `el` and stored back
-  /// (the erased `object&` parameter of an interface method that takes `Self`).
+  /// (the erased `object&` parameter of an interface method that takes `Self`)
   kind: Int = 0
   local: Option[LocalId] = None
 }
@@ -4609,6 +4615,15 @@ func lowerByrefArg(
           fail(c, "an out or inout field argument through a receiver of type " + showTy(c, recv.ty))
           return
         }
+      }
+      // A field passed to an erased `object&` parameter (an interface method taking `Self` by reference): its own address, reinterpreted as the
+      // parameter's pointee as the AST lowering does (`emitByrefReinterpretMsil`, D183), so the callee and the field alias and a write the callee makes
+      // to the field another way is not overwritten by a write-back (D1453).
+      if ai >= skip and fld.ty != cl.params[ai - skip] and erasedByrefTemp(fld.ty, cl.params[ai - skip]) {
+        lowerExprAhead(c, recv, ai)
+        emit(c, MLdflda(fieldToken = fld.token))
+        emit(c, MCallUnsafeAsByref(asMrRow = c.env.tokens.unsafeAsRow, fromTy = fld.ty, toTy = cl.params[ai - skip]))
+        return
       }
       if ai >= skip and fld.ty != cl.params[ai - skip] {
         // A field is not copied through a temporary: the callee may reach the same place another way, and the write-back would overwrite it.
@@ -5197,7 +5212,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
       if c.env.nestedSelfMethods.containsKey(sym.id) {
-        fail(c, "a call of an interface method whose signature has Self nested in a type argument (#7602)")
+        fail(c, selfNestedReason())
         return
       }
       if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newList") {
@@ -5310,7 +5325,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
       if c.env.nestedSelfMethods.containsKey(method.id) {
-        fail(c, "a call through an interface method whose signature has Self nested in a type argument (#7602)")
+        fail(c, selfNestedReason())
         return
       }
       if typeArgs.count > 0 {
