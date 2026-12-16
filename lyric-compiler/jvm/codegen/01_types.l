@@ -2155,44 +2155,6 @@ func uniqueCtorInPkgsJvm(ctx: in FuncCtx, key: in String, name: in String): Opti
   found
 }
 
-// The T0222 message for a bare enum case `caseName` that several enums declare
-// (`enumcaseambig:`, written by `collectFileSigsSeeded`) where the file's own
-// package and its imports declare none of them (`enumcasevis:`, written by
-// `importAwareRegistry`); None when the case is not ambiguous here.  The bare
-// key then holds whichever enum registered first, and that order differs
-// between a bundle and its restored dependencies, so picking it reads another
-// enum's variant.  Same diagnostic as MSIL and native.
-pub func ambiguousBareEnumCaseJvm(
-  funcSigs: in Map[String, JvmFuncSig], pkgName: in String, caseName: in String
-): Option[String] {
-  match mapGet(funcSigs, "enumcaseambig:" + caseName) {
-    case Some(ambig) -> {
-      if funcSigs.containsKey("enumcasevis:" + caseName) {
-        return None
-      }
-      var names = ""
-      for cls in split(ambig.owner, ",") {
-        if names.length > 0 {
-          names = names + ", "
-        }
-        names = names + cls.replace("/", ".").replace("$", ".")
-      }
-      Some(
-        value = "error[T0222]: ambiguous enum case '" + caseName + "' in package '" + pkgName.replace("/", ".") +
-          "': it is declared by " +
-          names +
-          ", and none of those enums is declared in this package, imported by it, or named by an expected type, " +
-          "so the compiler cannot tell which one is meant (it would otherwise pick by registration order and read the " +
-          "wrong variant).  Qualify the case with its enum (`Enum." +
-          caseName +
-          "`) or import the package that declares " +
-          "the enum you mean."
-      )
-    }
-    case None -> None
-  }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // §4d. Declared slice/List element types (docs/59 §4.3 #5439 class).
 // ─────────────────────────────────────────────────────────────────────────────
