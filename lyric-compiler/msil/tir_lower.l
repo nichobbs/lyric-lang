@@ -1463,11 +1463,7 @@ func valueInstOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Opti
         return Some(value = ValueInst(cls = name, rest = rest))
       }
       match mapGet(env.valueGenericRecs, name) {
-        case Some(g) -> if g.arity == rest.count {
-          Some(value = ValueInst(cls = name, rest = rest))
-        } else {
-          None
-        }
+        case Some(g) -> if g.arity == rest.count { Some(value = ValueInst(cls = name, rest = rest)) } else { None }
         case None -> None
       }
     }
@@ -5030,6 +5026,83 @@ func takesTypedDelegate(param: in MsilType, v: in TExpr): Bool {
   }
 }
 
+/// Whether `v` is a function value that is not a lambda literal (a local, a function reference, a call's result) passed for a parameter the host types as
+/// a delegate: it is the erased `Func`/`Action` of docs/52, which is not the host's delegate type (D1474).
+func takesAdaptedDelegate(param: in MsilType, v: in TExpr): Bool {
+  if not (isTypedDelegateTy(param) and not isErasedDelegateTy(param)) {
+    return false
+  }
+  match v.kind {
+    case XLambda(_, _, _) -> false
+    case _ -> match v.ty { case TFunc(_, _, isAsync) -> not isAsync; case _ -> false }
+  }
+}
+
+/// A function value `f` for a parameter the host types as the delegate `delegate`, as `{ p0, p1 -> f(p0, p1) }` built as that delegate (D1474): `f` is
+/// evaluated once, where the argument is, and held by the closure; the delegate's `Invoke` has the parameter and result types of the function's own,
+/// so a delegate whose types differ is refused by the lambda lowering with the types named.  The same re-wrapping a C# method-group conversion of a
+/// delegate's `Invoke` makes, with the unboxing of the erased `Func` done inside the closure.
+func lowerAdaptedDelegateArg(c: in LCtx, v: in TExpr, ai: in Int, delegate: in MsilType): Unit {
+  val fps: List[TParamTy] = newList()
+  var fret = tyUnit()
+  match v.ty {
+    case TFunc(ps, r, _) -> {
+      for p in ps {
+        fps.add(p)
+      }
+      fret = r
+    }
+    case _ -> {
+      fail(c, "a function value of type " + showTy(c, v.ty))
+      return
+    }
+  }
+  val fmt = match msilTyOf(c.env, v.ty) {
+    case Some(t) -> t
+    case None -> {
+      fail(c, "a function value of type " + showTy(c, v.ty))
+      return
+    }
+  }
+  val ord = c.lam.next[0]
+  c.lam.next[0] = ord + 1
+  val fid = LocalId(id = 1980000000 + ord)
+  lowerExprAhead(c, v, ai)
+  val ix = declareLocal(c, fid, fmt)
+  emit(c, MStloc(slot = ix))
+  var nid = 1990000000 + ord * 1000
+  val lps: List[LocalDecl] = newList()
+  val callArgs: List[TArg] = newList()
+  var pi = 0
+  for fp in fps {
+    val pid = LocalId(id = 1981000000 + ord * 100 + pi)
+    lps.add(LocalDecl(id = pid, name = "p" + toString(pi), ty = fp.ty, mutable = false))
+    callArgs.add(TArgIn(value = TExpr(id = NodeId(id = nid), ty = fp.ty, span = v.span, kind = XLocal(local = pid))))
+    nid = nid + 1
+    pi = pi + 1
+  }
+  val fref = TExpr(id = NodeId(id = nid), ty = v.ty, span = v.span, kind = XLocal(local = fid))
+  nid = nid + 1
+  val call = TExpr(
+    id = NodeId(id = nid),
+    ty = fret,
+    span = v.span,
+    kind = XCall(callee = Indirect(fnValue = fref), args = callArgs)
+  )
+  nid = nid + 1
+  val caps: List[Capture] = newList()
+  caps.add(Capture(local = fid, mode = CmByValue))
+  val lam = TExpr(
+    id = NodeId(id = nid),
+    ty = v.ty,
+    span = v.span,
+    kind = XLambda(params = lps, captures = caps, body = call)
+  )
+  c.pending[0] = c.pending[0] + ai
+  lowerLambdaAs(c, lam, lps, caps, call, Some(value = delegate))
+  c.pending[0] = c.pending[0] - ai
+}
+
 /// Whether two closed generic types are the same type spelled with a TypeRef (`MGenericInst`) in one place and by name (`MGenericInstByName`)
 /// in the other: the erased `Func<object, object>` of a lambda and of a host parameter (D1442).
 func sameClosedGeneric(a: in MsilType, b: in MsilType): Bool {
@@ -5110,6 +5183,9 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
             } else if ai >= skip and takesTypedDelegate(cl.params[ai - skip], v) {
               // A lambda for a parameter the host types as a delegate is built as that delegate (D1353).
               lowerTypedDelegateArg(c, v, ai, cl.params[ai - skip])
+            } else if ai >= skip and takesAdaptedDelegate(cl.params[ai - skip], v) {
+              // A function value that is not a lambda literal, for a parameter the host types as a delegate (D1474).
+              lowerAdaptedDelegateArg(c, v, ai, cl.params[ai - skip])
             } else {
               lowerCallArg(c, v, ai)
               if ai >= skip {
@@ -5445,11 +5521,7 @@ func perLengthCalleeOf(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Optio
   if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
     return None
   }
-  val recvTy = match args[0] {
-    case TArgIn(v) -> v.ty
-    case TArgInout(p) -> p.ty
-    case TArgOut(p) -> p.ty
-  }
+  val recvTy = match args[0] { case TArgIn(v) -> v.ty; case TArgInout(p) -> p.ty; case TArgOut(p) -> p.ty }
   match recvTy {
     case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
     case _ -> None
@@ -5477,11 +5549,7 @@ func perLengthCallee(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[
   if args.count == 0 or not c.env.valueMembers.containsKey(sym.id) {
     return None
   }
-  val recvTy = match args[0] {
-    case TArgIn(v) -> v.ty
-    case TArgInout(p) -> p.ty
-    case TArgOut(p) -> p.ty
-  }
+  val recvTy = match args[0] { case TArgIn(v) -> v.ty; case TArgInout(p) -> p.ty; case TArgOut(p) -> p.ty }
   match recvTy {
     case TNamed(ts, targs) -> match valueClassOf(c.env, ts, targs) {
       case Some(cn) -> mapGet(c.env.valueCallees, cn + "#" + toString(sym.id))
@@ -5596,7 +5664,10 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         case Some(cl) -> Some(value = cl)
         case None -> match mapGet(c.env.callees, sym.id) {
           case Some(cl) -> Some(value = cl)
-          case None -> match c.env.externOf(sym.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+          case None -> match c.env.externOf(sym.id) {
+            case ExCallee(cl) -> Some(value = cl)
+            case _ -> None
+          }
         }
       }
       match known {
@@ -7925,9 +7996,7 @@ func recordEqCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
   // and the key table answers for it.
   for id in mapKeys(c.env.callees) {
     match c.env.keyOf(id) {
-      case Some(k) -> if k == ek {
-        return mapGet(c.env.callees, id)
-      }
+      case Some(k) -> if k == ek { return mapGet(c.env.callees, id) }
       case None -> ()
     }
   }
@@ -7945,7 +8014,12 @@ func emitOptionEqOnStack(c: in LCtx, ty: in Ty): Bool {
     }
   }
   val pty = match ty {
-    case TNamed(_, a) -> if a.count == 1 { a[0] } else { fail(c, "an equality of " + showTy(c, ty)); return false }
+    case TNamed(_, a) -> if a.count == 1 {
+      a[0]
+    } else {
+      fail(c, "an equality of " + showTy(c, ty))
+      return false
+    }
     case _ -> {
       fail(c, "an equality of " + showTy(c, ty))
       return false
@@ -7997,9 +8071,7 @@ func emitOptionEqOnStack(c: in LCtx, ty: in Ty): Bool {
     k = k + 1
   }
   match pty {
-    case TArray(_, _) -> if not emitArrayEqOnStack(c, pty) {
-      return false
-    }
+    case TArray(_, _) -> if not emitArrayEqOnStack(c, pty) { return false }
     case TPrim(TPInt) -> emit(c, MCeq)
     case TPrim(TPLong) -> emit(c, MCeq)
     case TPrim(TPBool) -> emit(c, MCeq)
@@ -8185,11 +8257,7 @@ func emitArrayCopyOnStack(c: in LCtx, ty: in Ty): Unit {
   match elTy {
     case TArray(_, _) -> emitListCopyEach(c, el, elTy)
     // An array of buffers shares each buffer in turn (D226).
-    case _ -> if isSome(bufferElemTy(c.env, elTy)) {
-      emitListCopyEach(c, el, elTy)
-    } else {
-      emitListCopyOnStack(c, el)
-    }
+    case _ -> if isSome(bufferElemTy(c.env, elTy)) { emitListCopyEach(c, el, elTy) } else { emitListCopyOnStack(c, el) }
   }
 }
 
@@ -8385,10 +8453,7 @@ func makeBufferElementPrivate(c: in LCtx, recv: in TExpr): Bool {
           case TArray(_, _) -> ()
           case _ -> return false
         }
-        val el = match bufferElemTy(c.env, buf.ty) {
-          case Some(el) -> el
-          case None -> return false
-        }
+        val el = match bufferElemTy(c.env, buf.ty) { case Some(el) -> el; case None -> return false }
         val handle = newLocal(c, MConcreteList(elemTy = MConcreteList(elemTy = el)))
         lowerExpr(c, buf)
         emit(c, MStloc(slot = handle))
@@ -8677,7 +8742,9 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
 
 /// `map[k] op= v`: the map, the key and the value once (in that order, as the list form does), the entry read, combined with `v`,
 /// and stored back with `set_Item`.  An absent key is the read's own failure, as `map[k]` is.
-func lowerMapElemCompound(c: in LCtx, placeTy: in Ty, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr): Unit {
+func lowerMapElemCompound(
+  c: in LCtx, placeTy: in Ty, recv: in TExpr, idx: in TExpr, op: in AssignKind, value: in TExpr
+): Unit {
   val kv = match mapTys(c.env, recv.ty) {
     case Some(kv) -> kv
     case None -> {
@@ -8730,7 +8797,13 @@ func lowerMapElemCompound(c: in LCtx, placeTy: in Ty, recv: in TExpr, idx: in TE
 /// `list[i] op= v` and `array[i] op= v`: the receiver and the index once, the element read, combined with `v` as a local of the same
 /// type is, and stored back.  A scalar element: `+` also concatenates `String`s.
 func lowerElemCompound(
-  c: in LCtx, placeTy: in Ty, recv: in TExpr, idx: in TExpr, how: in IndexKind, op: in AssignKind, value: in TExpr
+  c: in LCtx,
+  placeTy: in Ty,
+  recv: in TExpr,
+  idx: in TExpr,
+  how: in IndexKind,
+  op: in AssignKind,
+  value: in TExpr,
 ): Unit {
   match how {
     case IkMap -> {
@@ -10811,10 +10884,7 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case _ -> ()
   }
-  val inst = match e.ty {
-    case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs)
-    case _ -> None
-  }
+  val inst = match e.ty { case TNamed(ts, targs) -> valueInstOf(c.env, ts, targs); case _ -> None }
   match inst {
     case Some(vi) -> match mapGet(c.env.valueGenericRecs, vi.cls) {
       case Some(g) -> {
@@ -10825,10 +10895,7 @@ func lowerConstruct(c: in LCtx, e: in TExpr, sym: in SymbolId, fields: in List[T
     }
     case None -> ()
   }
-  val perLength = match inst {
-    case Some(vi) -> mapGet(c.env.valueClassRecs, vi.cls)
-    case None -> None
-  }
+  val perLength = match inst { case Some(vi) -> mapGet(c.env.valueClassRecs, vi.cls); case None -> None }
   val r = match perLength {
     case Some(vr) -> vr
     case None -> match recordOf(c, sym, "a construction") { case Some(r) -> r; case None -> return }
@@ -10910,7 +10977,10 @@ func lowerGenericRecordCopy(
   // with the instance's arguments for a bare type parameter, says which (an array and a `List[T]` are the same MSIL type).
   val tyArgs: List[Ty] = match base.ty { case TNamed(_, a) -> a; case _ -> newList() }
   val declTys: List[Ty] = match base.ty {
-    case TNamed(sym, _) -> match mapGet(c.env.recordFieldTys, sym.id) { case Some(tys) -> tys; case None -> newList() }
+    case TNamed(sym, _) -> match mapGet(c.env.recordFieldTys, sym.id) {
+      case Some(tys) -> tys
+      case None -> newList()
+    }
     case _ -> newList()
   }
   val carried: List[Option[Ty]] = newList()
@@ -10969,7 +11039,10 @@ func lowerGenericRecordCopy(
         match carried[i] {
           case Some(ft) -> match ft {
             case TArray(_, _) -> emitArrayCopyOnStack(c, ft)
-            case _ -> match bufferElemTy(c.env, ft) { case Some(be) -> emitBufferShareOnStack(c, be); case None -> () }
+            case _ -> match bufferElemTy(c.env, ft) {
+              case Some(be) -> emitBufferShareOnStack(c, be)
+              case None -> ()
+            }
           }
           case None -> ()
         }

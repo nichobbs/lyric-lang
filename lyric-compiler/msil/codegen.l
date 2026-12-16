@@ -38900,12 +38900,7 @@ func registerValueProtectedClassesMsil(
         var arity = 0
         var found = false
         match TirLower.tirMethodKey(key) {
-          case Some(mn) -> if mn.pkg == pkgName {
-            owner = mn.owner
-            name = mn.name
-            arity = mn.arity
-            found = true
-          }
+          case Some(mn) -> if mn.pkg == pkgName { owner = mn.owner; name = mn.name; arity = mn.arity; found = true }
           case None -> match TirLower.tirImplMethodKey(key) {
             case Some(mn) -> if mn.pkg == pkgName {
               owner = mn.owner
@@ -38982,11 +38977,7 @@ func registerValueProtectedClassesMsil(
 /// coercions: its real parameter types are in `restoredFuncParamTypes`).  Also an instance `Tir.Mono` made, which is registered the same way.
 func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, arity: in Int): Option[TirLower.TirCallee] {
   val bare = pkg + "." + name
-  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(arity)) {
-    bare + "/" + toString(arity)
-  } else {
-    bare
-  }
+  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(arity)) { bare + "/" + toString(arity) } else { bare }
   match mapGet(cctx.funcTokens, reg) {
     case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
       case Some(rt) -> {
@@ -39111,7 +39102,15 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       val valueGenericRecs: Map[String, TirLower.TirGenericRecord] = newMap()
       val valueGenericMethods: Map[String, TirLower.TirGenericMethod] = newMap()
       registerValueProtectedClassesMsil(
-        cctx, unit, pkgName, valueClasses, valueClassRecs, valueMembers, valueCallees, valueGenericRecs, valueGenericMethods
+        cctx,
+        unit,
+        pkgName,
+        valueClasses,
+        valueClassRecs,
+        valueMembers,
+        valueCallees,
+        valueGenericRecs,
+        valueGenericMethods
       )
       val unions: Map[Int, String] = newMap()
       val tirCases: Map[Int, TirLower.TirCase] = newMap()
@@ -40342,6 +40341,23 @@ func dropAstDiagnosticsOfTirBodyMsil(
   diagMark: in Int,
   tirMark: in Int,
 ): Unit {
+  // F0026 (a function value for a typed-delegate parameter, the erased `Func`/`Action` the AST lowering passes as it is) is the AST
+  // lowering's refusal of what the typed IR re-wraps as the host's delegate (D1474): it stands only when the typed IR did not take the
+  // function, in a package that skips AST mono or not.
+  if tirLoweredCountMsil(cctx, pkgName) > tirMark and cctx.diagnostics.count > diagMark {
+    val keepAll: List[Diagnostic] = newList()
+    var k = 0
+    while k < cctx.diagnostics.count {
+      if k < diagMark or cctx.diagnostics[k].code != "F0026" {
+        keepAll.add(cctx.diagnostics[k])
+      }
+      k = k + 1
+    }
+    cctx.diagnostics.clear()
+    for d in keepAll {
+      cctx.diagnostics.add(d)
+    }
+  }
   // Only a package that skips AST mono has dead AST bodies; every other build keeps all its diagnostics.
   if cctx.deadAstBodies.count == 0 or tirLoweredCountMsil(cctx, pkgName) <= tirMark {
     return

@@ -150,6 +150,8 @@ check_spec_only() {
 }
 
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
+# A function value that is not a lambda literal, for a parameter the host types as a delegate, is re-wrapped as that delegate (D1474, F0026 retired).
+check_spec_only delegate_adapt "9 of 9" 'worker one\na[1]b[22]\nx<7>\niteration 5\nexit 0\n'
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
 check_fixture strings "8 of 8" 'Hello, world\nabab\nneg\nzero\npos\nfirst\nsecond\nother\n-1\n0\n1\nneg,zero,pos,\nhey!\ntrue\nfalse\nx\ntrue\n\nexit 0\n'
