@@ -33,10 +33,7 @@ wire App {
   singleton polite: Polite = Polite(who = config.name, tries = count)
   bind Greeter -> polite
   val count = config.retries + 1
-  val label: String = match config.retries {
-    case 0 -> "none"
-    case _ -> "some"
-  }
+  val label: String = match config.retries { case 0 -> "none"; case _ -> "some" }
   expose service
   expose label
   expose config
@@ -46,7 +43,8 @@ wire App {
 func run(name: in String, retries: in Int): String {
   App.bootstrap(Config(name = name, retries = retries))
   val s = App.service()
-  s.greeter.greet() + " " + s.label + " " + App.label() + " " + toString(App.config().retries) + " " + App.Greeter().greet()
+  s.greeter.greet() + " " + s.label + " " + App.label() + " " + toString(App.config().retries) + " " +
+    App.Greeter().greet()
 }
 
 func main(): Int {
