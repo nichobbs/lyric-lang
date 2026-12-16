@@ -2067,7 +2067,7 @@ func lowerCallArg(c: in LCtx, v: in TExpr, ai: in Int): Unit {
 
 func requireSameTy(c: in LCtx, actual: in Ty, expected: in Ty, what: in String): Unit {
   if not tyEq(actual, expected) {
-    fail(c, what + " whose type is not the destination's")
+    fail(c, what + " whose type " + showTy(c, actual) + " is not the destination's " + showTy(c, expected))
   }
 }
 
@@ -9573,6 +9573,19 @@ func lowerStmt(c: in LCtx, s: in TStmt): Unit {
         return
       }
       val inRegion = c.tryDepth[0] > 0
+      // `return match n { ... every arm returns ... }`, the body `@derive(Hash)` writes for a union, has type `Never`: it ends the path and
+      // returns nothing itself (D1454).
+      match v {
+        case Some(x) -> if isNever(x.ty) {
+          lowerExpr(c, x)
+          if not isDead(c) {
+            emit(c, MLdNull)
+            emit(c, MThrow)
+          }
+          return
+        }
+        case None -> ()
+      }
       match v {
         case Some(x) -> {
           requireSameTyOrLiteral(c, x, c.retTirTy, "a return value")
@@ -10445,8 +10458,11 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
   }
   match c.env.externOf(sym.id) {
     case ExGlobal(v, inl, tok, ty) -> {
-      if ty != want {
-        fail(c, "a module value whose type is not the registered one")
+      // An integer literal initialiser of a `Long` value is registered by the AST lowering at the literal's own `Int`; the checker's type is the
+      // value's, so the inlined constant is pushed at that width (D1454).
+      val widened = inl and ty == MInt and want == MLong
+      if ty != want and not widened {
+        fail(c, "a module value whose type " + msilTypeKey(want) + " is not the registered " + msilTypeKey(ty))
         return
       }
       if inl {
