@@ -942,6 +942,14 @@ pub record CodegenCtx {
   // and panics only when the real count EXCEEDS the prediction — the
   // unfixable-after-the-fact direction the generator path also panics on.
   smFieldCountPredictions: Map[String, Int]
+  /// The field counts a previous pass of the same build found the typed IR's state machines to need, by the same key as
+  /// `smFieldCountPredictions`: the prediction is at least this (D1490).  Empty on the first pass.
+  smHints: Map[String, Int] = newMap()
+  /// The counts this pass found the typed IR's state machines to need where they exceed the prediction.
+  smNeeded: Map[String, Int] = newMap()
+  /// One element when the bridge reruns the build with `smNeeded` as the hints: a state machine that needs more fields than predicted
+  /// then stays on the AST path for this pass instead of being a fallback.
+  smRerunOk: List[Bool] = newList()
   // The TIR of each package of the build by package name, and the linkage table the TIR lowering reads for it, built
   // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
@@ -3859,6 +3867,30 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
   }
 }
 
+func maxIntMsil(a: in Int, b: in Int): Int {
+  if a > b {
+    a
+  } else {
+    b
+  }
+}
+
+/// The state-machine field counts this pass found the typed IR to need, added to `hints` (a count only grows); whether any grew, which
+/// makes the bridge run another pass with them as the predictions and discard this one (D1490).
+pub func smHandOffMsil(cctx: in CodegenCtx, hints: in Map[String, Int]): Bool {
+  var grew = false
+  for k in mapKeys(cctx.smNeeded) {
+    val n = match mapGet(cctx.smNeeded, k) { case Some(v) -> v; case None -> 0 }
+    val old = match mapGet(hints, k) { case Some(v) -> v; case None -> 0 }
+    if n > old {
+      hints.remove(k)
+      hints.add(k, n)
+      grew = true
+    }
+  }
+  grew
+}
+
 pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in String): Unit {
   val file = reifyGenericOpaquesMsil(cctx, file0, pkgName)
   // Collect IExternType names so auto-FFI call interception can resolve them.
@@ -5010,12 +5042,16 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         val isGenP1 = decl.isAsync and funcBodyContainsYieldMsil(decl)
         val isSmP1 = decl.isAsync and not isGenP1 and not hasExternTargetMsil(decl.annotations)
         if isSmP1 {
-          val predictedSmFields = countSmFieldsMsil(cctx, pkgName, decl)
+          val smPredKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
+          // At least what a previous pass found the typed IR's state machine to need (D1490).
+          val predictedSmFields = match mapGet(cctx.smHints, smPredKey) {
+            case Some(h) -> maxIntMsil(h, countSmFieldsMsil(cctx, pkgName, decl))
+            case None -> countSmFieldsMsil(cctx, pkgName, decl)
+          }
           fieldDefRow = fieldDefRow + predictedSmFields
           // #6515: record the prediction so synthesizeAsyncSmPhaseBMsil can
           // pad the SM class up to it (or panic if it lands over) — see
           // smFieldCountPredictions' doc comment for the contract.
-          val smPredKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
           if not cctx.smFieldCountPredictions.containsKey(smPredKey) {
             cctx.smFieldCountPredictions.add(smPredKey, predictedSmFields)
           }
@@ -35652,16 +35688,27 @@ func tirTryAsyncMsil(
           val predKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
           match mapGet(cctx.smFieldCountPredictions, predKey) {
             case Some(predicted) -> if baseFields + body.fields.count > predicted {
-              TirLower.tirNoteAsyncFallback(
-                unit,
-                decl.name,
-                "more state-machine fields than Pass 1 predicted: " + toString(baseFields + body.fields.count) + " against " +
-                  toString(predicted)
-              )
-              for cn in body.closures {
-                cctx.tirClosures.remove(cn)
+              // The exact count is known now (D1490).  When the bridge will run another pass with it as the prediction, this pass's output is
+              // discarded: the typed body is kept (no AST lowering is needed for it) and the class is left as large as it is, and the last
+              // pass reports the function as a fallback.
+              cctx.smNeeded.remove(predKey)
+              cctx.smNeeded.add(predKey, baseFields + body.fields.count)
+              if cctx.smRerunOk.count > 0 {
+                TirLower.tirCountAsyncLowered(unit, decl.name)
+                markAsyncTakenMsil(cctx, predKey)
+                Some(value = body)
+              } else {
+                TirLower.tirNoteAsyncFallback(
+                  unit,
+                  decl.name,
+                  "more state-machine fields than Pass 1 predicted: " + toString(baseFields + body.fields.count) + " against " +
+                    toString(predicted)
+                )
+                for cn in body.closures {
+                  cctx.tirClosures.remove(cn)
+                }
+                None
               }
-              None
             } else {
               TirLower.tirCountAsyncLowered(unit, decl.name)
               markAsyncTakenMsil(cctx, predKey)
@@ -36304,7 +36351,7 @@ func synthesizeAsyncSmPhaseBMsil(
   val smPredKey2 = pkgName + "." + decl.name + "/" + toString(decl.params.count)
   match mapGet(cctx.smFieldCountPredictions, smPredKey2) {
     case Some(predictedSm) -> {
-      if smFields.count > predictedSm {
+      if smFields.count > predictedSm and cctx.smRerunOk.count == 0 {
         panic(
           "synthesizeAsyncSmPhaseBMsil: field-count prediction mismatch for '" + smFqn + "' — " +
             "Pass 1 (countSmFieldsMsil) predicted " +
