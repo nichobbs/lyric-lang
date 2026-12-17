@@ -1451,8 +1451,10 @@ func h2Feed(state: in H2ConnState, bytes: in slice[Byte], work: in List[H2.H2Eve
   val fr = H2.feed(state.h2, bytes)
   state.h2 = fr.conn
   if fr.outbound.length > 0 {
-    val _ = hostWrite(state.conn, fr.outbound);
-    ()
+    match hostWrite(state.conn, fr.outbound) {
+      case Ok(_) -> H2.outboundDrained(state.h2)
+      case Err(_) -> ()
+    }
   }
   var i = 0
   while i < fr.events.count {
