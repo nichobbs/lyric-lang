@@ -3,10 +3,11 @@
 //! (docs/61-https-tls-http-versions.md §6.1/§6.3, phase 3.1 of epic #5874,
 //! issue #5882).
 //!
-//! Runs on `--target dotnet` and `--target jvm`: `Std.TcpHost` is
-//! `System.Net.Sockets` + `SslStream` on dotnet and `java.net.Socket` +
-//! `SSLSocket` on the JVM (`_kernel_jvm/tcp_host.l`, #9042). Native has its own
-//! twin and test (`tcp_host_bounded_native_tests.l`).
+//! Runs on `--target dotnet`, `--target jvm` and `--target native`:
+//! `Std.TcpHost` is `System.Net.Sockets` + `SslStream` on dotnet,
+//! `java.net.Socket` + `SSLSocket` on the JVM (`_kernel_jvm/tcp_host.l`,
+//! #9042) and OpenSSL through `lyric_tls.c` on native (the bounded reads and
+//! writes have their own test, `tcp_host_bounded_native_tests.l`).
 //!
 //! Coverage: `TcpError.message`, a `hostListen` bind-failure, a plain
 //! loopback echo round trip (accept/connect/read/write/close + `hostAlpn ==
@@ -60,6 +61,7 @@ import Std.Testing
 import Std.Collections
 import Std.Errors
 import Std.Task as Task
+import Std.HttpServerHost
 import Std.Time as Time
 
 val caCertPem = """
@@ -661,6 +663,151 @@ func serveThenBlockInRead(
       hostStopListener(listener)
     }
   }
+}
+
+// #9356: a TLS record that arrives in two segments must not stop a writer on
+// the same connection. A plain TCP relay sits between a TLS client and the
+// server; once the handshake is done it forwards the first 20 bytes of the
+// client's next record, holds the rest back for `splitHoldMs`, and the server's
+// reader sits in `hostRead` with half a record while another thread writes.
+val splitHoldMs: Int = 1500
+
+func relayPump(from: in Conn, to: in Conn, armed: in List[String], splitting: in Bool): Unit {
+  var open = true
+  while open {
+    match hostRead(from, 65536) {
+      case Err(_) -> {
+        open = false
+      }
+      case Ok(b) -> {
+        if b.length == 0 {
+          open = false
+        } else if splitting and armed.count > 0 and b.length > 20 {
+          armed.clear()
+          val _ = hostWrite(to, b.slice(0, 20))
+          Time.sleepMillis(splitHoldMs)
+          val _2 = hostWrite(to, b.slice(20, b.length));
+          ()
+        } else {
+          match hostWrite(to, b) {
+            case Ok(_) -> ()
+            case Err(_) -> {
+              open = false
+            }
+          }
+        }
+      }
+    }
+  }
+  hostShutdown(to)
+}
+
+func relayOnce(proxy: in Listener, serverPort: in Int, armed: in List[String], ready: in List[String]): Unit {
+  ready.add("go")
+  match hostAccept(proxy) {
+    case Err(_) -> ()
+    case Ok(a) -> {
+      match hostConnect("127.0.0.1", serverPort, 5000) {
+        case Err(_) -> hostClose(a)
+        case Ok(b) -> {
+          // A dedicated thread: the scheduler's few workers are all blocked in
+          // reads and sleeps here, and this direction must keep flowing.
+          val backDone: List[String] = newList()
+          startTask({ -> relayPump(b, a, armed, false); backDone.add("done") })
+          relayPump(a, b, armed, true)
+          waitReady(backDone, 200)
+          hostClose(a)
+          hostClose(b)
+        }
+      }
+    }
+  }
+}
+
+// The server: accepts one TLS connection, reads in one thread (it holds half a
+// record) and writes "pong" from another after 400 ms, noting how long the
+// write took.
+func serveSplitRecord(
+  listener: in Listener,
+  cfg: in TlsServerConfig,
+  ready: in List[String],
+  accepted: in List[String],
+  writeMs: in List[String],
+  readLen: in List[String],
+): Unit {
+  ready.add("go")
+  match hostAcceptTls(listener, cfg) {
+    case Err(_) -> ()
+    case Ok(conn) -> {
+      accepted.add("go")
+      val readerDone: List[String] = newList()
+      startTask(
+        { ->
+          match hostRead(conn, 4096) {
+            case Ok(b) -> readLen.add(b.length.toString())
+            case Err(_) -> readLen.add("error")
+          }
+          readerDone.add("done")
+        }
+      )
+      Time.sleepMillis(400)
+      val started = Time.monotonicNanos()
+      val _ = hostWrite(conn, encodeUtf8("pong"))
+      writeMs.add(((Time.monotonicNanos() - started) / 1000000i64).toString())
+      waitReady(readerDone, 200)
+      hostClose(conn)
+    }
+  }
+}
+
+test "a partly received TLS record does not block a writer on the same connection" {
+  val listener = match hostListen("127.0.0.1", 0) {
+    case Ok(l) -> l
+    case Err(e) -> panic("listen failed: " + TcpError.message(e))
+  }
+  val proxy = match hostListen("127.0.0.1", 0) {
+    case Ok(l) -> l
+    case Err(e) -> panic("listen failed: " + TcpError.message(e))
+  }
+  val cfg = TlsServerConfig(identity = serverIdentity(), minVersion = Tls12, clientCa = None, requireClientCert = false)
+  val armed: List[String] = newList()
+  val relayReady: List[String] = newList()
+  val serverReady: List[String] = newList()
+  val accepted: List[String] = newList()
+  val writeMs: List[String] = newList()
+  val readLen: List[String] = newList()
+  val relay = taskRun({ -> relayOnce(proxy, hostLocalPort(listener), armed, relayReady) })
+  val server = taskRun({ -> serveSplitRecord(listener, cfg, serverReady, accepted, writeMs, readLen) })
+  waitReady(relayReady, 100)
+  waitReady(serverReady, 100)
+  val conn = connectOk(
+    hostConnectTls("localhost", hostLocalPort(proxy), exclusive(caCertPem), None, Tls12, "", 10000),
+    "client through the relay"
+  )
+  // The client finishes its handshake before the server does; the relay must
+  // not split the client's Finished, so arm it only once the server has accepted.
+  waitReady(accepted, 100)
+  armed.add("split")
+  val payload = repeat("x", 100)
+  val sent = Time.monotonicNanos()
+  val _ = hostWrite(conn, encodeUtf8(payload))
+  val got = match hostRead(conn, 4096) {
+    case Ok(b) -> match tryDecodeUtf8(b) { case Some(t) -> t; case None -> "" }
+    case Err(e) -> panic("client read failed: " + TcpError.message(e))
+  }
+  val answeredMs = (Time.monotonicNanos() - sent) / 1000000i64
+  hostClose(conn)
+  val _2 = await Task.awaitAll(server)
+  val _3 = await Task.awaitAll(relay)
+  hostStopListener(listener)
+  hostStopListener(proxy)
+  assertEqual(got, "pong", "the server's write reached the client")
+  assertTrue(
+    answeredMs < 1000i64,
+    "the write was not held up until the rest of the record arrived (" + answeredMs.toString() + " ms)"
+  )
+  assertEqualInt(readLen.count, 1, "the reader finished")
+  assertEqual(readLen[0], "100", "the reader got the whole record once the rest arrived")
 }
 
 test "hostShutdown ends a read blocked on a TLS connection from another thread" {
