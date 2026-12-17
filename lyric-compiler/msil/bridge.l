@@ -2009,7 +2009,13 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     }
     // #5362: see the matching single-file comment above.
     val fnRefPkgFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weaved))
-    val lifted = pipeCBindingsToFuncs(liftLambdasMsil(hoistLambdaDefaults(fnRefPkgFile)))
+    val liftedWithErased = pipeCBindingsToFuncs(liftLambdasMsil(hoistLambdaDefaults(fnRefPkgFile)))
+    // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
+    val lifted = if skipAstMonoMsil(parsedPkgs[li].label) {
+      pipeDropErasedOwnMembers(liftedWithErased)
+    } else {
+      liftedWithErased
+    }
     // #6547: key every token this pre-scan registers by the package's OWN
     // `package X` declaration, not `perPkgNames[li]` (the caller-supplied
     // `ProjectPackagePayload.name`/label).  `codegenMPackage` independently
@@ -2042,7 +2048,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val bundleVer = if packageVersion.length == 0 { "0.0.0" } else { packageVersion }
     embedLyricContract(
       cctx.lctx,
-      withGenericFuncsForContract(perPkgChecked[li], lifted),
+      withGenericFuncsForContract(perPkgChecked[li], liftedWithErased),
       "Lyric.Contract." + perPkgNames[li],
       bundleVer
     )

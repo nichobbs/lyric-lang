@@ -51783,10 +51783,10 @@ func emitAutoFfiCallMsil(
 // ─────────────────────────────────────────────────────────────────────────────
 /// A top-level function that is not `pub` and that a carried body may call from another assembly: every function is emitted
 /// `Public | Static` under its normal name already, so the marker is all a hidden export adds (docs/70 section 9.4).  Not marked:
-/// `main`, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
+/// `main` whatever its parameters, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
 func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
   val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
-  not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
+  not (isPub or decl.name == "main" or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
 }
 
 /// Whether `decl` is a hidden export: with the TIR lowering requested, what the function list says of the function (`hiddenFns`, D1331),
