@@ -197,6 +197,14 @@ pub func lowerUnsignedFn(d: in TFnDecl, nextNode: in List[Int]): TFnDecl {
   d.copy(body = Some(value = walkExpr(w, body)))
 }
 
+/// A function of its own, outside any package of the bundle (the body a restored package's interface carries), with its `ULong`
+/// conversions lowered.
+pub func lowerUnsignedCarried(d: in TFnDecl): TFnDecl {
+  val nn: List[Int] = newList()
+  nn.add(firstUnsignedNodeId())
+  lowerUnsignedFn(d, nn)
+}
+
 /// `bundle` with the `ULong` conversions lowered in every function of every package.
 pub func lowerUnsignedBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
   val res: List[PackageBuild] = newList()
@@ -211,7 +219,14 @@ pub func lowerUnsignedBundle(bundle: in List[PackageBuild]): List[PackageBuild] 
     val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> lowerUnsignedFn(f, nn) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
+        pkg = TPackage(
+          name = pb.pkg.name,
+          symbols = pb.pkg.symbols,
+          funcs = fns,
+          impls = pb.pkg.impls,
+          vals = vals,
+          wires = wires
+        ),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

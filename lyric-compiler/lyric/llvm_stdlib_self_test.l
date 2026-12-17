@@ -1870,6 +1870,48 @@ func main(): Int {
   assertEqualInt(r.exitCode, 42, "each conversion produced the expected Nat")
 }
 
+// #9345: a `UInt` above the signed range is a valid `Nat`; the conversion zero-extends rather than reading it as negative.
+test "Native: toNat zero-extends a UInt above the signed range and a ULong within it (ASan)" {
+  val src = r#"package T
+import Std.Core
+
+func main(): Int {
+  val u: UInt = 3000000000u32
+  val big: UInt = 4294967295u32
+  val l: ULong = 9000000000000000000u64
+  val ok = u.toNat().toString() == "3000000000" and
+    big.toNat().toString() == "4294967295" and
+    l.toNat().toString() == "9000000000000000000"
+  if ok { 42 } else { 1 }
+}
+"#
+  val r = compileAndRunNative(src)
+  assertEqualInt(r.exitCode, 42, "each unsigned value converted to its own Nat")
+}
+
+// #9186: the methods of a generic record are instantiated per argument type, and `Char`, `Int` and `UInt` share one layout, so
+// the instance of `Box[Char].label` must not serve `Box[Int].label`.
+test "Native: a generic record's method at Char, Int and UInt arguments renders each as its own type (ASan)" {
+  val src = r#"package T
+import Std.Core
+
+record Box[T] {
+  value: T
+  func label(self: in Box[T]): String { "<" + toString(self.value) + ">" }
+}
+
+func main(): Int {
+  val ok = Box(value = 'x').label() == "<x>" and
+    Box(value = 70).label() == "<70>" and
+    Box(value = 3000000000u32).label() == "<3000000000>" and
+    Box(value = -1).label() == "<-1>"
+  if ok { 42 } else { 1 }
+}
+"#
+  val r = compileAndRunNative(src)
+  assertEqualInt(r.exitCode, 42, "each instance rendered its own argument type")
+}
+
 func assertToNatPanics(expr: in String, what: in String): Unit {
   val src = "package T\nimport Std.Core\n\nfunc main(): Int {\n  val n: Nat = " + expr + "\n  42\n}\n"
   val r = compileAndRunNative(src)
@@ -1882,6 +1924,7 @@ test "Native: toNat panics on a negative Int, Long or Double and on NaN (ASan)" 
   assertToNatPanics("(0i64 - 1i64).toNat()", "Long")
   assertToNatPanics("(0.0 - 1.0).toNat()", "Double")
   assertToNatPanics("(0.0 / 0.0).toNat()", "NaN")
+  assertToNatPanics("(18446744073709551615u64).toNat()", "ULong above the Nat range")
 }
 
 // #8363: an unannotated binding whose branches mix a constructed case and a

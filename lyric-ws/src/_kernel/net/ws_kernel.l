@@ -742,7 +742,13 @@ func runReadLoop(
       while i < result.events.count {
         match result.events[i] {
           case FeMessage(isText, payload) -> deliverMessage(handle, connId, isText, payload)
-          case FePing(_) -> invokeOnMessage(handle, connId, "ping", "")
+          case FePing(pingPayload) -> {
+            // RFC 6455 5.5.2: answer a Ping with a Pong carrying the same
+            // application data. Control frames bypass the outbound bound, and a
+            // closed or closing connection simply refuses it.
+            val _ = enqueueFrame(state, conn, encodePong(pingPayload), true)
+            invokeOnMessage(handle, connId, "ping", "")
+          }
           case FePong(_) -> invokeOnMessage(handle, connId, "pong", "")
           case FeClose(code, reason) -> {
             finalCode = code

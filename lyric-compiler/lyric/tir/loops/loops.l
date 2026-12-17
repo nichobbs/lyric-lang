@@ -379,6 +379,14 @@ pub func lowerLoopsFn(d: in TFnDecl, nextNode: in List[Int]): TFnDecl {
   d.copy(body = Some(value = lowerBody(c, body)))
 }
 
+/// A function of its own, outside any package of the bundle (the body a restored package's interface carries), with the
+/// `invariant:` clauses of its loops lowered.
+pub func lowerLoopsCarried(d: in TFnDecl): TFnDecl {
+  val nn: List[Int] = newList()
+  nn.add(firstLoopNodeId())
+  lowerLoopsFn(d, nn)
+}
+
 /// `bundle` with the loop invariants lowered in every function of every package.
 pub func lowerLoopsBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
   val res: List[PackageBuild] = newList()
@@ -393,7 +401,14 @@ pub func lowerLoopsBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
     val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> lowerLoopsFn(f, nn) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
+        pkg = TPackage(
+          name = pb.pkg.name,
+          symbols = pb.pkg.symbols,
+          funcs = fns,
+          impls = pb.pkg.impls,
+          vals = vals,
+          wires = wires
+        ),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

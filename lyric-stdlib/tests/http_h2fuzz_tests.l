@@ -1278,24 +1278,60 @@ test "server: a frame dribbled one byte at a time never buffers more than one fr
   assertFalse(H2.isFailed(s), "the dribbled request is accepted")
 }
 
-test "server and client: PING and SETTINGS floods are answered without amplification and without growth" {
+test "server and client: PING and SETTINGS floods are answered without amplification while the driver drains" {
   var role = 0
   while role < 2 {
+    val conn = if role == 0 { handshakenServer() } else { newClientWithStreams(1) }
+    var ack = 0
+    var pings = 0
+    var round = 0
+    while round < 40 {
+      val flood = newBytesList()
+      var i = 0
+      while i < 250 {
+        appendAll(flood, serializeFrame(PingFrame(opaqueData = fillBytes(8, i), ack = false)))
+        appendAll(flood, emptySettingsFrame())
+        i = i + 1
+      }
+      val input = flood.toArray()
+      val res = H2.feed(conn, input)
+      checkConn(conn)
+      assertFalse(H2.isFailed(conn), "role " + role.toString() + ": floods of valid frames are legal while drained")
+      assertTrue(res.outbound.length <= input.length, "role " + role.toString() + ": outbound is no larger than the input")
+      pings = pings + countOf(res.events, "ping(")
+      H2.outboundDrained(conn)
+      round = round + 1
+    }
+    assertEqualInt(pings, 10000, "role " + role.toString() + ": one event per PING, none retained")
+    role = role + 1
+  }
+}
+
+test "server and client: PING and SETTINGS floods with unsent acknowledgements are cut off with ENHANCE_YOUR_CALM" {
+  var kind = 0
+  while kind < 4 {
+    val role = kind % 2
     val conn = if role == 0 { handshakenServer() } else { newClientWithStreams(1) }
     val flood = newBytesList()
     var i = 0
     while i < 20000 {
-      appendAll(flood, serializeFrame(PingFrame(opaqueData = fillBytes(8, i), ack = false)))
-      appendAll(flood, emptySettingsFrame())
+      if kind < 2 {
+        appendAll(flood, serializeFrame(PingFrame(opaqueData = fillBytes(8, i), ack = false)))
+      } else {
+        appendAll(flood, emptySettingsFrame())
+      }
       i = i + 1
     }
-    val input = flood.toArray()
-    val res = H2.feed(conn, input)
+    val res = H2.feed(conn, flood.toArray())
     checkConn(conn)
-    assertFalse(H2.isFailed(conn), "role " + role.toString() + ": floods of valid frames are legal")
-    assertTrue(res.outbound.length <= input.length, "role " + role.toString() + ": outbound is no larger than the input")
-    assertEqualInt(countOf(res.events, "ping("), 20000, "role " + role.toString() + ": one event per PING, none retained")
-    role = role + 1
+    val label = "kind " + kind.toString()
+    assertTrue(H2.isFailed(conn), label + ": the connection was torn down")
+    assertEqualLong(connErrorCodeOf(res.events), errorCodeToLong(H2EnhanceYourCalm), label + ": ENHANCE_YOUR_CALM")
+    assertTrue(
+      res.outbound.length < 40 * (H2.maxPendingAcks() + 2),
+      label + ": the queued acknowledgements stop at the budget"
+    )
+    kind = kind + 1
   }
 }
 

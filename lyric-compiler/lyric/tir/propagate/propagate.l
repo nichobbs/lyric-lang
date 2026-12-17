@@ -217,6 +217,19 @@ pub func lowerPropagateFn(d: in TFnDecl, cs: in PropCases, nextNode: in List[Int
   d.copy(body = Some(value = lowered))
 }
 
+/// A function of its own, outside any package of the bundle (the body a restored package's interface carries, docs/70 section 9.4), with
+/// every `?` of its body lowered: the counters are the function's own, as the ids the builder wrote sit far below them.
+pub func lowerPropagateCarried(interner: in DefPathInterner, d: in TFnDecl, diags: in List[String]): TFnDecl {
+  match propCasesOf(interner) {
+    case Some(cs) -> {
+      val nn: List[Int] = newList()
+      nn.add(firstPropNodeId())
+      lowerPropagateFn(d, cs, nn, diags)
+    }
+    case None -> d
+  }
+}
+
 /// The outcome of lowering a bundle: the packages and what could not be lowered.
 pub record PropResult {
   pkgs: List[PackageBuild]
@@ -243,7 +256,14 @@ pub func lowerPropagateBundle(interner: in DefPathInterner, bundle: in List[Pack
     val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> lowerPropagateFn(f, cs, nn, diags) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
+        pkg = TPackage(
+          name = pb.pkg.name,
+          symbols = pb.pkg.symbols,
+          funcs = fns,
+          impls = pb.pkg.impls,
+          vals = vals,
+          wires = wires
+        ),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

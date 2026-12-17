@@ -903,6 +903,9 @@ func process(cs: in ConnState, bytes: in slice[Byte]): List[Call] {
   }
   val r = H2.feed(cs.h2, bytes)
   writeLocked(cs, r.outbound)
+  if cs.open {
+    H2.outboundDrained(cs.h2)
+  }
   for ev in r.events {
     onEvent(cs, ev, ready)
   }
