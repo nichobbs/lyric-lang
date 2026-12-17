@@ -1,0 +1,14 @@
+[package]
+name = "ErasedApp"
+version = "0.1.0"
+
+[project]
+name = "ErasedApp"
+output = "single"
+output_assembly = "ErasedApp.dll"
+
+[project.packages]
+"ErasedApp" = "src/app.l"
+
+[dependencies]
+"ErasedLib" = { path = "../lib" }

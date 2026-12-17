@@ -551,6 +551,8 @@ check_fixture valuetask_stub "2 of 2" 'stub declared\nexit 0\n'
 check_fixture host_delegate_valuetask "6 of 6" 'callback set\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
 check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
+# `main` with parameters is no hidden export: the function list and the AST rule agree on it (D1486).
+check_fixture main_args "1 of 1" '0\nexit 0\n'
 # A `var` of type `Unit` (D1315).
 check_fixture unit_vars "3 of 3" '1\n-1\n10\n3\nexit 0\n'
 # An `async` function with a `Unit` parameter: the AST lowering emits invalid IL for the state machine (an `object` field read as a value); a `Unit` parameter has no local from TIR (D1333); the plain function that calls it blocks on the task (D1334).
