@@ -352,6 +352,21 @@ func argTy(a: in TArg): Ty {
   }
 }
 
+/// The type `Self` is in a call through an interface: the receiver's own type, which a bound call (`x.pk(y)` on a `T` bounded by the
+/// interface) upcasts to the interface to dispatch on it.
+func selfArgTy(a: in TArg): Ty {
+  match a {
+    case TArgIn(v) -> match v.kind {
+      case XConvert(k, inner) -> match k {
+        case CvUpcast(_) -> inner.ty
+        case _ -> v.ty
+      }
+      case _ -> v.ty
+    }
+    case _ -> argTy(a)
+  }
+}
+
 func argMode(a: in TArg): TMode {
   match a {
     case TArgIn(_) -> TMIn
@@ -529,7 +544,7 @@ func checkCallee(c: in Ctx, e: in TExpr, callee: in Callee, args: in List[TArg])
             val subs: List[Subst] = newList()
             subs.add(Subst(owner = method, args = callTargs))
             subs.add(Subst(owner = iface, args = iargs))
-            val selfTy: Option[Ty] = if args.count > 0 { Some(argTy(args[0])) } else { None }
+            val selfTy: Option[Ty] = if args.count > 0 { Some(selfArgTy(args[0])) } else { None }
             checkArgs(c, e.id, sg.params, args, subs, selfTy, e.ty, sg.ret)
           }
           case None -> report(
