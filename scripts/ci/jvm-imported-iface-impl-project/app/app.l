@@ -18,10 +18,19 @@ impl FlagStore for Mem {
   func count(): Int {
     self.n
   }
+
+  func addAll(entries: in slice[FlagEntry]): Result[slice[FlagEntry], String] {
+    if entries.length > 0 {
+      Ok(value = entries)
+    } else {
+      Err(error = "empty")
+    }
+  }
 }
 
 func total(s: in FlagStore): Int {
-  s.listFlags().length + s.count()
+  val added = match s.addAll(s.listFlags()) { case Ok(es) -> es.length; case Err(_) -> 0 }
+  s.listFlags().length + s.count() + added
 }
 
 func main(): Unit {
