@@ -237,11 +237,10 @@ pub opaque type ServerTls {
   wantClientAuth: Bool
 }
 
-// The listen queue length passed to `ServerSocket`: native passes 128 too;
-// dotnet's `TcpListener.Start()` asks for SOMAXCONN, which the operating
-// system clamps to its own limit (often larger), so a connection storm can
-// queue deeper on dotnet (D621).
-val backlog: Int = 128
+// The listen queue length `hostListen` asks for. The operating system clamps
+// it to its own limit (`somaxconn`), as it does `TcpListener.Start()`'s
+// SOMAXCONN on dotnet, so a connection storm queues as deep on every target.
+val defaultListenBacklog: Int = 4096
 
 // A connection starts with `readBufferSize` and grows to `readBufferMax` once
 // a read fills the whole buffer, the sign of a bulk transfer: a body that
@@ -365,9 +364,17 @@ func failureText(typeName: in String, message: in String): String {
 /// resolves.
 @experimental
 pub func hostListen(host: in String, port: in Int): Result[Listener, TcpError] {
+  hostListenWithBacklog(host, port, defaultListenBacklog)
+}
+
+/// As `hostListen`, with an explicit listen queue length. The operating system
+/// clamps `backlog` to its own limit; a value below 1 asks for the default.
+@experimental
+pub func hostListenWithBacklog(host: in String, port: in Int, backlog: in Int): Result[Listener, TcpError] {
   try {
     val address: JInetAddress = JInetAddress.getByName(host)
-    val server: JServerSocket = JServerSocket.new(port, backlog, address)
+    val queue = if backlog < 1 { defaultListenBacklog } else { backlog }
+    val server: JServerSocket = JServerSocket.new(port, queue, address)
     Ok(value = Listener(server = server))
   } catch Bug as b {
     Err(error = BindFailed(message = failureText(b.typeName, b.message)))

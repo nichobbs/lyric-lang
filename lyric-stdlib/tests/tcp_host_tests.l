@@ -498,3 +498,57 @@ test "four concurrent connections each get their own bytes back" {
   }
   hostStopListener(l)
 }
+
+// Nothing accepts while the clients dial, so every connect past the listen
+// queue length would stall (SYN dropped, retried after a second) and miss the
+// 800 ms connect bound if the queue were as short as 128 (#9369). Needs the
+// host's `somaxconn` to be at least 300 (4096 on current kernels and CI).
+test "three hundred simultaneous dials all complete before the first accept" {
+  val l = listenLoopback()
+  val conns: List[Conn] = newList()
+  var i = 0
+  while i < 300 {
+    match hostConnect("127.0.0.1", hostLocalPort(l), 800) {
+      case Ok(c) -> conns.add(c)
+      case Err(e) -> panic("connect " + i.toString() + " failed: " + TcpError.message(e))
+    }
+    i = i + 1
+  }
+  var accepted = 0
+  while accepted < 300 {
+    match hostAccept(l) {
+      case Ok(c) -> {
+        hostClose(c)
+        accepted = accepted + 1
+      }
+      case Err(e) -> panic("accept " + accepted.toString() + " failed: " + TcpError.message(e))
+    }
+  }
+  assertEqualInt(accepted, 300, "every queued connection is accepted")
+  i = 0
+  while i < conns.count {
+    hostClose(conns[i])
+    i = i + 1
+  }
+  hostStopListener(l)
+}
+
+test "hostListenWithBacklog binds and serves with an explicit queue length" {
+  val l = match hostListenWithBacklog("127.0.0.1", 0, 16) {
+    case Ok(x) -> x
+    case Err(e) -> panic("listen failed: " + TcpError.message(e))
+  }
+  val server = background({ -> echoUntilEof(l) })
+  val conn = match hostConnect("127.0.0.1", hostLocalPort(l), 5000) {
+    case Ok(c) -> c
+    case Err(e) -> panic("connect failed: " + TcpError.message(e))
+  }
+  match hostWrite(conn, encodeUtf8("hi")) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("write failed: " + TcpError.message(e))
+  }
+  assertTrue(readExactly(conn, 2) == "hi", "echo through a listener with backlog 16")
+  hostClose(conn)
+  val _ = await Task.awaitAll(server)
+  hostStopListener(l)
+}
