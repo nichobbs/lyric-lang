@@ -169,6 +169,8 @@ grep -q '^    fallback fn useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP' "$work/un
 }
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
+# Functions with `inout` parameters of several kinds that nothing calls: the jar starts, the `Lyric$Ref$<K>` interfaces their descriptors name are emitted (#10138).
+check_fixture uncalledinout "6 of 6" 'started\n'
 # An opaque type of another package (D992): `StringBuilder` as a local, parameter and result.
 check_fixture opaque "3 of 3" 'ababab\n'
 # Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
@@ -617,7 +619,7 @@ grep -q '^jvm via-TIR: 3 of 3 functions lowered from TIR' "$work/fp.census.txt" 
   echo "::error::expected every function of floatrangepanic.l to be lowered from TIR"
   exit 1
 }
-# A compound assignment that leaves the range panics `RangeViolated`; the subject is `value`, so the message is compared up to the subject.
+# A compound assignment that leaves the range panics `RangeViolated`; the message names the function and the variable, as the AST path's does (#9888).
 "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/rangeopspanic.l -o "$work/rp.tir.jar" 2> "$work/rp.census.txt" >/dev/null
 grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/rp.census.txt" || {
   echo "::error::expected every function of rangeopspanic.l to be lowered from TIR"
@@ -626,8 +628,8 @@ grep -q '^jvm via-TIR: 2 of 2 functions lowered from TIR' "$work/rp.census.txt" 
 }
 java -jar "$work/rp.tir.jar" > "$work/rp.tir.out" 2> "$work/rp.tir.err" || true
 printf '2\n' | diff -u - "$work/rp.tir.out"
-rp_tir="$(grep -m1 -E 'Exception|Error' "$work/rp.tir.err" | grep -v 'Picked up' | sed -E 's/RangeViolated: [A-Za-z0-9_.]+( [A-Za-z0-9_]+)? must/RangeViolated: SUBJECT must/' || true)"
-case "$rp_tir" in *"RangeViolated: SUBJECT must be in Int range 0 ..= 3"*) ;; *) echo "::error::the range panic is not RangeViolated: TIR '$rp_tir'"; exit 1;; esac
+rp_tir="$(grep -m1 -E 'Exception|Error' "$work/rp.tir.err" | grep -v 'Picked up' || true)"
+case "$rp_tir" in *"RangeViolated: Fixtures.RangeOpsPanicViaTir.bump x must be in Int range 0 ..= 3"*) ;; *) echo "::error::the range panic does not name the function and variable: TIR '$rp_tir'"; exit 1;; esac
 echo "rangeopspanic: the range violation panics"
 
 # An array element with a `Long` index passed `inout`, and `==` on slices (D1323).

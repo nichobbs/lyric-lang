@@ -1,0 +1,3 @@
+# The range panic of a compound assignment to a local names the function and variable on the JVM and native (D1480, #9888)
+
+`x += n` on a local or `inout` parameter of a range type panics `RangeViolated: <function> <variable> must be in <range>` on every target, as the AST path and MSIL did; the JVM and native said `value`. `Lyric.Tir.Walk.declaredLocalNames` is shared by MSIL and the JVM, native reads the name from the slot. `range-refinement-e2e.sh` checks the exact message on dotnet, the JVM and native, and `jvm-via-tir-e2e.sh` no longer compares up to the subject. A JVM jar with an uncalled `inout` function does not start (#10138).

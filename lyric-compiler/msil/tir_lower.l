@@ -1174,30 +1174,6 @@ func cellIdsOf(body: in TExpr): Map[Int, Bool] {
   found
 }
 
-/// The name of each `var` declared in `body` by local id.
-func varNamesOf(body: in TExpr): Map[Int, String] {
-  val names: Map[Int, String] = newMap()
-  val w = newWalker(
-    { e: TExpr ->
-      match e.kind {
-        case XBlock(stmts, _) -> {
-          for st in stmts {
-            match st.kind {
-              case TsVar(decl, _) -> names.add(decl.id.id, decl.name)
-              case _ -> ()
-            }
-          }
-          None
-        }
-        case _ -> None
-      }
-    },
-    { e: TExpr -> e }
-  )
-  walkExpr(w, body)
-  names
-}
-
 /// What keeps a function with a range refinement on the AST path: the AST lowering checks a refined parameter on entry, a refined
 /// result and every assignment to a refined variable or field with asserts its contract elaborator inserts, which the typed IR (built
 /// before the elaboration) does not carry.  A refined `val` initializer, an argument, an element or a field at construction is a
@@ -12847,7 +12823,7 @@ func lowerTirFunctionBody(
     pending = [0],
     aw = newList(),
     lam = lamStateFor(env, body),
-    localNames = varNamesOf(body)
+    localNames = declaredLocalNames(body)
   )
   // A write to a parameter of a range type is checked with the parameter's name as the subject, as one to a `var` is.
   for p in fn.params {
