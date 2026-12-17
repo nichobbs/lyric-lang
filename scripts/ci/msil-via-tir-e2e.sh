@@ -808,3 +808,7 @@ check_spec_only unsigned_range "4 of 4" '3500000000\n18446744073709551615\n92233
 
 # An inline range over `Byte` (D1482): a value above 127 is in range, one below it panics.  Only the via-TIR build is run: its violation text names the bounds as values.
 check_spec_only byte_range "3 of 3" '200\n150\nexit 134\n'
+
+# `==` on arrays of maps, sets, tuples and lists compares the elements by structure, in any insertion order (#10149, D172, D206).  Only the via-TIR build
+# is run: the AST lowering compares the sets of an array by reference (`{1, 2}` is not `{2, 1}`).
+check_spec_only array_elem_eq "12 of 12" 'true\ntrue false\ntrue\ntrue\ntrue false\ntrue false\ntrue false\nexit 0\n'
