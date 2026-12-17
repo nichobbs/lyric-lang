@@ -181,9 +181,9 @@ check_fixture globals "7 of 7" '100\n7\nhi there\n5\n5000000001\nexit 0\n'
 check_fixture methods "6 of 6" '20\nfrom 10 by 5\nfalse\ntrue\n55\nexit 0\n'
 # Records and unions nested in records and unions, with nested constructor patterns (D962).
 check_fixture nested "4 of 4" '5\n10\n-1\n50\n1\nexit 0\n'
-# What the lowering does not cover stays on the AST path, counted with its reason, and the program runs the same: a fixed-size
-# `slice.toList` (D961; was a generic record until D1206 and a fixed-size array until D1241).
-check_fallbacks fallbacks '8\n2\n2\n7\n7\nexit 0\n' 'an equality of arrays of'
+# `==` on arrays of records that compare by identity (a `var` field: no structural equality function, D1462) compares the elements by reference, as `==` on one
+# record does (D1404); a lambda and a collection among functions that lower.
+check_fixture fallbacks "7 of 7" '8\n2\n2\n7\n7\nexit 0\n'
 # `List` values: `newList`, literals, `add`, `count`, indexing, `set`, `contains`, `removeAt` and `for` (D968).
 check_fixture lists "8 of 8" '30\nbac\none1two2\n4\n100\ntrue\ntrue\nexit 0\n'
 # Assignment to the `var` fields of a `ref record`, compound assignment on a field, and `String.length` (D969).
@@ -280,44 +280,27 @@ for mode in ast tir; do
 done
 # Generic records of the build: the closed instance as a type, construction and a field read at `Int`, `String` and `UInt` (D1206).
 check_fixture generic_records "5 of 5" '4\nx\n1\n3000000000\nexit 0\n'
-# Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): a program whose functions all lower builds, and one the lowering refuses fails with
+# Strict mode (D1207, on for every package since D1404): a program whose functions all lower builds, and one the lowering refuses fails with
 # `I0004` naming the function and the construct instead of falling back.
-LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_ok.dll" > /dev/null 2> "$work/strict_ok.err" || {
+"$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_ok.dll" > /dev/null 2> "$work/strict_ok.err" || {
   cat "$work/strict_ok.err"
   echo "::error::strict mode refused a program whose functions all lower"
   exit 1
 }
-if LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/fallbacks.l -o "$work/strict_bad.dll" > /dev/null 2> "$work/strict_bad.err"; then
+if "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/strict_refused.l -o "$work/strict_bad.dll" > /dev/null 2> "$work/strict_bad.err"; then
   echo "::error::strict mode built a program with a function the lowering refuses"
   exit 1
 fi
-grep -q "I0004" "$work/strict_bad.err" && grep -q "copiedCount" "$work/strict_bad.err" || {
+grep -q "I0004" "$work/strict_bad.err" && grep -q "sameMaps" "$work/strict_bad.err" || {
   cat "$work/strict_bad.err"
-  echo "::error::strict mode did not report I0004 for copiedCount"
+  echo "::error::strict mode did not report I0004 for sameMaps"
   exit 1
 }
-echo "strict: builds a fully lowered program and refuses a fallback with I0004"
-# Strict mode is on by default for the toolchain's own packages (D1317): the same program under a `Lyric.` package name is refused, builds with
-# `LYRIC_MSIL_TIR_STRICT=0`, and builds under a package of its own as before.
-sed 's/^package FallbacksViaTirMsil/package Lyric.StrictDefaultFixture/' scripts/ci/msil-via-tir/fallbacks.l > "$work/strict_default.l"
-if "$lyric_bin" build --target dotnet "$work/strict_default.l" -o "$work/strict_default.dll" > /dev/null 2> "$work/strict_default.err"; then
-  echo "::error::a toolchain package with a fallback built without LYRIC_MSIL_TIR_STRICT=0"
-  exit 1
-fi
-grep -q "I0004" "$work/strict_default.err" && grep -q "copiedCount" "$work/strict_default.err" || {
-  cat "$work/strict_default.err"
-  echo "::error::strict mode by default did not report I0004 for copiedCount"
-  exit 1
-}
-LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet "$work/strict_default.l" -o "$work/strict_default_off.dll" > /dev/null 2>&1 || {
+LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/strict_refused.l -o "$work/strict_off.dll" > /dev/null 2>&1 || {
   echo "::error::LYRIC_MSIL_TIR_STRICT=0 did not turn strict mode off"
   exit 1
 }
-"$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/fallbacks.l -o "$work/strict_other.dll" > /dev/null 2>&1 || {
-  echo "::error::a program outside the toolchain's packages was refused by default"
-  exit 1
-}
-echo "strict by default: refuses a fallback in a toolchain package, off with LYRIC_MSIL_TIR_STRICT=0, not applied to other packages"
+echo "strict by default: builds a fully lowered program, refuses a fallback with I0004, off with LYRIC_MSIL_TIR_STRICT=0"
 # An or-pattern whose alternatives bind a name lowers from TIR: the alternatives store into the same locals (D1276).
 check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
@@ -536,9 +519,9 @@ check_fixture refined_numeric "6 of 6" '42\n0.25\n3\ntrue\n-10\n1.999\nexit 134\
 check_fixture extern_alias "4 of 4" '2\nexit 0\n'
 # A slice of records or unions through an erased function value, as a parameter and as a result: the `List`-backed value is left as it is (D1366).
 check_fixture erased_slice "7 of 7" '3\n1\n2\nexit 0\n'
-# A scalar slice an erased function value returns is copied into a genuine array, which needs an empty evaluation stack: with an operand pending
-# (`1 + g(7).length`) the function stays on the AST path (D1366).
-check_fallbacks erased_scalar_slice_pending '3\nexit 0\n' "a slice passed through an erased function value"
+# A scalar slice an erased function value returns is copied into a genuine array by one `CopyTo` call, so an operand pending
+# (`1 + g(7).length`) is no obstacle (D1366, D1404).
+check_fixture erased_scalar_slice_pending "3 of 3" '3\nexit 0\n'
 # `toString` of a host value type: a `DateTime` in the ISO round-trip form and a `Decimal` through `IFormattable` with the invariant culture (D1363).
 check_fixture host_tostring "3 of 3" '1970-01-01T00:00:00.0000000Z\n1970-01-02T00:00:00.0000000Z\n1234.50\nexit 0\n'
 # `assert(cond)` with no message panics with "assertion failed"; with a message, that message (D1365).
@@ -611,15 +594,11 @@ check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
 cat "$work/samename.census.txt"
 dotnet exec "$work/samename.dll" > "$work/samename.out"
 printf '1\nx\n3\nx!!\n' | diff -u - "$work/samename.out"
-# The only functions left to the AST lowering are its specialisation copies of the generic, which have a TIR instance of the same generic.
-if grep '^  fallback:' "$work/samename.census.txt" | grep -qv 'no TIR body'; then
-  echo "::error::samename has a TIR fallback other than the AST specialisation copies"
+# Every package is strict (D1404): none runs the AST monomorphiser, so there are no AST specialisation copies and no fallback at all.
+if grep -q '^  fallback:' "$work/samename.census.txt"; then
+  echo "::error::samename has a TIR fallback"
   exit 1
 fi
-grep -q 'AST specialisation copies: 6 of 6 have a Tir.Mono instance' "$work/samename.census.txt" || {
-  echo "::error::samename: the AST specialisation copies are not all covered by a TIR instance"
-  exit 1
-}
 echo "samename: output as specified"
 # An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'
