@@ -14,6 +14,20 @@ func twice[T](a: in T, b: in T): T {
   a
 }
 
+record Plain {
+  n: Int
+}
+
+impl Sink for Plain {
+  func put(v: in Int): Int {
+    v * 3
+  }
+}
+
+func runSink(s: in Sink, k: in Int): Int {
+  s.put(k)
+}
+
 func main(): Unit {
   Console.println(toString(twice(8, 9)))
   Console.println(toString(libTwice(6)))
@@ -30,4 +44,5 @@ func main(): Unit {
     case Ok(xs) -> Console.println(toString(xs.length))
     case Err(e) -> Console.println(e)
   }
+  Console.println(toString(runSink(Plain(n = 1), SINKARG)))
 }

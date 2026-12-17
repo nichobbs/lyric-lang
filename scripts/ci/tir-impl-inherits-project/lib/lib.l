@@ -6,3 +6,9 @@ pub interface Stepper {
     requires: k > 0
     ensures: result >= 0
 }
+
+/// A method written without a `self` parameter: its contract's first slot is the implicit receiver (#9043, #8983).
+pub interface Sink {
+  func put(n: in Int): Int
+    requires: n > 0
+}

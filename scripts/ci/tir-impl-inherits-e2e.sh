@@ -21,7 +21,7 @@ export NuGetAudit=false
 fail=0
 
 # case|result: "ok:<exit code>" is the value of main; "panic" is a contract violation naming the clause.
-cases=("run(Doubler(n = 1), 2)|ok:4" "run(Doubler(n = 1), 0)|panic:requires by > 0" "run(Faulty(n = 1), 3)|panic:ensures result >= 0")
+cases=("run(Doubler(n = 1), 2)|ok:4" "run(Doubler(n = 1), 0)|panic:requires by > 0" "run(Faulty(n = 1), 3)|panic:ensures result >= 0" "runSink(Plain(n = 1), 2)|ok:6" "runSink(Plain(n = 1), 0)|panic:requires v > 0")
 for c in "${cases[@]}"; do
   expr="${c%%|*}"
   want="${c##*|}"
@@ -75,5 +75,27 @@ for c in "${cases[@]}"; do
   done
   unset LYRIC_MSIL_VIA_TIR
   [ "$fail" = 0 ] && echo "ok   $expr -> $want [dotnet]"
+done
+
+# The same project on native: the member asserts the clauses its interface carries (#9043: a method written without `self`).
+for c in "${cases[@]}"; do
+  expr="${c%%|*}"
+  want="${c##*|}"
+  rm -rf "$work/p"
+  cp -r scripts/ci/tir-impl-inherits-project "$work/p"
+  sed -i "s|CASE|$expr|" "$work/p/app/app.l"
+  if ! (cd "$work/p" && "$lyric_bin" build --manifest lyric.toml --target native -o "$work/nat" >"$work/nat.build" 2>&1); then
+    echo "FAIL ($expr) [native]: the build failed"; tail -5 "$work/nat.build"; fail=1; continue
+  fi
+  "$work/nat" >"$work/nat.out" 2>"$work/nat.err"
+  code=$?
+  case "$want" in
+    ok:*) [ "$code" = "${want#ok:}" ] || { echo "FAIL ($expr) [native]: exit $code, want ${want#ok:}"; fail=1; } ;;
+    panic:*)
+      if [ "$code" = 0 ] || ! grep -qF -- "${want#panic:}" "$work/nat.err" "$work/nat.out"; then
+        echo "FAIL ($expr) [native]: exit $code, want a violation of '${want#panic:}'"; head -3 "$work/nat.err"; fail=1
+      fi ;;
+  esac
+  [ "$fail" = 0 ] && echo "ok   $expr -> $want [native]"
 done
 exit $fail

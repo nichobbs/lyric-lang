@@ -74,3 +74,9 @@ pub func names(wide: in Bool): Result[slice[String], String] {
     Ok([x])
   }
 }
+
+/// A method written without a `self` parameter: the clause an `impl` in another package inherits names the receiver first (#9043, #8983).
+pub interface Sink {
+  func put(n: in Int): Int
+    requires: n > 0
+}

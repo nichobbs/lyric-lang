@@ -22,17 +22,28 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/jvm-via-tir-project.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 cp -r scripts/ci/jvm-via-tir-project "$work/p"
 cd "$work/p"
+cp app/app.l "$work/app.l.in"
+sed -i 's/SINKARG/2/' app/app.l
 
 "$lyric_bin" build --manifest lyric.toml --target jvm --via-tir -o "$work/tir.jar" 2> "$work/census.txt" >/dev/null
 cat "$work/census.txt"
 java -jar "$work/tir.jar" > "$work/tir.out"
-printf '8\n7\n22\n7\n5\n15\n0\n4\n11\n3\n1\n2\n' | diff -u - "$work/tir.out"
+printf '8\n7\n22\n7\n5\n15\n0\n4\n11\n3\n1\n2\n6\n' | diff -u - "$work/tir.out"
 grep -q "^jvm via-TIR bundled XLib: " "$work/census.txt" || {
   echo "::error::XLib was not lowered from its own TIR"
   exit 1
 }
 if grep -E '^  fallback:|^  bundled fallback: XLib:' "$work/census.txt"; then
   echo "::error::a project package has a TIR fallback"
+  exit 1
+fi
+# The `requires:` an `impl` in another package inherits from a method written without `self` is asserted (#9043, #8983).
+cp "$work/app.l.in" app/app.l
+sed -i 's/SINKARG/0/' app/app.l
+"$lyric_bin" build --manifest lyric.toml --target jvm --via-tir -o "$work/sink.jar" > /dev/null 2>&1
+if java -jar "$work/sink.jar" > "$work/sink.out" 2> "$work/sink.err" || ! grep -q 'requires n > 0\|requires v > 0' "$work/sink.err"; then
+  echo "::error::the inherited requires: of Sink.put was not asserted by the impl in another package"
+  cat "$work/sink.err"
   exit 1
 fi
 # A call of another package's generic function links the specialisation the AST lowering emitted in the calling package (D1210).
