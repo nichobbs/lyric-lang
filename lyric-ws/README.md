@@ -36,7 +36,7 @@ Every limit is a field of `WsServerOptions` with a default, so existing callers 
 
 ### Known gaps
 
-- Autobahn (RFC 6455 conformance) is not run in CI. It needs Docker, which the development container lacks, and the server answers a client Ping only through the handler (the kernel delivers `Ping` to `onMessage` and does not reply, so Autobahn's section 2 cases would fail). See D795.
+- Autobahn (RFC 6455 conformance) is not run in CI. It needs Docker, which the development container lacks. See D795.
 - No `permessage-deflate` (RFC 7692), by decision (D795), and no subprotocol negotiation.
 - `[package] targets` is not declared. Whether to claim native depends on the aspect-template limit above.
 
