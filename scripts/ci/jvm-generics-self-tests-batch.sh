@@ -130,7 +130,6 @@ for t in \
   lyric-compiler/lyric/config_override_self_test.l \
   lyric-compiler/lyric/protected_iface_impl_contracts_self_test.l \
   lyric-compiler/lyric/protected_iface_impl_self_type_self_test.l \
-  lyric-compiler/lyric/protected_iface_impl_self_type_nested_self_test.l \
   lyric-compiler/lyric/contract_generic_call_self_test.l \
   lyric-compiler/lyric/contract_fall_off_ensures_self_test.l \
   lyric-compiler/lyric/module_val_destructure_self_test.l \

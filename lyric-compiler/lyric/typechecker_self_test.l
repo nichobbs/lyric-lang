@@ -10077,7 +10077,42 @@ test "Self in an impl method signature on a protected type is accepted (#7550)" 
   val retSrc = "package P\ninterface M2 {\n  func fresh(): Self\n}\nprotected type C2 {\n  var n: Int = 0\n}\nimpl M2 for C2 {\n  func fresh(): Self {\n    self\n  }\n}\n"
   assertTrue(not hasDiagCode(parseCheck(retSrc), "T0136"), "Self return")
   val nestedSrc = "package P\nimport Std.Collections\ninterface M3 {\n  func pool(): List[Self]\n}\nprotected type C3 {\n  var n: Int = 0\n}\nimpl M3 for C3 {\n  func pool(): List[Self] {\n    newList()\n  }\n}\n"
-  assertTrue(not hasDiagCode(parseCheck(nestedSrc), "T0136"), "Self nested in a return type")
+  val nestedCr = parseCheck(nestedSrc)
+  assertTrue(not hasDiagCode(nestedCr, "T0136"), "Self nested in a return type is not T0136")
+  assertTrue(hasDiagCode(nestedCr, "T0236"), "it is T0236, at the interface (D1488)")
+}
+
+// T0236 (D1488): `Self` nested in a type argument of an interface method's parameter or result, at any depth, is rejected at the interface
+// declaration, once, whatever the impls are; a bare `Self` is accepted.
+test "Self nested in a type argument of an interface method is T0236 (D1488)" {
+  val head = "package P\nimport Std.Collections\n"
+  val listRet = head + "interface S1 {\n  func snapshot(): List[Self]\n}\n"
+  val listRetCr = parseCheck(listRet)
+  assertTrue(hasDiagCode(listRetCr, "T0236"), "List[Self] as a result")
+  var n = 0
+  for d in listRetCr.diagnostics {
+    if d.code == "T0236" {
+      n = n + 1
+    }
+  }
+  assertTrue(n == 1, "reported once, at the interface method")
+  val mapParam = head + "interface S2 {\n  func put(m: in Map[String, Self]): Int\n}\n"
+  assertTrue(hasDiagCode(parseCheck(mapParam), "T0236"), "Map[String, Self] as a parameter")
+  val optRet = head + "interface S3 {\n  func next(): Option[Self]\n}\n"
+  assertTrue(hasDiagCode(parseCheck(optRet), "T0236"), "Option[Self] as a result")
+  val deep = head + "interface S4 {\n  func pairs(): List[Option[Self]]\n}\n"
+  assertTrue(hasDiagCode(parseCheck(deep), "T0236"), "Self at depth two")
+  val withImpl = head +
+    "interface S5 {\n  func snapshot(): List[Self]\n}\nrecord R {\n  n: Int\n}\nimpl S5 for R {\n  func snapshot(): List[Self] {\n    newList()\n  }\n}\n"
+  var m = 0
+  for d in parseCheck(withImpl).diagnostics {
+    if d.code == "T0236" {
+      m = m + 1
+    }
+  }
+  assertTrue(m == 1, "an impl of the interface adds no second T0236")
+  val bare = head + "interface S6 {\n  func merge(other: in Self): Self\n  func ok(): List[Int]\n}\n"
+  assertTrue(not hasDiagCode(parseCheck(bare), "T0236"), "a bare Self parameter and result are accepted")
 }
 
 test "an impl for an alias of a protected type is T0136 (#7547)" {

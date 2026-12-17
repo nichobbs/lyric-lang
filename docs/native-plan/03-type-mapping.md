@@ -359,12 +359,8 @@ the call site; a `Self`-typed RETURN reboxes the erased `i8*` result into a
 FRESH interface box, reusing the receiver's own already-loaded vtable
 pointer (sound because the checker only accepts a `Self`-declared return as
 exactly the callee impl's own target type). `Self` NESTED inside a generic
-type argument (`List[Self]`, `Option[Self]`) is a separate, unsupported
-shape — native's generics monomorphize per concrete type argument, and there
-is no call site to infer one from at an interface declaration — reported by
-`Lyric.LlvmBridge` as `N0006` (a normal `error[N0006] file:line:col: …` line
-naming the interface, method, and span, from a pre-pass BEFORE codegen runs)
-instead of a silent or ABI-inconsistent lowering, or an internal panic.
+type argument (`List[Self]`, `Option[Self]`) is rejected for every target by
+the type checker (T0236, D1488), so it never reaches native.
 
 ---
 

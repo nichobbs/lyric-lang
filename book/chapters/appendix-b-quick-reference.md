@@ -1699,6 +1699,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0233` | A `where` bound names a generic interface (`where T: Holder[Int]`). A type parameter bounded by one is not supported (#7791); take the interface as the parameter's type. |
 | `T0234` | A `return` (or postfix `?`) inside a `defer` block or a `finally` block, at any depth. The block runs while the function is already being left, and a `return` in it would replace that exit (swallowing a panic in flight or discarding another `return`'s value). Compute the value before the `defer` or `try` and return it after. A postfix `?` in such a block is rejected for the same reason (it is an early return in operator form). A `return` or `?` in a lambda declared inside the block is allowed. |
 | `T0235` | The bindings of a `wire` read each other in a cycle (`a -> b -> a`), so `bootstrap` has no order to build them in. Break the cycle by passing one of the values in as a `@provided` member or by constructing it from a function. Reported at the first binding of the cycle. |
+| `T0236` | An interface method's parameter or result names `Self` inside a type argument (`List[Self]`, `Map[String, Self]`, `Option[Self]`, a function or tuple over `Self`), at any depth. Through an interface value `Self` is the interface, so no one type describes the collection in the slot and in each impl. Reported once, at the interface method; a bare `Self` is accepted. Write the interface or the implementing type explicitly instead. |
 | `T0218` | A call to a function or method of a restored package leaves out a parameter whose default the package could not export, because its type names a type parameter or `Self`. Pass the argument explicitly (#8076). |
 | `T0219` | A file of a package uses a name (bare, qualified, a type, an alias or a renamed import) that only a sibling file's import makes visible. Imports are per file (docs/70 §4.1); the message names the sibling file and the import. Fix: add that import to this file (D300). |
 | `T0221` | A field of a `protected type` is read or written by name outside the type's own members (`entry`, `func`, invariant, `impl` method), in the declaring package or an importing one: `c.total` or `c.total = 5` would bypass the instance lock. Fix: add an `entry` or `func` that does the access and call that (D305). |
@@ -1801,9 +1802,7 @@ and a non-zero exit — never an unhandled exception. `N0001`-`N0005` are
 toolchain/environment failures with no meaningful source span (`line:col`
 is omitted for these; they print as a bare `error[N0XXX]: message` line
 instead, mirroring the `B0001` project-build-failure line), reported by
-`Lyric.LlvmBridge` (`llvm_bridge.l`). `N0006` is a real source diagnostic
-with a span, reported by a pre-pass over the file's interface
-declarations that runs BEFORE codegen. `N0007` (#7452) is a codegen-time
+`Lyric.LlvmBridge` (`llvm_bridge.l`). `N0007` (#7452) is a codegen-time
 type-mismatch `Bug` raised by `Lyric.LlvmCodegen`'s `coerceTo`
 (`llvm_codegen.l`) and CONTAINED — never thrown to the CLI — by
 `Lyric.Emitter`'s `emitNativeInProcess`/`emitNativeProject`
@@ -1823,7 +1822,7 @@ span, exactly like `T0120`/`J008`.
 | `N0003` | `lyric_rt.a` (the native runtime archive) was not found; set `LYRIC_RT_PATH` or run `make -C lyric-rt` (for `--triple x86_64-pc-windows-msvc`: set `LYRIC_RT_WINDOWS_PATH` or run `make -C lyric-rt windows`). |
 | `N0004` | `clang` failed while compiling/linking the generated `.ll` file; its own stderr is included. |
 | `N0005` | A native project build received no packages to compile. |
-| `N0006` | An interface method's parameter or return type mentions `Self` NESTED inside a generic type argument (e.g. `List[Self]`, `Option[Self]`) — accepted on `--target dotnet`/`--target jvm`, but native's generic types monomorphize per concrete type argument and there is no call site to infer one from at an interface declaration. A BARE `Self` (a parameter, a return, or the implicit receiver's own type) is accepted on native too, since #7585 — only the nested shape is `N0006`. |
+| `N0006` | Retired: `Self` nested in a generic type argument of an interface method is now T0236, reported by the type checker on every target (D1488). |
 | `N0007` | A value flows into a codegen slot whose type it cannot be coerced to — most commonly a call argument against an extern generic collection method (`List[T].add`/`Map[K, V].add`, …) that the type checker admits with NO argument validation at all (an unresolved generic parameter is satisfied by any argument type on every target), so a genuinely incompatible argument (not a numeric narrowing — `coerceTo` narrows a wider `Int`/`Long` argument to a declared-narrower `Byte`/`Int` slot on its own, matching MSIL's implicit `List<byte>.Add` narrowing and JVM's `i2b`) reaches native codegen with no LLVM-IR-level conversion available. |
 | `N0008` | Retired: generic protected types now build on `--target native` (D176). |
 | `N0009` | A `--triple wasm32-wasi` build found no wasi-sdk; set `WASI_SDK_PATH` to its install directory. |

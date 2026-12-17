@@ -525,9 +525,8 @@ pointer in the interface's own vtable slot signature, matching the box's own
 erased `obj` slot; a `Self`-typed argument dispatched through the interface
 unboxes to that raw pointer, and a `Self`-typed return reboxes into a fresh
 interface value reusing the receiver's own already-loaded vtable pointer.
-`Self` NESTED inside a generic type argument (`List[Self]`) remains
-deferred — reported by `Lyric.LlvmBridge` as `N0006` before codegen runs,
-instead of a silent, ABI-inconsistent lowering or an internal panic.
+`Self` NESTED inside a generic type argument (`List[Self]`) is rejected for
+every target by the type checker (T0236, D1488), so it never reaches codegen.
 
 **Depends on:** N2.1, N2.6
 
