@@ -790,6 +790,9 @@ record LCtx {
   /// `, in function '<name>' of package '<package>'`: where a diagnostic raised from the body is located (shared with
   /// the lambdas nested in the function), as the AST lowering's `unsupportedAt` words it.
   where_: String = ""
+  /// The function as a range violation names it (`Pkg.f`, `rangeOwnerOfFn`): a compound assignment to a range-typed local panics
+  /// `RangeViolated: <function> <variable> must be in <range>`.
+  rangeOwner: String = ""
 }
 
 /// A protected member's receiver: its slot and the layout whose last field is the lock buffer.
@@ -2321,6 +2324,11 @@ func lowerRangeCheck(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
 /// `v` checked against the inline range type `ty` (a type that is no range passes through): the panic names the
 /// subject the checker recorded at `sp`.
 func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
+  checkRangeValueAs(c, ty, v, None, sp)
+}
+
+/// `checkRangeValue` with the subject the message names given (`<function> <variable>`), else the one the checker recorded at `sp`.
+func checkRangeValueAs(c: in LCtx, ty: in Ty, v: in Val, subject: in Option[String], sp: in Lex.Span): Val {
   match ty {
     case TRefined(u, lo, hi, inclusive, _, _) -> {
       if isFloatTy(u) {
@@ -2351,7 +2359,8 @@ func checkRangeValue(c: in LCtx, ty: in Ty, v: in Val, sp: in Lex.Span): Val {
       trapIf(
         c,
         cond,
-        "RangeViolated: " + rangeSubjectOf(c, sp) + " must be in " + rangeTypeText(u, lo, hi, inclusive),
+        "RangeViolated: " + (match subject { case Some(s) -> s; case None -> rangeSubjectOf(c, sp) }) + " must be in " +
+          rangeTypeText(u, lo, hi, inclusive),
         sp.startPos.line
       )
       v
@@ -4709,7 +4718,8 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     fnName = bodyName,
     extraFns = c.extraFns,
     closures = c.closures,
-    where_ = c.where_
+    where_ = c.where_,
+    rangeOwner = c.rangeOwner
   )
   ch.cur.add("entry")
   val bparams: List[NParam] = newList()
@@ -9023,7 +9033,9 @@ func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, va
       c.insns.add(NLoad(dest = cur, ty = slot.ty, ptr = NLocal(name = slot.ptr)))
       val line = value.span.startPos.line
       val raw = lowerBinary(c, iop, opTy(c, placeTy), slot.ty, NLocal(name = cur), rhs.value, line)
-      val res = checkRangeValue(c, placeTy, rangeCheckedResult(c, placeTy, raw, line), sp)
+      // A local or parameter names itself: `<function> <variable>`; a field or element takes the subject the checker recorded.
+      val subject = if c.rangeOwner.length > 0 and slot.name.length > 0 { Some(value = c.rangeOwner + " " + slot.name) } else { None }
+      val res = checkRangeValueAs(c, placeTy, rangeCheckedResult(c, placeTy, raw, line), subject, sp)
       c.insns.add(NStore(ty = slot.ty, value = res.value, ptr = NLocal(name = slot.ptr)))
     }
   }
@@ -10061,6 +10073,22 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
 }
 
 /// `, in function '<name>' of package '<package>'` for a function, from its DefPath key (`Pkg::Owner::name(..)`).
+/// The function as a range violation message names it (`Pkg.f`): its DefPath key without the parameter list, `::` as `.`; "" for a symbol with
+/// no recorded key.
+func rangeOwnerOfFn(env: in TirLowerEnv, sym: in SymbolId): String {
+  val key = match mapGet(env.symNames, sym.id) { case Some(k) -> k; case None -> return "" }
+  var cut = key.length
+  var i = 0
+  while i < key.length {
+    val ch = key.substring(i, 1)
+    if (ch == "(" or ch == "[") and cut == key.length {
+      cut = i
+    }
+    i = i + 1
+  }
+  key.substring(0, cut).replace("::", ".")
+}
+
 func fnWhere(env: in TirLowerEnv, sym: in SymbolId): String {
   val key = match mapGet(env.symNames, sym.id) { case Some(k) -> k; case None -> return "" }
   val sep = match key.indexOf("::") { case Some(i) -> i; case None -> return "" }
@@ -10193,7 +10221,8 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     coro = fn.isAsync,
     barrier = fn.barrier,
     notify = env.notifyFns.containsKey(fn.sym.id),
-    where_ = fnWhere(env, fn.sym)
+    where_ = fnWhere(env, fn.sym),
+    rangeOwner = rangeOwnerOfFn(env, fn.sym)
   )
   c.cur.add("entry")
   val coroParams: List[CoroParam] = newList()

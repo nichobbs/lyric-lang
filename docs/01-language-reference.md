@@ -288,7 +288,8 @@ payload where an instantiation with a range is expected
 A failure raises `RangeViolated: <Pkg.function> <name> must be in <type>`
 (e.g. `RangeViolated: P.digit parameter d must be in Int range 0 ..= 9`), a
 `Bug` like any contract violation. A check at one of the positions above names
-what it checks instead: `RangeViolated: Slot field i must be in Int range 0 ..= 3`,
+what it checks instead: `RangeViolated: P.bump x must be in Int range 0 ..= 3` (a local `var` or `inout` parameter, also for a compound assignment),
+`RangeViolated: Slot field i must be in Int range 0 ..= 3`,
 `RangeViolated: element must be in ...`, `RangeViolated: argument 1 must be in
 ...`. NaN is in no range. A module-level `val` with a refined type is checked
 only by T0015.
