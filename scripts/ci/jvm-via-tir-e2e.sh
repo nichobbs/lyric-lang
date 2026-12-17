@@ -169,6 +169,8 @@ grep -q '^    fallback fn useIface: skipped by LYRIC_JVM_VIA_TIR_SKIP' "$work/un
 }
 # `out` and `inout` parameters (D982) and arguments (D983): locals in heap cells, fields, parameters passed on.
 check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\n'
+# Functions with `inout` parameters of several kinds that nothing calls: the jar starts, the `Lyric$Ref$<K>` interfaces their descriptors name are emitted (#10138).
+check_fixture uncalledinout "6 of 6" 'started\n'
 # An opaque type of another package (D992): `StringBuilder` as a local, parameter and result.
 check_fixture opaque "3 of 3" 'ababab\n'
 # Slices (D991): `slice[T]` as an `Object[]`: literal, index, `length`, `append`, `concat`, `slice`, `for`, a record field.
