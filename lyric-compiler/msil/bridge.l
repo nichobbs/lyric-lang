@@ -642,6 +642,18 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: 
   }
   val p = Position(offset = 0, line = 0, column = 0)
   for f in TirLower.strictFailures(census) {
+    val marker = TirLower.opaqueFieldReason()
+    val coded = f.indexOf(marker)
+    if coded >= 0 {
+      cctx.diagnostics.add(
+        errorDiagnostic(
+          "T0167",
+          f.substring(coded + marker.length, f.length - coded - marker.length),
+          Span(startPos = p, endPos = p)
+        )
+      )
+      continue
+    }
     cctx.diagnostics.add(
       errorDiagnostic(
         "I0004",
