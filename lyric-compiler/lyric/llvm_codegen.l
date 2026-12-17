@@ -9084,7 +9084,46 @@ func instantiateTirMemberInst(
     }
   }
   val name = Str.replace(bare, "::", ".")
-  instantiateTirBody(ctx, maps, fsym, decl, instIrName(pkg + "." + name + "." + decl.params.count.toString(), envTys))
+  // Two arguments of one layout read differently (`Char` and `Int` are both `i32`, `UInt` and `Int` differ in how they render and
+  // compare), so the instance is named by the arguments' own types as well as their layouts (#9186).
+  var tags = ""
+  for a in ii.args {
+    tags = tags + tirArgSemanticTag(a)
+  }
+  val tagged = if tags.length > 0 { name + "#" + tags } else { name }
+  instantiateTirBody(ctx, maps, fsym, decl, instIrName(pkg + "." + tagged + "." + decl.params.count.toString(), envTys))
+}
+
+/// The marks of the types in `t` that share an LLVM layout with another type but not its meaning: `c` for `Char`, `u` for `UInt`,
+/// `U` for `ULong`, `n` for `Nat`, `b` for `Byte`.  Empty for a type with none of them, so an instance of an ordinary argument keeps its name.
+func tirArgSemanticTag(t: in Tir.Ty): String {
+  match t {
+    case Tir.TPrim(k) -> match k {
+      case Tir.TPChar -> "c"
+      case Tir.TPUInt -> "u"
+      case Tir.TPULong -> "U"
+      case Tir.TPNat -> "n"
+      case Tir.TPByte -> "b"
+      case _ -> ""
+    }
+    case Tir.TTuple(es) -> tirArgSemanticTags("t", es)
+    case Tir.TSlice(e) -> tirArgSemanticTags("s", [e])
+    case Tir.TNullable(e) -> tirArgSemanticTags("q", [e])
+    case Tir.TArray(_, e) -> tirArgSemanticTags("a", [e])
+    case Tir.TNamed(_, args) -> tirArgSemanticTags("g", args)
+    case _ -> ""
+  }
+}
+
+func tirArgSemanticTags(open: in String, ts: in List[Tir.Ty]): String {
+  var inner = ""
+  for t in ts {
+    inner = inner + tirArgSemanticTag(t) + ","
+  }
+  if inner.length == ts.count {
+    return ""
+  }
+  open + "(" + inner + ")"
 }
 
 /// The instance `decl` of a generic function lowered from its own TIR body under `irName`, once (`fnInstCache`).

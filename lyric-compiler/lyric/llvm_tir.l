@@ -7696,8 +7696,9 @@ func lowerNumericConversion(c: in LCtx, name: in String, ins: in List[TExpr], li
     if from == "Byte" {
       return Some(value = zextTo(c, v, NI64))
     }
-    val wide = if bitsOf(v.ty) == 64 { v } else { sextTo(c, v, NI64) }
-    if from != "Char" {
+    // A `UInt` is zero-extended: every value of it fits a `Nat`.  A `ULong` with the top bit set does not, and traps below.
+    val wide = if bitsOf(v.ty) == 64 { v } else if from == "UInt" { zextTo(c, v, NI64) } else { sextTo(c, v, NI64) }
+    if from != "Char" and from != "UInt" {
       trapIf(c, icmpV(c, ISlt, NI64, wide.value, intLit(NI64, 0i64)), Lex.toNatRangeMessage(), line)
     }
     return Some(value = Val(ty = NI64, value = wide.value))
@@ -9034,7 +9035,11 @@ func assignSlot(c: in LCtx, slot: in Slot, placeTy: in Ty, op: in AssignKind, va
       val line = value.span.startPos.line
       val raw = lowerBinary(c, iop, opTy(c, placeTy), slot.ty, NLocal(name = cur), rhs.value, line)
       // A local or parameter names itself: `<function> <variable>`; a field or element takes the subject the checker recorded.
-      val subject = if c.rangeOwner.length > 0 and slot.name.length > 0 { Some(value = c.rangeOwner + " " + slot.name) } else { None }
+      val subject = if c.rangeOwner.length > 0 and slot.name.length > 0 {
+        Some(value = c.rangeOwner + " " + slot.name)
+      } else {
+        None
+      }
       val res = checkRangeValueAs(c, placeTy, rangeCheckedResult(c, placeTy, raw, line), subject, sp)
       c.insns.add(NStore(ty = slot.ty, value = res.value, ptr = NLocal(name = slot.ptr)))
     }
