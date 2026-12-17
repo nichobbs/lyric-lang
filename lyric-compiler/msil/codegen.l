@@ -43980,15 +43980,19 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
       case RMFunc(fn) -> {
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
-        methods.add(
-          tirTryRecordMethodMsil(
-            cctx,
-            fn,
-            pkgName,
-            className,
-            generics,
-            lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)
-          )
+        // The AST lowering of the body runs first and, in a package that skips AST mono, reports the calls of generics it has no copy of
+        // (T0123); when the typed IR takes the member those belong to a body that is not emitted.
+        val diagMark = cctx.diagnostics.count
+        val tirMark = tirLoweredCountMsil(cctx, pkgName)
+        val astMethod = lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)
+        methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod))
+        dropAstDiagnosticsOfTirBodyMsil(
+          cctx,
+          pkgName,
+          simpleNameOfQualifiedMsil(className) + "." + fn.name,
+          fn.params.count,
+          diagMark,
+          tirMark
         )
       }
       case _ -> {
@@ -53509,10 +53513,17 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val lambdaKey = pkgName + "." + decl.name
           match mapGet(cctx.lambdaClosureClasses, lambdaKey) {
             case Some(closure) -> closure.methods.add(lowerFuncMsil(cctx, decl, pkgName))
-            case None -> panic(
-              "Msil.Codegen ICE: hosted lambda '" + lambdaKey +
-                "' is lowered before the closure class it is built with (#8284)"
-            )
+            case None -> {
+              // A lambda nested in a lambda whose body the typed IR took is built nowhere: the enclosing lambda's body is the dead stub, so
+              // the closure class this one would be hosted by was never registered.  Its owner's members are all lowered from the typed IR.
+              val owner = lambdaOwnerOfMsil(decl.annotations)
+              val ownerDead = cctx.deadAstBodies.count > 0 and cctx.tirTakenOwners.containsKey(pkgName + "." + owner)
+              if not ownerDead {
+                panic(
+                  "Msil.Codegen ICE: hosted lambda '" + lambdaKey + "' is lowered before the closure class it is built with (#8284)"
+                )
+              }
+            }
           }
         } else {
           val diagMark = cctx.diagnostics.count

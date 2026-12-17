@@ -485,6 +485,19 @@ hostgeneric_lyric="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin
 }
 printf '3\n4\ntrue\n7\nseven\n9\n' | diff -u - <(cd "$hostgeneric_dir" && dotnet exec out.dll)
 echo "msil-via-tir-hostgeneric: members of closed generic host types lower strict and print as specified"
+# A lambda nested in a lambda inside a member of a generic record (D1404): the member is lowered from the typed IR, so the enclosing lambda's lifted
+# body is dead and the inner lambda's closure class is never built; a strict project package builds and prints the captured values.
+nestedlambda_dir="$work/nestedlambda"
+mkdir -p "$nestedlambda_dir"
+cp -r scripts/ci/msil-via-tir-nested-lambda/. "$nestedlambda_dir/"
+nestedlambda_lyric="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
+(cd "$nestedlambda_dir" && LYRIC_MSIL_TIR_STRICT=1 "$nestedlambda_lyric" build --manifest lyric.toml --target dotnet -o "$nestedlambda_dir/out.dll" > "$work/nestedlambda.build.txt" 2>&1) || {
+  cat "$work/nestedlambda.build.txt"
+  echo "::error::the nested lambda fixture fails with strict mode on"
+  exit 1
+}
+printf '5\n5\nfive\n' | diff -u - <(cd "$nestedlambda_dir" && dotnet exec out.dll)
+echo "msil-via-tir-nested-lambda: lambdas nested in a generic record member lower strict and print as specified"
 # A trailing `if`/`match` whose every path `return`s under `ensures:`: no store of the missing value (D977).
 check_fixture retensures "3 of 3" 'non-negative\nnegative\nred\nblue\nexit 0\n'
 # `async func`s: the MoveNext body of the state machine is lowered from TIR (D1087); `main` awaits from a plain function (D1090).

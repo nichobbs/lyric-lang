@@ -1,0 +1,11 @@
+[package]
+name = "MsilViaTirNestedLambda"
+version = "0.1.0"
+
+[project]
+name = "MsilViaTirNestedLambda"
+output = "single"
+output_assembly = "MsilViaTirNestedLambda.dll"
+
+[project.packages]
+"NLApp" = "app"
