@@ -9,8 +9,12 @@
 #     through the wrapper: it builds and prints 3;
 #   - the application calling the generic `get` itself would specialise a body
 #     that reads the type's internal field, which the build rejects as T0167;
+#   - the same holds for a generic reader that is not dot-named (`readOpq`);
 #   - the same two packages in one project share an assembly, so the direct
-#     call builds and prints 3.
+#     call builds and prints 3;
+#   - on the JVM the carried body builds and runs (the representation is read
+#     through accessors there, #8187): both readers print 3.
+# `LYRIC_MSIL_TIR_STRICT=1` runs all of it with no AST fallback (D1492).
 #
 #   bash scripts/ci/generic-opaque-restored-e2e.sh
 # LYRIC_BIN overrides the binary (default: the AOT build for BUILD_CONFIG).
@@ -48,6 +52,8 @@ pub opaque type Opq[T] {
 }
 
 pub func Opq.get[T](self: in Opq[T]): T = self.v
+
+pub func readOpq[T](o: in Opq[T]): T = o.v
 
 pub func mk(x: in Int): Opq[Int] = Opq(v = x)
 
@@ -102,6 +108,33 @@ if ! echo "$out" | grep -q 'error\[T0167\]'; then
   echo "FAIL: a specialisation reading the restored opaque type's field: expected T0167, got:"; echo "$out"; fail=1
 fi
 
+cat > "$work/app/src/app.l" <<'EOF'
+package OgApp
+
+import OgLib
+
+func main(): Int {
+  println(toString(readOpq(mk(3))))
+  0
+}
+EOF
+out="$("$lyric_bin" build --manifest "$work/app/lyric.toml" 2>&1)"
+if ! echo "$out" | grep -q 'error\[T0167\]'; then
+  echo "FAIL: a non-dot-named specialisation reading the restored opaque type's field: expected T0167, got:"; echo "$out"; fail=1
+fi
+
+cat > "$work/app/src/app.l" <<'EOF'
+package OgApp
+
+import OgLib
+
+func main(): Int {
+  println(toString(mk(3).get()))
+  println(toString(readOpq(mk(4))))
+  0
+}
+EOF
+
 # The same two packages in ONE project share an assembly, so a specialisation
 # in the application of the library's generic function reads the field.
 mkdir -p "$work/bundle/src"
@@ -118,8 +151,32 @@ TOML
 cp "$work/lib/src/lib.l" "$work/bundle/src/lib.l"
 cp "$work/app/src/app.l" "$work/bundle/src/app.l"
 out="$("$lyric_bin" run --manifest "$work/bundle/lyric.toml" 2>&1)"
-if [ "$(echo "$out" | tail -1)" != "3" ]; then
-  echo "FAIL: generic opaque type across packages of one project: expected 3, got:"; echo "$out"; fail=1
+if [ "$(echo "$out" | tail -2 | tr '\n' ' ')" != "3 4 " ]; then
+  echo "FAIL: generic opaque type across packages of one project: expected 3 and 4, got:"; echo "$out"; fail=1
+fi
+
+# The JVM reads the opaque representation through accessors, so the carried bodies build and run there.
+if command -v java >/dev/null 2>&1; then
+  "$lyric_bin" build --manifest "$work/lib/lyric.toml" --target jvm >"$work/libjvm.log" 2>&1 || {
+    echo "FAIL: the library did not build for the JVM"; cat "$work/libjvm.log"; exit 1
+  }
+  for call in 'mk(3).get()' 'readOpq(mk(3))'; do
+    cat > "$work/app/src/app.l" <<EOF
+package OgApp
+
+import OgLib
+
+func main(): Int {
+  println(toString($call))
+  0
+}
+EOF
+    rm -f "$work/app/lyric.lock"
+    out="$("$lyric_bin" run --manifest "$work/app/lyric.toml" --target jvm 2>&1 | grep -v '^Picked up JAVA_TOOL_OPTIONS')"
+    if [ "$(echo "$out" | tail -1)" != "3" ]; then
+      echo "FAIL: the carried body of '$call' on the JVM: expected 3, got:"; echo "$out"; fail=1
+    fi
+  done
 fi
 
 [ "$fail" -eq 0 ] && echo "generic opaque types from a restored dependency: ok"

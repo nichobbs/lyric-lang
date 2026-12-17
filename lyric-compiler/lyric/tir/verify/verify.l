@@ -266,10 +266,22 @@ func defineLocal(c: in Ctx, id: in NodeId, d: in LocalDecl): Unit {
   checkTy(c, id, d.ty, "local " + d.name)
 }
 
+/// Whether `entry` is a type whose fields the loaded packages do not tell: an opaque type of another package (the consumer reads it as a
+/// type with no fields, its representation being private to the declaring package, #8187) has an entry with none, so a read of one of its
+/// fields, which a carried generic body makes, is for the backend to place (T0167 on dotnet), not for the verifier to judge (D1492).
+func fieldsNotLoaded(entry: in TSymEntry): Bool {
+  match entry.kind {
+    case TSkCase -> false
+    case _ -> entry.fields.count == 0
+  }
+}
+
 /// A field reference names a field its owner declares, at that position.
 func checkFieldRef(c: in Ctx, id: in NodeId, f: in FieldRef): Unit {
   match lookupSym(c, f.owner) {
-    case Some(entry) -> if f.index < 0 or f.index >= entry.fields.count {
+    case Some(entry) -> if fieldsNotLoaded(entry) {
+      ()
+    } else if f.index < 0 or f.index >= entry.fields.count {
       report(
         c,
         id,
@@ -858,7 +870,9 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
     case XField(recv, f) -> {
       visitExpr(c, recv)
       match lookupSym(c, f.owner) {
-        case Some(entry) -> if f.index < 0 or f.index >= entry.fields.count {
+        case Some(entry) -> if fieldsNotLoaded(entry) {
+          ()
+        } else if f.index < 0 or f.index >= entry.fields.count {
           report(
             c,
             e.id,
