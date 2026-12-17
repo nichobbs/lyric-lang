@@ -29,12 +29,8 @@
 //! CONCRETE receiver needs no narrowing bookkeeping at all.
 //!
 //! `Self` NESTED inside a generic type argument (`List[Self]`,
-//! `Option[Self]`) is a separate, still-unsupported shape: native's
-//! generic types monomorphize per concrete type argument (`Lyric.Mono`),
-//! and there is no call site to infer `T = Self` from at an interface
-//! DECLARATION, so this shape is rejected with a named diagnostic
-//! (`panicUnsupportedSelfShape`) instead of falling through to the vaguer
-//! generic-type-not-supported panic.
+//! `Option[Self]`) is rejected for every target by the type checker (T0236,
+//! D1488; `typechecker_self_test.l` covers it), so it never reaches native.
 //!
 //! Note: calling an ordinary (non-`Self`) `impl` method directly on a
 //! CONCRETE record receiver (`sq.area()` where `sq: Square`, not
@@ -227,46 +223,4 @@ test "protected: Self through the interface is ASan-clean" {
     "}\n"
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 0, "no leak / use-after-free / double-free for the protected-impl interface path")
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Nested `Self` (`List[Self]`): a named diagnostic, not an untyped panic.
-// ─────────────────────────────────────────────────────────────────────────────
-// The full-build case below bundles the real native stdlib, since a native
-// build fails at the type check on an unresolved `List` or `newList` (#7910)
-// and would never reach the N0006 pre-pass this test is about.
-val nestedSelfSrc: String = "package T\n" + "import Std.Collections\n" + "interface Snapshot {\n" + "  func snapshot(): List[Self]\n" + "}\n" + "record Ledger {\n" + "  n: Int\n" + "}\n" + "impl Snapshot for Ledger {\n" + "  func snapshot(): List[Self] {\n" + "    newList()\n" + "  }\n" + "}\n" + "func main(): Int { 0 }\n"
-
-test "Self nested inside a generic type argument reports a structured N0006 diagnostic, not a panic" {
-  // Exercises the PRIMARY path (#7585 review): `nativeSelfShapeDiagnostics`
-  // is the pre-pass `Lyric.LlvmBridge` runs BEFORE codegen, so this is a
-  // pure diagnostic-producing function — no exception, no stack trace.
-  val pr = parse(nestedSelfSrc)
-  assertTrue(pr.diagnostics.count == 0, "source parses cleanly")
-  val units: List[CodegenUnit] = newList()
-  units.add(unitOfFile("T", pr.file))
-  val diags = nativeSelfShapeDiagnostics(units)
-  assertTrue(diags.count == 1, "exactly one diagnostic for the one nested-Self return")
-  val d = diags[0]
-  assertEqual(d.code, "N0006", "the diagnostic carries the N0006 code")
-  assertTrue(d.span.startPos.line > 0, "the diagnostic carries a real source span")
-  assertTrue(Str.contains(d.message, "Snapshot"), "diagnostic names the interface")
-  assertTrue(Str.contains(d.message, "snapshot"), "diagnostic names the method")
-  assertTrue(Str.contains(d.message, "nested"), "diagnostic distinguishes the nested shape from bare Self")
-}
-
-test "Self nested inside a generic type argument fails the full native build cleanly, before codegen" {
-  // End-to-end proof that `lyric build --target native` on this source
-  // prints a normal `error[N0006]` line and exits non-zero -- no
-  // exception ever reaches this call, unlike before this fix (an
-  // unhandled `System.Exception` with a `Lyric.LlvmCodegen` stack trace).
-  val dir = nativeScratchDir("lyric-self-iface-nested-diag-selftest")
-  val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val stdlib = Emitter.findStdlibSourcesNative()
-  if stdlib.count == 0 {
-    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
-  }
-  val noFlags: List[String] = newList()
-  val ok = compileToNativeWithFlags(nestedSelfSrc, stem, stdlib, "", "0", noFlags, newList(), "", true)
-  assertTrue(not ok, "the build fails (Bool false), not an unhandled exception")
 }

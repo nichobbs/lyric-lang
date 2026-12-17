@@ -38923,70 +38923,6 @@ func tirGenTokensMsil(cctx: in CodegenCtx): TirLower.TirGenLoopTokens {
   )
 }
 
-/// Whether `t` mentions an interface's `Self` (the parameter `TParam(iface, -1)`, or the interface type `iface` the checker may have put
-/// in its place) inside a type argument, a slice, an array, a tuple or a function type: a bare `Self` is erased to `object` consistently on
-/// both sides, and is not nested.
-func tyHasNestedSelf(t: in Ty, iface: in SymbolId, nested: in Bool): Bool {
-  match t {
-    case TParam(_, ix) -> nested and ix < 0
-    case TNamed(sym, args) -> (nested and sym.id == iface.id) or tysHaveNestedSelf(args, iface)
-    case TExtern(host) -> tysHaveNestedSelf(host.args, iface)
-    case TSlice(e) -> tyHasNestedSelf(e, iface, true)
-    case TArray(_, e) -> tyHasNestedSelf(e, iface, true)
-    case TTuple(es) -> tysHaveNestedSelf(es, iface)
-    case TNullable(i) -> tyHasNestedSelf(i, iface, true)
-    case TFunc(ps, r, _) -> tyHasNestedSelf(r, iface, true) or paramTysHaveNestedSelf(ps, iface)
-    case _ -> false
-  }
-}
-
-func paramTysHaveNestedSelf(ps: in List[TParamTy], iface: in SymbolId): Bool {
-  for p in ps {
-    if tyHasNestedSelf(p.ty, iface, true) {
-      return true
-    }
-  }
-  false
-}
-
-func tysHaveNestedSelf(ts: in List[Ty], iface: in SymbolId): Bool {
-  for t in ts {
-    if tyHasNestedSelf(t, iface, true) {
-      return true
-    }
-  }
-  false
-}
-
-/// Whether the signature of the method `en` of the interface `iface` mentions `Self` nested in a type argument.
-func ifaceSigHasNestedSelf(en: in TSymEntry, iface: in SymbolId): Bool {
-  match en.sig {
-    case Some(sg) -> {
-      if tyHasNestedSelf(sg.ret, iface, false) {
-        return true
-      }
-      for p in sg.params {
-        if tyHasNestedSelf(p.ty, iface, false) {
-          return true
-        }
-      }
-      false
-    }
-    case None -> false
-  }
-}
-
-/// Whether `t` is a list, map or closed generic type (the shapes `List[Self]` erases to).
-func msilTypeIsCollectionOrGeneric(t: in MsilType): Bool {
-  match t {
-    case MConcreteList(_) -> true
-    case MConcreteMap(_, _) -> true
-    case MGenericInst(_, _, _) -> true
-    case MGenericInstByName(_, _) -> true
-    case _ -> false
-  }
-}
-
 /// Whether `rest` is the tail of a per-length class name after the declaration's name: one or more `__V<digits>`.
 func isLengthSuffixMsil(rest: in String): Bool {
   if not rest.startsWith("__V") {
@@ -39554,30 +39490,11 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       // method's slot as an instance callee.
       val ifaces: Map[Int, String] = newMap()
       val genericIfaces: Map[Int, TirLower.TirGenericIface] = newMap()
-      // The interface methods whose signature has `Self` nested in a type argument: a call through the slot stays on the AST path (#7602).
-      val nestedSelf: Map[Int, Bool] = newMap()
       val genericMethods: Map[Int, TirLower.TirGenericMethod] = newMap()
       val typeEntryByKey: Map[String, TSymEntry] = newMap()
       for en in unit.pkg.symbols {
         match en.kind {
           case TSkType -> match mapGet(unit.names, en.sym.id) { case Some(k) -> typeEntryByKey.add(k, en); case None -> () }
-          case _ -> ()
-        }
-      }
-      for en in unit.pkg.symbols {
-        match en.kind {
-          case TSkInterfaceMethod -> match mapGet(unit.names, en.sym.id) {
-            case Some(key) -> match TirLower.tirMethodKey(key) {
-              case Some(mn) -> if mn.pkg == pkgName {
-                match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
-                  case Some(ie) -> if ifaceSigHasNestedSelf(en, ie.sym) { nestedSelf.add(en.sym.id, true) }
-                  case None -> ()
-                }
-              }
-              case None -> ()
-            }
-            case None -> ()
-          }
           case _ -> ()
         }
       }
@@ -39703,19 +39620,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                         }
                         mi = mi + 1
                       }
-                      // A protected type's member whose signature has a collection or generic type may have it from a `Self` nested in a type
-                      // argument (`List[Self]`), which the slot erases and a call through it narrows to a type the value is not (#7602): such a
-                      // call stays on the AST path.
-                      var nestedSelfRisk = false
-                      if cctx.protectedClasses.containsKey(pkgName + "." + mn.owner) {
-                        nestedSelfRisk = msilTypeIsCollectionOrGeneric(rt)
-                        for pt in mps {
-                          if msilTypeIsCollectionOrGeneric(pt) {
-                            nestedSelfRisk = true
-                          }
-                        }
-                      }
-                      if mok and not nestedSelfRisk {
+                      if mok {
                         callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
                       }
                     }
@@ -39787,7 +39692,6 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       val env = TirLower.TirLowerEnv(
         pkg = pkgName,
         callees = callees,
-        nestedSelfMethods = nestedSelf,
         tokens = TirLower.TirTokens(
           writeLineStr = cctx.tokWriteLineStr,
           writeLineInt = cctx.tokWriteLineInt,

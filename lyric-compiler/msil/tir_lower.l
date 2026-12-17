@@ -271,9 +271,6 @@ pub record TirLowerEnv {
   /// The plan of a host call (static, instance, constructor or property read) the code generator resolves from the host's
   /// metadata with the AST lowering's own resolution (D1134); `None` when it resolves nothing or needs more than the plan can
   /// express (a generic method, a value-type receiver, a `Char` result, a default that needs a scratch local).
-  /// The interface methods of the unit whose signature has `Self` nested in a type argument (`List[Self]`), by symbol id: the slot erases it and the
-  /// value an `impl` returns does not, so a call through the slot is refused (#7602).
-  nestedSelfMethods: Map[Int, Bool] = newMap()
   hostCall: (HostCallQuery) -> Option[HostCallPlan] = { q: HostCallQuery -> None }
   /// The structural `==` of two collections of an MSIL type on the stack, as the AST lowering emits it (D172): asked with the number of locals and
   /// labels the function has so far, so the instructions refer to the next ones; `None` for a type it does not cover (D1442).
@@ -542,14 +539,8 @@ func isToolchainPackage(pkg: in String): Bool {
 /// `Box[U]` is its own class, so TIR cannot lower it).
 pub func strictTolerated(reason: in String): Bool {
   reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    reason == "an extern stub: no TIR body" or
-    // The slot of an interface method erases a `Self` nested in a type argument and the value an `impl` returns does not (#7602, D1440).
-    reason == selfNestedReason()
+    reason == "an extern stub: no TIR body"
 }
-
-/// The reason of the one call shape the code generator leaves to the AST copy: an interface method whose signature has `Self` nested in a type
-/// argument (the slot erases it and the value an `impl` returns does not, #7602).  One string, so the lowering and `strictTolerated` cannot differ.
-func selfNestedReason(): String = "a call through an interface method whose signature has Self nested in a type argument (#7602)"
 
 /// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
 pub func strictFailures(c: in TirCensus): List[String] {
@@ -5546,10 +5537,6 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
   match callee {
     case Intrinsic(op) -> lowerIntrinsic(c, e, op, args)
     case Direct(sym, typeArgs) -> {
-      if c.env.nestedSelfMethods.containsKey(sym.id) {
-        fail(c, selfNestedReason())
-        return
-      }
       if args.count == 0 and Str.startsWith(keyOfSym(c, sym), "Std.CollectionsHost::newList") {
         match listElemTy(c.env, e.ty) {
           case Some(el) -> {
@@ -5678,10 +5665,6 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
     }
     case Interface(iface, ifaceArgs, method, typeArgs) -> {
-      if c.env.nestedSelfMethods.containsKey(method.id) {
-        fail(c, selfNestedReason())
-        return
-      }
       if typeArgs.count > 0 {
         if ifaceArgs.count > 0 {
           match mapGet(c.env.genericMethods, method.id) {
