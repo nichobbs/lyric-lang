@@ -639,6 +639,7 @@ func h2cOnBytes(conn: in H2ClientConnection, bytes: in slice[Byte]): Unit {
     case Some(_) -> ()
   }
   if h2cWrite(conn, pending) {
+    H2.outboundDrained(conn.h2)
     match fatal {
       case Some(e) -> {
         match e {

@@ -87,6 +87,12 @@
 //! that produced no semantic event yields exactly `[H2NeedMore]` so a caller
 //! never special-cases an empty list.
 //!
+//! A driver writes `outbound` and then calls `outboundDrained(conn)`. The
+//! SETTINGS and PING ACKs queued since the last call are budgeted
+//! (`maxPendingAcks`): a peer that floods PING or SETTINGS while the driver's
+//! writes are not completing has the connection torn down with
+//! `ENHANCE_YOUR_CALM` (Ping Flood CVE-2019-9512, Settings Flood CVE-2019-9515).
+//!
 //! ## Connection lifecycle
 //!
 //! A `H2Connection` is a reference value threaded through `feed` and the
@@ -508,6 +514,7 @@ pub ref record H2ShutdownState {
   var goAwayReceived: Bool
   var rapidResetCount: Int
   var serverCompletedCount: Int
+  var pendingAcks: Int
 }
 
 /// The connection's role and the stream-id bookkeeping that depends on it,
@@ -614,6 +621,30 @@ pub func maxRapidResets(): Int {
   100
 }
 
+/// The most SETTINGS ACK and PING ACK frames this connection queues in
+/// `H2FeedResult.outbound` between two calls to `outboundDrained` before it is
+/// torn down with `ENHANCE_YOUR_CALM` (the Ping Flood, CVE-2019-9512, and
+/// Settings Flood, CVE-2019-9515, mitigation). Each ACK costs the engine a few
+/// bytes, but a driver whose writes are slow (a peer that does not read) would
+/// otherwise buffer the replies to an unbounded stream of PING or SETTINGS
+/// frames. A driver that writes `outbound` and calls `outboundDrained` never
+/// comes near the bound, even on a 64 KiB read of back-to-back PING frames
+/// (about 3800 of them) it fails only because that read is itself the flood.
+@pure
+@experimental
+pub func maxPendingAcks(): Int {
+  1000
+}
+
+/// Tell the connection that the driver has written everything `feed` and the
+/// other output functions returned so far, resetting the unsent-ACK budget
+/// (`maxPendingAcks`). A driver MUST call this after each successful write of
+/// the connection's outbound bytes.
+@experimental
+pub func outboundDrained(conn: in H2Connection): Unit {
+  conn.shutdown.pendingAcks = 0
+}
+
 func noContinuation(): Option[ContinuationState] {
   val c: Option[ContinuationState] = None
   c
@@ -696,7 +727,8 @@ func newShutdownState(): H2ShutdownState {
     goAwayLastStreamId = 0,
     goAwayReceived = false,
     rapidResetCount = 0,
-    serverCompletedCount = 0
+    serverCompletedCount = 0,
+    pendingAcks = 0
   )
 }
 
@@ -1288,6 +1320,20 @@ func applySettings(
 // =============================================================================
 // §8. Per-frame handlers.
 // =============================================================================
+// Count one queued SETTINGS or PING ACK against `maxPendingAcks`.
+func chargeAck(state: inout H2Connection, events: in List[H2Event], outb: in List[Byte]): Unit {
+  state.shutdown.pendingAcks = state.shutdown.pendingAcks + 1
+  if state.shutdown.pendingAcks > maxPendingAcks() {
+    connFail(
+      state,
+      events,
+      outb,
+      H2EnhanceYourCalm,
+      "excessive SETTINGS or PING frames with unsent acknowledgements (Ping Flood CVE-2019-9512 / Settings Flood CVE-2019-9515 mitigation)"
+    )
+  }
+}
+
 func handleSettings(
   state: inout H2Connection,
   events: in List[H2Event],
@@ -1305,6 +1351,7 @@ func handleSettings(
     val empty: List[SettingsParam] = newList()
     appendBytes(outb, serializeFrame(SettingsFrame(settings = empty, ack = true)))
     events.add(H2SettingsReceived(settings = state.remoteSettings))
+    chargeAck(state, events, outb)
   }
 }
 
@@ -1320,6 +1367,7 @@ func handlePing(
   } else {
     appendBytes(outb, serializeFrame(PingFrame(opaqueData = opaqueData, ack = true)))
     events.add(H2PingReceived(opaqueData = opaqueData))
+    chargeAck(state, events, outb)
   }
 }
 
