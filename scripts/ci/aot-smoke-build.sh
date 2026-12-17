@@ -4,7 +4,8 @@ if [ ! -d .bootstrap/stage1 ] || [ ! -f .bootstrap/stage1/Lyric.Lyric.Cli.dll ];
   echo "::error::stage 1 bundle missing; AOT smoke test cannot run"
   exit 1
 fi
-dotnet build bootstrap/src/Lyric.Cli.Aot --configuration $BUILD_CONFIG
+# From bootstrap/, where global.json pins the SDK (it is read from the working directory, not the project).
+(cd bootstrap && dotnet build src/Lyric.Cli.Aot --configuration "$BUILD_CONFIG")
 lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
 if [ ! -x "$lyric_bin" ]; then
   echo "::error::AOT entry-point binary not found at $lyric_bin"
