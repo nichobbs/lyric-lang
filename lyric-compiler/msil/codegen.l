@@ -39929,13 +39929,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
                           // A generic record of the build is instantiated by name, not built by its `.ctor` token (docs/43).
                           match genericRecordLayoutMsil(cctx, className) {
                             case Some(g) -> TirLower.ExGenericRecord(layout = g)
-                            case None -> TirLower.ExRecord(layout = TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                            case None -> match foreignGenericOpaqueMsil(cctx, className) {
+                              case TirLower.ExNone -> TirLower.ExRecord(
+                                layout = TirLower.TirRecord(
+                                  className = className,
+                                  ctor = ctor,
+                                  fields = fields
+                                )
+                              )
+                              case other -> other
+                            }
                           }
                         } else {
-                          TirLower.ExNone
+                          foreignGenericOpaqueMsil(cctx, className)
                         }
                       }
-                      case None -> if isExternEnumMsil(cctx, tn.pkg, tn.name) {
+                      case None -> if cctx.reifiedOpaqueFqns.containsKey(className) and cctx.genericTypeArity.containsKey(className) {
+                        foreignGenericOpaqueMsil(cctx, className)
+                      } else if isExternEnumMsil(cctx, tn.pkg, tn.name) {
                         TirLower.ExEnum
                       } else {
                         match genericUnionLayoutMsil(cctx, className) {
@@ -40277,6 +40288,26 @@ func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[
       )
     )
     case None -> None
+  }
+}
+
+/// A generic opaque type of a separately built package (D1492): reified in its assembly as a generic class, so it is instantiated by name,
+/// but its fields are private to that assembly (#8187) and the consumer registers none.  The layout names the type and no field.
+func foreignGenericOpaqueMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
+  if not cctx.reifiedOpaqueFqns.containsKey(className) {
+    return TirLower.ExNone
+  }
+  match mapGet(cctx.genericTypeArity, className) {
+    case Some(n) -> TirLower.ExGenericRecord(
+      layout = TirLower.TirGenericRecord(
+        className = className,
+        arity = n,
+        fieldNames = newList(),
+        fieldTys = newList(),
+        foreignOpaque = true
+      )
+    )
+    case None -> TirLower.ExNone
   }
 }
 

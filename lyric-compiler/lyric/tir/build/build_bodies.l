@@ -66,26 +66,6 @@ pub func calleeKeysOfBody(tbl: in SymbolTable, b: in TExpr): List[String] {
   acc
 }
 
-/// Whether `b` reads or writes a field of one of the types whose DefPath keys are in `typeKeys`.
-pub func touchesFieldOf(tbl: in SymbolTable, typeKeys: in Map[String, Bool], b: in TExpr): Bool {
-  val found: List[Bool] = newList()
-  val w = newWalker(
-    { e: TExpr ->
-      match e.kind {
-        case XField(_, f) -> match defPathKeyOf(tbl.interner, f.owner) {
-          case Some(k) -> if typeKeys.containsKey(k) { found.add(true) }
-          case None -> ()
-        }
-        case _ -> ()
-      }
-      None
-    },
-    { e: TExpr -> e }
-  )
-  val _ = walkExpr(w, b)
-  found.count > 0
-}
-
 /// The declared types `t` names, appended to `acc` (built-in types have no declaration and are left out).
 func tyNamedSyms(t: in Ty, acc: in List[SymbolId]): Unit {
   match t {

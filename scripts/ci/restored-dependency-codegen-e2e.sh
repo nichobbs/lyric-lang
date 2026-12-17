@@ -272,6 +272,44 @@ runcase tryopt "some 5 none none"
 mksib tryopt ToLib ToApp
 runsib tryopt "some 5 none none"
 
+# --- D1494: the passes a package's own functions go through before monomorphisation (`?`, loop `invariant:`
+# clauses, `ULong` conversions) also run on the body a restored generic carries ---------------------------
+cat > "$work/passes.lib" <<'L'
+package PsLib
+
+pub func sumTo[T](t: in T, n: in Int): Int {
+  var i = 0
+  var s = 0
+  while i < n
+    invariant: s >= 0
+  {
+    s = s + i
+    i = i + 1
+  }
+  s
+}
+
+pub func widen[T](t: in T, x: in ULong): Double {
+  x.toDouble()
+}
+L
+cat > "$work/passes.app" <<'L'
+package PsApp
+
+import PsLib
+
+func main(): Unit {
+  val u: UInt = 4294967295
+  val a: ULong = u.toULong()
+  val big: ULong = a * a
+  println("${sumTo("x", 5)} ${widen("x", big) > 1.0e19}")
+}
+L
+mkcase passes PsLib PsApp
+runcase passes "10 true"
+mksib passes PsLib PsApp
+runsib passes "10 true"
+
 # --- #8329: bare function reference in a generic library body -----------------
 cat > "$work/fnref.lib" <<'L'
 package FrLib

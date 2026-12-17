@@ -841,11 +841,11 @@ test "a method of a value-generic record is carried with its clauses (D1492)" {
   }
 }
 
-test "a body that reads a field of an opaque type is not carried: the representation is private (D1492, #8187)" {
+test "a body that reads a field of an opaque type is carried: the consumer's backend reports T0167 or reads through accessors (D1492, #8187)" {
   val src = "package P\n\npub opaque type Opq[T] {\n  v: T\n}\n\npub func Opq.get[T](self: in Opq[T]): T = self.v\n"
   match carriedDottedAt(src, "Opq", "get") {
-    case Some(_) -> assertTrue(false, "no body is carried")
-    case None -> ()
+    case Some(cb) -> assertTrue(isSome(cb.fn.body), "its body")
+    case None -> assertTrue(false, "the body is carried")
   }
 }
 
