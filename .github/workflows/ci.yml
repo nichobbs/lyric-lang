@@ -3871,11 +3871,12 @@ jobs:
       # Rebuilding is extremely fast because all dependencies (the lyric-compiled DLLs)
       # are already in .bootstrap/stage1/ from the downloaded build-artifacts.
       - name: Rebuild AOT entry-point on macOS
-        working-directory: ${{ github.workspace }}
+        # From bootstrap/, where global.json pins the SDK (dotnet reads it from the working directory).
+        working-directory: ${{ github.workspace }}/bootstrap
         run: |
           set -euo pipefail
-          dotnet build bootstrap/src/Lyric.Cli.Aot --configuration $BUILD_CONFIG
-          lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
+          dotnet build src/Lyric.Cli.Aot --configuration $BUILD_CONFIG
+          lyric_bin="src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
           if [ ! -x "$lyric_bin" ]; then
             echo "::error::Rebuilt lyric binary not found or not executable at $lyric_bin"
             exit 1

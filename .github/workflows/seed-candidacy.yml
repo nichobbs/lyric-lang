@@ -124,7 +124,8 @@ jobs:
             echo "::error::stage 1 bundle missing; download-seeded build failed upstream"
             exit 1
           fi
-          dotnet build bootstrap/src/Lyric.Cli.Aot --configuration "$BUILD_CONFIG"
+          # From bootstrap/, where global.json pins the SDK (dotnet reads it from the working directory).
+          (cd bootstrap && dotnet build src/Lyric.Cli.Aot --configuration "$BUILD_CONFIG")
           lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
           if [ ! -x "$lyric_bin" ]; then
             echo "::error::AOT entry-point binary not found at $lyric_bin"
