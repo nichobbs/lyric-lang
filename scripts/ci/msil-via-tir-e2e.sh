@@ -150,8 +150,8 @@ check_spec_only() {
 }
 
 # Scalar functions (docs/70 phase 4c, D961): arithmetic, comparisons, `if`, `match`, loops, calls.
-# A function value that is not a lambda literal, for a parameter the host types as a delegate, is re-wrapped as that delegate (D1474, F0026 retired).
-check_spec_only delegate_adapt "9 of 9" 'worker one\na[1]b[22]\nx<7>\niteration 5\nexit 0\n'
+# A function value that is not a lambda literal, for a parameter the host types as a delegate, is re-wrapped as that delegate (D1474, F0026 retired; a closed generic host member's delegate is closed with the declared type arguments, `Predicate<int>` of `List<int>.FindIndex`, D1477).
+check_spec_only delegate_adapt "13 of 13" 'worker one\na[1]b[22]\nx<7>\niteration 5\n1\n-1\nexit 0\n'
 # The default methods of an interface and the members of an `impl` of an extern CLR interface lower from TIR (D1473).
 check_fixture ifacedefault "15 of 15" 'sq:16/48\ncustom rect/30\nsq:4\n1,2\nexit 0\n'
 check_fixture externimpl "4 of 4" 'r:1\nr:2\nr:3\n3\nexit 0\n'
@@ -364,6 +364,8 @@ check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n'
 check_fallbacks externgeneric_list '3\nexit 0\n' 'an extern stub: no TIR body'
 # A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller is built as that delegate, a closed `Func` or a named delegate over host types (D1353).
 check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
+# The constructor, a method and a property of a closed generic host type (`List`1[System.Int32]`): the arity is that of the type's head, not of its type arguments (D1476, #10131).
+check_spec_only externgeneric_closed "4 of 4" '2\nexit 0\n'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).
@@ -599,9 +601,19 @@ check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
 # Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): each type has its own copy
 # (`unbox__Same_A_Logic_Msg`, `unbox__Same_B_Logic_Msg`), where one shared copy was an invalid program. The same project runs
 # on the JVM in jvm-via-tir-e2e.sh and on native in native-via-tir-e2e.sh, with the same output.
-"$lyric_bin" build --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet -o "$work/samename.dll" >/dev/null
+"$lyric_bin" build --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet --via-tir -o "$work/samename.dll" 2> "$work/samename.census.txt" >/dev/null
+cat "$work/samename.census.txt"
 dotnet exec "$work/samename.dll" > "$work/samename.out"
 printf '1\nx\n3\nx!!\n' | diff -u - "$work/samename.out"
+# The only functions left to the AST lowering are its specialisation copies of the generic, which have a TIR instance of the same generic.
+if grep '^  fallback:' "$work/samename.census.txt" | grep -qv 'no TIR body'; then
+  echo "::error::samename has a TIR fallback other than the AST specialisation copies"
+  exit 1
+fi
+grep -q 'AST specialisation copies: 6 of 6 have a Tir.Mono instance' "$work/samename.census.txt" || {
+  echo "::error::samename: the AST specialisation copies are not all covered by a TIR instance"
+  exit 1
+}
 echo "samename: output as specified"
 # An or-pattern whose alternatives bind the same names, a float literal pattern and a `Unit` binding (D1276).
 check_fixture patterns_misc "6 of 6" '3\n4\n0\nhalf\none\nother\ntenth\nhalf\nother\nnoted\n7\nexit 0\n'

@@ -663,10 +663,6 @@ func tirFirstRecordMethod(
   TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// The `impl` member `fn` of the target class `targetClass` lowered from the typed IR, tried BEFORE the AST lowering (D1125) when the target is a
-/// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
-/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes or returns a primitive array
-/// (`Checksum.update(byte[], ..)`) declares the host's array and converts it from or to the boxed slice the typed IR holds (D1433, D1435).
 /// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
 func implOwnerName(pkgName: in String, targetClass: in String): String {
   if startsWith(targetClass, pkgName + "/") {
@@ -676,6 +672,10 @@ func implOwnerName(pkgName: in String, targetClass: in String): String {
   }
 }
 
+/// The `impl` member `fn` of the target class `targetClass` lowered from the typed IR, tried BEFORE the AST lowering (D1125) when the target is a
+/// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
+/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes or returns a primitive array
+/// (`Checksum.update(byte[], ..)`) declares the host's array and converts it from or to the boxed slice the typed IR holds (D1433, D1435).
 func tirFirstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
@@ -4602,21 +4602,7 @@ pub func collectFileSigsSeeded(
           }
           val ebkey = "enumcase:" + ecn
           match mapGet(into, ebkey) {
-            case Some(firstSig) -> {
-              // A second, different enum declaring this bare case name: the
-              // bare key keeps the first-registered enum, which is only a
-              // sound answer where the file sees the first one.  Record the
-              // collision (its `owner` lists every declaring enum class,
-              // comma-separated) so a bare reference with no visible declarer
-              // is T0222, not a pick by registration order
-              // (`enumCaseClassBareScoped`).
-              val ambigBareKey = "enumcaseambig:" + ecn
-              val declaring = match mapGet(into, ambigBareKey) { case Some(prior) -> prior.owner; case None -> firstSig.owner }
-              if not listContainsStr(split(declaring, ",").toList(), enumCls) {
-                into.remove(ambigBareKey)
-                into.add(ambigBareKey, esig.copy(owner = declaring + "," + enumCls))
-              }
-            }
+            case Some(_) -> ()
             case None -> into.add(ebkey, esig)
           }
           val eqkey = owner + "/enumcase:" + ecn

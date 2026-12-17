@@ -1450,15 +1450,6 @@ func overlayOwnerNamesJvm(
             if not onlySelected or selectedBareKeyJvm(owner, bare, sig2, selectedNames) {
               overlay.remove(bare)
               overlay.add(bare, sig2)
-              // A bare enum case re-pointed at a package this file sees: the
-              // case is not ambiguous HERE even if other packages declare it
-              // too (`enumCaseClassBareScoped`).
-              if Str.startsWith(bare, "enumcase:") {
-                val visKey = "enumcasevis:" + bare.substring(9, bare.length - 9)
-                if not overlay.containsKey(visKey) {
-                  overlay.add(visKey, sig2)
-                }
-              }
             }
           }
           case None -> ()

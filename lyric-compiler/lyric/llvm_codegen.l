@@ -2236,80 +2236,6 @@ func isByRefMode(m: in ParamMode): Bool {
   }
 }
 
-/// Marker key in `Ctx.enumDefs` for a bare case name (`Other.__bareambiguous`):
-/// present when two or more different enums declare that bare case name.
-pub func bareEnumCaseAmbiguousKey(name: in String): String {
-  name + ".__bareambiguous"
-}
-
-/// What a bare enum case name resolves to (`resolveBareEnumCase`).
-pub union BareEnumCase {
-  case BareCaseFound(ordinal: Int)
-  case BareCaseUnknown
-  case BareCaseAmbiguous(declaring: String)
-}
-
-/// The ordinal of a bare enum case `name` (no qualifying prefix, no expected
-/// enum type): the current package's own enum with that case, else one
-/// declared by a package it imports, else the bundle's only declarer.  When
-/// several enums declare the case and none is visible, `BareCaseAmbiguous`
-/// lists them: the bare key holds whichever enum registered first, an order
-/// that differs between a bundle and its dependencies, so using it reads
-/// another enum's ordinal (T0222, as on MSIL and the JVM).
-pub func resolveBareEnumCase(
-  enumDefs: in Map[String, Int],
-  pkgImports: in Map[String, List[String]],
-  curPkg: in String,
-  name: in String,
-): BareEnumCase {
-  if not enumDefs.containsKey(bareEnumCaseAmbiguousKey(name)) {
-    return match mapGet(enumDefs, name) { case Some(idx) -> BareCaseFound(ordinal = idx); case None -> BareCaseUnknown }
-  }
-  if curPkg.length > 0 {
-    match mapGet(enumDefs, curPkg + "." + name) {
-      case Some(idx) -> return BareCaseFound(ordinal = idx)
-      case None -> {
-      }
-    }
-    match mapGet(pkgImports, curPkg) {
-      case Some(imps) -> {
-        for p in imps {
-          match mapGet(enumDefs, p + "." + name) {
-            case Some(idx) -> return BareCaseFound(ordinal = idx)
-            case None -> {
-            }
-          }
-        }
-      }
-      case None -> {
-      }
-    }
-  }
-  var declaring = ""
-  for k in mapKeys(enumDefs) {
-    if Str.endsWith(k, ".__enum") {
-      val enumFqn = Str.substring(k, 0, k.length - 7)
-      if Str.contains(enumFqn, ".") and enumDefs.containsKey(enumFqn + "." + name) {
-        if declaring.length > 0 {
-          declaring = declaring + ", "
-        }
-        declaring = declaring + enumFqn
-      }
-    }
-  }
-  BareCaseAmbiguous(declaring = declaring)
-}
-
-pub func ambiguousBareEnumCaseMessage(name: in String, curPkg: in String, declaring: in String): String {
-  "error[T0222]: ambiguous enum case '" + name + "' in package '" + curPkg + "': it is declared by " + declaring +
-    ", and none of those enums is declared in this package, imported by it, or named by an expected type, " +
-    "so the compiler cannot tell which one is meant (it would otherwise pick by registration order and read the " +
-    "wrong ordinal).  Qualify the case with its enum (`Enum." +
-    name +
-    "`) or import the package that declares " +
-    "the enum you mean."
-}
-
 /// The index of the last `.` in `s`, or -1 if none. Exported so the
 /// bridge's reachability walk (`llvm_bridge.l`'s `registerFileFns`) can
 /// split an extension-method-style declared name ("Identity.rawHandle")
@@ -3541,13 +3467,6 @@ func registerHeapTypes(
         val bareKey = ed.cases[eci].name
         if not ctx.enumDefs.containsKey(bareKey) {
           ctx.enumDefs.add(bareKey, eci)
-        } else if not enumSeenBefore {
-          // A second, different enum declaring this bare case name: the bare
-          // key keeps the first one, so a bare reference is only sound where
-          // the referencing package sees a declarer (`bareEnumCaseIdx`).
-          if not ctx.enumDefs.containsKey(bareEnumCaseAmbiguousKey(bareKey)) {
-            ctx.enumDefs.add(bareEnumCaseAmbiguousKey(bareKey), 1)
-          }
         }
         // Package-qualified case name (#8579): `File.RegularFile` under
         // `import Std.File as File` reaches codegen as

@@ -1,0 +1,9 @@
+[package]
+name = "reject-bare-enum-case-ambiguous"
+version = "0.1.0"
+[project]
+name = "RejectBareEnumCaseAmbiguous"
+[project.packages]
+"A" = "a"
+"B" = "b"
+"App" = "app"

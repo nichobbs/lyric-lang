@@ -1136,7 +1136,7 @@ test "same-named types across packages: imported union beats a bundle-first reco
 // A bare enum case two packages declare (`Error` in `Bare.A.Mood` and
 // `Bare.B.Sev`, ordinals 1 and 0): the case resolves to the enum of the
 // package the reference sits in or imports, not the one registered first
-// (T0222 covers the case where none is visible, `bare_enum_case_t0222_self_test`).
+// (T0222, reported by the type checker, covers the case where none is visible: `typechecker_self_test.l`).
 // `Bare.B.ord` maps `Sev.Error` to 10 and `Sev.Warning` to 20, so the first
 // registered enum's ordinal (1) would read as `Warning` and answer 20.
 test "a bare enum case resolves to the imported package's enum, not the first registered one" {
