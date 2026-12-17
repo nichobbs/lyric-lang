@@ -12362,6 +12362,9 @@ pub func lowerTirFunctionWith(
       selfSeen = true
       val refSlot = allocSlot(c, p.local.id, refTy)
       c.refParams.add(p.local.id.id, jt)
+      // The function's own descriptor names the place-reference interface, so the package emits it even when nothing in the package calls
+      // a function that passes a place (#10138).
+      markHelper(c, refIfaceOf(jt))
     } else {
       val isReceiver = isMethod and ptys.count == 0 and not selfSeen
       val astIdx = ptys.count
