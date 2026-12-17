@@ -74,10 +74,6 @@ func bumpLocal(n: in Int): Int {
   x
 }
 
-func bumpIn(x: inout Int range 0 ..= 3, n: in Int): Unit {
-  x += n
-}
-
 func takeOpt(o: in Option[Int range 0 ..= 3]): Int = 1
 
 func takeDuo(d: in Duo[Int, Int range 0 ..= 3]): Int = 1
@@ -86,7 +82,7 @@ func takePair(p: in (Int range 0 ..= 3, String)): Int = 1
 
 LYR
 
-# name | the in-range use before | the failing statement | expected message
+# name | the in-range use before | the failing statement | expected message | extra declarations (only that case: a JVM jar with an uncalled `inout` function does not start, #10138)
 cases=(
   "field|val ok = Slot(i = at(2))|val bad = Slot(i = at(10))|RangeViolated: Slot field i must be in Int range 0 ..= 3"
   "copy|val ok = Slot(i = at(1)).copy(i = at(2))|val bad = ok.copy(i = at(10))|RangeViolated: Slot field i must be in Int range 0 ..= 3"
@@ -94,7 +90,7 @@ cases=(
   "compound|val d = Dial(level = at(3))|d.level += at(1)|RangeViolated: Dial field level must be in Int range 0 ..= 3"
   "localcompound|var x: Int range 0 ..= 3 = at(1)|x += at(10)|RangeViolated: RangeE2e.main x must be in Int range 0 ..= 3"
   "fnlocalcompound|val ok = bumpLocal(at(1))|val bad = bumpLocal(at(10))|RangeViolated: RangeE2e.bumpLocal x must be in Int range 0 ..= 3"
-  "inoutcompound|var v: Int range 0 ..= 3 = at(1)|bumpIn(v, at(10))|RangeViolated: RangeE2e.bumpIn x must be in Int range 0 ..= 3"
+  "inoutcompound|var v: Int range 0 ..= 3 = at(1)|bumpIn(v, at(10))|RangeViolated: RangeE2e.bumpIn x must be in Int range 0 ..= 3|func bumpIn(x: inout Int range 0 ..= 3, n: in Int): Unit {\\n  x += n\\n}\\n"
   "elemcompound|var xs: List[Int range 0 ..= 3] = [at(1)]|xs[0] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
   "mapcompound|val m = mapOne()|m[\"k\"] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
   "arraycompound|var a: array[2, Int range 0 ..= 3] = [at(1), at(2)]|a[0] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
@@ -136,9 +132,10 @@ out_name() {
 
 fail=0
 for spec in "${cases[@]}"; do
-  IFS='|' read -r name before failing expected <<<"$spec"
+  IFS='|' read -r name before failing expected extra <<<"$spec"
   {
     cat "$work/prelude.l"
+    printf '%b' "${extra:-}"
     echo "func main(): Int {"
     echo "  $before"
     echo "  println(\"before\")"
