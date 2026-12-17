@@ -1,0 +1,11 @@
+[package]
+name = "ByrefLib"
+version = "0.1.0"
+
+[project]
+name = "ByrefLib"
+output = "single"
+output_assembly = "ByrefLib.dll"
+
+[project.packages]
+"ByrefLib" = "src/lib.l"

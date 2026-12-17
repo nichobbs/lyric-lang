@@ -1,0 +1,14 @@
+[package]
+name = "ByrefApp"
+version = "0.1.0"
+
+[project]
+name = "ByrefApp"
+output = "single"
+output_assembly = "ByrefApp.dll"
+
+[project.packages]
+"ByrefApp" = "src/app.l"
+
+[dependencies]
+"ByrefLib" = { path = "../lib" }

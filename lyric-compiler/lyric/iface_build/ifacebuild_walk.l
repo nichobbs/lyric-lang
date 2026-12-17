@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
@@ -1008,6 +1008,29 @@ func withAttrs(d: in IfDecl, attrs: in Map[String, IfAttrs], position: in Int): 
   d.copy(attrs = a.copy(position = position))
 }
 
+/// A dot-named generic function (`func Vec.total[N: Nat]`, the form a value-generic record's method takes, D173) is built under the key the
+/// checker gives it (`Pkg::Vec.total(Vec[N])`) and declared in the interface as a method of its first name (`Pkg::Vec::total(Vec[N])`), so its
+/// body and clauses are also recorded under the declaration's key, which is where a consumer reads them (D1492).
+func declareDottedBodies(bodies: in Map[String, IfBody], contracts: in Map[String, IfContracts]): Unit {
+  for k in mapKeys(bodies) {
+    match dottedToMemberKey(k) {
+      case Some(mk) -> {
+        match mapGet(bodies, k) {
+          case Some(b) -> if not bodies.containsKey(mk) {
+            bodies.add(mk, b)
+            match mapGet(contracts, k) {
+              case Some(c) -> if not contracts.containsKey(mk) { contracts.add(mk, c) }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
 // The bodies the codec can write: a body that names a symbol with no DefPath, or reads a local no
 // declaration introduces, is left out (the interface then carries none for the function) rather than
 // failing the write of the whole interface.
@@ -1191,6 +1214,7 @@ pub func buildIfaceWithProofs(
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
   val typeInvariants = buildPackageInvariants(newTyConvCtx(res.symbols), res.symbols, file)
   val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  declareDottedBodies(allBodies, contracts)
   val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
   // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
   for mk in mapKeys(memberBodies) {

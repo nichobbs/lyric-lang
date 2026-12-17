@@ -421,6 +421,9 @@ pub record TirGenericRecord {
   byName: Bool = true
   typeRef: Int = 0
   typeRefRow: Int = 0
+  /// A generic opaque type of a separately built assembly (D1492): the layout names the type and no field, as its representation is
+  /// private to the declaring assembly (#8187), so a read of one is T0167 where it is written.
+  foreignOpaque: Bool = false
 }
 
 /// A case of a generic union. `ctorParams` are the constructor's parameter types as the producer declared them (a
@@ -1208,6 +1211,11 @@ func lowerExprAhead(c: in LCtx, e: in TExpr, n: in Int): Unit {
   c.pending[0] = c.pending[0] + n
   lowerExpr(c, e)
   c.pending[0] = c.pending[0] - n
+}
+
+/// The prefix of the reason of a refusal that is a user error with a code of its own, not a gap of the lowering (T0167, D1492).
+pub func opaqueFieldReason(): String {
+  "[T0167] "
 }
 
 func fail(c: in LCtx, reason: in String): Unit {
@@ -10961,6 +10969,14 @@ func lowerGenericRecordFieldSet(
 /// `recv.f` on an instance of a generic record of the build: the receiver narrowed to the closed instance, then the field read through
 /// a TypeSpec-parented MemberRef with the field's declared (open) type.
 func lowerGenericRecordField(c: in LCtx, e: in TExpr, g: in TirGenericRecord, recv: in TExpr, f: in FieldRef): Unit {
+  if g.foreignOpaque {
+    fail(
+      c,
+      opaqueFieldReason() + "field '" + f.name + "' of the opaque type '" + g.className +
+        "' is not accessible here: the type comes from a separately built package, whose opaque representation is not visible to a generic function specialised in this package. Call it through a non-generic function in the declaring package."
+    )
+    return
+  }
   val targs = match genericRecordInstance(c, recv.ty, g, "a field read") { case Some(a) -> a; case None -> return }
   if f.index < 0 or f.index >= g.fieldTys.count or g.fieldNames[f.index] != f.name {
     fail(c, "a field read of " + f.name + " that the code generator does not know")

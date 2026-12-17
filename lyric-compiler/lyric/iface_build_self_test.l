@@ -777,6 +777,92 @@ test "a member's signature is renumbered to its own symbol: owner parameters fir
   }
 }
 
+/// The key the checker gives a dot-named function, from the key the interface declares it by (`P::Foo::pick(..)` is `P::Foo.pick(..)`).
+func calleeKeyOfDotted(declKey: in String, owner: in String, name: in String): String {
+  "P::" + owner + "." + name +
+    declKey.substring(("P::" + owner + "::" + name).length, declKey.length - ("P::" + owner + "::" + name).length)
+}
+
+func carriedDottedAt(src: in String, owner: in String, name: in String): Option[TirBuild.CarriedBody] {
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> {
+      val dep = TirBuild.newDepDefaults()
+      TirBuild.registerInterface(dep, "P", b.bytes)
+      match decodeIface(b.bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          for d in i.decls {
+            val declKey = defPathKey(d.path)
+            if Str.startsWith(declKey, "P::" + owner + "::" + name + "(") {
+              return TirBuild.readCarriedBody(
+                dep,
+                TirBuild.newIfaceCache(),
+                calleeKeyOfDotted(declKey, owner, name),
+                newDefPathInterner()
+              )
+            }
+          }
+          None
+        }
+        case Err(_) -> None
+      }
+    }
+    case _ -> None
+  }
+}
+
+test "a dot-named generic function is carried under the key the checker names it by (D1492)" {
+  val src = "package P\n\npub record Foo {\n  n: Int\n}\n\npub func Foo.pick[T](self: in Foo, a: in T, b: in T): T {\n  if self.n > 0 {\n    a\n  } else {\n    b\n  }\n}\n"
+  match carriedDottedAt(src, "Foo", "pick") {
+    case Some(cb) -> {
+      assertEqualInt(cb.fn.params.count, 3, "self and the two values")
+      assertEqualInt(cb.fn.typeParams.count, 1, "its own type parameter and no owner's")
+      assertEqualInt(cb.fn.ownerParamCount, 0, "it is a function, not a member")
+      assertTrue(isSome(cb.fn.body), "its body")
+      for p in cb.fn.params {
+        assertFalse(
+          tyMentionsOtherOwner(p.local.ty, cb.fn.sym),
+          "parameter " + p.local.name + " is over the function's own symbol"
+        )
+      }
+      assertFalse(tyMentionsOtherOwner(cb.fn.ret, cb.fn.sym), "the result is over the function's own symbol")
+    }
+    case None -> assertTrue(false, "the body is read under the checker's key")
+  }
+}
+
+test "a method of a value-generic record is carried with its clauses (D1492)" {
+  val src = "package P\n\npub record Vec[N: Nat] {\n  items: array[N, Int]\n}\n\npub func Vec.at[N: Nat](self: in Vec[N], i: in Int): Int\n  requires: i >= 0\n{\n  self.items[i]\n}\n"
+  match carriedDottedAt(src, "Vec", "at") {
+    case Some(cb) -> {
+      assertEqualInt(cb.fn.typeParams.count, 1, "the length parameter")
+      assertEqualInt(cb.fn.preconds.count, 1, "its clause")
+    }
+    case None -> assertTrue(false, "the body is read under the checker's key")
+  }
+}
+
+test "a body that reads a field of an opaque type is carried: the consumer's backend reports T0167 or reads through accessors (D1492, #8187)" {
+  val src = "package P\n\npub opaque type Opq[T] {\n  v: T\n}\n\npub func Opq.get[T](self: in Opq[T]): T = self.v\n"
+  match carriedDottedAt(src, "Opq", "get") {
+    case Some(cb) -> assertTrue(isSome(cb.fn.body), "its body")
+    case None -> assertTrue(false, "the body is carried")
+  }
+}
+
+test "dottedToMemberKey maps only a dot-named function's key" {
+  match TirBuild.dottedToMemberKey("P::Vec.total(Vec[N])") {
+    case Some(k) -> assertEqual(k, "P::Vec::total(Vec[N])", "the declaration's key")
+    case None -> assertTrue(false, "a dot-named function maps")
+  }
+  match TirBuild.dottedToMemberKey("Std.Core::Option.orDefault(Option[T],T)") {
+    case Some(k) -> assertEqual(k, "Std.Core::Option::orDefault(Option[T],T)", "a dotted package name is left alone")
+    case None -> assertTrue(false, "a dot-named function of a dotted package maps")
+  }
+  assertFalse(isSome(TirBuild.dottedToMemberKey("P::Vec::total(Vec[N])")), "a member's key")
+  assertFalse(isSome(TirBuild.dottedToMemberKey("P::total(Vec[N])")), "a plain function's key")
+  assertFalse(isSome(TirBuild.dottedToMemberKey("P::f(Std.Core.Foo)")), "a dot in the parameter list")
+}
+
 func tyMentionsOtherOwner(t: in Ty, owner: in SymbolId): Bool {
   match t {
     case TParam(o, _) -> o.id != owner.id
