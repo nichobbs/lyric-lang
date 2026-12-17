@@ -32,5 +32,14 @@ if [ "$stj" != "$pinned" ]; then
   echo "::error file=bootstrap/src/Lyric.Cli.Aot/Lyric.Cli.Aot.csproj::SystemTextJsonVersion is '${stj}.x' but bootstrap/global.json pins .NET ${pinned}"
   rc=1
 fi
+# dotnet reads global.json from the working directory, not from the project it is given, so a build or publish of the bootstrap project
+# started at the repository root runs under the newest SDK installed on the machine (a CI runner image ships one), not the pinned one:
+# its AOT targets then disagree with the pinned ILCompiler.  Every such command must run from bootstrap/.
+rooted="$(cd "$root" && grep -nE '(^|[^-[:alnum:]_])dotnet +(build|publish|restore|test|pack|msbuild|run) +("?\$\{?[A-Z_]*PROJ[A-Z_]*\}?"?|"?bootstrap/)' Makefile scripts/*.sh scripts/ci/*.sh | grep -v 'cd .*bootstrap\|cd "\$COMPILER_DIR"' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+if [ -n "$rooted" ]; then
+  echo "::error::dotnet build/publish of the bootstrap project outside bootstrap/ would not read bootstrap/global.json (run it from bootstrap/):"
+  echo "$rooted"
+  rc=1
+fi
 [ "$rc" -eq 0 ] && echo "check-dotnet-version: .NET ${pinned} in global.json, dotnet_target.l, the ILCompiler reference and SystemTextJsonVersion"
 exit "$rc"
