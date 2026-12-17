@@ -2434,7 +2434,7 @@ func checkImplGenericTarget(diag: in List[Diagnostic], decl: in ImplDecl): Unit 
           }
           case TAValue(_) -> ""
         }
-        if argName == "" or not listContainsStr(implGenerics, argName) or listContainsStr(named, argName) {
+        if argName == "" or not listContains(implGenerics, argName) or listContains(named, argName) {
           diag.add(
             errorDiagnostic(
               "T0145",
@@ -2453,7 +2453,7 @@ func checkImplGenericTarget(diag: in List[Diagnostic], decl: in ImplDecl): Unit 
   }
   var g = 0
   while g < implGenerics.count {
-    if not listContainsStr(named, implGenerics[g]) {
+    if not listContains(named, implGenerics[g]) {
       diag.add(
         errorDiagnostic(
           "T0145",
@@ -5694,7 +5694,7 @@ func checkConfigBlock(diag: in List[Diagnostic], cd: in ConfigDecl): Unit {
   var i = 0
   while i < cd.fields.count {
     val f = cd.fields[i]
-    if listContainsStr(seen, f.name) {
+    if listContains(seen, f.name) {
       diag.add(errorDiagnostic("G0013", "duplicate field '" + f.name + "' in config block '" + cd.name + "'", f.span))
     } else {
       seen.add(f.name)

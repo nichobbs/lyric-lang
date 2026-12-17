@@ -1528,7 +1528,7 @@ func unifyTE(
     case TRef(path) -> {
       if path.segments.count == 1 {
         val name = path.segments[0]
-        if listContainsStr(typeParams, name) {
+        if listContains(typeParams, name) {
           if not subst.containsKey(name) {
             subst.add(name, argTE)
           }
@@ -1684,17 +1684,6 @@ func funcRefTEMono(state: in MonoState, name: in String, sp: in Span): Option[Ty
   }
 }
 
-func listContainsStr(xs: in List[String], s: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == s {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // The subset of `typeParams` `subst` has NOT yet bound, in declaration
 // order (#5970). Fed into `hasOpaqueErasureUnsafeGenericParam` right before
 // the call rewriter's erased-default fallback would otherwise fill them.
@@ -1800,7 +1789,7 @@ func typeExprUnsafeUnderErasure(te: in TypeExpr, unpinned: in List[String]): Boo
 // argument-list walk.
 func typeArgOccursUnsafely(te: in TypeExpr, unpinned: in List[String]): Bool {
   match te.kind {
-    case TRef(path) -> path.segments.count == 1 and listContainsStr(unpinned, path.segments[0])
+    case TRef(path) -> path.segments.count == 1 and listContains(unpinned, path.segments[0])
     case TSlice(elem) -> typeArgOccursUnsafely(elem, unpinned)
     case TArray(_, elem) -> typeArgOccursUnsafely(elem, unpinned)
     case TNullable(inner) -> typeArgOccursUnsafely(inner, unpinned)
@@ -2837,7 +2826,7 @@ func inferRecordCtorTE(
 // fully concrete type under the current substitution).
 func teMentionsTypeParam(typeParams: in List[String], te: in TypeExpr): Bool {
   match te.kind {
-    case TRef(path) -> path.segments.count == 1 and listContainsStr(typeParams, path.segments[0])
+    case TRef(path) -> path.segments.count == 1 and listContains(typeParams, path.segments[0])
     case TGenericApp(_, args) -> {
       var i = 0
       while i < args.count {
