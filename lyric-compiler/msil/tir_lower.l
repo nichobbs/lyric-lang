@@ -6525,8 +6525,6 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     // signature, which `castObjectToMsil` does not narrow either (D1133).
     case MArray(el) -> if not isScalarSliceElem(el) {
       ()
-    } else if c.pending[0] > 0 {
-      fail(c, "a slice passed through an erased function value")
     } else {
       val dest = newLocal(c, MArray(elemTy = el))
       narrowSliceInto(c, el, dest)
@@ -8201,6 +8199,10 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
         1
       } else if targs.count == 0 and isSome(recordEqCallee(c, sym)) {
         3
+      } else if targs.count == 0 and c.env.records.containsKey(sym.id) {
+        // A record of the unit with no structural equality function (a `var` field, D1462) compares by identity, as `==` on one does:
+        // the class has no `Equals` override, so `Object.Equals` is the reference comparison.
+        1
       } else {
         -1
       }
@@ -11289,7 +11291,7 @@ func emitObjectToElem(c: in LCtx, el: in MsilType): Unit {
 
 /// The `object` on the stack, which the checker types as a slice, as the genuine array `dest`: the value itself when it is an
 /// array, otherwise a copy of the `List`-backed slice an extern binding or a restored function can return (#2539, #7259).
-/// The copy loops, so the evaluation stack must be empty.
+/// The copy is one `CopyTo` call and one forward branch, so operands pending on the evaluation stack stay as they are.
 func narrowSliceInto(c: in LCtx, el: in MsilType, dest: in Int): Unit {
   val obj = newLocal(c, MObject)
   val done = freshLabel(c)
