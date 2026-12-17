@@ -36,6 +36,14 @@ fi
 # started at the repository root runs under the newest SDK installed on the machine (a CI runner image ships one), not the pinned one:
 # its AOT targets then disagree with the pinned ILCompiler.  Every such command must run from bootstrap/.
 rooted="$(cd "$root" && grep -nE '(^|[^-[:alnum:]_])dotnet +(build|publish|restore|test|pack|msbuild|run) +("?\$\{?[A-Z_]*PROJ[A-Z_]*\}?"?|"?bootstrap/)' Makefile scripts/*.sh scripts/ci/*.sh | grep -v 'cd .*bootstrap\|cd "\$COMPILER_DIR"' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+# The workflows start every step at the repository root unless the step names a working directory, so a step that builds or publishes the
+# bootstrap project by its path from the root is the same mistake.
+workflow_rooted="$(cd "$root" && grep -nE 'dotnet +(build|publish|restore|test|pack|msbuild|run) +.*bootstrap/' .github/workflows/*.yml .github/actions/*/action.yml 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+if [ -n "$workflow_rooted" ]; then
+  echo "::error::a workflow step builds or publishes the bootstrap project from the repository root; set working-directory: bootstrap (or cd bootstrap) and drop the bootstrap/ prefix:"
+  echo "$workflow_rooted"
+  rc=1
+fi
 if [ -n "$rooted" ]; then
   echo "::error::dotnet build/publish of the bootstrap project outside bootstrap/ would not read bootstrap/global.json (run it from bootstrap/):"
   echo "$rooted"
