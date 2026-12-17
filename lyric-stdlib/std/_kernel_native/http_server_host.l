@@ -13,10 +13,9 @@
 //! spawning frame, whose scope-exit release would otherwise free it while the
 //! new thread still reads its environment. Every spawn here retains the
 //! closure first. `startTask` uses `lyric_thread_spawn_detached`, whose
-//! thread releases that retain when its body returns; `workerAdd` uses
-//! `lyric_thread_create` and keeps the retained pointer (as a `Long`, because
-//! a `NativePtr` record field is rejected by N0100) next to the tid, releasing
-//! it only after `workerJoinAll` has joined that thread. A failed spawn
+//! thread releases that retain when its body returns; `workerAdd` is built on
+//! `tryStartTask` and a completion count, so a finished task leaves nothing
+//! behind whether or not anyone calls `workerJoinAll` (#9341). A failed spawn
 //! releases the retain at once, since no thread will.
 @axiom("lyric_mutex_*/lyric_sem_* (lyric-rt/src/lyric_posix.c), lyric_thread_create/lyric_thread_join/lyric_thread_spawn_detached (lyric-rt; pthread on POSIX hosts), lyric_retain/lyric_release (the ARC primitives) and malloc/free conform to their documented contracts")
 @io
@@ -212,69 +211,74 @@ pub func runGuarded(work: in () -> Unit, onFailure: in (String) -> Unit): Unit {
   work()
 }
 
-/// A set of tasks that can be joined together. `tids` and `closures` are
-/// appended in one locked section so their indices stay paired.
+/// A set of tasks that can be waited for together. `pending` counts tasks
+/// started and not yet finished; a finishing task posts to `idle` only for the
+/// `workerJoinAll` callers (`joiners`) waiting at that moment, so a set that is
+/// never joined holds no credits and no per-task state.
 pub ref record WorkerSet {
   guard: Mutex
-  tids: List[Long]
-  closures: List[Long]
+  idle: Semaphore
+  var pending: Int
+  var joiners: Int
 }
 
 pub func newWorkerSet(): WorkerSet {
-  val tids: List[Long] = newList()
-  val closures: List[Long] = newList()
-  WorkerSet(guard = newMutex(), tids = tids, closures = closures)
+  WorkerSet(guard = newMutex(), idle = newSem(0), pending = 0, joiners = 0)
 }
 
-/// Start `work` on its own OS thread as a member of `set`. `false` when the
-/// thread could not be created (nothing was added, nothing leaks).
-@unsafe_ffi
-pub func workerAdd(set: in WorkerSet, work: in () -> Unit): Bool {
-  var tid: Long = 0
-  val worker: () -> NativePtr[Byte] = { -> work(); nativeNullPtr() }
-  rtRetain(worker)
-  val handle = rtPtrToLong(worker)
-  val rc = pthreadCreate(nativeAddrOf(tid), worker, worker)
-  if rc == 0 {
-    lock(set.guard)
-    set.tids.add(tid)
-    set.closures.add(handle)
-    unlock(set.guard)
-    true
-  } else {
-    rtRelease(worker)
-    false
+// A task of `set` has ended: one fewer live task, and when none is left every
+// `workerJoinAll` caller that is waiting is woken. Credits are posted only for
+// registered joiners, so a set nobody joins accumulates nothing.
+func workerFinished(set: in WorkerSet): Unit {
+  lock(set.guard)
+  set.pending = set.pending - 1
+  var wake = 0
+  if set.pending == 0 {
+    wake = set.joiners
+    set.joiners = 0
+  }
+  unlock(set.guard)
+  var i = 0
+  while i < wake {
+    semPost(set.idle)
+    i = i + 1
   }
 }
 
-/// Block until every task added to `set` has finished, including tasks those
-/// tasks add while this call waits, and release their closures. The set is
-/// empty afterwards.
+/// Start `work` on its own detached OS thread as a member of `set`. `false`
+/// when the thread could not be created (nothing was added, nothing leaks).
 @unsafe_ffi
+pub func workerAdd(set: in WorkerSet, work: in () -> Unit): Bool {
+  lock(set.guard)
+  set.pending = set.pending + 1
+  unlock(set.guard)
+  val started = tryStartTask({ -> defer { workerFinished(set) }; work() })
+  if not started {
+    workerFinished(set)
+  }
+  started
+}
+
+/// Block until every task added to `set` has finished, including tasks those
+/// tasks add while this call waits. The set is empty afterwards.
 pub func workerJoinAll(set: in WorkerSet): Unit {
-  var more = true
-  while more {
+  var waiting = true
+  while waiting {
     lock(set.guard)
-    val tids = set.tids.toArray()
-    val handles = set.closures.toArray()
-    set.tids.clear()
-    set.closures.clear()
-    unlock(set.guard)
-    if tids.length == 0 {
-      more = false
+    if set.pending == 0 {
+      unlock(set.guard)
+      waiting = false
     } else {
-      var i = 0
-      while i < tids.length {
-        var outp: NativePtr[Byte] = nativeNullPtr()
-        val _ = pthreadJoin(tids[i], nativeAddrOf(outp))
-        rtRelease(rtLongToPtr(handles[i]))
-        i = i + 1
-      }
+      set.joiners = set.joiners + 1
+      unlock(set.guard)
+      semWait(set.idle)
     }
   }
 }
 
-/// Free the set's lock. The set must be empty (joined) and not used again.
+/// Free the set's lock and semaphore. The set must be empty (joined) and not
+/// used again.
 pub func releaseWorkerSet(set: in WorkerSet): Unit {
+  releaseSem(set.idle)
   releaseMutex(set.guard)
 }
