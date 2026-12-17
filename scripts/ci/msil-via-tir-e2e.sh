@@ -183,7 +183,9 @@ check_fixture tochar "7 of 7" 'A\nB\nC\nD\n55295\nE\n233\nexit 134\n'
 check_fixture impl_bare_call "7 of 7" 'abab\n54\n101\nexit 0\n'
 # `UInt` and `ULong`: literals past the sign bit, the unsigned orderings and division, the checked `+`, `-` and `*`; the last call carries (docs/70 phase 4c part 10).
 check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3000000000\n18000000000000000000\na=3000000000\nexit 134\n'
-# Instances of a generic async generator: the MoveNext of the AST copy is lowered from the instance (D1452).
+# A host `Int16`, `UInt16`, `SByte` or `UInt32` result is `Int` or `Long`: an unannotated module-level `val` and local initialised from one (the F0047 case, D1489).
+check_fixture host_short_val "6 of 6" '-1\n40001\n3000000001\n-6\n14\nexit 0\n'
+# Instances of a generic async generator: the generator class and its MoveNext are synthesised from the instance's typed declaration, with no AST copy (D1452, D1489).
 check_fixture genericgen "3 of 3" '14\n105\nexit 0\n'
 # An `Int` or `Long` narrowed to a host `SByte`, `Int16`, `UInt16`, `UInt32` or `UInt64` argument, with the range check (D1451); the last call is out of range.
 check_fixture narrowhost "1 of 1" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nexit 134\n'
@@ -296,7 +298,7 @@ check_fixture slices_listbacked_bounds "2 of 2" '10\n20\nexit 134\n'
 check_fixture hostcalls "15 of 15" '9\n5\nabcd\n5\nc.txt\n2\n0\nQ\nunset\n1069547520\n1.5\n0\ntrue\ntrue\nexit 0\n'
 # reads of static host constants and fields (D1140).
 check_fixture hostfields "6 of 6" '2147483647\n-9223372036854775808\ntrue\n[]\n2147483640\nexit 0\n'
-# await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` stay on the AST path.
+# await of a call through an interface, in an async function and in main (D1142); the async methods of the `impl` are lowered from TIR too.
 check_fixture asyncifaces "4 of 4" 'msaved\nm4,m5\nexit 0\n'
 # operators on Byte (D1143).
 check_fixture byteops "7 of 7" '200\n7\n255\n35\n5\ntrue\nfalse\nexit 134\n'
@@ -306,7 +308,7 @@ check_fixture hostiter "7 of 7" '12\n4\nalpha\nnone\nexit 0\n'
 check_fixture externstubs "8 of 8" '9\n1024\nabcd\ntrue\nfalse\n2\nexit 0\n'
 # A stub with a nullable reference result lowers from its TIR types, and its caller narrows the wrapper's `object` result to the `String` (D1163, D1273).
 check_fixture externstubs_nullable "2 of 2" 'a/b\nnone\nexit 0\n'
-# Instances of generic `@externTarget` functions over a closed generic host class lower from their TIR types; the generic originals and copies the AST middle end makes have no TIR body and are the only fallbacks (D1166).
+# Instances of generic `@externTarget` functions over a closed generic host class lower from their TIR types; a strict program has no generic originals and no AST copies, so there is no fallback (D1166, D1489).
 check_fixture externgeneric "16 of 16" 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n'
 # An instance whose signature is an extern alias of a `List` host class lowers from its TIR types: the closed `List<T>` is the one representation (D1449).
 check_fixture externgeneric_list "3 of 3" '3\nexit 0\n'
@@ -381,7 +383,7 @@ check_fixture ifaces_implicit "7 of 7" '200\nhello /a\n404\nmissing\n[log] hello
 check_fixture builtins2 "9 of 9" '4\n-1\n3\n-1\n65\n7\np,q,\n7\n0.5\nfine\ntoo big: 5\nexit 0\n'
 # `Result.value`, `Result.error` and `Option.value`, `hashCode`, `Char.toFloat`, `Nat` and `append`/`toList` of a slice of records (D1355).
 check_fixture builtins_monad_nat "22 of 22" '3\n2/x\n2\n5\nbad\n9\ns\ntrue\n42\n7\n-1\ntrue\n12\n7\n65\n65\n5\nnegative\n8\nexit 0\n'
-# An `in` parameter and a result of an inline range type: the entry check, the result check at tail, `if`, `match` and `return` positions, and the panic text (D1356); the `__lyric_range_N` helpers of the AST path have no TIR body.
+# An `in` parameter and a result of an inline range type: the entry check, the result check at tail, `if`, `match` and `return` positions, and the panic text (D1356); the AST path's `__lyric_range_N` helpers are dropped (`pipeDropRangeHelpers`, D1489).
 check_fixture refined_params "6 of 6" '25\n2\n6\n3\n3\n2\n5\n3\nexit 134\n'
 check_fixture refined_param_bad "2 of 2" '49\nexit 134\n'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
@@ -462,13 +464,13 @@ check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 
 check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 0\n'
 # Generic interfaces and their impls (D1299): a closed interface type as a parameter, calls through it, an `impl` of a generic
 # interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
-# the AST monomorphiser's copies of `readAny` stay on the AST path.
+# a strict program has no AST copy of `readAny` (D1489).
 check_fixture generic_ifaces "16 of 16" '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n'
 # The members of an `impl` of a non-generic union and calls of them (D1313).
 check_fixture impl_union "5 of 5" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
 # generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
-# generic over the type's parameters; the AST monomorphiser's copy of `readAny` stays on the AST path.
+# generic over the type's parameters; a strict program has no AST copy of `readAny` (D1489).
 check_fixture generic_members "14 of 14" '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\ntrue\nseven\n5\nexit 0\n'
 # A `List` of tuples as a parameter and a result, which the AST lowering registers as `object` (D1315, #9738).
 check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
@@ -522,7 +524,7 @@ check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
 # Loop `invariant:` clauses (D1212): `Tir.Loops` lowers them to asserts, so a function with one no longer falls back; the last call violates one.
 check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
 # An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215): the fixed arrays lower from TIR
-# (D1241), so the only functions left on the AST path are the AST monomorphiser's copies of the generics, each with a `Tir.Mono` instance (D1234).
+# (D1241), so no function is left on the AST path: a strict program has no AST copy of a generic (D1234, D1489).
 check_fixture arrayagg "9 of 9" '1\n1\n1\n1\nexit 0\n'
 # Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
 # with no fields (D1209).
@@ -589,17 +591,9 @@ check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 check_fixture async_match_nested "4 of 4" 'a7\nnone\n4/4\nexit 0\n'
 # A generic function with a `?` in an operand that follows another operand: each instance is lowered from the hoisted package (docs/70 phase 4c part 23, D1417).
 check_fixture generic_instance_try "7 of 7" '4\nb\n6\nexit 0\n'
-grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_instance_try.tir.census.txt" || {
-  echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
-  exit 1
-}
 # An `inout Self` argument of a local through the erased `object&` slot, derived record operators in generic bodies and a compound assignment whose value awaits
-# (docs/70 phase 4c part 23): only the two generic originals stay on the AST path, every other function is lowered from TIR.
+# (docs/70 phase 4c part 23): every function is lowered from TIR, the generic originals having no AST body to keep (D1489).
 check_fixture erased_inout_derived "7 of 7" '12\n11 22\n3 4\n39\nexit 0\n'
-grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_derived.tir.census.txt" || {
-  echo "::error::erased_inout_derived: expected 7 of 9 functions lowered from TIR"
-  exit 1
-}
 # `.toSlice()` of a bracket literal and `slice(start, end)` of a slice of classes or functions; the last call leaves the range (docs/70 phase 4c part 23, D1423).
 check_fixture slice_builtins "6 of 6" '8\n223\n18\n1115\nexit 134\n'
 # `val Only(n, hue) = t`, a constructor pattern of a union with one case (docs/70 phase 4c part 23, D1418).

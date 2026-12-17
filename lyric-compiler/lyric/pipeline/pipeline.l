@@ -3404,7 +3404,16 @@ pub func pipeTirSourceWithThunks(
     return TirSource(file = file0, check = tcRes)
   }
   val covered = if withCovariant { applyCovariantSites(thunked, tcRes.symbols) } else { thunked }
-  val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(lowerShowSites(covered, tcRes.symbols)))).file
+  // The renderers and covariant helpers call `Std.Collections` and `Std.String` functions, so the file imports them for the recheck.  A file with
+  // neither keeps its own scope: a whole `import Std.String` makes `s.indexOf(x)` the `Option[Int]` function instead of the builtin the first check
+  // typed, the recheck then fails and the thunks it added are dropped from the TIR (D1489).
+  val rendered = lowerShowSites(covered, tcRes.symbols)
+  val withImports = if tcRes.symbols.showSites.count > 0 or withCovariant {
+    withShowImports(rendered)
+  } else {
+    rendered
+  }
+  val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withImports)).file
   val c2 = recheck(f1)
   if tirVerifyIrEnabled() {
     Console.error(

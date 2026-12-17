@@ -1169,9 +1169,14 @@ func compileToMsilWithVersionPass(
   // Lambda-lifting: extract ELambda nodes into synthetic __lambda_<i> IFunc items
   // so that addPackageTokens assigns them stable MethodDef tokens before codegen.
   // `@library` extern funcs become P/Invoke methods (D158).
-  val liftedWithErased = pipeCBindingsToFuncs(liftLambdasMsil(hoistLambdaDefaults(fnRefFile)))
+  // A strict program takes its lambda defaults from the typed IR, which builds the lambda at each call that splices one, so the thunk the
+  // AST lowering needs (`__lyric_lamdef_<n>`, #8302) would only be a function with no typed body (D1489).
+  val strictNoAstMono = skipAstMonoMsil(path)
+  val liftedWithErased = pipeCBindingsToFuncs(
+    liftLambdasMsil(if strictNoAstMono { fnRefFile } else { hoistLambdaDefaults(fnRefFile) })
+  )
   // A strict program builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
-  val liftedFile = if skipAstMonoMsil(path) {
+  val liftedFile = if strictNoAstMono {
     pipeDropRangeHelpers(pipeDropErasedOwnMembers(liftedWithErased))
   } else {
     liftedWithErased
@@ -2134,9 +2139,14 @@ func compileProjectToMsilPass(
     }
     // #5362: see the matching single-file comment above.
     val fnRefPkgFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weaved))
-    val liftedWithErased = pipeCBindingsToFuncs(liftLambdasMsil(hoistLambdaDefaults(fnRefPkgFile)))
+    val strictPkgNoAstMono = skipAstMonoMsil(parsedPkgs[li].label)
+    val liftedWithErased = pipeCBindingsToFuncs(
+      liftLambdasMsil(
+        if strictPkgNoAstMono { fnRefPkgFile } else { hoistLambdaDefaults(fnRefPkgFile) }
+      )
+    )
     // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
-    val lifted = if skipAstMonoMsil(parsedPkgs[li].label) {
+    val lifted = if strictPkgNoAstMono {
       pipeDropRangeHelpers(pipeDropErasedOwnMembers(liftedWithErased))
     } else {
       liftedWithErased
