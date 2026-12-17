@@ -805,3 +805,6 @@ check_fixture module_val_derived "4 of 4" '-2000000000\n-2000000000\ntrue\nexit 
 # An inline range over `UInt` and `ULong` (docs/70 phase 4c, D1482): the entry check and the checked value compare unsigned.  The AST lowering's own
 # check is signed and rejects a `UInt` above 2^31 - 1, so only the via-TIR build runs; the last call is below the range and panics.
 check_spec_only unsigned_range "4 of 4" '3500000000\n18446744073709551615\n9223372036854775809\nexit 134\n'
+
+# An inline range over `Byte` (D1482): a value above 127 is in range, one below it panics.  Only the via-TIR build is run: its violation text names the bounds as values.
+check_spec_only byte_range "3 of 3" '200\n150\nexit 134\n'
