@@ -501,7 +501,8 @@ test "four concurrent connections each get their own bytes back" {
 
 // Nothing accepts while the clients dial, so every connect past the listen
 // queue length would stall (SYN dropped, retried after a second) and miss the
-// 800 ms connect bound if the queue were as short as 128 (#9369).
+// 800 ms connect bound if the queue were as short as 128 (#9369). Needs the
+// host's `somaxconn` to be at least 300 (4096 on current kernels and CI).
 test "three hundred simultaneous dials all complete before the first accept" {
   val l = listenLoopback()
   val conns: List[Conn] = newList()

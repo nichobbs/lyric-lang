@@ -222,6 +222,7 @@ func connectTaskWait(t: in ConnectTask, ms: in Int): Bool = ()
 @externTarget("System.Net.Sockets.TcpListener.Start")
 func listenerStartBacklog(l: in TcpListener, backlog: in Int): Unit = ()
 
+@externInstance
 @externTarget("System.Net.Sockets.TcpListener.Stop")
 func listenerStop(l: in TcpListener): Unit = ()
 
