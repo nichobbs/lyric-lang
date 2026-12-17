@@ -141,17 +141,6 @@ import Lyric.Resolve
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Small helpers.
 // ─────────────────────────────────────────────────────────────────────────────
-func listContainsStr(xs: in List[String], s: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == s {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 func unionNames(a: in List[String], b: in List[String]): List[String] {
   val merged: List[String] = newList()
   var i = 0
@@ -161,7 +150,7 @@ func unionNames(a: in List[String], b: in List[String]): List[String] {
   }
   var j = 0
   while j < b.count {
-    if not listContainsStr(merged, b[j]) {
+    if not listContains(merged, b[j]) {
       merged.add(b[j])
     }
     j = j + 1
@@ -461,7 +450,7 @@ func resolveTypeExprAt(
   var aliasNameOut: Option[String] = None
   val kind = match te.kind {
     case TRef(path) -> {
-      if path.segments.count == 1 and not listContainsStr(genericNames, path.segments[0]) {
+      if path.segments.count == 1 and not listContains(genericNames, path.segments[0]) {
         match mapGet(aliasTargets, path.segments[0]) {
           case Some(rhs) -> {
             aliasNameOut = Some(value = path.segments[0])
@@ -485,7 +474,7 @@ func resolveTypeExprAt(
       // `TRef` — any other resolved shape can't be expressed as a
       // `ModulePath` head and is left unresolved (parameterized aliases are
       // never registered at all; see the collector's guard).
-      val head2 = if head.segments.count == 1 and not listContainsStr(genericNames, head.segments[0]) {
+      val head2 = if head.segments.count == 1 and not listContains(genericNames, head.segments[0]) {
         match mapGet(aliasTargets, head.segments[0]) {
           case Some(rhs) -> {
             match resolveTypeExprAt(aliasTargets, genericNames, rhs, depth + 1).kind {
@@ -548,7 +537,7 @@ func resolveTypeExprAt(
     // can't be expressed as a `ModulePath`; left untouched in that rare
     // case exactly as before this pass existed.
     case TRefined(underlying, range) -> {
-      if underlying.segments.count == 1 and not listContainsStr(genericNames, underlying.segments[0]) {
+      if underlying.segments.count == 1 and not listContains(genericNames, underlying.segments[0]) {
         match mapGet(aliasTargets, underlying.segments[0]) {
           case Some(rhs) -> {
             val resolved = resolveTypeExprAt(aliasTargets, genericNames, rhs, depth + 1)
@@ -1448,7 +1437,7 @@ func resolveConstraintRef(
     args2.add(resolveTypeArg(aliasTargets, genericNames, c.args[i]))
     i = i + 1
   }
-  val head2 = if c.head.segments.count == 1 and not listContainsStr(genericNames, c.head.segments[0]) {
+  val head2 = if c.head.segments.count == 1 and not listContains(genericNames, c.head.segments[0]) {
     match mapGet(aliasTargets, c.head.segments[0]) {
       case Some(rhs) -> {
         match resolveTypeExpr(aliasTargets, genericNames, rhs).kind {

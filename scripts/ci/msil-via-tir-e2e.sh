@@ -156,6 +156,8 @@ check_spec_only delegate_adapt "13 of 13" 'worker one\na[1]b[22]\nx<7>\niteratio
 check_fixture ifacedefault "15 of 15" 'sq:16/48\ncustom rect/30\nsq:4\n1,2\nexit 0\n'
 check_fixture externimpl "4 of 4" 'r:1\nr:2\nr:3\n3\nexit 0\n'
 check_fixture cctor_inits "5 of 5" 'hello\n1.5\n7\n14\n2\ntrue\nx\nexit 0\n'
+# Module-level values of the narrow and unsigned widths and a `Long`, hoisted into `.cctor` calls (the review of #10127).
+check_fixture cctor_inits_widths "6 of 6" '200\n2000000003\n3\n8000000000\nexit 0\n'
 check_fixture scalars "12 of 12" '10\n20\n500\n0\n10\n7\n20\n5\nfalse\n6000000000\n6\n6\n3628800\n35\n15\n4\nexit 0\n'
 # Strings: literals, `+`, comparison, interpolation, `match` on strings, `println` of each scalar.
 check_fixture strings "8 of 8" 'Hello, world\nabab\nneg\nzero\npos\nfirst\nsecond\nother\n-1\n0\n1\nneg,zero,pos,\nhey!\ntrue\nfalse\nx\ntrue\n\nexit 0\n'
@@ -366,6 +368,8 @@ check_fallbacks externgeneric_list '3\nexit 0\n' 'an extern stub: no TIR body'
 check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
 # The constructor, a method and a property of a closed generic host type (`List`1[System.Int32]`): the arity is that of the type's head, not of its type arguments (D1476, #10131).
 check_spec_only externgeneric_closed "4 of 4" '2\nexit 0\n'
+# A closed generic host type whose type argument is itself a closed generic (`Dictionary`2[Int32,List`1[Int32]]`): the arity is that of the head of the name (D1476, #10135).
+check_spec_only externgeneric_nested "7 of 7" '2\ntrue\nfalse\nexit 0\n'
 # `String + scalar` and `default()` at a list type, through the `mapGet` instance at a `List` value (D1145).
 check_fixture strcat "8 of 8" 'n=42\nl=9000000000\nc=x\nb=true\nd=1.5\n2\n-1\nexit 0\n'
 # host `byte[]` results and arguments as `slice[Byte]` (D1147).

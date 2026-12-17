@@ -364,22 +364,22 @@ func hasDerive(tbl: in SymbolTable, marker: in String, t: in Type): Bool {
         match sym.kind {
           case DKDistinctType(did, dt) -> {
             if symbolIdEq(did, tid) {
-              return listContainsStr(dt.derives, marker)
+              return listContains(dt.derives, marker)
             }
           }
           case DKRecord(rid, _) -> {
             if symbolIdEq(rid, tid) {
-              return listContainsStr(sym.derives, marker)
+              return listContains(sym.derives, marker)
             }
           }
           case DKExposedRec(rid, _) -> {
             if symbolIdEq(rid, tid) {
-              return listContainsStr(sym.derives, marker)
+              return listContains(sym.derives, marker)
             }
           }
           case DKUnion(uid, _) -> {
             if symbolIdEq(uid, tid) {
-              return listContainsStr(sym.derives, marker)
+              return listContains(sym.derives, marker)
             }
           }
           case _ -> {
@@ -391,17 +391,6 @@ func hasDerive(tbl: in SymbolTable, marker: in String, t: in Type): Bool {
     }
     case _ -> false
   }
-}
-
-func listContainsStr(xs: in List[String], s: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == s {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -461,7 +450,7 @@ func patternIsCatchAll(p: in Pattern, caseNames: in List[String]): Bool {
     case PWildcard -> true
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> patternIsCatchAll(ip, caseNames)
-      case None -> not listContainsStr(caseNames, name)
+      case None -> not listContains(caseNames, name)
     }
     case PParen(ip) -> patternIsCatchAll(ip, caseNames)
     case POr(ps) -> {
@@ -484,14 +473,14 @@ func collectCoveredCases(p: in Pattern, caseNames: in List[String], covered: in 
   match p.kind {
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> collectCoveredCases(ip, caseNames, covered)
-      case None -> if listContainsStr(caseNames, name) and not listContainsStr(covered, name) {
+      case None -> if listContains(caseNames, name) and not listContains(covered, name) {
         covered.add(name)
       }
     }
     case PConstructor(head, _) -> {
       if head.segments.count > 0 {
         val nm = head.segments[head.segments.count - 1]
-        if listContainsStr(caseNames, nm) and not listContainsStr(covered, nm) {
+        if listContains(caseNames, nm) and not listContains(covered, nm) {
           covered.add(nm)
         }
       }
@@ -499,7 +488,7 @@ func collectCoveredCases(p: in Pattern, caseNames: in List[String], covered: in 
     case PRecord(head, _, _) -> {
       if head.segments.count > 0 {
         val nm = head.segments[head.segments.count - 1]
-        if listContainsStr(caseNames, nm) and not listContainsStr(covered, nm) {
+        if listContains(caseNames, nm) and not listContains(covered, nm) {
           covered.add(nm)
         }
       }
@@ -1043,7 +1032,7 @@ func matchProvedExhaustive(tbl: in SymbolTable, st: in Type, arms: in List[Match
       }
       var allCovered = true
       for c in caseNames {
-        if not listContainsStr(covered, c) {
+        if not listContains(covered, c) {
           allCovered = false
         }
       }
@@ -1163,7 +1152,7 @@ func checkMatchExhaustive(
           val missing: List[String] = newList()
           var c = 0
           while c < caseNames.count {
-            if not listContainsStr(covered, caseNames[c]) {
+            if not listContains(covered, caseNames[c]) {
               missing.add(caseNames[c])
             }
             c = c + 1
@@ -1195,7 +1184,7 @@ func patternSurelyIrrefutable(p: in Pattern, caseNames: in List[String]): Bool {
     case PWildcard -> true
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> patternSurelyIrrefutable(ip, caseNames)
-      case None -> name.length > 0 and not listContainsStr(caseNames, name) and
+      case None -> name.length > 0 and not listContains(caseNames, name) and
         isLowerAsciiStart(name)
     }
     case PParen(ip) -> patternSurelyIrrefutable(ip, caseNames)
@@ -1225,7 +1214,7 @@ func caseFullyCoveredBy(p: in Pattern, caseNames: in List[String]): Option[Strin
     case PParen(ip) -> caseFullyCoveredBy(ip, caseNames)
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> caseFullyCoveredBy(ip, caseNames)
-      case None -> if listContainsStr(caseNames, name) {
+      case None -> if listContains(caseNames, name) {
         Some(value = name)
       } else {
         None
@@ -1236,7 +1225,7 @@ func caseFullyCoveredBy(p: in Pattern, caseNames: in List[String]): Option[Strin
         return None
       }
       val nm = head.segments[head.segments.count - 1]
-      if not listContainsStr(caseNames, nm) {
+      if not listContains(caseNames, nm) {
         return None
       }
       for a in args {
@@ -1284,7 +1273,7 @@ func checkUnreachableArms(tbl: in SymbolTable, diag: in List[Diagnostic], st0: i
       val orAlts: List[Pattern] = match arm.pattern.kind { case POr(ps) -> ps; case _ -> newList() }
       if orAlts.count == 0 {
         match caseFullyCoveredBy(arm.pattern, caseNames) {
-          case Some(nm) -> if listContainsStr(covered, nm) {
+          case Some(nm) -> if listContains(covered, nm) {
             diag.add(
               errorDiagnostic(
                 "T0196",
@@ -1305,13 +1294,13 @@ func checkUnreachableArms(tbl: in SymbolTable, diag: in List[Diagnostic], st0: i
           if orAlts.count > 0 {
             for alt in orAlts {
               match caseFullyCoveredBy(alt, caseNames) {
-                case Some(nm) -> if not listContainsStr(covered, nm) { covered.add(nm) }
+                case Some(nm) -> if not listContains(covered, nm) { covered.add(nm) }
                 case None -> ()
               }
             }
           } else {
             match caseFullyCoveredBy(arm.pattern, caseNames) {
-              case Some(nm) -> if not listContainsStr(covered, nm) { covered.add(nm) }
+              case Some(nm) -> if not listContains(covered, nm) { covered.add(nm) }
               case None -> ()
             }
           }
@@ -2704,7 +2693,7 @@ func collectEqLeaves(
       // no finite value; its repeated occurrence is compared as a leaf, and so
       // is any expansion nested deeper than `maxEqExpansionDepth`.
       val key = renderType(u)
-      if isStructuralEqRecord(tbl, u) and not listContainsStr(visiting, key) and visiting.count < maxEqExpansionDepth() {
+      if isStructuralEqRecord(tbl, u) and not listContains(visiting, key) and visiting.count < maxEqExpansionDepth() {
         visiting.add(key)
         if prefix.count > 0 {
           match typeExprForRef(tbl, u, span) {
@@ -2863,7 +2852,7 @@ func tyVarBoundedBy(sc: in Scope, t: in Type, marker: in String): Bool {
   match t {
     case TyParam(name, _) -> {
       for b in sc.bounds {
-        if b.name == name and listContainsStr(b.constraints, marker) {
+        if b.name == name and listContains(b.constraints, marker) {
           return true
         }
       }
@@ -4623,7 +4612,7 @@ func stringIndexOfMember(tbl: in SymbolTable, name: in String): Option[Type] {
   }
   val ps: List[Type] = newList()
   ps.add(TyPrim(pt = PtString))
-  if listContainsStr(tbl.scopeImports, "Std.String") {
+  if listContains(tbl.scopeImports, "Std.String") {
     // #7737: the Std.String functions return `Std.Core.Option`; resolve it by
     // owning package so a package's own `union Option` never types the call.
     match symTableTryFindInPackage(tbl, "Std.Core", "Option") {
@@ -9099,7 +9088,7 @@ func hiddenEnumCaseDeclarers(tbl: in SymbolTable, name: in String): List[String]
     match other.kind {
       case DKEnumCase(opid, _) -> {
         val owner = other.originPackage + "." + typeNameOfId(tbl, opid)
-        if not listContainsStr(seen, owner) {
+        if not listContains(seen, owner) {
           seen.add(owner)
         }
       }
@@ -11771,7 +11760,7 @@ func memberOfImportedPackage(tbl: in SymbolTable, e: in Expr): Bool {
     prefix.add(segs[k])
     val pkg = modulePathJoin(prefix)
     if pkg != own {
-      if listContainsStr(tbl.scopeImports, pkg) {
+      if listContains(tbl.scopeImports, pkg) {
         return true
       }
       for sym in tbl.symbols {
@@ -11853,7 +11842,7 @@ func shadowedQualifiedCallee(
           // The package must be reachable: the one being checked, or one the
           // file imports (a local does not make an unimported one visible).
           val wantPkg = qualifierOfSegs(segs)
-          if wantPkg != symTableScopePkg(tbl) and not listContainsStr(tbl.scopeImports, wantPkg) {
+          if wantPkg != symTableScopePkg(tbl) and not listContains(tbl.scopeImports, wantPkg) {
             return false
           }
           match constructorSymbolOf(tbl, fn) {
@@ -14407,7 +14396,7 @@ func settleSharedCaseScrutinee(tbl: in SymbolTable, t: in Type, arms: in List[Ma
       case Some(caseNames) -> {
         var all = true
         for n in names {
-          if not listContainsStr(caseNames, n) {
+          if not listContains(caseNames, n) {
             all = false
           }
         }
@@ -22846,7 +22835,7 @@ func inferExprCore(
               // (`firstOf[T](...)` inside `func g[T]`, #8280), unless a local
               // of the same name shadows it.
               val shadowedByLocal = match scopeTryFind(sc, ip.segments[0]) { case Some(_) -> true; case None -> false }
-              if not shadowedByLocal and listContainsStr(sc.genericNames, ip.segments[0]) {
+              if not shadowedByLocal and listContains(sc.genericNames, ip.segments[0]) {
                 true
               } else {
                 match primFromString(ip.segments[0]) {
