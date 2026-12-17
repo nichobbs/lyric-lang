@@ -250,6 +250,10 @@ pub record TirLowerEnv {
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
   externOf: (Int) -> TirExtern = { id: Int -> ExNone }
+  /// A method of a generic record or interface of another package that `externOf` could not tell from an overload of another
+  /// parameter count (the key lists the receiver only where the declaration writes `self`): the method the call resolves to, from the
+  /// call's own argument count, receiver included (D1487).
+  externGenericAt: (Int, Int) -> Option[TirGenericMethod] = { id: Int, argc: Int -> None }
   /// The layouts of the standard library's `Option` cases, which the inlined `mapGet`, `isSome`, `isNone` and `unwrapOr`
   /// build and test (not closures: a record literal of the stage-0 seed cannot take a third closure field, #9682).
   optionSome: Option[TirGenericCase] = None
@@ -5624,6 +5628,13 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         // A method of an `impl` with type parameters of its own is an instance method whose parameters the slot erases (D1426).
         match mapGet(c.env.callees, sym.id) {
           case Some(cl) -> if cl.isInstance { lowerErasedGenericCall(c, e, cl, args); return }
+          case None -> ()
+        }
+        match c.env.externGenericAt(sym.id, args.count) {
+          case Some(gm) -> {
+            lowerGenericDirectCall(c, e, gm, typeArgs, args)
+            return
+          }
           case None -> ()
         }
         fail(c, "a call of a generic function: " + keyOfSym(c, sym))

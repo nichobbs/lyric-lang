@@ -147,6 +147,7 @@ declare -A WEIGHT=(
   [scripts/ci/jvm-imported-iface-impl-e2e.sh]=21
   [scripts/ci/public-api-diff-e2e.sh]=17
   [scripts/ci/msil-via-tir-restored-e2e.sh]=16
+  [scripts/ci/msil-via-tir-restored-overload-e2e.sh]=16
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
   [scripts/ci/generic-char-e2e.sh]=12
@@ -409,6 +410,7 @@ e2e_entries=(
   scripts/ci/msil-via-tir-census.sh
   scripts/ci/msil-via-tir-project-e2e.sh
   scripts/ci/msil-via-tir-restored-e2e.sh
+  scripts/ci/msil-via-tir-restored-overload-e2e.sh
   scripts/ci/overflow-profile-e2e.sh
   scripts/ci/release-contracts-e2e.sh
   scripts/ci/standalone-shape-e2e.sh
@@ -559,6 +561,12 @@ if run_here "scripts/ci/msil-via-tir-restored-e2e.sh"; then
   echo "=== scripts/ci/msil-via-tir-restored-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-via-tir-restored-e2e.sh
   ran="$ran msil-via-tir-restored-e2e"
+fi
+
+if run_here "scripts/ci/msil-via-tir-restored-overload-e2e.sh"; then
+  echo "=== scripts/ci/msil-via-tir-restored-overload-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-via-tir-restored-overload-e2e.sh
+  ran="$ran msil-via-tir-restored-overload-e2e"
 fi
 # D163: integer overflow panics in a debug build and wraps in a release build,
 # both targets (Java 21, as above).

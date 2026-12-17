@@ -1,0 +1,11 @@
+[package]
+name = "OverLib"
+version = "0.1.0"
+
+[project]
+name = "OverLib"
+output = "single"
+output_assembly = "OverLib.dll"
+
+[project.packages]
+"OverLib" = "src/lib.l"
