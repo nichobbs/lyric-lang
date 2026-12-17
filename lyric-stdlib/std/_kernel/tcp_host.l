@@ -69,8 +69,8 @@
 //! `TCP_NODELAY` set (as the JVM kernel does): a server writes a response as
 //! one or two segments and must not wait out Nagle's algorithm against the
 //! peer's delayed ACK. The listen backlog is
-//! `TcpListener.Start()`'s default (SOMAXCONN, clamped by the operating
-//! system); the JVM and native kernels pass 128.
+//! `TcpListener.Start(Int)`'s argument, 4096 by default (the operating system
+//! clamps it to its own limit); the JVM and native kernels pass the same.
 @axiom("System.Net.Sockets and System.Net.Security operations conform to their documented .NET contracts")
 @io
 package Std.TcpHost
@@ -220,9 +220,8 @@ func connectTaskWait(t: in ConnectTask, ms: in Int): Bool = ()
 
 @externInstance
 @externTarget("System.Net.Sockets.TcpListener.Start")
-func listenerStart(l: in TcpListener): Unit = ()
+func listenerStartBacklog(l: in TcpListener, backlog: in Int): Unit = ()
 
-@externInstance
 @externTarget("System.Net.Sockets.TcpListener.Stop")
 func listenerStop(l: in TcpListener): Unit = ()
 
@@ -554,16 +553,26 @@ func revocationModeNoCheck(): X509RevocationMode = ()
 // =====================================================================
 // Public API.
 // =====================================================================
+/// The listen queue length `hostListen` asks for.
+val defaultListenBacklog: Int = 4096
+
 /// Bind a listening TCP socket to `host`:`port`. `host` is an IP literal
 /// (e.g. `"127.0.0.1"` / `"0.0.0.0"` / `"::"`), not a DNS name — the
 /// transport does not resolve names. A bind failure (port in use,
 /// permission denied, malformed address) is `Err(BindFailed(...))`.
 @experimental
 pub func hostListen(host: in String, port: in Int): Result[Listener, TcpError] {
+  hostListenWithBacklog(host, port, defaultListenBacklog)
+}
+
+/// As `hostListen`, with an explicit listen queue length. The operating system
+/// clamps `backlog` to its own limit; a value below 1 asks for the default.
+@experimental
+pub func hostListenWithBacklog(host: in String, port: in Int, backlog: in Int): Result[Listener, TcpError] {
   try {
     val addr = ipParse(host)
     val l = newTcpListener(addr, port)
-    listenerStart(l)
+    listenerStartBacklog(l, if backlog < 1 { defaultListenBacklog } else { backlog })
     Ok(value = Listener(handle = l))
   } catch Bug as b {
     Err(error = BindFailed(message = b.message))
