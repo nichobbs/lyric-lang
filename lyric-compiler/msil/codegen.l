@@ -3881,8 +3881,8 @@ pub func smHandOffMsil(cctx: in CodegenCtx, hints: in Map[String, Int]): Bool {
   var grew = false
   for k in mapKeys(cctx.smNeeded) {
     val n = match mapGet(cctx.smNeeded, k) { case Some(v) -> v; case None -> 0 }
-    val old = match mapGet(hints, k) { case Some(v) -> v; case None -> 0 }
-    if n > old {
+    val prev = match mapGet(hints, k) { case Some(v) -> v; case None -> 0 }
+    if n > prev {
       hints.remove(k)
       hints.add(k, n)
       grew = true
