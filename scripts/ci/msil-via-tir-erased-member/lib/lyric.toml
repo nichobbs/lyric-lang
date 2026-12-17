@@ -1,0 +1,11 @@
+[package]
+name = "ErasedLib"
+version = "0.1.0"
+
+[project]
+name = "ErasedLib"
+output = "single"
+output_assembly = "ErasedLib.dll"
+
+[project.packages]
+"ErasedLib" = "src/lib.l"

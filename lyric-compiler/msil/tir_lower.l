@@ -1557,6 +1557,9 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     case TRefined(u, _, _, _, _, _) -> match u {
       case TPrim(TPInt) -> msilTyOf(env, u)
       case TPrim(TPLong) -> msilTyOf(env, u)
+      case TPrim(TPUInt) -> msilTyOf(env, u)
+      case TPrim(TPULong) -> msilTyOf(env, u)
+      case TPrim(TPByte) -> msilTyOf(env, u)
       case TPrim(TPDouble) -> msilTyOf(env, u)
       case TPrim(TPFloat) -> msilTyOf(env, u)
       case _ -> None
@@ -2161,6 +2164,9 @@ func primOf(c: in LCtx, t: in Ty, what: in String): Option[TPrimKind] {
     case TRefined(u, _, _, _, _, _) -> match u {
       case TPrim(TPInt) -> primOf(c, u, what)
       case TPrim(TPLong) -> primOf(c, u, what)
+      case TPrim(TPUInt) -> primOf(c, u, what)
+      case TPrim(TPULong) -> primOf(c, u, what)
+      case TPrim(TPByte) -> primOf(c, u, what)
       case TPrim(TPDouble) -> primOf(c, u, what)
       case TPrim(TPFloat) -> primOf(c, u, what)
       case _ -> {
@@ -7136,10 +7142,40 @@ func rangeOwnerOf(c: in LCtx): String {
 
 /// The range type as the source spells it: `Int range 1 ..= 65535`, `Int range 0 .. 10`, `Int range 0 ..`.
 func rangeTypeText(c: in LCtx, u: in Ty, lo: in Option[Long], hi: in Option[Long], inclusive: in Bool): String {
-  val loText = match lo { case Some(l) -> toString(l) + " "; case None -> "" }
+  val isULong = match u { case TPrim(TPULong) -> true; case _ -> false }
+  val loText = match lo { case Some(l) -> rangeBoundText(l, isULong) + " "; case None -> "" }
   val op = if inclusive { "..=" } else { ".." }
-  val hiText = match hi { case Some(h) -> " " + toString(h); case None -> "" }
+  val hiText = match hi { case Some(h) -> " " + rangeBoundText(h, isULong); case None -> "" }
   showTy(c, u) + " range " + loText + op + hiText
+}
+
+/// The sign bit of a `Long`: flipping it orders two unsigned bit patterns as signed values.
+func signBitLong(): Long = -9223372036854775808
+
+/// A `UInt` range bound is stored as the `Long` it is; a `ULong` one as its 64-bit pattern, which prints as the unsigned value (`-1` is
+/// 18446744073709551615): 2^63 is 922337203685477580 tens and 8, so the pattern without its sign bit adds to that.
+func rangeBoundText(v: in Long, isULong: in Bool): String {
+  if not isULong or v >= 0 {
+    return toString(v)
+  }
+  val m = v.and(9223372036854775807)
+  var q = m / 10 + 922337203685477580
+  var r = m % 10 + 8
+  if r >= 10 {
+    q = q + 1
+    r = r - 10
+  }
+  toString(q) + toString(r)
+}
+
+/// The `int` holding the unsigned 32-bit value `v` (0 to 2^32 - 1): the two's-complement pattern, which a checked `toInt` would refuse above
+/// 2^31 - 1.
+func unsignedIntBits(v: in Long): Int {
+  if v > 2147483647i64 {
+    (v - 4294967296i64).toInt()
+  } else {
+    v.toInt()
+  }
 }
 
 /// `x` lowered, a value checked against an inline range type (a binding's initializer, a returned value) naming `subject` when
@@ -7173,10 +7209,15 @@ func emitRangeGuardOnSlot(c: in LCtx, slot: in Int, refinedTy: in Ty, subject: i
       val isLong = match kind { case TPLong -> true; case _ -> false }
       val isFloat32 = match kind { case TPFloat -> true; case _ -> false }
       val isInt = match kind { case TPInt -> true; case _ -> false }
-      if not (isFloating or isLong or isInt) {
+      val isUInt = match kind { case TPUInt -> true; case _ -> false }
+      val isULong = match kind { case TPULong -> true; case _ -> false }
+      val isByte = match kind { case TPByte -> true; case _ -> false }
+      val unsigned = isUInt or isULong
+      if not (isFloating or isLong or isInt or unsigned or isByte) {
         fail(c, "a range check on " + showTy(c, u))
         return
       }
+      val wide = isLong or isULong
       val bad = freshLabel(c)
       val ok = freshLabel(c)
       if isFloating {
@@ -7185,8 +7226,8 @@ func emitRangeGuardOnSlot(c: in LCtx, slot: in Int, refinedTy: in Ty, subject: i
         match lo {
           case Some(l) -> {
             emit(c, MLdloc(slot = slot))
-            emit(c, if isLong { MLdcI8(v = l) } else { MLdcI4(v = l.toInt()) })
-            emit(c, MClt)
+            emit(c, if wide { MLdcI8(v = l) } else if unsigned { MLdcI4(v = unsignedIntBits(l)) } else { MLdcI4(v = l.toInt()) })
+            emit(c, if unsigned { MClt_Un } else { MClt })
             emit(c, MBrTrue(label = bad))
           }
           case None -> ()
@@ -7194,12 +7235,12 @@ func emitRangeGuardOnSlot(c: in LCtx, slot: in Int, refinedTy: in Ty, subject: i
         match hi {
           case Some(h) -> {
             emit(c, MLdloc(slot = slot))
-            emit(c, if isLong { MLdcI8(v = h) } else { MLdcI4(v = h.toInt()) })
+            emit(c, if wide { MLdcI8(v = h) } else if unsigned { MLdcI4(v = unsignedIntBits(h)) } else { MLdcI4(v = h.toInt()) })
             if inclusive {
-              emit(c, MCgt)
+              emit(c, if unsigned { MCgt_Un } else { MCgt })
               emit(c, MBrTrue(label = bad))
             } else {
-              emit(c, MClt)
+              emit(c, if unsigned { MClt_Un } else { MClt })
               emit(c, MBrFalse(label = bad))
             }
           }
@@ -7233,14 +7274,30 @@ func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Optio
       val isLong = match kind { case TPLong -> true; case _ -> false }
       val isFloat32 = match kind { case TPFloat -> true; case _ -> false }
       val isInt = match kind { case TPInt -> true; case _ -> false }
-      if not (isFloating or isLong or isInt) {
+      val isUInt = match kind { case TPUInt -> true; case _ -> false }
+      val isULong = match kind { case TPULong -> true; case _ -> false }
+      val isByte = match kind { case TPByte -> true; case _ -> false }
+      if not (isFloating or isLong or isInt or isUInt or isULong or isByte) {
         fail(c, "a range check on " + showTy(c, u))
         return
       }
       match inner.kind {
-        case XLit(TLInt(v)) -> if isInt or isLong {
-          val aboveLo = match lo { case Some(l) -> v >= l; case None -> true }
-          val belowHi = match hi { case Some(h) -> if inclusive { v <= h } else { v < h }; case None -> true }
+        case XLit(TLInt(v)) -> if isInt or isLong or isUInt or isULong or isByte {
+          // A `UInt` literal and its bounds are 0 to 2^32 - 1 in a `Long`; a `ULong` one is the unsigned bit pattern, ordered with the
+          // sign bit flipped.
+          val key = if isULong { v.xor(signBitLong()) } else { v }
+          val aboveLo = match lo { case Some(l) -> key >= (if isULong { l.xor(signBitLong()) } else { l }); case None -> true }
+          val belowHi = match hi {
+            case Some(h) -> {
+              val hk = if isULong { h.xor(signBitLong()) } else { h }
+              if inclusive {
+                key <= hk
+              } else {
+                key < hk
+              }
+            }
+            case None -> true
+          }
           if aboveLo and belowHi {
             lowerExpr(c, inner)
             return
@@ -7274,7 +7331,19 @@ func lowerRangeCheckAs(c: in LCtx, e: in TExpr, inner: in TExpr, known: in Optio
         }
       }
       lowerExpr(c, inner)
-      val slotTy = if isFloating { if isFloat32 { MFloat } else { MDouble } } else if isLong { MLong } else { MInt }
+      val slotTy = if isFloating {
+        if isFloat32 {
+          MFloat
+        } else {
+          MDouble
+        }
+      } else if isLong or isULong {
+        MLong
+      } else if isByte {
+        MByte
+      } else {
+        MInt
+      }
       val slot = newLocal(c, slotTy)
       emit(c, MStloc(slot = slot))
       emitRangeGuardOnSlot(c, slot, e.ty, subject)
@@ -7784,6 +7853,9 @@ func guardRefinedResult(c: in LCtx, placeTy: in Ty, subject: in Option[String]):
       val slotTy = match kind {
         case Some(TPInt) -> Some(value = MInt)
         case Some(TPLong) -> Some(value = MLong)
+        case Some(TPUInt) -> Some(value = MInt)
+        case Some(TPULong) -> Some(value = MLong)
+        case Some(TPByte) -> Some(value = MByte)
         case Some(TPDouble) -> Some(value = MDouble)
         case Some(TPFloat) -> Some(value = MFloat)
         case _ -> None

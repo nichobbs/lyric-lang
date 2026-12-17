@@ -400,7 +400,7 @@ pub func generatorIterableGenericArgs(retOpt: in Option[TypeExpr], typeParams: i
 // `TypeExpr` so the guard is exhaustive, not just direct-`TRef`.
 func containsTypeParam(te: in TypeExpr, typeParams: in List[String]): Bool {
   match te.kind {
-    case TRef(path) -> path.segments.count == 1 and listContainsStr(typeParams, path.segments[0])
+    case TRef(path) -> path.segments.count == 1 and listContains(typeParams, path.segments[0])
     case TGenericApp(_, args) -> {
       var i = 0
       while i < args.count {
@@ -1226,17 +1226,6 @@ pub func genericParamNames(g: in Option[GenericParams]): List[String] {
   names
 }
 
-func listContainsStr(xs: in List[String], s: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == s {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // As `typeExprToJvmErased`, but resolving extern-type aliases (a record field
 // typed by an IMPORTED extern type — `FileStat.modifiedAt: FileTime` — must
 // carry the real JVM class, not the in-package `<pkg>/<name>` guess).
@@ -1249,7 +1238,7 @@ pub func typeExprToJvmErasedExtern(
   match te.kind {
     case TRef(path) -> {
       val seg = lastSegment(path)
-      if listContainsStr(typeParams, seg) {
+      if listContains(typeParams, seg) {
         JRef(className = "java/lang/Object")
       } else {
         typeExprToJvmExtern(te, pkgName, externTypes)

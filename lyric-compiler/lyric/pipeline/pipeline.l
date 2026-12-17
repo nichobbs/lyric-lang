@@ -4395,6 +4395,60 @@ func dropGenericFunctionItems(file: in SourceFile, keepExternWrappers: in Bool):
   )
 }
 
+/// Whether the member `m` of a record is an in-body method with type parameters of its own.
+func isOwnGenericMember(m: in RecordMember): Bool {
+  match m {
+    case RMFunc(fn) -> match fn.generics { case Some(g) -> g.params.count > 0; case None -> false }
+    case _ -> false
+  }
+}
+
+/// The file without the in-body members that have type parameters of their own of its generic records (D1485): the erased member of
+/// `Box[T].mapTo[U]` that D1320's instances stand beside.  `Box[U]` is a class of its own, so the member is one method of `Box`1` that cannot
+/// be built erased; a backend whose typed IR makes an instance of it at every closed call (`Tir.Mono`) and rewrites the call has no use for
+/// the method, and gives the class code generator the file without it.  The package's contract keeps the member (a consumer's instance is
+/// made from its body), so the backend takes the file after the contract is written.  A record that is not generic keeps its members
+/// (D1426 lowers them from the typed IR); the JVM dispatches through the erased member and does not call this.
+pub func pipeDropErasedOwnMembers(file: in SourceFile): SourceFile {
+  val kept: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> {
+        val isGenericOwner = match d.generics { case Some(g) -> g.params.count > 0; case None -> false }
+        var drops = false
+        if isGenericOwner {
+          for m in d.members {
+            if isOwnGenericMember(m) {
+              drops = true
+            }
+          }
+        }
+        if drops {
+          val members: List[RecordMember] = newList()
+          for m in d.members {
+            if not isOwnGenericMember(m) {
+              members.add(m)
+            }
+          }
+          kept.add(it.copy(kind = IRecord(decl = d.copy(members = members))))
+        } else {
+          kept.add(it)
+        }
+      }
+      case _ -> kept.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = kept,
+    span = file.span
+  )
+}
+
 func elaboratedGenericKey(d: in FunctionDecl): String {
   d.name + "@" + toString(d.span.startPos.fileId) + ":" + toString(d.span.startPos.offset)
 }

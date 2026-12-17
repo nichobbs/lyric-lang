@@ -2942,17 +2942,6 @@ pub func scoreParams(argTypes: in List[SigType], params: in List[SigType]): Int 
   total
 }
 
-func listContainsString(xs: in List[String], v: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == v {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // Like `scoreSigType`, but additionally accepts a NAMED reference argument
 // into a NAMED reference parameter that appears in the argument's Extends
 // chain (`bases`, computed by `externBaseChain`) — a VERIFIED implicit upcast
@@ -2973,7 +2962,7 @@ func scoreSigTypeWithBases(arg: in SigType, param: in SigType, bases: in List[St
         return -1
       }
       match arg {
-        case STNamed(_, avt) -> if not avt and listContainsString(bases, pfqn) { 2 } else { -1 }
+        case STNamed(_, avt) -> if not avt and listContains(bases, pfqn) { 2 } else { -1 }
         case _ -> -1
       }
     }
@@ -4265,7 +4254,7 @@ pub func externChainReaches(
   typeFqn: in String,
   targetFqn: in String,
 ): Bool {
-  listContainsString(externBaseChain(typeIndex, pathIndex, typeFqn), targetFqn)
+  listContains(externBaseChain(typeIndex, pathIndex, typeFqn), targetFqn)
 }
 
 // Build an assembly-simple-name → full-DLL-path index over the given
@@ -4854,7 +4843,7 @@ pub func hostSupertypesOfExtern(
         case None -> return None
         case Some(sig) -> {
           val f = match sig { case STNamed(n, _) -> n; case STNamedGenericInst(n, _, _) -> n; case _ -> "" }
-          if f.length > 0 and not listContainsString(acc, f) {
+          if f.length > 0 and not listContains(acc, f) {
             acc.add(f)
             queue.add(f)
           }

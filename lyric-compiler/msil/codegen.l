@@ -39639,6 +39639,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case _ -> ()
         }
       }
+      // A generic interface of the unit that an `impl` implements is a type of the unit whether or not one of its methods is called through the
+      // slot: a default method over `Doubler2[T]` needs the instantiation by name (D1483).
+      for im in unit.pkg.impls {
+        if im.ifaceArgs.count > 0 and not genericIfaces.containsKey(im.iface.id) {
+          match mapGet(unit.names, im.iface.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName {
+                genericIfaces.add(
+                  im.iface.id,
+                  TirLower.TirGenericIface(className = pkgName + "." + tn.name, arity = im.ifaceArgs.count)
+                )
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
       // The members of the unit's `impl` blocks, called on their concrete target.
       val implCounts: Map[String, Int] = newMap()
       for f in unit.pkg.funcs {
@@ -51818,10 +51836,10 @@ func emitAutoFfiCallMsil(
 // ─────────────────────────────────────────────────────────────────────────────
 /// A top-level function that is not `pub` and that a carried body may call from another assembly: every function is emitted
 /// `Public | Static` under its normal name already, so the marker is all a hidden export adds (docs/70 section 9.4).  Not marked:
-/// `main`, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
+/// `main` whatever its parameters, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
 func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
   val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
-  not (isPub or isMainFuncMsil(decl) or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
+  not (isPub or decl.name == "main" or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
 }
 
 /// Whether `decl` is a hidden export: with the TIR lowering requested, what the function list says of the function (`hiddenFns`, D1331),

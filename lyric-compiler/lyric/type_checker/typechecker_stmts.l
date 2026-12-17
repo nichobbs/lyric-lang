@@ -1748,7 +1748,7 @@ func checkOutDefiniteAssignment(diag: in List[Diagnostic], fn: in FunctionDecl, 
   while k < sig.params.count {
     val p = sig.params[k]
     match p.mode {
-      case PMOut -> if not listContainsStr(assigned, p.name) {
+      case PMOut -> if not listContains(assigned, p.name) {
         diag.add(
           errorDiagnostic("T0086", "`out` parameter '" + p.name + "' is never assigned before the function returns", fn.span)
         )

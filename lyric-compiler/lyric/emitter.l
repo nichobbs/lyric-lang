@@ -781,7 +781,7 @@ func collectLyricFileTexts(
     if Str.endsWith(f, ".l") {
       val base = Path.basename(f)
       val skipJvm = skipJvmKernel and Str.startsWith(base, "jvm")
-      val skipExcl = listContainsStr(excludeList, base)
+      val skipExcl = listContains(excludeList, base)
       if not skipJvm and not skipExcl {
         keep.add(f)
       }
@@ -847,18 +847,6 @@ func appendLyricFilesExcluding(sources: in List[String], dir: in String, exclude
     sources.add(texts[i])
     i = i + 1
   }
-}
-
-// True when `xs` contains the string `target`.
-func listContainsStr(xs: in List[String], target: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == target {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 // Return a fresh list with `paths` arranged in ascending basename

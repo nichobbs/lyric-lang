@@ -147,6 +147,7 @@ declare -A WEIGHT=(
   [scripts/ci/jvm-imported-iface-impl-e2e.sh]=21
   [scripts/ci/public-api-diff-e2e.sh]=17
   [scripts/ci/msil-via-tir-restored-e2e.sh]=16
+  [scripts/ci/msil-via-tir-erased-member-e2e.sh]=16
   [scripts/ci/msil-via-tir-restored-overload-e2e.sh]=16
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
@@ -410,6 +411,7 @@ e2e_entries=(
   scripts/ci/msil-via-tir-census.sh
   scripts/ci/msil-via-tir-project-e2e.sh
   scripts/ci/msil-via-tir-restored-e2e.sh
+  scripts/ci/msil-via-tir-erased-member-e2e.sh
   scripts/ci/msil-via-tir-restored-overload-e2e.sh
   scripts/ci/overflow-profile-e2e.sh
   scripts/ci/release-contracts-e2e.sh
@@ -561,6 +563,12 @@ if run_here "scripts/ci/msil-via-tir-restored-e2e.sh"; then
   echo "=== scripts/ci/msil-via-tir-restored-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-via-tir-restored-e2e.sh
   ran="$ran msil-via-tir-restored-e2e"
+fi
+# docs/70 phase 4c part 33, D1485: a strict package builds no erased member for a method with type parameters of its own.
+if run_here "scripts/ci/msil-via-tir-erased-member-e2e.sh"; then
+  echo "=== scripts/ci/msil-via-tir-erased-member-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-via-tir-erased-member-e2e.sh
+  ran="$ran msil-via-tir-erased-member-e2e"
 fi
 
 if run_here "scripts/ci/msil-via-tir-restored-overload-e2e.sh"; then
