@@ -54,27 +54,6 @@ check_fixture() {
   echo "$name: outputs identical and as specified"
 }
 
-# check_fallbacks <name> <expected output (printf format, including the exit line)> <fallback reason fragment>...
-# Like check_fixture for a program with functions that must stay on the AST path: both builds print the same output and the
-# census names each fragment as the reason of a fallback.
-check_fallbacks() {
-  local name="$1" expected="$2"
-  shift 2
-  build_and_run "$name" ast
-  build_and_run "$name" tir
-  cat "$work/$name.tir.census.txt"
-  diff -u "$work/$name.ast.out" "$work/$name.tir.out"
-  local frag
-  for frag in "$@"; do
-    grep -q "^  fallback: .*$frag" "$work/$name.tir.census.txt" || {
-      echo "::error::$name: expected a fallback for '$frag'"
-      exit 1
-    }
-  done
-  printf "$expected" | diff -u - "$work/$name.tir.out"
-  echo "$name: outputs identical, as specified, and the fallbacks are the expected ones"
-}
-
 # check_tir_only <name> <expected census> <expected output (printf format, including the exit line)>
 # For a program only the TIR lowering can compile: the AST build is refused with the diagnostic, the via-TIR build runs, lowers
 # every function from TIR and prints what the program is specified to print.
@@ -219,10 +198,10 @@ check_fixture slice_to_array "2 of 2" '12\n3\n7\nexit 0\n'
 # An await in the first element of a list or slice literal lowers from TIR: the await-hoist pass binds it ahead of the literal (docs/70 phase 4c part 22, #10044).
 check_fixture await_list_literal "5 of 5" '6\n2\n6\nexit 0\n'
 # Value-generic type instances, toSlice of arrays of arrays and a Long index in an array element compound assignment lower from TIR (docs/70 phase 4c part 22, #10045).
-check_fallbacks value_generic_arrays '6\n11\n1\n42\nexit 0\n' 'no TIR body'
+check_fixture value_generic_arrays "5 of 5" '6\n11\n1\n42\nexit 0\n'
 # A free generic called inside a member of a generic type at the type's own parameters (`Box[T].echo` calling `ident[T]`) is an owner instance: a static
 # method of a generic class over the same parameters, called through the open instantiation (docs/70 phase 4c part 24, D1425).
-check_fallbacks owner_instances '41\n7\nhi\n2\nhi\nx\nexit 0\n' 'no TIR body'
+check_fixture owner_instances "10 of 10" '41\n7\nhi\n2\nhi\nx\nexit 0\n'
 # A method of an interface with type parameters of its own: the slot erases them to `object`, the call boxes a value-typed argument and narrows the result, and the
 # `impl` member is lowered with its parameters as `object` (docs/70 phase 4c part 24, D1426).
 check_fixture iface_generic_methods "16 of 16" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
@@ -237,15 +216,15 @@ check_fixture generic_self_result "3 of 3" '2\ny\nexit 0\n'
 # Compound assignment to an element of a `Map` (`m[k] += v`) lowers from TIR (docs/70 phase 4c part 19, D1403).
 check_fixture map_compound "1 of 1" '15\n-7\nabcd\nexit 0\n'
 # Compound assignment to a range-refined variable or field: the result is range-checked before the store (docs/70 phase 4c part 22, #10049); the last call leaves the range.
-check_fallbacks refined_compound '3\n2\n10\n0.75\n3\nexit 134\n' 'no TIR body'
+check_fixture refined_compound "5 of 5" '3\n2\n10\n0.75\n3\nexit 134\n'
 # Range patterns on Double and Float (a NaN matches none), a float constant pattern, List.toList and List.remove lower from TIR (docs/70 phase 4c part 22, #10047).
 check_fixture float_patterns_lists "6 of 6" '1\n1\n0\n0\n1\ntrue\nfalse\n44\nexit 0\n'
 # A Long index at an inout array element, a Byte module value and Int.toInt lower from TIR (docs/70 phase 4c part 22, #10047).
 check_fixture index_widths "2 of 2" '4\n7\n42\n3\nexit 134\n'
 # Generic functions at `UInt` and `ULong` past the sign bit: the instance's comparison and division are unsigned (docs/70 phase 4c part 19, D1311).
-check_fallbacks generic_unsigned 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n' 'no TIR body'
+check_fixture generic_unsigned "5 of 5" 'true\n9223372036854775807\ntrue\n2147483647\nexit 0\n'
 # A record `.copy` in a generic function and in a generic record: the shapes M0005/M0006 refused on the AST path (docs/70 phase 4c part 19, D1311).
-check_fallbacks generic_copy 'ab7\nx!3\nrs\nexit 0\n' 'no TIR body'
+check_fixture generic_copy "4 of 4" 'ab7\nx!3\nrs\nexit 0\n'
 # Range patterns over `UInt` and `ULong` past the sign bit, `Byte.toLong` and `toString` of a `Byte` (docs/70 phase 4c part 11).
 check_fixture unsigned_ranges "4 of 4" '1\n2\n3\n3\n1\n2\n3\n200\n255\nexit 0\n'
 # Distinct and range subtypes: `from` (a range violation throws), the unwrap and `tryFrom` (docs/70 phase 4c part 10); the last call violates the range.
@@ -280,27 +259,19 @@ for mode in ast tir; do
 done
 # Generic records of the build: the closed instance as a type, construction and a field read at `Int`, `String` and `UInt` (D1206).
 check_fixture generic_records "5 of 5" '4\nx\n1\n3000000000\nexit 0\n'
-# Strict mode (D1207, on for every package since D1404): a program whose functions all lower builds, and one the lowering refuses fails with
-# `I0004` naming the function and the construct instead of falling back.
+# Strict mode (D1207, on for every package since D1404): a program whose functions all lower builds.  No shape is refused any more (D1489: nothing is tolerated and
+# the shapes `strictTolerated` named lower), so there is no program left to pin `I0004` with; the census check of every fixture below is what notices a function
+# the lowering stops covering.  `LYRIC_MSIL_TIR_STRICT=0` still builds the same program.
 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_ok.dll" > /dev/null 2> "$work/strict_ok.err" || {
   cat "$work/strict_ok.err"
   echo "::error::strict mode refused a program whose functions all lower"
   exit 1
 }
-if "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/strict_refused.l -o "$work/strict_bad.dll" > /dev/null 2> "$work/strict_bad.err"; then
-  echo "::error::strict mode built a program with a function the lowering refuses"
-  exit 1
-fi
-grep -q "I0004" "$work/strict_bad.err" && grep -q "sameMaps" "$work/strict_bad.err" || {
-  cat "$work/strict_bad.err"
-  echo "::error::strict mode did not report I0004 for sameMaps"
-  exit 1
-}
-LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/strict_refused.l -o "$work/strict_off.dll" > /dev/null 2>&1 || {
+LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_off.dll" > /dev/null 2>&1 || {
   echo "::error::LYRIC_MSIL_TIR_STRICT=0 did not turn strict mode off"
   exit 1
 }
-echo "strict by default: builds a fully lowered program, refuses a fallback with I0004, off with LYRIC_MSIL_TIR_STRICT=0"
+echo "strict by default: builds a fully lowered program, off with LYRIC_MSIL_TIR_STRICT=0"
 # An or-pattern whose alternatives bind a name lowers from TIR: the alternatives store into the same locals (D1276).
 check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
@@ -310,19 +281,11 @@ check_fixture thunks "5 of 5" 'x!\n6\nexit 0\n'
 # More `String` members, `==` on an enum of the standard library and element assignment on lists and maps (D974).
 check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\nexit 0\n'
 # `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).
-# The three instances of the generic helpers the AST middle end makes have no TIR body: they are the only fallbacks; the instances of
-# `mapGet` and the others `Tir.Mono` makes lower now that `tryGetValue` does (D1144).
-check_fallbacks stdgenerics '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n' 'no TIR body'
+# The instances of `mapGet` and the others `Tir.Mono` makes lower now that `tryGetValue` does (D1144); a strict program has no AST copy of a generic (D1489).
+check_fixture stdgenerics "10 of 10" '7\n-1\ntrue\nfalse\nfalse\ntrue\ny\nnone\nexit 0\n'
 # Generic functions called at concrete types: the `Tir.Mono` instances are lowered from TIR into `__TirInstances` classes (D975).
-# The AST middle end's own copies (`ident__Int`, ...) have no TIR body: they are the only fallbacks.
-check_fallbacks generics '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n' 'no TIR body'
-# Each of those copies has a `Tir.Mono` instance of its generic (the census line, D1234): they are redundant once every caller
-# is lowered from TIR, which is what strict mode relies on.
-grep -Eq '^  no TIR body, AST specialisation copies: ([0-9]+) of \1 have a Tir.Mono instance of the same generic$' "$work/generics.tir.census.txt" || {
-  echo "::error::generics: every AST specialisation copy should have a Tir.Mono instance"
-  cat "$work/generics.tir.census.txt"
-  exit 1
-}
+# A strict program has no AST copies (`ident__Int`, ...): every function is the typed IR's (D1489).
+check_fixture generics "15 of 15" '42\nst\n1\nb\n7\ntw\n5\nw\n-1\n3\n22\nexit 0\n'
 # `slice[T]` as a CLI array for scalar and `String` elements: literals, index reads, `length`, `for`, `append`, `concat`, `slice`
 # and slices across function and record boundaries (D976, D1103).
 check_fixture slices "10 of 10" '6\n4\n65\nabc\n9000000000\n505\n302\n24\nexit 0\n'
@@ -344,9 +307,9 @@ check_fixture externstubs "8 of 8" '9\n1024\nabcd\ntrue\nfalse\n2\nexit 0\n'
 # A stub with a nullable reference result lowers from its TIR types, and its caller narrows the wrapper's `object` result to the `String` (D1163, D1273).
 check_fixture externstubs_nullable "2 of 2" 'a/b\nnone\nexit 0\n'
 # Instances of generic `@externTarget` functions over a closed generic host class lower from their TIR types; the generic originals and copies the AST middle end makes have no TIR body and are the only fallbacks (D1166).
-check_fallbacks externgeneric 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n' 'an extern stub: no TIR body'
+check_fixture externgeneric "16 of 16" 'true\nfalse\none\nnone\n7\n-1\n1\n2\n2\nexit 0\n'
 # An instance whose signature is an extern alias of a `List` host class lowers from its TIR types: the closed `List<T>` is the one representation (D1449).
-check_fallbacks externgeneric_list '3\nexit 0\n' 'an extern stub: no TIR body'
+check_fixture externgeneric_list "3 of 3" '3\nexit 0\n'
 # A stub with a function-typed parameter is the delegate type the member's metadata names; the lambda argument of its caller is built as that delegate, a closed `Func` or a named delegate over host types (D1353).
 check_fixture externdelegates "9 of 9" 'task done\na<1>b<22>\nworker ran\njoined\nexit 0\n'
 # The constructor, a method and a property of a closed generic host type (`List`1[System.Int32]`): the arity is that of the type's head, not of its type arguments (D1476, #10131).
@@ -360,7 +323,7 @@ check_fixture hostconv "4 of 4" 'aGVsbG8=\n131\nexit 0\n'
 # `requires:` and `ensures:` on async functions (D1148): the last call violates a precondition.
 check_fixture asynccontracts "3 of 3" '5\n10\n0\nexit 134\n'
 # `mapKeys` and `mapValues` (the instances over the host's key and value views, D1149).
-check_fallbacks mapviews '3\n321\na;b;c;\nexit 0\n' 'no TIR body'
+check_fixture mapviews "6 of 6" '3\n321\na;b;c;\nexit 0\n'
 # `a ?? b` over a nullable host string, and the slice builtins with operands on the evaluation stack (D1160).
 check_fixture coalesce "2 of 2" 'none\ntrue\nexit 0\n'
 check_fixture slicepending "4 of 4" '326\n1013\n26\nexit 0\n'
@@ -384,7 +347,7 @@ check_fixture slicegeneric "4 of 4" '6\n3\n7\nexit 0\n'
 # `await` of a host `Task` (`Std.Task.delay`), in a state machine and in a plain function (docs/70 phase 4c part 15).
 check_fixture awaithost "4 of 4" '3\n4\nexit 0\n'
 # `recv.field = value` on an instance of a generic record (docs/70 phase 4c part 15); the AST middle end's copies of the generic have no TIR body.
-check_fallbacks genfieldset '2\nb\n5\ny\nexit 0\n' 'no TIR body'
+check_fixture genfieldset "4 of 4" '2\nb\n5\ny\nexit 0\n'
 # `Set[T]`: `newSet`, `add`, `contains`, `remove`, `count` and a `for` over a set (docs/70 phase 4c part 15).
 check_fixture sets "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\n1\n2\n8\nexit 0\n'
 # try/catch/finally (D1078): statement and value forms, `return`/`break`/`continue` out of protected regions (`leave`).
@@ -405,7 +368,7 @@ check_fixture lambdas "13 of 13" '6\nran\n0\n1\n15\n121\n16\n7\n36\n8\n24\nx3y2.
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
 # instance nor its closure class is emitted (D1104).
-check_fallbacks lambda_instances '2\n42\n42\nexit 0\n' 'no TIR body'
+check_fixture lambda_instances "5 of 5" '2\n42\n42\nexit 0\n'
 # A function value made by one path is called by the other (D1104); with or-patterns that bind lowered (D1276) every function is on TIR.
 check_fixture lambda_cross "9 of 9" '17\n13\nunit\n2\n2\n2\n102\nexit 0\n'
 # Parameters, results, locals and fields of `extern type`s pass through TIR-lowered functions, and the members of the two structs (`DateTime.Year`,
@@ -419,7 +382,7 @@ check_fixture builtins2 "9 of 9" '4\n-1\n3\n-1\n65\n7\np,q,\n7\n0.5\nfine\ntoo b
 # `Result.value`, `Result.error` and `Option.value`, `hashCode`, `Char.toFloat`, `Nat` and `append`/`toList` of a slice of records (D1355).
 check_fixture builtins_monad_nat "22 of 22" '3\n2/x\n2\n5\nbad\n9\ns\ntrue\n42\n7\n-1\ntrue\n12\n7\n65\n65\n5\nnegative\n8\nexit 0\n'
 # An `in` parameter and a result of an inline range type: the entry check, the result check at tail, `if`, `match` and `return` positions, and the panic text (D1356); the `__lyric_range_N` helpers of the AST path have no TIR body.
-check_fallbacks refined_params '25\n2\n6\n3\n3\n2\n5\n3\nexit 134\n' 'no TIR body'
+check_fixture refined_params "6 of 6" '25\n2\n6\n3\n3\n2\n5\n3\nexit 134\n'
 check_fixture refined_param_bad "2 of 2" '49\nexit 134\n'
 # The bitwise methods of `Int` and `Long` and the wrapping `toByte` (D980).
 check_fixture bitwise "6 of 6" '303\n20\n-256\n42949672967\n44\n255\n1\nexit 0\n'
@@ -500,13 +463,13 @@ check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 
 # Generic interfaces and their impls (D1299): a closed interface type as a parameter, calls through it, an `impl` of a generic
 # interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
 # the AST monomorphiser's copies of `readAny` stay on the AST path.
-check_fallbacks generic_ifaces '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n' 'no TIR body'
+check_fixture generic_ifaces "16 of 16" '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n'
 # The members of an `impl` of a non-generic union and calls of them (D1313).
 check_fixture impl_union "5 of 5" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
 # generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
 # generic over the type's parameters; the AST monomorphiser's copy of `readAny` stays on the AST path.
-check_fallbacks generic_members '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\ntrue\nseven\n5\nexit 0\n' 'no TIR body'
+check_fixture generic_members "14 of 14" '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\ntrue\nseven\n5\nexit 0\n'
 # A `List` of tuples as a parameter and a result, which the AST lowering registers as `object` (D1315, #9738).
 check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
 # The conversion methods of `Char` and `Byte` and the bitwise methods of a host enum (D1316).
@@ -537,7 +500,7 @@ check_fixture valuetask_stub "2 of 2" 'stub declared\nexit 0\n'
 # A lambda for a host delegate over host types whose result is a `ValueTask<T>` is built as the closed delegate (`SocketsHttpHandler.ConnectCallback`, D1353).
 check_fixture host_delegate_valuetask "6 of 6" 'callback set\nexit 0\n'
 # A member with type parameters of its own, at closed owner and own arguments, gets a monomorphised instance in the instances package (D1320).
-check_fallbacks own_params '5\n1\n4/k\n5/7\n5/3\nexit 0\n' 'an erased member with type parameters of its own'
+check_fixture own_params "5 of 5" '5\n1\n4/k\n5/7\n5/3\nexit 0\n'
 # `main` with parameters is no hidden export: the function list and the AST rule agree on it (D1486).
 check_fixture main_args "1 of 1" '0\nexit 0\n'
 # A `var` of type `Unit` (D1315).
@@ -560,7 +523,7 @@ check_fixture finallyloops "3 of 3" '9\n106\n100\nexit 0\n'
 check_fixture loopinvariants "5 of 5" '6\n6\n100\n2\nexit 134\n'
 # An aggregate built in a generic body from a parameter-typed value at `array[2, Int]` owns a copy (#9760, D1215): the fixed arrays lower from TIR
 # (D1241), so the only functions left on the AST path are the AST monomorphiser's copies of the generics, each with a `Tir.Mono` instance (D1234).
-check_fallbacks arrayagg '1\n1\n1\n1\nexit 0\n' 'no TIR body'
+check_fixture arrayagg "9 of 9" '1\n1\n1\n1\nexit 0\n'
 # Slices of slices of a scalar or `String` (each element a genuine array behind the `List` that holds the slices), and a protected type
 # with no fields (D1209).
 check_fixture slice_of_slices "7 of 7" '5\n5\ny\n7\n2\n6\n2\n4\n3\nexit 0\n'
@@ -573,8 +536,8 @@ check_fixture fixed_arrays "5 of 5" '9\n4\n14\n0 100\n4\ntrue\n7 9\n11\n9\ntrue\
 check_fixture nested_arrays "3 of 3" '0 9\n5 14\n4 8\n0 false\n2\nexit 0\n'
 
 # `buffer[T]` as the copy-on-write handle (D1243, docs/67 section 4.4): element reads and writes, copies, `for`, `inout` and `Std.Buffer`.
-# The AST middle end's own copies of the generic `Std.Buffer` functions (`filled__Int`, ...) have no TIR body: they are the only fallbacks.
-check_fallbacks buffers '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\nexit 0\n' 'no TIR body'
+# A strict program has no AST copies of the generic `Std.Buffer` functions (D1489).
+check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\nexit 0\n'
 # Equality of arrays of strings, unions and arrays (D1244).
 check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
 # `String.normalize`, `String.isNormalized` and `List.indexOf`/`lastIndexOf` (D1244).
@@ -586,7 +549,7 @@ check_fixture range_check "4 of 4" 'false\n8080\n10\nexit 134\n'
 # Function values through erased positions (a `List` of them, an `Option` of one, a function over functions, a slice a function value returns) (D1273).
 check_fixture erased_funcs "5 of 5" '3\n5\n-1\n18\n3\nexit 0\n'
 # A generic record of the standard library (`MapEntry[String, String]`) is built, read and carried through `mapEntries` (D1274).
-check_fallbacks std_generic_record 'ab\nx=1;\nexit 0\n' 'no TIR body'
+check_fixture std_generic_record "5 of 5" 'ab\nx=1;\nexit 0\n'
 # Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): each type has its own copy
 # (`unbox__Same_A_Logic_Msg`, `unbox__Same_B_Logic_Msg`), where one shared copy was an invalid program. The same project runs
 # on the JVM in jvm-via-tir-e2e.sh and on native in native-via-tir-e2e.sh, with the same output.
@@ -611,7 +574,7 @@ check_fixture rangearith "4 of 4" '3\n11\n-2\nexit 134\n'
 # as `null` (D271, D1284).
 check_fixture unitparam "5 of 5" '8\n7\neffect\n7\n3\nexit 0\n'
 # Generics at `Unit`, a `Unit` field, a function value over `Unit` and a captured `Unit` local (D1450); the generic originals the AST middle end copies have no TIR body.
-check_fallbacks unitgeneric '()\neffect\n()\napplied\n5\nexit 0\n' 'no TIR body'
+check_fixture unitgeneric "8 of 8" '()\neffect\n()\napplied\n5\nexit 0\n'
 # A value that never exists read at the type its use gives it (`CvFromNever`): the operand ends the path and no value is made (D1284).
 check_fixture nevermatch "3 of 3" 'stop\n5\nelse\nexit 0\n'
 # A host overload chosen from a `Float` argument (D1374): the `Single` overload is the exact fit, not the widening to `Double`.
@@ -625,14 +588,14 @@ check_fixture implicit_await_operand "5 of 5" '<n5> 9\nexit 0\n'
 # An async `match` arm that binds through a nested constructor, tuple or `@` pattern and then awaits (docs/70 phase 4c part 23, D1416).
 check_fixture async_match_nested "4 of 4" 'a7\nnone\n4/4\nexit 0\n'
 # A generic function with a `?` in an operand that follows another operand: each instance is lowered from the hoisted package (docs/70 phase 4c part 23, D1417).
-check_fallbacks generic_instance_try '4\nb\n6\nexit 0\n' 'no TIR body'
+check_fixture generic_instance_try "7 of 7" '4\nb\n6\nexit 0\n'
 grep -q '^msil via-TIR: 7 of 12 functions lowered from TIR' "$work/generic_instance_try.tir.census.txt" || {
   echo "::error::generic_instance_try: expected 7 of 12 functions lowered from TIR"
   exit 1
 }
 # An `inout Self` argument of a local through the erased `object&` slot, derived record operators in generic bodies and a compound assignment whose value awaits
 # (docs/70 phase 4c part 23): only the two generic originals stay on the AST path, every other function is lowered from TIR.
-check_fallbacks erased_inout_derived '12\n11 22\n3 4\n39\nexit 0\n' 'no TIR body'
+check_fixture erased_inout_derived "7 of 7" '12\n11 22\n3 4\n39\nexit 0\n'
 grep -q '^msil via-TIR: 7 of 9 functions lowered from TIR' "$work/erased_inout_derived.tir.census.txt" || {
   echo "::error::erased_inout_derived: expected 7 of 9 functions lowered from TIR"
   exit 1
@@ -665,15 +628,15 @@ check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\
 # Value-generic protected types are one class per length (`Ring[3]` is `Ring__V3`, with a type argument beside the length a generic class `Slots__V2`),
 # a buffer of arrays and an array of buffers copy as D226 says, `==` of arrays of records and of options holding arrays is structural, the carried array
 # of a generic record's copy is its own, and the overloads of a generic record's method are each their own method (docs/70 phase 4c part 28, D1462).
-check_fallbacks long_tail28 '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n' 'no TIR body'
+check_fixture long_tail28 "13 of 13" '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n'
 # A compound assignment to a range-typed array, list or map element is checked after the operation (`element must be in Int range 0 ..= 10`), as the
 # AST path's assert is; the last statement leaves the range (docs/70 phase 4c part 28, D1464, closes #10049).
-check_fallbacks refined_elem_compound '2\n6\n0\nexit 134\n' 'no TIR body'
+check_fixture refined_elem_compound "2 of 2" '2\n6\n0\nexit 134\n'
 # A `Map` field of a generic type is the field's slot type with the type's arguments substituted (docs/70 phase 4c part 28, D1463).
-check_fallbacks generic_map_field '2\n10\ntrue\nexit 0\n' 'no TIR body'
+check_fixture generic_map_field "7 of 7" '2\n10\ntrue\nexit 0\n'
 
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
-check_fallbacks eq_helper 'true\nfalse\nexit 0\n' 'no TIR body'
+check_fixture eq_helper "3 of 3" 'true\nfalse\nexit 0\n'
 # An `out` or `inout` local ahead of an argument that returns (`?`) or awaits (docs/70 phase 4c part 25, D1441).
 check_fixture byref_before_exit "11 of 11" 'ok 7\nok 4\nerr bad\n8\nexit 0\n'
 
@@ -785,7 +748,7 @@ echo "map_unit: a Map[_, Unit] stores and reads Unit values"
 # `return` of a `Never` value, the derived `Hash` of a union (docs/70 phase 4c part 27, D1454).
 check_fixture never_return "3 of 3" 'true\ntrue\n2\nexit 0\n'
 # A refined `inout` parameter, an annotated generic record at a range-typed instance (`BoxV[Int range 0 ..= 3]`) with a compound assignment to its field, and a `for` over range-typed bounds lower from TIR (docs/70 phase 4c part 30, D1470); the last call leaves the range.
-check_fallbacks refined_shapes '3\n3\n11\nexit 134\n' 'no TIR body'
+check_fixture refined_shapes "6 of 6" '3\n3\n11\nexit 134\n'
 # An integer literal initialising an annotated `Long` module value is pushed at the value's width.  Strict only: the AST lowering registers it at `Int`
 # and prints 3 for the sum, so the program is built from the typed IR alone and run.
 LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \

@@ -4449,6 +4449,28 @@ pub func pipeDropErasedOwnMembers(file: in SourceFile): SourceFile {
   )
 }
 
+/// The file without the helpers the contract elaborator writes for range-typed assignment sites (`__lyric_range_<n>`, D1254): the AST lowering calls one
+/// where a compound assignment to a range-typed place needs a check.  A backend whose typed IR checks the range inline at the assignment (`CvRangeCheck`)
+/// calls none of them, so they have no typed body and no caller once the AST bodies are discarded (D1489).
+pub func pipeDropRangeHelpers(file: in SourceFile): SourceFile {
+  val kept: List[Item] = newList()
+  for it in file.items {
+    val isHelper = match it.kind { case IFunc(d) -> Str.startsWith(d.name, "__lyric_range_"); case _ -> false }
+    if not isHelper {
+      kept.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = kept,
+    span = file.span
+  )
+}
+
 func elaboratedGenericKey(d: in FunctionDecl): String {
   d.name + "@" + toString(d.span.startPos.fileId) + ":" + toString(d.span.startPos.offset)
 }
