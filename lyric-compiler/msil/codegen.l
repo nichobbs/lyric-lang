@@ -39934,6 +39934,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         wireField = wireFieldResolverMsil(cctx),
         cellClasses = cctx.tirCellClasses,
         externAliases = cctx.externTypeNames,
+        externGenericAt = externGenericAtResolverMsil(cctx, unit),
         externOf = { id: Int ->
           match asyncInstCalleeMsil(cctx, id) {
             case Some(acl) -> TirLower.ExCallee(target = acl)
@@ -40502,6 +40503,36 @@ func externMemberMsil(cctx: in CodegenCtx, mn: in TirLower.TirMethodName): TirLo
     TirLower.ExCallee(target = found[0])
   } else {
     TirLower.ExNone
+  }
+}
+
+/// The method of a generic record or interface of another package that a call of `argc` arguments (the receiver included) resolves to,
+/// registered under `<class>/<name>/<argc - 1>`: the call's own count settles what the key's receiver convention leaves open between
+/// overloads (D1487).  A function of its own for the stage-0 seed (#9682).
+func externGenericAtResolverMsil(
+  cctx: in CodegenCtx, unit: in TirLower.TirUnitInput
+): (Int, Int) -> Option[TirLower.TirGenericMethod] {
+  { id: Int, argc: Int ->
+    match unit.keyOf(id) {
+      case Some(key) -> match TirLower.tirMethodKey(key) {
+        case Some(mn) -> {
+          val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
+            case Some(n) -> Some(value = n)
+            case None -> mapGet(cctx.genericIfaceArity, mn.pkg + "." + mn.owner)
+          }
+          match ownerArity {
+            case Some(arity) -> {
+              val one: Map[Int, TirLower.TirGenericMethod] = newMap()
+              genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, argc, true, true)
+              mapGet(one, 0)
+            }
+            case None -> None
+          }
+        }
+        case None -> None
+      }
+      case None -> None
+    }
   }
 }
 
