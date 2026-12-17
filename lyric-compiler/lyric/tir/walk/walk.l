@@ -230,6 +230,31 @@ pub func walkExpr(w: in Walker, e: in TExpr): TExpr {
   w.post(TExpr(id = e.id, ty = e.ty, span = e.span, kind = k))
 }
 
+/// The name of every `var` and `val` a function body declares, by local id: a violation message of an assignment to a range-typed
+/// local names the variable (`<function> <variable> must be in <range>`), and `LocalId` carries no name.
+pub func declaredLocalNames(body: in TExpr): Map[Int, String] {
+  val names: Map[Int, String] = newMap()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XBlock(stmts, _) -> {
+          for st in stmts {
+            match st.kind {
+              case TsVar(decl, _) -> names.add(decl.id.id, decl.name)
+              case _ -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  names
+}
+
 /// Whether `e` contains a `forall` or `exists`: a quantifier has no runtime meaning (docs/08 section 6.3).
 pub func hasQuantifier(e: in TExpr): Bool {
   val found: List[Int] = newList()

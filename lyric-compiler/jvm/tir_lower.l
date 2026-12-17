@@ -2058,6 +2058,11 @@ record LCtx {
   unitLocals: Map[Int, Bool] = newMap()
   /// The span of the assignment being lowered, under key 0: the subject a range check of a compound assignment's result names.
   assignSpan: Map[Int, Span] = newMap()
+  /// The name of each `var` and parameter of the function, by local id (`declaredLocalNames`): a compound assignment to a range-typed local
+  /// names it in the violation message.
+  localNames: Map[Int, String] = newMap()
+  /// The subject, under key 0, a range check of a compound assignment's result names when the place is a local: `<function> <variable>`.
+  assignSubject: Map[Int, String] = newMap()
   /// In an async generator's body: the JVM type each `yield` boxes its operand from (the generator class's element type).
   genElem: Option[JvmType] = None
   /// An `impl` member of a host interface that returns an array the Lyric value (a boxed `Object[]`) is not: the host's array type, which
@@ -7571,6 +7576,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   val bodyCtx = LCtx(
     env = c.env,
     fnSym = c.fnSym,
+    localNames = c.localNames,
     retTy = objectJvm(),
     retTirTy = fnRet,
     insns = newList(),
@@ -8899,6 +8905,7 @@ func lowerFnRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
   val bodyCtx = LCtx(
     env = c.env,
     fnSym = c.fnSym,
+    localNames = c.localNames,
     retTy = objectJvm(),
     retTirTy = rty,
     insns = newList(),
@@ -9379,6 +9386,41 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
   checkRangeOfStore(c, placeTy)
 }
 
+/// The names a violation message of an assignment to a range-typed `var` or parameter of `fn` gives: `<function> <variable>`.
+func registerLocalNames(c: in LCtx, body: in TExpr, fn: in TFnDecl): Unit {
+  val names = declaredLocalNames(body)
+  for id in mapKeys(names) {
+    match mapGet(names, id) {
+      case Some(n) -> c.localNames.add(id, n)
+      case None -> ()
+    }
+  }
+  for p in fn.params {
+    c.localNames.add(p.local.id.id, p.local.name)
+  }
+}
+
+/// `<function> <variable>`, the subject of a range violation at an assignment to the local `id`, or None when it has no recorded name.
+func localRangeSubject(c: in LCtx, id: in Int): Option[String] {
+  match mapGet(c.localNames, id) {
+    case Some(n) -> Some(value = ownerOfFn(c.env, c.fnSym) + " " + n)
+    case None -> None
+  }
+}
+
+/// The subject of a range check of a compound assignment to the local `id` is `<function> <variable>` while `lower` runs.
+func withLocalRangeSubject(c: in LCtx, id: in Int, lower: in () -> Unit): Unit {
+  match localRangeSubject(c, id) {
+    case Some(s) -> {
+      val drop = c.assignSubject.remove(0)
+      c.assignSubject.add(0, s)
+    }
+    case None -> ()
+  }
+  lower()
+  val dropAfter = c.assignSubject.remove(0)
+}
+
 /// `t` without an inline range: the type of the integers it is held as.
 func unrefined(t: in Ty): Ty {
   match t {
@@ -9406,7 +9448,10 @@ func checkRangeOfStore(c: in LCtx, placeTy: in Ty): Unit {
       }
       val slot = allocTemp(c, jt)
       emitStore(c, slot, jt)
-      val subject = match mapGet(c.assignSpan, 0) { case Some(sp) -> rangeSubjectOf(c, sp); case None -> "value" }
+      val subject = match mapGet(c.assignSubject, 0) {
+        case Some(s) -> s
+        case None -> match mapGet(c.assignSpan, 0) { case Some(sp) -> rangeSubjectOf(c, sp); case None -> "value" }
+      }
       val message = "RangeViolated: " + subject + " must be in " + rangeTextOf(c, placeTy)
       if isFloatingPrim(u) {
         emitFloatRangeGuard(c, slot, jt, loF, hiF, inclusive, message)
@@ -10514,7 +10559,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
             case AkSet -> lowerExpr(c, value)
             case _ -> {
               emitRefParamGet(c, slot, elem)
-              lowerCompoundOp(c, place.ty, op, operand)
+              withLocalRangeSubject(c, l.id, { -> lowerCompoundOp(c, place.ty, op, operand) })
             }
           }
           val width = if isWide(elem) { 2 } else { 1 }
@@ -10549,7 +10594,7 @@ func lowerAssign(c: in LCtx, place: in TPlace, op: in AssignKind, value: in TExp
           } else {
             emitLoad(c, slot, t)
           }
-          lowerCompoundOp(c, place.ty, op, value)
+          withLocalRangeSubject(c, l.id, { -> lowerCompoundOp(c, place.ty, op, value) })
         }
       }
       if inCell {
@@ -11358,6 +11403,7 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Unit {
   val bodyCtx = LCtx(
     env = c.env,
     fnSym = c.fnSym,
+    localNames = c.localNames,
     retTy = objectJvm(),
     retTirTy = resTy,
     insns = newList(),
@@ -12117,12 +12163,19 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XAssign(place, op, value) -> {
       // A nested assignment in the value must not take over the subject the outer one's range check names.
       val outer = mapGet(c.assignSpan, 0)
+      val outerSubject = mapGet(c.assignSubject, 0)
       val dropAssign = c.assignSpan.remove(0)
+      val dropSubject = c.assignSubject.remove(0)
       c.assignSpan.add(0, e.span)
       lowerAssign(c, place, op, value)
       val dropInner = c.assignSpan.remove(0)
+      val dropInnerSubject = c.assignSubject.remove(0)
       match outer {
         case Some(sp) -> c.assignSpan.add(0, sp)
+        case None -> ()
+      }
+      match outerSubject {
+        case Some(s) -> c.assignSubject.add(0, s)
         case None -> ()
       }
     }
@@ -12316,6 +12369,7 @@ pub func lowerTirFunctionWith(
     targets = newMap(),
     retNarrow = narrowTo
   )
+  registerLocalNames(c, body, fn)
   val byRef = byRefLocalsOf(body)
   for p in fn.params {
     match p.mode {
@@ -12595,6 +12649,7 @@ pub func lowerTirGeneratorBody(
     targets = newMap(),
     genElem = Some(value = elem)
   )
+  registerLocalNames(c, body, fn)
   val byRef = byRefLocalsOf(body)
   for id in mapKeys(byRef) {
     c.cellIds.add(id, true)

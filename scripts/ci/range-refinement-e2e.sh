@@ -6,7 +6,7 @@
 #   bash scripts/ci/range-refinement-e2e.sh [target...]
 #
 # Builds one program per target and case: a record field at construction, a
-# `.copy` argument, a `var` field assignment, a compound assignment to it, a
+# `.copy` argument, a `var` field assignment, a compound assignment to it, a compound assignment to a range-typed local and an `inout` parameter (`<function> <variable>`), a
 # union case payload (declared, or an `Option` instantiated with a range), a
 # generic record field the expected instantiation makes a range beside one
 # that widens (#7813), an argument through a function value, and a list
@@ -68,6 +68,16 @@ func mapOne(): Map[String, Int range 0 ..= 3] {
   m
 }
 
+func bumpLocal(n: in Int): Int {
+  var x: Int range 0 ..= 3 = 1
+  x += n
+  x
+}
+
+func bumpIn(x: inout Int range 0 ..= 3, n: in Int): Unit {
+  x += n
+}
+
 func takeOpt(o: in Option[Int range 0 ..= 3]): Int = 1
 
 func takeDuo(d: in Duo[Int, Int range 0 ..= 3]): Int = 1
@@ -82,6 +92,9 @@ cases=(
   "copy|val ok = Slot(i = at(1)).copy(i = at(2))|val bad = ok.copy(i = at(10))|RangeViolated: Slot field i must be in Int range 0 ..= 3"
   "assign|val d = Dial(level = at(0))|d.level = at(10)|RangeViolated: Dial field level must be in Int range 0 ..= 3"
   "compound|val d = Dial(level = at(3))|d.level += at(1)|RangeViolated: Dial field level must be in Int range 0 ..= 3"
+  "localcompound|var x: Int range 0 ..= 3 = at(1)|x += at(10)|RangeViolated: RangeE2e.main x must be in Int range 0 ..= 3"
+  "fnlocalcompound|val ok = bumpLocal(at(1))|val bad = bumpLocal(at(10))|RangeViolated: RangeE2e.bumpLocal x must be in Int range 0 ..= 3"
+  "inoutcompound|var v: Int range 0 ..= 3 = at(1)|bumpIn(v, at(10))|RangeViolated: RangeE2e.bumpIn x must be in Int range 0 ..= 3"
   "elemcompound|var xs: List[Int range 0 ..= 3] = [at(1)]|xs[0] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
   "mapcompound|val m = mapOne()|m[\"k\"] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
   "arraycompound|var a: array[2, Int range 0 ..= 3] = [at(1), at(2)]|a[0] += at(10)|RangeViolated: element must be in Int range 0 ..= 3"
