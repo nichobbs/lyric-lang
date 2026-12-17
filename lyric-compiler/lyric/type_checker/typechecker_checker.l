@@ -3757,23 +3757,85 @@ func checkStmtSelfMembers(diag: in List[Diagnostic], ctx: in DefaultBodyCtx, stm
   }
 }
 
+// T0236 (D1488): `Self` nested in a type argument of an interface method's signature (`List[Self]`, `Map[String, Self]`, `Option[Self]`, a
+// function type over `Self`).  Through an interface value `Self` is the interface, so the result would be a mutable collection of the
+// interface whose element type is a different class in the slot and in each impl: no single type describes it on every target.  A bare
+// `Self` stays allowed.
+func typeExprHasNestedSelf(te: in TypeExpr, nested: in Bool): Bool {
+  match te.kind {
+    case TSelf -> nested
+    case TGenericApp(_, args) -> typeArgsHaveNestedSelf(args)
+    case TArray(_, element) -> typeExprHasNestedSelf(element, true)
+    case TSlice(element) -> typeExprHasNestedSelf(element, true)
+    case TTuple(types) -> typeExprsHaveNestedSelf(types)
+    case TNullable(inner) -> typeExprHasNestedSelf(inner, true)
+    case TFunction(parameters, retTy) -> typeExprsHaveNestedSelf(parameters) or typeExprHasNestedSelf(retTy, true)
+    case TParen(inner) -> typeExprHasNestedSelf(inner, nested)
+    case _ -> false
+  }
+}
+
+func typeArgsHaveNestedSelf(args: in List[TypeArg]): Bool {
+  for a in args {
+    match a {
+      case TAType(t) -> if typeExprHasNestedSelf(t, true) { return true }
+      case TAValue(_) -> ()
+    }
+  }
+  false
+}
+
+func typeExprsHaveNestedSelf(types: in List[TypeExpr]): Bool {
+  for t in types {
+    if typeExprHasNestedSelf(t, true) {
+      return true
+    }
+  }
+  false
+}
+
+func checkInterfaceNestedSelf(
+  diag: in List[Diagnostic],
+  ifaceName: in String,
+  name: in String,
+  params: in List[Param],
+  ret: in Option[TypeExpr],
+  span: in Span,
+): Unit {
+  var found = false
+  for p in params {
+    if typeExprHasNestedSelf(p.ty, false) {
+      found = true
+    }
+  }
+  match ret {
+    case Some(r) -> if typeExprHasNestedSelf(r, false) { found = true }
+    case None -> ()
+  }
+  if found {
+    diag.add(
+      errorDiagnostic(
+        "T0236",
+        "the method '" + ifaceName + "." + name +
+          "' names `Self` inside a type argument (`List[Self]`, `Option[Self]`, ...): through an interface value `Self` is the interface, not the implementing type, so no one type describes the result on every target; use a bare `Self`, or name the interface or the type explicitly",
+        span
+      )
+    )
+  }
+}
+
 func checkInterfaceDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in InterfaceDecl): Unit {
   val memberNames = interfaceMemberNames(decl)
   val selfReturningMembers = interfaceMemberReturnsSelfNames(decl)
   var i = 0
   while i < decl.members.count {
     match decl.members[i] {
-      case IMSig(sig) -> checkMemberSigTypes(
-        tbl,
-        diag,
-        decl.name,
-        sig.name,
-        decl.generics,
-        sig.generics,
-        sig.params,
-        sig.ret
-      )
+      case IMSig(sig) -> {
+        checkInterfaceNestedSelf(diag, decl.name, sig.name, sig.params, sig.ret, sig.span)
+        checkMemberSigTypes(tbl, diag, decl.name, sig.name, decl.generics, sig.generics, sig.params, sig.ret)
+      }
       case IMFunc(fn) -> {
+        checkInterfaceNestedSelf(diag, decl.name, fn.name, fn.params, fn.ret, fn.span)
         checkMemberSigTypes(tbl, diag, decl.name, fn.name, decl.generics, fn.generics, fn.params, fn.ret)
         val shadowed: List[String] = newList()
         val ctx = DefaultBodyCtx(

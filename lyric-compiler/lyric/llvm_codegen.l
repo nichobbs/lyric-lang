@@ -4018,9 +4018,6 @@ func instantiateGenericIfaceOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
   val mparamDefaults: List[List[Option[Expr]]] = newList()
   for sig in sigs {
     mnames.add(sig.name)
-    for shape in nestedSelfShapesInSig(sig) {
-      panicUnsupportedSelfShape(instKey, sig.name, shape.where_, shape.span)
-    }
     val paramSelf: List[Bool] = newList()
     for prm in sig.params {
       paramSelf.add(isBareSelfTypeExpr(prm.ty))
@@ -10825,175 +10822,6 @@ func isBareSelfTypeExpr(te: in TypeExpr): Bool {
   }
 }
 
-/// True when `Self` appears anywhere in `te` — bare, paren-wrapped, or
-/// nested inside a generic argument, array/slice element, tuple field,
-/// function parameter/return, or nullable wrapper.
-func typeExprMentionsSelf(te: in TypeExpr): Bool {
-  match te.kind {
-    case TSelf -> true
-    case TParen(inner) -> typeExprMentionsSelf(inner)
-    case TGenericApp(_, args) -> {
-      var i = 0
-      while i < args.count {
-        match args[i] {
-          case TAType(t) -> if typeExprMentionsSelf(t) { return true }
-          case TAValue(_) -> {
-          }
-        }
-        i = i + 1
-      }
-      false
-    }
-    case TArray(_, element) -> typeExprMentionsSelf(element)
-    case TSlice(element) -> typeExprMentionsSelf(element)
-    case TTuple(types) -> {
-      var i = 0
-      while i < types.count {
-        if typeExprMentionsSelf(types[i]) {
-          return true
-        }
-        i = i + 1
-      }
-      false
-    }
-    case TNullable(inner) -> typeExprMentionsSelf(inner)
-    case TFunction(parameters, retTy) -> {
-      var i = 0
-      while i < parameters.count {
-        if typeExprMentionsSelf(parameters[i]) {
-          return true
-        }
-        i = i + 1
-      }
-      typeExprMentionsSelf(retTy)
-    }
-    case _ -> false
-  }
-}
-
-/// True when `Self` appears NESTED (inside a generic argument, array/slice
-/// element, tuple field, or function type) rather than bare — the shape
-/// native cannot erase uniformly (#7585): `List[Self]`/`Option[Self]`
-/// would need a monomorphized "List/Option of a pointer-width erased Self"
-/// instantiation per interface, which `Lyric.Mono`'s call-site-inferred
-/// generics (D-N-010) has no mechanism to synthesise from an interface
-/// declaration alone (there is no concrete call site to infer `T = Self`
-/// from). Callers reject this shape with a named diagnostic instead of
-/// falling into the vaguer generic-type-not-supported panic.
-func typeExprHasNestedSelf(te: in TypeExpr): Bool {
-  typeExprMentionsSelf(te) and not isBareSelfTypeExpr(te)
-}
-
-/// One nested-`Self` shape found in a signature: `where_` names the
-/// offending parameter/return for the message, `span` locates it.
-record NestedSelfShape {
-  where_: String
-  span: Span
-}
-
-/// Every nested-`Self` shape (`List[Self]`, ...) in `sig`'s params/return
-/// (#7618 review): the ONE traversal `registerInterfaceNames`'s panic path
-/// and `nativeSelfShapeDiagnostics`'s diagnostic path both walk, factored
-/// out so the two can never drift — each caller just picks what to DO with
-/// a found shape (panic immediately vs. collect an `N0006` `Diagnostic`).
-func nestedSelfShapesInSig(sig: in FunctionSig): List[NestedSelfShape] {
-  val acc: List[NestedSelfShape] = newList()
-  var pi = 0
-  while pi < sig.params.count {
-    if typeExprHasNestedSelf(sig.params[pi].ty) {
-      acc.add(NestedSelfShape(where_ = "parameter '" + sig.params[pi].name + "'", span = sig.params[pi].ty.span))
-    }
-    pi = pi + 1
-  }
-  match sig.ret {
-    case Some(r) -> if typeExprHasNestedSelf(r) { acc.add(NestedSelfShape(where_ = "return type", span = r.span)) }
-    case None -> {
-    }
-  }
-  acc
-}
-
-/// Shared message text for `N0006` (nested `Self`), used by both the
-/// structured `Diagnostic` `nativeSelfShapeDiagnostics` produces (the
-/// primary path — `Lyric.LlvmBridge` reports it and aborts the build
-/// BEFORE codegen ever runs, no exception, no stack trace) and the
-/// defensive fallback panic below (only reachable for a caller that
-/// invokes `codegenNativePackage`/`codegenNativeBundle` directly, without
-/// going through `Lyric.LlvmBridge`'s pre-pass — e.g. a self-test).
-func nestedSelfShapeMessage(ifaceName: in String, methodName: in String, where_: in String): String {
-  "interface '" + ifaceName + "' method '" + methodName + "' " + where_ +
-    " mentions 'Self' nested inside a generic type — --target native supports a bare 'Self' parameter/return (erased to a pointer, #7585) but not 'Self' nested inside a generic type argument (e.g. 'List[Self]'/'Option[Self]'); this shape is not yet supported for --target native"
-}
-
-/// `N0006`: `Self` nested inside a generic type argument in an interface
-/// method signature, for `--target native` (#7585). See
-/// `nativeSelfShapeDiagnostics` — the primary detection path, run as a
-/// pre-pass in `Lyric.LlvmBridge` before codegen.
-func nestedSelfShapeDiagnostic(
-  ifaceName: in String, methodName: in String, where_: in String, span: in Span
-): Diagnostic {
-  errorDiagnostic("N0006", nestedSelfShapeMessage(ifaceName, methodName, where_), span)
-}
-
-/// Defensive-only fallback: panics with the SAME message `N0006` reports,
-/// for a caller that lowers `units` directly (`codegenNativePackage`/
-/// `codegenNativeBundle`) without first running `nativeSelfShapeDiagnostics`
-/// through `Lyric.LlvmBridge`'s pre-pass. Never reached by `lyric build
-/// --target native` (the bridge's pre-pass catches every case first and
-/// aborts the build with a proper `error[N0006]` line, no exception).
-func panicUnsupportedSelfShape(ifaceName: in String, methodName: in String, where_: in String, span: in Span): Unit {
-  panic(
-    "Lyric.LlvmCodegen: [N0006] " + nestedSelfShapeMessage(ifaceName, methodName, where_) + " (at " +
-      span.startPos.line.toString() +
-      ":" +
-      span.startPos.column.toString() +
-      ")"
-  )
-}
-
-/// Pre-pass (#7585): every `Self`-nested-in-a-generic-type-argument shape
-/// across every non-generic interface in `units`, as `N0006` diagnostics —
-/// no panic, no exception. `Lyric.LlvmBridge`'s native entry points run
-/// this BEFORE calling into codegen (`registerInterfaceNames`'s own check,
-/// `panicUnsupportedSelfShape`, is an unreachable defensive fallback for
-/// bridge callers once this runs first) so `lyric build --target native`
-/// reports a normal `error[N0006] file:line:col: ...` line and exits
-/// non-zero, matching every other native pre-codegen diagnostic gate
-/// (mode-checker `N0100`, etc.) instead of an internal exception.
-pub func nativeSelfShapeDiagnostics(units: in List[CodegenUnit]): List[Diagnostic] {
-  val diags: List[Diagnostic] = newList()
-  var ua = 0
-  while ua < units.count {
-    val u = units[ua]
-    var ii = 0
-    while ii < u.interfaces.count {
-      val idecl = u.interfaces[ii]
-      match idecl.generics {
-        case Some(_) -> {
-        }
-        case None -> {
-          val qualified = u.pkgName + "." + idecl.name
-          val sigs = nonGenericVtableSigs(idecl)
-          var mi = 0
-          while mi < sigs.count {
-            val sig = sigs[mi]
-            val shapes = nestedSelfShapesInSig(sig)
-            var si = 0
-            while si < shapes.count {
-              diags.add(nestedSelfShapeDiagnostic(qualified, sig.name, shapes[si].where_, shapes[si].span))
-              si = si + 1
-            }
-            mi = mi + 1
-          }
-        }
-      }
-      ii = ii + 1
-    }
-    ua = ua + 1
-  }
-  diags
-}
-
 /// The by-value record a type written as `te` names, or "" when it names
 /// anything else.
 func byValueRecordNameOf(st: in NByValState, pkg: in String, te: in TypeExpr): String {
@@ -13079,23 +12907,6 @@ func registerInterfaceNames(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
           while mi < sigs.count {
             val sig = sigs[mi]
             mnames.add(sig.name)
-            // #7585: reject a NESTED `Self` (`List[Self]`, `Option[Self]`,
-            // ...) with a named diagnostic here, in phase A, before phase B
-            // ever calls `typeToN` on it — the vaguer "generic type not
-            // supported" panic from deep inside `typeExprToNType` would
-            // otherwise fire first and not name the interface/method.
-            // `nestedSelfShapesInSig` is the SAME traversal
-            // `nativeSelfShapeDiagnostics` uses (#7618 review: factored into
-            // one shared helper so the two can never drift) — this caller
-            // panics on each shape (the unreachable-once-the-bridge's-own
-            // pre-pass-runs-first defensive fallback), the other collects a
-            // structured `N0006` diagnostic per shape instead.
-            val shapes = nestedSelfShapesInSig(sig)
-            var si = 0
-            while si < shapes.count {
-              panicUnsupportedSelfShape(qualified, sig.name, shapes[si].where_, shapes[si].span)
-              si = si + 1
-            }
             // #7618: record whether each parameter is a bare `Self` —
             // `lowerIfaceDispatch` consults this explicitly, never the
             // erased `i8*` shape, to decide whether to unbox an argument
