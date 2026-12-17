@@ -252,4 +252,61 @@ else
   echo "native type-error gate (clean lyric run): OK"
 fi
 
+# A name declared twice in two files of one package is T0001 at the second declaration, not a native lowering error (#9337).
+mkdir -p "$work/dup/p"
+cat > "$work/dup/lyric.toml" <<'LYR'
+[package]
+name = "Dup"
+version = "0.1.0"
+
+[project]
+name = "Dup"
+output = "single"
+output_assembly = "Dup.dll"
+
+[project.packages]
+"DupP" = "p"
+LYR
+cat > "$work/dup/p/a.l" <<'LYR'
+package DupP
+
+import Std.Core
+import Std.Console as Console
+
+pub record Listener {
+  port: Int
+}
+
+func spikePort(): Int {
+  1
+}
+
+func main(): Unit {
+  Console.println(toString(spikePort()))
+}
+LYR
+cat > "$work/dup/p/b.l" <<'LYR'
+package DupP
+
+pub record Listener {
+  port: Int
+}
+
+func spikePort(): Int {
+  2
+}
+LYR
+set +e
+"$lyric_bin" build --manifest "$work/dup/lyric.toml" --target native -o "$work/dup/out" >"$work/dup.log" 2>&1
+rc=$?
+set -e
+if [ "$rc" -eq 0 ] || ! grep -q "error\[T0001\].*duplicate name 'spikePort'" "$work/dup.log" ||
+  ! grep -q "error\[T0001\].*duplicate name 'Listener'" "$work/dup.log" || grep -q 'N0007' "$work/dup.log"; then
+  echo "::error::a duplicate declaration across two files must be T0001 on native (exit $rc):" >&2
+  cat "$work/dup.log" >&2
+  fail=1
+else
+  echo "native type-error gate (duplicate declaration across files, T0001): OK"
+fi
+
 exit "$fail"
