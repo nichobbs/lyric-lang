@@ -17,13 +17,13 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newTyConvCtx, touchesFieldOf}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
 import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
-import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
+import Lyric.TypeChecker.{CheckResult, SymbolTable, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
   match v {
@@ -1008,6 +1008,48 @@ func withAttrs(d: in IfDecl, attrs: in Map[String, IfAttrs], position: in Int): 
   d.copy(attrs = a.copy(position = position))
 }
 
+/// The DefPath keys of the opaque types `file` declares.
+func opaqueTypeKeys(pkg: in String, file: in SourceFile): Map[String, Bool] {
+  val keys: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IOpaque(decl) -> keys.add(defPathKey(typeDefPath(pkg, decl.name)), true)
+      case _ -> ()
+    }
+  }
+  keys
+}
+
+/// A dot-named generic function (`func Vec.total[N: Nat]`, the form a value-generic record's method takes, D173) is built under the key the
+/// checker gives it (`Pkg::Vec.total(Vec[N])`) and declared in the interface as a method of its first name (`Pkg::Vec::total(Vec[N])`), so its
+/// body and clauses are also recorded under the declaration's key, which is where a consumer reads them (D1492).  A body that reads a field of
+/// an opaque type of the package is not recorded: the representation is private to the declaring assembly on dotnet, so a consumer's
+/// specialisation could not read it (#8187, T0167).
+func declareDottedBodies(
+  tbl: in SymbolTable,
+  opaqueKeys: in Map[String, Bool],
+  bodies: in Map[String, IfBody],
+  contracts: in Map[String, IfContracts],
+): Unit {
+  for k in mapKeys(bodies) {
+    match dottedToMemberKey(k) {
+      case Some(mk) -> {
+        match mapGet(bodies, k) {
+          case Some(b) -> if not bodies.containsKey(mk) and not touchesFieldOf(tbl, opaqueKeys, b.body) {
+            bodies.add(mk, b)
+            match mapGet(contracts, k) {
+              case Some(c) -> if not contracts.containsKey(mk) { contracts.add(mk, c) }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
 // The bodies the codec can write: a body that names a symbol with no DefPath, or reads a local no
 // declaration introduces, is left out (the interface then carries none for the function) rather than
 // failing the write of the whole interface.
@@ -1191,6 +1233,7 @@ pub func buildIfaceWithProofs(
   val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
   val typeInvariants = buildPackageInvariants(newTyConvCtx(res.symbols), res.symbols, file)
   val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  declareDottedBodies(res.symbols, opaqueTypeKeys(pkg, file), allBodies, contracts)
   val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
   // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
   for mk in mapKeys(memberBodies) {
