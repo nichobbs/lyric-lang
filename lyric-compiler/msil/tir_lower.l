@@ -8165,8 +8165,9 @@ func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
 
 /// The two `List<el>` of an array type `ty` on the stack replaced by whether their elements are pairwise equal: a loop over the
 /// positions, the operands in locals.  Scalars compare by `ceq` (floating point structurally: a NaN equals a NaN, and zero equals
-/// negative zero, as `==` on a tuple does), a `String` and a union by `Object.Equals`, an array by this loop in turn.  False (after a
-/// counted failure) for an element of any other kind.
+/// negative zero, as `==` on a tuple does), a `String` and a union by `Object.Equals`, an array by this loop in turn, and a map, a set, a tuple
+/// or a `List` as `==` on one does (D172, D206: two maps are equal when their sizes match and every key of one is in the other with an equal value,
+/// whatever the order; never by reference).  False (after a counted failure) for an element of any other kind.
 func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
   val n = match arrayLenOf(ty) {
     case Some(n) -> n
@@ -8183,11 +8184,24 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     }
   }
   val elTy = match ty { case TArray(_, t) -> t; case _ -> ty }
-  // How an element pair on the stack is compared: 0 scalar, 1 `Object.Equals`, 2 a nested array.
+  // How an element pair on the stack is compared: 0 scalar, 1 `Object.Equals`, 2 a nested array, 5 a map, set or tuple (the code generator's
+  // structural plan), 6 a `List`.
   val kind = match el {
     case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte -> 0
     case MString -> 1
-    case MConcreteList(_) -> match elTy { case TArray(_, _) -> 2; case _ -> -1 }
+    case MConcreteList(inner) -> match elTy {
+      case TArray(_, _) -> 2
+      case _ -> if isHostListTy(elTy) and listElemEqualable(c.env, listElemTyOf(elTy), inner) {
+        6
+      } else {
+        -1
+      }
+    }
+    case MTuple(_) | MSetOf(_) | MMapOf(_, _) | MConcreteMap(_, _) -> if isSome(c.env.structuralEq(el, c.locals.count, c.nextLabel[0])) {
+      5
+    } else {
+      -1
+    }
     case MClass(_) -> match elTy {
       case TNamed(sym, targs) -> if targs.count == 0 and isSome(unionClassOf(c.env, sym.id)) {
         1
@@ -8249,6 +8263,26 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     if not emitOptionEqOnStack(c, elTy) {
       return false
     }
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 5 {
+    val plan = match c.env.structuralEq(el, c.locals.count, c.nextLabel[0]) {
+      case Some(p) -> p
+      case None -> {
+        fail(c, "an equality of arrays of " + msilTypeKey(el) + " (" + showTy(c, elTy) + ")")
+        return false
+      }
+    }
+    for lt in plan.locals {
+      c.locals.add(lt)
+    }
+    c.nextLabel[0] = c.nextLabel[0] + plan.labels
+    for ins in plan.insns {
+      c.insns.add(ins)
+    }
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 6 {
+    val inner = match el { case MConcreteList(x) -> x; case _ -> el }
+    lowerListEq(c, inner)
     emit(c, MBrFalse(label = falseL))
   } else if kind == 3 {
     // A record compares through its own `__lyric_eq_` function, as `==` on one record does (D888).
