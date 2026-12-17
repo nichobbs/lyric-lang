@@ -51,6 +51,28 @@ func keyPackage(key: in String): String {
   }
 }
 
+/// The key the interface declares a dot-named function under (D1492).  `Pkg::Vec.total(Vec[N])`, the function the checker names
+/// (`func Vec.total[N: Nat](self: in Vec[N])`, the form a value-generic record's method takes, D173), is declared as the method
+/// `Pkg::Vec::total(Vec[N])` of `Vec`; the key the checker gives and the key the interface holds differ.  None for a key that is not a
+/// dot-named function's: a member (`Pkg::Owner::name(..)`, `::` before the parameter list) or a plain function.
+pub func dottedToMemberKey(key: in String): Option[String] {
+  val sep = match key.indexOf("::") { case Some(i) -> i; case None -> return None }
+  val head = key.substring(sep + 2, key.length - sep - 2)
+  val open = match head.indexOf("(") { case Some(i) -> i; case None -> head.length }
+  val name = head.substring(0, open)
+  if isSome(name.indexOf("::")) {
+    return None
+  }
+  val dot = match name.indexOf(".") { case Some(i) -> i; case None -> return None }
+  if dot == 0 or dot == name.length - 1 {
+    return None
+  }
+  Some(
+    value = key.substring(0, sep + 2) + name.substring(0, dot) + "::" + name.substring(dot + 1, name.length - dot - 1) +
+      head.substring(open, head.length - open)
+  )
+}
+
 /// The interface of `pkg` read with `it`, cached in `cache` (per consumer: the numbering is
 /// the consumer's).
 func readDepIface(
@@ -210,6 +232,28 @@ func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
   None
 }
 
+/// Whether `dkey` is the key `memberKey` (a callee's key mapped by `dottedToMemberKey`) names.
+func declaredDotted(memberKey: in Option[String], dkey: in String): Bool {
+  match memberKey {
+    case Some(mk) -> dkey == mk
+    case None -> false
+  }
+}
+
+func isMethodDecl(d: in IfDecl): Bool {
+  match d.kind {
+    case IfKMethod -> true
+    case _ -> false
+  }
+}
+
+/// The path the checker gives a dot-named function: the method path `[Owner, name(..)]` as the one segment `Owner.name(..)`.
+func dottedFuncPath(p: in DefPath): DefPath {
+  val segs: List[String] = newList()
+  segs.add(p.segments[0] + "." + p.segments[1])
+  DefPath(pkg = p.pkg, segments = segs)
+}
+
 /// The DefPath of the declaration that nests `p`.
 func parentPath(p: in DefPath): DefPath {
   val segs: List[String] = newList()
@@ -235,12 +279,17 @@ pub func readCarriedBody(
   dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner
 ): Option[CarriedBody] {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
+  val memberKey = dottedToMemberKey(key)
   for d in i.decls {
-    if defPathKey(d.path) == key {
+    val dkey = defPathKey(d.path)
+    // A dot-named function (`Vec.total`) is declared as a method of its first segment's type, and is a function of its own, not a member:
+    // its parameters are all its own (D1492).
+    val isDotted = dkey != key and declaredDotted(memberKey, dkey) and d.path.segments.count == 2
+    if dkey == key or isDotted {
       match d.detail {
         case IfDFunc(tps, ps, ret, isAsync, _, _, isGenerator) -> match d.body {
           case Some(b) -> {
-            val isMember = match d.kind { case IfKMethod -> true; case _ -> false }
+            val isMember = not isDotted and isMethodDecl(d)
             val ownerPath = parentPath(d.path)
             val owner: Option[OwnerInfo] = if isMember { ownerInfoOf(i, ownerPath) } else { None }
             val ownerTps: List[TTypeParam] = match owner { case Some(o) -> o.tps; case None -> newList() }
@@ -252,7 +301,10 @@ pub func readCarriedBody(
             if b.paramLocals.count != ps.count and not implicitRecv {
               return None
             }
-            val sym = internDefPath(it, d.path)
+            // The declared signature names its own parameters as the declaration's (`TParam(method path, i)`); the body, the clauses and
+            // every call name the function's own symbol, so a dot-named function's signature is renumbered onto it.
+            val declSym = internDefPath(it, d.path)
+            val sym = if isDotted { internDefPath(it, dottedFuncPath(d.path)) } else { declSym }
             val ownerSym = internDefPath(it, ownerPath)
             val n = ownerTps.count
             val ownerArgs: List[Ty] = newList()
@@ -268,7 +320,9 @@ pub func readCarriedBody(
               q = q + 1
             }
             val renumber = { t: Ty ->
-              if n == 0 {
+              if isDotted {
+                substOwnerArgs(t, declSym, ownArgs)
+              } else if n == 0 {
                 t
               } else {
                 substOwnerArgs(substOwnerArgs(t, sym, ownArgs), ownerSym, ownerArgs)
