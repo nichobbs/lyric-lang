@@ -653,6 +653,8 @@ check_fixture host_short_op "6 of 6" '42\ntrue\nfalse\n15\n42\n7\nexit 0\n'
 
 # A `for` over an async generator or a host collection whose body suspends, in an `async func` (docs/70 phase 4c part 25, D1439).
 check_fixture async_for_enumerators "7 of 7" '10\n60\n3\ngot 1\ngot 2\ngen finally\nafter loop\nexit 0\n'
+# An `async func` whose typed-IR state machine needs more fields than the AST pre-scan predicts (a loop keeps every local live across two awaits, as in `lyric-search`'s `msAwaitTask`): the build reruns with the exact count (D1490) and lowers it, no fallback.
+check_fixture async_fields_exceed "4 of 4" 'disposed\ndisposed\ndisposed\ndisposed\ntb3\nexit 0\n'
 # A captured `var` passed to an erased `inout Self` parameter: the cell holds an `object` and its address is the argument (docs/70 phase 4c part 25).
 check_fixture captured_inout_cell "7 of 7" '100100\n5\n305\nexit 0\n'
 
