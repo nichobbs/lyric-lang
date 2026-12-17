@@ -2774,17 +2774,20 @@ pub func pipeCarriedProvider(
       case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
         // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
         // bundle's own generics (D1237): the instances `Tir.Mono` makes from it carry them.
-        case TirBuild.CarriedFound(b) -> elaborateCarried(
-          dep,
-          cache,
-          interner,
-          key,
-          b,
-          contracts,
-          release,
-          nextNode,
-          heldBack
-        )
+        case TirBuild.CarriedFound(b) -> {
+          // The body is in the state the interface wrote it, before the passes a package's own functions go through ahead of
+          // monomorphisation (`?`, `ULong` conversions, loop invariants): an instance made from it must not carry them.
+          val unlowered: List[String] = newList()
+          val lowered = TirLoops.lowerLoopsCarried(
+            TirUnsigned.lowerUnsignedCarried(TirPropagate.lowerPropagateCarried(interner, b.fn, unlowered))
+          )
+          if unlowered.count > 0 {
+            heldBack.add(key + ": " + unlowered[0])
+            none
+          } else {
+            elaborateCarried(dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack)
+          }
+        }
         case TirBuild.CarriedHeldBack(callee) -> {
           heldBack.add(key + " reaches " + callee)
           none
