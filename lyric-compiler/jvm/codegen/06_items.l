@@ -663,10 +663,6 @@ func tirFirstRecordMethod(
   TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// The `impl` member `fn` of the target class `targetClass` lowered from the typed IR, tried BEFORE the AST lowering (D1125) when the target is a
-/// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
-/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes or returns a primitive array
-/// (`Checksum.update(byte[], ..)`) declares the host's array and converts it from or to the boxed slice the typed IR holds (D1433, D1435).
 /// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
 func implOwnerName(pkgName: in String, targetClass: in String): String {
   if startsWith(targetClass, pkgName + "/") {
@@ -676,6 +672,10 @@ func implOwnerName(pkgName: in String, targetClass: in String): String {
   }
 }
 
+/// The `impl` member `fn` of the target class `targetClass` lowered from the typed IR, tried BEFORE the AST lowering (D1125) when the target is a
+/// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
+/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes or returns a primitive array
+/// (`Checksum.update(byte[], ..)`) declares the host's array and converts it from or to the boxed slice the typed IR holds (D1433, D1435).
 func tirFirstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,

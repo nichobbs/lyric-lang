@@ -30037,7 +30037,13 @@ func externDelegateSlotOfInfoMsil(
                       case Some(MGenericInst(_, headFqn, targs0)) -> {
                         // A receiver (or constructed result) that is a real `List<E>` / `Dictionary<K, V>` closes the declaring type's
                         // `!N` positions of the delegate with its own arguments (D1449).
-                        val targs = if erasing { targs0 } else { closeDeclaringArgsMsil(info, cleanFqn, r.isCtor, bestInstance, targs0) }
+                        val targs = if erasing {
+                          targs0
+                        } else if declGenericArgsKnown {
+                          closeWithDeclaredArgsMsil(cctx, parseBracketArgFqns(r.typeName), targs0)
+                        } else {
+                          closeDeclaringArgsMsil(info, cleanFqn, r.isCtor, bestInstance, targs0)
+                        }
                         val delegateFqn = stripBracketSuffix(headFqn)
                         val hasVars = erasedVarCountMsil(targs) > 0
                         if isFuncOrActionFqnMsil(headFqn) {
@@ -30176,6 +30182,23 @@ func closeDeclaringArgsMsil(
   val closedArgs: List[MsilType] = newList()
   for t in targs {
     closedArgs.add(match t { case MTypeVar(k) -> if k < closed.count { closed[k] } else { t }; case _ -> t })
+  }
+  closedArgs
+}
+
+// The delegate type arguments of a member of a generic host type whose own arguments the target names
+// (`List`1[System.Int32]`): each `!N` is the N-th declared argument, so `Predicate<!0>` is `Predicate<int>` (D1477).
+func closeWithDeclaredArgsMsil(
+  cctx: in CodegenCtx, declaredFqns: in List[String], targs: in List[MsilType]
+): List[MsilType] {
+  val closedArgs: List[MsilType] = newList()
+  for t in targs {
+    closedArgs.add(
+      match t {
+        case MTypeVar(k) -> if k < declaredFqns.count { argFqnToMsil(cctx, declaredFqns[k]) } else { t }
+        case _ -> t
+      }
+    )
   }
   closedArgs
 }
