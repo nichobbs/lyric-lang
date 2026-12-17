@@ -369,23 +369,17 @@ func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
     }
   }
   val items: List[Item] = newList()
-  // The names of the module values an initialiser folds through, as the code generator's own pre-scan sees them (`addPackageTokens`).
-  val litEnv: Map[String, Bool] = newMap()
   for it in file.items {
     match it.kind {
-      case IConst(cdecl) -> {
-        litEnv.add(cdecl.name, isLiteralI4ExprMsilWithEnv(cdecl.init, litEnv))
-        items.add(it)
-      }
+      case IConst(_) -> items.add(it)
       case IVal(decl) -> {
         val named = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "" }
+        // Only a literal of its own is folded into one `ldc`: a value initialised from another module value (`val b: Int = a`, `val w: Long = a`)
+        // is hoisted like any computed one, so the typed IR lowers it and the `.cctor` holds a call (D1484).
         val foldsToLdc = if hasAnnotationMsil(it.annotations, "asyncLocal") {
           false
         } else {
-          isLiteralI4ExprMsilWithEnv(decl.init, litEnv)
-        }
-        if named.length > 0 {
-          litEnv.add(named, foldsToLdc)
+          isLiteralI4ExprMsilWithEnv(decl.init, newMap())
         }
         val callInit = not foldsToLdc
         if callInit and named.length > 0 and isSome(decl.ty) and not hasAnnotationMsil(it.annotations, "asyncLocal") and not taken.containsKey(valInitName(named)) {

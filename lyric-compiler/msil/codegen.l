@@ -39639,6 +39639,24 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           case _ -> ()
         }
       }
+      // A generic interface of the unit that an `impl` implements is a type of the unit whether or not one of its methods is called through the
+      // slot: a default method over `Doubler2[T]` needs the instantiation by name (D1483).
+      for im in unit.pkg.impls {
+        if im.ifaceArgs.count > 0 and not genericIfaces.containsKey(im.iface.id) {
+          match mapGet(unit.names, im.iface.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName {
+                genericIfaces.add(
+                  im.iface.id,
+                  TirLower.TirGenericIface(className = pkgName + "." + tn.name, arity = im.ifaceArgs.count)
+                )
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
       // The members of the unit's `impl` blocks, called on their concrete target.
       val implCounts: Map[String, Int] = newMap()
       for f in unit.pkg.funcs {
