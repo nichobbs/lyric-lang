@@ -751,8 +751,8 @@ func check(dir: String, update: Bool): Int {
 
 func main(): Int {
   val args = Environment.args()
-  if args.length >= 3 and args[1] == "--check" {
-    return check(args[2], args.length >= 4 and args[3] == "--update")
+  if args.length >= 2 and args[0] == "--check" {
+    return check(args[1], args.length >= 3 and args[2] == "--update")
   }
   val repo = Store.seeded()
   val cfg = Native.defaultConfig("Customers").copy(startPath = "/customers")

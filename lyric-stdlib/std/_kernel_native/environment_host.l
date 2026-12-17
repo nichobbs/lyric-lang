@@ -105,8 +105,15 @@ pub func hostCurrentDirectory(): String {
   }
 }
 
+// The program's own arguments: the runtime's list starts with `argv[0]`, which
+// no other target reports (#9378).
 pub func hostGetCommandLineArgs(): slice[String] {
-  rtArgsGet()
+  val all = rtArgsGet()
+  if all.length == 0 {
+    all
+  } else {
+    all.slice(1, all.length)
+  }
 }
 
 // Terminates the process.  `exit(3)` does not return; the panic only

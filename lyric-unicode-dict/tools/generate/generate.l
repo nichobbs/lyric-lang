@@ -305,7 +305,7 @@ pub func generate(root: in String): Result[String, String] {
 func main(): Int {
   val args = Environment.args()
   var check = false
-  var i = 1
+  var i = 0
   while i < args.length {
     if args[i] == "--check" {
       check = true

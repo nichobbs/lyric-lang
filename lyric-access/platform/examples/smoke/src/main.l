@@ -78,8 +78,8 @@ func fail(message: String): Int {
 
 func waitSeconds(): Int {
   val args = Environment.args()
-  if args.length >= 3 and args[1] == "--wait-click" {
-    match parseOptInt(args[2]) {
+  if args.length >= 2 and args[0] == "--wait-click" {
+    match parseOptInt(args[1]) {
       case Some(n) -> n
       case None -> 0
     }
