@@ -125,7 +125,7 @@ check-lyric-stale: ## Warn if .bootstrap/stage1 DLLs are newer than ./bin/lyric 
 # The recipe keeps --no-incremental on purpose: the AOT trampoline embeds the
 # stage-1 DLLs, so a clean C# build is required whenever stage 1 has changed.
 aot: .bootstrap/stage1.stamp ## Build the AOT entry-point project (builds stage 1 first when stale)
-	dotnet build bootstrap/src/Lyric.Cli.Aot --configuration $(BUILD_CONFIG) --no-incremental
+	cd bootstrap && dotnet build src/Lyric.Cli.Aot --configuration $(BUILD_CONFIG) --no-incremental
 
 .bootstrap/stage1.stamp: $(STAGE1_SRCS)
 	$(MAKE) stage1

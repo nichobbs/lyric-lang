@@ -676,8 +676,9 @@ EOF
 build_aot_binary() {
   local stage_dir="$1"
   local log="$2"
-  dotnet build "$AOT_PROJ" --configuration "$BUILD_CONFIG" --no-incremental \
-    -p:StageDir="$stage_dir" > "$log" 2>&1 \
+  # From bootstrap/, where global.json pins the SDK (it is read from the working directory, not the project).
+  (cd "$COMPILER_DIR" && dotnet build "$AOT_PROJ" --configuration "$BUILD_CONFIG" --no-incremental \
+    -p:StageDir="$stage_dir") > "$log" 2>&1 \
     || die "AOT entry-point build failed against $stage_dir (see $log)"
   [[ -x "$AOT_OUT" ]] || die "AOT lyric binary not found at $AOT_OUT after build"
 }
