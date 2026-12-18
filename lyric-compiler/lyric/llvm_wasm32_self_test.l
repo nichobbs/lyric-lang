@@ -149,7 +149,7 @@ test "wasm32: Std.Environment.args receives argc/argv from the WASI host" {
       "}\n",
     progArgs
   )
-  assertEqualInt(r.exitCode, 3, "program name plus two arguments")
+  assertEqualInt(r.exitCode, 2, "the two arguments, not the program name (D1500)")
 }
 
 test "wasm32: Std.File round-trips through a preopened directory" {

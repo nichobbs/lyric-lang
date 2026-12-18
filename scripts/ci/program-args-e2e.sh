@@ -23,6 +23,8 @@ if [ ! -x "$lyric_bin" ]; then
   echo "::error::AOT binary not found at $lyric_bin; cannot run program-args e2e" >&2
   exit 1
 fi
+# The runs below change directory, so the binary's path must not be relative.
+lyric_bin="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -71,12 +73,12 @@ for target in "${targets[@]}"; do
     *) echo "::error::unknown target $target" >&2; exit 2 ;;
   esac
   rm -f "$out"
-  got="$(cd "$work" && "$lyric_bin" run --target "$target" prog.l a b 2>/dev/null | grep -E '^(n=|arg:)')"
+  got="$(cd "$work" && "$lyric_bin" run --target "$target" prog.l a b 2>/dev/null | grep -E '^(n=|arg:)' || true)"
   check "lyric run --target $target prog.l a b" "$two" "$got"
-  got="$(cd "$work" && "$lyric_bin" run --target "$target" prog.l 2>/dev/null | grep -E '^(n=|arg:)')"
+  got="$(cd "$work" && "$lyric_bin" run --target "$target" prog.l 2>/dev/null | grep -E '^(n=|arg:)' || true)"
   check "lyric run --target $target prog.l" "$none" "$got"
   "$lyric_bin" build --target "$target" "$work/prog.l" -o "$out" >/dev/null
-  got="$("${runner[@]}" a b 2>/dev/null | grep -E '^(n=|arg:)')"
+  got="$("${runner[@]}" a b 2>/dev/null | grep -E '^(n=|arg:)' || true)"
   check "built $target artifact run with a b" "$two" "$got"
 done
 if [[ $fail -ne 0 ]]; then
