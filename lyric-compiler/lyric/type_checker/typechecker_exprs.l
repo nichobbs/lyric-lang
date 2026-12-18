@@ -8870,6 +8870,14 @@ func resolveExprPath(
       }
       case None -> ()
     }
+    // A union case read through an alias, or a package that re-exports the declaring one (`pub use`, #9141).
+    match symTableQualifiedCase(tbl, path.segments) {
+      case Some(csym) -> {
+        recordRefNode(tbl, node, csym)
+        return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, false)
+      }
+      case None -> ()
+    }
     return tyErrorSilent()
   }
   val name = path.segments[0]
@@ -20763,7 +20771,7 @@ func moduleValSymbolOfSegs(sc: in Scope, tbl: in SymbolTable, segs: in List[Stri
   var fallback: Option[Symbol] = None
   for sym in symTableTryFindAllNamed(tbl, name) {
     match sym.kind {
-      case DKVal(_) -> if pkgMatchesQualifier(sym.originPackage, qual) {
+      case DKVal(_) -> if pkgMatchesQualifier(sym.originPackage, qual) or pkgReexportsFrom(tbl, qual, sym.originPackage) {
         if sym.originPackage == scopePkg or symTableScopeAllows(tbl, sym.originPackage) {
           return Some(value = sym)
         }
