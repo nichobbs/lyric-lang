@@ -364,6 +364,13 @@ if grep -aq "__lambda_" "$work/tir/lambdas_plain.dll"; then
   exit 1
 fi
 echo "lambdas_plain: no lifted lambda stub for a function the typed IR lowers"
+# The members of records, `impl` blocks, interfaces and protected types are built as headers too (D1516): no lambda is lifted out of one.
+check_fixture lambdas_members "6 of 6" '6\n9\n18\n7\nexit 0\n'
+if grep -aq "__lambda_" "$work/tir/lambdas_members.dll"; then
+  echo "::error::lambdas_members: the assembly holds a lifted lambda for a member the typed IR lowers"
+  exit 1
+fi
+echo "lambdas_members: no lifted lambda stub for a member the typed IR lowers"
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
 # instance nor its closure class is emitted (D1104).
@@ -458,6 +465,12 @@ check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 
 # Lambdas in `async func`s (D1298): captures kept across an `await`, a captured `var`, a nested lambda, a `Unit` lambda, a
 # lambda passed on and one in an async generator; the AST lowering's lifted bodies of a function the TIR took are stubs.
 check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 0\n'
+# An async function the typed IR holds has no AST body lowered, scanned or prepared (D1517): no lambda stub is lifted out of one.
+if grep -aq "__lambda_" "$work/tir/async_lambdas.dll"; then
+  echo "::error::async_lambdas: the assembly holds a lifted lambda for an async function the typed IR lowers"
+  exit 1
+fi
+echo "async_lambdas: no lifted lambda stub for an async function the typed IR lowers"
 # Generic interfaces and their impls (D1299): a closed interface type as a parameter, calls through it, an `impl` of a generic
 # interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
 # a strict program has no AST copy of `readAny` (D1489).

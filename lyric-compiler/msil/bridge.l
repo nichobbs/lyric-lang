@@ -1188,7 +1188,15 @@ func compileToMsilWithVersionPass(
   // A strict program builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
   // The members the file drops are dropped before the lambdas are lifted, so the `__lambda_<n>` numbers the lowering counts are the lift's.
   val liftedFile = if strictNoAstMono {
-    pipeDropRangeHelpers(pipeCBindingsToFuncs(liftLambdasMsil(pipeDropErasedOwnMembers(fnRefFile), tirOwnedItemMsil(cctx, pkgName), tirOwnedMemberMsil(cctx, pkgName))))
+    pipeDropRangeHelpers(
+      pipeCBindingsToFuncs(
+        liftLambdasMsil(
+          pipeDropErasedOwnMembers(fnRefFile),
+          tirOwnedItemMsil(cctx, pkgName),
+          tirOwnedMemberMsil(cctx, pkgName)
+        )
+      )
+    )
   } else {
     liftedWithErased
   }
@@ -1224,17 +1232,7 @@ func compileToMsilWithVersionPass(
       none
     }
   }
-  // The package skips the AST monomorphiser (strict mode): the AST body of a function the typed IR takes is discarded, and its calls of generics have
-  // no AST copy (`deadBodyOrPanicMsil`).
-  cctx.deadAstBodies.clear()
-  if skipAstMonoMsil(path) {
-    cctx.deadAstBodies.add(true)
-  }
   val pkg = codegenMPackage(liftedFile, cctx)
-  cctx.deadAstBodies.clear()
-  for ok in mapKeys(cctx.tirTakenOwners) {
-    cctx.tirTakenOwners.remove(ok)
-  }
   for ii in singleFileInstItems {
     pkg.items.add(ii)
   }
@@ -2231,11 +2229,15 @@ func compileProjectToMsilPass(
     )
     // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
     val lifted = if strictPkgNoAstMono {
-      pipeDropRangeHelpers(pipeCBindingsToFuncs(liftLambdasMsil(
-          pipeDropErasedOwnMembers(fnRefPkgFile),
-          tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
-          tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
-        )))
+      pipeDropRangeHelpers(
+        pipeCBindingsToFuncs(
+          liftLambdasMsil(
+            pipeDropErasedOwnMembers(fnRefPkgFile),
+            tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
+            tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
+          )
+        )
+      )
     } else {
       liftedWithErased
     }
@@ -2325,15 +2327,7 @@ func compileProjectToMsilPass(
       case Some(cs) -> cs
       case None -> TirLower.newTirCensus()
     }
-    cctx.deadAstBodies.clear()
-    if skipAstMonoMsil(parsedPkgs[ci].label) {
-      cctx.deadAstBodies.add(true)
-    }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
-    cctx.deadAstBodies.clear()
-    for ok in mapKeys(cctx.tirTakenOwners) {
-      cctx.tirTakenOwners.remove(ok)
-    }
     if TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
