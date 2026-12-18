@@ -411,6 +411,7 @@ e2e_entries=(
   scripts/ci/project-package-import-reachability-e2e.sh
   scripts/ci/derive-json-cross-package-jvm-e2e.sh
   scripts/ci/byte-println-e2e.sh
+  scripts/ci/collection-surface-e2e.sh
   scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
   scripts/ci/msil-via-tir-e2e.sh
