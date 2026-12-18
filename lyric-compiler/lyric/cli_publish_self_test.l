@@ -385,3 +385,13 @@ test "searchResultTags reads the tags array of a search entry (#9031)" {
   assertTrue(strContains(Cli.searchResultTags(entry), "lyric-package"), "package tag present")
   assertEqual(Cli.searchResultTags("{\"id\":\"Q\"}"), "", "no tags array")
 }
+
+test "searchResultTags reads only the entry it is given (#9031)" {
+  val firstEntry = "{\"id\":\"A\",\"version\":\"1.0.0\",\"tags\":[\"lyric-package\"]},"
+  assertTrue(not strContains(Cli.searchResultTags(firstEntry), "lyric-target-jvm"), "A's entry has no target tags")
+}
+
+test "searchTotalHits reads the totalHits count (#9031)" {
+  assertEqual(Cli.searchTotalHits("{\"totalHits\":1234,\"data\":[]}").toString(), "1234", "count")
+  assertEqual(Cli.searchTotalHits("{\"data\":[]}").toString(), "0", "absent")
+}
