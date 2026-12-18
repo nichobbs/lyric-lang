@@ -327,6 +327,7 @@ pub ref record H2ClientConnection {
   var pingSentNanos: Long
   var pingCounter: Int
   var closeReason: String
+  var capacityWake: Option[Semaphore]
 }
 
 /// A started call. Send the body with `h2SendBody` (unless `endStream` was
@@ -350,6 +351,17 @@ func h2cIsClosed(conn: in H2ClientConnection): Bool {
   match conn.status {
     case H2ClientClosed -> true
     case _ -> false
+  }
+}
+
+// Tell the owner that the room for new calls may have changed (a call ended,
+// the peer's settings arrived, the connection began draining or closed). The
+// caller holds the guard; the post never blocks.
+func h2cNotifyCapacity(conn: in H2ClientConnection): Unit {
+  val wake = conn.capacityWake
+  match wake {
+    case Some(s) -> semPost(s)
+    case None -> ()
   }
 }
 
@@ -394,6 +406,7 @@ func h2cFinishCall(conn: in H2ClientConnection, st: in H2CallState, ev: in H2Cal
   conn.calls.remove(st.streamId)
   semPost(st.signal)
   semPost(st.windowWake)
+  h2cNotifyCapacity(conn)
 }
 
 func h2cWakeSenders(conn: in H2ClientConnection): Unit {
@@ -416,6 +429,7 @@ func h2cTeardown(conn: in H2ClientConnection, reason: in String, failure: in H2C
   }
   conn.status = H2ClientClosed
   conn.closeReason = reason
+  h2cNotifyCapacity(conn)
   val live = mapValues(conn.calls)
   var i = 0
   while i < live.count {
@@ -485,6 +499,7 @@ func h2cDispatch(conn: in H2ClientConnection, ev: in H2.H2Event): Option[H2CallE
     case H2NeedMore -> None
     case H2SettingsReceived(_) -> {
       h2cWakeSenders(conn)
+      h2cNotifyCapacity(conn)
       None
     }
     case H2SettingsAcknowledged -> None
@@ -508,6 +523,7 @@ func h2cDispatch(conn: in H2ClientConnection, ev: in H2.H2Event): Option[H2CallE
       match conn.status {
         case H2ClientOpen -> {
           conn.status = H2ClientDraining
+          h2cNotifyCapacity(conn)
         }
         case _ -> ()
       }
@@ -855,7 +871,8 @@ func h2cStart(transport: in Conn, opts: in H2ClientOptions): Result[H2ClientConn
     lastReceiveNanos = monotonicNanos(),
     pingSentNanos = 0i64,
     pingCounter = 0,
-    closeReason = ""
+    closeReason = "",
+    capacityWake = None
   )
   val started = tryStartTask(
     { ->
@@ -1097,6 +1114,18 @@ pub func h2ClientCloseReason(conn: in H2ClientConnection): String {
   val r = conn.closeReason
   unlock(conn.guard)
   r
+}
+
+/// Post `wake` whenever the room for new calls on this connection may have
+/// changed: a call ended, the peer's SETTINGS arrived, the connection began
+/// draining (GOAWAY) or closed. One semaphore may serve several connections.
+/// The post is a hint, not a count: a woken caller re-checks `h2ClientStatus`
+/// and tries `h2StartCall` again. Replaces any earlier registration.
+@experimental
+pub func h2ClientNotifyOnCapacity(conn: in H2ClientConnection, wake: in Semaphore): Unit {
+  lock(conn.guard)
+  conn.capacityWake = Some(value = wake)
+  unlock(conn.guard)
 }
 
 /// How many calls are in flight (started and not yet ended).
