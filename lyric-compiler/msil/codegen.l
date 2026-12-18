@@ -40854,6 +40854,11 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
   if hasExternTargetMsil(decl.annotations) {
     return astFn
   }
+  // A function with no body (an `@axiom` function, which only the prover reads) has no typed body to lower: it is the default-return stub
+  // the AST lowering made, as on the JVM, and is neither lowered nor a fallback.
+  if decl.body.isNone() {
+    return astFn
+  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> astFn
     case Some(unit) -> {
