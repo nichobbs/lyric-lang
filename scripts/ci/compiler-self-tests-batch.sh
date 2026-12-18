@@ -153,10 +153,12 @@ declare -A WEIGHT=(
   [scripts/ci/msil-via-tir-restored-byref-e2e.sh]=16
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
+  [scripts/ci/collection-surface-e2e.sh]=10
   [scripts/ci/diag-origin-collision-e2e.sh]=8
   [scripts/ci/stdlib-parse-error-e2e.sh]=6
   [scripts/ci/program-args-e2e.sh]=12
   [scripts/ci/facade-pattern-e2e.sh]=8
+  [scripts/ci/git-dep-e2e.sh]=14
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
   [scripts/ci/msil-impl-inherits-foreign-e2e.sh]=40
@@ -415,10 +417,12 @@ e2e_entries=(
   scripts/ci/project-package-import-reachability-e2e.sh
   scripts/ci/derive-json-cross-package-jvm-e2e.sh
   scripts/ci/byte-println-e2e.sh
+  scripts/ci/collection-surface-e2e.sh
   scripts/ci/diag-origin-collision-e2e.sh
   scripts/ci/stdlib-parse-error-e2e.sh
   scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
+  scripts/ci/git-dep-e2e.sh
   scripts/ci/msil-via-tir-e2e.sh
   scripts/ci/msil-via-tir-census.sh
   scripts/ci/msil-via-tir-project-e2e.sh
@@ -557,6 +561,13 @@ if run_here "scripts/ci/byte-println-e2e.sh"; then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh
   ran="$ran byte-println-e2e"
 fi
+# #8930, #8985: every member the checker lists for List, Map and Set lowers on the JVM (dotnet joins once MSIL lowers
+# Map.clear and Set.clear; native runs from native-backend-self-tests.sh).
+if run_here "scripts/ci/collection-surface-e2e.sh"; then
+  echo "=== scripts/ci/collection-surface-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh jvm
+  ran="$ran collection-surface-e2e"
+fi
 # #9271: an error in one package is not reported as another package's generated code (dotnet and the JVM).
 if run_here "scripts/ci/diag-origin-collision-e2e.sh"; then
   echo "=== scripts/ci/diag-origin-collision-e2e.sh ==="
@@ -575,6 +586,13 @@ if run_here "scripts/ci/program-args-e2e.sh"; then
   echo "=== scripts/ci/program-args-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/program-args-e2e.sh
   ran="$ran program-args-e2e"
+fi
+# #9037: a git dependency is restored and then linked by `lyric run` (dotnet and the JVM; native runs from
+# native-backend-self-tests.sh).
+if run_here "scripts/ci/git-dep-e2e.sh"; then
+  echo "=== scripts/ci/git-dep-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/git-dep-e2e.sh dotnet jvm
+  ran="$ran git-dep-e2e"
 fi
 # #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
 if run_here "scripts/ci/facade-pattern-e2e.sh"; then

@@ -1941,6 +1941,39 @@ static void test_map_string_keys(void) {
     lyric_release(v1);
 }
 
+/* Map.clear releases keys and ref-typed values and leaves a usable empty map;
+ * containsValue compares a scalar slot, or a String by text. */
+static void test_map_clear_and_contains_value(void) {
+    LyricMap* m = lyric_map_new(1, 1);
+    LyricString* k = lyric_string_from_literal((const uint8_t*)"alpha", 5);
+    LyricString* v = lyric_string_from_literal((const uint8_t*)"one", 3);
+    LyricString* probe = lyric_string_from_literal((const uint8_t*)"one", 3);
+    lyric_map_set(m, (int64_t)(intptr_t)k, (int64_t)(intptr_t)v);
+    CHECK(lyric_map_contains_string_value(m, (int64_t)(intptr_t)probe));
+    lyric_map_clear(m);
+    CHECK(lyric_map_len(m) == 0);
+    CHECK(atomic_load(&k->rc) == 1);
+    CHECK(atomic_load(&v->rc) == 1);
+    CHECK(!lyric_map_contains_string_value(m, (int64_t)(intptr_t)probe));
+    lyric_map_set(m, (int64_t)(intptr_t)k, (int64_t)(intptr_t)v);
+    CHECK(lyric_map_len(m) == 1);
+    lyric_release(m);
+    lyric_release(k);
+    lyric_release(v);
+    lyric_release(probe);
+
+    LyricMap* n = lyric_map_new(0, 0);
+    for (int64_t i = 0; i < 100; i++) lyric_map_set(n, i, i * 3);
+    CHECK(lyric_map_contains_value(n, 297));
+    CHECK(!lyric_map_contains_value(n, 298));
+    lyric_map_clear(n);
+    CHECK(lyric_map_len(n) == 0);
+    CHECK(!lyric_map_contains_value(n, 297));
+    lyric_map_set(n, 5, 6);
+    CHECK(lyric_map_contains_value(n, 6));
+    lyric_release(n);
+}
+
 static void test_posix(void) {
     CHECK(lyric_o_rdonly() == O_RDONLY);
     CHECK(lyric_mutex_size() > 0);
@@ -4364,6 +4397,7 @@ int main(void) {
     test_list_refs();
     test_map_int_keys();
     test_map_tombstone_churn();
+    test_map_clear_and_contains_value();
     test_map_shrinks_on_removal();
     test_map_set_purge_shrinks();
     test_list_append_all();

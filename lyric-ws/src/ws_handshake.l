@@ -88,11 +88,15 @@ pub func buildAcceptResponseWithExtensions(secWebSocketKey: in String, extension
   encodeUtf8(text)
 }
 
-// permessage-deflate (RFC 7692). This server keeps no compression window
-// between messages, so it answers every acceptable offer with both
-// `*_no_context_takeover` parameters (section 7.1.1.1 lets it add
-// `client_no_context_takeover` unasked) and each message is an independent
-// DEFLATE stream.
+// permessage-deflate (RFC 7692). With `takeover` off the server keeps no compression window
+// between messages and answers every acceptable offer with both `*_no_context_takeover`
+// parameters (section 7.1.1.1 lets it add `client_no_context_takeover` unasked): each message is
+// an independent DEFLATE stream. With it on, each direction keeps a sliding window of the last
+// `2^bits` bytes (D1522): the server's compressor window is limited by its configuration and by a
+// `server_max_window_bits` offer; the window of the client's compressor, which the server must
+// hold to inflate, is limited by `client_max_window_bits` when the client offered the parameter,
+// and a client that did not is told `client_no_context_takeover` unless the server's window is the
+// full 15 bits.
 val deflateExtensionName: String = "permessage-deflate"
 
 func windowBitsValue(value: in String): Option[Int] {
@@ -102,16 +106,28 @@ func windowBitsValue(value: in String): Option[Int] {
   }
 }
 
-// An offer this server can honour: a known parameter set, no repeats, and no
-// request to shrink the window of the server's own compressor
-// (`server_max_window_bits` below 15), which uses all 32 KiB. A
-// `client_max_window_bits` is fine in any form: the inflater takes any window.
-func offerIsAcceptable(offer: in String): Bool {
+// One parsed `permessage-deflate` offer.
+record DeflateOffer {
+  serverNoTakeover: Bool
+  clientNoTakeover: Bool
+  serverBits: Option[Int]
+  clientBitsOffered: Bool
+  clientBits: Option[Int]
+}
+
+// An offer this server can honour: a known parameter set, no repeats, every window size a value
+// from 8 to 15 (a `client_max_window_bits` may be bare). None for an offer to decline.
+func parseDeflateOffer(offer: in String): Option[DeflateOffer] {
   val parts = split(offer, ";")
   if trim(toLower(parts[0])) != deflateExtensionName {
-    return false
+    return None
   }
   val seen: List[String] = newList()
+  var serverNo = false
+  var clientNo = false
+  var serverBits: Option[Int] = None
+  var clientOffered = false
+  var clientBits: Option[Int] = None
   var i = 1
   while i < parts.length {
     val param = trim(parts[i])
@@ -120,48 +136,141 @@ func offerIsAcceptable(offer: in String): Bool {
       val name = if eq >= 0 { toLower(trim(substring(param, 0, eq))) } else { toLower(param) }
       val value = if eq >= 0 { trim(substring(param, eq + 1)) } else { "" }
       if seen.contains(name) {
-        return false
+        return None
       }
       seen.add(name)
       if name == "server_no_context_takeover" or name == "client_no_context_takeover" {
         if eq >= 0 {
-          return false
+          return None
+        }
+        if name == "server_no_context_takeover" {
+          serverNo = true
+        } else {
+          clientNo = true
         }
       } else if name == "server_max_window_bits" {
         match windowBitsValue(value) {
-          case Some(n) -> if n != 15 { return false }
-          case None -> return false
+          case Some(n) -> {
+            serverBits = Some(value = n)
+          }
+          case None -> return None
         }
       } else if name == "client_max_window_bits" {
-        if eq >= 0 and isNone(windowBitsValue(value)) {
-          return false
+        clientOffered = true
+        if eq >= 0 {
+          match windowBitsValue(value) {
+            case Some(n) -> {
+              clientBits = Some(value = n)
+            }
+            case None -> return None
+          }
         }
       } else {
-        return false
+        return None
       }
     }
     i = i + 1
   }
-  true
+  Some(
+    value = DeflateOffer(
+      serverNoTakeover = serverNo,
+      clientNoTakeover = clientNo,
+      serverBits = serverBits,
+      clientBitsOffered = clientOffered,
+      clientBits = clientBits
+    )
+  )
 }
 
-/// The `Sec-WebSocket-Extensions` value to answer a client's
-/// `Sec-WebSocket-Extensions` request header with, or `None` to answer with no
-/// extension: `Some` for the first `permessage-deflate` offer this server can
-/// honour (RFC 7692 section 7), `None` when there is none, the header is empty
-/// or no offer is acceptable. The caller decides whether compression is
-/// enabled at all.
-@stable(since = "0.5")
-pub func negotiatePerMessageDeflate(extensionsHeader: in String): Option[String] {
+/// What a `Sec-WebSocket-Extensions` negotiation settled (`negotiateDeflateContext`).
+@experimental
+pub record DeflateNegotiation {
+  /// The response header value.
+  header: String
+  /// Whether the server keeps its compression window between messages.
+  serverTakeover: Bool
+  /// The window of the server's compressor, 8 to 15 bits.
+  serverWindowBits: Int
+  /// Whether the client keeps its window between messages, so the server must hold one to inflate.
+  clientTakeover: Bool
+  /// The window of the client's compressor the server must be able to read back into, 8 to 15 bits.
+  clientWindowBits: Int
+}
+
+func minInt(a: in Int, b: in Int): Int = if a < b { a } else { b }
+
+/// The first acceptable `permessage-deflate` offer of a `Sec-WebSocket-Extensions` header, with the
+/// response to send and the context each direction then keeps (RFC 7692 section 7.1). `takeover`
+/// says whether the server will keep a window between messages, `windowBits` (8 to 15) how large
+/// its own window is and how large a window it will hold for the client. `None` when the header
+/// offers nothing acceptable. The caller decides whether compression is enabled at all.
+@experimental
+pub func negotiateDeflateContext(
+  extensionsHeader: in String, takeover: in Bool, windowBits: in Int
+): Option[DeflateNegotiation]
+  requires: windowBits >= 8 and windowBits <= 15
+{
   val offers = split(extensionsHeader, ",")
   var i = 0
   while i < offers.length {
-    if offerIsAcceptable(offers[i]) {
-      return Some(value = deflateExtensionName + "; server_no_context_takeover; client_no_context_takeover")
+    match parseDeflateOffer(offers[i]) {
+      case None -> ()
+      case Some(offer) -> {
+        val serverTakeover = takeover and not offer.serverNoTakeover
+        val offeredServerBits = match offer.serverBits { case Some(n) -> n; case None -> 15 }
+        val serverBits = if serverTakeover { minInt(windowBits, offeredServerBits) } else { offeredServerBits }
+        var clientTakeover = false
+        var clientBits = 15
+        var clientParam = ""
+        if takeover and not offer.clientNoTakeover {
+          if offer.clientBitsOffered {
+            val offeredClient = match offer.clientBits { case Some(n) -> n; case None -> 15 }
+            clientBits = minInt(windowBits, offeredClient)
+            clientTakeover = true
+            clientParam = "; client_max_window_bits=" + clientBits.toString()
+          } else if windowBits == 15 {
+            clientTakeover = true
+          }
+        }
+        var header = deflateExtensionName
+        if not serverTakeover {
+          header = header + "; server_no_context_takeover"
+        }
+        if isSome(offer.serverBits) {
+          header = header + "; server_max_window_bits=" + serverBits.toString()
+        }
+        if not clientTakeover {
+          header = header + "; client_no_context_takeover"
+        } else {
+          header = header + clientParam
+        }
+        return Some(
+          value = DeflateNegotiation(
+            header = header,
+            serverTakeover = serverTakeover,
+            serverWindowBits = serverBits,
+            clientTakeover = clientTakeover,
+            clientWindowBits = clientBits
+          )
+        )
+      }
     }
     i = i + 1
   }
   None
+}
+
+/// The first acceptable `permessage-deflate` offer of a `Sec-WebSocket-Extensions` header, answered
+/// for a server that keeps no window between messages: the response header value
+/// (`permessage-deflate; server_no_context_takeover; client_no_context_takeover`, with
+/// `server_max_window_bits` echoed when it was offered), or `None` when no offer is acceptable.
+/// The caller decides whether compression is enabled at all.
+@stable(since = "0.5")
+pub func negotiatePerMessageDeflate(extensionsHeader: in String): Option[String] {
+  match negotiateDeflateContext(extensionsHeader, false, 15) {
+    case Some(n) -> Some(value = n.header)
+    case None -> None
+  }
 }
 
 /// A minimal bodyless error response for a rejected handshake.

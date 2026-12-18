@@ -292,14 +292,22 @@ test "negotiatePerMessageDeflate accepts the offers a browser and other clients 
     deflateAnswer,
     "both takeover flags"
   )
-  assertEqual(negotiated("permessage-deflate; server_max_window_bits=15"), deflateAnswer, "the full server window")
+  assertEqual(
+    negotiated("permessage-deflate; server_max_window_bits=15"),
+    "permessage-deflate; server_no_context_takeover; server_max_window_bits=15; client_no_context_takeover",
+    "the full server window is echoed"
+  )
+  assertEqual(
+    negotiated("permessage-deflate; server_max_window_bits=10"),
+    "permessage-deflate; server_no_context_takeover; server_max_window_bits=10; client_no_context_takeover",
+    "a smaller server window is honoured by the compressor and echoed"
+  )
   assertEqual(negotiated("  Permessage-Deflate ;  Client_Max_Window_Bits "), deflateAnswer, "case and spacing")
 }
 
 test "negotiatePerMessageDeflate declines what the server cannot honour and takes the next acceptable offer" {
   assertEqual(negotiated(""), "<declined>", "no header")
   assertEqual(negotiated("x-webkit-deflate-frame"), "<declined>", "another extension")
-  assertEqual(negotiated("permessage-deflate; server_max_window_bits=10"), "<declined>", "a smaller server window")
   assertEqual(negotiated("permessage-deflate; server_max_window_bits"), "<declined>", "a server window with no value")
   assertEqual(negotiated("permessage-deflate; server_max_window_bits=99"), "<declined>", "a window out of range")
   assertEqual(negotiated("permessage-deflate; client_max_window_bits=3"), "<declined>", "a client window out of range")
@@ -311,7 +319,7 @@ test "negotiatePerMessageDeflate declines what the server cannot honour and take
     "a repeated parameter"
   )
   assertEqual(
-    negotiated("permessage-deflate; server_max_window_bits=9, permessage-deflate"),
+    negotiated("permessage-deflate; server_max_window_bits=99, permessage-deflate"),
     deflateAnswer,
     "the second offer"
   )
@@ -325,4 +333,73 @@ test "buildAcceptResponseWithExtensions adds the extensions header to the 101" {
   assertTrue(text.startsWith("HTTP/1.1 101 Switching Protocols\r\n"), "a 101")
   assertTrue(text.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "the accept key of RFC 6455 1.3")
   assertTrue(text.contains("Sec-WebSocket-Extensions: " + deflateAnswer + "\r\n\r\n"), "the answer ends the head")
+}
+
+// ─── permessage-deflate with context takeover (D1522) ────────────────────────
+func contextHeader(header: in String, takeover: in Bool, bits: in Int): String {
+  match negotiateDeflateContext(header, takeover, bits) {
+    case Some(n) -> n.header
+    case None -> "<declined>"
+  }
+}
+
+test "negotiateDeflateContext keeps a window in each direction the client allows" {
+  assertEqual(
+    contextHeader("permessage-deflate; client_max_window_bits", true, 12),
+    "permessage-deflate; client_max_window_bits=12",
+    "Chrome's offer: both directions keep a 12-bit window"
+  )
+  assertEqual(
+    contextHeader("permessage-deflate; client_max_window_bits=10", true, 12),
+    "permessage-deflate; client_max_window_bits=10",
+    "the client's own smaller window is kept"
+  )
+  assertEqual(
+    contextHeader("permessage-deflate; client_max_window_bits=15", true, 9),
+    "permessage-deflate; client_max_window_bits=9",
+    "the server's smaller window limits the client's"
+  )
+  assertEqual(
+    contextHeader("permessage-deflate; server_no_context_takeover; client_max_window_bits", true, 12),
+    "permessage-deflate; server_no_context_takeover; client_max_window_bits=12",
+    "a client that asks the server to keep no window is obeyed, and may keep its own"
+  )
+  assertEqual(
+    contextHeader("permessage-deflate; client_no_context_takeover; client_max_window_bits", true, 12),
+    "permessage-deflate; client_no_context_takeover",
+    "a client that keeps no window of its own is told so and no size"
+  )
+  assertEqual(
+    contextHeader("permessage-deflate; server_max_window_bits=9", true, 12),
+    "permessage-deflate; server_max_window_bits=9; client_no_context_takeover",
+    "the server's window is limited by the offer, and a client that sent no window size gets none kept for it"
+  )
+  assertEqual(
+    contextHeader("permessage-deflate", true, 15),
+    "permessage-deflate",
+    "with the full window a client with no window parameter may keep one"
+  )
+  assertEqual(
+    contextHeader("permessage-deflate; client_max_window_bits", false, 12),
+    "permessage-deflate; server_no_context_takeover; client_no_context_takeover",
+    "takeover off: the stateless answer"
+  )
+}
+
+test "negotiateDeflateContext reports what each direction keeps" {
+  match negotiateDeflateContext("permessage-deflate; client_max_window_bits=10; server_max_window_bits=11", true, 12) {
+    case Some(n) -> {
+      assertTrue(n.serverTakeover and n.clientTakeover, "both directions keep a window")
+      assertEqualInt(n.serverWindowBits, 11, "the smaller of the offer and the configuration")
+      assertEqualInt(n.clientWindowBits, 10, "the client's window")
+    }
+    case None -> assertTrue(false, "an acceptable offer")
+  }
+  match negotiateDeflateContext("permessage-deflate; server_no_context_takeover", true, 12) {
+    case Some(n) -> {
+      assertFalse(n.serverTakeover, "the server keeps none")
+      assertFalse(n.clientTakeover, "and a client that sent no size gets none kept")
+    }
+    case None -> assertTrue(false, "an acceptable offer")
+  }
 }
