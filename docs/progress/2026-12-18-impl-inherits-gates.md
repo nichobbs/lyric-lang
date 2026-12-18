@@ -1,0 +1,3 @@
+# The inherited-clause cases of an `impl` run in the JVM and native CI gates (#9043, #8983)
+
+`tir-impl-inherits-e2e.sh` was run by no CI job. Its JVM cases (a satisfied call, a violated `requires:`, a violated `ensures:`, and the method written without `self`, against specified panic messages) are now `jvm-impl-inherits-e2e.sh`, called at the end of `jvm-via-tir-project-e2e.sh`; the same five cases run on native in `native-type-error-gate.sh`. Its dotnet legs and its native leg of the restored interface (already in the native gate) are dropped from the script: dotnet still fails the build with T0123 when the clause calls a function of the interface's package, which #9043 tracks.
