@@ -548,17 +548,16 @@ pub func findStdlibSourcesJvm(): List[String] {
 // Target-aware stdlib source loader (J6 M-10).
 //
 // `.NET` (forJvm == false): load `_kernel/` (the .NET host boundary),
-// skipping the two JVM-only files (`jvm.l`, `jvm_exception.l`) so
-// `Std.Jvm.catch` / `JvmException` don't leak into the .NET symbol
-// table.
+// skipping the JVM-only file (`jvm_exception.l`) so `JvmException` doesn't
+// leak into the .NET symbol table.
 //
 // JVM (forJvm == true): prefer `_kernel_jvm/<module>_host.l`; fall back
 // to `_kernel/<module>_host.l` only when no JVM-specific host file with
 // the same basename exists.  This is the linchpin that lets a JVM build
 // pick up the JVM-specific kernel hosts (e.g. `_kernel_jvm/hash_host.l`)
 // instead of always resolving the .NET kernel.  The JVM-only `_kernel/`
-// files (`jvm.l`, `jvm_exception.l`) are loaded (not skipped) on JVM so
-// `Std.Jvm`'s extern surface is visible.
+// file (`jvm_exception.l`) is loaded (not skipped) on JVM so
+// `JvmException` is visible.
 func findStdlibSourcesForTarget(forJvm: in Bool): List[String] {
   val sources: List[String] = newList()
   // 1. Explicit override.

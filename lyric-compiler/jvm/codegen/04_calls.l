@@ -1,7 +1,7 @@
 //! jvm/codegen/04_calls.l — Jvm.Codegen: call lowering.
 //!
 //! Part of the Jvm.Codegen package (split from codegen.l; see docs/44 J0).
-//! Std.Jvm.catch intrinsic, @externTarget call-site lowering, builtin/general/
+//! @externTarget call-site lowering, builtin/general/
 //! method/construction calls, and auto-FFI resolution.
 package Jvm.Codegen
 
