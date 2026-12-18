@@ -17,6 +17,11 @@
 //! (the interaction itself is a separate codegen bug, not part of this TLS
 //! surface).
 //!
+//! On `--target native` a config block reads its environment once, at program
+//! start (`lyric_config.c`), so `Env.setVar` in the first test cannot reach it:
+//! `scripts/ci/native-backend-self-tests.sh` exports the variable before the
+//! run instead (#9361).
+//!
 //! Runs on both `--target dotnet` and `--target jvm` (#7578): `config { }`
 //! blocks (and `config from` template materialisation, which desugars to
 //! the same block) emit on both targets (#3228), and `Env.setVar`'s override

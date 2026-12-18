@@ -5649,6 +5649,8 @@ func checkDeclTypeRefs(tbl: in SymbolTable, diag: in List[Diagnostic], items: in
             val _ = resolveType(tbl, emptyCtx, diag, te)
           }
           case None -> {
+            // No expected function type gives a lambda parameter its type (T0231, #9312).
+            reportUnfixedLambdaParams(diag, decl.init)
           }
         }
       }

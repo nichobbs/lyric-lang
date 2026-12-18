@@ -1237,7 +1237,9 @@ pub func lowerRecord(
             }
             match taken {
               case Some(f) -> methods.add(f)
-              case None -> noteNoTirLowering(tir, decl.name, fn.name)
+              case None -> if not (tirEnvs.count > 0 and TirLower.tirMemberElided(tir[0], tirEnvs[0], decl.name, fn.name)) {
+                noteNoTirLowering(tir, decl.name, fn.name)
+              }
             }
           }
           case None -> ()

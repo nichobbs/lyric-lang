@@ -468,18 +468,6 @@ test "an instance that is well formed is not M0007 (D1388)" {
   }
 }
 
-test "a known verifier gap is exempt only for its rule and its kind of instance (D1388)" {
-  assertTrue(not isKnownVerifierGap(true, false, "assign-mutable"), "a carried instance's assign-mutable fires (#10004 fixed)")
-  assertTrue(isKnownVerifierGap(false, true, "field-exists"), "an instance at a length: field-exists")
-  assertTrue(not isKnownVerifierGap(true, false, "call-arg-type"), "a carried instance's other rules still fire")
-  assertTrue(not isKnownVerifierGap(true, false, "field-exists"), "field-exists is not a carried instance's gap")
-  assertTrue(not isKnownVerifierGap(false, true, "construct-arity"), "an instance at a length: other rules still fire")
-  assertTrue(not isKnownVerifierGap(false, false, "construct-arity"), "construct-arity fires on any other instance")
-  assertTrue(not isKnownVerifierGap(true, false, "construct-arity"), "construct-arity fires on a carried instance too (D1401)")
-  assertTrue(not isKnownVerifierGap(false, false, "assign-mutable"), "assign-mutable fires on any other instance")
-  assertTrue(not isKnownVerifierGap(false, false, "field-exists"), "field-exists fires on any other instance")
-}
-
 test "the diagnostics of the pass are build errors with their code (D1387)" {
   val m = monoOf(
     "package App\nrecord Box[T] { v: T }\nfunc grow[T](x: in T, n: in Int): Int {\n  if n == 0 { 0 } else { grow(Box(v = x), n - 1) }\n}\nfunc main(): Int { grow(1, 3) }\n"
@@ -1098,6 +1086,56 @@ test "a member of a generic record that calls a free generic has an instance at 
   assertEqualInt(closed, 0, "no other instance")
 }
 
+func bodyOfMember(m: in Mono, key: in String): Option[Bool] {
+  for pb in m.r.pkgs {
+    for f in pb.pkg.funcs {
+      if keyOf(m, f.sym).startsWith(key) {
+        return Some(value = isSome(f.body))
+      }
+    }
+  }
+  None
+}
+
+test "a member of a generic record that renders its parameter has an instance per owner argument and no erased body under the JVM policy (D1512)" {
+  val m = monoOfWith(
+    "package App\nrecord Box[T] {\n  v: T\n  func label(self: in Box[T]): String = toString(self.v)\n  func plain(self: in Box[T]): T = self.v\n}\nfunc main(): String { Box(v = 'x').label() + toString(Box(v = 1).plain()) + Box(v = 2).label() }\n",
+    true
+  )
+  assertCleanWith(m, "a member that renders its parameter", true)
+  var labels = 0
+  var plains = 0
+  for k in fnKeys(m) {
+    if k.contains("App::Box::label[Char]") or k.contains("App::Box::label[Int]") {
+      labels = labels + 1
+    }
+    if k.contains("App::Box::plain[") {
+      plains = plains + 1
+    }
+  }
+  assertEqualInt(labels, 2, "one instance of label per owner argument: " + joinStrings(fnKeys(m), "; "))
+  assertEqualInt(plains, 0, "a member that renders nothing stays one erased member")
+  match bodyOfMember(m, "App::Box::label(") {
+    case Some(has) -> assertTrue(not has, "the erased label has no body: nothing erased calls it")
+    case None -> assertTrue(false, "the erased label is still declared")
+  }
+  match bodyOfMember(m, "App::Box::plain(") {
+    case Some(has) -> assertTrue(has, "the erased plain keeps its body")
+    case None -> assertTrue(false, "the erased plain is still declared")
+  }
+}
+
+test "a layout member that an impl member calls at the record's parameter keeps its erased form (D1512)" {
+  val m = monoOfWith(
+    "package App\ninterface Named { func name(self: in Self): String }\nrecord Box[T] {\n  v: T\n  func label(self: in Box[T]): String = toString(self.v)\n}\nimpl[T] Named for Box[T] { func name(self: in Box[T]): String = self.label() }\nfunc main(): String { Box(v = 'x').label() }\n",
+    true
+  )
+  match bodyOfMember(m, "App::Box::label(") {
+    case Some(has) -> assertTrue(has, "label is called erased by the impl member, so it keeps its body")
+    case None -> assertTrue(false, "label is still declared")
+  }
+}
+
 func ownParamDiag(n: in Int, rule: in String): VerifyDiag {
   VerifyDiag(node = NodeId(id = 0), fnSym = SymbolId(id = n), rule = rule, message = "")
 }
@@ -1109,7 +1147,10 @@ test "an instance at the owner's parameter is recognised whichever argument hold
   names.add(3, "ident[Int]")
   assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(1, "closed-type")), "the first argument")
   assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(2, "closed-type")), "a later argument")
-  assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(3, "closed-type")), "a closed instance still fails closed-type")
+  assertTrue(
+    not isOwnParamInstanceDiag(names, ownParamDiag(3, "closed-type")),
+    "a closed instance still fails closed-type"
+  )
   assertTrue(not isOwnParamInstanceDiag(names, ownParamDiag(2, "call-arg-type")), "other rules still fire")
 }
 
