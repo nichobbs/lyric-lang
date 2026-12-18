@@ -1508,19 +1508,17 @@ func cmdBuild(argv: in slice[String]): Int {
     } else if arg == "--via-tir" {
       // docs/70 phase 4a (D520): the native backend prints the census of the functions it lowered from
       // TIR after the build; it reads the same switch from LYRIC_NATIVE_VIA_TIR.  The JVM backend lowers every
-      // function from TIR and reports its census on LYRIC_JVM_TIR_REPORT; the .NET backend lowers from TIR where it can.
+      // function from TIR and reports its census on LYRIC_JVM_TIR_REPORT; the .NET backend reports it on LYRIC_MSIL_VIA_TIR.
       sawViaTir = true
       Environment.setVar("LYRIC_NATIVE_VIA_TIR", "1")
       Environment.setVar("LYRIC_JVM_TIR_REPORT", "1")
       Environment.setVar("LYRIC_MSIL_VIA_TIR", "1")
       i += 1
     } else if arg == "--no-via-tir" {
-      // The AST lowering for every function of the .NET backend: the comparison baseline of its typed-IR tests and
-      // the way to bisect a miscompile of the typed-IR lowering.  The native and JVM backends have only the typed-IR
-      // lowering, so the flag does not change a native build and is refused for a JVM one (D1438).
+      // Every backend has only the typed-IR lowering: the flag does not change a native build and is refused for a JVM
+      // one (D1438) and for a .NET one (D1510).
       sawViaTir = true
       sawNoViaTir = true
-      Environment.setVar("LYRIC_MSIL_VIA_TIR", "0")
       i += 1
     } else if arg == "--verify-ir" {
       // docs/70 §6.4: number the nodes and report the TIR census (I0002, I0003) after
@@ -1687,8 +1685,12 @@ func cmdBuild(argv: in slice[String]): Int {
   if sawNoViaTir {
     match target {
       case Emitter.Jvm -> {
+        printErr("build: --no-via-tir does not apply to --target jvm: the JVM backend has only the typed-IR lowering")
+        return 1
+      }
+      case Emitter.Dotnet -> {
         printErr(
-          "build: --no-via-tir does not apply to --target jvm: the JVM backend has only the typed-IR lowering (use --target dotnet for the AST baseline)"
+          "build: --no-via-tir does not apply to --target dotnet: the .NET backend has only the typed-IR lowering (D1510)"
         )
         return 1
       }

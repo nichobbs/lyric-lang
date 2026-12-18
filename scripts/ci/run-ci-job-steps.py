@@ -9,10 +9,10 @@ last finished step.
   run-ci-job-steps.py <job> <on|off> <out-dir> [--only-jvm] [--target msil]
 
 `on` runs the JVM's only lowering (the typed IR, D1125) with LYRIC_JVM_TIR_CENSUS_FILE=<out>/census.tsv (each build
-writes census.tsv.<millis>.<tag>, which jvm-fallback-census.sh reads); `off` is an error for the JVM, which has no AST
+writes census.tsv.<millis>.<tag>, which jvm-fallback-census.sh reads); `off` is an error for both backends, which have no AST
 baseline.  `--only-jvm` keeps the steps whose script mentions jvm.
 `--target msil` is the dotnet analogue (docs/70 phase 4c, D1165): `on` sets LYRIC_MSIL_VIA_TIR=1 and
-LYRIC_MSIL_TIR_CENSUS_FILE=<out>/census.tsv (aggregated by msil-fallback-census.sh), `off` sets LYRIC_MSIL_VIA_TIR=0.
+LYRIC_MSIL_TIR_CENSUS_FILE=<out>/census.tsv (aggregated by msil-fallback-census.sh).
 Steps with a `${{ }}` expression in their `env:` skip that variable.  Needs PyYAML.
 """
 import os
@@ -42,14 +42,13 @@ def main() -> int:
     env = dict(os.environ)
     env.setdefault("BUILD_CONFIG", (doc.get("env") or {}).get("BUILD_CONFIG", "Release"))
     env.setdefault("GITHUB_STEP_SUMMARY", "/dev/null")
+    if mode != "on":
+        sys.exit("the JVM and the .NET backend have only the typed-IR lowering (docs/70, D1438, D1510): there is no `off` baseline")
     if msil:
-        env["LYRIC_MSIL_VIA_TIR"] = "1" if mode == "on" else "0"
-        if mode == "on":
-            env["LYRIC_MSIL_TIR_CENSUS_FILE"] = os.path.abspath(f"{out}/census.tsv")
-    elif mode == "on":
-        env["LYRIC_JVM_TIR_CENSUS_FILE"] = os.path.abspath(f"{out}/census.tsv")
+        env["LYRIC_MSIL_VIA_TIR"] = "1"
+        env["LYRIC_MSIL_TIR_CENSUS_FILE"] = os.path.abspath(f"{out}/census.tsv")
     else:
-        sys.exit("the JVM has only the typed-IR lowering (docs/70 phase 4b, D1438): there is no `off` baseline; use --target msil for the AST baseline")
+        env["LYRIC_JVM_TIR_CENSUS_FILE"] = os.path.abspath(f"{out}/census.tsv")
     failed = 0
     for i, step in enumerate(steps):
         mark = f"{out}/done.{i:03d}"

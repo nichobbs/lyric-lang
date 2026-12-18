@@ -503,29 +503,15 @@ pub record TirFnName {
   isInstance: Bool
 }
 
-/// Whether the MSIL TIR lowering is on, which it is unless `LYRIC_MSIL_VIA_TIR=0` (`lyric build --target dotnet --no-via-tir`, the
-/// AST baseline) says otherwise (D1167).
-pub func viaTirRequested(): Bool {
-  Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") != "0"
-}
-
 /// Whether the build reports its census: `lyric build --target dotnet --via-tir` (`LYRIC_MSIL_VIA_TIR=1`), the per-function lines
-/// (`LYRIC_MSIL_VIA_TIR_VERBOSE=1`) or a census file (`LYRIC_MSIL_TIR_CENSUS_FILE`) ask for it.  A default build prints none, so its
-/// stderr is the AST path's.
+/// (`LYRIC_MSIL_VIA_TIR_VERBOSE=1`) or a census file (`LYRIC_MSIL_TIR_CENSUS_FILE`) ask for it.  A default build prints none.
 pub func censusRequested(): Bool {
   Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR", "") == "1" or
     Environment.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1" or
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317, D1404; the analogue of native's D909 and D1073): a function that has a TIR body and that the
-/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  It is on for every package;
-/// `LYRIC_MSIL_TIR_STRICT=0` turns it off (the AST baseline `lyric build --no-via-tir` uses, and a debugging aid).
-pub func strictFor(pkg: in String): Bool {
-  Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") != "0"
-}
-
-/// The fallbacks of the census that strict mode refuses: every one (D1489: no reason is tolerated).
+/// The fallbacks of the census, each the error `I0004` (D1207, D1489, D1510): the typed IR is the only body lowering, so no reason is tolerated.
 pub func strictFailures(c: in TirCensus): List[String] {
   val refused: List[String] = newList()
   for f in c.fallbacks {

@@ -45,12 +45,12 @@ for m in "${manifests[@]}"; do
     grep -E '^msil via-TIR: |^  fallback: ' "$log"
   else
     grep -E '^msil via-TIR: |^  fallback: ' "$log"
-    if LYRIC_MSIL_VIA_TIR=0 "$lyric_bin" build --manifest "$m" --target dotnet > /dev/null 2>&1; then
-      tail -20 "$log"
-      echo "::error::$m builds with --no-via-tir and fails with the TIR lowering on"
-      regressions=$((regressions + 1))
+    if grep -qE 'F0054|F0055' "$log"; then
+      echo "skipped: $m does not target dotnet"
     else
-      echo "skipped: $m does not build for dotnet"
+      tail -20 "$log"
+      echo "::error::$m does not build with the typed-IR lowering"
+      regressions=$((regressions + 1))
     fi
   fi
 done

@@ -1101,27 +1101,25 @@ lyric build --target native --via-tir <file.l>  # the native backend lowers ever
                                        # the build (N0007) with its reason. --via-tir
                                        # (LYRIC_NATIVE_VIA_TIR=1) also prints how many functions were
                                        # lowered, per package and for the bundled standard library;
-                                       # --no-via-tir is accepted and ignored for native (and refused for jvm);
+                                       # --no-via-tir is accepted and ignored for native (and refused for jvm and dotnet);
                                        # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions
 lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers every function from the typed IR
                                        # (docs/70 phase 4b, D1125): it is the only lowering, so a function it
                                        # does not lower fails the build (J0010) with its reason. --via-tir
                                        # (LYRIC_JVM_TIR_REPORT=1) also prints how many functions were
-                                       # lowered, per package. --no-via-tir is an error with --target jvm
-                                       # (the AST baseline is for --target dotnet).
+                                       # lowered, per package. --no-via-tir is an error with --target jvm.
                                        # LYRIC_JVM_TIR_CENSUS_FILE=<path> writes that report to
                                        # <path>.<millis>-<nanos>.<tag> instead of stderr (with the per-function
                                        # trace), and scripts/ci/jvm-fallback-census.sh <path> aggregates
                                        # the files of every build a job ran (D1122);
                                        # LYRIC_JVM_VIA_TIR_SKIP=<name|pkg.name|pkg.>,... makes the lowering
                                        # refuse the named functions, a test hook for J0010
-lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the functions the typed IR covers
-                                       # (docs/70 phase 4c): scalars, strings, records, unions (including the
-                                       # generic Option and Result and `?`), lists, impl members and more, each
-                                       # other function staying on the AST path. Since D1167 this is the
-                                       # default, and --via-tir (LYRIC_MSIL_VIA_TIR=1) only adds the report:
-                                       # how many functions were lowered that way, with each fallback and its
-                                       # reason. --no-via-tir (LYRIC_MSIL_VIA_TIR=0) is the AST baseline.
+lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every function from the typed IR
+                                       # (docs/70 phase 4c, D1510): it is the only body lowering, so a
+                                       # function it does not lower fails the build (I0004) with its reason.
+                                       # --via-tir (LYRIC_MSIL_VIA_TIR=1) only adds the report: how many
+                                       # functions were lowered, with each fallback and its reason.
+                                       # --no-via-tir is an error with --target dotnet.
                                        # LYRIC_MSIL_TIR_CENSUS_FILE=<path> writes that report (with the
                                        # per-function lines) to <path>.<millis>-<nanos>.<tag> instead of
                                        # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
@@ -1490,9 +1488,9 @@ lyric repl --verbose                   # REPL with diagnostic output on each eva
 # Tooling
 lyric --sdk-info                       # print SDK root, stdlib DLL path, and version information
 lyric public-api-diff <old.dll> <new.dll>  # diff pub surfaces, per package for multi-package DLLs; exits 0 (compatible) or 2 (breaking)
-lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers the functions the typed IR covers from
+lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every function from
                                        # it and prints `msil via-TIR: N of M functions lowered from TIR` with each
-                                       # fallback's reason; --no-via-tir (LYRIC_MSIL_VIA_TIR=0) is the AST baseline
+                                       # fallback's reason; a fallback fails the build (I0004)
 ```
 
 ### CLI environment variables

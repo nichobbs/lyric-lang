@@ -14,7 +14,7 @@
 #     call builds and prints 3;
 #   - on the JVM the carried body builds and runs (the representation is read
 #     through accessors there, #8187): both readers print 3.
-# `LYRIC_MSIL_TIR_STRICT=1` runs all of it with no AST fallback (D1492).
+# Every build has no AST fallback (D1492, D1510).
 #
 #   bash scripts/ci/generic-opaque-restored-e2e.sh
 # LYRIC_BIN overrides the binary (default: the AOT build for BUILD_CONFIG).
