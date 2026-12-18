@@ -17,7 +17,7 @@ D795 declined permessage-deflate because it assumed RFC 7692 needs a streaming r
 
 `lyric-ws` has no WebSocket client, so nothing negotiates the extension from that side: only the server supports it (the README says so).
 
-## Not done
+## Not done (follow-up: #10191)
 
 Context takeover and the window-size parameters: they would need a streaming compressor and a window kept per connection, and the memory and CPU for it per idle connection, which this server's connection counts (1000 to 10 000) argue against. The cost is a weaker ratio on streams of small similar messages. The Autobahn compression cases (sections 12 and 13) wait for the nightly of D795.
 
