@@ -1188,8 +1188,9 @@ func compileToMsilWithVersionPass(
     liftLambdasMsil(if strictNoAstMono { fnRefFile } else { hoistLambdaDefaults(fnRefFile) })
   )
   // A strict program builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
+  // The members the file drops are dropped before the lambdas are lifted, so the `__lambda_<n>` numbers the lowering counts are the lift's.
   val liftedFile = if strictNoAstMono {
-    pipeDropRangeHelpers(pipeDropErasedOwnMembers(liftedWithErased))
+    pipeDropRangeHelpers(pipeCBindingsToFuncs(liftLambdasMsil(pipeDropErasedOwnMembers(fnRefFile))))
   } else {
     liftedWithErased
   }
@@ -2159,7 +2160,7 @@ func compileProjectToMsilPass(
     )
     // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
     val lifted = if strictPkgNoAstMono {
-      pipeDropRangeHelpers(pipeDropErasedOwnMembers(liftedWithErased))
+      pipeDropRangeHelpers(pipeCBindingsToFuncs(liftLambdasMsil(pipeDropErasedOwnMembers(fnRefPkgFile))))
     } else {
       liftedWithErased
     }

@@ -183,6 +183,8 @@ check_fixture tochar "7 of 7" 'A\nB\nC\nD\n55295\nE\n233\nexit 134\n'
 check_fixture impl_bare_call "7 of 7" 'abab\n54\n101\nexit 0\n'
 # `UInt` and `ULong`: literals past the sign bit, the unsigned orderings and division, the checked `+`, `-` and `*`; the last call carries (docs/70 phase 4c part 10).
 check_fixture unsigned "9 of 9" 'true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3000000000\n18000000000000000000\na=3000000000\nexit 134\n'
+# Lambdas of the members a strict build drops (own type parameters of a generic record's members, D1485) are not counted: the lambdas of the next item keep the lift's numbers (#8284, D1489).
+check_fixture lambda_after_erased_member "3 of 3" '5\n42\nexit 0\n'
 # A host `Int16`, `UInt16`, `SByte` or `UInt32` result is `Int` or `Long`: an unannotated module-level `val` and local initialised from one (the F0047 case, D1489).
 check_fixture host_short_val "6 of 6" '-1\n40001\n3000000001\n-6\n14\nexit 0\n'
 # Instances of a generic async generator: the generator class and its MoveNext are synthesised from the instance's typed declaration, with no AST copy (D1452, D1489).
