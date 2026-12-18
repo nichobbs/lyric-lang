@@ -11,7 +11,8 @@
 //!
 //! Native only: the dotnet and JVM kernels delegate to their platform clients,
 //! whose behaviour differs on some of these points (the progress note of D803
-//! lists them). The peer is the real `Std.HttpServer` over TLS with ALPN.
+//! lists them; `http_client_send_h2_tests.l` covers `send` and cancellation on
+//! those two). The peer is the real `Std.HttpServer` over TLS with ALPN.
 //! Falling back to HTTP/1.1 when the server selects no protocol, and h2
 //! against an independent implementation, are
 //! `http_client_h2_interop_tests.l`.
@@ -246,6 +247,21 @@ test "an https GET is served over h2 by default" {
   val body = bodyOf(resp)
   assertTrue(body.contains("m=GET;path=/hello;q=x=1"), "the handler saw the request: " + body)
   assertTrue(isSome(resp.header("Content-Type")), "a response header is readable, whatever its case on the wire")
+  joinJob(server)
+  stopListener(l)
+}
+
+test "a HEAD response over h2 has the entity's Content-Length and no body" {
+  val l = startTlsServer()
+  val server = serve(l, 1, { c -> respondText(c, 200, "0123456789") })
+  val resp = match await h2Client().send(request(HEAD, urlFor(l, "/head"))) {
+    case Ok(r) -> r
+    case Err(e) -> panic("send failed: " + HttpError.message(e))
+  }
+  assertVersion(resp, true, "HEAD")
+  assertEqualInt(resp.statusCode(), 200, "status")
+  assertEqual(match resp.header("Content-Length") { case Some(v) -> v; case None -> "" }, "10", "the entity's length")
+  assertEqual(bodyOf(resp), "", "no body")
   joinJob(server)
   stopListener(l)
 }

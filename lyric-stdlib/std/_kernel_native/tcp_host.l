@@ -735,10 +735,15 @@ func buildServerCtx(cfg: in Tls.TlsServerConfig): Result[Long, TcpError] {
 /// before returning so a rejected peer never leaks a connection.
 @experimental
 pub func hostAcceptTls(l: in Listener, cfg: in Tls.TlsServerConfig): Result[Conn, TcpError] {
-  // No `validateServerConfig` call here: `hostUpgradeServerTls` below
-  // validates `cfg` itself, and it is the only other caller of
-  // `validateServerConfig`, so validating here too would just run the same
-  // check twice on every accept.
+  // A mutual-TLS misconfiguration (`requireClientCert` with no `clientCa`,
+  // #6042) is refused before any accept, as on dotnet and the JVM: waiting for
+  // a peer first would block the caller indefinitely on a configuration that
+  // can never serve one. `hostUpgradeServerTls` validates again, which is
+  // cheap against an accept.
+  match validateServerConfig(cfg) {
+    case Some(e) -> return Err(error = e)
+    case None -> ()
+  }
   match hostAccept(l) {
     case Err(e) -> Err(error = e)
     case Ok(plain) -> hostUpgradeServerTls(plain, cfg)

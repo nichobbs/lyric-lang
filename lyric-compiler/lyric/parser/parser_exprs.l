@@ -1737,7 +1737,18 @@ func parseMatchArmBody(st: inout ParseState): ExprOrBlock {
     stmts.add(stmt)
     EOBBlock(block = Block(statements = stmts, span = stmt.span))
   } else {
-    EOBExpr(expr = parseDelimitedExpr(st))
+    val startSpan = peekSpan(st)
+    val e = parseDelimitedExpr(st)
+    if isAssignPunct(peekToken(st)) {
+      // `case p -> x = v`: an assignment is a statement, not an expression,
+      // so the arm body is the one-statement block (#9390).
+      val stmt = finishExprStatement(st, e, startSpan)
+      val stmts: List[Statement] = newList()
+      stmts.add(stmt)
+      EOBBlock(block = Block(statements = stmts, span = stmt.span))
+    } else {
+      EOBExpr(expr = e)
+    }
   }
 }
 
@@ -2715,6 +2726,15 @@ func parseStatementLeadExpr(st: inout ParseState): Expr {
 
 func parseExprStatement(st: inout ParseState, startSpan: in Span): Statement {
   val e = parseStatementLeadExpr(st)
+  finishExprStatement(st, e, startSpan)
+}
+
+func isAssignPunct(tok: Token): Bool {
+  isPunct(tok, Eq) or isPunct(tok, PlusEq) or isPunct(tok, MinusEq) or isPunct(tok, StarEq) or isPunct(tok, SlashEq) or
+    isPunct(tok, PercentEq)
+}
+
+func finishExprStatement(st: inout ParseState, e: Expr, startSpan: in Span): Statement {
   // Distinguish: assignment, stub-builder rule (`->`), or plain expression.
   if isPunct(peekToken(st), Eq) or isPunct(peekToken(st), PlusEq) or isPunct(peekToken(st), MinusEq) or isPunct(peekToken(st), StarEq) or isPunct(peekToken(st), SlashEq) or isPunct(peekToken(st), PercentEq) {
     var assignOp = AssEq
