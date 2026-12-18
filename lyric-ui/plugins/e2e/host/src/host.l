@@ -260,8 +260,8 @@ func retry(inst: in Instance, instance: in String): Unit {
 }
 
 func main(): Int {
-  // `args()` follows the host's convention on argv0, so the directory is
-  // the last argument.
+  // `args()` holds the program's arguments only (D1500); the directory is the
+  // last one.
   val argv = args()
   if argv.length == 0 {
     println("usage: UiPluginE2e.Host <plugins-directory>")

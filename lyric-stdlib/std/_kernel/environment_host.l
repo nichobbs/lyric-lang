@@ -25,8 +25,12 @@ pub func hostGetEnvironmentVariable(key: in String): String? {
   NetEnvironment.GetEnvironmentVariable(key)
 }
 
+// The program's own arguments.  `GetCommandLineArgs()` starts with the host's
+// path to the program (the assembly under `dotnet exec`, the executable under
+// an apphost), which no other target reports (#9378).
 pub func hostGetCommandLineArgs(): slice[String] {
-  NetEnvironment.GetCommandLineArgs()
+  val all: slice[String] = NetEnvironment.GetCommandLineArgs()
+  all.slice(1, all.length)
 }
 
 // Base directory of the host process — `System.AppContext.BaseDirectory`

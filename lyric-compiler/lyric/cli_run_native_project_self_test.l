@@ -237,8 +237,7 @@ test "runProjectOnce: --target native project run forwards user args to the bina
   userArgs.add("one")
   userArgs.add("two")
   val rc = Cli.runProjectOnce(mfPath, userArgs, Emitter.Native)
-  // `Environment.args()` includes argv[0] (the program path), matching the
-  // managed `GetCommandLineArgs` convention (lyric_rt.h's `lyric_args_get`
-  // doc comment) — 2 forwarded user args plus argv[0] is 3.
-  assertEqualInt(rc, 3, "runProjectOnce: native project run forwards user args through to Environment.args()")
+  // `Environment.args()` is the program's own arguments only (D1500): the
+  // 2 forwarded user args.
+  assertEqualInt(rc, 2, "runProjectOnce: native project run forwards user args through to Environment.args()")
 }
