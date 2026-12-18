@@ -1,0 +1,7 @@
+[package]
+name = "reject-leading-binary-operator-line"
+version = "0.1.0"
+[project]
+name = "RejectLeadingBinaryOperatorLine"
+[project.packages]
+"App" = "app"
