@@ -223,7 +223,7 @@ protected type Counter {
 func main(): Int {
   Console.println("h\u{e9}llo \u{2603} \u{65e5}\u{672c}")
   val args = Environment.args()
-  if args.length != 3 or args[1] != "\u{3bb}-\u{2713}" or args[2] != "two words" {
+  if args.length != 2 or args[0] != "\u{3bb}-\u{2713}" or args[1] != "two words" {
     Console.println("args: " + toString(args.length))
     return 1
   }
@@ -305,12 +305,12 @@ import Std.Process
 import Std.Time as Time
 
 func childMain(args: in slice[String]): Int {
-  val mode = args[2]
+  val mode = args[1]
   if mode == "echo" {
     var line = ""
-    var i = 3
+    var i = 2
     while i < args.length {
-      if i > 3 {
+      if i > 2 {
         line = line + "|"
       }
       line = line + args[i]
@@ -358,7 +358,7 @@ func listOf(items: in slice[String]): List[String] {
 
 func main(): Int {
   val args = Environment.args()
-  if args.length > 2 and args[1] == "--child" {
+  if args.length > 1 and args[0] == "--child" {
     return childMain(args)
   }
   val exe = Environment.appBaseDirectory() + "\\procs.exe"

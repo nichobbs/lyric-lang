@@ -36,6 +36,7 @@ output_assembly = "Lyric.Grpc.Interop.dll"
 [project.packages]
 "Grpc.Interop.Net" = "src/_kernel/net/grpc_kernel.l"
 "Grpc.Interop.Jvm" = "src/_kernel/jvm/grpc_kernel.l"
+"Grpc.Interop.TlsFixtures" = "src/fixtures/tls_fixtures.l"
 
 [project.tests]
 "Grpc.ClientDotnetTests" = "tests/client_dotnet_tests.l"
@@ -43,7 +44,9 @@ output_assembly = "Lyric.Grpc.Interop.dll"
 "Grpc.ServerInteropDotnetTests" = "tests/server_interop_dotnet_tests.l"
 "Grpc.ServerInteropJvmTests" = "tests/server_interop_jvm_tests.l"
 "Grpc.StreamingInteropDotnetTests" = "tests/streaming_interop_dotnet_tests.l"
+"Grpc.TlsInteropDotnetTests" = "tests/tls_interop_dotnet_tests.l"
 "Grpc.StreamingInteropJvmTests" = "tests/streaming_interop_jvm_tests.l"
+"Grpc.TlsInteropJvmTests" = "tests/tls_interop_jvm_tests.l"
 
 [dependencies]
 "Lyric.Grpc" = { path = ".." }

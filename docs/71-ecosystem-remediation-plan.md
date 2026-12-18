@@ -131,22 +131,20 @@ What changed since the audit, by library:
    relevance, typo tolerance or mapping rules (`lyric-conformance/README.md`).
 2. **Registry flow for the conformance suites** (docs/39), so
    `lyric-ecosystem` stops resolving `lyric-lang` through a pinned commit.
-3. **Q-ECO-002** (section 5): the compatibility policy between an interface
-   package and an external backend.
 
-None of these is a code task in this repository: the first needs infrastructure
-(an Elasticsearch and a Meilisearch server in CI) and the other two need the
-registry and a decision.
+Neither is a code task in this repository: the first needs infrastructure (an
+Elasticsearch and a Meilisearch server in CI) and the second needs the registry.
+Q-ECO-002 is resolved (section 5).
 
 ## 5. Open questions
 
 - **Q-ECO-001.** Resolved in D561: one `lyric-ecosystem` monorepo with
   independently versioned packages, split later if a backend's release cadence
   demands it.
-- **Q-ECO-002.** Open. Compatibility policy between a library's interface
-  version and an external backend. The working arrangement is a SemVer range
-  on the interface package plus the conformance suite version pinned in the
-  backend's CI; it is not yet decided or enforced by `lyric publish`.
+- **Q-ECO-002.** Resolved in D1514: a backend declares `[package] backend_of`
+  and a bounded range (`"[1.2.0,2.0.0)"`) on each interface package, and
+  `lyric publish` refuses a backend without one (`F0059`). The conformance
+  suite version a backend's CI runs stays a CI convention in `lyric-ecosystem`.
 - **Q-ECO-003.** Resolved 2026-11-10: search's JVM state is "passes CI". The
   README's "no kernel" text predated docs/59 wave 4 (H5 fixed); `Std.Http`'s
   JVM kernel is real and `search_live_tests.l` passes on `--target jvm` for

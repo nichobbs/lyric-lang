@@ -43,6 +43,12 @@ record RunOutcome {
 }
 
 func compileAndRunNative(source: in String): RunOutcome {
+  compileAndRunNativeWithExeName(source, false)
+}
+
+// With `passExeName`, the program is run with its own file name as its one argument
+// (`args()` holds the program's arguments only, D1500).
+func compileAndRunNativeWithExeName(source: in String, passExeName: in Bool): RunOutcome {
   val stdlib = findStdlibSourcesNative()
   if stdlib.count == 0 {
     panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
@@ -55,8 +61,11 @@ func compileAndRunNative(source: in String): RunOutcome {
   if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
     panic("native compilation failed for a stdlib self-test program")
   }
-  val noArgs: List[String] = newList()
-  match Process.runCapture(stem, noArgs, 60000) {
+  val runArgs: List[String] = newList()
+  if passExeName {
+    runArgs.add(Path.basename(stem))
+  }
+  match Process.runCapture(stem, runArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -450,7 +459,7 @@ test "Std.Environment appBaseDirectory: the returned directory actually contains
     "  }\n" +
     "  42\n" +
     "}\n"
-  val r = compileAndRunNative(src)
+  val r = compileAndRunNativeWithExeName(src, true)
   assertEqualInt(r.exitCode, 42, "appBaseDirectory directory actually contains the running binary")
 }
 
@@ -1344,7 +1353,7 @@ test "slice[T] via the list repr: bytes round-trip, listFiles, args (ASan)" {
     "  }\n" +
     "  42\n" +
     "}\n"
-  val r = compileAndRunNative(src)
+  val r = compileAndRunNativeWithExeName(src, true)
   assertEqualInt(r.exitCode, 42, "slice seams: bytes + enumeration + args")
 }
 

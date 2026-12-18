@@ -5144,20 +5144,32 @@ func isHostClassElem(e: in ExternIterElem): Bool {
 // (the boundary's dynamic type, which the backends convert to whatever the Lyric
 // side declares, `e.Current` read as a `String`), the host string (it may be
 // null, and an `extern type` alias of it is Lyric's `String`), and the
-// primitives Lyric has no type for (`Int16`, `UInt32`, `Single`, ...), which
-// the backends widen by sign.
+// primitives Lyric has no type for (`UInt64`, `Single`, ...), which the
+// backends widen by sign.
 func isHostObjectElem(e: in ExternIterElem): Bool {
   match e {
     case EIEHost(h, _) -> h == "System.Object" or h == "java.lang.Object" or isHostStringTypeName(h) or
-      h == "System.SByte" or
-      h == "System.Int16" or
-      h == "System.UInt16" or
-      h == "System.UInt32" or
       h == "System.UInt64" or
       h == "System.Single" or
       h == "System.IntPtr" or
       h == "System.UIntPtr"
     case _ -> false
+  }
+}
+
+// The Lyric type a host `SByte`, `Int16`, `UInt16` (`Int`) or `UInt32` (`Long`) result widens to.
+func widenedHostIntElem(e: in ExternIterElem): Option[Type] {
+  match e {
+    case EIEHost(h, _) -> {
+      if h == "System.SByte" or h == "System.Int16" or h == "System.UInt16" {
+        Some(value = TyPrim(pt = PtInt))
+      } else if h == "System.UInt32" {
+        Some(value = TyPrim(pt = PtLong))
+      } else {
+        None
+      }
+    }
+    case _ -> None
   }
 }
 
@@ -5190,6 +5202,12 @@ func externMemberResult(
     case None -> tyErrorHost()
     case Some(EMTVoid) -> TyPrim(pt = PtUnit)
     case Some(EMTType(elem)) -> {
+      // A CLR integer Lyric has no type for is the nearest Lyric type it widens to (docs/01, the extern members of a host type): `SByte`, `Int16` and `UInt16` are
+      // `Int`, `UInt32` is `Long`.  The backends widen the host's result where it is read.
+      match widenedHostIntElem(elem) {
+        case Some(t) -> return t
+        case None -> ()
+      }
       if isHostObjectElem(elem) or isHostClassElem(elem) {
         return tyErrorHost()
       }

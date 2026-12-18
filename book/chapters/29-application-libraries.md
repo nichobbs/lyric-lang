@@ -379,6 +379,8 @@ func main(): Unit {
 
 ## Backends in lyric-ecosystem
 
+A backend package declares the interface packages it implements with `[package] backend_of = ["Lyric.Cache"]` and a bounded version range on each, such as `"Lyric.Cache" = "[1.2.0,2.0.0)"`; `lyric publish` refuses a backend that leaves the range bare, floating, exact or open-ended (`F0059`, D1514). The range is the backend's compatibility statement: the interface follows SemVer, so the upper bound is its next incompatible release.
+
 The libraries above define interfaces (`StorageBucket`, `JobScheduler`,
 `CacheStore`, `SessionStore`, `MessageQueue`) and ship one in-tree reference
 backend each (`FlagStore` likewise). Backends that talk to an external
@@ -545,7 +547,7 @@ This matrix summarises which backends are real on which target; each library's R
 | lyric-i18n | stable | stable | stable (suite in CI) | D-progress-628 |
 | lyric-feature-flags | stable | stable | stable | D-progress-627 |
 | lyric-jobs | experimental | `InProcessJobScheduler` real; Quartz.NET in `Lyric.Jobs.QuartzNet`, Hangfire in `Lyric.Jobs.Hangfire` | `InProcessJobScheduler` real, suite in CI; Quartz in `Lyric.Jobs.Quartz` | D-progress-633, D552; the scheduler also works on native (D604) |
-| lyric-ws | stable | stable | stable for `Ws.startServer` (the same pure-Lyric RFC 6455 server over `Std.TcpHost` as dotnet, with fragmented messages and keepalive pings; the loopback suite runs in CI); on every target `send`/`broadcast` queue per connection so one slow consumer cannot stall the rest, with write, idle and handshake timeouts and a connection cap in `WsServerOptions`, and `Ws.startServerTls` serves wss (docs/73 S8: no `permessage-deflate`, Autobahn not yet in CI); a `Web.addWebSocket` endpoint is served over `Std.HttpServer.takeConnection` on every target, the JVM included, since docs/73 S6 (D791), and `lyric-ws` has no Maven dependency since docs/73 S7b (D796) | D-progress-634, D787, D792 to D796 |
+| lyric-ws | stable | stable | stable for `Ws.startServer` (the same pure-Lyric RFC 6455 server over `Std.TcpHost` as dotnet, with fragmented messages and keepalive pings; the loopback suite runs in CI); on every target `send`/`broadcast` queue per connection so one slow consumer cannot stall the rest (written by one persistent writer task per connection on the JVM and native, a pooled task per burst on dotnet, D1505), with write, idle and handshake timeouts and a connection cap in `WsServerOptions`, and `Ws.startServerTls` serves wss (docs/73 S8: no `permessage-deflate`, Autobahn not yet in CI); a `Web.addWebSocket` endpoint is served over `Std.HttpServer.takeConnection` on every target, the JVM included, since docs/73 S6 (D791), and `lyric-ws` has no Maven dependency since docs/73 S7b (D796) | D-progress-634, D787, D792 to D796 |
 | lyric-session | stable | stable | stable (`InProcessSessionStore` real, suite in CI); the Redis backend is `Lyric.Session.Redis` in `lyric-ecosystem`; `targets = ["dotnet", "jvm", "native"]` | D-progress-631, D614 |
 | lyric-auth | stable | stable | stable (JWT/API-key verification and `Auth.Aspects.ValidateKey` real, suite in CI) | D-progress-630 |
 | lyric-resilience | experimental | stable | stable (`Resilience.Kernel.Jvm`) | D-progress-225 |

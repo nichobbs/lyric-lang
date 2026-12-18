@@ -16,9 +16,9 @@
 //! Concurrency mirrors `Std.HttpServer`'s dotnet assembly (`_kernel/
 //! http_server.l`, #5884): a background `Task` runs the accept loop, and
 //! each accepted connection gets its own `Task` running a blocking
-//! handshake + frame-read loop, plus (when ping keepalive is enabled) a
-//! third `Task` sending periodic Ping frames (on the JVM each is a virtual
-//! thread, on native a detached pthread). Lyric `spawn`/`scope` is
+//! handshake + frame-read loop, plus a writer task and a maintenance task
+//! (keepalive Pings, idle and write timeouts), all for the connection's whole
+//! life (on the JVM each is a virtual thread, on native a detached pthread). Lyric `spawn`/`scope` is
 //! degenerate-synchronous on `--target dotnet` (D119/D120), so the real
 //! OS-thread concurrency comes from `System.Threading.Tasks.Task.Run`, not
 //! Lyric's own concurrency keywords — the same reasoning `_kernel/
@@ -37,8 +37,10 @@
 //!
 //! Outbound path (docs/73 S8, D792). Every frame an application, the
 //! keepalive or the close handshake sends is appended to the connection's
-//! own bounded queue (`ConnState`) and written by at most one drain task at a
-//! time, so `send` and `broadcast` return as soon as the frame is queued and a
+//! own bounded queue (`ConnState`) and written by one writer task at a time (on
+//! the JVM and native a task for the connection's life, parked on a semaphore
+//! between bursts; on dotnet a threadpool task per burst, D1505), so
+//! `send` and `broadcast` return as soon as the frame is queued and a
 //! peer that stops reading stalls only itself: once its backlog passes
 //! `ServerLimits.maxOutboundBytes`, or one write makes no progress for
 //! `writeTimeoutMs`, the connection is aborted (`onError`, `onClose` with
@@ -133,8 +135,14 @@ ref record RegistryMeta {
 /// `lock` guards every mutable field and is never held across a socket
 /// operation. The outbound `queue` (frames from `queueHead` on; `queuedBytes`
 /// counts the frames still queued plus the one being written) is drained by
-/// one task at a time (`draining`); `writeStartNs` is when the write in flight
-/// began (`0` when none), for the write timeout. `released` is set, under the
+/// one writer at a time: where `persistentWriter()` holds, the connection's
+/// `writerLoop` task, which parks on `wake` between bursts, otherwise a
+/// `drainQueue` task `enqueueFrame` starts per burst. `draining` is true while
+/// a frame is queued or being written, and a writer is woken (or started) only
+/// on the empty-to-non-empty transition. `writerStop` and `writerDone` end a
+/// persistent writer at teardown.
+/// `writeStartNs` is when the write in flight began (`0` when none), for the
+/// write timeout. `released` is set, under the
 /// lock, before the socket is closed, so no thread shuts down or writes to a
 /// descriptor the owner has already released. `abortCode`/`abortReason` are the
 /// close code and reason reported to `onClose` when the connection ends with no
@@ -152,6 +160,9 @@ ref record ConnState {
   var queueHead: Int = 0
   var queuedBytes: Int = 0
   var draining: Bool = false
+  wake: Hsh.Semaphore = Hsh.newSem(0)
+  writerDone: Hsh.Semaphore = Hsh.newSem(0)
+  var writerStop: Bool = false
   var writeStartNs: Long = 0i64
   var lastRxNs: Long = 0i64
   var closingAtNs: Long = 0i64
@@ -432,9 +443,10 @@ pub func createRegistry(maxMessageSizeBytes: in Int, pingIntervalMs: in Int): Re
 }
 
 // ─── Per-connection write path (data, ping, close) ────────────────────────────
-// Every outbound frame goes through `enqueueFrame`; `drainQueue` is the only
-// code that writes to the socket after the upgrade, one frame at a time, so
-// frames never interleave and a stalled peer blocks only its own drain task.
+// Every outbound frame goes through `enqueueFrame`; one writer task at a time
+// (`writerLoop`, or `drainQueue` per burst) is the only code that writes to the
+// socket after the upgrade, one frame at a time, so frames never interleave and
+// a stalled peer blocks only its own writer.
 func nanosToMs(ns: in Long): Long {
   ns / 1000000i64
 }
@@ -465,8 +477,7 @@ func abortConnection(state: in ConnState, conn: in Conn, code: in Int, reason: i
   }
 }
 
-// Writes the queue out, one frame at a time, until it is empty. Started by
-// `enqueueFrame` (`draining` already set) and run on its own task.
+// Writes the queue out, one frame at a time, until it is empty.
 func drainQueue(state: in ConnState, conn: in Conn): Unit {
   var running = true
   while running {
@@ -505,6 +516,24 @@ func drainQueue(state: in ConnState, conn: in Conn): Unit {
   }
 }
 
+// The connection's writer where `persistentWriter()` holds, one task for its
+// whole life: it parks on `wake` until `enqueueFrame` posts it, drains the
+// queue, and parks again, so a burst of sends costs a semaphore post, not a
+// task (a detached pthread per burst on native). `finishConnection` ends it with `writerStop` and one more post, and
+// waits for `writerDone`: the writer is the last user of the state it shares
+// with the owner, which releases the lock and the socket afterwards.
+func writerLoop(state: in ConnState, conn: in Conn): Unit {
+  var alive = true
+  while alive {
+    Hsh.semWait(state.wake)
+    drainQueue(state, conn)
+    lockEnter(state.lock)
+    alive = not state.writerStop
+    lockExit(state.lock)
+  }
+  Hsh.semPost(state.writerDone)
+}
+
 // Queue one encoded frame. `control` frames (ping, pong, close) are exempt
 // from the backlog bound. Returns once queued, never after the socket write.
 func enqueueFrame(state: in ConnState, conn: in Conn, frame: in slice[Byte], control: in Bool): Result[Unit, String] {
@@ -536,7 +565,11 @@ func enqueueFrame(state: in ConnState, conn: in Conn, frame: in slice[Byte], con
     return Err(error = failure)
   }
   if start {
-    runBackground({ -> drainQueue(state, conn) })
+    if persistentWriter() {
+      Hsh.semPost(state.wake)
+    } else {
+      runBackground({ -> drainQueue(state, conn) })
+    }
   }
   Ok(value = ())
 }
@@ -790,6 +823,15 @@ func finishConnection(
   var removed: ConnState = default()
   val _ = cdTryRemove(connMap, connKey(handle, connId), removed)
   waitDrained(state, conn, closeHandshakeTimeoutMs)
+  if persistentWriter() {
+    lockEnter(state.lock)
+    state.writerStop = true
+    lockExit(state.lock)
+    Hsh.semPost(state.wake)
+    Hsh.semWait(state.writerDone)
+  }
+  Hsh.releaseSem(state.wake)
+  Hsh.releaseSem(state.writerDone)
   var reportCode = code
   var reportReason = reason
   lockEnter(state.lock)
@@ -1012,6 +1054,9 @@ func serveUpgraded(handle: in Int, conn: in Conn, request: in HandshakeRequest, 
     case Err(_) -> hostClose(conn)
     case Ok(state) -> {
       val remoteAddress = hostRemoteAddress(conn)
+      if persistentWriter() {
+        runBackground({ -> writerLoop(state, conn) })
+      }
       invokeOnOpen(handle, connId, request.path, request.query, remoteAddress, request.headers)
       val limits = meta.limits
       val pingIntervalMs = meta.pingIntervalMs

@@ -154,6 +154,7 @@ declare -A WEIGHT=(
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
   [scripts/ci/diag-origin-collision-e2e.sh]=8
+  [scripts/ci/program-args-e2e.sh]=12
   [scripts/ci/facade-pattern-e2e.sh]=8
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
@@ -411,6 +412,7 @@ e2e_entries=(
   scripts/ci/derive-json-cross-package-jvm-e2e.sh
   scripts/ci/byte-println-e2e.sh
   scripts/ci/diag-origin-collision-e2e.sh
+  scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
   scripts/ci/msil-via-tir-e2e.sh
   scripts/ci/msil-via-tir-census.sh
@@ -550,6 +552,13 @@ if run_here "scripts/ci/diag-origin-collision-e2e.sh"; then
   echo "=== scripts/ci/diag-origin-collision-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/diag-origin-collision-e2e.sh dotnet jvm
   ran="$ran diag-origin-collision-e2e"
+fi
+# #9378: `Std.Environment.args()` is the program's own arguments on dotnet and the JVM, through `lyric run` and the
+# built artifact (native runs it from native-backend-self-tests.sh).
+if run_here "scripts/ci/program-args-e2e.sh"; then
+  echo "=== scripts/ci/program-args-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/program-args-e2e.sh
+  ran="$ran program-args-e2e"
 fi
 # #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
 if run_here "scripts/ci/facade-pattern-e2e.sh"; then
