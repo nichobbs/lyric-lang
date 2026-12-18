@@ -64,5 +64,19 @@ if ! grep -q "prove: warning: package 'P' lists .*shared/b_logic.l, outside" "$l
   echo "FAIL: outoftree, --manifest: expected the outside-the-tree warning"; cat "$log"; exit 1
 fi
 echo "PASS: outoftree, --manifest warning"
+# The workspace root above `proj` and `shared` lists `proj` as a member, whose
+# manifest lists the file from outside its tree: a single-file proof cannot
+# know the package it is built in.  It says so, names the manifest and the
+# entry and points at --manifest, and proves nothing that depends on the
+# package's types (V0033, scope not known) rather than guess it (#8188).
+rc=0
+"$lyric_bin" prove "$root/outoftree/shared/b_logic.l" > "$log" 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] || ! grep -q "V0033 error .*the package's other files, which are not all known" "$log"; then
+  echo "FAIL: outoftree, single file: expected V0033 for the unknown package scope"; cat "$log"; exit 1
+fi
+if ! grep -q "prove: warning: .*outoftree/proj/lyric.toml lists .*shared/b_logic.l in package 'P' from outside its own tree" "$log" || ! grep -q "lyric prove --manifest .*outoftree/proj/lyric.toml" "$log"; then
+  echo "FAIL: outoftree, single file: expected the out-of-tree warning naming the manifest and --manifest"; cat "$log"; exit 1
+fi
+echo "PASS: outoftree, single file refused with the manifest named"
 expect proved "control, single file" "$lyric_bin" prove "$root/control/src/p/b_logic.l"
 expect proved "control, --manifest" "$lyric_bin" prove --manifest "$root/control/lyric.toml"
