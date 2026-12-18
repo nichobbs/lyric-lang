@@ -64,6 +64,25 @@ if java -jar "$work/rapp.jar" > "$work/rapp.out" 2> "$work/rapp.err" || [ "$(hea
   cat "$work/rapp.out" "$work/rapp.err"
   exit 1
 fi
+# A restored dependency's generics over `slice[T]` instantiated at `Byte` in the consumer: a `slice[Byte]` is a `byte[]` and the carried bodies
+# are erased where they read a `slice[T]` (D1521, #9245).  The dependency is built on its own and consumed through `[dependencies]`.
+rm -rf "$work/sb"
+cp -r scripts/ci/jvm-via-tir/slicebyte-restored "$work/sb"
+(cd "$work/sb/lib" && "$lyric_bin" build --target jvm > /dev/null 2>&1) || {
+  echo "::error::the slice[Byte] restored library failed to build"
+  exit 1
+}
+(cd "$work/sb/app" && "$lyric_bin" build --target jvm -o "$work/sbapp.jar" > /dev/null 2>&1) || {
+  echo "::error::a consumer of a restored generic over slice[T] at Byte failed to build"
+  exit 1
+}
+java -jar "$work/sbapp.jar" > "$work/sbapp.out" 2> "$work/sbapp.err" || {
+  echo "::error::a restored generic over slice[T] at Byte failed at run time"
+  cat "$work/sbapp.err"
+  exit 1
+}
+printf '3\n200\n1\n5\n3\n200\n2\n' | diff -u - "$work/sbapp.out"
+echo "restored generics over slice[T] at Byte: ok"
 cd "$work/p"
 # A call of another package's generic function links the specialisation the AST lowering emitted in the calling package (D1210).
 if grep -q 'does not know' "$work/census.txt"; then

@@ -6897,6 +6897,81 @@ func makeToByteArrayHelperFunc(): LFunc {
   )
 }
 
+// `static byte[] __lyricAsBytes(Object o)`: a `slice[Byte]` read out of an erased slot (D1521).  The value is the `byte[]` itself, or an
+// `Object[]` of boxed `Byte`s (a slice code that sees only `slice[T]` made), or the `List` an AST-built bracket literal is.
+func makeAsBytesHelperFunc(funcsClass: in String): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "[B"))
+  insns.add(LIfeq(label = "__ab_notbytes"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "[B"))
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__ab_notbytes"))
+  val objArr = JArray(elem = JRef(className = "java/lang/Object"))
+  val toPs: List[JvmType] = newList()
+  toPs.add(objArr)
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__ab_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(
+    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objArr, argCount = 1)
+  )
+  insns.add(LInvokestatic(owner = funcsClass, name = "__lyricToByteArray", params = toPs, ret = JArray(elem = JByte)))
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__ab_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "[Ljava/lang/Object;"))
+  insns.add(LInvokestatic(owner = funcsClass, name = "__lyricToByteArray", params = toPs, ret = JArray(elem = JByte)))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JRef(className = "java/lang/Object"))
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricAsBytes",
+    params = ps,
+    ret = JArray(elem = JByte),
+    insns = insns,
+    maxStack = 2,
+    maxLocals = 1
+  )
+}
+
+// `static Object[] __lyricAsObjs(Object o)`: a `slice[T]` that is erased or a `slice[Byte]` read as the `Object[]` of boxed elements the
+// element operations use (D1521): a `byte[]` is boxed (a copy), a `List` is copied to an array, an `Object[]` is itself.
+func makeAsObjsHelperFunc(funcsClass: in String): LFunc {
+  val insns: List[LInsn] = newList()
+  val objArr = JArray(elem = JRef(className = "java/lang/Object"))
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "[B"))
+  insns.add(LIfeq(label = "__ao_notbytes"))
+  val boxPs: List[JvmType] = newList()
+  boxPs.add(JArray(elem = JByte))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "[B"))
+  insns.add(LInvokestatic(owner = funcsClass, name = "__lyricBoxBytes", params = boxPs, ret = objArr))
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__ao_notbytes"))
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__ao_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(
+    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objArr, argCount = 1)
+  )
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__ao_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "[Ljava/lang/Object;"))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JRef(className = "java/lang/Object"))
+  LFunc(flags = 0x0009, name = "__lyricAsObjs", params = ps, ret = objArr, insns = insns, maxStack = 2, maxLocals = 1)
+}
+
 // `static char __lyricCharAt(String s, int i)`: `s.charAt(i)`, throwing
 // `StringIndexOutOfBoundsException` — the exception an out-of-range `i`
 // already raises — when the unit is a surrogate.
@@ -9568,11 +9643,19 @@ pub func codegenPackageWithSigsSeeded(
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricRefArray") {
     fns.add(makeRefArrayHelperFunc())
   }
-  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricBoxBytes") {
+  val usesAsBytes = runtimeHelperUsed(usedRuntimeHelpers, "__lyricAsBytes")
+  val usesAsObjs = runtimeHelperUsed(usedRuntimeHelpers, "__lyricAsObjs")
+  if usesAsObjs or runtimeHelperUsed(usedRuntimeHelpers, "__lyricBoxBytes") {
     fns.add(makeBoxBytesHelperFunc())
   }
-  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricToByteArray") {
+  if usesAsBytes or runtimeHelperUsed(usedRuntimeHelpers, "__lyricToByteArray") {
     fns.add(makeToByteArrayHelperFunc())
+  }
+  if usesAsBytes {
+    fns.add(makeAsBytesHelperFunc(funcsClass))
+  }
+  if usesAsObjs {
+    fns.add(makeAsObjsHelperFunc(funcsClass))
   }
   // Checked `Char` helpers (D-progress-1006), each only when called.
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricCharAt") {

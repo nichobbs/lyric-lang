@@ -1,0 +1,14 @@
+[package]
+name = "SliceApp"
+version = "0.1.0"
+
+[project]
+name = "SliceApp"
+output = "single"
+output_assembly = "SliceApp.dll"
+
+[project.packages]
+"SApp" = "src/app.l"
+
+[dependencies]
+SliceLib = { path = "../lib" }
