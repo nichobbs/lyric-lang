@@ -651,7 +651,6 @@ func fastOpts(): H2ClientOptions {
     connectTimeoutMs = 5000,
     handshakeTimeoutMs = 5000,
     writeTimeoutMs = 10000,
-    pollIntervalMs = 20,
     keepAliveIntervalMs = d.keepAliveIntervalMs,
     keepAliveTimeoutMs = d.keepAliveTimeoutMs,
     keepAliveWithoutCalls = false,
@@ -753,7 +752,6 @@ test "the default options are valid and a bad window is not" {
     connectTimeoutMs = d.connectTimeoutMs,
     handshakeTimeoutMs = d.handshakeTimeoutMs,
     writeTimeoutMs = d.writeTimeoutMs,
-    pollIntervalMs = d.pollIntervalMs,
     keepAliveIntervalMs = 0,
     keepAliveTimeoutMs = d.keepAliveTimeoutMs,
     keepAliveWithoutCalls = false,
@@ -1044,7 +1042,6 @@ test "a consumer that stops reading stalls the peer at the stream window" {
     connectTimeoutMs = base.connectTimeoutMs,
     handshakeTimeoutMs = base.handshakeTimeoutMs,
     writeTimeoutMs = base.writeTimeoutMs,
-    pollIntervalMs = base.pollIntervalMs,
     keepAliveIntervalMs = 0,
     keepAliveTimeoutMs = base.keepAliveTimeoutMs,
     keepAliveWithoutCalls = false,
@@ -1255,7 +1252,6 @@ test "a stalled peer: an unanswered keepalive PING fails the connection and its 
     connectTimeoutMs = base.connectTimeoutMs,
     handshakeTimeoutMs = base.handshakeTimeoutMs,
     writeTimeoutMs = base.writeTimeoutMs,
-    pollIntervalMs = base.pollIntervalMs,
     keepAliveIntervalMs = 100,
     keepAliveTimeoutMs = 300,
     keepAliveWithoutCalls = false,
@@ -1295,7 +1291,6 @@ test "keepalive PINGs are answered by a live peer and do not disturb calls" {
     connectTimeoutMs = base.connectTimeoutMs,
     handshakeTimeoutMs = base.handshakeTimeoutMs,
     writeTimeoutMs = base.writeTimeoutMs,
-    pollIntervalMs = base.pollIntervalMs,
     keepAliveIntervalMs = 100,
     keepAliveTimeoutMs = 2000,
     keepAliveWithoutCalls = false,
@@ -1310,14 +1305,154 @@ test "keepalive PINGs are answered by a live peer and do not disturb calls" {
   finishPeer(peer)
 }
 
-test "close interrupts a blocked read at once, whatever the poll interval" {
+// Answer `sid` if its stream is still open once the client's frames so far have
+// been read: a reply to a stream the client already cancelled is not sent.
+func peerReplyIfOpen(pc: in PeerConn, sid: in Int, body: in String): Unit {
+  peerPump(pc, 1)
+  match H2.encodeResponseHeaders(pc.h2, sid, respHeaderList(200), false) {
+    case Ok(b) -> {
+      peerWrite(pc, b)
+      match H2.sendData(pc.h2, sid, encodeUtf8(body), true) {
+        case Ok(d) -> peerWrite(pc, d)
+        case Err(_) -> ()
+      }
+    }
+    case Err(_) -> ()
+  }
+}
+
+test "a deadline fires while the consumer is not reading a streaming response, and frees its stream" {
+  val peer = startPeer(
+    { pc, obs ->
+      peerHello(pc)
+      val r = peerReadRequest(pc)
+      peerHeaders(pc, r.streamId, 200, false)
+      val sent = peerSendWhatFits(pc, r.streamId, encodeUtf8("partial"), 0)
+      obs.n1 = sent
+      match peerNext(pc, { ev -> isPeerReset(ev) }, 10000) {
+        case Some(ev) -> match ev {
+          case H2PeerReset(sid, code) -> {
+            obs.n2 = sid
+            obs.flag = errorCodeToLong(code) == 8i64
+          }
+          case _ -> ()
+        }
+        case None -> ()
+      }
+      peerUntilEof(pc, 5000)
+    }
+  )
+  val conn = connectPlain(peer.port, fastOpts())
+  val call = startOk(conn, reqHeaders("POST", "http", "/stream"), true, 250)
+  // Nobody calls `h2NextEvent` here: only the connection's own timer can end it.
+  var waited = 0
+  while h2ClientActiveCalls(conn) > 0 and waited < 5000 {
+    sleepMillis(10)
+    waited = waited + 10
+  }
+  assertEqualInt(h2ClientActiveCalls(conn), 0, "the deadline freed the stream with no consumer reading")
+  assertTrue(waited >= 200, "and not before it was due: " + waited.toString() + " ms")
+  assertTrue(statusIs(conn, H2ClientOpen), "the connection stayed open")
+  val o = collect(call)
+  assertEqual(failureKind(o), "deadline", "the consumer's one terminal event is the deadline")
+  h2Close(conn)
+  finishPeer(peer)
+  assertTrue(peer.obs.flag, "the peer saw RST_STREAM CANCEL")
+}
+
+test "a deadline racing the response gives each call exactly one outcome and leaks no stream" {
+  val rounds = 24
+  val peer = startPeer(
+    { pc, obs ->
+      peerHello(pc)
+      var i = 0
+      while i < rounds {
+        val r = peerReadRequest(pc)
+        sleepMillis(95 + i * 2)
+        peerReplyIfOpen(pc, r.streamId, "answer")
+        i = i + 1
+      }
+      val last = peerReadRequest(pc)
+      peerReply(pc, last.streamId, "final")
+      peerUntilEof(pc, 5000)
+    }
+  )
+  val conn = connectPlain(peer.port, fastOpts())
+  var answered = 0
+  var timedOut = 0
+  var i = 0
+  while i < rounds {
+    val call = startOk(conn, reqHeaders("POST", "http", "/race"), true, 120)
+    val o = collect(call)
+    assertTrue(o.ended != isSome(o.fail), "round " + i.toString() + ": exactly one of end and failure")
+    if o.ended {
+      answered = answered + 1
+      assertEqual(o.text, "answer", "an answered call has its whole body")
+    } else {
+      timedOut = timedOut + 1
+      assertEqual(failureKind(o), "deadline", "an unanswered call is a deadline, nothing else")
+    }
+    assertEqualInt(h2ClientActiveCalls(conn), 0, "round " + i.toString() + ": no stream left in flight")
+    i = i + 1
+  }
+  assertEqualInt(answered + timedOut, rounds, "every call ended once")
+  assertTrue(statusIs(conn, H2ClientOpen), "the connection survived the race")
+  val last = startOk(conn, reqHeaders("POST", "http", "/last"), true, 5000)
+  assertEqual(collect(last).text, "final", "and a call after it still works")
+  h2Close(conn)
+  finishPeer(peer)
+}
+
+test "with keepalive off and no deadline, an idle connection outlives the write timeout and still serves a call" {
+  val peer = startPeer(
+    { pc, obs ->
+      peerHello(pc)
+      val r = peerReadRequest(pc)
+      peerReply(pc, r.streamId, "late")
+      peerUntilEof(pc, 5000)
+    }
+  )
+  val base = fastOpts()
+  val opts = H2ClientOptions(
+    connectTimeoutMs = base.connectTimeoutMs,
+    handshakeTimeoutMs = base.handshakeTimeoutMs,
+    writeTimeoutMs = 200,
+    keepAliveIntervalMs = 0,
+    keepAliveTimeoutMs = base.keepAliveTimeoutMs,
+    keepAliveWithoutCalls = false,
+    streamWindow = base.streamWindow,
+    connectionWindow = base.connectionWindow
+  )
+  val conn = connectPlain(peer.port, opts)
+  sleepMillis(900)
+  assertTrue(statusIs(conn, H2ClientOpen), "four write timeouts of silence did not close it")
+  val call = startOk(conn, reqHeaders("POST", "http", "/late"), true, 0)
+  assertEqual(collect(call).text, "late", "and it serves a call")
+  h2Close(conn)
+  finishPeer(peer)
+}
+
+test "closing a connection ends its timer task, with calls and deadlines pending" {
+  val peer = silentPeer()
+  val conn = connectPlain(peer.port, fastOpts())
+  val call = startOk(conn, reqHeaders("POST", "http", "/x"), true, 60000)
+  sleepMillis(100)
+  val start = monotonicNanos()
+  h2Close(conn)
+  assertTrue(elapsedMs(start) < 5000i64, "h2Close waits for the timer and returns at once")
+  assertEqual(failureKind(collect(call)), "lost", "the call ended with the connection")
+  assertEqualInt(h2ClientActiveCalls(conn), 0, "nothing in flight")
+  h2Close(conn)
+  finishPeer(peer)
+}
+
+test "close interrupts a blocked read at once" {
   val peer = silentPeer()
   val base = fastOpts()
   val opts = H2ClientOptions(
     connectTimeoutMs = base.connectTimeoutMs,
     handshakeTimeoutMs = base.handshakeTimeoutMs,
     writeTimeoutMs = base.writeTimeoutMs,
-    pollIntervalMs = 60000,
     keepAliveIntervalMs = 0,
     keepAliveTimeoutMs = base.keepAliveTimeoutMs,
     keepAliveWithoutCalls = false,

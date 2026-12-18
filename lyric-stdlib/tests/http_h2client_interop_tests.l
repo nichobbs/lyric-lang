@@ -65,7 +65,6 @@ func opts(): H2ClientOptions {
     connectTimeoutMs = 5000,
     handshakeTimeoutMs = 5000,
     writeTimeoutMs = 10000,
-    pollIntervalMs = 20,
     keepAliveIntervalMs = 0,
     keepAliveTimeoutMs = d.keepAliveTimeoutMs,
     keepAliveWithoutCalls = false,
