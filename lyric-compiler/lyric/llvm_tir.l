@@ -1644,15 +1644,44 @@ func lowerMapBuiltin(c: in LCtx, name: in String, ins: in List[TExpr]): Option[V
   if ins.count == 0 or not isMapTy(ins[0].ty) or not tyLowers(c.env, ins[0].ty) {
     return None
   }
-  val isAdd = name == "Map.add" and ins.count == 3
+  val isAdd = (name == "Map.add" or name == "Map.set") and ins.count == 3
   val isHas = name == "Map.containsKey" and ins.count == 2
   val isRemove = name == "Map.remove" and ins.count == 2
   val isCount = name == "Map.count" and ins.count == 1
-  if not (isAdd or isHas or isRemove or isCount) {
+  val isClear = name == "Map.clear" and ins.count == 1
+  val isHasValue = name == "Map.containsValue" and ins.count == 2
+  if not (isAdd or isHas or isRemove or isCount or isClear or isHasValue) {
     return None
   }
   val m = borrow(c, lowerExpr(c, ins[0]))
   val mp = listAsI8(c, m)
+  if isClear {
+    callRtVoid(c, "lyric_map_clear", arg1(i8ptr(), mp))
+    return Some(value = unitVal())
+  }
+  if isHasValue {
+    // A value is compared as a scalar slot or by text; any other value type has no equality the runtime can ask for.
+    val isString = match ins[1].ty { case TPrim(TPString) -> true; case _ -> false }
+    val isScalar = match ins[1].ty {
+      case TPrim(TPFloat) -> false
+      case TPrim(TPDouble) -> false
+      case TPrim(_) -> true
+      case _ -> false
+    }
+    if not (isString or isScalar) {
+      return Some(value = unsupported(c, "Map.containsValue over values of type " + renderTy(ins[1].ty)))
+    }
+    val v = borrow(c, lowerExpr(c, ins[1]))
+    val has = callRt(
+      c,
+      if isString { "lyric_map_contains_string_value" } else { "lyric_map_contains_value" },
+      NI32,
+      arg2(i8ptr(), mp, NI64, slotOf(c, v))
+    )
+    val hb = tmp(c)
+    c.insns.add(NICmp(dest = hb, pred = INe, ty = NI32, a = has, b = NLitInt(v = 0i64, ty = NI32)))
+    return Some(value = Val(ty = NI1, value = NLocal(name = hb)))
+  }
   if isCount {
     val n = callRt(c, "lyric_map_len", NI64, arg1(i8ptr(), mp))
     val d = tmp(c)

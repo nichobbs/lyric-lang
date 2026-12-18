@@ -3682,6 +3682,11 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     emit(c, LPop)
     return true
   }
+  if m == "clear" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    mapCall(c, "clear", newList(), JVoid)
+    return true
+  }
   if m == "containsKey" and vals.count == 2 {
     lowerExpr(c, vals[0])
     lowerBoxed(c, vals[1])
@@ -3755,6 +3760,11 @@ func lowerSetBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: i
   if m == "count" and vals.count == 1 {
     lowerExpr(c, vals[0])
     emit(c, LInvokevirtual(owner = "java/util/HashSet", name = "size", params = newList(), ret = JInt))
+    return true
+  }
+  if m == "clear" and vals.count == 1 {
+    lowerExpr(c, vals[0])
+    emit(c, LInvokevirtual(owner = "java/util/HashSet", name = "clear", params = newList(), ret = JVoid))
     return true
   }
   if (m == "add" or m == "remove" or m == "contains") and vals.count == 2 {
@@ -3835,6 +3845,22 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: 
   if m == "clear" and vals.count == 1 {
     lowerExpr(c, vals[0])
     listCall(c, "clear", newList(), JVoid)
+    return true
+  }
+  // `xs.toList()` is a fresh copy: `new ArrayList(xs)`.
+  if m == "toList" and vals.count == 1 {
+    emit(c, LNew(className = "java/util/ArrayList"))
+    emit(c, LDup)
+    lowerExpr(c, vals[0])
+    emit(
+      c,
+      LInvokespecial(
+        owner = "java/util/ArrayList",
+        name = "<init>",
+        params = [JRef(className = "java/util/Collection")],
+        ret = JVoid
+      )
+    )
     return true
   }
   // `xs.remove(v)` removes the first element equal to `v` and says whether there was one: `ArrayList.remove(Object)` on the boxed value.
