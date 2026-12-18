@@ -402,7 +402,7 @@ kernel, and Q-WS-001 tracked closing them on the JVM. Closed in D787:
 S6 and S7b (D791, D796) `Web.addWebSocket` is served by it too.
 
 Hardening (docs/73 S8, D792 to D795): each connection has a bounded outbound
-queue written by one drain task, so `send`/`broadcast` return once a frame is
+queue written by one writer task at a time (D1505), so `send`/`broadcast` return once a frame is
 queued and a peer that stops reading is dropped (1008) instead of stalling the
 others; `WsServerOptions` gained `maxOutboundBytes`, `writeTimeoutMs`,
 `idleTimeoutMs` (tied to ping liveness: any received frame, a Pong included,

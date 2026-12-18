@@ -968,3 +968,81 @@ test "wss: a WebSocket echo over TLS, then a clean close" {
   hostClose(conn)
   val _ = stopServer(started.registry)
 }
+
+// ─── (v) The connection's writer parks between bursts (D1505, #9368) ────────────
+func pad3(i: in Int): String {
+  val digits = i.toString()
+  repeat("0", 3 - digits.length) + digits
+}
+
+test "writer: replies sent one at a time, each its own burst, all arrive in order" {
+  val started = startPlain(19626, WsServerOptions())
+  val conn = open101(19626)
+  val r = FrameReader()
+  var i = 0
+  var inOrder = true
+  var received = 0
+  var running = true
+  while i < 300 and running {
+    clientSend(conn, 1, encodeUtf8(pad3(i)))
+    match readFrame(conn, r) {
+      case None -> {
+        running = false
+      }
+      case Some(f) -> {
+        received = received + 1
+        if f.opcode != 1 or f.head != "echo:" + pad3(i) {
+          inOrder = false
+        }
+      }
+    }
+    i = i + 1
+  }
+  assertEqualInt(received, 300, "every reply arrived")
+  assertTrue(inOrder, "each reply answered its own message")
+  hostClose(conn)
+  val _ = stopServer(started.registry)
+}
+
+test "writer: a Close handshake with a frame still queued ends the writer, over and over" {
+  val started = startPlain(19627, WsServerOptions())
+  var n = 0
+  var clean = 0
+  while n < 60 {
+    val conn = open101(19627)
+    val r = FrameReader()
+    clientSend(conn, 1, encodeUtf8(pad3(n)))
+    var gotEcho = false
+    match readFrame(conn, r) {
+      case Some(f) -> {
+        gotEcho = f.opcode == 1 and f.head == "echo:" + pad3(n)
+      }
+      case None -> ()
+    }
+    val closePayload: slice[Byte] = [3.toByte(), 232.toByte()]
+    clientSend(conn, 8, closePayload)
+    match readFrame(conn, r) {
+      case Some(f) -> {
+        if gotEcho and f.opcode == 8 and f.code == 1000 {
+          clean = clean + 1
+        }
+      }
+      case None -> ()
+    }
+    hostClose(conn)
+    n = n + 1
+  }
+  assertEqualInt(clean, 60, "each connection echoed, then answered the Close with 1000")
+  assertTrue(waitForCount(started.registry, 0, 5000), "every connection ended, so every writer exited")
+  assertTrue(waitForCloseCount(started.log, 60, 5000), "onClose ran for each")
+  val _ = stopServer(started.registry)
+}
+
+func waitForCloseCount(log: in HardenLog, expected: in Int, maxMs: in Int): Bool {
+  var waited = 0
+  while log.closeCodes.count < expected and waited < maxMs {
+    sleepMillis(10)
+    waited = waited + 10
+  }
+  log.closeCodes.count >= expected
+}
