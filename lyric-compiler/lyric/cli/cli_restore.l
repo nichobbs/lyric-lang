@@ -911,10 +911,11 @@ func collectTransitiveMaven(manifest: in Mf.Manifest, mfDir: in String): Mf.Mave
   val rootName = manifest.packageSection.name
   addMavenDeclarations(manifest, rootName, entries, entryOwners, repositories)
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtx)
   val visited: List[String] = newList()
   visited.add(canonicalDir(mfDir))
   val queue: List[String] = newList()
-  enqueueLocalDeps(manifest, mfDir, wsCtx, visited, queue)
+  enqueueLocalDeps(manifest, mfDir, wsCtx, lf, visited, queue)
   var qi = 0
   while qi < queue.count {
     val depDir = queue[qi]
@@ -926,7 +927,7 @@ func collectTransitiveMaven(manifest: in Mf.Manifest, mfDir: in String): Mf.Mave
         case Err(_) -> ()
         case Ok(depMf) -> {
           addMavenDeclarations(depMf, depMf.packageSection.name, entries, entryOwners, repositories)
-          enqueueLocalDeps(depMf, depDir, wsCtx, visited, queue)
+          enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
         }
       }
     }
@@ -1017,27 +1018,18 @@ func canonicalDir(rawDir: in String): String {
   }
 }
 
-// Append the directories of `mf`'s workspace and path dependencies that have
-// not been visited yet.
+// Append the directories of `mf`'s workspace, path and restored git
+// dependencies that have not been visited yet.
 func enqueueLocalDeps(
   mf: in Mf.Manifest,
   mfDir: in String,
   wsCtx: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   visited: in List[String],
   queue: in List[String],
 ): Unit {
   for dep in mf.deps {
-    val dir = match dep.source {
-      case Path(rel) -> if Path.isAbsolute(rel) { rel } else { Path.join(mfDir, rel) }
-      case Workspace(_) -> match wsCtx {
-        case Some(ctx) -> match Ws.resolveDep(dep.name, ctx) {
-          case Some(d) -> d
-          case None -> ""
-        }
-        case None -> ""
-      }
-      case _ -> ""
-    }
+    val dir = match linkedDepDir(dep, mfDir, wsCtx, lf) { case Some(d) -> d; case None -> "" }
     if dir.length > 0 {
       val full = canonicalDir(dir)
       var seen = false
@@ -1726,25 +1718,11 @@ func restoreDependencies(
   val nativeDecls = nativeLibDeclsOf(manifest, mfDir)
   val nativeSeenDirs: List[String] = newList()
   nativeSeenDirs.add(mfDir)
+  val nativeLf = lockFileOf(mfDir, wsCtx)
   for nd in manifest.deps {
-    match nd.source {
-      case Mf.DepSource.Path(dir) -> {
-        val nativeDepDir = if Path.isAbsolute(dir) { dir } else { Path.join(mfDir, dir) }
-        collectDepNativeLibs(nativeDepDir, wsCtx, nativeSeenDirs, nativeDecls)
-      }
-      case Mf.DepSource.Workspace(_) -> match wsCtx {
-        case Some(ctx) -> match Ws.resolveDep(nd.name, ctx) {
-          case Some(wsDir) -> collectDepNativeLibs(
-            wsDir,
-            wsCtx,
-            nativeSeenDirs,
-            nativeDecls
-          )
-          case None -> ()
-        }
-        case None -> ()
-      }
-      case _ -> ()
+    match linkedDepDir(nd, mfDir, wsCtx, nativeLf) {
+      case Some(nativeDepDir) -> collectDepNativeLibs(nativeDepDir, wsCtx, nativeLf, nativeSeenDirs, nativeDecls)
+      case None -> ()
     }
   }
   // Only a library with a prebuilt archive needs a triple (and the `clang` probe that finds the host's).

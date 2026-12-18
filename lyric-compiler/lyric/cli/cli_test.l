@@ -1997,7 +1997,7 @@ func cmdTestManifest(
                 if dllMatters and not stringListContains(seenDeps, dep.name) {
                   restoredDlls.add(dep.name + "\t" + info.dllPath)
                   seenDeps.add(dep.name)
-                  collectTransitiveDepDlls(depDir, wsCtxOpt, seenDeps, restoredDlls)
+                  collectTransitiveDepDlls(depDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt), seenDeps, restoredDlls)
                 }
                 // Collect unique dep bin directories for runtime probing.
                 var alreadyHave = false
@@ -2069,16 +2069,22 @@ func cmdTestManifest(
         // = true }` dep's own `.dll` is never a JVM-compatible restored-dep
         // JAR (#6750, mirroring the Path branch above), so its SOURCE is the
         // only way Jvm sees the workspace dependency's symbols (#6136).
-        match wsCtxOpt {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
           case None -> ()
-          case Some(wsCtx) -> {
-            match Ws.resolveDep(dep.name, wsCtx) {
-              case None -> ()
-              case Some(depDir) -> if not isGeneratorDep(depDir) {
-                collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
-                collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
-              }
-            }
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
+          }
+        }
+      }
+      // A restored git dependency is a source checkout, handled like a
+      // workspace dependency (#9037).
+      case Git(_, _, _, _) -> {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
+          case None -> ()
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
           }
         }
       }
@@ -2121,7 +2127,7 @@ func cmdTestManifest(
       depTemplatePkgsList,
       depPackageFeatures
     )
-    if targetNative and (nativeUnsupportedDeps(manifest) or transitiveUnsupported) {
+    if targetNative and (nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt)) or transitiveUnsupported) {
       return 1
     }
     var jdpi = 0
