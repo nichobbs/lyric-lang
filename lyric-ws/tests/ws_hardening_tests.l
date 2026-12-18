@@ -32,6 +32,7 @@ import Std.Errors
 import Std.Task as Task
 import Std.Testing
 import Std.Time
+import Std.Zip
 import Ws
 import Ws.Frame
 import Ws.Handshake
@@ -966,5 +967,351 @@ test "wss: a WebSocket echo over TLS, then a clean close" {
   }
   assertTrue(waitForCount(started.registry, 0, 3000), "the connection ended")
   hostClose(conn)
+  val _ = stopServer(started.registry)
+}
+
+// ─── (vi) permessage-deflate (D1507, #9366) ─────────────────────────────────────
+// The client compresses with `Std.Zip.deflateMessage` and reads with
+// `inflateMessage`; the JVM suite `ws_compression_jvm_tests.l` repeats the
+// exchange against `java.util.zip` as an independent peer.
+val deflateExtensionResponse: String = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
+
+record UpgradedClient {
+  conn: Conn
+  head: String
+}
+
+func readHeadText(conn: in Conn): String {
+  val acc: List[Byte] = newList()
+  var done = false
+  var tries = 0
+  while not done and tries < 400 {
+    match hostRead(conn, 4096) {
+      case Ok(b) -> {
+        if b.length == 0 {
+          done = true
+        } else {
+          var i = 0
+          while i < b.length {
+            acc.add(b[i])
+            i = i + 1
+          }
+        }
+      }
+      case Err(_) -> {
+        done = true
+      }
+    }
+    match findHeaderTerminator(acc.toArray()) {
+      case Some(_) -> {
+        done = true
+      }
+      case None -> ()
+    }
+    tries = tries + 1
+  }
+  match tryDecodeUtf8(acc.toArray()) {
+    case Some(text) -> text
+    case None -> ""
+  }
+}
+
+// Dials, sends the upgrade request with `extensions` as its
+// `Sec-WebSocket-Extensions` header (none when empty) and reads the response head.
+func upgradeWith(port: in Int, extensions: in String): UpgradedClient {
+  val conn = dial(port)
+  hostSetIoTimeout(conn, 10000)
+  val ext = if extensions.length > 0 { "Sec-WebSocket-Extensions: " + extensions + "\r\n" } else { "" }
+  val req = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + ext +
+    "Sec-WebSocket-Key: " +
+    clientKey +
+    "\r\nSec-WebSocket-Version: 13\r\n\r\n"
+  val _ = hostWrite(conn, encodeUtf8(req))
+  UpgradedClient(conn = conn, head = readHeadText(conn))
+}
+
+func headHasExtension(head: in String): Bool {
+  contains(toLower(head), "sec-websocket-extensions")
+}
+
+// One masked client frame whose first byte (FIN, RSV1 and the opcode) the caller
+// chooses; payloads up to 65535 bytes.
+func clientSendRaw(conn: in Conn, b0: in Int, payload: in slice[Byte]): Unit {
+  val acc: List[Byte] = newList()
+  acc.add(b0.toByte())
+  if payload.length <= 125 {
+    acc.add((128 + payload.length).toByte())
+  } else {
+    acc.add(254.toByte())
+    acc.add(payload.length.shr(8).and(255).toByte())
+    acc.add(payload.length.and(255).toByte())
+  }
+  val keys = [17, 34, 51, 68]
+  var k = 0
+  while k < 4 {
+    acc.add(keys[k].toByte())
+    k = k + 1
+  }
+  var i = 0
+  while i < payload.length {
+    acc.add(payload[i].toInt().xor(keys[i % 4]).toByte())
+    i = i + 1
+  }
+  val _ = hostWrite(conn, acc.toArray());
+  ()
+}
+
+record RawFrame {
+  b0: Int
+  payload: slice[Byte]
+}
+
+func readRawFrame(conn: in Conn, r: in FrameReader): Option[RawFrame] {
+  var result: Option[RawFrame] = None
+  var live = true
+  while live and isNone(result) {
+    match peekShape(r) {
+      case Some(shape) -> {
+        if r.buf.count - r.pos >= shape.headerLen + shape.payloadLen {
+          val body: List[Byte] = newList()
+          var j = 0
+          while j < shape.payloadLen {
+            body.add(r.buf[r.pos + shape.headerLen + j])
+            j = j + 1
+          }
+          result = Some(value = RawFrame(b0 = r.buf[r.pos].toInt(), payload = body.toArray()))
+          r.pos = r.pos + shape.headerLen + shape.payloadLen
+          if r.pos >= r.buf.count {
+            r.buf.clear()
+            r.pos = 0
+          }
+        }
+      }
+      case None -> ()
+    }
+    if live and isNone(result) {
+      match hostRead(conn, 65536) {
+        case Err(_) -> {
+          live = false
+        }
+        case Ok(chunk) -> {
+          if chunk.length == 0 {
+            live = false
+          } else {
+            var i = 0
+            while i < chunk.length {
+              r.buf.add(chunk[i])
+              i = i + 1
+            }
+          }
+        }
+      }
+    }
+  }
+  result
+}
+
+func deflateTailBytes(): slice[Byte] {
+  val tail: slice[Byte] = [0.toByte(), 0.toByte(), 255.toByte(), 255.toByte()]
+  tail
+}
+
+func inflatedText(payload: in slice[Byte]): String {
+  match inflateMessage(payload.concat(deflateTailBytes()), 1000000) {
+    case Ok(b) -> match tryDecodeUtf8(b) { case Some(s) -> s; case None -> "<not utf-8>" }
+    case Err(e) -> "<inflate failed: " + zipErrorMessage(e) + ">"
+  }
+}
+
+func longText(n: in Int): String {
+  repeat("compress me, ", n)
+}
+
+test "permessage-deflate: the extension is answered only when it is enabled and an offer is acceptable" {
+  val on = startPlain(19630, WsServerOptions(compression = true))
+  val a = upgradeWith(19630, "permessage-deflate; client_max_window_bits")
+  assertTrue(contains(a.head, "101"), "upgraded: " + a.head)
+  assertTrue(contains(a.head, "Sec-WebSocket-Extensions: " + deflateExtensionResponse), "accepted: " + a.head)
+  hostClose(a.conn)
+  val b = upgradeWith(19630, "permessage-deflate; server_max_window_bits=10")
+  assertTrue(contains(b.head, "101"), "still upgraded: " + b.head)
+  assertFalse(headHasExtension(b.head), "a smaller server window than the compressor's is declined: " + b.head)
+  hostClose(b.conn)
+  val c = upgradeWith(19630, "x-webkit-deflate-frame, permessage-deflate; server_no_context_takeover")
+  assertTrue(contains(c.head, "Sec-WebSocket-Extensions: " + deflateExtensionResponse), "the second offer: " + c.head)
+  hostClose(c.conn)
+  val d = upgradeWith(19630, "permessage-deflate; surprise")
+  assertFalse(headHasExtension(d.head), "an unknown parameter declines the offer: " + d.head)
+  hostClose(d.conn)
+  val e = upgradeWith(19630, "")
+  assertFalse(headHasExtension(e.head), "no offer, no extension: " + e.head)
+  hostClose(e.conn)
+  val _ = stopServer(on.registry)
+  val off = startPlain(19631, WsServerOptions())
+  val f = upgradeWith(19631, "permessage-deflate")
+  assertTrue(contains(f.head, "101"), "upgraded: " + f.head)
+  assertFalse(headHasExtension(f.head), "compression is off by default: " + f.head)
+  hostClose(f.conn)
+  val _ = stopServer(off.registry)
+}
+
+test "permessage-deflate: compressed messages reach the handler and long replies come back compressed" {
+  val started = startPlain(19632, WsServerOptions(compression = true))
+  val up = upgradeWith(19632, "permessage-deflate")
+  val r = FrameReader()
+  val text = longText(40)
+  clientSendRaw(up.conn, 128 + 64 + 1, deflateMessage(encodeUtf8(text)))
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> {
+      assertEqualInt(f.b0.and(0x4f), 0x41, "a text frame")
+      assertTrue(f.b0.and(0x40) != 0, "RSV1 is set on a reply above the threshold")
+      assertTrue(f.payload.length < ("echo:" + text).length, "and it is smaller than the text")
+      assertEqual(inflatedText(f.payload), "echo:" + text, "the handler got the text and its reply round-trips")
+    }
+    case None -> assertTrue(false, "no reply")
+  }
+  clientSendRaw(up.conn, 128 + 64 + 1, deflateMessage(encodeUtf8("hi")))
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> {
+      assertEqualInt(f.b0.and(0x40), 0, "a short reply is sent plain")
+      assertEqual(match tryDecodeUtf8(f.payload) { case Some(s) -> s; case None -> "" }, "echo:hi", "same text")
+    }
+    case None -> assertTrue(false, "no reply to the short message")
+  }
+  clientSendRaw(up.conn, 128 + 1, encodeUtf8(text))
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> {
+      assertTrue(f.b0.and(0x40) != 0, "the reply is compressed whether or not this frame was")
+      assertEqual(inflatedText(f.payload), "echo:" + text, "an uncompressed frame is still read")
+    }
+    case None -> assertTrue(false, "no reply to the plain message")
+  }
+  hostClose(up.conn)
+  val _ = stopServer(started.registry)
+}
+
+test "permessage-deflate: a compressed message split over a text frame and a continuation is reassembled" {
+  val started = startPlain(19633, WsServerOptions(compression = true))
+  val up = upgradeWith(19633, "permessage-deflate")
+  val r = FrameReader()
+  val text = longText(30)
+  val packed = deflateMessage(encodeUtf8(text))
+  val half = packed.length / 2
+  clientSendRaw(up.conn, 64 + 1, packed.slice(0, half))
+  clientSendRaw(up.conn, 128, packed.slice(half, packed.length))
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> assertEqual(inflatedText(f.payload), "echo:" + text, "the reassembled message")
+    case None -> assertTrue(false, "no reply")
+  }
+  hostClose(up.conn)
+  val _ = stopServer(started.registry)
+}
+
+test "permessage-deflate: a message that inflates past the size limit closes the connection with 1009" {
+  val started = startPlain(19634, WsServerOptions(compression = true, maxMessageSizeBytes = 2048))
+  val up = upgradeWith(19634, "permessage-deflate")
+  val r = FrameReader()
+  val zeros: slice[Byte] = repeatedBytes(0, 200000)
+  val packed = deflateMessage(zeros)
+  assertTrue(packed.length < 2048, "the bomb fits a frame: " + packed.length.toString())
+  clientSendRaw(up.conn, 128 + 64 + 2, packed)
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> {
+      assertEqualInt(f.b0.and(15), 8, "a Close frame")
+      assertEqualInt(f.payload[0].toInt().shl(8).or(f.payload[1].toInt()), 1009, "1009 message too big")
+    }
+    case None -> assertTrue(false, "no Close frame")
+  }
+  hostClose(up.conn)
+  assertTrue(waitForClose(started.log, 3000), "onClose ran")
+  assertTrue(listHas(started.log.errors, "max message size"), "onError named the limit")
+  val _ = stopServer(started.registry)
+}
+
+func repeatedBytes(v: in Int, n: in Int): slice[Byte] {
+  val acc: List[Byte] = newList()
+  var i = 0
+  while i < n {
+    acc.add(v.toByte())
+    i = i + 1
+  }
+  acc.toArray()
+}
+
+test "permessage-deflate: bytes that are not DEFLATE close the connection with 1007" {
+  val started = startPlain(19635, WsServerOptions(compression = true))
+  val up = upgradeWith(19635, "permessage-deflate")
+  val r = FrameReader()
+  val junk: slice[Byte] = [7.toByte(), 7.toByte(), 7.toByte(), 7.toByte()]
+  clientSendRaw(up.conn, 128 + 64 + 2, junk)
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> {
+      assertEqualInt(f.b0.and(15), 8, "a Close frame")
+      assertEqualInt(f.payload[0].toInt().shl(8).or(f.payload[1].toInt()), 1007, "1007 invalid payload")
+    }
+    case None -> assertTrue(false, "no Close frame")
+  }
+  hostClose(up.conn)
+  val _ = stopServer(started.registry)
+}
+
+test "permessage-deflate: RSV1 on a control frame, or with the extension off, is a protocol error" {
+  val started = startPlain(19636, WsServerOptions(compression = true))
+  val up = upgradeWith(19636, "permessage-deflate")
+  val r = FrameReader()
+  val none: slice[Byte] = []
+  clientSendRaw(up.conn, 128 + 64 + 9, none)
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> {
+      assertEqualInt(f.b0.and(15), 8, "a Close frame")
+      assertEqualInt(f.payload[0].toInt().shl(8).or(f.payload[1].toInt()), 1002, "1002 protocol error")
+    }
+    case None -> assertTrue(false, "no Close frame for RSV1 on a Ping")
+  }
+  hostClose(up.conn)
+  val _ = stopServer(started.registry)
+  val off = startPlain(19637, WsServerOptions())
+  val up2 = upgradeWith(19637, "permessage-deflate")
+  val r2 = FrameReader()
+  clientSendRaw(up2.conn, 128 + 64 + 1, deflateMessage(encodeUtf8("hello")))
+  match readRawFrame(up2.conn, r2) {
+    case Some(f) -> {
+      assertEqualInt(f.b0.and(15), 8, "a Close frame")
+      assertEqualInt(f.payload[0].toInt().shl(8).or(f.payload[1].toInt()), 1002, "1002 protocol error")
+    }
+    case None -> assertTrue(false, "no Close frame for RSV1 without the extension")
+  }
+  hostClose(up2.conn)
+  val _ = stopServer(off.registry)
+}
+
+test "permessage-deflate: a broadcast reaches a compressing client and a plain one with the same text" {
+  val started = startPlain(19638, WsServerOptions(compression = true))
+  val packedClient = upgradeWith(19638, "permessage-deflate")
+  val plainClient = upgradeWith(19638, "")
+  assertTrue(waitForCount(started.registry, 2, 3000), "both connected")
+  val text = longText(50)
+  match broadcastText(started.registry, text) {
+    case Ok(_) -> ()
+    case Err(e) -> assertTrue(false, "broadcast: " + e.message)
+  }
+  val r1 = FrameReader()
+  match readRawFrame(packedClient.conn, r1) {
+    case Some(f) -> {
+      assertTrue(f.b0.and(0x40) != 0, "the compressing client got a compressed frame")
+      assertEqual(inflatedText(f.payload), text, "its text")
+    }
+    case None -> assertTrue(false, "no frame for the compressing client")
+  }
+  val r2 = FrameReader()
+  match readRawFrame(plainClient.conn, r2) {
+    case Some(f) -> {
+      assertEqualInt(f.b0.and(0x40), 0, "the plain client got a plain frame")
+      assertEqual(match tryDecodeUtf8(f.payload) { case Some(s) -> s; case None -> "" }, text, "its text")
+    }
+    case None -> assertTrue(false, "no frame for the plain client")
+  }
+  hostClose(packedClient.conn)
+  hostClose(plainClient.conn)
   val _ = stopServer(started.registry)
 }

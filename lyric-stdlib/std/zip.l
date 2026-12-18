@@ -445,11 +445,15 @@ record Inflated {
   next: Int
 }
 
-func inflateStream(data: in slice[Byte], start: in Int, length: in Int, maxOutput: in Int): Result[Inflated, ZipError] {
+// `openEnded` lets the input end at a block boundary without a final block (a
+// permessage-deflate message, whose end is the sync flush's empty stored block).
+func inflateStream(
+  data: in slice[Byte], start: in Int, length: in Int, maxOutput: in Int, openEnded: in Bool
+): Result[Inflated, ZipError] {
   val s = BitIn(data = data, limit = start + length, pos = start, bitBuf = 0, bitCnt = 0, err = "")
   val dst: List[Byte] = newList()
   var last = 0
-  while last == 0 {
+  while last == 0 and not (openEnded and s.pos >= s.limit and s.bitCnt == 0) {
     last = readBits(s, 1)
     val kind = readBits(s, 2)
     if s.err.length > 0 {
@@ -516,7 +520,7 @@ pub func inflateRange(
 ): Result[slice[Byte], ZipError]
   requires: start >= 0 and length >= 0 and start + length <= data.length and maxOutput >= 0
 {
-  match inflateStream(data, start, length, maxOutput) {
+  match inflateStream(data, start, length, maxOutput, false) {
     case Ok(r) -> Ok(value = r.data)
     case Err(e) -> Err(error = e)
   }
@@ -529,6 +533,21 @@ pub func inflate(data: in slice[Byte], maxOutput: in Int): Result[slice[Byte], Z
   requires: maxOutput >= 0
 {
   inflateRange(data, 0, data.length, maxOutput)
+}
+
+/// Inflates the raw DEFLATE stream of one permessage-deflate message (RFC 7692
+/// section 7.2.2): the payload with the four bytes 00 00 FF FF put back on its
+/// end. The stream may end at a block boundary without a final block, and
+/// `maxOutput` bounds what it may produce, so a small message cannot expand
+/// without limit.
+@experimental
+pub func inflateMessage(data: in slice[Byte], maxOutput: in Int): Result[slice[Byte], ZipError]
+  requires: maxOutput >= 0
+{
+  match inflateStream(data, 0, data.length, maxOutput, true) {
+    case Ok(r) -> Ok(value = r.data)
+    case Err(e) -> Err(error = e)
+  }
 }
 
 // ---- Deflate ----------------------------------------------------------------
@@ -606,13 +625,13 @@ func putMatch(o: in BitOut, len: in Int, dist: in Int): Unit {
   }
 }
 
-func storedDeflate(data: in slice[Byte]): slice[Byte] {
+func storedDeflate(data: in slice[Byte], final: in Bool): slice[Byte] {
   val acc: List[Byte] = newList()
   var pos = 0
   while true {
     val n = if data.length - pos > 65535 { 65535 } else { data.length - pos }
     val last = pos + n >= data.length
-    acc.add((if last { 1 } else { 0 }).toByte())
+    acc.add((if last and final { 1 } else { 0 }).toByte())
     acc.add(n.and(255).toByte())
     acc.add(n.shr(8).toByte())
     acc.add((65535 - n).and(255).toByte())
@@ -635,9 +654,33 @@ func storedDeflate(data: in slice[Byte]): slice[Byte] {
 /// that is not smaller.
 @experimental
 pub func deflate(data: in slice[Byte]): slice[Byte] {
+  deflateBlocks(data, true)
+}
+
+/// `data` as the payload of one permessage-deflate message (RFC 7692 section
+/// 7.2.1) with no context takeover: the `deflate` blocks left non-final and
+/// ended by a sync flush (an empty stored block, whose trailing 00 00 FF FF is
+/// removed, as the RFC requires). `inflateMessage` reads it back after the four
+/// bytes are restored.
+@experimental
+pub func deflateMessage(data: in slice[Byte]): slice[Byte] {
+  val full = deflateBlocks(data, false)
+  val keep = full.length - 4
+  val res: List[Byte] = newList()
+  var i = 0
+  while i < keep {
+    res.add(full[i])
+    i = i + 1
+  }
+  res.toArray()
+}
+
+// `final` ends the stream with a final block. Otherwise the data blocks are
+// non-final and an empty stored block follows, byte-aligned (RFC 1951 3.2.4).
+func deflateBlocks(data: in slice[Byte], final: in Bool): slice[Byte] {
   val n = data.length
   val o = BitOut(bytes = newList(), bitBuf = 0, bitCnt = 0)
-  putBits(o, 1, 1)
+  putBits(o, if final { 1 } else { 0 }, 1)
   putBits(o, 1, 2)
   val hashSize = 32768
   val head: List[Int] = newList()
@@ -695,9 +738,34 @@ pub func deflate(data: in slice[Byte]): slice[Byte] {
     }
   }
   putLiteral(o, 256)
-  flushBits(o)
-  if o.bytes.count >= n + 5 * (n / 65535 + 1) {
-    storedDeflate(data)
+  if not final {
+    putBits(o, 0, 3)
+    flushBits(o)
+    o.bytes.add(0.toByte())
+    o.bytes.add(0.toByte())
+    o.bytes.add(255.toByte())
+    o.bytes.add(255.toByte())
+  } else {
+    flushBits(o)
+  }
+  if o.bytes.count >= n + 5 * (n / 65535 + 1) + (if final { 0 } else { 5 }) {
+    if final {
+      storedDeflate(data, true)
+    } else {
+      val stored = storedDeflate(data, false)
+      val withEnd: List[Byte] = newList()
+      var i = 0
+      while i < stored.length {
+        withEnd.add(stored[i])
+        i = i + 1
+      }
+      withEnd.add(0.toByte())
+      withEnd.add(0.toByte())
+      withEnd.add(0.toByte())
+      withEnd.add(255.toByte())
+      withEnd.add(255.toByte())
+      withEnd.toArray()
+    }
   } else {
     o.bytes.toArray()
   }
@@ -803,7 +871,7 @@ pub func gzipDecode(data: in slice[Byte], maxOutput: in Int): Result[slice[Byte]
   var at = 0
   while at < data.length or members.count == 0 {
     val bodyAt = match gzipHeaderEnd(data, at) { case Ok(p) -> p; case Err(e) -> return Err(error = e) }
-    val r = match inflateStream(data, bodyAt, data.length - bodyAt, maxOutput - total) {
+    val r = match inflateStream(data, bodyAt, data.length - bodyAt, maxOutput - total, false) {
       case Ok(x) -> x
       case Err(e) -> return Err(error = e)
     }

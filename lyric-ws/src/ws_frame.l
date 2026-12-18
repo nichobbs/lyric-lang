@@ -63,6 +63,10 @@ func isKnownOpcode(op: in Int): Bool {
 @stable(since = "0.1")
 pub union WsFrameEvent {
   case FeMessage(isText: Bool, payload: slice[Byte])
+  /// A complete message whose first frame had RSV1 set (permessage-deflate,
+  /// RFC 7692): `payload` is still compressed and is not UTF-8 checked. Only
+  /// decoded when the decoder was built with `newFrameDecoderWithCompression`.
+  case FeCompressedMessage(isText: Bool, payload: slice[Byte])
   case FeClose(code: Int, reason: String)
   case FePing(payload: slice[Byte])
   case FePong(payload: slice[Byte])
@@ -78,11 +82,12 @@ pub union WsFrameEvent {
 pub record FragState {
   active: Bool
   isText: Bool
+  compressed: Bool
   acc: List[Byte]
 }
 
 func freshFrag(): FragState {
-  FragState(active = false, isText = false, acc = newList())
+  FragState(active = false, isText = false, compressed = false, acc = newList())
 }
 
 /// Per-connection frame-decoder state: the unconsumed input buffer, the
@@ -97,6 +102,7 @@ func freshFrag(): FragState {
 @experimental
 pub record FrameDecoder {
   maxMessageSizeBytes: Int
+  allowCompression: Bool
   buf: slice[Byte]
   frag: FragState
   failed: Bool
@@ -113,7 +119,31 @@ func emptyBytes(): slice[Byte] {
 pub func newFrameDecoder(maxMessageSizeBytes: in Int): FrameDecoder
   requires: maxMessageSizeBytes > 0
 {
-  FrameDecoder(maxMessageSizeBytes = maxMessageSizeBytes, buf = emptyBytes(), frag = freshFrag(), failed = false)
+  FrameDecoder(
+    maxMessageSizeBytes = maxMessageSizeBytes,
+    allowCompression = false,
+    buf = emptyBytes(),
+    frag = freshFrag(),
+    failed = false
+  )
+}
+
+/// As `newFrameDecoder`, for a connection that negotiated permessage-deflate:
+/// RSV1 is accepted on the first frame of a text or binary message, and the
+/// message is reported as `FeCompressedMessage`. RSV1 anywhere else, and RSV2
+/// and RSV3 always, are protocol errors.
+@pure
+@experimental
+pub func newFrameDecoderWithCompression(maxMessageSizeBytes: in Int): FrameDecoder
+  requires: maxMessageSizeBytes > 0
+{
+  FrameDecoder(
+    maxMessageSizeBytes = maxMessageSizeBytes,
+    allowCompression = true,
+    buf = emptyBytes(),
+    frag = freshFrag(),
+    failed = false
+  )
 }
 
 /// True once a `FeProtocolError` has been emitted for this decoder; the FSM
@@ -199,7 +229,7 @@ func unmaskPayload(payload: in slice[Byte], key: in slice[Byte]): slice[Byte] {
 union ParsedFrame {
   case PfNeedMore
   case PfError(message: String)
-  case PfFrame(fin: Bool, opcode: Int, payload: slice[Byte], rest: slice[Byte])
+  case PfFrame(fin: Bool, rsv1: Bool, opcode: Int, payload: slice[Byte], rest: slice[Byte])
 }
 
 // Parses the length field (7-bit inline, or the 16-bit / 64-bit extended
@@ -234,7 +264,7 @@ func parseLength(buf: in slice[Byte], lenField: in Int): LenParse {
   }
 }
 
-func tryParseFrame(buf: in slice[Byte], maxMessageSizeBytes: in Int): ParsedFrame {
+func tryParseFrame(buf: in slice[Byte], maxMessageSizeBytes: in Int, allowCompression: in Bool): ParsedFrame {
   if buf.length < 2 {
     return PfNeedMore
   }
@@ -242,10 +272,19 @@ func tryParseFrame(buf: in slice[Byte], maxMessageSizeBytes: in Int): ParsedFram
   val b1 = buf[1].toInt()
   val fin = b0.and(128) != 0
   val rsv = b0.shr(4).and(7)
-  if rsv != 0 {
-    return PfError(message = "RSV bits must be zero (no WebSocket extensions negotiated)")
+  val rsv1 = rsv.and(4) != 0
+  if rsv.and(3) != 0 {
+    return PfError(message = "RSV2 and RSV3 must be zero (no WebSocket extension uses them)")
   }
   val opcode = b0.and(15)
+  if rsv1 {
+    if not allowCompression {
+      return PfError(message = "RSV1 must be zero (no WebSocket extension negotiated)")
+    }
+    if opcode != opText and opcode != opBinary {
+      return PfError(message = "RSV1 is only valid on the first frame of a text or binary message (RFC 7692 6.1)")
+    }
+  }
   if not isKnownOpcode(opcode) {
     return PfError(message = "unknown/reserved WebSocket opcode " + opcode.toString())
   }
@@ -279,7 +318,7 @@ func tryParseFrame(buf: in slice[Byte], maxMessageSizeBytes: in Int): ParsedFram
       val maskedPayload = buf.slice(payloadStart, totalLen)
       val payload = unmaskPayload(maskedPayload, maskKey)
       val rest = buf.slice(totalLen, buf.length)
-      PfFrame(fin = fin, opcode = opcode, payload = payload, rest = rest)
+      PfFrame(fin = fin, rsv1 = rsv1, opcode = opcode, payload = payload, rest = rest)
     }
   }
 }
@@ -375,6 +414,7 @@ func dispatchFrame(
   frag: in FragState,
   maxMessageSizeBytes: in Int,
   fin: in Bool,
+  rsv1: in Bool,
   opcode: in Int,
   payload: in slice[Byte],
 ): DispatchOutcome {
@@ -400,12 +440,20 @@ func dispatchFrame(
       events.add(FeProtocolError(message = "new data frame received while a fragmented message is still in progress"))
       DispatchOutcome(frag = frag, failed = true)
     } else if fin {
-      val bad = emitDataFrame(events, opcode == opText, payload)
-      DispatchOutcome(frag = frag, failed = bad)
+      if rsv1 {
+        events.add(FeCompressedMessage(isText = opcode == opText, payload = payload))
+        DispatchOutcome(frag = frag, failed = false)
+      } else {
+        val bad = emitDataFrame(events, opcode == opText, payload)
+        DispatchOutcome(frag = frag, failed = bad)
+      }
     } else {
       val newFrag: List[Byte] = newList()
       appendBytesToList(newFrag, payload)
-      DispatchOutcome(frag = FragState(active = true, isText = opcode == opText, acc = newFrag), failed = false)
+      DispatchOutcome(
+        frag = FragState(active = true, isText = opcode == opText, compressed = rsv1, acc = newFrag),
+        failed = false
+      )
     }
   } else if opcode == opContinuation {
     if not frag.active {
@@ -417,8 +465,13 @@ func dispatchFrame(
     } else {
       appendBytesToList(frag.acc, payload)
       if fin {
-        val bad = emitDataFrame(events, frag.isText, frag.acc.toArray())
-        DispatchOutcome(frag = freshFrag(), failed = bad)
+        if frag.compressed {
+          events.add(FeCompressedMessage(isText = frag.isText, payload = frag.acc.toArray()))
+          DispatchOutcome(frag = freshFrag(), failed = false)
+        } else {
+          val bad = emitDataFrame(events, frag.isText, frag.acc.toArray())
+          DispatchOutcome(frag = freshFrag(), failed = bad)
+        }
       } else {
         DispatchOutcome(frag = frag, failed = false)
       }
@@ -444,7 +497,7 @@ pub func feedFrames(state: in FrameDecoder, bytes: in slice[Byte]): FrameFeedRes
   val events: List[WsFrameEvent] = newList()
   var more = true
   while more and not failed {
-    match tryParseFrame(working, state.maxMessageSizeBytes) {
+    match tryParseFrame(working, state.maxMessageSizeBytes, state.allowCompression) {
       case PfNeedMore -> {
         more = false
       }
@@ -452,9 +505,9 @@ pub func feedFrames(state: in FrameDecoder, bytes: in slice[Byte]): FrameFeedRes
         events.add(FeProtocolError(message = msg))
         failed = true
       }
-      case PfFrame(fin, opcode, payload, rest) -> {
+      case PfFrame(fin, rsv1, opcode, payload, rest) -> {
         working = rest
-        val outcome = dispatchFrame(events, frag, state.maxMessageSizeBytes, fin, opcode, payload)
+        val outcome = dispatchFrame(events, frag, state.maxMessageSizeBytes, fin, rsv1, opcode, payload)
         frag = outcome.frag
         failed = outcome.failed
       }
@@ -462,6 +515,7 @@ pub func feedFrames(state: in FrameDecoder, bytes: in slice[Byte]): FrameFeedRes
   }
   val newState = FrameDecoder(
     maxMessageSizeBytes = state.maxMessageSizeBytes,
+    allowCompression = state.allowCompression,
     buf = working,
     frag = frag,
     failed = failed
@@ -507,6 +561,22 @@ pub func encodeFrame(opcode: in Int, fin: in Bool, payload: in slice[Byte]): sli
 @stable(since = "0.1")
 pub func opcodeContinuation(): Int {
   opContinuation
+}
+
+/// An unfragmented text (`isText`) or binary message frame with RSV1 set,
+/// carrying `payload` already compressed by `Std.Zip.deflateMessage`
+/// (permessage-deflate, RFC 7692 section 7.2.1).
+@stable(since = "0.5")
+pub func encodeCompressedMessage(isText: in Bool, payload: in slice[Byte]): slice[Byte] {
+  val frame = encodeFrame(if isText { opText } else { opBinary }, true, payload)
+  val marked: List[Byte] = newList()
+  marked.add(frame[0].toInt().or(64).toByte())
+  var i = 1
+  while i < frame.length {
+    marked.add(frame[i])
+    i = i + 1
+  }
+  marked.toArray()
 }
 
 @stable(since = "0.1")
