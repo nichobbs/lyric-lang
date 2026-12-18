@@ -147,13 +147,12 @@ pub func semTryWait(s: in Semaphore): Bool {
 
 /// Wait at most `timeoutMs` milliseconds for a credit: take one and return
 /// `true`, or return `false` once the time has passed with none posted. A
-/// `timeoutMs` of zero or less is `semTryWait`.
-pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool {
-  if timeoutMs <= 0 {
-    s.tryAcquire()
-  } else {
-    s.tryAcquire(timeoutMs.toLong(), SemTimeUnit.MILLISECONDS)
-  }
+/// `timeoutMs` of zero tries once, like `semTryWait`; a negative one is a
+/// contract violation.
+pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool
+  requires: timeoutMs >= 0
+{
+  s.tryAcquire(timeoutMs.toLong(), SemTimeUnit.MILLISECONDS)
 }
 
 /// Add one credit and wake one waiter.

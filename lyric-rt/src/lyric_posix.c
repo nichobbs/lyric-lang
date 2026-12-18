@@ -364,8 +364,16 @@ int32_t lyric_sem_trywait(void* s) {
 }
 
 int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns) {
-    (void)timeout_ns; /* one thread: nothing can post while this would wait */
-    return lyric_sem_trywait(s);
+    /* One thread: nothing can post while this waits, so it takes a credit if
+     * one is there and otherwise sleeps out the timeout (a caller that paces
+     * itself with this call does not spin) and reports a timeout. */
+    if (lyric_sem_trywait(s)) {
+        return 1;
+    }
+    if (timeout_ns > 0) {
+        lyric_sleep_nanos(timeout_ns);
+    }
+    return 0;
 }
 
 void lyric_sem_post(void* s) {

@@ -261,8 +261,7 @@ test "semWaitFor takes a posted credit at once and times out against an empty se
   val elapsedMs = (Time.monotonicNanos() - started) / 1000000i64
   assertTrue(elapsedMs >= 55i64, "it waited out the interval: " + elapsedMs.toString())
   assertTrue(elapsedMs < 2000i64, "and no longer: " + elapsedMs.toString())
-  assertFalse(semWaitFor(s, 0), "a zero timeout is a try")
-  assertFalse(semWaitFor(s, 0 - 5), "so is a negative one")
+  assertFalse(semWaitFor(s, 0), "a zero timeout tries once")
   semPost(s)
   assertTrue(semWaitFor(s, 0), "a zero timeout still takes a posted credit")
   releaseSem(s)

@@ -28,7 +28,7 @@
 //! - `Semaphore` is counting and fair to no particular waiter; `semPost` before
 //!   `semWait` is not lost. `semWaitFor(s, ms)` is `semWait` bounded by a
 //!   timeout: `true` with a credit taken, `false` when `ms` passed with none
-//!   (zero or less is `semTryWait`); it returns at the post, not at the timeout.
+//!   (zero tries once, like `semTryWait`; a negative timeout is a contract violation); it returns at the post, not at the timeout.
 //! - `workerJoinAll` returns only after every task added to the set before the
 //!   call, and every task those tasks added to the same set, has finished its
 //!   work. After it returns the set is empty and may be reused.
@@ -224,13 +224,12 @@ pub func semTryWait(s: in Semaphore): Bool {
 
 /// Wait at most `timeoutMs` milliseconds for a credit: take one and return
 /// `true`, or return `false` once the time has passed with none posted. A
-/// `timeoutMs` of zero or less is `semTryWait`.
-pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool {
-  if timeoutMs <= 0 {
-    semaphoreWaitMs(s, 0)
-  } else {
-    semaphoreWaitMs(s, timeoutMs)
-  }
+/// `timeoutMs` of zero tries once, like `semTryWait`; a negative one is a
+/// contract violation.
+pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool
+  requires: timeoutMs >= 0
+{
+  semaphoreWaitMs(s, timeoutMs)
 }
 
 /// Add one credit and wake one waiter.

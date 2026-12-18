@@ -558,7 +558,8 @@ union Acquired {
 }
 
 // Longest single wait: a day. A wait without a deadline or a backoff to honour
-// is ended by a post, never by this.
+// is ended by a post, never by this; the cap only keeps the timeout an `Int` of
+// milliseconds, and a waiter that reaches it re-checks once and waits again.
 val longWaitMs: Int = 86400000
 
 func millisUntil(deadlineNanos: in Long): Int {
