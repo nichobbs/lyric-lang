@@ -40126,6 +40126,19 @@ func tirTryRecordMethodMsil(
   }
 }
 
+/// Whether the member `decl` of the record `className` is one `Tir.Mono` left without an erased body (D1520).
+func tirMemberElidedMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, className: in String): Bool {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> TirLower.tirMemberElided(
+      unit,
+      tirEnvMsil(cctx, unit, pkgName),
+      simpleNameOfQualifiedMsil(className),
+      decl.name
+    )
+  }
+}
+
 /// The seam for the default methods of an interface (D1419): the body of `astFn`, the AST lowering of the default `decl` of the interface
 /// `className`, lowered from TIR when it covers it.  The typed IR builds the default as a member of the interface with the interface as its
 /// receiver, so a call to another member of the interface through `self` is a call through the interface.
@@ -42899,6 +42912,7 @@ pub func lowerRecordMethodMsil(
   pkgName: in String,
   targetTypeName: in String,
   generics: in List[String],
+  elided: in Bool,
 ): MFunc {
   // Unlike `lowerImplMethodMsil`, an in-body method satisfies no interface
   // slot, so there is no erased-vs-ctx-aware distinction to make: one
@@ -42937,18 +42951,27 @@ pub func lowerRecordMethodMsil(
   // `runClosureCapturePrePassMsil`.  A record in-body method never ran this,
   // so a closure inside one that mutated a captured `var` hit the
   // `hoistedVarNames`-miss invariant panic (the original #7690 repro).
-  runClosureCapturePrePassMsil(cctx, fctx, realParams, decl.body)
+  if not elided {
+    runClosureCapturePrePassMsil(cctx, fctx, realParams, decl.body)
+  }
 
   fctx.epilogueLabel = freshLabelMsil(fctx)
 
-  match decl.body {
-    // `lowerMethodBodyTailMsil` also pushes `retTy`'s zero/default value when
-    // the tail is a `: Never`-typed tail call erased to `MVoid` (#5652/#5854).
-    case Some(body) -> lowerMethodBodyTailMsil(cctx, fctx, insns, body, retTy, retTy)
-    case None -> insns.add(MRet)
+  if elided {
+    // A member `Tir.Mono` left without an erased body (D1520): every call of it is an instance at closed arguments, so nothing calls this
+    // row, which stays only because the method table is budgeted one row per member (#4947).  Its source body is not lowered, so it
+    // reports nothing and is not counted.
+    insns.add(MLdNull)
+    insns.add(MThrow)
+  } else {
+    match decl.body {
+      // `lowerMethodBodyTailMsil` also pushes `retTy`'s zero/default value when
+      // the tail is a `: Never`-typed tail call erased to `MVoid` (#5652/#5854).
+      case Some(body) -> lowerMethodBodyTailMsil(cctx, fctx, insns, body, retTy, retTy)
+      case None -> insns.add(MRet)
+    }
+    emitEpilogueMsil(fctx, insns)
   }
-
-  emitEpilogueMsil(fctx, insns)
 
   val paramTypes: List[MsilType] = newList()
   var pi2 = 0
@@ -44112,8 +44135,11 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
         // (T0123); when the typed IR takes the member those belong to a body that is not emitted.
         val diagMark = cctx.diagnostics.count
         val tirMark = tirLoweredCountMsil(cctx, pkgName)
-        val astMethod = lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)
-        methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod))
+        val elided = tirMemberElidedMsil(cctx, fn, pkgName, className)
+        val astMethod = lowerRecordMethodMsil(cctx, fn, pkgName, className, generics, elided)
+        methods.add(
+          if elided { astMethod } else { tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod) }
+        )
         dropAstDiagnosticsOfTirBodyMsil(
           cctx,
           pkgName,

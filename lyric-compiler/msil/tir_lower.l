@@ -14195,6 +14195,28 @@ func memberKeyOf(key: in String, isImpl: in Bool): Option[TirMethodName] {
   }
 }
 
+/// A member of a generic type whose erased body `Tir.Mono` did not keep: it renders a type parameter, which only an instance at closed
+/// arguments can do on a class whose `UInt` and `Int` are one CLR type (D1520).
+func isElidedMember(f: in TFnDecl): Bool {
+  not isSome(f.body) and f.ownerParamCount > 0 and f.typeParams.count > 0 and f.externTarget.length == 0
+}
+
+/// Whether the member `owner.declName` of this unit's package is one `Tir.Mono` left without an erased body (`isElidedMember`).
+pub func tirMemberElided(unit: in TirUnitInput, env: in TirLowerEnv, owner: in String, declName: in String): Bool {
+  for f in unit.pkg.funcs {
+    if isElidedMember(f) {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirMethodKey(key) {
+          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName { return true }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  false
+}
+
 func tryMethodWith(
   unit: in TirUnitInput,
   env: in TirLowerEnv,
@@ -14221,6 +14243,11 @@ func tryMethodWith(
   }
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
+  }
+  // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512, D1520): every call of it is an instance, so it is neither
+  // lowered nor a fallback.
+  if isElidedMember(found[0]) {
+    return None
   }
   // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package interface of
   // another package) and marks a member whose clauses it could not read; the AST lowering keeps those.
