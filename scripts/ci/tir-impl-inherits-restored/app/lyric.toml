@@ -1,0 +1,14 @@
+[package]
+name = "RestoredIfaceApp"
+version = "0.1.0"
+
+[project]
+name = "RestoredIfaceApp"
+output = "single"
+output_assembly = "RestoredIfaceApp.dll"
+
+[project.packages]
+"RApp" = "src/app.l"
+
+[dependencies]
+RestoredIfaceLib = { path = "../lib" }

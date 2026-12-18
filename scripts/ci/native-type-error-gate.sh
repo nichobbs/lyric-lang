@@ -309,4 +309,23 @@ else
   echo "native type-error gate (duplicate declaration across files, T0001): OK"
 fi
 
+# An impl of the interface of a restored dependency asserts the interface's clause (a method written without `self`, #9043).
+rm -rf "$work/r"
+cp -r scripts/ci/tir-impl-inherits-restored "$work/r"
+set +e
+"$lyric_bin" build --manifest "$work/r/app/lyric.toml" --target native -o "$work/r/rapp" >"$work/rapp.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  "$work/r/rapp" >"$work/rapp.out" 2>"$work/rapp.err"
+  rc=$?
+fi
+set -e
+if [ "$rc" -eq 0 ] || [ "$(head -1 "$work/rapp.out" 2>/dev/null)" != 6 ] || ! grep -qF 'requires positive(v)' "$work/rapp.err" 2>/dev/null; then
+  echo "::error::the inherited requires: of a restored interface was not asserted on native (exit $rc):" >&2
+  cat "$work/rapp.log" "$work/rapp.out" "$work/rapp.err" >&2 2>/dev/null
+  fail=1
+else
+  echo "native type-error gate (restored interface clause asserted by the impl): OK"
+fi
+
 exit "$fail"

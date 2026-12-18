@@ -26,6 +26,20 @@ impl Stepper for Faulty {
   }
 }
 
+record Plain {
+  n: Int
+}
+
+impl Sink for Plain {
+  func put(v: in Int): Int {
+    v * 3
+  }
+}
+
+func runSink(s: in Sink, k: in Int): Int {
+  s.put(k)
+}
+
 func run(s: in Stepper, k: in Int): Int {
   s.step(k)
 }
