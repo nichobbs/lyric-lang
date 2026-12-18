@@ -364,6 +364,13 @@ if grep -aq "__lambda_" "$work/tir/lambdas_plain.dll"; then
   exit 1
 fi
 echo "lambdas_plain: no lifted lambda stub for a function the typed IR lowers"
+# The members of records, `impl` blocks, interfaces and protected types are built as headers too (D1516): no lambda is lifted out of one.
+check_fixture lambdas_members "6 of 6" '6\n9\n18\n7\nexit 0\n'
+if grep -aq "__lambda_" "$work/tir/lambdas_members.dll"; then
+  echo "::error::lambdas_members: the assembly holds a lifted lambda for a member the typed IR lowers"
+  exit 1
+fi
+echo "lambdas_members: no lifted lambda stub for a member the typed IR lowers"
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
 # instance nor its closure class is emitted (D1104).
