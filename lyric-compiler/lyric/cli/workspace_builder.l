@@ -70,16 +70,9 @@ pub func buildWorkspaceDeps(
   val result: List[String] = newList()
   var hadError = false
 
-  // Find the workspace root. If we're not in a workspace, return empty.
+  // The workspace root, if any: a workspace dependency needs one, a git
+  // dependency does not.
   val wsCtxOpt = Ws.findWorkspaceRoot(Path.dirname(mfPath))
-  val wsCtx = match wsCtxOpt {
-    case Some(ctx) -> ctx
-    case None -> {
-      // No workspace found; workspace dependencies cannot be resolved.
-      // Return the already-typed wsCtxOpt, not a fresh None (#4925).
-      return (result, false, wsCtxOpt)
-    }
-  }
 
   // The JVM bundled compile consumes cross-package code from SOURCE
   // (`depTemplateSrcs` + the stdlib-closure bundling model); nothing this
@@ -117,38 +110,55 @@ pub func buildWorkspaceDeps(
   val buildStack: List[String] = newList()
   val seen: List[String] = newList()
   val mfDir = Path.dirname(mfPath)
+  val lf = lockFileOf(mfDir, wsCtxOpt)
   var di = 0
   while di < manifest.deps.count {
     val dep = manifest.deps[di]
-    match dep.source {
-      case Mf.DepSource.Workspace(versionOpt) -> {
-        // Resolve the dependency name to its directory within the workspace.
-        match Ws.resolveDep(dep.name, wsCtx) {
-          // A source generator is built and run by `resolveGenerators`, not
-          // linked (D150).
-          case Some(depDir) -> if not isGeneratorDep(depDir) {
-            val buildResult = buildWorkspaceDep(dep.name, depDir, target, cliFeatures, noDefaultFeatures, versionOpt, buildStack)
-            match buildResult {
-              case Ok(dllPath) -> {
-                if not stringListContains(seen, dep.name) {
-                  result.add(dep.name + "\t" + dllPath)
-                  seen.add(dep.name)
-                  collectTransitiveDepDlls(depDir, wsCtxOpt, seen, result)
-                }
-              }
-              case Err(msg) -> {
-                printErr("build: workspace dep '" + dep.name + "': " + msg)
-                hadError = true
+    // A workspace dependency is a member of the workspace; a git dependency is
+    // the checkout `lyric restore` recorded.  Both are built here like any
+    // other local package, so a consumer links their DLLs (#9037).
+    val isBuilt = match dep.source {
+      case Mf.DepSource.Workspace(_) -> true
+      case Mf.DepSource.Git(_, _, _, _) -> true
+      case _ -> false
+    }
+    if isBuilt {
+      val versionOpt: Option[String] = match dep.source { case Mf.DepSource.Workspace(v) -> v; case _ -> None }
+      match linkedDepDir(dep, mfDir, wsCtxOpt, lf) {
+        // A source generator is built and run by `resolveGenerators`, not
+        // linked (D150).
+        case Some(depDir) -> if not isGeneratorDep(depDir) {
+          val buildResult = buildWorkspaceDep(dep.name, depDir, target, cliFeatures, noDefaultFeatures, versionOpt, buildStack)
+          match buildResult {
+            case Ok(dllPath) -> {
+              if not stringListContains(seen, dep.name) {
+                result.add(dep.name + "\t" + dllPath)
+                seen.add(dep.name)
+                collectTransitiveDepDlls(depDir, wsCtxOpt, lf, seen, result)
               }
             }
+            case Err(msg) -> {
+              printErr("build: dep '" + dep.name + "': " + msg)
+              hadError = true
+            }
           }
-          case None -> {
-            printErr("build: workspace dep '" + dep.name + "' not found; check workspace root and member list")
+        }
+        case None -> match dep.source {
+          case Mf.DepSource.Git(_, _, _, _) -> {
+            printErr("build: git dep '" + dep.name + "' is not restored; run `lyric restore`")
             hadError = true
+          }
+          // Outside a workspace there is nothing to resolve a workspace
+          // dependency against; the build reports it where it is used.
+          case _ -> match wsCtxOpt {
+            case Some(_) -> {
+              printErr("build: workspace dep '" + dep.name + "' not found; check workspace root and member list")
+              hadError = true
+            }
+            case None -> ()
           }
         }
       }
-      case _ -> ()
     }
     di += 1
   };
@@ -181,6 +191,7 @@ func addTransitiveDepFromDir(
   tDepDir: in String,
   depName: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   seen: in List[String],
   result: in List[String],
 ): Unit {
@@ -203,7 +214,7 @@ func addTransitiveDepFromDir(
             if File.fileExists(tDllPath) {
               result.add(depName + "\t" + tDllPath)
               seen.add(depName)
-              collectTransitiveDepDlls(tDepDir, wsCtxOpt, seen, result)
+              collectTransitiveDepDlls(tDepDir, wsCtxOpt, lf, seen, result)
             }
           }
         }
@@ -219,6 +230,7 @@ func addTransitiveDepFromDir(
 pub func collectTransitiveDepDlls(
   depDir: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   seen: in List[String],
   result: in List[String],
 ): Unit {
@@ -236,23 +248,9 @@ pub func collectTransitiveDepDlls(
           while ti < mf.deps.count {
             val tdep = mf.deps[ti]
             if not stringListContains(seen, tdep.name) {
-              match tdep.source {
-                case Mf.DepSource.Workspace(_) -> {
-                  match wsCtxOpt {
-                    case None -> ()
-                    case Some(wsCtx) -> {
-                      match Ws.resolveDep(tdep.name, wsCtx) {
-                        case None -> ()
-                        case Some(tDepDir) -> addTransitiveDepFromDir(tDepDir, tdep.name, wsCtxOpt, seen, result)
-                      }
-                    }
-                  }
-                }
-                case Mf.DepSource.Path(dir) -> {
-                  val tDepDir = if Path.isAbsolute(dir) { dir } else { Path.join(depDir, dir) }
-                  addTransitiveDepFromDir(tDepDir, tdep.name, wsCtxOpt, seen, result)
-                }
-                case _ -> ()
+              match linkedDepDir(tdep, depDir, wsCtxOpt, lf) {
+                case Some(tDepDir) -> addTransitiveDepFromDir(tDepDir, tdep.name, wsCtxOpt, lf, seen, result)
+                case None -> ()
               }
             }
             ti += 1
@@ -268,6 +266,7 @@ pub func collectTransitiveDepDlls(
 func collectDepNativeLibs(
   depDir: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   seenDirs: in List[String],
   decls: in List[NativeLibDecl],
 ): Unit {
@@ -288,24 +287,9 @@ func collectDepNativeLibs(
           decls.add(d)
         }
         for tdep in mf.deps {
-          match tdep.source {
-            case Mf.DepSource.Path(dir) -> {
-              val subDir = if Path.isAbsolute(dir) { dir } else { Path.join(depDir, dir) }
-              collectDepNativeLibs(subDir, wsCtxOpt, seenDirs, decls)
-            }
-            case Mf.DepSource.Workspace(_) -> match wsCtxOpt {
-              case None -> ()
-              case Some(wsCtx) -> match Ws.resolveDep(tdep.name, wsCtx) {
-                case None -> ()
-                case Some(wsDir) -> collectDepNativeLibs(
-                  wsDir,
-                  wsCtxOpt,
-                  seenDirs,
-                  decls
-                )
-              }
-            }
-            case _ -> ()
+          match linkedDepDir(tdep, depDir, wsCtxOpt, lf) {
+            case Some(subDir) -> collectDepNativeLibs(subDir, wsCtxOpt, lf, seenDirs, decls)
+            case None -> ()
           }
         }
       }
@@ -458,10 +442,11 @@ func collectTransitiveDepSources(
 ): Bool {
   var unsupported = false
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtx)
   val visited: List[String] = newList()
   visited.add(canonicalDir(mfDir))
   val queue: List[String] = newList()
-  enqueueLocalDeps(manifest, mfDir, wsCtx, visited, queue)
+  enqueueLocalDeps(manifest, mfDir, wsCtx, lf, visited, queue)
   var qi = 0
   while qi < queue.count {
     val depDir = queue[qi]
@@ -495,10 +480,10 @@ func collectTransitiveDepSources(
             collectDepTemplateSources(depDir, depMf.packageSection.name, pkgs)
             collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, features)
           }
-          if targetIsNative(target) and nativeUnsupportedDeps(depMf) {
+          if targetIsNative(target) and nativeUnsupportedDeps(depMf, lf) {
             unsupported = true
           }
-          enqueueLocalDeps(depMf, depDir, wsCtx, visited, queue)
+          enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
         }
       }
     }
@@ -528,9 +513,10 @@ func warnNativeIgnoresHostTables(mf: in Mf.Manifest): Unit {
   }
 }
 
-// Reports each registry or git dependency `mf` declares, which
-// `--target native` cannot compile; true if there was one.
-func nativeUnsupportedDeps(mf: in Mf.Manifest): Bool {
+// Reports each registry dependency, and each git dependency not restored,
+// that `mf` declares, which `--target native` cannot compile; true if there
+// was one.
+func nativeUnsupportedDeps(mf: in Mf.Manifest, lf: in LF.LockFile): Bool {
   var any = false
   for dep in mf.deps {
     // `Std` is the standard library, which a native build always compiles
@@ -543,9 +529,14 @@ func nativeUnsupportedDeps(mf: in Mf.Manifest): Bool {
         printErr(nativeUnsupportedDepMessage(dep.name, "registry"))
         any = true
       }
-      case Mf.DepSource.Git(_, _, _, _) -> {
-        printErr(nativeUnsupportedDepMessage(dep.name, "git"))
-        any = true
+      // A restored git dependency is a source checkout, compiled like a path
+      // dependency; an unrestored one has nothing to compile.
+      case Mf.DepSource.Git(_, _, _, _) -> match restoredDepDir(dep, lf) {
+        case Some(_) -> ()
+        case None -> {
+          printErr(nativeUnsupportedDepMessage(dep.name, "git"))
+          any = true
+        }
       }
       case _ -> ()
     }
@@ -947,6 +938,33 @@ func localDepDir(dep: in Mf.DependencyEntry, mfDir: in String, wsCtx: in Option[
   }
 }
 
+// The source directory of `dep`, declared by the manifest in `declDir`, for
+// every dependency form that has one on disk: a path dependency relative to
+// `declDir`; a workspace dependency against the consumer's workspace (its
+// members and `[workspace.overrides]`) and, when that has no such member,
+// against the workspace `declDir` itself belongs to, so a package of another
+// workspace keeps its own `{ workspace = true }` dependencies; a git
+// dependency at the checkout `lyric.lock` records.  A registry dependency has
+// none.
+func linkedDepDir(
+  dep: in Mf.DependencyEntry,
+  declDir: in String,
+  consumerWs: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
+): Option[String] {
+  match dep.source {
+    case Mf.DepSource.Git(_, _, _, _) -> restoredDepDir(dep, lf)
+    case Mf.DepSource.Workspace(_) -> {
+      val viaConsumer = localDepDir(dep, declDir, consumerWs)
+      match viaConsumer {
+        case Some(_) -> viaConsumer
+        case None -> localDepDir(dep, declDir, Ws.findWorkspaceRoot(declDir))
+      }
+    }
+    case _ -> localDepDir(dep, declDir, consumerWs)
+  }
+}
+
 // Whether the generator in `depDir` declares a `@plugin` record and an
 // `impl SourceGenerator` (docs/40 §3.2, D207): the plugin form the compiler
 // runs.  The record's own `implements(...)` is checked by Lyric.PluginExpand
@@ -1188,26 +1206,12 @@ pub func nativeUnsupportedDepMessage(depName: in String, kind: in String): Strin
 func depNativeLibDecls(manifest: in Mf.Manifest, mfDir: in String): List[NativeLibDecl] {
   val decls: List[NativeLibDecl] = newList()
   val wsCtxOpt = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtxOpt)
   val seenDirs: List[String] = newList()
   for dep in manifest.deps {
-    match dep.source {
-      case Mf.DepSource.Path(dir) -> {
-        val depDir = if Path.isAbsolute(dir) { dir } else { Path.join(mfDir, dir) }
-        collectDepNativeLibs(depDir, wsCtxOpt, seenDirs, decls)
-      }
-      case Mf.DepSource.Workspace(_) -> match wsCtxOpt {
-        case None -> ()
-        case Some(wsCtx) -> match Ws.resolveDep(dep.name, wsCtx) {
-          case None -> ()
-          case Some(wsDir) -> collectDepNativeLibs(
-            wsDir,
-            wsCtxOpt,
-            seenDirs,
-            decls
-          )
-        }
-      }
-      case _ -> ()
+    match linkedDepDir(dep, mfDir, wsCtxOpt, lf) {
+      case Some(depDir) -> collectDepNativeLibs(depDir, wsCtxOpt, lf, seenDirs, decls)
+      case None -> ()
     }
   }
   decls
@@ -1334,7 +1338,7 @@ pub func resolveManifestDependenciesAs(
                     if dllMatters and not stringListContains(seenDeps, dep.name) {
                       restoredDlls.add(dep.name + "\t" + dllPath)
                       seenDeps.add(dep.name)
-                      collectTransitiveDepDlls(depDir, wsCtxOpt, seenDeps, restoredDlls)
+                      collectTransitiveDepDlls(depDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt), seenDeps, restoredDlls)
                     }
                   } else if dllMatters {
                     printErr(cmd + ": " + Release.localDepNotBuiltMessage(dep.name, dllPath, depToml))
@@ -1408,16 +1412,22 @@ pub func resolveManifestDependenciesAs(
         // ANY target, so a `--target jvm` build/test of a workspace-dep consumer
         // saw every cross-package symbol as unknown even though the identical
         // `--target dotnet` build passed via the restored-DLL path (#6136).
-        match wsCtxOpt {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
           case None -> ()
-          case Some(wsCtx) -> {
-            match Ws.resolveDep(dep.name, wsCtx) {
-              case None -> ()
-              case Some(depDir) -> if not isGeneratorDep(depDir) {
-                collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
-                collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
-              }
-            }
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
+          }
+        }
+      }
+      // A restored git dependency is a source checkout, handled like a
+      // workspace dependency (#9037).
+      case Mf.DepSource.Git(_, _, _, _) -> {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
+          case None -> ()
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
           }
         }
       }
@@ -1425,7 +1435,7 @@ pub func resolveManifestDependenciesAs(
     }
     di += 1
   }
-  if targetIsNative(target) and nativeUnsupportedDeps(manifest) {
+  if targetIsNative(target) and nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt)) {
     hadUnsupportedDep = true
   }
 
@@ -1750,7 +1760,7 @@ pub func resolveWorkspaceImportDeps(
               if File.fileExists(dllPath) {
                 restored.add(member.name + "\t" + dllPath)
                 seen.add(member.name)
-                collectTransitiveDepDlls(member.dir, Some(value = ctx), seen, restored)
+                collectTransitiveDepDlls(member.dir, Some(value = ctx), lockFileOf(member.dir, Some(value = ctx)), seen, restored)
                 collectDepTemplateSources(member.dir, member.name, templates)
               } else {
                 printErr(
@@ -1946,7 +1956,7 @@ func depsTargetError(
       } else {
         restoredDepDir(dep, lf)
       }
-      case _ -> localDepDir(dep, mfDir, wsCtxOpt)
+      case _ -> linkedDepDir(dep, mfDir, wsCtxOpt, lf)
     }
     match depDir {
       case None -> ()
