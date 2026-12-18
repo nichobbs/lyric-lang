@@ -1,7 +1,7 @@
 //! map_set_self_test.l - `m.set(k, v)` on a `Map` (docs/01 section 5.6, D694, #9542).
 //!
-//! Run by `lyric test` on `--target dotnet`.  The JVM has no lowering for `Map.set` yet (nichobbs/lyric-lang#9600), so this
-//! file is not run there; `collection_set_self_test.l` covers `List.set` on both targets.
+//! Run by `lyric test` on `--target dotnet`; `collection_set_self_test.l` covers `Map.set` and `List.set` on both targets
+//! (the JVM lowers `Map.set` as `HashMap.put`, #9600).
 @test_module
 package Lyric.MapSetSelfTest
 

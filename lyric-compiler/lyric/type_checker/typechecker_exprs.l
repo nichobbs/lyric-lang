@@ -2878,6 +2878,15 @@ func boundedOperandsClash(sc: in Scope, op: in BinOp, lhs: in Type, rhs: in Type
   }
 }
 
+// An operand left unchecked because the host, not Lyric, types it: a member of an extern type
+// (`tyErrorHost`), or one no checker rule resolves although the backends do.
+func isUncheckedHostOperand(t: in Type): Bool {
+  match t {
+    case TyError(d) -> d.index == 0 or d.index == -1 or d.index == -3
+    case _ -> false
+  }
+}
+
 func inferBinop(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -2909,6 +2918,15 @@ func inferBinop(
       match lhs {
         case TyPrim(pt) -> match pt { case PtString -> return TyPrim(pt = PtString); case _ -> {  } }
         case _ -> {
+        }
+      }
+      // An operand the host's metadata types (an extern property read, `Env.MachineName`) has no type here; beside a
+      // `String` the `+` is a concatenation, so a chain of them stays a `String` (#9603).
+      if isUncheckedHostOperand(lhs) {
+        match rhs {
+          case TyPrim(pt) -> match pt { case PtString -> return TyPrim(pt = PtString); case _ -> {  } }
+          case _ -> {
+          }
         }
       }
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Add", lhs) or tyVarBoundedBy(sc, lhs, "Add")
@@ -11926,6 +11944,10 @@ func constructorSymbolOf(tbl: in SymbolTable, fn: in Expr): Option[Symbol] {
         case DKExposedRec(_, _) -> return Some(value = pkgSym)
         case DKOpaque(_, _) -> return Some(value = pkgSym)
         case DKProtected(_, _) -> return Some(value = pkgSym)
+        case DKTypeAlias(_) -> match aliasTargetRecord(tbl, flatSegs) {
+          case Some(target) -> return Some(value = target)
+          case None -> ()
+        }
         case _ -> ()
       }
       case None -> ()
@@ -11939,6 +11961,10 @@ func constructorSymbolOf(tbl: in SymbolTable, fn: in Expr): Option[Symbol] {
         case DKExposedRec(_, _) -> return Some(value = qs)
         case DKOpaque(_, _) -> return Some(value = qs)
         case DKProtected(_, _) -> return Some(value = qs)
+        case DKTypeAlias(_) -> match aliasTargetRecord(tbl, flatSegs) {
+          case Some(target) -> return Some(value = target)
+          case None -> ()
+        }
         case _ -> ()
       }
       case None -> ()
@@ -11956,9 +11982,20 @@ func constructorSymbolOf(tbl: in SymbolTable, fn: in Expr): Option[Symbol] {
       // An enum case takes no arguments, so `Info(text = "t")` in a package declaring both a case `Info` and a
       // record `Info` constructs the record.
       case DKEnumCase(_, _) -> ownRecordNamed(tbl, ctorName)
+      case DKTypeAlias(_) -> aliasTargetRecord(tbl, flatSegs)
       case _ -> None
     }
     case None -> ownRecordNamed(tbl, ctorName)
+  }
+}
+
+// The record an alias of one names, through a chain of aliases, so `Alias(f = 1)` constructs it (#9602).
+func aliasTargetRecord(tbl: in SymbolTable, segs: in List[String]): Option[Symbol] {
+  val scratch: List[Diagnostic] = newList()
+  val sp = noSourceSpan()
+  match unrefine(resolveType(tbl, newGenericContext(), scratch, TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = sp)), span = sp))) {
+    case TyUser(id, _, _) -> recordSymbolOfTid(tbl, id)
+    case _ -> None
   }
 }
 
