@@ -14112,25 +14112,18 @@ pub func tirTryMethod(
   tryMethodWith(unit, env, owner, declName, sig, false)
 }
 
-/// The seam for a member (`entry` or `func`) of the protected type `owner`: `declName` lowered from the unit's TIR as an instance method that
-/// holds the type's lock (`ProtLock`), with the signature the AST lowering gave it (without the receiver), or `None` (counted with its reason).
-pub func tirTryProtectedMember(
-  unit: in TirUnitInput,
-  env: in TirLowerEnv,
-  owner: in String,
-  declName: in String,
-  sig: in TirSig,
-  plock: in ProtLock,
-): Option[TirBody] {
-  val label = owner + "." + declName
-  // The member of a per-length class (`Ring__V3`) is the type's one generic member lowered with its value parameter read as the class's value.
-  val perLength = perLengthOwner(owner)
-  val typeName = perLength.base
+/// The declaration of the member (`entry` or `func`) `declName` of the protected type `owner` (or of its per-length class, `Ring__V3`) of package `pkg` with
+/// `paramCount` parameters besides the receiver, in the unit's TIR, or why there is none (`"no TIR body"`, `"an overloaded method"`).  Pure, like
+/// `tirFindMemberIn`, so the lift of lambdas can ask it before any row is reserved (D1516).
+pub func tirFindProtectedMemberIn(
+  unit: in TirUnitInput, pkg: in String, owner: in String, declName: in String, paramCount: in Int
+): Result[TFnDecl, String] {
+  val typeName = perLengthOwner(owner).base
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirMethodKey(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.owner == typeName and n.name == declName and f.params.count == sig.params.count + 1 {
+        case Some(n) -> if n.pkg == pkg and n.owner == typeName and n.name == declName and f.params.count == paramCount + 1 {
           found.add(f)
         }
         case None -> ()
@@ -14144,7 +14137,7 @@ pub func tirTryProtectedMember(
     for f in unit.pkg.funcs {
       match mapGet(unit.names, f.sym.id) {
         case Some(key) -> match tirImplMethodKey(key) {
-          case Some(n) -> if n.pkg == env.pkg and n.owner == typeName and n.name == declName and f.params.count == sig.params.count + 1 {
+          case Some(n) -> if n.pkg == pkg and n.owner == typeName and n.name == declName and f.params.count == paramCount + 1 {
             found.add(f)
           }
           case None -> ()
@@ -14154,10 +14147,31 @@ pub func tirTryProtectedMember(
     }
   }
   if found.count == 0 {
-    return fallbackOf(unit, label, "no TIR body")
+    return Err(error = "no TIR body")
   }
   if found.count > 1 {
-    return fallbackOf(unit, label, "an overloaded method")
+    return Err(error = "an overloaded method")
+  }
+  Ok(value = found[0])
+}
+
+/// The seam for a member (`entry` or `func`) of the protected type `owner`: `declName` lowered from the unit's TIR as an instance method that
+/// holds the type's lock (`ProtLock`), with the signature the AST lowering gave it (without the receiver), or `None` (counted with its reason).
+pub func tirTryProtectedMember(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  sig: in TirSig,
+  plock: in ProtLock,
+): Option[TirBody] {
+  val label = owner + "." + declName
+  // The member of a per-length class (`Ring__V3`) is the type's one generic member lowered with its value parameter read as the class's value.
+  val perLength = perLengthOwner(owner)
+  val found: List[TFnDecl] = newList()
+  match tirFindProtectedMemberIn(unit, env.pkg, owner, declName, sig.params.count) {
+    case Err(why) -> return fallbackOf(unit, label, why)
+    case Ok(f) -> found.add(f)
   }
   var lenv = env
   if perLength.value >= 0 {
