@@ -12,6 +12,6 @@ impl QMq.Queue for Q {
 
 func main(): Unit {
   val q = Q(n = 0)
-  val a: slice[QMq.Msg] = [QMq.Msg(id = "a"), QMq.Msg(id = "IDB")]
+  val a: slice[QMq.Msg] = [QMq.Msg(id = "a"), QMq.Msg(id = "__IDB__")]
   println(toString(q.publishBatch(a)))
 }

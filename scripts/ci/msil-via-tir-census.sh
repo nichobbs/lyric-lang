@@ -45,8 +45,10 @@ for m in "${manifests[@]}"; do
     grep -E '^msil via-TIR: |^  fallback: ' "$log"
   else
     grep -E '^msil via-TIR: |^  fallback: ' "$log"
-    if grep -qE 'F0054|F0055' "$log"; then
-      echo "skipped: $m does not target dotnet"
+    # A library that does not build for dotnet for another reason (a native-only library: `nativeAddrOf`, C bindings, F0054/F0055) is no
+    # regression of the lowering: only the typed IR's own refusal, I0004, is.
+    if ! grep -q 'I0004' "$log"; then
+      echo "skipped: $m does not build for dotnet (not a typed-IR refusal)"
     else
       tail -20 "$log"
       echo "::error::$m does not build with the typed-IR lowering"

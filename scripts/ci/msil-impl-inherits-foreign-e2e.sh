@@ -34,7 +34,7 @@ for form in restored sibling; do
       app=sib/src/i.l
       manifest=sib/lyric.toml
     fi
-    sed -i "s|IDB|$idb|" "$work/p/$app"
+    sed -i "s|__IDB__|$idb|" "$work/p/$app"
     out="$("$lyric_bin" run --manifest "$work/p/$manifest" --target dotnet 2>&1)"
     code=$?
     if [ -n "$idb" ]; then
