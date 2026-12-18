@@ -345,7 +345,7 @@ pub func createRegistry(): Result[NativeRegistry, WsError] {
 /// - `compression` (default `false`): negotiate permessage-deflate (RFC 7692)
 ///   with clients that offer it (D1507, D1522). With `compressionContextTakeover`
 ///   (default `true`) each direction keeps a sliding window of the last
-///   `2^compressionWindowBits` bytes (default 12, so 4 KiB, 8 to 15) between
+///   `2^compressionWindowBits` bytes (default 12, so 4 KiB, 8 to 15; zlib clients cannot use 8, so 9 in practice) between
 ///   messages, which makes streams of small similar messages several times smaller;
 ///   it costs that much memory and a re-index of the window per message for every
 ///   connection, and a `broadcast` compresses once per connection instead of once.

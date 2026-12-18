@@ -566,7 +566,9 @@ func writerLoop(state: in ConnState, conn: in Conn): Unit {
 }
 
 // Queue one encoded frame. `control` frames (ping, pong, close) are exempt
-// from the backlog bound. Returns once queued, never after the socket write.
+// from the backlog bound. Returns once queued, never after the socket write:
+// it must never block, because compressing writers call it while holding
+// `deflateLock`.
 func enqueueFrame(state: in ConnState, conn: in Conn, frame: in slice[Byte], control: in Bool): Result[Unit, String] {
   var start = false
   var failure = ""
