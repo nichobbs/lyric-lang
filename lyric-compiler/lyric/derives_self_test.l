@@ -1251,11 +1251,34 @@ test "a diagnostic in derived code is reported at the deriving type, a warning t
   val err = errorDiagnostic("T0001", "boom", gen)
   val warn = Diagnostic(severity = DiagWarning, code = "W0001", message = "meh", span = gen)
   val real = errorDiagnostic("T0002", "mine", pr.file.items[0].span)
-  val reported = relocateDiagnostics(origins, [err, warn, real])
+  val owners: Map[String, String] = newMap()
+  for k in mapKeys(origins) {
+    owners.add(k, "P")
+  }
+  val reported = relocateDiagnostics("P", origins, owners, [err, warn, real])
   assertEqualInt(reported.count, 2, "the warning in generated code is dropped")
   assertTrue(sameSpan(reported[0].span, pr.file.items[0].span), "the error is reported at the record")
   assertTrue(reported[0].message.contains("generated"), "the message says it is generated code")
   assertEqual(reported[1].code, "T0002", "a diagnostic in user code is untouched")
+}
+
+// #9271: a real span of another package whose key equals one this package generated is not generated code.
+test "a diagnostic whose span key another package generated is left where it is (#9271)" {
+  val src = "package P\n" + "@derive(Equals)\n" + "record Point { x: Int; y: Int }\n"
+  val pr = parse(src)
+  val origins: Map[String, Span] = newMap()
+  val sf = deriveFileWithImports(pr.file, newList(), origins)
+  val gen = sf.items[1].span
+  val owners: Map[String, String] = newMap()
+  for k in mapKeys(origins) {
+    owners.add(k, "P")
+  }
+  val err = errorDiagnostic("T0020", "unknown name 'q'", gen)
+  val warn = Diagnostic(severity = DiagWarning, code = "W0001", message = "meh", span = gen)
+  val reported = relocateDiagnostics("Q", origins, owners, [err, warn])
+  assertEqualInt(reported.count, 2, "neither is dropped")
+  assertTrue(sameSpan(reported[0].span, gen), "the error keeps its own span")
+  assertFalse(reported[0].message.contains("generated"), "and is not called generated")
 }
 
 func padText(n: in Int): String {

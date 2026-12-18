@@ -132,18 +132,29 @@ pub func respanGenerated(
 }
 
 /// `diags` with a diagnostic found in generated code (its span a key of
-/// `origins`) reported at the declaration that caused the code, and a
-/// warning there dropped: the user cannot fix generated code, so only an
-/// error surfaces.
-pub func relocateDiagnostics(origins: in Map[String, Span], diags: in List[Diagnostic]): List[Diagnostic] {
+/// `origins` that package `pkg` generated, `originPkgs`) reported at the
+/// declaration that caused the code, and a warning there dropped: the user
+/// cannot fix generated code, so only an error surfaces.  `spanKey` carries no
+/// file, so a real span of another package can equal a key one package
+/// generated; only the keys of `pkg` itself relocate (#9271).
+pub func relocateDiagnostics(
+  pkg: in String,
+  origins: in Map[String, Span],
+  originPkgs: in Map[String, String],
+  diags: in List[Diagnostic],
+): List[Diagnostic] {
   if origins.count == 0 {
     return diags
   }
   val res: List[Diagnostic] = newList()
   for d in diags {
-    match mapGet(origins, spanKey(d.span)) {
+    val key = spanKey(d.span)
+    val ownKey = match mapGet(originPkgs, key) { case Some(p) -> p == pkg; case None -> false }
+    match mapGet(origins, key) {
       case Some(cause) -> {
-        if d.severity == DiagError {
+        if not ownKey {
+          res.add(d)
+        } else if d.severity == DiagError {
           res.add(d.copy(span = cause, message = d.message + " (in code generated for this declaration)"))
         }
       }

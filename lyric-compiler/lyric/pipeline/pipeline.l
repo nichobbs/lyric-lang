@@ -1718,6 +1718,21 @@ pub record DiagSink {
   /// declaration that caused it (D370): a diagnostic in generated code is
   /// reported there, and only when it is an error.
   origins: Map[String, Span] = newMap()
+  /// The package each key of `origins` was generated in, set when that package's diagnostics are first
+  /// gated (#9271): a real span of another package can equal a generated key, as `spanKey` has no file.
+  originPkgs: Map[String, String] = newMap()
+}
+
+// Tag the keys of `sink.origins` that no package owns yet with `pkgLabel`, the package being gated: a
+// package generates its spans before it gates, and packages run one after another, so the untagged keys
+// are its own.  Then `diags` with those of generated code relocated.
+func relocateFor(sink: in DiagSink, pkgLabel: in String, diags: in List[Diagnostic]): List[Diagnostic] {
+  for k in mapKeys(sink.origins) {
+    if not sink.originPkgs.containsKey(k) {
+      sink.originPkgs.add(k, pkgLabel)
+    }
+  }
+  Expand.relocateDiagnostics(pkgLabel, sink.origins, sink.originPkgs, diags)
 }
 
 /// A sink that prints.
@@ -1732,7 +1747,7 @@ pub func collectDiagnostics(located: in List[DiagUtil.LocatedDiagnostic]): DiagS
 
 // `gate` into `sink`: whether any of `diags` is an error.
 func gateTo(sink: in DiagSink, pkgLabel: in String, files: in List[String], diags0: in List[Diagnostic]): Bool {
-  val diags = Expand.relocateDiagnostics(sink.origins, diags0)
+  val diags = relocateFor(sink, pkgLabel, diags0)
   if sink.collect {
     return DiagUtil.diagLocateAll(pkgLabel, files, diags, sink.located)
   }
@@ -1815,7 +1830,7 @@ func withoutWarningsIf(quiet: in Bool, diags: in List[Diagnostic]): List[Diagnos
 
 // Report `diags` into `sink` without their deciding anything.
 func reportTo(sink: in DiagSink, pkgLabel: in String, files: in List[String], diags0: in List[Diagnostic]): Unit {
-  val diags = Expand.relocateDiagnostics(sink.origins, diags0)
+  val diags = relocateFor(sink, pkgLabel, diags0)
   if sink.collect {
     val _ = DiagUtil.diagLocateAll(pkgLabel, files, diags, sink.located)
   } else {
