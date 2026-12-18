@@ -208,3 +208,47 @@ test "trampolines dedup by callback signature" {
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 6, "trampoline dedup: 2 + 4")
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Guarded calls (D1509): `Std.HttpServerHost.runGuarded` recovers a panic of
+// compiled code, but a panic inside a callback C invoked is not recoverable
+// (the trampoline hides the recovery point), so it still ends the process.
+// ─────────────────────────────────────────────────────────────────────────────
+test "runGuarded recovers a panic of compiled code on native" {
+  // Not an AddressSanitizer run: the abandoned frames' reference counts leak by design (D1509).
+  val src = "package T\n" + "import Std.HttpServerHost\n" + "ref record Seen {\n" + "  var n: Int\n" + "}\n" +
+    "func main(): Int {\n" +
+    "  val seen = Seen(n = 0)\n" +
+    "  runGuarded({ -> panic(\"guarded-boom\") }, { msg -> println(msg); seen.n = 1 })\n" +
+    "  runGuarded({ -> panic(\"guarded-again\") }, { msg -> println(msg); seen.n = seen.n + 1 })\n" +
+    "  println(\"after\")\n" +
+    "  seen.n\n" +
+    "}\n"
+  val r = compileAndRun(src)
+  assertEqualInt(r.exitCode, 2, "both panics were recovered")
+  assertTrue(Str.contains(r.stdout, "guarded-boom"), "the first message arrived: " + r.stdout)
+  assertTrue(Str.contains(r.stdout, "guarded-again"), "the second message arrived: " + r.stdout)
+  assertTrue(Str.contains(r.stdout, "after"), "the program went on")
+}
+
+test "a panic in a callback that C invokes inside runGuarded still ends the process" {
+  val src = "package T\n" + "import Std.HttpServerHost\n" +
+    "extern func qsortR(base: NativePtr[Byte], n: Long, size: Long, cmp: (NativePtr[Byte], NativePtr[Byte], NativePtr[Byte]) -> Int, arg: NativePtr[Byte]): Unit = \"qsort_r\"\n" +
+    "extern func rawAlloc(n: Long): NativePtr[Byte] = \"lyric_malloc_raw\"\n" +
+    "@unsafe_ffi\n" +
+    "func sortWithPanickingComparator(): Unit {\n" +
+    "  val data = rawAlloc(16i64)\n" +
+    "  val cmp: (NativePtr[Byte], NativePtr[Byte]) -> Int = { a, b -> panic(\"callback-boom\") }\n" +
+    "  qsortR(data, 2i64, 8i64, cmp, cmp)\n" +
+    "}\n" +
+    "@unsafe_ffi\n" +
+    "func main(): Int {\n" +
+    "  runGuarded({ -> sortWithPanickingComparator() }, { msg -> println(\"recovered \" + msg) })\n" +
+    "  println(\"survived\")\n" +
+    "  0\n" +
+    "}\n"
+  val r = compileAndRun(src)
+  assertTrue(r.exitCode != 0, "the process ended on the panic: exit " + toString(r.exitCode))
+  assertFalse(Str.contains(r.stdout, "recovered"), "the callback panic was not recovered: " + r.stdout)
+  assertFalse(Str.contains(r.stdout, "survived"), "the program did not go on: " + r.stdout)
+}

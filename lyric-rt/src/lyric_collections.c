@@ -10,6 +10,8 @@
  * is for distribution, not DoS resistance — Lyric maps are in-process
  * only); integer keys use Fibonacci multiplicative hashing.
  */
+/* Panics here are raised with no lock held: they may recover in a guarded call. */
+#define LYRIC_PANIC_RECOVERABLE
 #include "lyric_rt.h"
 
 #include <stdlib.h>

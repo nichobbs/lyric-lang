@@ -15,7 +15,7 @@
 //! | `startTask`, `tryStartTask` | `Task.Run` | virtual thread | detached `pthread` (`lyric_thread_spawn_detached`) |
 //! | `Mutex` | `Monitor` (reentrant) | `ReentrantLock` | `lyric_mutex_*` (reentrant) |
 //! | `Semaphore` | `SemaphoreSlim` | `java.util.concurrent.Semaphore` | `lyric_sem_*` |
-//! | `runGuarded` | `try`/`catch Bug` | `try`/`catch Bug` | a direct call (no unwinding, D-N-003) |
+//! | `runGuarded` | `try`/`catch Bug` | `try`/`catch Bug` | a `setjmp` recovery point in lyric-rt (`lyric_guarded_call`, D1509) |
 //! | `WorkerSet` | tracked tasks, joined by a completion semaphore | same | `pthread_create` + `pthread_join` |
 //! | `acceptOutcome` | `AcceptFailed`/`BindFailed` end the loop | same | the `AcceptFailureKind` of the failure |
 //! | `defaultMaxConnections` | 1000 (one pool thread per connection) | 10000 (virtual threads) | 1000 (one pthread per connection) |
@@ -35,8 +35,17 @@
 //! - A task started with `workerAdd` that panics still counts as finished, so
 //!   `workerJoinAll` never waits for it forever (dotnet and JVM; on native a
 //!   panic ends the process).
-//! - `runGuarded` reports a panic raised by `work` to `onFailure` (dotnet and
-//!   JVM). On native the panic ends the process, `onFailure` is never called.
+//! - `runGuarded` reports a panic raised by `work` to `onFailure` on every
+//!   target, the message first. On dotnet and the JVM that is an exception
+//!   caught, so `defer` blocks run; on native (D1509) it is a `longjmp` to a
+//!   recovery point, so the abandoned frames run nothing: reference counts they
+//!   owned leak, a `defer` there does not execute, and half-made updates stay
+//!   half-made, but every Lyric lock the thread took inside `work` is
+//!   released. Native recovers only a panic raised by compiled code on the
+//!   guarded thread: one in a task the scheduler resumes, in a callback C
+//!   invokes (a sort comparator, an OpenSSL callback) or in the runtime itself
+//!   while it holds a lock, and one after 32 locks were taken inside `work`,
+//!   ends the process as before.
 //! - `tryStartTask` is `startTask` that reports a thread that could not be
 //!   created as `false` instead of a panic. A server's accept loop uses it so
 //!   running out of threads refuses one connection and keeps serving; on dotnet

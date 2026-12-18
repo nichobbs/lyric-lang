@@ -12,7 +12,6 @@
 //! `interop/tests/server_interop_dotnet_tests.l`.
 //!
 //! Every wait is bounded. Listeners bind port 0.
-@cfg(not(target = "native"))
 @test_module
 package Grpc.ServerH2Tests
 

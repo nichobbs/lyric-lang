@@ -1226,8 +1226,20 @@ pub func openCalls(handle: in GrpcServerHandle): Int {
   }
 }
 
+// How long `stopServer` waits for the connection threads it shut down to close
+// their descriptors before it reports the server stopped.
+val connectionCloseWaitMs: Int = 5000
+
+func openConnections(server: in ServerState): Int {
+  lock(server.guard)
+  defer {
+    unlock(server.guard)
+  }
+  server.conns.count
+}
+
 /// Stop accepting connections and calls, wait up to `drainTimeoutMs` for the
-/// calls in flight, then close every connection. A second stop is a no-op.
+/// calls in flight, then shut every connection down and wait for its thread to close it. A second stop is a no-op.
 pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
   match lookup(handle) {
     case None -> ()
@@ -1259,7 +1271,16 @@ pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
           lock(cs.guard)
           cs.open = false
           unlock(cs.guard)
-          hostClose(cs.conn)
+          // A socket shutdown wakes the connection's blocked read from here;
+          // the connection's own thread then ends its calls and closes the
+          // descriptor, so it is closed exactly once. Closing it here instead
+          // would not interrupt that read on native, and the owner's later
+          // close could hit a reused descriptor.
+          hostShutdown(cs.conn)
+        }
+        val closeBy = Std.Time.nowEpochMillis() + connectionCloseWaitMs.toLong()
+        while openConnections(server) > 0 and Std.Time.nowEpochMillis() < closeBy {
+          sleepMillis(10)
         }
         lock(server.guard)
         server.conns.clear()

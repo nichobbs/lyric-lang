@@ -28,6 +28,7 @@ import Std.String
 import Std.TcpHost
 import Std.Tls
 import Std.Http
+import Std.HttpServerHost
 import Std.Errors
 import Std.Task as Task
 import Std.Testing
@@ -164,11 +165,74 @@ BYr/w9ucuC11rYllBCEkxQ==
 """
 
 // ─── Handler and log ────────────────────────────────────────────────────────────
+// The server calls the handler from one thread per connection, and a `List` is not safe for
+// concurrent `add` (dotnet loses elements): every write and every read goes through `guard`.
 ref record HardenLog {
   var registry: Option[NativeRegistry] = None
+  guard: Mutex = newMutex()
   opens: List[String] = newList()
   errors: List[String] = newList()
   closeCodes: List[Int] = newList()
+}
+
+func logOpen(log: in HardenLog, id: in String): Unit {
+  lock(log.guard)
+  defer {
+    unlock(log.guard)
+  }
+  log.opens.add(id)
+}
+
+func logError(log: in HardenLog, text: in String): Unit {
+  lock(log.guard)
+  defer {
+    unlock(log.guard)
+  }
+  log.errors.add(text)
+}
+
+func logClose(log: in HardenLog, code: in Int): Unit {
+  lock(log.guard)
+  defer {
+    unlock(log.guard)
+  }
+  log.closeCodes.add(code)
+}
+
+func opensOf(log: in HardenLog): List[String] {
+  lock(log.guard)
+  defer {
+    unlock(log.guard)
+  }
+  val copy: List[String] = newList()
+  for x in log.opens {
+    copy.add(x)
+  }
+  copy
+}
+
+func errorsOf(log: in HardenLog): List[String] {
+  lock(log.guard)
+  defer {
+    unlock(log.guard)
+  }
+  val copy: List[String] = newList()
+  for x in log.errors {
+    copy.add(x)
+  }
+  copy
+}
+
+func closeCodesOf(log: in HardenLog): List[Int] {
+  lock(log.guard)
+  defer {
+    unlock(log.guard)
+  }
+  val copy: List[Int] = newList()
+  for x in log.closeCodes {
+    copy.add(x)
+  }
+  copy
 }
 
 record LogHandler {
@@ -187,7 +251,7 @@ func closeCodeInt(code: in WsCloseCode): Int {
 
 impl WsHandler for LogHandler {
   func onOpen(ctx: in WsContext): Result[Unit, WsError] {
-    self.log.opens.add(ctx.connectionId)
+    logOpen(self.log, ctx.connectionId)
     Ok(())
   }
 
@@ -205,11 +269,11 @@ impl WsHandler for LogHandler {
   }
 
   func onClose(ctx: in WsContext, code: in WsCloseCode): Unit {
-    self.log.closeCodes.add(closeCodeInt(code))
+    logClose(self.log, closeCodeInt(code))
   }
 
   func onError(ctx: in WsContext, error: in WsError): Unit {
-    self.log.errors.add(error.message)
+    logError(self.log, error.message)
   }
 }
 
@@ -275,20 +339,20 @@ func intsHave(items: in List[Int], wanted: in Int): Bool {
 
 func waitForOpen(log: in HardenLog, maxMs: in Int): Bool {
   var waited = 0
-  while log.opens.count == 0 and waited < maxMs {
+  while opensOf(log).count == 0 and waited < maxMs {
     sleepMillis(10)
     waited = waited + 10
   }
-  log.opens.count > 0
+  opensOf(log).count > 0
 }
 
 func waitForClose(log: in HardenLog, maxMs: in Int): Bool {
   var waited = 0
-  while log.closeCodes.count == 0 and waited < maxMs {
+  while closeCodesOf(log).count == 0 and waited < maxMs {
     sleepMillis(10)
     waited = waited + 10
   }
-  log.closeCodes.count > 0
+  closeCodesOf(log).count > 0
 }
 
 // ─── Minimal RFC 6455 client (independent of Ws.Frame) ─────────────────────────
@@ -600,8 +664,8 @@ test "a client that stops reading is dropped and does not stall a broadcast to t
   assertTrue(sawErr, "the broadcast reported the connection it dropped")
   assertTrue(waitForCount(registry, 1, 5000), "the stopped client's connection was dropped")
   assertTrue(waitForClose(started.log, 3000), "onClose ran for it")
-  assertTrue(intsHave(started.log.closeCodes, 1008), "with close code 1008")
-  assertTrue(listHas(started.log.errors, "slow consumer"), "onError named a slow consumer")
+  assertTrue(intsHave(closeCodesOf(started.log), 1008), "with close code 1008")
+  assertTrue(listHas(errorsOf(started.log), "slow consumer"), "onError named a slow consumer")
   val _ = await Task.awaitAll(reading)
   hostClose(fast)
   hostClose(slow)
@@ -617,7 +681,7 @@ test "write timeout: a write that makes no progress ends the connection even wit
   val slow = open101(19602)
   assertTrue(waitForCount(registry, 1, 3000), "the client is connected")
   assertTrue(waitForOpen(started.log, 3000), "onOpen ran")
-  val id = started.log.opens[0]
+  val id = opensOf(started.log)[0]
   val big = repeat("y", 1048576)
   val t0 = nowMs()
   var allQueued = true
@@ -637,8 +701,8 @@ test "write timeout: a write that makes no progress ends the connection even wit
   assertTrue(spent < 3800i64, "send returned without waiting for the peer: " + spent.toString() + " ms")
   assertTrue(waitForCount(registry, 0, 8000), "the stalled connection was ended")
   assertTrue(waitForClose(started.log, 3000), "onClose ran")
-  assertTrue(intsHave(started.log.closeCodes, 1008), "with close code 1008")
-  assertTrue(listHas(started.log.errors, "no progress"), "onError named the stalled write")
+  assertTrue(intsHave(closeCodesOf(started.log), 1008), "with close code 1008")
+  assertTrue(listHas(errorsOf(started.log), "no progress"), "onError named the stalled write")
   hostClose(slow)
   val _ = stopServer(registry)
 }
@@ -649,7 +713,7 @@ test "a send to a connection already dropped is an error, not a hang" {
   val slow = open101(19603)
   assertTrue(waitForCount(registry, 1, 3000), "the client is connected")
   assertTrue(waitForOpen(started.log, 3000), "onOpen ran")
-  val id = started.log.opens[0]
+  val id = opensOf(started.log)[0]
   val big = repeat("z", 65536)
   var dropped = false
   var i = 0
@@ -748,7 +812,7 @@ test "idle timeout: a connection that sends nothing is closed with 1001" {
   assertTrue(spent < 4000i64, "after about the idle timeout: " + spent.toString() + " ms")
   hostClose(conn)
   assertTrue(waitForClose(started.log, 8000), "onClose ran")
-  assertTrue(intsHave(started.log.closeCodes, 1001), "reporting 1001")
+  assertTrue(intsHave(closeCodesOf(started.log), 1001), "reporting 1001")
   assertTrue(waitForCount(started.registry, 0, 3000), "the connection is gone")
   val _ = stopServer(started.registry)
 }
@@ -1041,11 +1105,11 @@ test "writer: a Close handshake with a frame still queued ends the writer, over 
 
 func waitForCloseCount(log: in HardenLog, expected: in Int, maxMs: in Int): Bool {
   var waited = 0
-  while log.closeCodes.count < expected and waited < maxMs {
+  while closeCodesOf(log).count < expected and waited < maxMs {
     sleepMillis(10)
     waited = waited + 10
   }
-  log.closeCodes.count >= expected
+  closeCodesOf(log).count >= expected
 }
 
 // ─── (vi) permessage-deflate (D1507, #9366) ─────────────────────────────────────
@@ -1320,7 +1384,7 @@ test "permessage-deflate: a message that inflates past the size limit closes the
   }
   hostClose(up.conn)
   assertTrue(waitForClose(started.log, 3000), "onClose ran")
-  assertTrue(listHas(started.log.errors, "max message size"), "onError named the limit")
+  assertTrue(listHas(errorsOf(started.log), "max message size"), "onError named the limit")
   val _ = stopServer(started.registry)
 }
 

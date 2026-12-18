@@ -6,8 +6,8 @@
 //! `lyric_mutex_*` (reentrant), `lyric_sem_*`, `lyric_thread_create` /
 //! `lyric_thread_join` and `lyric_thread_spawn_detached`.
 //!
-//! Native has no unwinding (D-N-003), so `runGuarded` is a direct call and a
-//! panic ends the process.
+//! Native has no unwinding (D-N-003); `runGuarded` recovers a panic with a
+//! `setjmp` recovery point in lyric-rt (`lyric_guarded_call`, D1509).
 //!
 //! **Closure lifetime (#6797).** A closure handed to a thread outlives the
 //! spawning frame, whose scope-exit release would otherwise free it while the
@@ -66,6 +66,10 @@ extern func pthreadCreate(tid: NativePtr[Long], start: (NativePtr[Byte]) -> Nati
 extern func pthreadJoin(tid: Long, retval: NativePtr[NativePtr[Byte]]): Int = "lyric_thread_join"
 
 extern func rtThreadSpawnDetached(start: (NativePtr[Byte]) -> NativePtr[Byte], arg: NativePtr[Byte]): Int = "lyric_thread_spawn_detached"
+
+extern func rtGuardedCall(start: (NativePtr[Byte]) -> NativePtr[Byte], arg: NativePtr[Byte]): Int = "lyric_guarded_call"
+
+extern func rtGuardedMessage(): String = "lyric_guarded_message"
 
 extern func rtRetain(p: NativePtr[Byte]): Unit = "lyric_retain"
 
@@ -217,10 +221,20 @@ pub func releaseSem(s: in Semaphore): Unit {
   rtFreeRaw(rtLongToPtr(s.handle))
 }
 
-/// Run `work` directly: native cannot catch a panic, so `onFailure` is never
-/// called.
+/// Run `work` with a recovery point on this thread (`lyric_guarded_call`, D1509):
+/// a panic raised by compiled code inside it ends `work` and is reported to
+/// `onFailure` with its message and location, the thread then goes on. Native
+/// has no unwinding, so nothing on the abandoned frames runs: reference counts
+/// they owned leak and a `defer` there does not execute, but every Lyric lock
+/// the thread took inside `work` is released. A panic in a task the scheduler
+/// resumes, in a callback C invokes, or after more than 32 locks were taken
+/// inside `work` is not recovered and ends the process, as with no guard.
+@unsafe_ffi
 pub func runGuarded(work: in () -> Unit, onFailure: in (String) -> Unit): Unit {
-  work()
+  val body: () -> NativePtr[Byte] = { -> work(); nativeNullPtr() }
+  if rtGuardedCall(body, body) != 0 {
+    onFailure(rtGuardedMessage())
+  }
 }
 
 /// A set of tasks that can be waited for together. `pending` counts tasks

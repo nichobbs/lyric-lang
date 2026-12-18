@@ -600,7 +600,6 @@ pub func startTls(registry: in ServiceRegistry, tls: in TlsServerConfig): Unit {
 /// Unlike `start`, this function returns immediately; the server runs in the
 /// background.  Call `stop` to drain in-flight RPCs and shut it down.
 @stable(since = "0.1")
-@cfg(not(target = "native"))
 pub func startHandle(registry: in ServiceRegistry): GrpcServerHandle {
   checkServerConfig()
   return startHandleAt(registry, GrpcServer.host, GrpcServer.port)

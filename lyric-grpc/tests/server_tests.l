@@ -8,7 +8,6 @@
 //! are in `interop/tests/server_interop_dotnet_tests.l` and
 //! `interop/tests/server_interop_jvm_tests.l`; TLS,
 //! compression, deadlines and panics in `server_h2_tests.l`.
-@cfg(not(target = "native"))
 @test_module
 package Grpc.ServerTests
 
@@ -338,25 +337,21 @@ test "stop: calls after a stop are UNAVAILABLE, and a second stop is a no-op" {
 
 test "startHandleAt: an address that is already bound panics rather than returning a dead handle" {
   val first = startServer()
-  var raised = false
-  try {
-    val second = Grpc.startHandleAt(buildRegistry(), "127.0.0.1", Grpc.serverPort(first))
-    Grpc.stop(second, 100)
-  } catch Bug as _ {
-    raised = true
-  }
-  assertTrue(raised, "binding a taken port is reported")
+  val port = Grpc.serverPort(first)
+  assertPanics(
+    "startHandleAt on a port that is taken",
+    { -> val second = Grpc.startHandleAt(buildRegistry(), "127.0.0.1", port); Grpc.stop(second, 100) }
+  )
   Grpc.stop(first, 1000)
 }
 
 test "addUnary: registering the same method twice violates its contract" {
-  var raised = false
-  try {
-    var r = Grpc.create()
-    r = Grpc.addUnary(r, "test.Echo", "Echo", echoHandler)
-    r = Grpc.addUnary(r, "test.Echo", "Echo", echoHandler)
-  } catch Bug as _ {
-    raised = true
-  }
-  assertTrue(raised, "a duplicate route is refused")
+  assertPanics(
+    "addUnary of a route that exists",
+    { ->
+      var r = Grpc.create()
+      r = Grpc.addUnary(r, "test.Echo", "Echo", echoHandler)
+      r = Grpc.addUnary(r, "test.Echo", "Echo", echoHandler)
+    }
+  )
 }
