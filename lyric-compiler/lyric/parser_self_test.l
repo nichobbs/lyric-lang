@@ -2878,6 +2878,7 @@ test "a match arm whose body is a bare assignment parses" {
     "package P\nfunc g(o: Option[Int]): Int {\n  var x = 0\n  match o {\n    case Some(v) -> x += v\n    case None -> x = 1\n  }\n  x\n}\n"
   )
   assertEqualInt(diagCount(compound), 0, "compound and plain assignment arms on their own lines parse")
+}
 
 // docs/01 1.6, docs/grammar.ebnf 1.7, D1501: a newline ends a statement; only a line that
 // begins with `.` continues the previous expression.
