@@ -154,6 +154,7 @@ declare -A WEIGHT=(
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
   [scripts/ci/program-args-e2e.sh]=12
+  [scripts/ci/facade-pattern-e2e.sh]=8
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
   [scripts/ci/package-cycle-e2e.sh]=6
@@ -410,6 +411,7 @@ e2e_entries=(
   scripts/ci/derive-json-cross-package-jvm-e2e.sh
   scripts/ci/byte-println-e2e.sh
   scripts/ci/program-args-e2e.sh
+  scripts/ci/facade-pattern-e2e.sh
   scripts/ci/msil-via-tir-e2e.sh
   scripts/ci/msil-via-tir-census.sh
   scripts/ci/msil-via-tir-project-e2e.sh
@@ -549,6 +551,11 @@ if run_here "scripts/ci/program-args-e2e.sh"; then
   echo "=== scripts/ci/program-args-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/program-args-e2e.sh
   ran="$ran program-args-e2e"
+# #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
+if run_here "scripts/ci/facade-pattern-e2e.sh"; then
+  echo "=== scripts/ci/facade-pattern-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/facade-pattern-e2e.sh
+  ran="$ran facade-pattern-e2e"
 fi
 # docs/70 phase 4c, D961: the MSIL backend lowers the functions TIR covers; the same fixtures built with and
 # without --via-tir print the same output, with the expected census.

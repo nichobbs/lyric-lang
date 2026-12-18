@@ -86,4 +86,6 @@ grep -q '^jvm via-TIR bundled Customers.App: 108 of 108' "$work/uc_census.txt" |
   grep 'Customers.App' "$work/uc_census.txt"
   exit 1
 }
+cd "$REPO_ROOT"
+LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-impl-inherits-e2e.sh
 echo "jvm via-TIR project e2e: ok"

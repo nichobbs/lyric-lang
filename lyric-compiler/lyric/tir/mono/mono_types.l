@@ -166,11 +166,6 @@ record MCtx {
   workDone: List[Int] = newList()
   /// The span of the call that first demanded each instance, by the instance's symbol id (M0007 names it).
   demandSpans: Map[Int, Span] = newMap()
-  /// The instances of a generic carried from a restored package, by symbol id: `isKnownVerifierGap` names the verifier rules whose failures
-  /// in them are not reported (#10003, #10004).
-  carriedInsts: Map[Int, Bool] = newMap()
-  /// The instances at a length (a value-generic record's members), by symbol id (#10004).
-  lengthInsts: Map[Int, Bool] = newMap()
   /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
   /// interfaces over them stay as declared with their applications intact.
   functionsOnly: Bool = false
@@ -186,6 +181,14 @@ record MCtx {
   /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
   /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
   var erasedArgInstances: Bool = false
+  /// Under the JVM's policy, a call of a layout member of a generic type (`isLayoutMember`: its body renders a parameter-typed value) at
+  /// closed owner arguments has an instance, a static function whose receiver is typed at those arguments (D1512).  Off for MSIL and
+  /// native.
+  var memberInstances: Bool = false
+  /// The scan of each function's body (`scanBody`) and whether its erased body needs a parameter's layout (`needsLayout`), by symbol id.
+  bodyScans: Map[Int, BodyScan] = newMap()
+  layoutNeeds: Map[Int, Bool] = newMap()
+  layoutBusy: Map[Int, Bool] = newMap()
   /// The owner instances (D1425): the owner's symbol and arity of each instance of a free generic made at the parameters of the
   /// generic type its caller belongs to, by the instance's symbol id.  Under MSIL's policy (`ownParamInstances`) such a call has an
   /// instance that is a static method of the owner's class, where `TParam(Box, 0)` is the class's `!0`.
@@ -832,17 +835,6 @@ func primitiveHoldsMarker(name: in String, marker: in String): Bool {
   numeric
 }
 
-/// Whether one of `args` is a length (an instance of a value-generic record's member).
-func hasLengthArg(args: in List[Ty]): Bool {
-  for a in args {
-    match a {
-      case TLen(_) -> return true
-      case _ -> ()
-    }
-  }
-  false
-}
-
 /// The instance of the generic function or member `d` at the closed `args`, made on first use; its
 /// body is produced when the work list is drained.
 func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
@@ -869,12 +861,6 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
   c.instList.add(InstanceInfo(origin = d.sym, args = args, inst = inst))
   if c.curSpan.count > 0 {
     c.demandSpans.add(inst.id, c.curSpan[0])
-  }
-  if c.carriedHome.containsKey(d.sym.id) {
-    c.carriedInsts.add(inst.id, true)
-  }
-  if hasLengthArg(args) {
-    c.lengthInsts.add(inst.id, true)
   }
   // A generic the body of this instance reaches from a restored package is asked for on behalf of the package the instance lives in:
   // the consumer that first asked for a carried generic, else the package that declares the generic (D1349).
@@ -1078,7 +1064,8 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
       val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
-      if c.functionsOnly and not instancesOwnParams(c, d, args) and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
+      val layoutInst = c.memberInstances and instancesLayoutMember(c, d, args)
+      if c.functionsOnly and not instancesOwnParams(c, d, args) and not layoutInst and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)
         }
