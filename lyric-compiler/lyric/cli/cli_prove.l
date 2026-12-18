@@ -384,7 +384,7 @@ func cmdProve(argv: in slice[String]): Int {
       printErr(
         "prove: warning: " + l.manifestPath + " lists " + sourcePath + " in package '" + l.entryName +
           "' from outside its own tree, so the package this file is built in cannot be known from the file alone; " +
-          "a sibling there may declare its own Result or Option, and the proof assumes none.  " +
+          "a sibling there may declare its own Result or Option, so the proof treats the package as unknown.  " +
           "Prove that package with `lyric prove --manifest " +
           l.manifestPath +
           "`."
