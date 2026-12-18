@@ -390,7 +390,7 @@ check_fixture erasedinst "8 of 8" '7\nhi\n2\n3\n'
 # A member of a generic record that renders its type parameter (`toString(self.value)`, directly, through a free generic and through
 # another member) is instantiated per owner argument: a call at `Char`, `UInt`, `Byte` or `ULong` prints the language's rendering, which
 # the erased boxed value cannot give; its erased form is not emitted (D1512, #10161).
-check_fixture layoutmember "10 of 10" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\na/9\n'
+check_fixture layoutmember "10 of 10" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\n'
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
