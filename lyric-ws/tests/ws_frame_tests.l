@@ -607,3 +607,112 @@ test "encodeClose and encodePing enforce the control-frame limits" {
   assertPanics("close reason over 123 bytes", { -> val _ = encodeClose(1000, long) })
   assertPanics("ping payload over 125 bytes", { -> val _ = encodePing(encodeUtf8(long + "xx")) })
 }
+
+// ─── permessage-deflate framing (RFC 7692, D1507) ───────────────────────────
+// A masked client frame with the first byte `b0` (FIN, RSV and the opcode) and
+// a payload of at most 125 bytes.
+func maskedFrameWith(b0: in Int, payload: in slice[Byte]): slice[Byte] {
+  val acc: List[Byte] = newList()
+  acc.add(b0.toByte())
+  acc.add((128 + payload.length).toByte())
+  acc.add(1.toByte())
+  acc.add(2.toByte())
+  acc.add(3.toByte())
+  acc.add(4.toByte())
+  val keys = bytesOf(ints(1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0))
+  var i = 0
+  while i < payload.length {
+    acc.add(payload[i].toInt().xor(keys[i % 4].toInt()).toByte())
+    i = i + 1
+  }
+  acc.toArray()
+}
+
+func notUtf8(): slice[Byte] {
+  bytesOf(ints(255, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0)).slice(0, 3)
+}
+
+test "a decoder built for compression reports an RSV1 message as compressed, without checking its bytes" {
+  val dec = newFrameDecoderWithCompression(65536)
+  val result = feedFrames(dec, maskedFrameWith(193, notUtf8()))
+  match expectSingleMessage(result.events) {
+    case FeCompressedMessage(isText, payload) -> {
+      assertTrue(isText, "a text message")
+      assertBytesEqual(payload, notUtf8(), "the payload is handed over as it came")
+    }
+    case _ -> assertTrue(false, "expected FeCompressedMessage")
+  }
+  assertFalse(isFrameDecoderFailed(result.state), "and the decoder carries on")
+}
+
+test "a compressed message split over a first frame and a continuation is reassembled" {
+  val dec = newFrameDecoderWithCompression(65536)
+  val first = feedFrames(dec, maskedFrameWith(65, bytesOf(ints(1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0)).slice(0, 3)))
+  assertEqualInt(first.events.count, 0, "nothing until the last fragment")
+  val second = feedFrames(first.state, maskedFrameWith(128, bytesOf(ints(4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0)).slice(0, 2)))
+  match expectSingleMessage(second.events) {
+    case FeCompressedMessage(isText, payload) -> {
+      assertTrue(isText, "text")
+      assertBytesEqual(payload, bytesOf(ints(1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0)).slice(0, 5), "all five bytes")
+    }
+    case _ -> assertTrue(false, "expected FeCompressedMessage")
+  }
+}
+
+test "a plain message still decodes as FeMessage on a decoder built for compression" {
+  val dec = newFrameDecoderWithCompression(65536)
+  match expectSingleMessage(feedFrames(dec, maskedTextFrame("hi", 1, 2, 3, 4)).events) {
+    case FeMessage(isText, payload) -> assertBytesEqual(payload, encodeUtf8("hi"), "plain text")
+    case _ -> assertTrue(false, "expected FeMessage")
+  }
+}
+
+test "RSV1 is a protocol error on a continuation frame, a control frame and RSV2 or RSV3 always" {
+  // 0xC0: FIN, RSV1, continuation. 0xC9: FIN, RSV1, Ping. 0xA1: FIN, RSV2, text. 0x91: FIN, RSV3, text.
+  val cases = bytesOf(ints(192, 201, 161, 145, 0, 0, 0, 0, 0, 0, 0)).slice(0, 4)
+  var i = 0
+  while i < cases.length {
+    val dec = newFrameDecoderWithCompression(65536)
+    val result = feedFrames(
+      dec,
+      maskedFrameWith(cases[i].toInt(), bytesOf(ints(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)).slice(0, 1))
+    )
+    match expectSingleMessage(result.events) {
+      case FeProtocolError(_) -> assertTrue(isFrameDecoderFailed(result.state), "fails on case " + i.toString())
+      case _ -> assertTrue(false, "expected FeProtocolError for case " + i.toString())
+    }
+    i = i + 1
+  }
+}
+
+test "RSV1 is a protocol error on a decoder that negotiated no compression" {
+  val result = feedFrames(newFrameDecoder(65536), maskedFrameWith(193, encodeUtf8("hi")))
+  match expectSingleMessage(result.events) {
+    case FeProtocolError(_) -> assertTrue(isFrameDecoderFailed(result.state), "fails")
+    case _ -> assertTrue(false, "expected FeProtocolError")
+  }
+}
+
+test "encodeCompressedMessage sets RSV1 on a text or binary frame and keeps the length encoding" {
+  val payload = bytesOf(ints(1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0)).slice(0, 3)
+  assertBytesEqual(
+    encodeCompressedMessage(true, payload),
+    bytesOf(ints(193, 3, 1, 2, 3, 0, 0, 0, 0, 0, 0)).slice(0, 5),
+    "text"
+  )
+  assertBytesEqual(
+    encodeCompressedMessage(false, payload),
+    bytesOf(ints(194, 3, 1, 2, 3, 0, 0, 0, 0, 0, 0)).slice(0, 5),
+    "binary"
+  )
+  val big: List[Byte] = newList()
+  var i = 0
+  while i < 300 {
+    big.add(7.toByte())
+    i = i + 1
+  }
+  val framed = encodeCompressedMessage(true, big.toArray())
+  assertEqualInt(framed[0].toInt(), 193, "RSV1 and text")
+  assertEqualInt(framed[1].toInt(), 126, "the 16-bit length form")
+  assertEqualInt(framed.length, 304, "header plus payload")
+}
