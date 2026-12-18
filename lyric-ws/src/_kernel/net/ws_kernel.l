@@ -650,7 +650,7 @@ func compressedFrameFor(messageType: in String, data: in String, minBytes: in In
   if payload.length < minBytes or payload.length == 0 {
     return None
   }
-  val packed = deflateMessage(payload)
+  val packed = deflateRawSyncFlush(payload)
   if packed.length >= payload.length {
     return None
   }
@@ -830,7 +830,7 @@ func runReadLoop(
         match result.events[i] {
           case FeMessage(isText, payload) -> deliverMessage(handle, connId, isText, payload)
           case FeCompressedMessage(isText, packed) -> {
-            match inflateMessage(packed.concat(deflateTail()), maxMessageSizeBytes) {
+            match inflateRawUnterminated(packed.concat(deflateTail()), maxMessageSizeBytes) {
               case Ok(payload) -> {
                 if isText and isNone(tryDecodeUtf8(payload)) {
                   finalCode = 1007

@@ -535,13 +535,17 @@ pub func inflate(data: in slice[Byte], maxOutput: in Int): Result[slice[Byte], Z
   inflateRange(data, 0, data.length, maxOutput)
 }
 
-/// Inflates the raw DEFLATE stream of one permessage-deflate message (RFC 7692
-/// section 7.2.2): the payload with the four bytes 00 00 FF FF put back on its
-/// end. The stream may end at a block boundary without a final block, and
-/// `maxOutput` bounds what it may produce, so a small message cannot expand
-/// without limit.
+/// Inflates a raw DEFLATE stream that ends at a block boundary without a final
+/// block, the shape of a sync-flushed stream such as a permessage-deflate message
+/// (RFC 7692 section 7.2.2): `data` is read block by block until it runs out
+/// exactly on a block boundary, or until a block with BFINAL set ends it (bytes
+/// after that are ignored). A stream cut inside a block is an error. As the RFC
+/// has the receiver do, put the four bytes 00 00 FF FF (an empty stored block, the
+/// sync flush marker) back on the end of a payload that had them removed before
+/// calling this. `maxOutput` bounds what the stream may produce, so a small input
+/// cannot expand without limit.
 @experimental
-pub func inflateMessage(data: in slice[Byte], maxOutput: in Int): Result[slice[Byte], ZipError]
+pub func inflateRawUnterminated(data: in slice[Byte], maxOutput: in Int): Result[slice[Byte], ZipError]
   requires: maxOutput >= 0
 {
   match inflateStream(data, 0, data.length, maxOutput, true) {
@@ -657,13 +661,15 @@ pub func deflate(data: in slice[Byte]): slice[Byte] {
   deflateBlocks(data, true)
 }
 
-/// `data` as the payload of one permessage-deflate message (RFC 7692 section
-/// 7.2.1) with no context takeover: the `deflate` blocks left non-final and
-/// ended by a sync flush (an empty stored block, whose trailing 00 00 FF FF is
-/// removed, as the RFC requires). `inflateMessage` reads it back after the four
-/// bytes are restored.
+/// `data` as raw DEFLATE ended by a sync flush, with the flush marker's four
+/// bytes removed. The blocks are those of `deflate` (fixed Huffman, or stored
+/// blocks when that is not smaller) left non-final, followed by an empty stored
+/// block whose byte-aligned 00 00 FF FF this function drops, as RFC 7692 section
+/// 7.2.1 requires of a permessage-deflate payload. No window is kept between
+/// calls: each result is independent of every other. Read it back with
+/// `inflateRawUnterminated` after appending 00 00 FF FF.
 @experimental
-pub func deflateMessage(data: in slice[Byte]): slice[Byte] {
+pub func deflateRawSyncFlush(data: in slice[Byte]): slice[Byte] {
   val full = deflateBlocks(data, false)
   val keep = full.length - 4
   val res: List[Byte] = newList()

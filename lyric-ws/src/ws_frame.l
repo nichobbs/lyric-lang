@@ -564,7 +564,7 @@ pub func opcodeContinuation(): Int {
 }
 
 /// An unfragmented text (`isText`) or binary message frame with RSV1 set,
-/// carrying `payload` already compressed by `Std.Zip.deflateMessage`
+/// carrying `payload` already compressed by `Std.Zip.deflateRawSyncFlush`
 /// (permessage-deflate, RFC 7692 section 7.2.1).
 @stable(since = "0.5")
 pub func encodeCompressedMessage(isText: in Bool, payload: in slice[Byte]): slice[Byte] {

@@ -971,8 +971,8 @@ test "wss: a WebSocket echo over TLS, then a clean close" {
 }
 
 // ─── (vi) permessage-deflate (D1507, #9366) ─────────────────────────────────────
-// The client compresses with `Std.Zip.deflateMessage` and reads with
-// `inflateMessage`; the JVM suite `ws_compression_jvm_tests.l` repeats the
+// The client compresses with `Std.Zip.deflateRawSyncFlush` and reads with
+// `inflateRawUnterminated`; the JVM suite `ws_compression_jvm_tests.l` repeats the
 // exchange against `java.util.zip` as an independent peer.
 val deflateExtensionResponse: String = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
 
@@ -1117,7 +1117,7 @@ func deflateTailBytes(): slice[Byte] {
 }
 
 func inflatedText(payload: in slice[Byte]): String {
-  match inflateMessage(payload.concat(deflateTailBytes()), 1000000) {
+  match inflateRawUnterminated(payload.concat(deflateTailBytes()), 1000000) {
     case Ok(b) -> match tryDecodeUtf8(b) { case Some(s) -> s; case None -> "<not utf-8>" }
     case Err(e) -> "<inflate failed: " + zipErrorMessage(e) + ">"
   }
@@ -1160,7 +1160,7 @@ test "permessage-deflate: compressed messages reach the handler and long replies
   val up = upgradeWith(19632, "permessage-deflate")
   val r = FrameReader()
   val text = longText(40)
-  clientSendRaw(up.conn, 128 + 64 + 1, deflateMessage(encodeUtf8(text)))
+  clientSendRaw(up.conn, 128 + 64 + 1, deflateRawSyncFlush(encodeUtf8(text)))
   match readRawFrame(up.conn, r) {
     case Some(f) -> {
       assertEqualInt(f.b0.and(0x4f), 0x41, "a text frame")
@@ -1170,7 +1170,7 @@ test "permessage-deflate: compressed messages reach the handler and long replies
     }
     case None -> assertTrue(false, "no reply")
   }
-  clientSendRaw(up.conn, 128 + 64 + 1, deflateMessage(encodeUtf8("hi")))
+  clientSendRaw(up.conn, 128 + 64 + 1, deflateRawSyncFlush(encodeUtf8("hi")))
   match readRawFrame(up.conn, r) {
     case Some(f) -> {
       assertEqualInt(f.b0.and(0x40), 0, "a short reply is sent plain")
@@ -1195,7 +1195,7 @@ test "permessage-deflate: a compressed message split over a text frame and a con
   val up = upgradeWith(19633, "permessage-deflate")
   val r = FrameReader()
   val text = longText(30)
-  val packed = deflateMessage(encodeUtf8(text))
+  val packed = deflateRawSyncFlush(encodeUtf8(text))
   val half = packed.length / 2
   clientSendRaw(up.conn, 64 + 1, packed.slice(0, half))
   clientSendRaw(up.conn, 128, packed.slice(half, packed.length))
@@ -1212,7 +1212,7 @@ test "permessage-deflate: a message that inflates past the size limit closes the
   val up = upgradeWith(19634, "permessage-deflate")
   val r = FrameReader()
   val zeros: slice[Byte] = repeatedBytes(0, 200000)
-  val packed = deflateMessage(zeros)
+  val packed = deflateRawSyncFlush(zeros)
   assertTrue(packed.length < 2048, "the bomb fits a frame: " + packed.length.toString())
   clientSendRaw(up.conn, 128 + 64 + 2, packed)
   match readRawFrame(up.conn, r) {
@@ -1273,7 +1273,7 @@ test "permessage-deflate: RSV1 on a control frame, or with the extension off, is
   val off = startPlain(19637, WsServerOptions())
   val up2 = upgradeWith(19637, "permessage-deflate")
   val r2 = FrameReader()
-  clientSendRaw(up2.conn, 128 + 64 + 1, deflateMessage(encodeUtf8("hello")))
+  clientSendRaw(up2.conn, 128 + 64 + 1, deflateRawSyncFlush(encodeUtf8("hello")))
   match readRawFrame(up2.conn, r2) {
     case Some(f) -> {
       assertEqualInt(f.b0.and(15), 8, "a Close frame")

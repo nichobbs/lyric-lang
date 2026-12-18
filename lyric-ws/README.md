@@ -39,7 +39,7 @@ Every limit is a field of `WsServerOptions` with a default, so existing callers 
 ### Known gaps
 
 - Autobahn (RFC 6455 conformance) is not run in CI. It needs Docker, which the development container lacks. See D795.
-- `permessage-deflate` (RFC 7692) is opt-in (`WsServerOptions.compression`, D1507) and keeps no window between messages (`*_no_context_takeover` are always answered, an offer asking for a smaller `server_max_window_bits` is declined); there is no subprotocol negotiation, and no other extension.
+- `permessage-deflate` (RFC 7692) is opt-in (`WsServerOptions.compression`, D1507) and keeps no window between messages (`*_no_context_takeover` are always answered, an offer asking for a smaller `server_max_window_bits` is declined); only the server side exists (`lyric-ws` has no WebSocket client); there is no subprotocol negotiation, and no other extension.
 - `[package] targets` is not declared. Whether to claim native depends on the aspect-template limit above.
 
 ## Packages

@@ -1,9 +1,9 @@
 //! tests/ws_compression_jvm_tests.l - the permessage-deflate payload codec
 //! (D1507, #9366) against `java.util.zip`, an independent DEFLATE
-//! implementation: what `Std.Zip.deflateMessage` produces is read by Java's
+//! implementation: what `Std.Zip.deflateRawSyncFlush` produces is read by Java's
 //! `Inflater`, and what Java's `Deflater` produces with a sync flush (the form
 //! a browser or any RFC 7692 peer puts on the wire, with dynamic Huffman blocks
-//! and stored blocks) is read by `Std.Zip.inflateMessage`. The loopback tests in
+//! and stored blocks) is read by `Std.Zip.inflateRawUnterminated`. The loopback tests in
 //! `ws_hardening_tests.l` use `Std.Zip` on both ends, so this is the check that
 //! the two sides agree with someone else.
 @cfg(target = "jvm")
@@ -86,9 +86,12 @@ func sample(kind: in Int, n: in Int): slice[Byte] {
 func same(a: in slice[Byte], b: in slice[Byte]): Bool = encodeHex(a) == encodeHex(b)
 
 func check(label: in String, data: in slice[Byte]): Unit {
-  assertTrue(same(javaInflate(deflateMessage(data)), data), label + ": Java reads Std.Zip.deflateMessage")
-  match inflateMessage(javaPayload(data).concat(tail()), data.length + 16) {
-    case Ok(b) -> assertTrue(same(b, data), label + ": Std.Zip.inflateMessage reads Java's sync-flushed payload")
+  assertTrue(same(javaInflate(deflateRawSyncFlush(data)), data), label + ": Java reads Std.Zip.deflateRawSyncFlush")
+  match inflateRawUnterminated(javaPayload(data).concat(tail()), data.length + 16) {
+    case Ok(b) -> assertTrue(
+      same(b, data),
+      label + ": Std.Zip.inflateRawUnterminated reads Java's sync-flushed payload"
+    )
     case Err(e) -> assertTrue(false, label + ": " + zipErrorMessage(e))
   }
 }
@@ -106,7 +109,7 @@ test "Java's payload for a long repetitive message uses Huffman blocks Std.Zip r
   val data = sample(0, 100000)
   val packed = javaPayload(data)
   assertTrue(packed.length < 5000, "Java compressed it: " + packed.length.toString())
-  match inflateMessage(packed.concat(tail()), 1000) {
+  match inflateRawUnterminated(packed.concat(tail()), 1000) {
     case Ok(_) -> assertTrue(false, "the output bound must hold against Java's stream too")
     case Err(_) -> ()
   }
