@@ -253,6 +253,31 @@ test "a semaphore wait is woken by a later post from another thread" {
   releaseSem(s)
 }
 
+test "semWaitFor takes a posted credit at once and times out against an empty semaphore" {
+  val s = newSem(1)
+  assertTrue(semWaitFor(s, 5000), "the initial credit is taken without waiting")
+  val started = Time.monotonicNanos()
+  assertFalse(semWaitFor(s, 60), "nothing was posted")
+  val elapsedMs = (Time.monotonicNanos() - started) / 1000000i64
+  assertTrue(elapsedMs >= 55i64, "it waited out the interval: " + elapsedMs.toString())
+  assertTrue(elapsedMs < 2000i64, "and no longer: " + elapsedMs.toString())
+  assertFalse(semWaitFor(s, 0), "a zero timeout tries once")
+  semPost(s)
+  assertTrue(semWaitFor(s, 0), "a zero timeout still takes a posted credit")
+  releaseSem(s)
+}
+
+test "semWaitFor is woken by a post from another thread well before its timeout" {
+  val s = newSem(0)
+  val started = Time.monotonicNanos()
+  postAfter(s, 80)
+  assertTrue(semWaitFor(s, 10000), "the post arrived inside the timeout")
+  val elapsedMs = (Time.monotonicNanos() - started) / 1000000i64
+  assertTrue(elapsedMs >= 60i64, "it blocked until the post: " + elapsedMs.toString())
+  assertTrue(elapsedMs < 5000i64, "and returned at the post, not at the timeout: " + elapsedMs.toString())
+  releaseSem(s)
+}
+
 test "a post made before the wait is not lost" {
   val s = newSem(0)
   semPost(s)

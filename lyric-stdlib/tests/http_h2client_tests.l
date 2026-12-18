@@ -802,6 +802,31 @@ test "h2c unary call: headers, body, data and trailers" {
   assertEqual(peer.obs.text, "POST /echo.Svc/Ping ping", "the peer saw the request")
 }
 
+test "h2ClientNotifyOnCapacity: a call that ends and a connection that closes each post the semaphore" {
+  val peer = startPeer(
+    { pc, obs ->
+      peerHello(pc)
+      val r = peerReadRequest(pc)
+      peerReply(pc, r.streamId, "ok")
+      peerUntilEof(pc, 5000)
+    }
+  )
+  val conn = connectPlain(peer.port, fastOpts())
+  val wake = newSem(0)
+  h2ClientNotifyOnCapacity(conn, wake)
+  val call = startOk(conn, reqHeaders("POST", "http", "/x"), true, 0)
+  val o = collect(call)
+  assertTrue(o.ended, "the call ended cleanly")
+  assertTrue(waitSem(wake, 5000), "the call's end posted the semaphore")
+  var more = true
+  while more {
+    more = semTryWait(wake)
+  }
+  h2Close(conn)
+  assertTrue(waitSem(wake, 5000), "closing the connection posted it again")
+  finishPeer(peer)
+}
+
 test "h2c Trailers-Only response" {
   val peer = startPeer(
     { pc, obs ->

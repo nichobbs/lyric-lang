@@ -788,6 +788,29 @@ void lyric_sem_wait(void* s) {
     ReleaseSRWLockExclusive(&sem->lock);
 }
 
+int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns) {
+    lyric_sem_t* sem = (lyric_sem_t*)s;
+    int64_t deadline = lyric_monotonic_nanos() + timeout_ns;
+    int32_t acquired = 0;
+    AcquireSRWLockExclusive(&sem->lock);
+    while (sem->count <= 0) {
+        int64_t left = deadline - lyric_monotonic_nanos();
+        if (left <= 0) {
+            break;
+        }
+        DWORD ms = (DWORD)((left + 999999) / 1000000);
+        if (!SleepConditionVariableSRW(&sem->cond, &sem->lock, ms, 0) && GetLastError() != ERROR_TIMEOUT) {
+            lyric_panic_msg("SleepConditionVariableSRW (sem) failed", "lyric_win32.c", __LINE__);
+        }
+    }
+    if (sem->count > 0) {
+        sem->count -= 1;
+        acquired = 1;
+    }
+    ReleaseSRWLockExclusive(&sem->lock);
+    return acquired;
+}
+
 int32_t lyric_sem_trywait(void* s) {
     lyric_sem_t* sem = (lyric_sem_t*)s;
     int32_t acquired = 0;

@@ -1,0 +1,3 @@
+# Timed semaphore wait; the gRPC client pool no longer polls (#9403, D1506)
+
+`Std.HttpServerHost.semWaitFor(s, timeoutMs)` on dotnet, the JVM and native (`lyric_sem_timedwait` in lyric-rt for native, POSIX and Windows), `H2Client`'s `h2ClientNotifyOnCapacity`, and `Grpc.Client`'s pool and janitor on top of them: queued calls and the idle-connection janitor wait for events instead of sleeping 1 to 2 ms in a loop. The `H2Client` reader's 50 ms tick stays (it needs deadline enforcement moved to the calling thread, a separate change to the D800 deadline path), so #9403 stays open for it. #9407 was closed: items 1 and 2 shipped in #10160, item 3 does not reproduce.
