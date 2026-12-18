@@ -2872,6 +2872,138 @@ pub func normaliseLineEndings(s: in String): String {
 @stable(since = "0.1")
 pub func lex(source: in String): LexResult = lexFile(source, 0, 0)
 
+/// The spelling of a binary-only operator token, "" for any other token.
+@pure
+func binaryOnlyOperatorText(tok: in Token): String {
+  match tok {
+    case TPunct(p) -> match p {
+      case Plus -> "+"
+      case Star -> "*"
+      case Slash -> "/"
+      case Percent -> "%"
+      case EqEq -> "=="
+      case NotEq -> "!="
+      case Lt -> "<"
+      case LtEq -> "<="
+      case Gt -> ">"
+      case GtEq -> ">="
+      case QuestionQuestion -> "??"
+      case DotDot -> ".."
+      case DotDotEq -> "..="
+      case DotDotLt -> "..<"
+      case _ -> ""
+    }
+    case TKeyword(k) -> match k { case KwAnd -> "and"; case KwOr -> "or"; case KwXor -> "xor"; case _ -> "" }
+    case _ -> ""
+  }
+}
+
+@pure
+func triviaHasNewline(triv: in List[Trivia]): Bool {
+  var n = 0
+  for t in triv {
+    if t.kind == TKNewline {
+      n = n + 1
+    }
+  }
+  n > 0
+}
+
+/// How a token changes the nesting `markLineStartOperators` tracks: 1 opens a paren or bracket, 2 closes
+/// one, 3 opens a brace (or a string hole), 4 closes a brace, 0 neither.
+@pure
+func nestingKind(tok: in Token): Int {
+  match tok {
+    case TPunct(p) -> match p {
+      case LParen -> 1
+      case LBracket -> 1
+      case RParen -> 2
+      case RBracket -> 2
+      case LBrace -> 3
+      case RBrace -> 4
+      case _ -> 0
+    }
+    case TStringHoleStart -> 3
+    case _ -> 0
+  }
+}
+
+@pure
+func isMinusToken(tok: in Token): Bool {
+  match tok {
+    case TPunct(p) -> p == Minus
+    case _ -> false
+  }
+}
+
+/// docs/grammar.ebnf 1.7 and docs/01 1.6 (D1501): a newline ends a statement, and a line that
+/// begins with an operator does not continue the previous one, except a line that begins with
+/// `.` (a member chain).  Inside braces the lexer inserts no STMT_END, so this pass finds the
+/// line starts: a `-` at the start of a line (outside parentheses and brackets, which keep their
+/// newlines as continuations) gets a STMT_END before it, so it is a unary negation; any other
+/// binary-only operator there is P0350.  The pass is skipped after a token that cannot end a
+/// statement, where the newline was a continuation already.
+func markLineStartOperators(tokens: in List[SpannedToken], diags: in List[Diagnostic]): List[SpannedToken] {
+  val marked: List[SpannedToken] = newList()
+  // Paren and bracket depth of each enclosing brace (a string hole's `${` counts as a brace).
+  val saved: List[Int] = newList()
+  var depth = 0
+  var prevEnds = false
+  var i = 0
+  while i < tokens.count {
+    val st = tokens[i]
+    val tok = st.token
+    var emitted = st
+    if prevEnds and depth == 0 and triviaHasNewline(st.leadingTrivia) {
+      val isMinus = isMinusToken(tok)
+      val opText = binaryOnlyOperatorText(tok)
+      if isMinus {
+        val sp = pointSpan(st.span.startPos)
+        marked.add(SpannedToken(token = TStmtEnd, span = sp, leadingTrivia = st.leadingTrivia))
+        emitted = SpannedToken(token = tok, span = st.span, leadingTrivia = newList())
+      } else if opText.length > 0 {
+        diags.add(
+          errorDiagnostic(
+            "P0350",
+            "'" + opText +
+              "' cannot start a statement: a binary operator continues the previous line only when it ends that line, so move it to the end of the previous line",
+            st.span
+          )
+        )
+      }
+    }
+    marked.add(emitted)
+    val nk = nestingKind(tok)
+    if nk == 3 {
+      saved.add(depth)
+      depth = 0
+    } else if nk == 4 {
+      if saved.count > 0 {
+        depth = saved[saved.count - 1]
+        saved.removeAt(saved.count - 1)
+      }
+    } else if nk == 1 {
+      depth = depth + 1
+    } else if nk == 2 {
+      depth = maxInt(0, depth - 1)
+    }
+    prevEnds = not tokenSuppressesNewline(tok) and not isDocOrEof(tok)
+    i = i + 1
+  }
+  marked
+}
+
+@pure
+func isDocOrEof(tok: in Token): Bool {
+  match tok {
+    case TEof -> true
+    case TStmtEnd -> true
+    case TDocComment(_) -> true
+    case TModuleDocComment(_) -> true
+    case _ -> false
+  }
+}
+
 /// `lex` for file `fileId` of a package whose offsets start at
 /// `offsetBase` (see `Position`).
 pub func lexFile(source: in String, fileId: in Int, offsetBase: in Int): LexResult {
@@ -2907,5 +3039,6 @@ pub func lexFile(source: in String, fileId: in Int, offsetBase: in Int): LexResu
   val eofSp = pointSpan(currentPosition(state))
   val eofTriv = takePendingTrivia(state)
   state.tokens.add(SpannedToken(token = TEof, span = eofSp, leadingTrivia = eofTriv))
-  LexResult(tokens = state.tokens, diagnostics = state.diagnostics)
+  val marked = markLineStartOperators(state.tokens, state.diagnostics)
+  LexResult(tokens = marked, diagnostics = state.diagnostics)
 }

@@ -1812,7 +1812,8 @@ test "config from clause round trips" {
 // #10122: every member form of a wire formats into text that parses back to the same wire (`bind` was written with `=`, `scoped[S]` without
 // its brackets).
 test "every wire member form round trips" {
-  val src = "package P\n\nwire W {\n" + "  @provided config: Config\n" + "  singleton polite: Polite = Polite(tries = 1)\n" +
+  val src = "package P\n\nwire W {\n" + "  @provided config: Config\n" +
+    "  singleton polite: Polite = Polite(tries = 1)\n" +
     "  bind Greeter -> polite\n" +
     "  bind Port? -> polite\n" +
     "  val count = 2\n" +
@@ -2953,4 +2954,14 @@ test "plain comment between doc comment and an interface method does not enter i
   assertTrue(Str.contains(once, "  func m(a: in Int, b: in Int): Int"), "interface method: signature stays on one line")
   assertTrue(Str.contains(once, "// plain"), "interface method: comment preserved")
   assertEqual(once, format(parse(once)), "interface method: idempotent")
+}
+
+// D1501: a line that starts with `-` is its own statement, and a multi-line `.` chain stays one.
+test "a leading-minus statement and a member chain round trip" {
+  val src = "package P\n\nfunc f(): Int {\n  println(\"x\")\n  -1\n}\n\nfunc g(): Int {\n  val x = make()\n    .a(1)\n    .b(2)\n  x.n\n}\n"
+  val c = formatSourceChecked(src)
+  assertTrue(fmtCheckIsOk(c), "leading minus and chain: round-trips")
+  val once = format(parse(src))
+  assertEqual(format(parse(once)), once, "leading minus and chain: idempotent")
+  assertTrue(Str.contains(once, "println(\"x\")\n  -1"), "the negation stays a statement of its own: " + once)
 }
