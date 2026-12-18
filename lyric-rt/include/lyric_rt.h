@@ -378,6 +378,9 @@ int32_t   lyric_map_get(LyricMap* map, int64_t key, int64_t* out_val);
 int32_t   lyric_map_contains(LyricMap* map, int64_t key);
 int32_t   lyric_map_remove(LyricMap* map, int64_t key);
 int64_t   lyric_map_len(LyricMap* map);
+void      lyric_map_clear(LyricMap* map);
+int32_t   lyric_map_contains_value(LyricMap* map, int64_t val);
+int32_t   lyric_map_contains_string_value(LyricMap* map, int64_t val);
 /* Allocated slot capacity (power of two, 0 when empty).  For tests
  * asserting the tombstone-churn resize keeps capacity bounded. */
 int64_t   lyric_map_cap(LyricMap* map);

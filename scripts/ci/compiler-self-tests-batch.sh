@@ -153,6 +153,7 @@ declare -A WEIGHT=(
   [scripts/ci/msil-via-tir-restored-byref-e2e.sh]=16
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
+  [scripts/ci/collection-surface-e2e.sh]=10
   [scripts/ci/facade-pattern-e2e.sh]=8
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
@@ -542,6 +543,13 @@ if run_here "scripts/ci/byte-println-e2e.sh"; then
   echo "=== scripts/ci/byte-println-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh
   ran="$ran byte-println-e2e"
+fi
+# #8930, #8985: every member the checker lists for List, Map and Set lowers on the JVM (dotnet joins once MSIL lowers
+# Map.clear and Set.clear; native runs from native-backend-self-tests.sh).
+if run_here "scripts/ci/collection-surface-e2e.sh"; then
+  echo "=== scripts/ci/collection-surface-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh jvm
+  ran="$ran collection-surface-e2e"
 fi
 # #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
 if run_here "scripts/ci/facade-pattern-e2e.sh"; then
