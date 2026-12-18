@@ -269,6 +269,7 @@ selftest_files=(
   lyric-compiler/lyric/lambda_field_ctor_arg_self_test.l
   lyric-compiler/lyric/closure_correctness_self_test.l
   lyric-compiler/lyric/closure_var_capture_self_test.l
+  lyric-compiler/jvm/slice_byte_jvm_self_test.l
   lyric-compiler/lyric/closure_captured_var_byref_self_test.l
   lyric-compiler/lyric/closure_shadow_self_test.l
   lyric-compiler/lyric/lambda_gaps_batch_self_test.l

@@ -30,17 +30,16 @@
 //!
 //! ## Reads
 //!
-//! A Lyric `slice[Byte]` is an `Object[]` of boxed bytes on this target, and
-//! passing one to a JDK `byte[]` parameter materialises a COPY, so
-//! `InputStream.read(byte[], int, int)` can only fill a buffer the Lyric side
-//! never holds as a `slice`. Each connection therefore owns one reusable
+//! A Lyric `slice[Byte]` is a `byte[]` on this target (D1521), and passing one to a JDK `byte[]` parameter, or taking one back from it,
+//! is a bulk copy, so a slice is never aliased by a host that keeps its array. `InputStream.read(byte[], int, int)` can only fill a buffer
+//! the Lyric side never holds as a `slice`: each connection therefore owns one reusable
 //! `ByteBuffer` (16 KiB to start, the .NET kernel's `readBufferSize`; it
 //! grows to 64 KiB once a read fills it, see `readChunk`) whose backing
 //! array is fetched as an extern argument in the same expression that
 //! consumes it (`stream.read(buffer.array(), 0, n)`): the compiler hands the
 //! raw `byte[]` through, `read` fills it in place, and only the `n` bytes that
-//! arrived leave as a fresh slice (`Arrays.copyOfRange`, then the one boxing
-//! pass the slice representation requires). That is the whole per-call cost:
+//! arrived leave as a fresh slice (`Arrays.copyOfRange`, then the one copy
+//! the slice conversion makes). That is the whole per-call cost:
 //! no `ByteArrayOutputStream`, no `available()`/`readNBytes()` follow-up
 //! calls, no per-call buffer. The buffer is never bound to a Lyric name
 //! (T0157, #8730), which would turn it into a copy. Reads on one connection
