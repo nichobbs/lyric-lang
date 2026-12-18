@@ -168,10 +168,16 @@ pub func readCarriedMethodContracts(
               if c.pre.count == 0 and c.post.count == 0 {
                 return FcNone
               }
-              if c.paramLocals.count != ps.count {
+              // A method written without a `self` parameter has the receiver as an implicit first parameter: its contract's
+              // slots hold it ahead of the declared parameters, which the interface lists without it (#9043, #8983).
+              val implicitRecv = c.paramLocals.count - ps.count
+              if implicitRecv < 0 or implicitRecv > 1 {
                 return FcUnknown
               }
               val names: List[String] = newList()
+              if implicitRecv == 1 {
+                names.add("self")
+              }
               for p in ps {
                 names.add(p.name)
               }
