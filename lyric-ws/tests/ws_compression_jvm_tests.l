@@ -114,3 +114,76 @@ test "Java's payload for a long repetitive message uses Huffman blocks Std.Zip r
     case Err(_) -> ()
   }
 }
+
+// ─── Context takeover (D1522) ─────────────────────────────────────────────────
+func contextMessage(i: in Int): slice[Byte] {
+  encodeUtf8(
+    "{\"room\":\"general\",\"seq\":" + i.toString() + ",\"text\":\"build " + (i % 7).toString() + " passed on staging, " +
+      "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok\"}"
+  )
+}
+
+test "a stream of messages Std.Zip compressed with a window is one DEFLATE stream to Java" {
+  var window: slice[Byte] = []
+  val wire: List[Byte] = newList()
+  val expected: List[Byte] = newList()
+  var i = 0
+  while i < 80 {
+    val msg = contextMessage(i)
+    val packed = deflateRawSyncFlushWith(msg, window, 12)
+    window = slideWindow(window, msg, 12)
+    var k = 0
+    while k < packed.length {
+      wire.add(packed[k])
+      k = k + 1
+    }
+    var t = 0
+    while t < 4 {
+      wire.add(tail()[t])
+      t = t + 1
+    }
+    var m = 0
+    while m < msg.length {
+      expected.add(msg[m])
+      m = m + 1
+    }
+    i = i + 1
+  }
+  val src = JByteArrayInputStream.new(wire.toArray().concat(finalEmptyBlock()))
+  val stream = JInflaterInputStream.new(src, JInflater.new(true))
+  assertTrue(same(stream.readAllBytes(), expected.toArray()), "Java's one inflater reads every message back")
+}
+
+test "a stream of messages Java deflated with one Deflater is read message by message with a window" {
+  val sink = JByteArrayOutputStream.new()
+  val deflater = JDeflater.new(6, true)
+  val stream = JDeflaterOutputStream.new(sink, deflater, true)
+  var window: slice[Byte] = []
+  var offset = 0
+  var i = 0
+  var ok = 0
+  while i < 80 {
+    val msg = contextMessage(i)
+    stream.write(msg)
+    stream.flush()
+    val all = sink.toByteArray()
+    val piece: List[Byte] = newList()
+    var k = offset
+    while k < all.length - 4 {
+      piece.add(all[k])
+      k = k + 1
+    }
+    offset = all.length
+    match inflateRawUnterminatedWith(piece.toArray().concat(tail()), window, msg.length + 16) {
+      case Ok(b) -> {
+        window = slideWindow(window, b, 15)
+        if same(b, msg) {
+          ok = ok + 1
+        }
+      }
+      case Err(e) -> assertTrue(false, "message " + i.toString() + ": " + zipErrorMessage(e))
+    }
+    i = i + 1
+  }
+  assertEqualInt(ok, 80, "every message Java's single deflater produced is read back")
+}

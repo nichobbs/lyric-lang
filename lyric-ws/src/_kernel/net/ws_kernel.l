@@ -90,6 +90,8 @@ pub record ServerLimits {
   handshakeTimeoutMs: Int
   compression: Bool
   compressionMinBytes: Int
+  compressionContextTakeover: Bool
+  compressionWindowBits: Int
 }
 
 /// The limits a server gets when none are given.
@@ -102,7 +104,9 @@ pub func defaultLimits(): ServerLimits {
     maxOutboundBytes = 1048576,
     handshakeTimeoutMs = 10000,
     compression = false,
-    compressionMinBytes = 128
+    compressionMinBytes = 128,
+    compressionContextTakeover = true,
+    compressionWindowBits = 12
   )
 }
 
@@ -170,6 +174,15 @@ ref record ConnState {
   var writerStop: Bool = false
   deflate: Bool = false
   compressMinBytes: Int = 128
+  serverTakeover: Bool = false
+  serverBits: Int = 15
+  clientTakeover: Bool = false
+  clientBits: Int = 15
+  // Compressing and queueing a message are one step under `deflateLock`, so the order in which
+  // the window advances is the order the frames are written (a takeover context is only valid
+  // read in order).
+  deflateLock: WsLock = newWsLock()
+  var sendWin: slice[Byte] = []
   var writeStartNs: Long = 0i64
   var lastRxNs: Long = 0i64
   var closingAtNs: Long = 0i64
@@ -243,7 +256,10 @@ func resolvePingIntervalMs(): Int {
 // caller uses for the connection's lifetime — no repeated dict lookup
 // needed by the read/ping loops, which hold this same reference.
 func registerConnection(
-  registryHandle: in Int, connectionId: in String, conn: in Conn, deflate: in Bool
+  registryHandle: in Int,
+  connectionId: in String,
+  conn: in Conn,
+  neg: in Option[DeflateNegotiation],
 ): Result[ConnState, String]
   requires: connectionId.length > 0
 {
@@ -258,8 +274,12 @@ func registerConnection(
     handle = registryHandle,
     connId = connectionId,
     maxOutboundBytes = meta.limits.maxOutboundBytes,
-    deflate = deflate,
+    deflate = isSome(neg),
     compressMinBytes = meta.limits.compressionMinBytes,
+    serverTakeover = match neg { case Some(n) -> n.serverTakeover; case None -> false },
+    serverBits = match neg { case Some(n) -> n.serverWindowBits; case None -> 15 },
+    clientTakeover = match neg { case Some(n) -> n.clientTakeover; case None -> false },
+    clientBits = match neg { case Some(n) -> n.clientWindowBits; case None -> 15 },
     lastRxNs = monotonicNanos()
   )
   val key = connKey(registryHandle, connectionId)
@@ -660,11 +680,19 @@ func frameFor(messageType: in String, data: in String): Result[slice[Byte], Stri
   }
 }
 
-// The permessage-deflate frame for a text or binary message (RFC 7692: each
-// message its own DEFLATE stream, RSV1 set), or `None` to send it plain: not a
-// data message, shorter than `minBytes`, not a valid payload, or not smaller
-// once compressed.
-func compressedFrameFor(messageType: in String, data: in String, minBytes: in Int): Option[slice[Byte]] {
+// A message compressed for permessage-deflate: the frame, and the payload the window advances by.
+record Compressed {
+  frame: slice[Byte]
+  payload: slice[Byte]
+}
+
+// The permessage-deflate frame for a text or binary message (RFC 7692, RSV1 set), or `None` to send
+// it plain: not a data message, shorter than `minBytes`, not a valid payload, or not smaller once
+// compressed. `history` is the context window (empty without takeover), `bits` the compressor's
+// window size.
+func compressedFor(
+  messageType: in String, data: in String, minBytes: in Int, history: in slice[Byte], bits: in Int
+): Option[Compressed] {
   var payload = emptyBytesVal()
   var isText = false
   if messageType == "text" {
@@ -683,11 +711,35 @@ func compressedFrameFor(messageType: in String, data: in String, minBytes: in In
   if payload.length < minBytes or payload.length == 0 {
     return None
   }
-  val packed = deflateRawSyncFlush(payload)
+  val packed = deflateRawSyncFlushWith(payload, history, bits)
   if packed.length >= payload.length {
     return None
   }
-  Some(value = encodeCompressedMessage(isText, packed))
+  Some(value = Compressed(frame = encodeCompressedMessage(isText, packed), payload = payload))
+}
+
+// A data message of a deflate connection: compressed when that pays, and queued. With context
+// takeover the window, the compression and the queueing are one step.
+func writeDataMessage(
+  state: in ConnState, conn: in Conn, messageType: in String, data: in String
+): Option[Result[Unit, String]] {
+  if state.serverTakeover {
+    lockEnter(state.deflateLock)
+    defer {
+      lockExit(state.deflateLock)
+    }
+    match compressedFor(messageType, data, state.compressMinBytes, state.sendWin, state.serverBits) {
+      case Some(c) -> {
+        state.sendWin = slideWindow(state.sendWin, c.payload, state.serverBits)
+        return Some(value = enqueueFrame(state, conn, c.frame, false))
+      }
+      case None -> return None
+    }
+  }
+  match compressedFor(messageType, data, state.compressMinBytes, emptyBytesVal(), state.serverBits) {
+    case Some(c) -> Some(value = enqueueFrame(state, conn, c.frame, false))
+    case None -> None
+  }
 }
 
 func writeMessage(state: in ConnState, conn: in Conn, messageType: in String, data: in String): Result[Unit, String] {
@@ -697,8 +749,8 @@ func writeMessage(state: in ConnState, conn: in Conn, messageType: in String, da
   } else {
     val data_frame = messageType == "text" or messageType == "binary"
     if state.deflate and data_frame {
-      match compressedFrameFor(messageType, data, state.compressMinBytes) {
-        case Some(frame) -> return enqueueFrame(state, conn, frame, false)
+      match writeDataMessage(state, conn, messageType, data) {
+        case Some(outcome) -> return outcome
         case None -> ()
       }
     }
@@ -719,19 +771,23 @@ val maxHandshakeBytes: Int = 16384
 // The `101` response: with the `Sec-WebSocket-Extensions` answer when
 // permessage-deflate is enabled and the client offered something this server
 // accepts (RFC 7692), the plain one otherwise.
-func acceptResponseFor(request: in HandshakeRequest, compression: in Bool): slice[Byte] {
-  match deflateNegotiation(request, compression) {
-    case Some(extensions) -> buildAcceptResponseWithExtensions(request.secWebSocketKey, extensions)
+func acceptResponseFor(request: in HandshakeRequest, limits: in ServerLimits): slice[Byte] {
+  match deflateNegotiation(request, limits) {
+    case Some(neg) -> buildAcceptResponseWithExtensions(request.secWebSocketKey, neg.header)
     case None -> buildAcceptResponse(request.secWebSocketKey)
   }
 }
 
-func deflateNegotiation(request: in HandshakeRequest, compression: in Bool): Option[String] {
-  if not compression {
+func deflateNegotiation(request: in HandshakeRequest, limits: in ServerLimits): Option[DeflateNegotiation] {
+  if not limits.compression {
     return None
   }
   match mapGet(request.headers, "sec-websocket-extensions") {
-    case Some(offered) -> negotiatePerMessageDeflate(offered)
+    case Some(offered) -> negotiateDeflateContext(
+      offered,
+      limits.compressionContextTakeover,
+      limits.compressionWindowBits
+    )
     case None -> None
   }
 }
@@ -741,7 +797,7 @@ func performHandshake(
   expectedPath: in String,
   allowedOrigins: in slice[String],
   sameHostPorts: in slice[Int],
-  compression: in Bool,
+  limits: in ServerLimits,
 ): Result[HandshakeResult, String] {
   val acc: List[Byte] = newList()
   var found = false
@@ -785,7 +841,7 @@ func performHandshake(
         val _ = hostWrite(conn, buildRejectResponse(403, "Forbidden"))
         Err(error = "origin not allowed")
       } else {
-        match hostWrite(conn, acceptResponseFor(result.request, compression)) {
+        match hostWrite(conn, acceptResponseFor(result.request, limits)) {
           case Ok(_) -> Ok(value = result)
           case Err(e) -> Err(error = TcpError.message(e))
         }
@@ -826,6 +882,8 @@ func runReadLoop(
   } else {
     newFrameDecoder(maxMessageSizeBytes)
   }
+  // The window of the client's compressor, when it keeps one between messages.
+  var recvWin: slice[Byte] = emptyBytesVal()
   // 1006 (Abnormal Closure) is RFC 6455's reserved code for "the transport
   // dropped with no Close frame ever exchanged" — the fallback if the loop
   // ends via EOF/read error rather than a FeClose/FeProtocolError event.
@@ -865,8 +923,11 @@ func runReadLoop(
         match result.events[i] {
           case FeMessage(isText, payload) -> deliverMessage(handle, connId, isText, payload)
           case FeCompressedMessage(isText, packed) -> {
-            match inflateRawUnterminated(packed.concat(deflateTail()), maxMessageSizeBytes) {
+            match inflateRawUnterminatedWith(packed.concat(deflateTail()), recvWin, maxMessageSizeBytes) {
               case Ok(payload) -> {
+                if state.clientTakeover {
+                  recvWin = slideWindow(recvWin, payload, state.clientBits)
+                }
                 if isText and isNone(tryDecodeUtf8(payload)) {
                   finalCode = 1007
                   finalReason = "text message is not valid UTF-8 (RFC 6455 8.1)"
@@ -1147,7 +1208,7 @@ func serveAdmitted(
       if meta.limits.handshakeTimeoutMs > 0 {
         hostSetIoTimeout(conn, meta.limits.handshakeTimeoutMs)
       }
-      match performHandshake(conn, expectedPath, allowedOrigins, sameHostPorts, meta.limits.compression) {
+      match performHandshake(conn, expectedPath, allowedOrigins, sameHostPorts, meta.limits) {
         case Err(_) -> hostClose(conn)
         case Ok(hsResult) -> {
           hostSetIoTimeout(conn, 0)
@@ -1166,8 +1227,8 @@ func serveUpgraded(handle: in Int, conn: in Conn, request: in HandshakeRequest, 
     return
   }
   val connId = uuidToString(newUuid())
-  val deflate = isSome(deflateNegotiation(request, meta.limits.compression))
-  match registerConnection(handle, connId, conn, deflate) {
+  val neg = deflateNegotiation(request, meta.limits)
+  match registerConnection(handle, connId, conn, neg) {
     case Err(_) -> hostClose(conn)
     case Ok(state) -> {
       val remoteAddress = hostRemoteAddress(conn)
@@ -1225,7 +1286,7 @@ func adoptUpgrade(
         val _ = hostWrite(conn, buildRejectResponse(403, "Forbidden"))
         hostClose(conn)
       } else {
-        match hostWrite(conn, acceptResponseFor(request, meta.limits.compression)) {
+        match hostWrite(conn, acceptResponseFor(request, meta.limits)) {
           case Err(_) -> hostClose(conn)
           case Ok(_) -> serveUpgraded(handle, conn, request, emptyBytesVal())
         }
@@ -1548,10 +1609,14 @@ pub func broadcast(registryHandle: in Int, messageType: in String, data: in Stri
       match state.conn {
         case None -> ()
         case Some(conn) -> {
-          if haveFrame and not control and state.deflate and cstate == 0 {
-            match compressedFrameFor(messageType, data, state.compressMinBytes) {
-              case Some(f) -> {
-                cframe = f
+          // One compression serves every connection whose compressor starts each message afresh
+          // with the full window. A connection with a window of its own (context takeover) or
+          // a smaller one compresses for itself, in `writeMessage`.
+          val shared = haveFrame and not control and state.deflate and not state.serverTakeover and state.serverBits == 15
+          if shared and cstate == 0 {
+            match compressedFor(messageType, data, state.compressMinBytes, emptyBytesVal(), 15) {
+              case Some(c) -> {
+                cframe = c.frame
                 cstate = 1
               }
               case None -> {
@@ -1559,8 +1624,9 @@ pub func broadcast(registryHandle: in Int, messageType: in String, data: in Stri
               }
             }
           }
-          val outcome = if haveFrame {
-            enqueueFrame(state, conn, if state.deflate and cstate == 1 { cframe } else { frame }, control)
+          val own = haveFrame and not control and state.deflate and not shared
+          val outcome = if haveFrame and not own {
+            enqueueFrame(state, conn, if shared and cstate == 1 { cframe } else { frame }, control)
           } else {
             writeMessage(state, conn, messageType, data)
           }

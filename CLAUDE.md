@@ -707,7 +707,7 @@ need direction and have nothing else productive to do**.  Specifically:
   embedded by the compiler: `fieldsWithAnnotation`, `allAnnotatedFields`;
   dotnet and JVM, native reports `Unsupported` until #8524; #7180, D225),
   `Std.Ed25519` (pure-Lyric Ed25519, D248), `Std.Zip` (pure-Lyric zip
-  and DEFLATE, D248; `deflateRawSyncFlush`/`inflateRawUnterminated` for permessage-deflate payloads, D1507), `Std.PluginSign` / `Std.PluginCatalogue` (plugin
+  and DEFLATE, D248; `deflateRawSyncFlush`/`inflateRawUnterminated` for permessage-deflate payloads, D1507, and their `*With` forms with a sliding window, `slideWindow`, D1522), `Std.PluginSign` / `Std.PluginCatalogue` (plugin
   artifact signatures and per-application catalogues, docs/69 §12),
   `Std.BuildInfo` (the `BuildInfo` build-metadata record; the compiler
   synthesizes the per-build `buildInfo()` accessor into any file that imports

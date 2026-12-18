@@ -289,8 +289,15 @@ func distExtra(): slice[Int] {
 }
 
 // Decodes one compressed block's symbols into `dst`.
+// `base` is how many bytes at the front of `dst` are history a previous message produced (a
+// permessage-deflate context): a distance may reach into them, they do not count against `maxOut`.
 func inflateCodes(
-  s: in BitIn, lencode: in Huffman, distcode: in Huffman, dst: in List[Byte], maxOut: in Int
+  s: in BitIn,
+  lencode: in Huffman,
+  distcode: in Huffman,
+  dst: in List[Byte],
+  maxOut: in Int,
+  base: in Int,
 ): Option[ZipError] {
   val lbase = lengthBase()
   val lext = lengthExtra()
@@ -305,7 +312,7 @@ func inflateCodes(
       return Some(value = Malformed(reason = "an invalid literal/length code"))
     }
     if sym < 256 {
-      if dst.count >= maxOut {
+      if dst.count - base >= maxOut {
         return Some(value = LimitExceeded(reason = "the data inflates to more than " + maxOut.toString() + " bytes"))
       }
       dst.add(sym.toByte())
@@ -328,7 +335,7 @@ func inflateCodes(
       if dist > dst.count {
         return Some(value = Malformed(reason = "a distance reaches before the start of the data"))
       }
-      if dst.count + len > maxOut {
+      if dst.count - base + len > maxOut {
         return Some(value = LimitExceeded(reason = "the data inflates to more than " + maxOut.toString() + " bytes"))
       }
       var k = 0
@@ -450,8 +457,27 @@ record Inflated {
 func inflateStream(
   data: in slice[Byte], start: in Int, length: in Int, maxOutput: in Int, openEnded: in Bool
 ): Result[Inflated, ZipError] {
+  inflateStreamWith(data, start, length, maxOutput, openEnded, [])
+}
+
+// `history` is output a previous stream produced that this one may refer back into; the result
+// holds only this stream's own output.
+func inflateStreamWith(
+  data: in slice[Byte],
+  start: in Int,
+  length: in Int,
+  maxOutput: in Int,
+  openEnded: in Bool,
+  history: in slice[Byte],
+): Result[Inflated, ZipError] {
   val s = BitIn(data = data, limit = start + length, pos = start, bitBuf = 0, bitCnt = 0, err = "")
   val dst: List[Byte] = newList()
+  val base = history.length
+  var h = 0
+  while h < base {
+    dst.add(history[h])
+    h = h + 1
+  }
   var last = 0
   while last == 0 and not (openEnded and s.pos >= s.limit and s.bitCnt == 0) {
     last = readBits(s, 1)
@@ -475,7 +501,7 @@ func inflateStream(
       if s.pos + len > s.limit {
         return Err(error = Malformed(reason = "a stored block runs past the end"))
       }
-      if dst.count + len > maxOutput {
+      if dst.count - base + len > maxOutput {
         return Err(error = LimitExceeded(reason = "the data inflates to more than " + maxOutput.toString() + " bytes"))
       }
       var k = 0
@@ -488,7 +514,7 @@ func inflateStream(
       val lencode = newHuffman(288)
       val distcode = newHuffman(30)
       fixedTables(lencode, distcode)
-      match inflateCodes(s, lencode, distcode, dst, maxOutput) {
+      match inflateCodes(s, lencode, distcode, dst, maxOutput, base) {
         case Some(e) -> return Err(error = e)
         case None -> ()
       }
@@ -499,7 +525,7 @@ func inflateStream(
         case Some(e) -> return Err(error = e)
         case None -> ()
       }
-      match inflateCodes(s, lencode, distcode, dst, maxOutput) {
+      match inflateCodes(s, lencode, distcode, dst, maxOutput, base) {
         case Some(e) -> return Err(error = e)
         case None -> ()
       }
@@ -509,7 +535,16 @@ func inflateStream(
   }
   // A reader holds fewer than 8 bits once a block ends, all of them padding
   // in the stream's last byte, so `pos` is the first byte after the stream.
-  Ok(value = Inflated(data = dst.toArray(), next = s.pos))
+  if base == 0 {
+    return Ok(value = Inflated(data = dst.toArray(), next = s.pos))
+  }
+  val own: List[Byte] = newList()
+  var o = base
+  while o < dst.count {
+    own.add(dst[o])
+    o = o + 1
+  }
+  Ok(value = Inflated(data = own.toArray(), next = s.pos))
 }
 
 /// Inflates the raw DEFLATE stream in `data[start, start + length)`,
@@ -552,6 +587,42 @@ pub func inflateRawUnterminated(data: in slice[Byte], maxOutput: in Int): Result
     case Ok(r) -> Ok(value = r.data)
     case Err(e) -> Err(error = e)
   }
+}
+
+/// `inflateRawUnterminated` for a message that may refer back into `history`, the last bytes the
+/// previous messages of the same permessage-deflate context produced (RFC 7692 section 7.2.3.1,
+/// "context takeover"): a distance may reach into `history`, and the result is this message's own
+/// output only. `maxOutput` bounds that output alone. Keep `history` current with `slideWindow`.
+@experimental
+pub func inflateRawUnterminatedWith(
+  data: in slice[Byte], history: in slice[Byte], maxOutput: in Int
+): Result[slice[Byte], ZipError]
+  requires: maxOutput >= 0
+{
+  match inflateStreamWith(data, 0, data.length, maxOutput, true, history) {
+    case Ok(r) -> Ok(value = r.data)
+    case Err(e) -> Err(error = e)
+  }
+}
+
+/// The context window after `data` was added to `history`: the last `2^windowBits` bytes of the
+/// two together (`windowBits` is the negotiated `max_window_bits`, 8 to 15). Both ends of a
+/// permessage-deflate context with takeover call this with the same bytes after every message,
+/// the compressor with the message it compressed, the inflater with the one it produced.
+@experimental
+pub func slideWindow(history: in slice[Byte], data: in slice[Byte], windowBits: in Int): slice[Byte]
+  requires: windowBits >= 8 and windowBits <= 15
+{
+  val cap = 1.shl(windowBits)
+  val total = history.length + data.length
+  val from = if total > cap { total - cap } else { 0 }
+  val res: List[Byte] = newList()
+  var i = from
+  while i < total {
+    res.add(if i < history.length { history[i] } else { data[i - history.length] })
+    i = i + 1
+  }
+  res.toArray()
 }
 
 // ---- Deflate ----------------------------------------------------------------
@@ -681,10 +752,41 @@ pub func deflateRawSyncFlush(data: in slice[Byte]): slice[Byte] {
   res.toArray()
 }
 
+/// `deflateRawSyncFlush` for a message that may match into `history`, the last bytes the previous
+/// messages of the same permessage-deflate context carried (RFC 7692 section 7.2.3.1, "context
+/// takeover"), with no distance beyond `2^windowBits` (8 to 15, the negotiated `max_window_bits`).
+/// The blocks hold `data` alone; the peer reads them with `inflateRawUnterminatedWith` and the
+/// same history. Keep `history` current with `slideWindow` after every message. The history is
+/// indexed again on each call, so the cost of a message grows with the window.
+@experimental
+pub func deflateRawSyncFlushWith(data: in slice[Byte], history: in slice[Byte], windowBits: in Int): slice[Byte]
+  requires: windowBits >= 8 and windowBits <= 15
+  requires: history.length <= 1.shl(windowBits)
+{
+  val full = deflateBlocksWith(data, history, windowBits, false)
+  val keep = full.length - 4
+  val res: List[Byte] = newList()
+  var i = 0
+  while i < keep {
+    res.add(full[i])
+    i = i + 1
+  }
+  res.toArray()
+}
+
 // `final` ends the stream with a final block. Otherwise the data blocks are
 // non-final and an empty stored block follows, byte-aligned (RFC 1951 3.2.4).
 func deflateBlocks(data: in slice[Byte], final: in Bool): slice[Byte] {
-  val n = data.length
+  deflateBlocksWith(data, [], 15, final)
+}
+
+// `history` is the context window of earlier messages (at most 2^windowBits bytes): matches may
+// refer into it, no distance exceeds 2^windowBits, and the blocks hold `data` alone.
+func deflateBlocksWith(data: in slice[Byte], history: in slice[Byte], windowBits: in Int, final: in Bool): slice[Byte] {
+  val hlen = history.length
+  val all: slice[Byte] = if hlen == 0 { data } else { concatBytes(history, data) }
+  val n = all.length
+  val maxDist = 1.shl(windowBits)
   val o = BitOut(bytes = newList(), bitBuf = 0, bitCnt = 0)
   putBits(o, if final { 1 } else { 0 }, 1)
   putBits(o, 1, 2)
@@ -696,18 +798,28 @@ func deflateBlocks(data: in slice[Byte], final: in Bool): slice[Byte] {
     i = i + 1
   }
   val prev = zeros(32768)
-  var pos = 0
+  // Index the history so the data can match into it.
+  var hp = 0
+  while hp < hlen {
+    if hp + 2 < n {
+      val hh = (all[hp].toInt() * 1024 + all[hp + 1].toInt() * 32 + all[hp + 2].toInt()).and(hashSize - 1)
+      prev[hp.and(32767)] = head[hh]
+      head[hh] = hp
+    }
+    hp = hp + 1
+  }
+  var pos = hlen
   while pos < n {
     var bestLen = 0
     var bestDist = 0
     if pos + 2 < n {
-      val h = (data[pos].toInt() * 1024 + data[pos + 1].toInt() * 32 + data[pos + 2].toInt()).and(hashSize - 1)
+      val h = (all[pos].toInt() * 1024 + all[pos + 1].toInt() * 32 + all[pos + 2].toInt()).and(hashSize - 1)
       var cand = head[h]
       var chain = 0
-      while cand >= 0 and chain < 32 and pos - cand <= 32768 {
+      while cand >= 0 and chain < 32 and pos - cand <= maxDist {
         var len = 0
         val maxLen = if n - pos < 258 { n - pos } else { 258 }
-        while len < maxLen and data[cand + len] == data[pos + len] {
+        while len < maxLen and all[cand + len] == all[pos + len] {
           len = len + 1
         }
         if len > bestLen {
@@ -731,7 +843,7 @@ func deflateBlocks(data: in slice[Byte], final: in Bool): slice[Byte] {
       while k < bestLen {
         val p = pos + k
         if p + 2 < n {
-          val h2 = (data[p].toInt() * 1024 + data[p + 1].toInt() * 32 + data[p + 2].toInt()).and(hashSize - 1)
+          val h2 = (all[p].toInt() * 1024 + all[p + 1].toInt() * 32 + all[p + 2].toInt()).and(hashSize - 1)
           prev[p.and(32767)] = head[h2]
           head[h2] = p
         }
@@ -739,7 +851,7 @@ func deflateBlocks(data: in slice[Byte], final: in Bool): slice[Byte] {
       }
       pos = pos + bestLen
     } else {
-      putLiteral(o, data[pos].toInt())
+      putLiteral(o, all[pos].toInt())
       pos = pos + 1
     }
   }
@@ -754,7 +866,8 @@ func deflateBlocks(data: in slice[Byte], final: in Bool): slice[Byte] {
   } else {
     flushBits(o)
   }
-  if o.bytes.count >= n + 5 * (n / 65535 + 1) + (if final { 0 } else { 5 }) {
+  val dn = data.length
+  if o.bytes.count >= dn + 5 * (dn / 65535 + 1) + (if final { 0 } else { 5 }) {
     if final {
       storedDeflate(data, true)
     } else {
@@ -775,6 +888,21 @@ func deflateBlocks(data: in slice[Byte], final: in Bool): slice[Byte] {
   } else {
     o.bytes.toArray()
   }
+}
+
+func concatBytes(a: in slice[Byte], b: in slice[Byte]): slice[Byte] {
+  val res: List[Byte] = newList()
+  var i = 0
+  while i < a.length {
+    res.add(a[i])
+    i = i + 1
+  }
+  var j = 0
+  while j < b.length {
+    res.add(b[j])
+    j = j + 1
+  }
+  res.toArray()
 }
 
 // ---- Gzip (RFC 1952) ---------------------------------------------------------

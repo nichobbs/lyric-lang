@@ -1206,14 +1206,20 @@ func longText(n: in Int): String {
 }
 
 test "permessage-deflate: the extension is answered only when it is enabled and an offer is acceptable" {
-  val on = startPlain(19630, WsServerOptions(compression = true))
+  val on = startPlain(19630, WsServerOptions(compression = true, compressionContextTakeover = false))
   val a = upgradeWith(19630, "permessage-deflate; client_max_window_bits")
   assertTrue(contains(a.head, "101"), "upgraded: " + a.head)
   assertTrue(contains(a.head, "Sec-WebSocket-Extensions: " + deflateExtensionResponse), "accepted: " + a.head)
   hostClose(a.conn)
   val b = upgradeWith(19630, "permessage-deflate; server_max_window_bits=10")
   assertTrue(contains(b.head, "101"), "still upgraded: " + b.head)
-  assertFalse(headHasExtension(b.head), "a smaller server window than the compressor's is declined: " + b.head)
+  assertTrue(
+    contains(
+      b.head,
+      "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; server_max_window_bits=10; client_no_context_takeover"
+    ),
+    "a smaller server window is honoured and echoed: " + b.head
+  )
   hostClose(b.conn)
   val c = upgradeWith(19630, "x-webkit-deflate-frame, permessage-deflate; server_no_context_takeover")
   assertTrue(contains(c.head, "Sec-WebSocket-Extensions: " + deflateExtensionResponse), "the second offer: " + c.head)
@@ -1234,7 +1240,7 @@ test "permessage-deflate: the extension is answered only when it is enabled and 
 }
 
 test "permessage-deflate: compressed messages reach the handler and long replies come back compressed" {
-  val started = startPlain(19632, WsServerOptions(compression = true))
+  val started = startPlain(19632, WsServerOptions(compression = true, compressionContextTakeover = false))
   val up = upgradeWith(19632, "permessage-deflate")
   val r = FrameReader()
   val text = longText(40)
@@ -1269,7 +1275,7 @@ test "permessage-deflate: compressed messages reach the handler and long replies
 }
 
 test "permessage-deflate: the one-byte empty message a client sends reaches the handler as an empty text" {
-  val started = startPlain(19639, WsServerOptions(compression = true))
+  val started = startPlain(19639, WsServerOptions(compression = true, compressionContextTakeover = false))
   val up = upgradeWith(19639, "permessage-deflate")
   val r = FrameReader()
   val empty: slice[Byte] = [0.toByte()]
@@ -1287,7 +1293,7 @@ test "permessage-deflate: the one-byte empty message a client sends reaches the 
 }
 
 test "permessage-deflate: a compressed message split over a text frame and a continuation is reassembled" {
-  val started = startPlain(19633, WsServerOptions(compression = true))
+  val started = startPlain(19633, WsServerOptions(compression = true, compressionContextTakeover = false))
   val up = upgradeWith(19633, "permessage-deflate")
   val r = FrameReader()
   val text = longText(30)
@@ -1304,7 +1310,10 @@ test "permessage-deflate: a compressed message split over a text frame and a con
 }
 
 test "permessage-deflate: a message that inflates past the size limit closes the connection with 1009" {
-  val started = startPlain(19634, WsServerOptions(compression = true, maxMessageSizeBytes = 2048))
+  val started = startPlain(
+    19634,
+    WsServerOptions(compression = true, compressionContextTakeover = false, maxMessageSizeBytes = 2048)
+  )
   val up = upgradeWith(19634, "permessage-deflate")
   val r = FrameReader()
   val zeros: slice[Byte] = repeatedBytes(0, 200000)
@@ -1335,7 +1344,7 @@ func repeatedBytes(v: in Int, n: in Int): slice[Byte] {
 }
 
 test "permessage-deflate: bytes that are not DEFLATE close the connection with 1007" {
-  val started = startPlain(19635, WsServerOptions(compression = true))
+  val started = startPlain(19635, WsServerOptions(compression = true, compressionContextTakeover = false))
   val up = upgradeWith(19635, "permessage-deflate")
   val r = FrameReader()
   val junk: slice[Byte] = [7.toByte(), 7.toByte(), 7.toByte(), 7.toByte()]
@@ -1352,7 +1361,7 @@ test "permessage-deflate: bytes that are not DEFLATE close the connection with 1
 }
 
 test "permessage-deflate: RSV1 on a control frame, or with the extension off, is a protocol error" {
-  val started = startPlain(19636, WsServerOptions(compression = true))
+  val started = startPlain(19636, WsServerOptions(compression = true, compressionContextTakeover = false))
   val up = upgradeWith(19636, "permessage-deflate")
   val r = FrameReader()
   val none: slice[Byte] = []
@@ -1382,7 +1391,7 @@ test "permessage-deflate: RSV1 on a control frame, or with the extension off, is
 }
 
 test "permessage-deflate: a broadcast reaches a compressing client and a plain one with the same text" {
-  val started = startPlain(19638, WsServerOptions(compression = true))
+  val started = startPlain(19638, WsServerOptions(compression = true, compressionContextTakeover = false))
   val packedClient = upgradeWith(19638, "permessage-deflate")
   val plainClient = upgradeWith(19638, "")
   assertTrue(waitForCount(started.registry, 2, 3000), "both connected")
@@ -1409,5 +1418,140 @@ test "permessage-deflate: a broadcast reaches a compressing client and a plain o
   }
   hostClose(packedClient.conn)
   hostClose(plainClient.conn)
+  val _ = stopServer(started.registry)
+}
+
+// ─── permessage-deflate with context takeover (D1522, #10191) ──────────────────
+// The client keeps a window of its own in each direction and reads and writes with
+// `Std.Zip`'s `*With` functions, so the exchange only works if the server's windows track the
+// client's exactly.
+func takeoverText(i: in Int): String {
+  "{\"room\":\"general\",\"seq\":" + i.toString() + ",\"text\":\"build " + (i % 7).toString() + " passed on staging, " +
+    repeat("ok ", 40) +
+    "\"}"
+}
+
+test "permessage-deflate: context takeover answers a bare client_max_window_bits with the configured window" {
+  val on = startPlain(19640, WsServerOptions(compression = true))
+  val a = upgradeWith(19640, "permessage-deflate; client_max_window_bits")
+  assertTrue(
+    contains(a.head, "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=12"),
+    "no no_context_takeover parameter, the client's window limited to 12 bits: " + a.head
+  )
+  hostClose(a.conn)
+  val b = upgradeWith(19640, "permessage-deflate")
+  assertTrue(
+    contains(b.head, "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover"),
+    "a client that cannot take a window size gets no takeover from itself: " + b.head
+  )
+  hostClose(b.conn)
+  val c = upgradeWith(19640, "permessage-deflate; server_no_context_takeover; client_max_window_bits=10")
+  assertTrue(
+    contains(
+      c.head,
+      "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_max_window_bits=10"
+    ),
+    "the client's own limit and its server_no_context_takeover are kept: " + c.head
+  )
+  hostClose(c.conn)
+  val _ = stopServer(on.registry)
+}
+
+test "permessage-deflate: with a window kept in both directions every message is read and the stream is much smaller" {
+  val started = startPlain(19641, WsServerOptions(compression = true, compressionWindowBits = 12))
+  val up = upgradeWith(19641, "permessage-deflate; client_max_window_bits")
+  assertTrue(contains(up.head, "client_max_window_bits=12"), "negotiated: " + up.head)
+  val r = FrameReader()
+  var sendWin: slice[Byte] = []
+  var recvWin: slice[Byte] = []
+  var received = 0
+  var replyBytes = 0
+  var plainBytes = 0
+  var i = 0
+  while i < 60 {
+    val text = takeoverText(i)
+    val payload = encodeUtf8(text)
+    clientSendRaw(up.conn, 128 + 64 + 1, deflateRawSyncFlushWith(payload, sendWin, 12))
+    sendWin = slideWindow(sendWin, payload, 12)
+    match readRawFrame(up.conn, r) {
+      case Some(f) -> {
+        assertTrue(f.b0.and(0x40) != 0, "reply " + i.toString() + " is compressed")
+        match inflateRawUnterminatedWith(f.payload.concat(deflateTailBytes()), recvWin, 100000) {
+          case Ok(b) -> {
+            recvWin = slideWindow(recvWin, b, 12)
+            plainBytes = plainBytes + b.length
+            replyBytes = replyBytes + f.payload.length
+            if match tryDecodeUtf8(b) { case Some(t) -> t == "echo:" + text; case None -> false } {
+              received = received + 1
+            }
+          }
+          case Err(e) -> assertTrue(false, "reply " + i.toString() + ": " + zipErrorMessage(e))
+        }
+      }
+      case None -> assertTrue(false, "no reply " + i.toString())
+    }
+    i = i + 1
+  }
+  assertEqualInt(received, 60, "every reply read back through the shared window")
+  assertTrue(
+    replyBytes * 4 < plainBytes,
+    "the window pays off: " + replyBytes.toString() + " of " + plainBytes.toString()
+  )
+  hostClose(up.conn)
+  val _ = stopServer(started.registry)
+}
+
+test "permessage-deflate: a client with no_context_takeover keeps the server stateless in that direction" {
+  val started = startPlain(19642, WsServerOptions(compression = true))
+  val up = upgradeWith(19642, "permessage-deflate; client_no_context_takeover; server_no_context_takeover")
+  val r = FrameReader()
+  var i = 0
+  while i < 10 {
+    val text = takeoverText(i)
+    clientSendRaw(up.conn, 128 + 64 + 1, deflateRawSyncFlush(encodeUtf8(text)))
+    match readRawFrame(up.conn, r) {
+      case Some(f) -> assertEqual(inflatedText(f.payload), "echo:" + text, "independent message " + i.toString())
+      case None -> assertTrue(false, "no reply " + i.toString())
+    }
+    i = i + 1
+  }
+  hostClose(up.conn)
+  val _ = stopServer(started.registry)
+}
+
+test "permessage-deflate: a broadcast reaches clients with and without a window, each reading its own stream" {
+  val started = startPlain(19643, WsServerOptions(compression = true))
+  val windowed = upgradeWith(19643, "permessage-deflate; client_max_window_bits")
+  val stateless = upgradeWith(19643, "permessage-deflate; server_no_context_takeover; client_no_context_takeover")
+  assertTrue(waitForCount(started.registry, 2, 3000), "both connected")
+  val rw = FrameReader()
+  val rs = FrameReader()
+  var win: slice[Byte] = []
+  var i = 0
+  var ok = 0
+  while i < 20 {
+    val text = takeoverText(i)
+    val _ = broadcastText(started.registry, text)
+    match readRawFrame(windowed.conn, rw) {
+      case Some(f) -> match inflateRawUnterminatedWith(f.payload.concat(deflateTailBytes()), win, 100000) {
+        case Ok(b) -> {
+          win = slideWindow(win, b, 12)
+          if match tryDecodeUtf8(b) { case Some(t) -> t == text; case None -> false } {
+            ok = ok + 1
+          }
+        }
+        case Err(_) -> ()
+      }
+      case None -> ()
+    }
+    match readRawFrame(stateless.conn, rs) {
+      case Some(f) -> if inflatedText(f.payload) == text { ok = ok + 1 }
+      case None -> ()
+    }
+    i = i + 1
+  }
+  assertEqualInt(ok, 40, "all 20 broadcasts read on both connections")
+  hostClose(windowed.conn)
+  hostClose(stateless.conn)
   val _ = stopServer(started.registry)
 }

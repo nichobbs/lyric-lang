@@ -955,6 +955,116 @@ func messageRoundTrips(label: in String, data: in slice[Byte]): Unit {
   }
 }
 
+// A message of `testMessageContext`'s streams: similar JSON, as a chat or telemetry feed sends.
+func contextMessage(i: in Int): slice[Byte] {
+  val text = "{\"user\":\"u" + (i % 5).toString() + "\",\"room\":\"general\",\"seq\":" + i.toString() +
+    ",\"text\":\"build " +
+    (i % 9).toString() +
+    " passed on staging\"}"
+  encodeUtf8(text)
+}
+
+// Compresses `count` messages with one context, inflates them with another, returns the total
+// compressed size. Every message must come back exactly.
+func contextRoundTrip(count: in Int, windowBits: in Int): Int {
+  var sendWin: slice[Byte] = []
+  var recvWin: slice[Byte] = []
+  var total = 0
+  var i = 0
+  while i < count {
+    val msg = contextMessage(i)
+    val packed = deflateRawSyncFlushWith(msg, sendWin, windowBits)
+    total = total + packed.length
+    sendWin = slideWindow(sendWin, msg, windowBits)
+    match inflateRawUnterminatedWith(withTail(packed), recvWin, msg.length) {
+      case Ok(b) -> {
+        assertTrue(bytesEq(b, msg), "message " + i.toString() + " of " + windowBits.toString() + "-bit context comes back")
+        recvWin = slideWindow(recvWin, b, windowBits)
+      }
+      case Err(e) -> panic("context message " + i.toString() + ": " + zipErrorMessage(e))
+    }
+    i = i + 1
+  }
+  total
+}
+
+func testMessageContext(): Unit {
+  // zlib's own output (a deflateInit2 stream at -15 and at -9 bits, Z_SYNC_FLUSH after each message,
+  // the 00 00 FF FF dropped) read back with the previous messages as history.
+  val m1 = encodeUtf8("{\"user\":\"alice\",\"text\":\"hello there general kenobi\"}")
+  val m2 = encodeUtf8("{\"user\":\"alice\",\"text\":\"hello there again\"}")
+  val m3 = encodeUtf8("{\"user\":\"bob\",\"text\":\"hello there general grievous\"}")
+  val z1 = hex(
+    "AA562A2D4E2D52B2524ACCC94C4E55D2512A49AD28017233527372F2154A32528B5215D253F3528B127314B253F3F29332956A0100"
+  )
+  val z2 = hex("AA26424F627A62669E522D00")
+  val z3 = hex("822B4DCA4FC26F787A51666A597E69B1522D00")
+  var win: slice[Byte] = []
+  match inflateRawUnterminatedWith(withTail(z1), win, 1000) {
+    case Ok(b) -> assertTrue(bytesEq(b, m1), "zlib message 1")
+    case Err(e) -> panic("zlib 1: " + zipErrorMessage(e))
+  }
+  win = slideWindow(win, m1, 15)
+  match inflateRawUnterminatedWith(withTail(z2), win, 1000) {
+    case Ok(b) -> assertTrue(bytesEq(b, m2), "zlib message 2 refers into message 1")
+    case Err(e) -> panic("zlib 2: " + zipErrorMessage(e))
+  }
+  win = slideWindow(win, m2, 15)
+  match inflateRawUnterminatedWith(withTail(z3), win, 1000) {
+    case Ok(b) -> assertTrue(bytesEq(b, m3), "zlib message 3 refers into messages 1 and 2")
+    case Err(e) -> panic("zlib 3: " + zipErrorMessage(e))
+  }
+  // Without the history the same bytes are not a valid message.
+  match inflateRawUnterminated(withTail(z2), 1000) {
+    case Ok(b) -> assertFalse(bytesEq(b, m2), "message 2 needs its history")
+    case Err(_) -> ()
+  }
+  // The history does not count against the bound, the output does.
+  match inflateRawUnterminatedWith(withTail(z2), slideWindow([], m1, 15), m2.length - 1) {
+    case Ok(_) -> assertTrue(false, "an output one byte over the bound is refused")
+    case Err(_) -> ()
+  }
+  match inflateRawUnterminatedWith(withTail(z2), slideWindow([], m1, 15), m2.length) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("an output at the bound is accepted: " + zipErrorMessage(e))
+  }
+  // Our own compressor and inflater agree, at every window size, and the context pays off.
+  var alone = 0
+  var i = 0
+  while i < 200 {
+    alone = alone + deflateRawSyncFlush(contextMessage(i)).length
+    i = i + 1
+  }
+  val with15 = contextRoundTrip(200, 15)
+  val with12 = contextRoundTrip(200, 12)
+  val with9 = contextRoundTrip(200, 9)
+  val with8 = contextRoundTrip(200, 8)
+  assertTrue(
+    with15 * 3 < alone,
+    "a 15-bit context at least thirds the size: " + with15.toString() + " vs " + alone.toString()
+  )
+  assertTrue(with12 * 3 < alone, "a 12-bit context too: " + with12.toString())
+  assertTrue(with9 < alone and with8 < alone, "even 8 and 9 bits help")
+  // A compressor limited to 2^bits never reaches further back: an inflater that keeps only that
+  // much history reads every message, which contextRoundTrip's window already shows; with a
+  // window of one byte less it must not succeed on a message that used the last byte.
+  val w = slideWindow([], encodeUtf8("abcdefgh"), 8)
+  assertEqualInt(w.length, 8, "slideWindow keeps what fits")
+  val big: List[Byte] = newList()
+  i = 0
+  while i < 300 {
+    big.add((65 + i % 26).toByte())
+    i = i + 1
+  }
+  val slid = slideWindow([], big.toArray(), 8)
+  assertEqualInt(slid.length, 256, "a 256-byte window holds the last 256 bytes")
+  assertEqualInt(slid[0].toInt(), (65 + 44 % 26).toInt(), "starting at byte 44")
+  match inflateRawUnterminatedWith(withTail(deflateRawSyncFlushWith(encodeUtf8("abc"), [], 15)), [], 10) {
+    case Ok(b) -> assertTrue(bytesEq(b, encodeUtf8("abc")), "an empty history is the stateless case")
+    case Err(e) -> panic("empty history: " + zipErrorMessage(e))
+  }
+}
+
 func testMessageDeflate(): Unit {
   val hello = hex("48656C6C6F")
   assertEqual(
@@ -1027,6 +1137,7 @@ func main(): Int {
   testGzipArbitraryBytes()
   testGzipCompressionRatio()
   testMessageDeflate()
+  testMessageContext()
   println("zip tests: ok")
   return 0
 }
