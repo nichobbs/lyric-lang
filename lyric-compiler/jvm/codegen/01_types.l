@@ -1245,7 +1245,7 @@ pub func typeExprToJvmErasedExtern(
       }
     }
     case TParen(inner) -> typeExprToJvmErasedExtern(inner, pkgName, typeParams, externTypes)
-    // D1514: a `slice[T]` over a type parameter is an `Object` slot, a `byte[]` or an `Object[]` at run time.
+    // D1521: a `slice[T]` over a type parameter is an `Object` slot, a `byte[]` or an `Object[]` at run time.
     case TSlice(el) -> if isTypeParamExpr(el, typeParams) {
       JRef(className = "java/lang/Object")
     } else {
@@ -1255,7 +1255,7 @@ pub func typeExprToJvmErasedExtern(
   }
 }
 
-// Whether `te` is the type `Byte`: a `slice[Byte]` is a `byte[]` on the JVM (D1514).
+// Whether `te` is the type `Byte`: a `slice[Byte]` is a `byte[]` on the JVM (D1521).
 pub func isByteTypeExpr(te: in TypeExpr): Bool {
   match te.kind {
     case TRef(path) -> path.segments.count == 1 and lastSegment(path) == "Byte"
@@ -1805,7 +1805,7 @@ pub func typeExprToJvm(te: in TypeExpr, pkgName: in String): JvmType {
         JRef(className = pkgName + "/" + seg)
       }
     }
-    // D1514: a `slice[Byte]` is a `byte[]`; any other slice is the `Object[]` of boxed elements.
+    // D1521: a `slice[Byte]` is a `byte[]`; any other slice is the `Object[]` of boxed elements.
     case TSlice(el) -> if isByteTypeExpr(el) {
       JArray(elem = JByte)
     } else {

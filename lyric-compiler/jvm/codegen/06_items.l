@@ -6897,7 +6897,7 @@ func makeToByteArrayHelperFunc(): LFunc {
   )
 }
 
-// `static byte[] __lyricAsBytes(Object o)`: a `slice[Byte]` read out of an erased slot (D1514).  The value is the `byte[]` itself, or an
+// `static byte[] __lyricAsBytes(Object o)`: a `slice[Byte]` read out of an erased slot (D1521).  The value is the `byte[]` itself, or an
 // `Object[]` of boxed `Byte`s (a slice code that sees only `slice[T]` made), or the `List` an AST-built bracket literal is.
 func makeAsBytesHelperFunc(funcsClass: in String): LFunc {
   val insns: List[LInsn] = newList()
@@ -6940,7 +6940,7 @@ func makeAsBytesHelperFunc(funcsClass: in String): LFunc {
 }
 
 // `static Object[] __lyricAsObjs(Object o)`: a `slice[T]` that is erased or a `slice[Byte]` read as the `Object[]` of boxed elements the
-// element operations use (D1514): a `byte[]` is boxed (a copy), a `List` is copied to an array, an `Object[]` is itself.
+// element operations use (D1521): a `byte[]` is boxed (a copy), a `List` is copied to an array, an `Object[]` is itself.
 func makeAsObjsHelperFunc(funcsClass: in String): LFunc {
   val insns: List[LInsn] = newList()
   val objArr = JArray(elem = JRef(className = "java/lang/Object"))

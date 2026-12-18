@@ -1,4 +1,4 @@
-# D1514: a `slice[Byte]` is a primitive `byte[]` on the JVM (docs/70 phase 4b, #9245)
+# D1521: a `slice[Byte]` is a primitive `byte[]` on the JVM (docs/70 phase 4b, #9245)
 
 **Status:** accepted; implemented. Changes D991 and D1024 for `Byte` (a slice was an `Object[]` of boxed elements, a `slice[Byte]` one of `java.lang.Byte`); `Int`, `Long`, `Double` and the other primitive element types follow the same mechanism in a later change (#10187).
 

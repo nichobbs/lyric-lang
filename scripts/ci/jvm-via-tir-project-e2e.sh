@@ -65,7 +65,7 @@ if java -jar "$work/rapp.jar" > "$work/rapp.out" 2> "$work/rapp.err" || [ "$(hea
   exit 1
 fi
 # A restored dependency's generics over `slice[T]` instantiated at `Byte` in the consumer: a `slice[Byte]` is a `byte[]` and the carried bodies
-# are erased where they read a `slice[T]` (D1514, #9245).  The dependency is built on its own and consumed through `[dependencies]`.
+# are erased where they read a `slice[T]` (D1521, #9245).  The dependency is built on its own and consumed through `[dependencies]`.
 rm -rf "$work/sb"
 cp -r scripts/ci/jvm-via-tir/slicebyte-restored "$work/sb"
 (cd "$work/sb/lib" && "$lyric_bin" build --target jvm > /dev/null 2>&1) || {

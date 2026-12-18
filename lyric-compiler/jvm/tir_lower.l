@@ -1785,7 +1785,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
     case TTuple(_) -> Some(value = objectJvm())
     // A nullable is an `Object` in a descriptor: `null` or the value (a reference as it is).
     case TNullable(_) -> Some(value = objectJvm())
-    // D991: a slice is an `Object[]` of boxed elements; D1514: a `slice[Byte]` is a `byte[]`, and a `slice[T]` over a type parameter, which
+    // D991: a slice is an `Object[]` of boxed elements; D1521: a `slice[Byte]` is a `byte[]`, and a `slice[T]` over a type parameter, which
     // may be either at run time, is an erased `Object` slot (`Tir.Erase.erasesToObject`).
     case TSlice(el) -> if isByteTy(el) {
       Some(value = JArray(elem = JByte))
@@ -1800,7 +1800,7 @@ pub func jvmTyOf(env: in TirLowerEnv, t: in Ty): Option[JvmType] {
   }
 }
 
-/// Whether `t` is `Byte`: a `slice[Byte]` is a `byte[]` (D1514).
+/// Whether `t` is `Byte`: a `slice[Byte]` is a `byte[]` (D1521).
 func isByteTy(t: in Ty): Bool {
   match t {
     case TPrim(TPByte) -> true
@@ -1808,7 +1808,7 @@ func isByteTy(t: in Ty): Bool {
   }
 }
 
-/// Whether `t` is a bare type parameter: a `slice[T]` is then an `Object` that is a `byte[]` or an `Object[]` at run time (D1514).
+/// Whether `t` is a bare type parameter: a `slice[T]` is then an `Object` that is a `byte[]` or an `Object[]` at run time (D1521).
 func isParamTy(t: in Ty): Bool {
   match t {
     case TParam(_, _) -> true
@@ -2494,7 +2494,7 @@ func emitMemberReturn(c: in LCtx, t: in JvmType): Unit {
 /// The `Object[]` of a Lyric slice on the stack as the host's array `host`: a `byte[]` unboxed element by element, a `T[]` copied into an
 /// array of `T` (`Arrays.copyOf` with the class of an empty one).
 func narrowArrayResult(c: in LCtx, host: in JvmType): Unit {
-  // A `slice[Byte]` is a `byte[]` already (D1514): the host gets a copy, not the slice's own array.
+  // A `slice[Byte]` is a `byte[]` already (D1521): the host gets a copy, not the slice's own array.
   match (host, c.retTy) {
     case (JArray(JByte), JArray(JByte)) -> {
       emitCopyBytes(c)
@@ -3826,7 +3826,7 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: 
     return true
   }
   if m == "toArray" and vals.count == 1 {
-    // A fresh `Object[]` of the boxed elements, the representation of a slice (D991); a `slice[Byte]` is a `byte[]` (D1514).
+    // A fresh `Object[]` of the boxed elements, the representation of a slice (D991); a `slice[Byte]` is a `byte[]` (D1521).
     lowerExpr(c, vals[0])
     listCall(c, "toArray", newList(), objectArrayJvm())
     emitBoxedSliceAs(c, resTy)
@@ -3856,7 +3856,7 @@ func lowerListBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: 
   false
 }
 
-/// An `Object[]` of boxed elements on the stack as the representation of the slice type `t`: a `slice[Byte]` is a `byte[]` (D1514), any
+/// An `Object[]` of boxed elements on the stack as the representation of the slice type `t`: a `slice[Byte]` is a `byte[]` (D1521), any
 /// other is the `Object[]` itself.
 func emitBoxedSliceAs(c: in LCtx, t: in Ty): Unit {
   if isByteSliceTy(t) {
@@ -3874,7 +3874,7 @@ func emitBoxedSliceAs(c: in LCtx, t: in Ty): Unit {
 }
 
 /// The slice `e` as the array the slice operations read: a `byte[]` for a `slice[Byte]`, an `Object[]` for any other; an erased `slice[T]` (an
-/// `Object` that is either, D1514) is normalised to an `Object[]` by `__lyricAsObjs`.
+/// `Object` that is either, D1521) is normalised to an `Object[]` by `__lyricAsObjs`.
 func lowerSliceOperand(c: in LCtx, e: in TExpr): Unit {
   lowerExpr(c, e)
   if isErasedSliceTy(e.ty) {
@@ -3921,7 +3921,7 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
     case TSlice(_) -> ()
     case _ -> return false
   }
-  // A `slice[Byte]` is a `byte[]` (D1514); an erased `slice[T]` is read as an `Object[]` (`lowerSliceOperand`), so the code below that
+  // A `slice[Byte]` is a `byte[]` (D1521); an erased `slice[T]` is read as an `Object[]` (`lowerSliceOperand`), so the code below that
   // names `arr` is the `Object[]` one except for a `slice[Byte]`.
   val bytes = isByteSliceTy(vals[0].ty)
   val arr = if bytes { JArray(elem = JByte) } else { objectArrayJvm() }
@@ -4226,7 +4226,7 @@ func lowerArrayIndex(c: in LCtx, arrTy0: in Ty, idx: in TExpr): Unit {
 /// A `byte[]` on the stack as the slice the TIR lowering represents `slice[Byte]` as (D991, D1024): an `Object[]` of the signed
 /// `java.lang.Byte`s, which is what `LBoxByte` makes.
 func emitBoxBytes(c: in LCtx): Unit {
-  // The `byte[]` a host method returned fresh (`String.getBytes`) is the slice itself (D1514).
+  // The `byte[]` a host method returned fresh (`String.getBytes`) is the slice itself (D1521).
 }
 
 /// A `slice[Byte]` on the stack (an `Object[]` of `java.lang.Byte`s) as the `byte[]` a host method takes: a copy, so a host
@@ -4240,7 +4240,7 @@ func emitUnboxBytes(c: in LCtx): Unit {
 /// so it stays as it is, as the AST lowering has it.
 func emitBoxHostArray(c: in LCtx, el: in JvmType): Unit {
   match el {
-    // A `slice[Byte]` is a `byte[]` (D1514): the host's array is copied (a slice is never aliased by a host that keeps its array).
+    // A `slice[Byte]` is a `byte[]` (D1521): the host's array is copied (a slice is never aliased by a host that keeps its array).
     case JByte -> {
       emitCopyBytes(c)
       return
@@ -4462,7 +4462,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
         lowerSliceOperand(c, recv)
         lowerExpr(c, idx)
         if isByteTy(el) {
-          // A `byte[]` element is already the primitive (D1514): the canonical form of a `Byte` is the unsigned value in an `int`.
+          // A `byte[]` element is already the primitive (D1521): the canonical form of a `Byte` is the unsigned value in an `int`.
           emit(c, LBaload)
           emit(c, LIconst(v = 255))
           emit(c, LIand)
@@ -5673,7 +5673,7 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
     lowerExpr(c, vals[0])
     match vals[0].ty {
       // A slice is already an array: `toSlice` is a fresh copy of it, so the result is never aliased (D991).  A `slice[Byte]` is a `byte[]`
-      // (D1514); an erased `slice[T]` is normalised to an `Object[]` first, and its copy is converted back when the result is a `slice[Byte]`.
+      // (D1521); an erased `slice[T]` is normalised to an `Object[]` first, and its copy is converted back when the result is a `slice[Byte]`.
       case TSlice(sel) -> {
         val bytes = isByteTy(sel)
         if isErasedSliceTy(vals[0].ty) {
@@ -7911,7 +7911,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
 /// `[a, b, c]` as a `List`: a fresh `ArrayList`, each element boxed.  A slice or array literal falls back.
 func lowerSliceLit(c: in LCtx, elemTy: in Ty, elems: in List[TExpr]): Unit {
   if isByteTy(elemTy) {
-    // A `slice[Byte]` literal is a `byte[]` (D1514).
+    // A `slice[Byte]` literal is a `byte[]` (D1521).
     emit(c, LIconst(v = elems.count))
     emit(c, LNewarray(typeCode = 8))
     var bi = 0
@@ -8747,7 +8747,7 @@ func adaptCallResult(c: in LCtx, e: in TExpr, ret: in JvmType): Unit {
     // An erased result (`Object`) read at a primitive type stays an `Object`: the erasure pass wraps the call in `CvUnerase`.
     case JRef(_) -> match exprJvmTy(c, e) {
       case Some(JRef(cls)) -> adaptTo(c, ret, JRef(className = cls), "a call result")
-      // An erased slot's `Object` read as an array (a `slice[T]` result at `Byte`, D1514): the array the slice is, as the erased slot holds it.
+      // An erased slot's `Object` read as an array (a `slice[T]` result at `Byte`, D1521): the array the slice is, as the erased slot holds it.
       case Some(JArray(el)) -> if isObjectJvm(ret) {
         emitUnerase(c, JArray(elem = el))
       } else {
@@ -9855,7 +9855,7 @@ func emitUnerase(c: in LCtx, jt: in JvmType): Unit {
     case None -> match jt {
       case JRef(cls) -> if cls != "java/lang/Object" { emit(c, LCheckcast(className = cls)) }
       // A typed primitive array (`int[]`, D1081) is cast to its own class; an `Object[]` is a slice (D991).  A `byte[]` is a `slice[Byte]`
-      // or an `array[N, Byte]`: erased code may have made it as an `Object[]` of boxed `Byte`s, so it is read through `__lyricAsBytes` (D1514).
+      // or an `array[N, Byte]`: erased code may have made it as an `Object[]` of boxed `Byte`s, so it is read through `__lyricAsBytes` (D1521).
       case JArray(el) -> match el {
         case JRef(_) -> emitUneraseSlice(c)
         case JByte -> {
@@ -10342,7 +10342,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         match hostArrayElemJvm(e.ty) {
           case Some(el) -> match inner.ty {
             case TSlice(sel) -> if isByteTy(sel) {
-              // A `byte[]` slice goes to the host as a copy, so a host that writes into the array does not change the slice (D1514).
+              // A `byte[]` slice goes to the host as a copy, so a host that writes into the array does not change the slice (D1521).
               match el {
                 case JByte -> emitCopyBytes(c)
                 case _ -> fail(c, "a slice[Byte] passed as a host array of " + typeDescriptor(el))
@@ -12686,7 +12686,7 @@ pub func lowerTirFunctionWith(
         hostPrimArrayElem(astParams[astIdx], jt)
       }
       val byteArrayParam = hostArrayElem.isSome()
-      // The `byte[]` a host passes where the Lyric parameter is a `slice[Byte]` is the slice itself (D1514): copied on entry, so a host that
+      // The `byte[]` a host passes where the Lyric parameter is a `slice[Byte]` is the slice itself (D1521): copied on entry, so a host that
       // keeps or writes into its array does not change the slice.
       val bytesCopied = hostIface and not isReceiver and astIdx < astParams.count and
         typeDescriptor(astParams[astIdx]) == "[B" and

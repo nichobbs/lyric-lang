@@ -2,7 +2,7 @@
 //!
 //! The JVM compiles a generic record, union or interface to one class whose slots that are declared as a bare type
 //! parameter are `Object`s (`value: T` of `Box[T]`, the payload of `Some`, a parameter or result `T` of a method
-//! of a generic type; a `slice[T]` is one too, being a `byte[]` at `Byte`, D1514).  A value written to such a slot, or read from it, therefore changes representation at the
+//! of a generic type; a `slice[T]` is one too, being a `byte[]` at `Byte`, D1521).  A value written to such a slot, or read from it, therefore changes representation at the
 //! node that does it: a primitive is boxed, a reference read back needs a `checkcast`.  This pass makes every such
 //! crossing a node, so the backend decides each cast from a type on a node, not from inference:
 //!
@@ -33,7 +33,7 @@ pub func erasesToObject(t: in Ty): Bool {
   match t {
     case TParam(_, _) -> true
     case TNullable(inner) -> erasesToObject(inner)
-    // A `slice[T]` is a `byte[]` at `T = Byte` and an `Object[]` at any other `T`, so its slot is an `Object` too (D1514).
+    // A `slice[T]` is a `byte[]` at `T = Byte` and an `Object[]` at any other `T`, so its slot is an `Object` too (D1521).
     case TSlice(el) -> match el { case TParam(_, _) -> true; case _ -> false }
     case _ -> false
   }

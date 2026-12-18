@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# slice-byte-benchmark.sh - a `slice[Byte]` crosses the JVM host boundary as one bulk copy, not an element loop (D1514, #9245).
+# slice-byte-benchmark.sh - a `slice[Byte]` crosses the JVM host boundary as one bulk copy, not an element loop (D1521, #9245).
 #
 #   LYRIC_BIN=<lyric> bash scripts/ci/slice-byte-benchmark.sh
 #

@@ -25,7 +25,7 @@
 # nested_generic_result_jvm_self_test.l, #8242, #8528;
 # lyric-stdlib/tests/http_client_wire_tests.l, #8560;
 # for_loop_dispose_extern_jvm_self_test.l, #7770, #8604;
-# slice_byte_jvm_self_test.l, the erasure boundaries of a `byte[]` slice, D1514, #9245),
+# slice_byte_jvm_self_test.l, the erasure boundaries of a `byte[]` slice, D1521, #9245),
 # through one
 # `lyric test`
 # invocation per file.

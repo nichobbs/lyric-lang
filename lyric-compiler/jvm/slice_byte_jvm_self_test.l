@@ -1,4 +1,4 @@
-//! slice_byte_jvm_self_test.l - the erasure boundaries of `slice[Byte]` on the JVM (D1514, #9245).
+//! slice_byte_jvm_self_test.l - the erasure boundaries of `slice[Byte]` on the JVM (D1521, #9245).
 //!
 //! On the JVM a `slice[Byte]` is a primitive `byte[]` and every other slice an `Object[]` of boxed elements, while generic code is erased:
 //! a `slice[T]` slot is an `Object` that is either at run time.  A missed boundary is a `ClassCastException` or a wrong value, so each

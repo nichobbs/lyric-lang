@@ -1,4 +1,4 @@
-//! benchmarks/bench_slice_byte.l - `slice[Byte]` at the host boundary and in a loop (D1514, #9245).
+//! benchmarks/bench_slice_byte.l - `slice[Byte]` at the host boundary and in a loop (D1521, #9245).
 //!
 //! On the JVM a `slice[Byte]` was an `Object[]` of boxed `Byte`s, so every byte that crossed to a host `byte[]` or back (a socket read, a
 //! file, `String.getBytes`) was boxed or unboxed one element at a time; it is now a `byte[]` and a crossing is one bulk copy.  The socket-free

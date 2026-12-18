@@ -30,7 +30,7 @@
 //!
 //! ## Reads
 //!
-//! A Lyric `slice[Byte]` is a `byte[]` on this target (D1514), and passing one to a JDK `byte[]` parameter, or taking one back from it,
+//! A Lyric `slice[Byte]` is a `byte[]` on this target (D1521), and passing one to a JDK `byte[]` parameter, or taking one back from it,
 //! is a bulk copy, so a slice is never aliased by a host that keeps its array. `InputStream.read(byte[], int, int)` can only fill a buffer
 //! the Lyric side never holds as a `slice`: each connection therefore owns one reusable
 //! `ByteBuffer` (16 KiB to start, the .NET kernel's `readBufferSize`; it
