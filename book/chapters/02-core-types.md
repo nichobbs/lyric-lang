@@ -258,6 +258,8 @@ A value that already exists is not converted, though. An `Option[UInt]` is a dif
 
 An integer literal without a suffix is an `Int` when it fits and a `Long` when it does not, so `3000000000` is a `Long` and `val x: Int = 3000000000` is a compile error (`T0015`) rather than a wrapped value.
 
+**Statements and line breaks.** A newline ends a statement. To continue an expression over several lines, end the line with the operator (`val total = a +` then `b`), or start the next line with `.` for a member chain (`.withRedirects(5)`). A line that starts with any other operator is an error (`P0350`), except `-`, which starts a new statement: `-1` on its own line is the value `-1`, never a subtraction from the line above. Inside parentheses and brackets a line may start with any operator.
+
 ## §2.5 The type `Never`
 
 `Never` is the bottom type. It has no values — it is uninhabited. A function that returns `Never` cannot return normally; it must diverge (enter an infinite loop), panic, or throw an exception.

@@ -493,6 +493,9 @@ pub ref record H2Exchange {
   extra: Map[String, String]
   var bodyLength: Int
   var chunked: Bool
+  // A response to HEAD: `bodyLength` is the entity's length for the
+  // content-length header, and no body is queued or sent.
+  var headOnly: Bool
   var started: Bool
   var ended: Bool
   var aborted: Bool
@@ -1673,7 +1676,7 @@ func h2SendHeaders(state: in H2ConnState, so: in H2Out): Unit {
     headers.add(HeaderField(name = "content-length", value = toString(x.bodyLength)))
   }
   appendH2ExtraHeaders(headers, x.extra)
-  val endOnHeaders = (not x.chunked) and x.bodyLength == 0
+  val endOnHeaders = x.headOnly or ((not x.chunked) and x.bodyLength == 0)
   match H2.encodeResponseHeaders(state.h2, x.streamId, headers, endOnHeaders) {
     case Err(_) -> {
       // The response headers could not be HPACK-encoded: reset the stream with
@@ -1983,6 +1986,7 @@ func dispatchH2Stream(state: in H2ConnState, streamId: in Int): Unit {
         extra = extra,
         bodyLength = 0,
         chunked = false,
+        headOnly = false,
         started = false,
         ended = false,
         aborted = false,
@@ -2875,7 +2879,14 @@ func respondBytesWith(
       exchange.contentType = contentType
       // A copy (one `Array.Copy`, #7259): the connection task frames it after
       // this call returns, so it must not alias a buffer the handler may reuse.
-      addH2BodyChunk(exchange, body.slice(0, body.length))
+      if c.method == "HEAD" {
+        // RFC 9110 9.3.2: the headers a GET would carry, content-length
+        // included, and no body.
+        exchange.bodyLength = body.length
+        exchange.headOnly = true
+      } else {
+        addH2BodyChunk(exchange, body.slice(0, body.length))
+      }
       mapPutAll(exchange.extra, extra)
       exchange.chunked = false
       exchange.ended = true
@@ -2891,7 +2902,12 @@ func respondBytesWith(
       appendConnectionHeader(headers, c.version, c.keepAlive)
       appendExtraHeaders(headers, extra)
       val head = serializeResponseHead(c.version, status, reasonForStatus(status), headers)
-      if body.length < separateBodyWriteBytes {
+      if c.method == "HEAD" {
+        // RFC 9110 9.3.2: the headers a GET would carry, `Content-Length`
+        // included, and no body.
+        val _ = hostWrite(c.conn, head);
+        ()
+      } else if body.length < separateBodyWriteBytes {
         val _ = hostWrite(c.conn, head.concat(body));
         ()
       } else {
@@ -2911,7 +2927,10 @@ func respondBytesWith(
   }
 }
 
-/// Reply with a plaintext body; completes the exchange.
+/// Reply with a plaintext body; completes the exchange. To a `HEAD` request
+/// every `respond*` function sends the headers it would for a `GET`, with the
+/// entity's `Content-Length`, and no body (RFC 9110 9.3.2), on HTTP/1.1 and h2;
+/// a chunked streaming response (`beginChunkedResponse`) is not adjusted.
 @experimental
 pub func respondText(c: in HttpContext, status: in Int, body: in String): Unit {
   val empty: Map[String, String] = newMap()

@@ -158,7 +158,7 @@ Doc comments are part of the contract metadata and surface in `lyric doc`. Docte
 
 Whitespace is not significant beyond token separation. Statements are terminated by newlines; semicolons are optional but permitted for multiple statements on one line. Blocks use braces.
 
-A consequence of newline termination: the postfix call and index forms bind only on the **same line** as the expression they follow. A line beginning with `(` or `[` starts a new statement — it is never a call or index applied to the previous line's result. So `val cp = toInt(c)` followed by a parenthesized expression on the next line is two statements, not the call `toInt(c)(…)`.
+A consequence of newline termination: the postfix call and index forms bind only on the **same line** as the expression they follow. A line beginning with `(` or `[` starts a new statement — it is never a call or index applied to the previous line's result. So `val cp = toInt(c)` followed by a parenthesized expression on the next line is two statements, not the call `toInt(c)(…)`. The same holds for operators (D1501, #9376): a line that begins with `-` is a new statement (a unary negation), so `chk(x)` followed by `-1` is two statements; a line that begins with any other binary-only operator (`+ * / % == != < <= > >= ?? .. ..= ..< and or xor`) cannot start a statement and is **P0350**, which asks for the operator at the end of the previous line instead. The one exception is a line that begins with `.`, which continues the previous expression (a member chain). Inside parentheses and brackets a newline is never a terminator, so an operator may begin a line there. A trailing operator (`a +` then `b`) continues on every line.
 
 ## 2. Type system
 
