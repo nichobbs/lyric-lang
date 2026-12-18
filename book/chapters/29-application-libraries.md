@@ -379,6 +379,8 @@ func main(): Unit {
 
 ## Backends in lyric-ecosystem
 
+A backend package declares the interface packages it implements with `[package] backend_of = ["Lyric.Cache"]` and a bounded version range on each, such as `"Lyric.Cache" = "[1.2.0,2.0.0)"`; `lyric publish` refuses a backend that leaves the range bare, floating, exact or open-ended (`F0059`, D1514). The range is the backend's compatibility statement: the interface follows SemVer, so the upper bound is its next incompatible release.
+
 The libraries above define interfaces (`StorageBucket`, `JobScheduler`,
 `CacheStore`, `SessionStore`, `MessageQueue`) and ship one in-tree reference
 backend each (`FlagStore` likewise). Backends that talk to an external
