@@ -1732,7 +1732,6 @@ func sendH2(
     connectTimeoutMs = defaults.connectTimeoutMs,
     handshakeTimeoutMs = defaults.handshakeTimeoutMs,
     writeTimeoutMs = if remaining > 0 { remaining } else { defaults.writeTimeoutMs },
-    pollIntervalMs = h2CancelPollMs * 4,
     keepAliveIntervalMs = 0,
     keepAliveTimeoutMs = defaults.keepAliveTimeoutMs,
     keepAliveWithoutCalls = false,

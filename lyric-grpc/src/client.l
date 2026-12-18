@@ -372,7 +372,6 @@ func clientOptions(o: in ChannelOptions): H2ClientOptions {
     connectTimeoutMs = o.connectTimeoutMs,
     handshakeTimeoutMs = if o.connectTimeoutMs > 0 { o.connectTimeoutMs } else { base.handshakeTimeoutMs },
     writeTimeoutMs = base.writeTimeoutMs,
-    pollIntervalMs = base.pollIntervalMs,
     keepAliveIntervalMs = o.keepAliveIntervalMs,
     keepAliveTimeoutMs = o.keepAliveTimeoutMs,
     keepAliveWithoutCalls = o.keepAliveWithoutCalls,
@@ -654,6 +653,7 @@ func acquireCall(pool: in ChannelState, base: in List[HeaderField], deadlineNano
       val _ = semWaitFor(mine, waitMs)
     }
   }
+  // Tickets are unique, so the last (only) match is this call's own entry.
   lock(pool.guard)
   var at = -1
   var k = 0

@@ -1600,3 +1600,23 @@ test "isBoundedVersionRange accepts only an interval with both bounds (D1514)" {
   assertFalse(isBoundedVersionRange("[1.0.0,2.0.0,3.0.0)"), "three bounds")
   assertFalse(isBoundedVersionRange(""), "empty")
 }
+
+test "nugetRangeLowerBound gives the version NuGet restores (#9031)" {
+  assertEqual(nugetRangeLowerBound("1.2.3"), "1.2.3", "bare version")
+  assertEqual(nugetRangeLowerBound("[1.2.3]"), "1.2.3", "exact")
+  assertEqual(nugetRangeLowerBound("[1.2.3, )"), "1.2.3", "open upper bound")
+  assertEqual(nugetRangeLowerBound("(1.0, 2.0)"), "1.0", "exclusive range")
+  assertEqual(nugetRangeLowerBound("(, 2.0]"), "", "no lower bound")
+}
+
+test "nuspecDependencies lists the dependency elements (#9031)" {
+  val nuspec = "<package><metadata><dependencies><group targetFramework=\"net10.0\">" +
+    "<dependency id=\"Lyric.Jobs\" version=\"[1.2.0, 2.0.0)\" exclude=\"Build\" />" +
+    "<dependency id=\"Newtonsoft.Json\" version=\"13.0.3\"/></group></dependencies></metadata></package>"
+  val deps = nuspecDependencies(nuspec)
+  assertEqual(deps.count.toString(), "2", "two dependencies")
+  assertEqual(deps[0].id, "Lyric.Jobs", "first id")
+  assertEqual(deps[0].version, "1.2.0", "first version is the range's lower bound")
+  assertEqual(deps[1].id, "Newtonsoft.Json", "second id")
+  assertEqual(nuspecDependencies("<package></package>").count.toString(), "0", "no dependencies")
+}

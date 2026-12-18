@@ -28,6 +28,7 @@ import Lyric.Cli as Cli
 import Lyric.Manifest as Mf
 import Lyric.Emitter as Emitter
 import Lyric.Workspace as Ws
+import Lyric.Lockfile as LF
 
 func tempBase(): String {
   Environment.getVarOrDefault("TMPDIR", Environment.getVarOrDefault("TEMP", Environment.getVarOrDefault("TMP", "/tmp")))
@@ -958,12 +959,9 @@ func writeNuspecWithTags(pkgDir: in String, id: in String, tags: in String): Uni
   )
 }
 
-test "restoredDepTargetError: a registry package whose tags exclude the target is F0055 (#9031)" {
-  val root = freshTempDir("regtags")
-  val pkgDir = mkPackageDir(root, "q", "[package]\nname = \"Q\"\nversion = \"1.0.0\"\n")
-  writeNuspecWithTags(pkgDir, "Q", "lyric-package lyric-target-jvm")
-  val dep = registryDep("Q")
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "dotnet") {
+test "nuspecTargetError: a registry package whose tags exclude the target is F0055 (#9031)" {
+  val nuspec = "<package><metadata><tags>lyric-package lyric-target-jvm</tags></metadata></package>"
+  match Cli.nuspecTargetError(nuspec, "Q", "App -> Q", "dotnet") {
     case Some(msg) -> {
       assertTrue(Str.contains(msg, "F0055"), "carries F0055")
       assertTrue(Str.contains(msg, "[jvm]"), "names the package's targets")
@@ -971,38 +969,88 @@ test "restoredDepTargetError: a registry package whose tags exclude the target i
     }
     case None -> assertTrue(false, "dotnet must be refused")
   }
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "jvm") {
+  match Cli.nuspecTargetError(nuspec, "Q", "App -> Q", "jvm") {
     case Some(_) -> assertTrue(false, "jvm must be accepted")
     case None -> ()
   }
-  cleanup(root)
 }
 
-test "restoredDepTargetError: a registry package with no target tags supports every target (#9031)" {
-  val root = freshTempDir("regnotags")
-  val pkgDir = mkPackageDir(root, "q", "[package]\nname = \"Q\"\nversion = \"1.0.0\"\n")
-  writeNuspecWithTags(pkgDir, "Q", "lyric-package")
-  match Cli.restoredDepTargetError(registryDep("Q"), pkgDir, "App", "native") {
+test "nuspecTargetError: a registry package with no target tags supports every target (#9031)" {
+  val nuspec = "<package><metadata><tags>lyric-package</tags></metadata></package>"
+  match Cli.nuspecTargetError(nuspec, "Q", "App -> Q", "native") {
     case Some(_) -> assertTrue(false, "a pre-field package supports all targets")
+    case None -> ()
+  }
+}
+
+func gitDep(name: in String): Mf.DependencyEntry {
+  Mf.DependencyEntry(
+    name = name,
+    source = Mf.DepSource.Git(url = "file:///unused", refKind = "tag", refValue = "v1", subdir = None),
+    registry = None
+  )
+}
+
+func lockGitCheckout(appDir: in String, name: in String, checkout: in String): Unit {
+  val lf = LF.addOrUpdatePackage(
+    LF.emptyLockFile(),
+    LF.LockedPackage(
+      name = name,
+      version = "1.0.0",
+      source = "git:file:///unused#v1",
+      sha512 = None,
+      path = Some(value = checkout)
+    )
+  )
+  writeFileOrPanic(Path.join(appDir, "lyric.lock"), LF.serializeLockFile(lf))
+}
+
+func appManifestWithGitDep(appDir: in String, name: in String): Mf.Manifest {
+  val text = "[package]\nname = \"App\"\nversion = \"1.0.0\"\n\n[dependencies]\n" + name +
+    " = { git = \"file:///unused\", tag = \"v1\" }\n"
+  writeFileOrPanic(Path.join(appDir, "lyric.toml"), text)
+  match Mf.parseManifest(text, Path.join(appDir, "lyric.toml")) {
+    case Ok(m) -> m
+    case Err(_) -> panic("fixture manifest must parse")
+  }
+}
+
+test "restoredTargetSupportError: a git checkout is judged by its lyric.toml (#9031)" {
+  val root = freshTempDir("gitdep")
+  val appDir = mkPackageDir(root, "app", "")
+  val checkout = mkPackageDir(root, "g", "[package]\nname = \"G\"\nversion = \"1.0.0\"\ntargets = [\"dotnet\"]\n")
+  lockGitCheckout(appDir, "G", checkout)
+  val manifest = appManifestWithGitDep(appDir, "G")
+  val mfPath = Path.join(appDir, "lyric.toml")
+  match Cli.restoredTargetSupportError(mfPath, manifest, "jvm") {
+    case Some(msg) -> assertTrue(Str.contains(msg, "App -> G"), "git dependency refused for jvm, with its chain")
+    case None -> assertTrue(false, "jvm must be refused")
+  }
+  match Cli.restoredTargetSupportError(mfPath, manifest, "dotnet") {
+    case Some(_) -> assertTrue(false, "dotnet must be accepted")
     case None -> ()
   }
   cleanup(root)
 }
 
-test "restoredDepTargetError: a git checkout is judged by its lyric.toml (#9031)" {
-  val root = freshTempDir("gitdep")
-  val pkgDir = mkPackageDir(root, "g", "[package]\nname = \"G\"\nversion = \"1.0.0\"\ntargets = [\"dotnet\"]\n")
-  val dep = Mf.DependencyEntry(
-    name = "G",
-    source = Mf.DepSource.Git(url = "file:///unused", refKind = "tag", refValue = "v1", subdir = None),
-    registry = None
+test "restoredTargetSupportError: a git checkout's own dependencies are checked too (#9031)" {
+  val root = freshTempDir("gitdeep")
+  val appDir = mkPackageDir(root, "app", "")
+  val jvmOnly = mkPackageDir(root, "jvmonly", "[package]\nname = \"J\"\nversion = \"1.0.0\"\ntargets = [\"jvm\"]\n")
+  val checkout = mkPackageDir(
+    root,
+    "g",
+    "[package]\nname = \"G\"\nversion = \"1.0.0\"\n\n[dependencies]\nJ = { path = \"../jvmonly\" }\n"
   )
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "jvm") {
-    case Some(msg) -> assertTrue(Str.contains(msg, "F0055"), "git dependency refused for jvm")
-    case None -> assertTrue(false, "jvm must be refused")
+  lockGitCheckout(appDir, "G", checkout)
+  val manifest = appManifestWithGitDep(appDir, "G")
+  val mfPath = Path.join(appDir, "lyric.toml")
+  match Cli.restoredTargetSupportError(mfPath, manifest, "dotnet") {
+    case Some(msg) -> assertTrue(Str.contains(msg, "App -> G -> J"), "names the chain through the checkout: " + msg)
+    case None -> assertTrue(false, "the checkout's jvm-only dependency must be refused on dotnet")
   }
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "dotnet") {
-    case Some(_) -> assertTrue(false, "dotnet must be accepted")
+  match Cli.restoredTargetSupportError(mfPath, manifest, "jvm") {
+    case Some(_) -> assertTrue(false, "jvm must be accepted")
     case None -> ()
   }
   cleanup(root)

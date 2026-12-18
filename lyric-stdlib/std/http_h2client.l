@@ -30,19 +30,23 @@
 //!     semaphore that holds one credit per queued event (extra credits are
 //!     harmless, the consumer re-checks the queue). `h2NextEvent` blocks on it.
 //!     A second per-call semaphore wakes a sender blocked on flow control.
-//!   - **Deadlines are the reader's job**, not a timed wait. The reader never
-//!     blocks longer than `pollIntervalMs` (`hostReadDeadline`), and each wake
-//!     it expires calls whose deadline passed (RST_STREAM CANCEL, then a
-//!     terminal `H2FailDeadlineExceeded` event), sends or checks keepalive
-//!     PINGs and closes a drained connection. A deadline therefore fires within
-//!     one poll interval of its time. The same tick is what makes a blocked
-//!     consumer's `h2NextEvent` always terminate: every call gets exactly one
-//!     terminal event (`H2CallEnded` or `H2CallFailed`).
+//!   - **Deadlines and keepalive are a timer task's job**, not the reader's. Each
+//!     connection has one: it sleeps (`semWaitFor`) until the earliest call
+//!     deadline or keepalive instant, or with no timeout when there is none, and
+//!     then expires calls whose deadline passed (RST_STREAM CANCEL, then a
+//!     terminal `H2FailDeadlineExceeded` event), sends or checks keepalive PINGs
+//!     and closes a drained connection. A deadline fires when it is due, whether
+//!     or not the consumer is reading. Whoever makes that instant earlier posts
+//!     the timer (a call with a sooner deadline, a PING answer, the last call of
+//!     a draining connection ending, a teardown). The reader just reads: with
+//!     keepalive off and no deadline nothing wakes either task. The same timer is
+//!     what makes a blocked consumer's `h2NextEvent` always terminate: every call
+//!     gets exactly one terminal event (`H2CallEnded` or `H2CallFailed`).
 //!   - **Close interrupts a blocked read** on every target: `h2Close` calls
 //!     `hostShutdown` (a socket shutdown from another thread, which makes the
 //!     blocked read return end of stream or an error, and a blocked write
-//!     fail), then waits for the reader to exit. It does not depend on the
-//!     poll interval; the tests set a 60 s interval to prove it.
+//!     fail), then waits for the reader and the timer to exit. Neither waits out
+//!     an interval.
 //!
 //! The reader also owns `hostClose`: the socket is released exactly once, by
 //! the reader, after it observed the connection closed.
@@ -108,9 +112,6 @@ pub union H2Target {
 ///   - `handshakeTimeoutMs`: bounds each socket operation of the TLS handshake.
 ///   - `writeTimeoutMs`: bounds every socket write after the handshake (0 is no
 ///     limit); a timed-out write fails the connection.
-///   - `pollIntervalMs`: the longest the reader blocks, and so the resolution of
-///     call deadlines and keepalive. Each wake is cheap but not free (one
-///     timed-out read), so raise it for a connection that is mostly idle.
 ///   - `keepAliveIntervalMs`: send a PING after this long without receiving
 ///     anything (0 is no keepalive, the default: servers such as grpc-java
 ///     answer pings sent too often with GOAWAY `too_many_pings`, docs/72 OQ-5).
@@ -123,7 +124,6 @@ pub record H2ClientOptions {
   connectTimeoutMs: Int
   handshakeTimeoutMs: Int
   writeTimeoutMs: Int
-  pollIntervalMs: Int
   keepAliveIntervalMs: Int
   keepAliveTimeoutMs: Int
   keepAliveWithoutCalls: Bool
@@ -131,16 +131,15 @@ pub record H2ClientOptions {
   connectionWindow: Int
 }
 
-/// The recommended options: 10 s connect and handshake, 30 s write timeout, a
-/// 50 ms poll, no keepalive (20 s ping timeout once enabled), a 1 MiB stream
-/// window and a 16 MiB connection window.
+/// The recommended options: 10 s connect and handshake, 30 s write timeout, no
+/// keepalive (20 s ping timeout once enabled), a 1 MiB stream window and a
+/// 16 MiB connection window.
 @experimental
 pub func h2ClientDefaults(): H2ClientOptions {
   H2ClientOptions(
     connectTimeoutMs = 10000,
     handshakeTimeoutMs = 10000,
     writeTimeoutMs = 30000,
-    pollIntervalMs = 50,
     keepAliveIntervalMs = 0,
     keepAliveTimeoutMs = 20000,
     keepAliveWithoutCalls = false,
@@ -149,12 +148,12 @@ pub func h2ClientDefaults(): H2ClientOptions {
   )
 }
 
-/// True when `opts` can be used: non-negative timeouts, a positive poll, and
-/// windows between the protocol's initial 65535 and its 2^31-1 maximum.
+/// True when `opts` can be used: non-negative timeouts, a keepalive timeout of at
+/// least a millisecond, and windows between the protocol's initial 65535 and its 2^31-1 maximum.
 @pure
 @experimental
 pub func h2ClientOptionsValid(opts: in H2ClientOptions): Bool {
-  opts.connectTimeoutMs >= 0 and opts.handshakeTimeoutMs >= 0 and opts.writeTimeoutMs >= 0 and opts.pollIntervalMs >= 1 and
+  opts.connectTimeoutMs >= 0 and opts.handshakeTimeoutMs >= 0 and opts.writeTimeoutMs >= 0 and
     opts.keepAliveIntervalMs >= 0 and
     opts.keepAliveTimeoutMs >= 1 and
     opts.streamWindow >= 65535 and
@@ -328,6 +327,9 @@ pub ref record H2ClientConnection {
   var pingCounter: Int
   var closeReason: String
   var capacityWake: Option[Semaphore]
+  tickWake: Semaphore
+  timerDone: Semaphore
+  var armedNanos: Long
 }
 
 /// A started call. Send the body with `h2SendBody` (unless `endStream` was
@@ -407,6 +409,14 @@ func h2cFinishCall(conn: in H2ClientConnection, st: in H2CallState, ev: in H2Cal
   semPost(st.signal)
   semPost(st.windowWake)
   h2cNotifyCapacity(conn)
+  match conn.status {
+    case H2ClientDraining -> {
+      if mapSize(conn.calls) == 0 {
+        semPost(conn.tickWake)
+      }
+    }
+    case _ -> ()
+  }
 }
 
 func h2cWakeSenders(conn: in H2ClientConnection): Unit {
@@ -430,6 +440,7 @@ func h2cTeardown(conn: in H2ClientConnection, reason: in String, failure: in H2C
   conn.status = H2ClientClosed
   conn.closeReason = reason
   h2cNotifyCapacity(conn)
+  semPost(conn.tickWake)
   val live = mapValues(conn.calls)
   var i = 0
   while i < live.count {
@@ -517,6 +528,7 @@ func h2cDispatch(conn: in H2ClientConnection, ev: in H2.H2Event): Option[H2CallE
     case H2PingReceived(_) -> None
     case H2PingAcknowledged(_) -> {
       conn.pingSentNanos = 0i64
+      semPost(conn.tickWake)
       None
     }
     case H2GoAwayReceived(_, _) -> {
@@ -731,14 +743,20 @@ func h2cIsClosedLocked(conn: in H2ClientConnection): Bool {
   closed
 }
 
+// Longest one read waits for bytes. Nothing runs when it passes: the reader just
+// reads again. It exists so the receive timeout stays a whole number of
+// milliseconds on every target, not as a tick: deadlines and keepalive belong to
+// the timer task.
+val idleReadBoundMs: Int = 3600000
+
 func h2cReaderLoop(conn: in H2ClientConnection): Unit {
-  val pollNanos = conn.options.pollIntervalMs.toLong() * 1000000i64
+  val boundNanos = idleReadBoundMs.toLong() * 1000000i64
   var running = true
   while running {
     if h2cIsClosedLocked(conn) {
       running = false
     } else {
-      match hostReadDeadline(conn.transport, 65536, monotonicNanos() + pollNanos) {
+      match hostReadDeadline(conn.transport, 65536, monotonicNanos() + boundNanos) {
         case Ok(bytes) -> {
           if bytes.length == 0 {
             h2cTeardown(conn, "connection closed by peer", H2FailConnectionLost(message = "connection closed by peer"))
@@ -758,13 +776,86 @@ func h2cReaderLoop(conn: in H2ClientConnection): Unit {
           }
         }
       }
-      if running {
-        h2cTick(conn)
-      }
     }
   }
   hostClose(conn.transport)
   semPost(conn.readerDone)
+}
+
+// The earlier of two instants, where 0 means none.
+func h2cEarlier(a: in Long, b: in Long): Long {
+  if a == 0i64 {
+    b
+  } else if b == 0i64 {
+    a
+  } else if a < b {
+    a
+  } else {
+    b
+  }
+}
+
+// The next instant the timer has to act, 0 when there is none: the earliest call
+// deadline, and the keepalive instant (a PING is due once the connection has
+// been idle for the interval, an unanswered one fails the connection after
+// `keepAliveTimeoutMs`). The guard is held.
+func h2cNextWake(conn: in H2ClientConnection): Long {
+  var next = 0i64
+  val live = mapValues(conn.calls)
+  var i = 0
+  while i < live.count {
+    if not live[i].finished {
+      next = h2cEarlier(next, live[i].deadlineNanos)
+    }
+    i = i + 1
+  }
+  val interval = conn.options.keepAliveIntervalMs
+  if interval > 0 {
+    if conn.pingSentNanos != 0i64 {
+      next = h2cEarlier(next, conn.pingSentNanos + conn.options.keepAliveTimeoutMs.toLong() * 1000000i64)
+    } else if mapSize(conn.calls) > 0 or conn.options.keepAliveWithoutCalls {
+      next = h2cEarlier(next, conn.lastReceiveNanos + interval.toLong() * 1000000i64)
+    }
+  }
+  next
+}
+
+func h2cMillisUntil(nanos: in Long): Int {
+  val left = nanos - monotonicNanos()
+  if left <= 0i64 {
+    0
+  } else {
+    ((left + 999999i64) / 1000000i64).toInt()
+  }
+}
+
+// One task per connection for its whole life. It sleeps until the next call
+// deadline or keepalive instant (with no timeout when there is none), then runs
+// `h2cTick`. Whoever makes that instant earlier posts `tickWake`: a call that
+// starts with an earlier deadline, a keepalive that has become due, a PING
+// answer, the last call of a draining connection ending, a teardown. A wake that
+// found nothing to do costs one pass. Every read and write of the state it
+// shares with the reader and the callers is under `conn.guard`.
+func h2cTimerLoop(conn: in H2ClientConnection): Unit {
+  var running = true
+  while running {
+    lock(conn.guard)
+    if h2cIsClosed(conn) {
+      unlock(conn.guard)
+      running = false
+    } else {
+      val next = h2cNextWake(conn)
+      conn.armedNanos = next
+      unlock(conn.guard)
+      if next == 0i64 {
+        semWait(conn.tickWake)
+      } else {
+        val _ = semWaitFor(conn.tickWake, h2cMillisUntil(next))
+      }
+      h2cTick(conn)
+    }
+  }
+  semPost(conn.timerDone)
 }
 
 func h2cMapTcpError(e: in TcpError): H2DialError {
@@ -872,8 +963,26 @@ func h2cStart(transport: in Conn, opts: in H2ClientOptions): Result[H2ClientConn
     pingSentNanos = 0i64,
     pingCounter = 0,
     closeReason = "",
-    capacityWake = None
+    capacityWake = None,
+    tickWake = newSem(0),
+    timerDone = newSem(0),
+    armedNanos = 0i64
   )
+  val timerStarted = tryStartTask(
+    { ->
+      runGuarded(
+        { -> h2cTimerLoop(conn) },
+        { msg ->
+          h2cTeardown(conn, "client fault: " + msg, H2FailConnectionLost(message = "client fault: " + msg))
+          semPost(conn.timerDone)
+        }
+      )
+    }
+  )
+  if not timerStarted {
+    hostClose(transport)
+    return Err(error = H2ConnectTransport(message = "could not start the timer task"))
+  }
   val started = tryStartTask(
     { ->
       runGuarded(
@@ -887,6 +996,11 @@ func h2cStart(transport: in Conn, opts: in H2ClientOptions): Result[H2ClientConn
     }
   )
   if not started {
+    h2cTeardown(
+      conn,
+      "could not start the reader task",
+      H2FailConnectionLost(message = "could not start the reader task")
+    )
     hostClose(transport)
     return Err(error = H2ConnectTransport(message = "could not start the reader task"))
   }
@@ -944,7 +1058,16 @@ pub func h2StartCall(
       conn.calls[opened.streamId] = st
       val ok = h2cWrite(conn, opened.bytes)
       val reason = conn.closeReason
+      // The timer sleeps until `armedNanos`: wake it when this call's deadline
+      // is sooner, or when keepalive now applies (the first call on a
+      // connection that pings only while calls are in flight).
+      val earlier = deadline != 0i64 and (conn.armedNanos == 0i64 or deadline < conn.armedNanos)
+      val keepaliveNow = conn.options.keepAliveIntervalMs > 0 and not conn.options.keepAliveWithoutCalls and
+        mapSize(conn.calls) == 1
       unlock(conn.guard)
+      if earlier or keepaliveNow {
+        semPost(conn.tickWake)
+      }
       if ok {
         Ok(value = H2Call(conn = conn, state = st))
       } else {
@@ -1023,7 +1146,7 @@ func h2cBodyEnded(st: in H2CallState): H2BodyError {
 
 /// The next event of `call`'s response, blocking until one is available. Always
 /// terminates: every call ends with exactly one terminal event, whatever the
-/// peer or the network does, within one poll interval of the cause (deadline,
+/// peer or the network does, promptly after the cause (deadline,
 /// close, loss). Taking `H2CallData` out returns its stream-window credit
 /// (batched, once half a window is owed), which is what lets the peer send
 /// more: a consumer that stops calling this stalls the peer at `streamWindow`
@@ -1087,7 +1210,7 @@ pub func h2Cancel(call: in H2Call): Unit {
 /// Close the connection and wait for its reader to exit. Every call still in
 /// flight ends with `H2FailConnectionLost`. A read or write blocked on the
 /// socket is interrupted at once (`hostShutdown`), so this returns promptly on
-/// every target whatever the poll interval; no GOAWAY is sent (RFC 9113
+/// every target; no GOAWAY is sent (RFC 9113
 /// section 5.4.1 allows closing without one). Safe to call more than once and
 /// from any thread, but not from the reader (there is no callback that runs on
 /// it).
@@ -1096,6 +1219,8 @@ pub func h2Close(conn: in H2ClientConnection): Unit {
   h2cTeardown(conn, "closed by caller", H2FailConnectionLost(message = "connection closed by caller"))
   semWait(conn.readerDone)
   semPost(conn.readerDone)
+  semWait(conn.timerDone)
+  semPost(conn.timerDone)
 }
 
 /// The connection's lifecycle state.
@@ -1120,7 +1245,9 @@ pub func h2ClientCloseReason(conn: in H2ClientConnection): String {
 /// changed: a call ended, the peer's SETTINGS arrived, the connection began
 /// draining (GOAWAY) or closed. One semaphore may serve several connections.
 /// The post is a hint, not a count: a woken caller re-checks `h2ClientStatus`
-/// and tries `h2StartCall` again. Replaces any earlier registration.
+/// and tries `h2StartCall` again. Replaces any earlier registration. One
+/// semaphore shared by several connections cannot tell which of them changed,
+/// so a woken caller must re-check every connection it owns.
 @experimental
 pub func h2ClientNotifyOnCapacity(conn: in H2ClientConnection, wake: in Semaphore): Unit {
   lock(conn.guard)
