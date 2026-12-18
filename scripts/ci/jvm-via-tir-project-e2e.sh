@@ -46,6 +46,25 @@ if java -jar "$work/sink.jar" > "$work/sink.out" 2> "$work/sink.err" || ! grep -
   cat "$work/sink.err"
   exit 1
 fi
+# The same clause from the interface of a restored dependency (built on its own, consumed through [dependencies]).
+cd "$REPO_ROOT"
+rm -rf "$work/r"
+cp -r scripts/ci/tir-impl-inherits-restored "$work/r"
+(cd "$work/r/lib" && "$lyric_bin" build --target jvm > /dev/null 2>&1) || {
+  echo "::error::the restored interface library failed to build"
+  exit 1
+}
+(cd "$work/r/app" && "$lyric_bin" build --target jvm -o "$work/rapp.jar" > /dev/null 2>&1) || {
+  echo "::error::an impl of a restored interface failed to build"
+  exit 1
+}
+if java -jar "$work/rapp.jar" > "$work/rapp.out" 2> "$work/rapp.err" || [ "$(head -1 "$work/rapp.out")" != 6 ] ||
+  ! grep -qF 'requires positive(v)' "$work/rapp.err"; then
+  echo "::error::the inherited requires: of a restored interface was not asserted by the impl"
+  cat "$work/rapp.out" "$work/rapp.err"
+  exit 1
+fi
+cd "$work/p"
 # A call of another package's generic function links the specialisation the AST lowering emitted in the calling package (D1210).
 if grep -q 'does not know' "$work/census.txt"; then
   echo "::error::a call of a generic function of another package found no callee"

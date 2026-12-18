@@ -98,4 +98,23 @@ for c in "${cases[@]}"; do
   esac
   [ "$fail" = 0 ] && echo "ok   $expr -> $want [native]"
 done
+
+# The interface of a restored dependency (built on its own, consumed through [dependencies]): the same clause is asserted, JVM and native.
+for target in jvm native; do
+  rm -rf "$work/r"
+  cp -r scripts/ci/tir-impl-inherits-restored "$work/r"
+  if ! (cd "$work/r/lib" && "$lyric_bin" build --target "$target" >"$work/rlib.build" 2>&1) && [ "$target" = jvm ]; then
+    echo "FAIL [restored $target]: the library build failed"; tail -5 "$work/rlib.build"; fail=1; continue
+  fi
+  if ! (cd "$work/r/app" && "$lyric_bin" build --target "$target" -o "$work/rapp.$target" >"$work/rapp.build" 2>&1); then
+    echo "FAIL [restored $target]: the app build failed"; tail -5 "$work/rapp.build"; fail=1; continue
+  fi
+  if [ "$target" = jvm ]; then java -jar "$work/rapp.jvm" >"$work/rapp.out" 2>"$work/rapp.err"; else "$work/rapp.native" >"$work/rapp.out" 2>"$work/rapp.err"; fi
+  code=$?
+  if [ "$code" = 0 ] || [ "$(head -1 "$work/rapp.out")" != 6 ] || ! grep -qF 'requires positive(v)' "$work/rapp.err"; then
+    echo "FAIL [restored $target]: exit $code, want 6 then a violation of 'requires positive(v)'"; cat "$work/rapp.out"; head -3 "$work/rapp.err"; fail=1
+  else
+    echo "ok   restored interface -> 6, then panic:requires positive(v) [$target]"
+  fi
+done
 exit $fail
