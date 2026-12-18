@@ -1092,8 +1092,8 @@ test "nativeTapProgress ignores lines a test printed itself" {
 // share a key, and a path under a directory that is a symbolic link shares
 // the key of the same path under its target.
 test "pathKey: NFC and NFD spellings of a file name share a key" {
-  val composed = "/tmp/proj/caf\u{e9}.l"
-  val decomposed = "/tmp/proj/cafe\u{301}.l"
+  val composed = "/tmp/proj/café.l"
+  val decomposed = "/tmp/proj/café.l"
   assertTrue(composed != decomposed, "the spellings differ as strings")
   assertEqual(Disc.pathKey(composed), Disc.pathKey(decomposed), "one key")
 }

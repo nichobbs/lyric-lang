@@ -1,0 +1,7 @@
+[package]
+name = "reject-unpinned-pattern-bound-no-fix"
+version = "0.1.0"
+[project]
+name = "RejectUnpinnedPatternBoundNoFix"
+[project.packages]
+"App" = "app"
