@@ -62,7 +62,7 @@ run_tests() {
   local variant="$1" t
   for t in "${targets[@]}"; do
     echo "== lyric test --target $t (strict, $variant)"
-    out="$(LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --manifest "$work/lyric.toml" --target "$t" 2>&1)" || {
+    out="$("$lyric_bin" test --manifest "$work/lyric.toml" --target "$t" 2>&1)" || {
       echo "$out"
       echo "::error::lyric test --target $t ($variant) failed (#10013)"
       exit 1
@@ -184,7 +184,7 @@ LYR
 for t in "${targets[@]}"; do
   if [ "$t" = "native" ]; then continue; fi
   echo "== lyric test --target $t (strict, a doc comment names main)"
-  out="$(LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --manifest "$work2/lyric.toml" --target "$t" 2>&1)" || {
+  out="$("$lyric_bin" test --manifest "$work2/lyric.toml" --target "$t" 2>&1)" || {
     echo "$out"
     echo "::error::lyric test --target $t failed with a doc comment naming main (#10032)"
     exit 1

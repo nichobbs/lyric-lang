@@ -4,7 +4,7 @@
 //! `GENERICINST VALUETYPE`, its value-type-ness read from the host's metadata, not `object`.  A generic static host method
 //! (`Array.IndexOf<T>`, `ValueTask.FromResult<T>`) is a call through a `MethodSpec`.  An `@externTarget` instance member of a generic
 //! struct (`ValueTask<T>.Result`) is called on the address of its receiver with `call`, whether the receiver arrives as the struct or
-//! boxed (docs/50).  Run with `LYRIC_MSIL_TIR_STRICT=1` so that a function the typed-IR lowering refuses fails the build.
+//! boxed (docs/50).  A function the typed-IR lowering refuses fails the build.
 @test_module
 package Lyric.HostGenericValueSelfTest
 

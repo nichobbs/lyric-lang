@@ -951,7 +951,7 @@ pub record CodegenCtx {
   /// then stays on the AST path for this pass instead of being a fallback.
   smRerunOk: List[Bool] = newList()
   // The TIR of each package of the build by package name, and the linkage table the TIR lowering reads for it, built
-  // on first use (docs/70 phase 4c, D961).  Empty unless `lyric build --target dotnet --via-tir`.
+  // on first use (docs/70 phase 4c, D961).  Empty only for a package the build does not reach.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
   /// Non-empty while a package that skips AST mono is lowered: the AST body of a function the typed IR takes is discarded (`deadBodyOrPanicMsil`).
   deadAstBodies: List[Bool] = newList()
@@ -27462,12 +27462,12 @@ pub func lowerBlockMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
 // and on `break`/`continue` via their `leave` lowering (D-progress-371).
 // Multiple defers nest, giving reverse-declaration execution order.  #1477.
 // A deferred block that awaits, in an async function's state machine, cannot be a `finally` handler: the CLR cannot suspend
-// inside one.  Only the TIR lowering (docs/70 phase 4c, D1089) runs it outside the protected region; without it the
-// program would load as invalid IL, so refuse with the reason (#9502).
+// inside one.  Only the TIR lowering (docs/70 phase 4c, D1089) runs it outside the protected region; a function it did not
+// lower would load as invalid IL, so refuse with the reason (#9502).
 func rejectAwaitInDeferMsil(fctx: in FuncCtx, deferBody: in Block): Unit {
   if fctx.phaseBCtx.count > 0 and blockContainsAwaitMsil(deferBody) {
     panic(
-      "an `await` in a `defer` block of an async function is lowered only from TIR; build with `--via-tir` (docs/70 phase 4c, #9502)"
+      "an `await` in a `defer` block of an async function is lowered only from the typed IR, which did not lower this function (docs/70 phase 4c, #9502)"
     )
   }
 }
@@ -31940,9 +31940,6 @@ func joinMsilTypeKeys(ts: in List[MsilType]): String {
 func externStubViaTirMsil(
   cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astStub: in ExternStub
 ): ExternStub {
-  if not TirLower.viaTirRequested() {
-    return astStub
-  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> astStub
     case Some(unit) -> {
@@ -35670,9 +35667,6 @@ func tirTryAsyncMsil(
   suspendLeave: in Int,
   baseFields: in Int,
 ): Option[TirLower.TirAsyncBody] {
-  if not TirLower.viaTirRequested() {
-    return None
-  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> None
     case Some(unit) -> {
@@ -36559,9 +36553,6 @@ func tirTryGeneratorMsil(
   tsTcsBoolToken: in Int,
   tick: in Int,
 ): Option[TirLower.TirAsyncBody] {
-  if not TirLower.viaTirRequested() {
-    return None
-  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> None
     case Some(unit) -> {
@@ -40089,9 +40080,6 @@ func tirTryRecordMethodMsil(
   generics: in List[String],
   astFn: in MFunc,
 ): MFunc {
-  if not TirLower.viaTirRequested() {
-    return astFn
-  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> astFn
     case Some(unit) -> {
@@ -40258,11 +40246,9 @@ func literalInitMsil(cctx: in CodegenCtx, e: in Expr): Option[LiteralInitMsil] {
 
 /// A body the AST lowering still lowers where the typed IR does not: counted in the census (`<label>: <reason>`), so strict mode refuses it.
 func noteAstOnlyBodyMsil(cctx: in CodegenCtx, pkgName: in String, label: in String, reason: in String): Unit {
-  if TirLower.viaTirRequested() {
-    match mapGet(cctx.tirUnits, pkgName) {
-      case Some(unit) -> unit.census.fallbacks.add(label + ": " + reason)
-      case None -> ()
-    }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case Some(unit) -> unit.census.fallbacks.add(label + ": " + reason)
+    case None -> ()
   }
 }
 
@@ -40707,9 +40693,6 @@ func tirTryImplMethodMsil(
   generics: in List[String],
   astFn: in MFunc,
 ): MFunc {
-  if not TirLower.viaTirRequested() {
-    return astFn
-  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> astFn
     case Some(unit) -> {
@@ -40756,9 +40739,6 @@ func tirTryProtectedMemberMsil(
   astFn: in MFunc,
   plock: in TirLower.ProtLock,
 ): MFunc {
-  if not TirLower.viaTirRequested() {
-    return astFn
-  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> astFn
     case Some(unit) -> {
@@ -40841,9 +40821,6 @@ func dropAstDiagnosticsOfTirBodyMsil(
 /// The seam of the TIR lowering (docs/70 phase 4c, D961): `astFn`, the AST lowering of `decl`, keeps its header and gets
 /// the body lowered from the package's TIR when the TIR covers the function and its types are the AST lowering's.
 func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astFn: in MFunc): MFunc {
-  if not TirLower.viaTirRequested() {
-    return astFn
-  }
   // The lifted body of a lambda the AST lowering made is not a function of the TIR: a TIR-lowered function builds its own
   // lambdas (D1104), and one that stays on the AST path is counted for its own reason.
   if String.startsWith(decl.name, "__lambda_") {
@@ -41317,9 +41294,6 @@ pub func tirInstancesMsil(
   ownerInsts: in List[TirOwnerInst],
 ): List[MPackageItem] {
   val items: List[MPackageItem] = newList()
-  if not TirLower.viaTirRequested() {
-    return items
-  }
   val envs: Map[String, TirLower.TirLowerEnv] = newMap()
   for pkgName in sortedNamesMsil(mapKeys(cctx.tirUnits)) {
     match mapGet(cctx.tirUnits, pkgName) {
@@ -51922,9 +51896,6 @@ func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
 /// else the AST rule; a function on which the two disagree is a census fallback, so strict mode names it.
 func hiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl): Bool {
   val byAst = hiddenExportDeclMsil(decl)
-  if not TirLower.viaTirRequested() {
-    return byAst
-  }
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> byAst
     case Some(unit) -> match mapGet(unit.hiddenFns, decl.name + "/" + toString(decl.params.count)) {

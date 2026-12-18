@@ -155,6 +155,7 @@ declare -A WEIGHT=(
   [scripts/ci/byte-println-e2e.sh]=12
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
+  [scripts/ci/msil-impl-inherits-foreign-e2e.sh]=40
   [scripts/ci/package-cycle-e2e.sh]=6
   [scripts/ci/reexported-iface-impl-e2e.sh]=12
 )
@@ -399,6 +400,7 @@ selftest_files=(
   lyric-compiler/lyric/signed_literal_suffix_range_self_test.l
 )
 e2e_entries=(
+  scripts/ci/msil-impl-inherits-foreign-e2e.sh
   scripts/ci/cfg-gated-test-items-e2e.sh
   scripts/ci/test-runner-project-mode-e2e.sh
   scripts/ci/monad-unknown-member-negative-test.sh
@@ -474,6 +476,11 @@ done
 # #7481: `@cfg` on individual `test`/`property` items, end to end through the
 # CLI (manifest + single-file, dotnet + jvm; this job has Java 21).  Sharded
 # like one more corpus entry so exactly one shard runs it.
+if run_here "scripts/ci/msil-impl-inherits-foreign-e2e.sh"; then
+  echo "=== scripts/ci/msil-impl-inherits-foreign-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-impl-inherits-foreign-e2e.sh
+  ran="$ran scripts/ci/msil-impl-inherits-foreign-e2e.sh"
+fi
 if run_here "scripts/ci/cfg-gated-test-items-e2e.sh"; then
   echo "=== scripts/ci/cfg-gated-test-items-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/cfg-gated-test-items-e2e.sh

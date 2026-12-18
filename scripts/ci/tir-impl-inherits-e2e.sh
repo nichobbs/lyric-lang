@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
 # tir-impl-inherits-e2e.sh - an `impl` of an interface declared in another package asserts the
-# clauses that interface's `requires:` and `ensures:` carry, on the JVM and on dotnet with and without its TIR
-# path (docs/70 phase 5b, D1170).  The interface's package is built first and its interface (format 9)
+# clauses that interface's `requires:` and `ensures:` carry, on the JVM and on dotnet
+# (docs/70 phase 5b, D1170).  The interface's package is built first and its interface (format 9)
 # carries the clauses; the impl member, with differently named parameters, is lowered from TIR and
 # must assert them, and must not be refused for lack of them.
 #
@@ -50,16 +50,14 @@ for c in "${cases[@]}"; do
   [ "$fail" = 0 ] && echo "ok   $expr -> $want"
 done
 
-# The same project on dotnet, with the TIR path (LYRIC_MSIL_VIA_TIR=1) and without: the clauses are asserted
-# on the impl members and the messages agree.
+# The same project on dotnet (typed IR, D1510): the clauses are asserted on the impl members.
 for c in "${cases[@]}"; do
   expr="${c%%|*}"
   want="${c##*|}"
   rm -rf "$work/p"
   cp -r scripts/ci/tir-impl-inherits-project "$work/p"
   sed -i "s|CASE|$expr|" "$work/p/app/app.l"
-  for path in ast tir; do
-    if [ "$path" = tir ]; then export LYRIC_MSIL_VIA_TIR=1; else unset LYRIC_MSIL_VIA_TIR; fi
+  for path in tir; do
     if ! (cd "$work/p" && "$lyric_bin" build --manifest lyric.toml --target dotnet -o "$work/d$path/ImplInherits.dll" >"$work/d$path.build" 2>&1); then
       echo "FAIL ($expr) [dotnet $path]: the build failed"; tail -5 "$work/d$path.build"; fail=1; continue 2
     fi
@@ -73,7 +71,6 @@ for c in "${cases[@]}"; do
         fi ;;
     esac
   done
-  unset LYRIC_MSIL_VIA_TIR
   [ "$fail" = 0 ] && echo "ok   $expr -> $want [dotnet]"
 done
 exit $fail
