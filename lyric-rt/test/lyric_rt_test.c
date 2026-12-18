@@ -2061,6 +2061,20 @@ static void test_semaphore(void) {
     CHECK(lyric_sem_trywait(sem_buf3) == 1);
     CHECK(lyric_sem_trywait(sem_buf3) == 0); /* both credits already drained */
     lyric_sem_destroy(sem_buf3);
+
+    /* lyric_sem_timedwait: takes a posted credit at once, times out against an
+     * empty semaphore only after the interval, and a zero timeout is trywait. */
+    char sem_buf4[256];
+    CHECK(lyric_sem_size() <= (int32_t)sizeof(sem_buf4));
+    lyric_sem_init(sem_buf4, 1);
+    CHECK(lyric_sem_timedwait(sem_buf4, 1000000000LL) == 1);
+    int64_t t0 = lyric_monotonic_nanos();
+    CHECK(lyric_sem_timedwait(sem_buf4, 30000000LL) == 0);
+    CHECK(lyric_monotonic_nanos() - t0 >= 29000000LL);
+    CHECK(lyric_sem_timedwait(sem_buf4, 0) == 0);
+    lyric_sem_post(sem_buf4);
+    CHECK(lyric_sem_timedwait(sem_buf4, 0) == 1);
+    lyric_sem_destroy(sem_buf4);
 }
 #endif /* !__wasi__ */
 

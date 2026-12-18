@@ -55,6 +55,8 @@ extern func rtSemWaitRaw(s: NativePtr[Byte]): Unit = "lyric_sem_wait"
 
 extern func rtSemTryWaitRaw(s: NativePtr[Byte]): Int = "lyric_sem_trywait"
 
+extern func rtSemTimedWaitRaw(s: NativePtr[Byte], timeoutNs: Long): Int = "lyric_sem_timedwait"
+
 extern func rtSemPostRaw(s: NativePtr[Byte]): Unit = "lyric_sem_post"
 
 extern func rtSemDestroyRaw(s: NativePtr[Byte]): Unit = "lyric_sem_destroy"
@@ -191,6 +193,17 @@ pub func semWait(s: in Semaphore): Unit {
 /// Take a credit if one is available now; `false` and no wait otherwise.
 pub func semTryWait(s: in Semaphore): Bool {
   rtSemTryWaitRaw(rtLongToPtr(s.handle)) == 1
+}
+
+/// Wait at most `timeoutMs` milliseconds for a credit: take one and return
+/// `true`, or return `false` once the time has passed with none posted. A
+/// `timeoutMs` of zero or less is `semTryWait`.
+pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool {
+  if timeoutMs <= 0 {
+    rtSemTryWaitRaw(rtLongToPtr(s.handle)) == 1
+  } else {
+    rtSemTimedWaitRaw(rtLongToPtr(s.handle), timeoutMs.toLong() * 1000000i64) == 1
+  }
 }
 
 /// Add one credit and wake one waiter.

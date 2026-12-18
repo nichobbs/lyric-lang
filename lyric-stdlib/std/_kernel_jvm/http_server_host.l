@@ -26,6 +26,8 @@ pub extern type Mutex = "java.util.concurrent.locks.ReentrantLock"
 
 pub extern type Semaphore = "java.util.concurrent.Semaphore"
 
+extern type SemTimeUnit = "java.util.concurrent.TimeUnit"
+
 record StartJob {
   work: () -> Unit
 }
@@ -141,6 +143,17 @@ pub func semWait(s: in Semaphore): Unit {
 /// Take a credit if one is available now; `false` and no wait otherwise.
 pub func semTryWait(s: in Semaphore): Bool {
   s.tryAcquire()
+}
+
+/// Wait at most `timeoutMs` milliseconds for a credit: take one and return
+/// `true`, or return `false` once the time has passed with none posted. A
+/// `timeoutMs` of zero or less is `semTryWait`.
+pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool {
+  if timeoutMs <= 0 {
+    s.tryAcquire()
+  } else {
+    s.tryAcquire(timeoutMs.toLong(), SemTimeUnit.MILLISECONDS)
+  }
 }
 
 /// Add one credit and wake one waiter.
