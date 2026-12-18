@@ -6972,6 +6972,195 @@ func makeAsObjsHelperFunc(funcsClass: in String): LFunc {
   LFunc(flags = 0x0009, name = "__lyricAsObjs", params = ps, ret = objArr, insns = insns, maxStack = 2, maxLocals = 1)
 }
 
+// `static <X>[] __lyricBufPrim_<X>(ArrayList handle)`: the primitive storage of a `buffer[<X>]` (D1523).  A handle an erased member built holds
+// the `ArrayList` `Std.Buffer` made (the member cannot know its element type); that list is converted once and written back as slot 0.
+pub func bufPrimHelperName(elem: in JvmType): String = "__lyricBufPrim_" + jvmTypeToDescStr(elem)
+
+func makeBufPrimHelperFunc(elem: in JvmType, funcsClass: in String): LFunc {
+  val listCls = "java/util/ArrayList"
+  val arrTy = JArray(elem = elem)
+  val arrDesc = typeDescriptor(arrTy)
+  val objTy = JRef(className = "java/lang/Object")
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LIconst(v = 0))
+  insns.add(LInvokevirtual(owner = listCls, name = "get", params = [JInt], ret = objTy))
+  insns.add(LAstoreAs(slot = 1, className = "java/lang/Object"))
+  insns.add(LAload(slot = 1))
+  insns.add(LInstanceof(className = arrDesc))
+  insns.add(LIfeq(label = "__bp_conv"))
+  insns.add(LAload(slot = 1))
+  insns.add(LCheckcast(className = arrDesc))
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__bp_conv"))
+  insns.add(LAload(slot = 1))
+  insns.add(LCheckcast(className = listCls))
+  insns.add(
+    LInvokestatic(
+      owner = funcsClass,
+      name = listToArrHelperName(elem),
+      params = [JRef(className = listCls)],
+      ret = arrTy
+    )
+  )
+  insns.add(LAstoreAs(slot = 2, className = arrDesc))
+  insns.add(LAload(slot = 0))
+  insns.add(LIconst(v = 0))
+  insns.add(LAload(slot = 2))
+  insns.add(LInvokevirtual(owner = listCls, name = "set", params = [JInt, objTy], ret = objTy))
+  insns.add(LPop)
+  insns.add(LAload(slot = 2))
+  insns.add(LAreturn)
+  LFunc(
+    flags = 0x0009,
+    name = bufPrimHelperName(elem),
+    params = [JRef(className = listCls)],
+    ret = arrTy,
+    insns = insns,
+    maxStack = 4,
+    maxLocals = 3
+  )
+}
+
+// `static int __lyricBufLen(Object s)`: the length of the storage of a `buffer[T]` whose element type is erased: an `ArrayList` or a primitive array.
+func makeBufLenHelperFunc(): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__bl_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(LInvokeinterface(owner = "java/util/List", name = "size", params = newList(), ret = JInt, argCount = 1))
+  insns.add(LIreturn)
+  insns.add(LLabel(name = "__bl_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(
+    LInvokestatic(
+      owner = "java/lang/reflect/Array",
+      name = "getLength",
+      params = [JRef(className = "java/lang/Object")],
+      ret = JInt
+    )
+  )
+  insns.add(LIreturn)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBufLen",
+    params = [JRef(className = "java/lang/Object")],
+    ret = JInt,
+    insns = insns,
+    maxStack = 2,
+    maxLocals = 1
+  )
+}
+
+// `static Object __lyricBufCopy(Object s)`: a private copy of the storage of a `buffer[T]` whose element type is erased.
+func makeBufCopyHelperFunc(): LFunc {
+  val objTy = JRef(className = "java/lang/Object")
+  val clsTy = JRef(className = "java/lang/Class")
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__bc_arr"))
+  insns.add(LNew(className = "java/util/ArrayList"))
+  insns.add(LDup)
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/Collection"))
+  insns.add(
+    LInvokespecial(
+      owner = "java/util/ArrayList",
+      name = "<init>",
+      params = [JRef(className = "java/util/Collection")],
+      ret = JVoid
+    )
+  )
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__bc_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "getLength", params = [objTy], ret = JInt))
+  insns.add(LIstore(slot = 1))
+  insns.add(LAload(slot = 0))
+  insns.add(LInvokevirtual(owner = "java/lang/Object", name = "getClass", params = newList(), ret = clsTy))
+  insns.add(LInvokevirtual(owner = "java/lang/Class", name = "getComponentType", params = newList(), ret = clsTy))
+  insns.add(LIload(slot = 1))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "newInstance", params = [clsTy, JInt], ret = objTy))
+  insns.add(LAstoreAs(slot = 2, className = "java/lang/Object"))
+  insns.add(LAload(slot = 0))
+  insns.add(LIconst(v = 0))
+  insns.add(LAload(slot = 2))
+  insns.add(LIconst(v = 0))
+  insns.add(LIload(slot = 1))
+  insns.add(
+    LInvokestatic(
+      owner = "java/lang/System",
+      name = "arraycopy",
+      params = [objTy, JInt, objTy, JInt, JInt],
+      ret = JVoid
+    )
+  )
+  insns.add(LAload(slot = 2))
+  insns.add(LAreturn)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBufCopy",
+    params = [objTy],
+    ret = objTy,
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
+}
+
+// `static Object[] __lyricBufToObjs(Object s)`: the elements of the storage of a `buffer[T]` whose element type is erased, boxed into the
+// `Object[]` a `slice[T]` is.
+func makeBufToObjsHelperFunc(): LFunc {
+  val objTy = JRef(className = "java/lang/Object")
+  val objArr = JArray(elem = objTy)
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__bo_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(
+    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objArr, argCount = 1)
+  )
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__bo_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "getLength", params = [objTy], ret = JInt))
+  insns.add(LIstore(slot = 1))
+  insns.add(LIload(slot = 1))
+  insns.add(LAnewarray(className = "java/lang/Object"))
+  insns.add(LAstoreAs(slot = 2, className = "[Ljava/lang/Object;"))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 3))
+  insns.add(LLabel(name = "__bo_top"))
+  insns.add(LIload(slot = 3))
+  insns.add(LIload(slot = 1))
+  insns.add(LIfIcmpge(label = "__bo_done"))
+  insns.add(LAload(slot = 2))
+  insns.add(LIload(slot = 3))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 3))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "get", params = [objTy, JInt], ret = objTy))
+  insns.add(LAastore)
+  insns.add(LIinc(slot = 3, delta = 1))
+  insns.add(LGoto(label = "__bo_top"))
+  insns.add(LLabel(name = "__bo_done"))
+  insns.add(LAload(slot = 2))
+  insns.add(LAreturn)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBufToObjs",
+    params = [objTy],
+    ret = objArr,
+    insns = insns,
+    maxStack = 4,
+    maxLocals = 4
+  )
+}
+
 // `static char __lyricCharAt(String s, int i)`: `s.charAt(i)`, throwing
 // `StringIndexOutOfBoundsException` — the exception an out-of-range `i`
 // already raises — when the unit is a surrogate.
@@ -9657,6 +9846,16 @@ pub func codegenPackageWithSigsSeeded(
   if usesAsObjs {
     fns.add(makeAsObjsHelperFunc(funcsClass))
   }
+  // `buffer[T]` storage helpers (D1523), each only when called.
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricBufLen") {
+    fns.add(makeBufLenHelperFunc())
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricBufCopy") {
+    fns.add(makeBufCopyHelperFunc())
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricBufToObjs") {
+    fns.add(makeBufToObjsHelperFunc())
+  }
   // Checked `Char` helpers (D-progress-1006), each only when called.
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricCharAt") {
     fns.add(makeCharAtHelperFunc())
@@ -9722,6 +9921,9 @@ pub func codegenPackageWithSigsSeeded(
     }
     if runtimeHelperUsed(usedRuntimeHelpers, listToArrHelperName(pe)) {
       fns.add(makeListToArrHelperFunc(pe))
+    }
+    if runtimeHelperUsed(usedRuntimeHelpers, bufPrimHelperName(pe)) {
+      fns.add(makeBufPrimHelperFunc(pe, funcsClass))
     }
   }
 
