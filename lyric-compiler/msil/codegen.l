@@ -40133,12 +40133,12 @@ func tirTryRecordMethodMsil(
   astFn: in MFunc,
 ): MFunc {
   match mapGet(cctx.tirUnits, pkgName) {
-    case None -> astFn
+    case None -> headerWithStubBodyMsil(astFn)
     case Some(unit) -> {
       val env = tirEnvMsil(cctx, unit, pkgName)
       val owner = simpleNameOfQualifiedMsil(className)
       match TirLower.tirTryMethod(unit, env, owner, decl.name, TirLower.TirSig(params = astFn.params, ret = astFn.ret)) {
-        case None -> astFn
+        case None -> headerWithStubBodyMsil(astFn)
         case Some(body) -> MFunc(
           flags = astFn.flags,
           name = astFn.name,
@@ -40166,6 +40166,27 @@ func tirMemberElidedMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
       realMethodParamsOf(decl.params).count + 1
     )
   }
+}
+
+/// A member header with no instructions (a member the typed IR holds but did not lower: elided by `Tir.Mono` (D1520), or refused and reported as
+/// a fallback) gets the throwing body of an elided member, so no member kind can reach emission with an empty body (D1516).
+func headerWithStubBodyMsil(astFn: in MFunc): MFunc {
+  if astFn.insns.count > 0 {
+    return astFn
+  }
+  val insns: List[MInsn] = newList()
+  insns.add(MLdNull)
+  insns.add(MThrow)
+  MFunc(
+    flags = astFn.flags,
+    name = astFn.name,
+    params = astFn.params,
+    ret = astFn.ret,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = astFn.locals,
+    paramNames = astFn.paramNames
+  )
 }
 
 /// The seam for the default methods of an interface (D1419): the body of `astFn`, the AST lowering of the default `decl` of the interface
@@ -40760,12 +40781,12 @@ func tirTryImplMethodMsil(
   astFn: in MFunc,
 ): MFunc {
   match mapGet(cctx.tirUnits, pkgName) {
-    case None -> astFn
+    case None -> headerWithStubBodyMsil(astFn)
     case Some(unit) -> {
       val env = tirEnvMsil(cctx, unit, pkgName)
       val owner = simpleNameOfQualifiedMsil(className)
       match TirLower.tirTryImplMethod(unit, env, owner, decl.name, TirLower.TirSig(params = astFn.params, ret = astFn.ret)) {
-        case None -> astFn
+        case None -> headerWithStubBodyMsil(astFn)
         case Some(body) -> MFunc(
           flags = astFn.flags,
           name = astFn.name,
@@ -40806,12 +40827,12 @@ func tirTryProtectedMemberMsil(
   plock: in TirLower.ProtLock,
 ): MFunc {
   match mapGet(cctx.tirUnits, pkgName) {
-    case None -> astFn
+    case None -> headerWithStubBodyMsil(astFn)
     case Some(unit) -> {
       val env = tirEnvMsil(cctx, unit, pkgName)
       val owner = simpleNameOfQualifiedMsil(className)
       match TirLower.tirTryProtectedMember(unit, env, owner, name, TirLower.TirSig(params = astFn.params, ret = astFn.ret), plock) {
-        case None -> astFn
+        case None -> headerWithStubBodyMsil(astFn)
         case Some(body) -> MFunc(
           flags = astFn.flags,
           name = astFn.name,
