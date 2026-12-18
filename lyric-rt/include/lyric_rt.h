@@ -537,6 +537,9 @@ int32_t lyric_sem_size(void);
 void lyric_sem_init(void* s, int32_t initial);
 void lyric_sem_wait(void* s);
 int32_t lyric_sem_trywait(void* s);
+/* lyric_sem_timedwait waits at most `timeout_ns` (monotonic) for a credit:
+ * takes one and returns 1, or returns 0 on timeout. */
+int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns);
 void lyric_sem_post(void* s);
 
 void lyric_sem_destroy(void* s);

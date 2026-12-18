@@ -82,6 +82,13 @@ func threadSleep(ms: in Int): Unit {
   JWsThread.sleep(ms.toLong())
 }
 
+/// Whether each connection's writer is one task for the connection's life
+/// (parked on a semaphore between bursts) rather than a task per burst. Here:
+/// a virtual thread parks and unparks in user space (D1505).
+func persistentWriter(): Bool {
+  true
+}
+
 /// Nothing to do on the JVM: each connection runs on a virtual thread.
 func ensureThreadCapacity(): Unit {
   ()

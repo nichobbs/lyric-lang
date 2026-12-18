@@ -310,7 +310,7 @@ lyric search quartz --target jvm   # only packages that support --target jvm
 
 `--target dotnet|jvm|native` keeps the results whose `lyric-target-*` tags include
 the target (and the ones with no target tags). The filter is applied to the
-first 100 results of the query.
+first 100 results of the query; when the query has more matches, a notice on stderr says so.
 
 Implementation: queries the NuGet.org search API with `q=<term>&packageType=lyric-package`.
 (`packageType` is the NuGet search API's filter for a named package type, distinct from

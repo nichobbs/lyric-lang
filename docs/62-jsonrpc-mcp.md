@@ -402,13 +402,13 @@ kernel, and Q-WS-001 tracked closing them on the JVM. Closed in D787:
 S6 and S7b (D791, D796) `Web.addWebSocket` is served by it too.
 
 Hardening (docs/73 S8, D792 to D795): each connection has a bounded outbound
-queue written by one drain task, so `send`/`broadcast` return once a frame is
+queue written by one writer task at a time (D1505), so `send`/`broadcast` return once a frame is
 queued and a peer that stops reading is dropped (1008) instead of stalling the
 others; `WsServerOptions` gained `maxOutboundBytes`, `writeTimeoutMs`,
 `idleTimeoutMs` (tied to ping liveness: any received frame, a Pong included,
 resets it), `maxConnections` and `handshakeTimeoutMs`; `Ws.startServerTls`
-serves wss over `Std.TcpHost`'s TLS server path. permessage-deflate is out of
-scope and the Autobahn run is not yet in CI (D795).
+serves wss over `Std.TcpHost`'s TLS server path. permessage-deflate is opt-in
+(`WsServerOptions.compression`, no window kept between messages, D1507) and the Autobahn run is not yet in CI (D795).
 
 Tests: loopback integration (`startServer` + a minimal in-repo test
 client over `Std.TcpHost` — connect, handshake, exchange text/binary/

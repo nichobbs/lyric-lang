@@ -342,6 +342,15 @@ pub func createRegistry(): Result[NativeRegistry, WsError] {
 ///   `Err`, `onError`, `onClose` 1008), so one slow consumer never delays
 ///   the others.
 /// - `handshakeTimeoutMs` (default 10 000): the TLS and HTTP upgrade handshake.
+/// - `compression` (default `false`): negotiate permessage-deflate (RFC 7692)
+///   with clients that offer it. The server keeps no compression window between
+///   messages (`server_no_context_takeover` and `client_no_context_takeover` are
+///   always answered), so each message is an independent DEFLATE stream and an
+///   offer asking for a smaller `server_max_window_bits` is declined. Inbound
+///   compressed messages are inflated up to `maxMessageSizeBytes` (a larger one
+///   closes the connection with 1009); outbound text and binary messages of at
+///   least `compressionMinBytes` (default 128) that get smaller are sent
+///   compressed. Handlers see the same messages either way.
 @stable(since = "0.2")
 pub record WsServerOptions {
   maxMessageSizeBytes: Int = 65536
@@ -352,12 +361,15 @@ pub record WsServerOptions {
   writeTimeoutMs: Int = 10000
   maxOutboundBytes: Int = 1048576
   handshakeTimeoutMs: Int = 10000
+  compression: Bool = false
+  compressionMinBytes: Int = 128
   invariant: maxMessageSizeBytes >= 1024 and maxMessageSizeBytes <= 67108864
   invariant: maxConnections >= 0
   invariant: idleTimeoutMs >= 0
   invariant: writeTimeoutMs >= 0
   invariant: maxOutboundBytes >= 1024
   invariant: handshakeTimeoutMs >= 0
+  invariant: compressionMinBytes >= 0
 }
 
 func kernelLimits(options: in WsServerOptions): WsKernelNet.ServerLimits {
@@ -366,7 +378,9 @@ func kernelLimits(options: in WsServerOptions): WsKernelNet.ServerLimits {
     idleTimeoutMs = options.idleTimeoutMs,
     writeTimeoutMs = options.writeTimeoutMs,
     maxOutboundBytes = options.maxOutboundBytes,
-    handshakeTimeoutMs = options.handshakeTimeoutMs
+    handshakeTimeoutMs = options.handshakeTimeoutMs,
+    compression = options.compression,
+    compressionMinBytes = options.compressionMinBytes
   )
 }
 

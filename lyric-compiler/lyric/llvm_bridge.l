@@ -796,6 +796,9 @@ record NativeStdlib {
   cacheDir: String
   compilerId: String
   cacheTarget: String
+  /// Per package, the error diagnostics of parsing its files, reported when the package is bundled (#10190): the
+  /// binary is built from this source, so a parse error in it must stop the build as it does on the JVM.
+  parseErrorsByPkg: Map[String, List[Diagnostic]] = newMap()
 }
 
 func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in String): NativeStdlib {
@@ -805,11 +808,11 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
   val byPkg: Map[String, SourceFile] = newMap()
   val pathByPkg: Map[String, String] = newMap()
   val hashByPkg: Map[String, String] = newMap()
+  val parseErrorsByPkg: Map[String, List[Diagnostic]] = newMap()
   for sf in stdlibFiles {
     val pr = parse(sf.source)
-    // Stdlib parse diagnostics are advisory (self-hosted parser gaps
-    // vs. the stdlib tree must not block user builds — see the
-    // matching note in Jvm.Bridge).
+    // A parse error of a stdlib package is reported when the package is bundled (`checkBundledStdlibPackage`), not
+    // here: the packages a build does not reach cannot block it.
     val stdCfg = Cfg.applyCfgErasure(nativeFeatures, noFeatures, pr.file)
     // Invariant construction checkers (#7222), as the other bridges add them.
     val stdFile = synthesizeInvariantCheckers(Aliases.rewriteFile(stdCfg.file))
@@ -820,6 +823,18 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
       }
     }
     val pn = dottedPath(stdFile.packageDecl.path)
+    for pd in pr.diagnostics {
+      if pd.severity == DiagError {
+        match mapGet(parseErrorsByPkg, pn) {
+          case Some(known) -> known.add(pd)
+          case None -> {
+            val fresh: List[Diagnostic] = newList()
+            fresh.add(pd)
+            parseErrorsByPkg.add(pn, fresh)
+          }
+        }
+      }
+    }
     importedPkgs.add(
       ImportedPackage(
         name = pn,
@@ -854,7 +869,8 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
     hashByPkg = hashByPkg,
     cacheDir = cacheDir,
     compilerId = compilerId,
-    cacheTarget = "native:" + targetOs
+    cacheTarget = "native:" + targetOs,
+    parseErrorsByPkg = parseErrorsByPkg
   )
 }
 
@@ -872,6 +888,13 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
 /// user package gets from `pipeCheckFront`: the stdlib's own `Vec3 + Vec3` or
 /// `m.m[i]` would otherwise reach codegen as an operator on a record.
 func checkBundledStdlibPackage(pkg: in String, file: in SourceFile, stdlib: in NativeStdlib): Option[SourceFile] {
+  match mapGet(stdlib.parseErrorsByPkg, pkg) {
+    case Some(parseErrors) -> {
+      val _ = DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), parseErrors)
+      return None
+    }
+    case None -> ()
+  }
   val visible = stdlibImportClosure(pkg, stdlib)
   val key = stdlibCheckCacheKey(pkg, visible, stdlib)
   if NativeStdlibCache.lookup(stdlib.cacheDir, key) {

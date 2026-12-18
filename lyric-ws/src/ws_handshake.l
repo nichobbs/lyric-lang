@@ -72,6 +72,98 @@ pub func buildAcceptResponse(secWebSocketKey: in String): slice[Byte] {
   encodeUtf8(text)
 }
 
+/// The `101` response of `buildAcceptResponse` with a negotiated
+/// `Sec-WebSocket-Extensions` header (`extensions`, from
+/// `negotiatePerMessageDeflate`).
+@stable(since = "0.5")
+pub func buildAcceptResponseWithExtensions(secWebSocketKey: in String, extensions: in String): slice[Byte] {
+  val accept = computeAcceptKey(secWebSocketKey)
+  val text = "HTTP/1.1 101 Switching Protocols\r\n" + "Upgrade: websocket\r\n" + "Connection: Upgrade\r\n" +
+    "Sec-WebSocket-Accept: " +
+    accept +
+    "\r\n" +
+    "Sec-WebSocket-Extensions: " +
+    extensions +
+    "\r\n\r\n"
+  encodeUtf8(text)
+}
+
+// permessage-deflate (RFC 7692). This server keeps no compression window
+// between messages, so it answers every acceptable offer with both
+// `*_no_context_takeover` parameters (section 7.1.1.1 lets it add
+// `client_no_context_takeover` unasked) and each message is an independent
+// DEFLATE stream.
+val deflateExtensionName: String = "permessage-deflate"
+
+func windowBitsValue(value: in String): Option[Int] {
+  match parseOptInt(trim(replace(value, "\"", ""))) {
+    case Some(n) -> if n >= 8 and n <= 15 { Some(value = n) } else { None }
+    case None -> None
+  }
+}
+
+// An offer this server can honour: a known parameter set, no repeats, and no
+// request to shrink the window of the server's own compressor
+// (`server_max_window_bits` below 15), which uses all 32 KiB. A
+// `client_max_window_bits` is fine in any form: the inflater takes any window.
+func offerIsAcceptable(offer: in String): Bool {
+  val parts = split(offer, ";")
+  if trim(toLower(parts[0])) != deflateExtensionName {
+    return false
+  }
+  val seen: List[String] = newList()
+  var i = 1
+  while i < parts.length {
+    val param = trim(parts[i])
+    if param.length > 0 {
+      val eq = indexOfRaw(param, "=")
+      val name = if eq >= 0 { toLower(trim(substring(param, 0, eq))) } else { toLower(param) }
+      val value = if eq >= 0 { trim(substring(param, eq + 1)) } else { "" }
+      if seen.contains(name) {
+        return false
+      }
+      seen.add(name)
+      if name == "server_no_context_takeover" or name == "client_no_context_takeover" {
+        if eq >= 0 {
+          return false
+        }
+      } else if name == "server_max_window_bits" {
+        match windowBitsValue(value) {
+          case Some(n) -> if n != 15 { return false }
+          case None -> return false
+        }
+      } else if name == "client_max_window_bits" {
+        if eq >= 0 and isNone(windowBitsValue(value)) {
+          return false
+        }
+      } else {
+        return false
+      }
+    }
+    i = i + 1
+  }
+  true
+}
+
+/// The `Sec-WebSocket-Extensions` value to answer a client's
+/// `Sec-WebSocket-Extensions` request header with, or `None` to answer with no
+/// extension: `Some` for the first `permessage-deflate` offer this server can
+/// honour (RFC 7692 section 7), `None` when there is none, the header is empty
+/// or no offer is acceptable. The caller decides whether compression is
+/// enabled at all.
+@stable(since = "0.5")
+pub func negotiatePerMessageDeflate(extensionsHeader: in String): Option[String] {
+  val offers = split(extensionsHeader, ",")
+  var i = 0
+  while i < offers.length {
+    if offerIsAcceptable(offers[i]) {
+      return Some(value = deflateExtensionName + "; server_no_context_takeover; client_no_context_takeover")
+    }
+    i = i + 1
+  }
+  None
+}
+
 /// A minimal bodyless error response for a rejected handshake.
 @stable(since = "0.1")
 pub func buildRejectResponse(status: in Int, reason: in String): slice[Byte] {

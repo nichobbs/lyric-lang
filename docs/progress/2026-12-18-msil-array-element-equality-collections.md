@@ -1,0 +1,3 @@
+# `==` on arrays of maps, sets, tuples and lists lowers from TIR on dotnet (#10149)
+
+The element-kind table of `emitArrayEqOnStack` has a case for a `Map`, `Set` or tuple element (the code generator's structural plan, the one a plain `Map == Map` uses: sizes match and every key of one is in the other with an equal value, whatever the order, D172, D206) and for a `List` element (`lowerListEq`). Strict mode no longer refuses an array of maps. The fixture `msil-via-tir/array_elem_eq.l` has maps that differ only in a value, maps with the same entries inserted in opposite order, empty maps, lists, tuples and sets; the AST lowering compares an array's sets by reference, so the fixture runs from the typed IR only.

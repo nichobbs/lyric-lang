@@ -1385,6 +1385,47 @@ test "a queued call's deadline applies while it waits for a stream" {
   stopServer(srv)
 }
 
+test "a call queued for a stream starts when the stream frees, with nothing to poll" {
+  val srv = holdingServer(1, 400)
+  val ch = openOk(address(srv))
+  val first = startCall(ch, "Hold", bytesOf([1]))
+  assertTrue(waitFor(5000, { -> srv.obs.inFlight == 1 }), "the first call holds the only stream")
+  val second = startCall(ch, "Hold", bytesOf([2]))
+  sleepMillis(100)
+  assertEqualInt(srv.obs.requests, 1, "the second call is still queued")
+  joinJob(first)
+  val freedAt = monotonicNanos()
+  assertTrue(waitFor(5000, { -> srv.obs.requests == 2 }), "the second call reached the server")
+  val lagMs = (monotonicNanos() - freedAt) / 1000000i64
+  assertTrue(lagMs < 300i64, "it started as soon as the stream freed, not after a poll: " + lagMs.toString() + " ms")
+  joinJob(second)
+  assertEqualInt(second.code, 0, "the second call completed: " + second.text)
+  Grpc.closeChannel(ch)
+  stopServer(srv)
+}
+
+test "closeChannel ends a call that is queued for a stream" {
+  val srv = holdingServer(1, 60000)
+  val ch = openOk(address(srv))
+  val first = startCall(ch, "Hold", bytesOf([1]))
+  assertTrue(waitFor(5000, { -> srv.obs.inFlight == 1 }), "the first call holds the only stream")
+  val queued = startCall(ch, "Hold", bytesOf([2]))
+  val third = startCall(ch, "Hold", bytesOf([3]))
+  sleepMillis(150)
+  val closedAt = monotonicNanos()
+  Grpc.closeChannel(ch)
+  joinJob(queued)
+  joinJob(third)
+  joinJob(first)
+  assertTrue(
+    (monotonicNanos() - closedAt) / 1000000i64 < 5000i64,
+    "every call ended with the channel, not at its 30 s deadline"
+  )
+  assertTrue(queued.code == 9 or queued.code == 14, "the queued call failed: " + queued.code.toString())
+  assertTrue(third.code == 9 or third.code == 14, "so did the one behind it: " + third.code.toString())
+  stopServer(srv)
+}
+
 test "maxConnections opens a second connection only when the first is full" {
   val srv = holdingServer(1, 300)
   val o = Grpc.defaultChannelOptions()

@@ -20,6 +20,7 @@ import Std.File as File
 import Std.Path as Path
 import Std.String as Str
 import Std.Environment as Environment
+import Std.ProcessCapture as ProcessCapture
 import Std.Errors
 import Lyric.Manifest as Mf
 import Lyric.Discovery as Disc
@@ -1802,13 +1803,126 @@ func unsupportedDependencyTargetMessage(dep: in Mf.PackageSection, chain: in Str
     ")"
 }
 
-func targetErrorInDeps(
+/// F0055 for a package whose `.nuspec` tags exclude `targetName`; `chain` ends
+/// with the package.  A package with no target tags predates the field and
+/// supports every target.
+pub func nuspecTargetError(nuspec: in String, name: in String, chain: in String, targetName: in String): Option[String] {
+  val tags = Mf.nuspecTags(nuspec)
+  if Mf.tagsSupportTarget(tags, targetName) {
+    return None
+  }
+  val declared = match Mf.targetsFromTags(tags) { case Some(ts) -> Mf.joinNames(ts); case None -> "all" }
+  Some(
+    value = "error[F0055]: dependency '" + name + "' supports targets [" + declared +
+      "] and cannot be linked into a --target " +
+      targetName +
+      " build (" +
+      chain +
+      ")"
+  )
+}
+
+func nugetIdIsPlain(s: in String): Bool {
+  if s.length == 0 {
+    return false
+  }
+  var i = 0
+  while i < s.length {
+    val c = Str.charAtOrReplacement(s, i)
+    if not ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '.' or c == '-' or c == '_') {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+/// The `.nuspec` of a package from nuget.org's flat container, read before the
+/// package is downloaded.  `None` when the package is not on nuget.org (a
+/// private feed), the host is unreachable or the name is not a plain package id.
+func fetchRegistryNuspec(name: in String, version: in String): Option[String] {
+  if not (nugetIdIsPlain(name) and nugetIdIsPlain(version)) {
+    return None
+  }
+  val id = name.toLower()
+  val args: List[String] = newList()
+  args.add("-fsSL")
+  args.add("--max-time")
+  args.add("20")
+  args.add("https://api.nuget.org/v3-flatcontainer/" + id + "/" + version.toLower() + "/" + id + ".nuspec")
+  val raw = ProcessCapture.runCapture("curl", args, "")
+  if Str.contains(raw, "<package") {
+    Some(value = raw)
+  } else {
+    None
+  }
+}
+
+func registryNuspec(name: in String, version: in String, remote: in Bool): Option[String] {
+  if remote {
+    return fetchRegistryNuspec(name, version)
+  }
+  match nugetPackageDir(name, version) {
+    case Some(dir) -> if File.dirExists(dir) { restoredNuspecText(dir) } else { None }
+    case None -> None
+  }
+}
+
+/// A registry package, then the packages its `.nuspec` depends on, each read
+/// from the restored package folder or, with `remote`, from nuget.org.
+func registryTargetError(
+  name: in String,
+  version: in String,
+  chain: in String,
+  targetName: in String,
+  seen: in List[String],
+  remote: in Bool,
+): Option[String] {
+  val nuspec = match registryNuspec(name, version, remote) { case Some(t) -> t; case None -> return None }
+  match nuspecTargetError(nuspec, name, chain, targetName) {
+    case Some(msg) -> return Some(value = msg)
+    case None -> ()
+  }
+  val deps = Mf.nuspecDependencies(nuspec)
+  var i = 0
+  while i < deps.count {
+    val d = deps[i]
+    i += 1
+    if stringListContains(seen, d.id) {
+      continue
+    }
+    seen.add(d.id)
+    match registryTargetError(d.id, d.version, chain + " -> " + d.id, targetName, seen, remote) {
+      case Some(msg) -> return Some(value = msg)
+      case None -> ()
+    }
+  }
+  None
+}
+
+func manifestAt(dir: in String): Option[Mf.Manifest] {
+  val tomlPath = Path.join(dir, "lyric.toml")
+  match File.readText(tomlPath) {
+    case Err(_) -> None
+    case Ok(text) -> match Mf.parseManifest(text, tomlPath) { case Ok(m) -> Some(value = m); case Err(_) -> None }
+  }
+}
+
+/// F0055 for the dependencies of `mf`, transitively: path and workspace
+/// dependencies from their manifests, restored git checkouts from theirs,
+/// registry packages from their `.nuspec` tags and `.nuspec` dependencies.
+/// With `remote`, registry packages are read from nuget.org instead of the
+/// restored folders and git dependencies are skipped (nothing is checked out
+/// yet), so the answer can come before anything is downloaded.
+func depsTargetError(
   mf: in Mf.Manifest,
   mfDir: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   targetName: in String,
   chain: in String,
   seen: in List[String],
+  remote: in Bool,
 ): Option[String] {
   var i = 0
   while i < mf.deps.count {
@@ -1818,26 +1932,33 @@ func targetErrorInDeps(
       continue
     }
     seen.add(dep.name)
-    match localDepDir(dep, mfDir, wsCtxOpt) {
+    val depChain = chain + " -> " + dep.name
+    val depDir: Option[String] = match dep.source {
+      case Mf.DepSource.Registry(version) -> {
+        match registryTargetError(dep.name, version, depChain, targetName, seen, remote) {
+          case Some(msg) -> return Some(value = msg)
+          case None -> ()
+        }
+        None
+      }
+      case Mf.DepSource.Git(_, _, _, _) -> if remote {
+        None
+      } else {
+        restoredDepDir(dep, lf)
+      }
+      case _ -> localDepDir(dep, mfDir, wsCtxOpt)
+    }
+    match depDir {
       case None -> ()
-      case Some(depDir) -> {
-        val tomlPath = Path.join(depDir, "lyric.toml")
-        if File.fileExists(tomlPath) {
-          match File.readText(tomlPath) {
-            case Err(_) -> ()
-            case Ok(text) -> match Mf.parseManifest(text, tomlPath) {
-              case Err(_) -> ()
-              case Ok(depMf) -> {
-                val depChain = chain + " -> " + dep.name
-                if not Mf.packageSupportsTarget(depMf.packageSection, targetName) {
-                  return Some(value = unsupportedDependencyTargetMessage(depMf.packageSection, depChain, targetName))
-                }
-                match targetErrorInDeps(depMf, depDir, wsCtxOpt, targetName, depChain, seen) {
-                  case Some(msg) -> return Some(value = msg)
-                  case None -> ()
-                }
-              }
-            }
+      case Some(dir) -> match manifestAt(dir) {
+        case None -> ()
+        case Some(depMf) -> {
+          if not Mf.packageSupportsTarget(depMf.packageSection, targetName) {
+            return Some(value = unsupportedDependencyTargetMessage(depMf.packageSection, depChain, targetName))
+          }
+          match depsTargetError(depMf, dir, wsCtxOpt, lf, targetName, depChain, seen, remote) {
+            case Some(msg) -> return Some(value = msg)
+            case None -> ()
           }
         }
       }
@@ -1848,19 +1969,32 @@ func targetErrorInDeps(
 
 /// Checks `[package] targets` for a build, test or run of the manifest at
 /// `mfPath` for backend `targetName` ("dotnet", "jvm" or "native"): the package
-/// itself (F0054), then every path and workspace dependency, transitively
-/// (F0055), then the registry and git dependencies that are already restored
-/// (`restoredTargetSupportError`).
+/// itself (F0054), then every dependency, transitively (F0055): path and
+/// workspace dependencies, and the registry and git dependencies that are
+/// already restored (`restoredTargetSupportError`).
 pub func targetSupportError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
   if not Mf.packageSupportsTarget(manifest.packageSection, targetName) {
     return Some(value = unsupportedTargetMessage(manifest.packageSection, mfPath, targetName))
   }
+  restoredTargetSupportError(mfPath, manifest, targetName)
+}
+
+func targetErrorOfManifest(
+  mfPath: in String, manifest: in Mf.Manifest, targetName: in String, remote: in Bool
+): Option[String] {
   val mfDir = Path.dirname(mfPath)
+  val wsCtxOpt = Ws.findWorkspaceRoot(mfDir)
   val seen: List[String] = newList()
-  match targetErrorInDeps(manifest, mfDir, Ws.findWorkspaceRoot(mfDir), targetName, manifest.packageSection.name, seen) {
-    case Some(msg) -> Some(value = msg)
-    case None -> restoredTargetSupportError(mfPath, manifest, targetName)
-  }
+  depsTargetError(
+    manifest,
+    mfDir,
+    wsCtxOpt,
+    lockFileOf(mfDir, wsCtxOpt),
+    targetName,
+    manifest.packageSection.name,
+    seen,
+    remote
+  )
 }
 
 // ── Target support of restored dependencies (issue #9031) ─────────────────────
@@ -1879,66 +2013,20 @@ func restoredNuspecText(pkgDir: in String): Option[String] {
   None
 }
 
-pub func restoredDepTargetError(
-  dep: in Mf.DependencyEntry, pkgDir: in String, owner: in String, targetName: in String
-): Option[String] {
-  val chain = owner + " -> " + dep.name
-  match dep.source {
-    case Mf.DepSource.Registry(_) -> match restoredNuspecText(pkgDir) {
-      case None -> None
-      case Some(nuspec) -> {
-        val tags = Mf.nuspecTags(nuspec)
-        if Mf.tagsSupportTarget(tags, targetName) {
-          return None
-        }
-        val declared = match Mf.targetsFromTags(tags) { case Some(ts) -> Mf.joinNames(ts); case None -> "all" }
-        Some(
-          value = "error[F0055]: dependency '" + dep.name + "' supports targets [" + declared +
-            "] and cannot be linked into a --target " +
-            targetName +
-            " build (" +
-            chain +
-            ")"
-        )
-      }
-    }
-    case Mf.DepSource.Git(_, _, _, _) -> {
-      val tomlPath = Path.join(pkgDir, "lyric.toml")
-      match File.readText(tomlPath) {
-        case Err(_) -> None
-        case Ok(text) -> match Mf.parseManifest(text, tomlPath) {
-          case Err(_) -> None
-          case Ok(depMf) -> if Mf.packageSupportsTarget(depMf.packageSection, targetName) {
-            None
-          } else {
-            Some(value = unsupportedDependencyTargetMessage(depMf.packageSection, chain, targetName))
-          }
-        }
-      }
-    }
-    case _ -> None
-  }
+/// F0055 for the dependencies of `manifest`, once restored, transitively: a
+/// registry package is read from the `lyric-target-<t>` tags `lyric publish`
+/// wrote into its `.nuspec` (and so are the packages that `.nuspec` depends
+/// on), a git checkout from its `lyric.toml`.  A package with no target tags
+/// predates the field and supports every target, as does a dependency that is
+/// not restored yet.  Call after `lyric restore`.
+pub func restoredTargetSupportError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
+  targetErrorOfManifest(mfPath, manifest, targetName, false)
 }
 
-/// F0055 for the registry and git dependencies of `manifest`, once restored: a
-/// registry package is read from the `lyric-target-<t>` tags `lyric publish`
-/// wrote into its `.nuspec`, a git checkout from its `lyric.toml`.  A package
-/// with no target tags predates the field and supports every target, as does
-/// a dependency that is not restored yet.  Call after `lyric restore`.
-pub func restoredTargetSupportError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
-  val mfDir = Path.dirname(mfPath)
-  val lf = lockFileOf(mfDir, Ws.findWorkspaceRoot(mfDir))
-  var i = 0
-  while i < manifest.deps.count {
-    val dep = manifest.deps[i]
-    i += 1
-    match restoredDepDir(dep, lf) {
-      case None -> ()
-      case Some(pkgDir) -> match restoredDepTargetError(dep, pkgDir, manifest.packageSection.name, targetName) {
-        case Some(msg) -> return Some(value = msg)
-        case None -> ()
-      }
-    }
-  }
-  None
+/// F0055 for the registry dependencies of `manifest`, transitively, from the
+/// `.nuspec` files nuget.org serves, so `lyric restore --target` can stop
+/// before it downloads a package the target cannot link.  Best effort: a
+/// package nuget.org does not serve is left to `restoredTargetSupportError`.
+pub func preRestoreTargetError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
+  targetErrorOfManifest(mfPath, manifest, targetName, true)
 }

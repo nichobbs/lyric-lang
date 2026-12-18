@@ -272,3 +272,57 @@ test "originAllowedFor: a sibling port on the same host" {
   assertFalse(originAllowedFor("http://127.0.0.1:x", "127.0.0.1:8081", none, http), "a malformed port")
   assertFalse(originAllowedFor("http://127.0.0.1:8080", "", none, http), "no Host to compare against")
 }
+
+// ─── permessage-deflate negotiation (RFC 7692, D1507) ────────────────────────
+val deflateAnswer: String = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
+
+func negotiated(header: in String): String {
+  match negotiatePerMessageDeflate(header) {
+    case Some(v) -> v
+    case None -> "<declined>"
+  }
+}
+
+test "negotiatePerMessageDeflate accepts the offers a browser and other clients send" {
+  assertEqual(negotiated("permessage-deflate"), deflateAnswer, "the bare offer")
+  assertEqual(negotiated("permessage-deflate; client_max_window_bits"), deflateAnswer, "Chrome and Firefox")
+  assertEqual(negotiated("permessage-deflate; client_max_window_bits=12"), deflateAnswer, "a valued client window")
+  assertEqual(
+    negotiated("permessage-deflate; server_no_context_takeover; client_no_context_takeover"),
+    deflateAnswer,
+    "both takeover flags"
+  )
+  assertEqual(negotiated("permessage-deflate; server_max_window_bits=15"), deflateAnswer, "the full server window")
+  assertEqual(negotiated("  Permessage-Deflate ;  Client_Max_Window_Bits "), deflateAnswer, "case and spacing")
+}
+
+test "negotiatePerMessageDeflate declines what the server cannot honour and takes the next acceptable offer" {
+  assertEqual(negotiated(""), "<declined>", "no header")
+  assertEqual(negotiated("x-webkit-deflate-frame"), "<declined>", "another extension")
+  assertEqual(negotiated("permessage-deflate; server_max_window_bits=10"), "<declined>", "a smaller server window")
+  assertEqual(negotiated("permessage-deflate; server_max_window_bits"), "<declined>", "a server window with no value")
+  assertEqual(negotiated("permessage-deflate; server_max_window_bits=99"), "<declined>", "a window out of range")
+  assertEqual(negotiated("permessage-deflate; client_max_window_bits=3"), "<declined>", "a client window out of range")
+  assertEqual(negotiated("permessage-deflate; server_no_context_takeover=1"), "<declined>", "a flag with a value")
+  assertEqual(negotiated("permessage-deflate; unknown_parameter"), "<declined>", "an unknown parameter")
+  assertEqual(
+    negotiated("permessage-deflate; client_no_context_takeover; client_no_context_takeover"),
+    "<declined>",
+    "a repeated parameter"
+  )
+  assertEqual(
+    negotiated("permessage-deflate; server_max_window_bits=9, permessage-deflate"),
+    deflateAnswer,
+    "the second offer"
+  )
+}
+
+test "buildAcceptResponseWithExtensions adds the extensions header to the 101" {
+  val text = match tryDecodeUtf8(buildAcceptResponseWithExtensions("dGhlIHNhbXBsZSBub25jZQ==", deflateAnswer)) {
+    case Some(s) -> s
+    case None -> ""
+  }
+  assertTrue(text.startsWith("HTTP/1.1 101 Switching Protocols\r\n"), "a 101")
+  assertTrue(text.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "the accept key of RFC 6455 1.3")
+  assertTrue(text.contains("Sec-WebSocket-Extensions: " + deflateAnswer + "\r\n\r\n"), "the answer ends the head")
+}

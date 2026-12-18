@@ -55,7 +55,8 @@ func taskRun(work: in () -> Unit): Task = ()
 func threadSleep(ms: in Int): Unit = ()
 
 // Every open connection occupies a threadpool thread for its read loop and a
-// second one for its ping loop, both blocked for the connection's lifetime. The
+// second one for its maintenance loop (keepalive, idle and write timeouts), both
+// blocked or sleeping for the connection's lifetime. The
 // pool starts with one thread per core and above that adds one every half
 // second, so a burst of connections queues behind the growth throttle: with the
 // default minimum only about 125 of 1000 clients completed the handshake (#9335).
@@ -96,6 +97,15 @@ pub func lockExit(l: in WsLock): Unit {
 /// Return a lock to the pool. A no-op here: the CLR reclaims it.
 pub func releaseWsLock(l: in WsLock): Unit {
   ()
+}
+
+/// Whether each connection's writer is one task for the connection's life
+/// (parked on a semaphore between bursts) rather than a task per burst. Not
+/// here: a threadpool work item is cheaper than waking a parked pool thread, and
+/// waking 1000 of them one after another cost a broadcast to 1000 clients 7 ms
+/// more at the median (D1505).
+func persistentWriter(): Bool {
+  false
 }
 
 /// Run `work` on its own thread, fire-and-forget.
