@@ -10643,7 +10643,11 @@ func buildMethodCall(
   val genericIface: Option[SymbolId] = if ifaceArgs.count > 0 { ifaceSym } else { None }
   // A method of a non-generic interface is recorded from its declaration when the table has it, so `Self` stays the interface's.
   val declaredIface = match ifaceSym {
-    case Some(i) -> if ifaceArgs.count == 0 { noteGenericIfaceMethodSym(env, sym, i, callMemberName(fn), site) } else { false }
+    case Some(i) -> if ifaceArgs.count == 0 {
+      noteGenericIfaceMethodSym(env, sym, i, callMemberName(fn), site)
+    } else {
+      false
+    }
     case None -> false
   }
   match genericIface {

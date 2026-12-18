@@ -357,10 +357,7 @@ func argTy(a: in TArg): Ty {
 func selfArgTy(a: in TArg): Ty {
   match a {
     case TArgIn(v) -> match v.kind {
-      case XConvert(k, inner) -> match k {
-        case CvUpcast(_) -> inner.ty
-        case _ -> v.ty
-      }
+      case XConvert(k, inner) -> match k { case CvUpcast(_) -> inner.ty; case _ -> v.ty }
       case _ -> v.ty
     }
     case _ -> argTy(a)
