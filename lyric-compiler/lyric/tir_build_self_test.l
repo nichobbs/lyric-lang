@@ -1240,6 +1240,10 @@ func fakeHost(): FakeHost {
   both.add(fhSigOptional(true, fhParams2(fhPrim("String"), fhPrim("Int")), EMTType(elem = fhPrim("Long")), 1))
   both.add(fhSig(true, fhParams1(fhPrim("String")), EMTType(elem = fhPrim("Int"))))
   sigs.add(fhKey("System.Math", "Both", 1), both)
+  // `static string Banner { get; }`: a property whose host type is `System.String`.
+  val banner: List[ExternMemberSig] = newList()
+  banner.add(fhSig(true, newList(), EMTType(elem = fhHost("System.String"))))
+  sigs.add(fhKey("System.Math", "Banner", 0), banner)
   FakeHost(sigs = sigs)
 }
 
@@ -3563,7 +3567,10 @@ func wireOrderShape(w: in TWireDecl): String {
 test "a wire's build order puts a member after the members its initialiser reads, ties in declaration order (D1444)" {
   val recs = "record Node { n: Int }\n"
   // `a` reads `b`, declared after it; `c` reads nothing and keeps its place.
-  val fwd = censusOf("package App\n" + recs + "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton c: Node = Node(n = 1)\n  singleton b: Node = Node(n = 2)\n  expose a\n}\n")
+  val fwd = censusOf(
+    "package App\n" + recs +
+      "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton c: Node = Node(n = 1)\n  singleton b: Node = Node(n = 2)\n  expose a\n}\n"
+  )
   assertEqualInt(fwd.pkg.wires.count, 1, "one wire")
   assertTrue(wireOrderShape(fwd.pkg.wires[0]) == "c,b,a", wireOrderShape(fwd.pkg.wires[0]))
   // A read inside a lambda is not a dependency: `a` is built first and the lambda reads `b` when it runs.
@@ -3574,13 +3581,18 @@ test "a wire's build order puts a member after the members its initialiser reads
   assertEqualInt(lam.pkg.wires.count, 1, if lam.firstErrors.count > 0 { lam.firstErrors[0] } else { "one wire" })
   assertTrue(wireOrderShape(lam.pkg.wires[0]) == "a,b", wireOrderShape(lam.pkg.wires[0]))
   // Eager reads in a cycle leave both members stuck (the checker reports T0235 first).
-  val cyc = censusOf("package App\n" + recs + "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton b: Node = Node(n = a.n)\n  expose a\n}\n")
+  val cyc = censusOf(
+    "package App\n" + recs +
+      "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton b: Node = Node(n = a.n)\n  expose a\n}\n"
+  )
   assertEqualInt(cyc.pkg.wires.count, 1, "one wire")
   assertTrue(wireOrderShape(cyc.pkg.wires[0]) == "cycle:a;b;", wireOrderShape(cyc.pkg.wires[0]))
 }
 
 test "a wire may expose a @provided member, and the package still verifies (D1445)" {
-  val c = censusOf("package App\nrecord Cfg { n: Int }\nwire W {\n  @provided cfg: Cfg\n  singleton twice: Int = cfg.n + cfg.n\n  expose cfg\n  expose twice\n}\n")
+  val c = censusOf(
+    "package App\nrecord Cfg { n: Int }\nwire W {\n  @provided cfg: Cfg\n  singleton twice: Int = cfg.n + cfg.n\n  expose cfg\n  expose twice\n}\n"
+  )
   assertEqualInt(c.pkg.wires.count, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "one wire" })
   assertEqualInt(c.pkg.wires[0].exposes.count, 2, "both names are exposed")
   val ds = verifyPackage(c.pkg, newList())
@@ -3588,11 +3600,10 @@ test "a wire may expose a @provided member, and the package still verifies (D144
 }
 
 test "the accessor of an exposed @provided member and of an exposed bind builds as a wire intrinsic of the member's type (D1447)" {
-  val src =
-    "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Impl { n: Int }\n" +
-      "impl Port for Impl {\n  func n(self: in Impl): Int { self.n }\n}\n" +
-      "wire W {\n  @provided cfg: Cfg\n  singleton inst: Impl = Impl(n = cfg.n)\n  bind Port -> inst\n  expose cfg\n  expose Port\n}\n" +
-      "func run(): Int {\n  W.bootstrap(Cfg(n = 3))\n  val c = W.cfg()\n  val p = W.Port()\n  c.n + p.n()\n}\n"
+  val src = "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Impl { n: Int }\n" +
+    "impl Port for Impl {\n  func n(self: in Impl): Int { self.n }\n}\n" +
+    "wire W {\n  @provided cfg: Cfg\n  singleton inst: Impl = Impl(n = cfg.n)\n  bind Port -> inst\n  expose cfg\n  expose Port\n}\n" +
+    "func run(): Int {\n  W.bootstrap(Cfg(n = 3))\n  val c = W.cfg()\n  val p = W.Port()\n  c.n + p.n()\n}\n"
   val pb = buildFirstFn(src)
   assertEqualInt(pb.diagnostics, 0, "checks clean")
   assertTrue(pb.env.errors.count == 0, if pb.env.errors.count > 0 { pb.env.errors[0] } else { "no I0002" })
@@ -5580,4 +5591,21 @@ test "a range bound written as a named constant is folded into the range type, n
     }
     case None -> assertTrue(false, "the body builds")
   }
+}
+
+test "a chain of + over an unannotated extern String property stays a String (#9603)" {
+  val r = buildFirstFnHost(externHead() + "func f(): String {\n  val m = Math.Banner\n  m + \"-\" + \"x\"\n}\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> assertTrue(tyEq(b.ty, tyString()), "the block is a String")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a record is constructed through a type alias of it (#9602)" {
+  val r = buildFirstFn("package App\nrecord R { pub a: Int }\nalias A = R\nfunc f(): R {\n  A(a = 1)\n}\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  assertTrue(r.body.isSome(), "the body builds")
 }
