@@ -231,6 +231,14 @@ done
 LYRIC="$lyric_bin" bash scripts/ci/native-h2-client-interop.sh
 # docs/72 slice 7 (D803): the pure-Lyric gRPC client on native.
 "$lyric_bin" test --manifest lyric-grpc/lyric.toml --target native
+# #9361: the lyric-web suites that can run on native (the others need an aspect template from a
+# restored build, #3498, or a catchable panic, D-N-003). A native config block reads its environment at
+# program start, so the env override that webtls_config_tests.l sets with `Env.setVar` on the other
+# targets is exported here instead.
+LYRIC_CONFIG_WEB_WEBTLSCONFIGTESTS_ENVWEBTLS_CERTPATH=/from-env/server.pem \
+  "$lyric_bin" test --manifest lyric-web/lyric.toml --target native --no-default-features --features native \
+  --suite Web.CorsGuardTests --suite Web.RateLimitTests --suite Web.DispatchTests --suite Web.ServeTlsTests \
+  --suite Web.WebTlsConfigTests --suite Web.WebSocketTests --suite Web.ConcurrentDispatchTests
 # docs/73 S5 (D790): the shared HTTP server driver on native serves h2 over TLS (curl --http2, h2load, the scheduler checks).
 LYRIC="$lyric_bin" bash scripts/ci/h2-smoke.sh native
 # D207, D231, D272: the plugin runs with a native host or plugin (native and
