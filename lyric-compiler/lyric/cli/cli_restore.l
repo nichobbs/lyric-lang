@@ -1623,14 +1623,30 @@ func runRestoreWith(
   carriedKeys: in Map[String, String],
   restoreTarget: in String,
 ): Int {
+  val manifestOpt = match File.readText(mfPath) {
+    case Ok(text) -> match Mf.parseManifest(text, mfPath) {
+      case Ok(m) -> Some(value = m)
+      case Err(_) -> None
+    }
+    case Err(_) -> None
+  }
+  if restoreTarget != "" {
+    match manifestOpt {
+      case Some(m) -> match preRestoreTargetError(mfPath, m, restoreTarget) {
+        case Some(msg) -> {
+          printErr(msg)
+          return 1
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   val rc = restoreDependencies(mfPath, lockedMode, updates, carriedKeys, restoreTarget)
   if rc != 0 or restoreTarget == "" {
     return rc
   }
-  val manifest = match File.readText(mfPath) {
-    case Ok(text) -> match Mf.parseManifest(text, mfPath) { case Ok(m) -> m; case Err(_) -> return rc }
-    case Err(_) -> return rc
-  }
+  val manifest = match manifestOpt { case Some(m) -> m; case None -> return rc }
   match restoredTargetSupportError(mfPath, manifest, restoreTarget) {
     case Some(msg) -> {
       printErr(msg)

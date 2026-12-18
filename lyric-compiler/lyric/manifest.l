@@ -232,6 +232,64 @@ pub func nuspecTags(nuspec: in String): String {
   }
 }
 
+/// A `<dependency id="..." version="..."/>` of a `.nuspec`.
+pub record NuspecDependency {
+  id: String
+  version: String
+}
+
+/// The lowest version a NuGet range admits, which is the one NuGet restores:
+/// `1.2.3`, `[1.2.3]`, `[1.2.3, )` and `(1.0, 2.0)` give `1.2.3`, `1.2.3`,
+/// `1.2.3` and `1.0`.  "" when the range has no lower bound.
+pub func nugetRangeLowerBound(range: in String): String {
+  val trimmed = Str.trim(range)
+  val inner = if Str.startsWith(trimmed, "[") or Str.startsWith(trimmed, "(") {
+    Str.substring(trimmed, 1, trimmed.length - 1)
+  } else {
+    trimmed
+  }
+  val lower = match Str.indexOf(inner, ",") { case Some(comma) -> Str.substring(inner, 0, comma); case None -> inner }
+  Str.trim(Str.replace(Str.replace(lower, "]", ""), ")", ""))
+}
+
+/// The `<dependency>` elements of a `.nuspec` document, in document order.
+pub func nuspecDependencies(nuspec: in String): List[NuspecDependency] {
+  val deps: List[NuspecDependency] = newList()
+  val open = "<dependency "
+  var pos = 0
+  while pos < nuspec.length {
+    match Str.indexOfFrom(nuspec, open, pos) {
+      case None -> {
+        pos = nuspec.length
+      }
+      case Some(at) -> {
+        val close = match Str.indexOfFrom(nuspec, ">", at) { case Some(c) -> c; case None -> nuspec.length }
+        val element = Str.substring(nuspec, at, close - at)
+        val id = nuspecAttribute(element, "id")
+        if id != "" {
+          deps.add(NuspecDependency(id = id, version = nugetRangeLowerBound(nuspecAttribute(element, "version"))))
+        }
+        pos = close + 1
+      }
+    }
+  }
+  deps
+}
+
+func nuspecAttribute(element: in String, name: in String): String {
+  val needle = name + "=\""
+  match Str.indexOf(element, needle) {
+    case None -> ""
+    case Some(at) -> {
+      val start = at + needle.length
+      match Str.indexOfFrom(element, "\"", start) {
+        case None -> ""
+        case Some(stop) -> Str.substring(element, start, stop - start)
+      }
+    }
+  }
+}
+
 pub record PackageEntry {
   name: String
   /// Non-empty when the entry is a single file or a directory.
