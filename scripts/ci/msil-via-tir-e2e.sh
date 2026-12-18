@@ -185,7 +185,7 @@ check_fixture value_generic_arrays "5 of 5" '6\n11\n1\n42\nexit 0\n'
 check_fixture owner_instances "10 of 10" '41\n7\nhi\n2\nhi\nx\nexit 0\n'
 # A member of a generic record that renders its type parameter (`toString(self.value)`): `UInt` and `ULong` are the CLR's `int` and `long`, so
 # a reified `Box[UInt]` cannot tell the erased member's value was unsigned; `Tir.Mono` makes an instance at the closed argument, typed `UInt`,
-# and the erased member is not emitted when nothing erased calls it (docs/70 phase 4c, D1513, #10179).
+# and the erased member is not emitted when nothing erased calls it (docs/70 phase 4c, D1520, #10179).
 check_fixture layoutmember "8 of 8" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n[<3000000000>]\n4\na/9\nexit 0\n'
 # A method of an interface with type parameters of its own: the slot erases them to `object`, the call boxes a value-typed argument and narrows the result, and the
 # `impl` member is lowered with its parameters as `object` (docs/70 phase 4c part 24, D1426).

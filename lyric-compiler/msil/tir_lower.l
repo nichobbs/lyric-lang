@@ -14196,7 +14196,7 @@ func memberKeyOf(key: in String, isImpl: in Bool): Option[TirMethodName] {
 }
 
 /// A member of a generic type whose erased body `Tir.Mono` did not keep: it renders a type parameter, which only an instance at closed
-/// arguments can do on a class whose `UInt` and `Int` are one CLR type (D1513).
+/// arguments can do on a class whose `UInt` and `Int` are one CLR type (D1520).
 func isElidedMember(f: in TFnDecl): Bool {
   not isSome(f.body) and f.ownerParamCount > 0 and f.typeParams.count > 0 and f.externTarget.length == 0
 }
@@ -14244,7 +14244,7 @@ func tryMethodWith(
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
-  // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512, D1513): every call of it is an instance, so it is neither
+  // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512, D1520): every call of it is an instance, so it is neither
   // lowered nor a fallback.
   if isElidedMember(found[0]) {
     return None

@@ -183,7 +183,7 @@ record MCtx {
   var erasedArgInstances: Bool = false
   /// Under the functions-only policies (the JVM's and MSIL's), a call of a layout member of a generic type (`isLayoutMember`: its body
   /// renders a parameter-typed value) at closed owner arguments has an instance, a static function whose receiver is typed at those
-  /// arguments (D1512, D1513).  Off for native, which instantiates every generic.
+  /// arguments (D1512, D1520).  Off for native, which instantiates every generic.
   var memberInstances: Bool = false
   /// The scan of each function's body (`scanBody`) and whether its erased body needs a parameter's layout (`needsLayout`), by symbol id.
   bodyScans: Map[Int, BodyScan] = newMap()

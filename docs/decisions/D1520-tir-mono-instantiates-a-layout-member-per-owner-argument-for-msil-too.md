@@ -1,4 +1,4 @@
-# D1513: `Tir.Mono` instantiates a layout member per owner argument for MSIL too (docs/70 phase 4c, #10179)
+# D1520: `Tir.Mono` instantiates a layout member per owner argument for MSIL too (docs/70 phase 4c, #10179)
 
 **Status:** accepted; implemented. Extends D1512 (the JVM's layout-member instances) and D1320.
 
