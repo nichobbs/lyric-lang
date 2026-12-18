@@ -343,6 +343,9 @@ LyricString* lyric_panic_trap_join(int64_t handle) {
 #if !defined(__wasi__)
 #include <setjmp.h>
 
+/* Locks tracked per thread while a guarded call is active. More than this and a panic inside the
+ * call aborts instead of recovering (the table could no longer say what to release). Kept below
+ * ThreadSanitizer's own cap of 64 held locks per thread. */
 #define LYRIC_GUARD_HELD_MAX 32
 #define LYRIC_GUARD_MESSAGE_MAX 512
 /* A pointer no record can have: the guarded call's own entry is not a foreign
@@ -406,6 +409,8 @@ void lyric_guard_shadow_leave(void* saved) {
     tl_guard = (lyric_guard_rec*)saved;
 }
 
+/* No local needs `volatile`: after the longjmp this function reads only `rec` (never modified once
+ * `setjmp` returned 0) and thread-local state, and returns. */
 int32_t lyric_guarded_call(void* (*start)(void*), void* arg) {
     lyric_guard_rec rec;
     rec.prev = tl_guard;
@@ -440,6 +445,8 @@ static void lyric_guard_recover(const char* msg, const char* file, int32_t line)
     if (tl_held_overflow) {
         /* More locks than the table tracks: abandoning the frames could leave
          * one locked for good, so this panic is fatal. */
+        fprintf(stderr, "lyric: a panic inside a guarded call is not recoverable: more than %d locks were taken inside it\n",
+                LYRIC_GUARD_HELD_MAX);
         return;
     }
     snprintf(tl_guard_message, sizeof tl_guard_message, "%s (%s:%d)", msg ? msg : "", file ? file : "<unknown>", (int)line);

@@ -55,6 +55,7 @@ package Grpc.Server
 import Grpc.Types
 import Grpc.Wire
 import Std.Core
+import Std.Console
 import Std.Collections
 import Std.String as Str
 import Std.Time
@@ -1281,6 +1282,13 @@ pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
         val closeBy = Std.Time.nowEpochMillis() + connectionCloseWaitMs.toLong()
         while openConnections(server) > 0 and Std.Time.nowEpochMillis() < closeBy {
           sleepMillis(10)
+        }
+        val stuck = openConnections(server)
+        if stuck > 0 {
+          Std.Console.error(
+            "gRPC server stop: " + stuck.toString() + " connection(s) did not close within " + connectionCloseWaitMs.toString() +
+              " ms and are abandoned"
+          )
         }
         lock(server.guard)
         server.conns.clear()
