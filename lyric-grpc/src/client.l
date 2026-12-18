@@ -247,7 +247,8 @@ func lookupPool(channel: in GrpcChannel): Option[ChannelState] {
 
 // A pattern-bound `Option[ChannelState]` value loses its record type on the JVM
 // backend, so a field store through it fails at run time (a compiler bug, see
-// D802); the store happens on a parameter of the declared type instead.
+// D802 and #9399, since fixed); the store happens on a parameter of the
+// declared type instead. With the compiler fix this helper can be inlined.
 func detachConnections(pool: in ChannelState): List[H2ClientConnection] {
   val victims: List[H2ClientConnection] = newList()
   lock(pool.guard)
@@ -599,7 +600,9 @@ func finishRpc(rpc: in Rpc, st: in GrpcStatus): Unit {
 
 // A server that enforces the deadline it was told (grpc-timeout) resets the
 // stream with CANCEL a hair before or after the client's own poll notices it, so
-// a CANCEL at or past the deadline is the deadline, not a cancellation.
+// a CANCEL at or past the deadline is the deadline, not a cancellation. Only a
+// call that has a deadline, and so sent grpc-timeout, is relabelled, and only
+// within 100 ms of it (documented on `callUnary`, #9404).
 func failRpc(rpc: in Rpc, f: in H2CallFailure): Unit {
   val rs = rpc.rs
   rs.done = true
