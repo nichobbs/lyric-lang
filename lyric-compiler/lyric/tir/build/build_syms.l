@@ -181,9 +181,9 @@ func noteGenericIfaceMethodSym(
   ifaceId: in SymbolId,
   memberName: in String,
   site: in MethodCallSite,
-): Unit {
+): Bool {
   if env.syms.containsKey(sym.id) {
-    return
+    return true
   }
   val tbl = env.ctx.tbl
   var found: Option[MethodEntry] = None
@@ -192,8 +192,10 @@ func noteGenericIfaceMethodSym(
       found = Some(value = en)
     }
   }
-  val entry = match found { case Some(en) -> en; case None -> return }
-  val ctx = newTyConvCtx(tbl)
+  val entry = match found { case Some(en) -> en; case None -> return false }
+  // `Self` in a declared parameter is the interface's own (`TParam(iface, -1)`), not the receiver type of the first call that
+  // recorded the entry (a bound call's `T`), which a later instance of the caller does not reach (#9981).
+  val ctx = newTyConvCtx(tbl).copy(selfIface = Some(value = ifaceId))
   tyConvBind(ctx, entry.ownerName, ifaceId, entry.ownerGenerics)
   for o in entry.sig.genericOwners {
     tyConvBind(ctx, o, sym, entry.sig.generics)
@@ -212,7 +214,7 @@ func noteGenericIfaceMethodSym(
     )
     case Err(msg) -> {
       env.errors.add(msg)
-      return
+      return true
     }
   }
   for p in entry.sig.params {
@@ -220,7 +222,7 @@ func noteGenericIfaceMethodSym(
       case Ok(t) -> ps.add(TParamTy(mode = modeOfParam(p.mode), ty = t))
       case Err(msg) -> {
         env.errors.add(msg)
-        return
+        return true
       }
     }
   }
@@ -247,6 +249,7 @@ func noteGenericIfaceMethodSym(
     )
     case Err(msg) -> env.errors.add(msg)
   }
+  true
 }
 
 /// Record the member `sym` of the generic type `ownerId` that a call on a `Box[Int]` value resolves to, from the member's declaration:

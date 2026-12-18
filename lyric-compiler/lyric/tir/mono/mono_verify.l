@@ -52,16 +52,12 @@ func verifyInstances(c: in MCtx, inst: in TPackage, others: in List[PackageBuild
     // The erased instances of the JVM policy (D1360) are at a member's own type parameters on purpose, so `closed-type` does not
     // apply to them (`isOwnParamInstanceDiag`, D1389).
     val atOwnParams = (c.erasedArgInstances or c.ownParamInstances) and isOwnParamInstanceDiag(c.outNames, d)
-    // A bound call's callee signature still names the generic caller's own parameter, which the substitution of the instance does
-    // not reach (#9981): a call whose expected type is open is not judged until the pass rewrites it.
-    val openCallee = (d.rule == "call-arg-type" or d.rule == "call-result-type") and
-      Str.contains(d.message, "expected param(")
     val knownGap = isKnownVerifierGap(
       c.carriedInsts.containsKey(d.fnSym.id),
       c.lengthInsts.containsKey(d.fnSym.id),
       d.rule
     )
-    if not knownGap and not atOwnParams and not openCallee and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
+    if not knownGap and not atOwnParams and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
       reported.add(d.fnSym.id, true)
       val message = "cannot specialise '" + name + "': with its type arguments substituted the body does not type-check (" +
         d.rule +
