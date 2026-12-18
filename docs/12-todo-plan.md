@@ -188,7 +188,7 @@ left is verification and release work, tracked in `docs/36`:
   `lyric-stdlib/std/*.l` against `lyric-stdlib/STABILITY.md` was done on
   2026-11-09 (every module is listed; every `pub` item is `@stable` or
   `@experimental`).  Left open: the tier of `Std.Task`, `Std.HttpServer`,
-  `Std.TcpHost` and `Std.Jvm` (they live in `_kernel/` and carry no
+  `Std.TcpHost` (they live in `_kernel/` and carry no
   annotation), and the `public-api-diff` baseline cut, which is blocked on
   the command reading multi-package bundles (`docs/22` §5.3).
 - The "supported but not v1.0 SemVer-guaranteed" JVM note is in `docs/01`
@@ -233,7 +233,7 @@ artifacts must be built after it.
    baseline cut was blocked because `lyric public-api-diff` could not read
    multi-package bundles such as `Lyric.Stdlib.dll`; it now walks every
    per-package contract (`docs/22` §5.3, #8927).  The `Std.Task`,
-   `Std.HttpServer`, `Std.TcpHost` and `Std.Jvm` are `@experimental` at v1.0
+   `Std.HttpServer`, and `Std.TcpHost` are `@experimental` at v1.0
    (D557, #8928).  The baseline itself is still cut at the tag.
 7. docs/70 exit criteria (§13) met, or the unmet ones are listed as deferred
    with a decision-log entry.

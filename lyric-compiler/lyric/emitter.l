@@ -745,7 +745,7 @@ pub func findStdlibSourcesNativeForShape(shape: in String): List[LlvmBridge.Nati
 // basename for deterministic order, and append their contents to
 // `sources`.  When `skipJvmKernel` is true, files whose basename starts
 // with `jvm` are skipped — used for `_kernel/` to drop the JVM-only
-// `jvm.l` and `jvm_exception.l` files on MSIL builds.
+// `jvm_exception.l` file on MSIL builds.
 //
 // Within-batch sorting matters: `File.listFiles` returns whatever order
 // the host filesystem hands back (`Directory.GetFiles` is documented as

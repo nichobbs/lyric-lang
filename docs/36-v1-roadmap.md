@@ -90,7 +90,7 @@ exceptions; every `pub` item carries one of the two annotations.
 - `Std.Core.Proof` — entire module (structural-induction support deferred)
 - `Std.Http` retry / cancel / timeout helpers — specific overloads TBD
 - `Std.Time` DTO helpers — specific helpers TBD
-- `Std.Jvm.catch` — declared experimental; emitter not yet wired (Q-J012)
+- `Std.Jvm.catch` — removed (D1504, #10209)
 
 **Acceptance criteria:** `lyric public-api-diff` run against an empty prior
 baseline prints a clean "no breaking changes" for the `@stable` surface and
@@ -163,7 +163,7 @@ What to do in `lyric-compiler/jvm/lowering.l`:
 - Add tests to `bootstrap/tests/Lyric.Emitter.Tests/` exercising a Maven
   method with a declared checked exception (e.g. `java.io.IOException`).
 
-**Q-J012 — `Std.Jvm.catch[T]` emitter recognition**
+**Q-J012 — `Std.Jvm.catch[T]` emitter recognition** (withdrawn: `Std.Jvm.catch` was removed in D1504, #10209; the text below is historical)
 
 `Std.Jvm.catch[T]` is declared `@experimental` in `lyric-stdlib/std/jvm.l` but the
 JVM emitter does not yet recognise the call as an intrinsic.  The intrinsic

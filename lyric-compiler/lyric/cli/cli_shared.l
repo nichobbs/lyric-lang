@@ -1046,7 +1046,7 @@ pub func isDotnetStdlibSource(path: in String): Bool {
   if Emitter.isTargetOnlyKernelPath(path) {
     return false
   }
-  // Any `jvm*.l` file in the shared `_kernel/` dir (today `jvm.l` /
+  // Any `jvm*.l` file in the shared `_kernel/` dir (today
   // `jvm_exception.l`) is JVM-only — mirror the loader's `startsWith("jvm")`
   // prefix skip (`emitter.l`) so a future `jvm_*.l` kernel is excluded too.
   not Str.startsWith(Path.basename(path), "jvm")
