@@ -142,6 +142,13 @@ static void* guard_many_locks_body(void* arg) {
     lyric_panic_msg("many-boom", "guard_test.l", 13);
 }
 
+static void* guard_many_locks_ok_body(void* arg) {
+    guard_locks* g = (guard_locks*)arg;
+    for (int i = 0; i < LYRIC_GUARD_TEST_MANY; i++) lyric_mutex_lock(g->more[i]);
+    for (int i = 0; i < LYRIC_GUARD_TEST_MANY; i++) lyric_mutex_unlock(g->more[i]);
+    return NULL;
+}
+
 static void* guard_tramp_nested_body(void* arg) {
     int* state = (int*)arg;
     void* a = lyric_guard_shadow_enter(); /* the outer call's entry */
@@ -190,6 +197,23 @@ static void test_guarded_call(void) {
     lyric_free(g.held);
     lyric_mutex_destroy(g.kept);
     lyric_free(g.kept);
+
+    /* A call that took more locks than the table tracks and returned normally does not make
+     * later calls on the thread unrecoverable. */
+    {
+        guard_locks many;
+        memset(&many, 0, sizeof many);
+        for (int i = 0; i < LYRIC_GUARD_TEST_MANY; i++) {
+            many.more[i] = lyric_alloc((uint64_t)lyric_mutex_size());
+            lyric_mutex_init(many.more[i]);
+        }
+        CHECK(lyric_guarded_call(guard_many_locks_ok_body, &many) == 0);
+        CHECK(lyric_guarded_call(guard_panic_body, &hits) == 1);
+        for (int i = 0; i < LYRIC_GUARD_TEST_MANY; i++) {
+            lyric_mutex_destroy(many.more[i]);
+            lyric_free(many.more[i]);
+        }
+    }
 
     /* A panic that a callback frame hides still recovers once the callback returned. */
     state = 0;

@@ -416,6 +416,12 @@ int32_t lyric_guarded_call(void* (*start)(void*), void* arg) {
         start(arg);
         tl_guard_entering = 0;
         tl_guard = rec.prev;
+        if (!rec.prev) {
+            /* The outermost call is over: nothing tracks locks now, and a table that
+             * overflowed inside it must not make later calls on this thread unrecoverable. */
+            tl_held_n = 0;
+            tl_held_overflow = 0;
+        }
         return 0;
     }
     return 1;
@@ -437,6 +443,7 @@ static void lyric_guard_recover(const char* msg, const char* file, int32_t line)
         return;
     }
     snprintf(tl_guard_message, sizeof tl_guard_message, "%s (%s:%d)", msg ? msg : "", file ? file : "<unknown>", (int)line);
+    tl_guard_entering = 0; /* a start that panicked before its trampoline entered leaves no stale handshake */
     tl_guard = NULL; /* a failure while releasing must abort, not recover */
     while (tl_held_n > rec->held_mark) {
         lyric_guard_held h = tl_held[--tl_held_n];
