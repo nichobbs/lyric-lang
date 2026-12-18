@@ -41915,7 +41915,13 @@ func tirOwnsMemberMsil(cctx: in CodegenCtx, pkgName: in String, item: in Item, n
 
 /// Whether the typed IR holds the member `name` (an `entry` or a `func`, merged `impl` members included) of the protected type `owner` with `arity`
 /// parameters besides the receiver (D1516).
-func tirOwnsProtectedMemberMsil(cctx: in CodegenCtx, pkgName: in String, owner: in String, name: in String, arity: in Int): Bool {
+func tirOwnsProtectedMemberMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  owner: in String,
+  name: in String,
+  arity: in Int,
+): Bool {
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> false
     case Some(unit) -> match TirLower.tirFindProtectedMemberIn(unit, pkgName, owner, name, arity) {
@@ -41928,7 +41934,12 @@ func tirOwnsProtectedMemberMsil(cctx: in CodegenCtx, pkgName: in String, owner: 
 /// Whether the typed IR holds the member `name` of the type `owner` (its simple name) with `arity` parameters besides the receiver: an `impl` member
 /// when `isImpl`, else a method the type or interface declares in its body (D1516).
 func tirOwnsMethodMsil(
-  cctx: in CodegenCtx, pkgName: in String, owner: in String, isImpl: in Bool, name: in String, arity: in Int
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  owner: in String,
+  isImpl: in Bool,
+  name: in String,
+  arity: in Int,
 ): Bool {
   match mapGet(cctx.tirUnits, pkgName) {
     case None -> false
@@ -42909,7 +42920,9 @@ pub func lowerImplMethodMsil(
 
 /// The return type in the signature of the `impl` member (or interface default) `decl` of a type with type parameters `generics`: resolved
 /// ctx-aware, matching the interface slot and the restored-consumer MemberRef (`lowerImplMethodMsil`, `lowerImplMethodHeaderMsil`).
-func implMethodRetMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]): MsilType {
+func implMethodRetMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]
+): MsilType {
   match decl.ret {
     case Some(te) -> memberSigTypeMsil(cctx, te, pkgName, generics, genericNamesOf(decl.generics))
     case None -> MVoid
@@ -42918,7 +42931,11 @@ func implMethodRetMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in S
 
 /// The parameter types in the signature of an `impl` member, over its parameters without the receiver (`implRealParams`).
 func implMethodParamTypesMsil(
-  cctx: in CodegenCtx, decl: in FunctionDecl, implRealParams: in List[Param], pkgName: in String, generics: in List[String]
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  implRealParams: in List[Param],
+  pkgName: in String,
+  generics: in List[String],
 ): List[MsilType] {
   val paramTypes: List[MsilType] = newList()
   var pi2 = 0
@@ -43122,7 +43139,10 @@ pub func lowerRecordMethodMsil(
 /// (D1516).  It is the signature `lowerRecordMethodMsil` builds, so a body lowered from the typed IR (`tirTryRecordMethodMsil`) is attached to the
 /// header the AST lowering would have made.
 func lowerRecordMethodHeaderMsil(
-  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  generics: in List[String],
 ): MFunc {
   val methodGenerics = genericNamesOf(decl.generics)
   val retTy = match decl.ret {
@@ -46148,7 +46168,9 @@ func lowerProtectedEntryAstMsil(
 }
 
 /// The header of the entry `ed` of a protected type and nothing else (D1516): the signature `lowerProtectedEntryAstMsil` builds.
-func protectedEntryHeaderMsil(ed: in EntryDecl, edParams: in List[Param], pTypes: in List[MsilType], retTy: in MsilType): MFunc {
+func protectedEntryHeaderMsil(
+  ed: in EntryDecl, edParams: in List[Param], pTypes: in List[MsilType], retTy: in MsilType
+): MFunc {
   val insns: List[MInsn] = newList()
   MFunc(
     flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
@@ -53860,7 +53882,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   // per later package, emitting duplicate InterfaceImpl metadata rows (one
   // extra per subsequent package; 4-package lyric-mq carried each impl 4×).
   val implEntriesStart = cctx.implEntries.count
-  val lambdaBases = computeLambdaBasesMsil(weavedFile, tirOwnedItemMsil(cctx, pkgName), tirOwnedMemberMsil(cctx, pkgName))
+  val lambdaBases = computeLambdaBasesMsil(
+    weavedFile,
+    tirOwnedItemMsil(cctx, pkgName),
+    tirOwnedMemberMsil(cctx, pkgName)
+  )
   collectImplEntriesMsil(cctx, weavedFile, pkgName, lambdaBases)
 
   // ── D105 Phase 2: external-interface impl conformance validation ──────────
