@@ -328,4 +328,33 @@ else
   echo "native type-error gate (restored interface clause asserted by the impl): OK"
 fi
 
+# An impl in another package of the same project asserts the clauses its interface carries, with and without `self` (#9043, #8983).
+cases=("run(Doubler(n = 1), 2)|ok:4" "run(Doubler(n = 1), 0)|panic:requires by > 0" "run(Faulty(n = 1), 3)|panic:ensures result >= 0" "runSink(Plain(n = 1), 2)|ok:6" "runSink(Plain(n = 1), 0)|panic:requires v > 0")
+for c in "${cases[@]}"; do
+  expr="${c%%|*}"
+  want="${c##*|}"
+  rm -rf "$work/p"
+  cp -r scripts/ci/tir-impl-inherits-project "$work/p"
+  sed -i "s|CASE|$expr|" "$work/p/app/app.l"
+  set +e
+  "$lyric_bin" build --manifest "$work/p/lyric.toml" --target native -o "$work/p/out" >"$work/p.log" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    "$work/p/out" >"$work/p.out" 2>"$work/p.err"
+    rc=$?
+  fi
+  set -e
+  case "$want" in
+    ok:*) ok=0; [ "$rc" = "${want#ok:}" ] || ok=1 ;;
+    panic:*) ok=0; if [ "$rc" = 0 ] || ! grep -qF -- "${want#panic:}" "$work/p.err" "$work/p.out" 2>/dev/null; then ok=1; fi ;;
+  esac
+  if [ "$ok" -ne 0 ]; then
+    echo "::error::inherited clauses on native: $expr gave exit $rc, want $want:" >&2
+    cat "$work/p.log" "$work/p.err" >&2 2>/dev/null
+    fail=1
+  else
+    echo "native type-error gate (inherited clauses, $expr -> $want): OK"
+  fi
+done
+
 exit "$fail"
