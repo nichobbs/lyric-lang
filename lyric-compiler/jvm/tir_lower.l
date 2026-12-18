@@ -766,6 +766,26 @@ func hasPathSeparatorOutsideBrackets(s: in String): Bool {
   false
 }
 
+/// Whether `head` (the key from after the package to the first `(`) names an instance of a member of a type, `Owner::name[Args]`: it has
+/// arguments and its base holds exactly one `::`, which is not that of an `impl` member.
+func isMemberInstanceHead(head: in String, base: in String): Bool {
+  if not Str.contains(head, "[") or Str.contains(base, "$") {
+    return false
+  }
+  match Str.indexOf(base, "::") {
+    case Some(ix) -> not Str.contains(Str.substring(base, ix + 2), "::") and ix > 0 and ix + 2 < base.length
+    case None -> false
+  }
+}
+
+/// `head` without its owner and the `::` after it, whose arguments are then checked as any function's are.
+func memberPartOfHead(base: in String, head: in String): String {
+  match Str.indexOf(base, "::") {
+    case Some(ix) -> Str.substring(head, ix + 2)
+    case None -> head
+  }
+}
+
 /// Reads a top-level function's DefPath key, `Pkg::name(P1,P2)`; `None` for the key of a type, a method declared in a
 /// type's body (an instance method of its class, lowered by a different path of the AST lowering), an `impl` member or
 /// anything else.
@@ -779,7 +799,11 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
         case Some(open) -> {
           val head = Str.substring(rest, 0, open)
           val base = match Str.indexOf(head, "[") { case Some(b) -> Str.substring(head, 0, b); case None -> head }
-          if Str.contains(base, "::") or not Str.endsWith(rest, ")") or hasPathSeparatorOutsideBrackets(head) {
+          // The instance of a member of a generic type at closed owner arguments (`Box::label[char]`, D1512) is a function like any
+          // instance: its owner's name is part of the head.
+          val ownerInstance = isMemberInstanceHead(head, base)
+          val checked = if ownerInstance { memberPartOfHead(base, head) } else { head }
+          if (Str.contains(base, "::") and not ownerInstance) or not Str.endsWith(rest, ")") or hasPathSeparatorOutsideBrackets(checked) {
             return None
           }
           val params = Str.substring(rest, open + 1, rest.length - open - 2)
@@ -9450,7 +9474,10 @@ func checkRangeOfStore(c: in LCtx, placeTy: in Ty): Unit {
       emitStore(c, slot, jt)
       val subject = match mapGet(c.assignSubject, 0) {
         case Some(s) -> s
-        case None -> match mapGet(c.assignSpan, 0) { case Some(sp) -> rangeSubjectOf(c, sp); case None -> "value" }
+        case None -> match mapGet(c.assignSpan, 0) {
+          case Some(sp) -> rangeSubjectOf(c, sp)
+          case None -> "value"
+        }
       }
       val message = "RangeViolated: " + subject + " must be in " + rangeTextOf(c, placeTy)
       if isFloatingPrim(u) {
@@ -13338,6 +13365,31 @@ func valueParamPosition(unit: in TirUnitInput, env: in TirLowerEnv, owner: in St
   0
 }
 
+/// A member of a generic type whose erased body `Tir.Mono` did not keep (D1512): every call of it is an instance, a static function of the
+/// calling unit's class, so the record class has no method of that name.
+func isElidedMember(f: in TFnDecl): Bool {
+  not isSome(f.body) and f.ownerParamCount > 0 and f.typeParams.count > 0 and f.externTarget.length == 0
+}
+
+/// Whether the member `owner.declName` of this unit's package is one `Tir.Mono` left without an erased body (`isElidedMember`): the code
+/// generator then emits no method for it and does not count it as a member the typed IR failed to lower.
+pub func tirMemberElided(unit: in TirUnitInput, env: in TirLowerEnv, owner: in String, declName: in String): Bool {
+  for f in unit.pkg.funcs {
+    if isElidedMember(f) {
+      match mapGet(unit.names, f.sym.id) {
+        case Some(key) -> match tirMethodKey(key) {
+          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and not n.isImpl {
+            return true
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  false
+}
+
 func tryMethodWith(
   unit: in TirUnitInput,
   env: in TirLowerEnv,
@@ -13379,6 +13431,10 @@ func tryMethodWith(
   val chosen = if found.count > 1 and typeParamFns.count == 1 { typeParamFns } else { found }
   if chosen.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
+  }
+  // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512): its instances are the member, so the class has no method.
+  if isElidedMember(chosen[0]) {
+    return None
   }
   // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package
   // interface of another package) and marks a member whose clauses it could not read.
