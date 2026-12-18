@@ -20,6 +20,8 @@ if [ ! -x "$lyric_bin" ]; then
   echo "::error::AOT binary not found at $lyric_bin; cannot run git-dep e2e" >&2
   exit 1
 fi
+# The script runs the binary from temporary directories, so it needs an absolute path.
+lyric_bin="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
 targets=("$@")
 if [ ${#targets[@]} -eq 0 ]; then
   targets=(dotnet jvm)
