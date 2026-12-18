@@ -177,6 +177,7 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/stdlib-parse-error-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/program-args-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/facade-pattern-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/git-dep-e2e.sh native
 # D163: a debug build panics on integer overflow, a release build wraps.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/overflow-profile-e2e.sh native
 # The release contract policy on native (#9763, D1191): Tir.Contracts drops `ensures:` and non-public `requires:`.
