@@ -4910,11 +4910,96 @@ func bufferElemJvm(c: in LCtx, t: in Ty): Option[JvmType] {
   }
 }
 
-/// The storage of the handle on the stack.
-func emitBufferStorage(c: in LCtx): Unit {
+/// The primitive array a buffer of type `t` keeps its elements in, as an `array[N, T]` of the same element does (D1523): `int[]` for `Int` and
+/// `UInt`, `long[]` for `Long` and `ULong`, `double[]`, `float[]`, `boolean[]`, `char[]` and `byte[]`.  `None` for any other element, which an
+/// `ArrayList` of boxed elements holds.
+func bufferPrimElem(t: in Ty): Option[JvmType] {
+  match bufferElemOf(t) {
+    case Some(el) -> match el {
+      case TPrim(k) -> match k {
+        case TPUnit -> None
+        case TPString -> None
+        case _ -> jvmTypeOfTy(el)
+      }
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
+/// Whether a buffer of type `t` has a bare type parameter as its element: its storage is an `Object` that is a primitive array or an
+/// `ArrayList` at run time, read by the `__lyricBuf*` helpers (D1523).
+func bufferErased(t: in Ty): Bool {
+  match bufferElemOf(t) {
+    case Some(el) -> isParamTy(el)
+    case None -> false
+  }
+}
+
+/// The JVM type of the storage of a buffer of type `t`.
+func bufferStoreTy(t: in Ty): JvmType {
+  match bufferPrimElem(t) {
+    case Some(el) -> JArray(elem = el)
+    case None -> if bufferErased(t) { objectJvm() } else { listJvm() }
+  }
+}
+
+/// The first slot of the handle on the stack, as the `Object` it is stored as.
+func emitBufferStorageRaw(c: in LCtx): Unit {
   emit(c, LIconst(v = 0))
   listCall(c, "get", [JInt], objectJvm())
-  emit(c, LCheckcast(className = "java/util/ArrayList"))
+}
+
+/// The storage of the handle on the stack, a buffer of type `t`: the primitive array, the `ArrayList`, or (erased) the `Object`.
+func emitBufferStorage(c: in LCtx, t: in Ty): Unit {
+  match bufferPrimElem(t) {
+    // The handle may hold an `ArrayList` when an erased member built it (it cannot know the element type): the helper converts it once.
+    case Some(el) -> {
+      val name = "__lyricBufPrim_" + typeDescriptor(el)
+      markHelper(c, name)
+      markHelper(c, "__lyricListToArr_" + typeDescriptor(el))
+      emit(
+        c,
+        LInvokestatic(
+          owner = dottedToPath(c.env.pkg),
+          name = name,
+          params = [JRef(className = "java/util/ArrayList")],
+          ret = JArray(elem = el)
+        )
+      )
+    }
+    case None -> {
+      emitBufferStorageRaw(c)
+      if not bufferErased(t) {
+        emit(c, LCheckcast(className = "java/util/ArrayList"))
+      }
+    }
+  }
+}
+
+/// The package helper `name` of the dynamic buffer storage (`__lyricBufLen`, `__lyricBufGet`, `__lyricBufSet`, `__lyricBufCopy`,
+/// `__lyricBufToObjs`), called with the arguments already on the stack.
+func emitBufHelper(c: in LCtx, name: in String, params: in List[JvmType], ret: in JvmType): Unit {
+  markHelper(c, name)
+  emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = name, params = params, ret = ret))
+}
+
+/// The length of the storage held in `store`, for a buffer of type `t`.
+func emitBufferLen(c: in LCtx, store: in Int, t: in Ty): Unit {
+  emitLoad(c, store, bufferStoreTy(t))
+  emitBufferLenOnStack(c, t)
+}
+
+/// The length of the storage on the stack, for a buffer of type `t`.
+func emitBufferLenOnStack(c: in LCtx, t: in Ty): Unit {
+  match bufferPrimElem(t) {
+    case Some(_) -> emit(c, LArraylength)
+    case None -> if bufferErased(t) {
+      emitBufHelper(c, "__lyricBufLen", [objectJvm()], JInt)
+    } else {
+      listCall(c, "size", newList(), JInt)
+    }
+  }
 }
 
 /// `copy[buffer[T]](h)` of the handle on the stack: a fresh handle over the same storage, both handles marked.
@@ -4934,7 +5019,7 @@ func emitBufferShare(c: in LCtx, t: in Ty): Unit {
   emit(c, LIfIcmpne(label = marked))
   emitLoad(c, src, listJvm())
   emitLoad(c, src, listJvm())
-  emitBufferStorage(c)
+  emitBufferStorageRaw(c)
   listCall(c, "add", [objectJvm()], JBoolean)
   emit(c, LPop)
   emit(c, LLabel(name = marked))
@@ -4948,7 +5033,7 @@ func emitBufferShare(c: in LCtx, t: in Ty): Unit {
   while k < 2 {
     emitLoad(c, dst, listJvm())
     emitLoad(c, src, listJvm())
-    emitBufferStorage(c)
+    emitBufferStorageRaw(c)
     listCall(c, "add", [objectJvm()], JBoolean)
     emit(c, LPop)
     k = k + 1
@@ -4968,33 +5053,50 @@ func emitBufferUnique(c: in LCtx, handle: in Int, t: in Ty): Unit {
     case Some(TArray(len, el)) -> Some(value = TArray(len = len, element = el))
     case _ -> None
   }
-  match rowTy {
-    case Some(row) -> {
+  match (rowTy, bufferPrimElem(t)) {
+    // A primitive storage is copied by one `Arrays.copyOf` (D1523).
+    case (_, Some(pel)) -> {
+      val parr = JArray(elem = pel)
+      emitLoad(c, handle, listJvm())
+      emit(c, LIconst(v = 0))
+      emitLoad(c, handle, listJvm())
+      emitBufferStorage(c, t)
+      emit(c, LDup)
+      emit(c, LArraylength)
+      emit(c, LInvokestatic(owner = "java/util/Arrays", name = "copyOf", params = [parr, JInt], ret = parr))
+    }
+    case (Some(row), None) -> {
       val fresh = allocTemp(c, listJvm())
       emitLoad(c, handle, listJvm())
-      emitBufferStorage(c)
+      emitBufferStorage(c, t)
       emitListCopyEach(c, row)
       emitStore(c, fresh, listJvm())
       emitLoad(c, handle, listJvm())
       emit(c, LIconst(v = 0))
       emitLoad(c, fresh, listJvm())
     }
-    case None -> {
+    case (None, None) -> {
       emitLoad(c, handle, listJvm())
       emit(c, LIconst(v = 0))
-      emit(c, LNew(className = "java/util/ArrayList"))
-      emit(c, LDup)
-      emitLoad(c, handle, listJvm())
-      emitBufferStorage(c)
-      emit(
-        c,
-        LInvokespecial(
-          owner = "java/util/ArrayList",
-          name = "<init>",
-          params = [JRef(className = "java/util/Collection")],
-          ret = JVoid
+      if bufferErased(t) {
+        emitLoad(c, handle, listJvm())
+        emitBufferStorage(c, t)
+        emitBufHelper(c, "__lyricBufCopy", [objectJvm()], objectJvm())
+      } else {
+        emit(c, LNew(className = "java/util/ArrayList"))
+        emit(c, LDup)
+        emitLoad(c, handle, listJvm())
+        emitBufferStorage(c, t)
+        emit(
+          c,
+          LInvokespecial(
+            owner = "java/util/ArrayList",
+            name = "<init>",
+            params = [JRef(className = "java/util/Collection")],
+            ret = JVoid
+          )
         )
-      )
+      }
     }
   }
   listCall(c, "set", [JInt, objectJvm()], objectJvm())
@@ -5008,14 +5110,13 @@ func emitBufferUnique(c: in LCtx, handle: in Int, t: in Ty): Unit {
 
 /// A check of the `Int` in `idx` against the length of the storage in `store` that panics as the AST lowering's checked index does:
 /// `index <i> out of range for buffer of length <n>`.
-func emitBufferIndexCheck(c: in LCtx, store: in Int, idx: in Int): Unit {
+func emitBufferIndexCheck(c: in LCtx, store: in Int, idx: in Int, t: in Ty): Unit {
   val bad = freshLabel(c)
   val ok = freshLabel(c)
   emitLoad(c, idx, JInt)
   emit(c, LIflt(label = bad))
   emitLoad(c, idx, JInt)
-  emitLoad(c, store, listJvm())
-  listCall(c, "size", newList(), JInt)
+  emitBufferLen(c, store, t)
   emit(c, LIfIcmplt(label = ok))
   emit(c, LLabel(name = bad))
   emit(c, LPushString(s = "index "))
@@ -5024,8 +5125,7 @@ func emitBufferIndexCheck(c: in LCtx, store: in Int, idx: in Int): Unit {
   concatStrings(c)
   emit(c, LPushString(s = " out of range for buffer of length "))
   concatStrings(c)
-  emitLoad(c, store, listJvm())
-  listCall(c, "size", newList(), JInt)
+  emitBufferLen(c, store, t)
   emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [JInt], ret = stringJvm()))
   concatStrings(c)
   val msg = allocTemp(c, stringJvm())
@@ -5051,18 +5151,33 @@ func lowerBufferIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr): U
     fail(c, "a buffer index of type " + showTy(c.env, idx.ty))
     return
   }
-  val store = allocTemp(c, listJvm())
+  val storeTy = bufferStoreTy(recv.ty)
+  val store = allocTemp(c, storeTy)
   val i = allocTemp(c, JInt)
   lowerExpr(c, recv)
-  emitBufferStorage(c)
-  emitStore(c, store, listJvm())
+  emitBufferStorage(c, recv.ty)
+  emitStore(c, store, storeTy)
   lowerExpr(c, idx)
   emitStore(c, i, JInt)
-  emitBufferIndexCheck(c, store, i)
-  emitLoad(c, store, listJvm())
+  emitBufferIndexCheck(c, store, i, recv.ty)
+  emitLoad(c, store, storeTy)
   emitLoad(c, i, JInt)
-  listCall(c, "get", [JInt], objectJvm())
-  emitUnerase(c, el)
+  match bufferPrimElem(recv.ty) {
+    // A primitive storage is read as an `array[N, T]` is (D1523).
+    case Some(pel) -> {
+      emit(c, arrayLoadInsn(pel))
+      match pel {
+        case JByte -> maskUnsignedByte(c)
+        case _ -> ()
+      }
+    }
+    case None -> if bufferErased(recv.ty) {
+      emitBufHelper(c, "__lyricErasedIndexGet", [objectJvm(), JInt], objectJvm())
+    } else {
+      listCall(c, "get", [JInt], objectJvm())
+      emitUnerase(c, el)
+    }
+  }
 }
 
 /// `b[i] = v` and `b[i] op= v`: the handle, the index and the operand are evaluated first, then the handle takes a private storage if
@@ -5089,8 +5204,9 @@ func lowerBufferWrite(
     return
   }
   requireSameTy(c, value.ty, place.ty, "a buffer element assignment")
+  val storeTy = bufferStoreTy(recv.ty)
   val handle = allocTemp(c, listJvm())
-  val store = allocTemp(c, listJvm())
+  val store = allocTemp(c, storeTy)
   val i = allocTemp(c, JInt)
   lowerExpr(c, recv)
   emitStore(c, handle, listJvm())
@@ -5100,27 +5216,59 @@ func lowerBufferWrite(
   val operand = spillValue(c, match value.kind { case XConvert(CvErase, inner) -> inner; case _ -> value })
   emitBufferUnique(c, handle, recv.ty)
   emitLoad(c, handle, listJvm())
-  emitBufferStorage(c)
-  emitStore(c, store, listJvm())
-  emitBufferIndexCheck(c, store, i)
-  emitLoad(c, store, listJvm())
+  emitBufferStorage(c, recv.ty)
+  emitStore(c, store, storeTy)
+  emitBufferIndexCheck(c, store, i, recv.ty)
+  emitLoad(c, store, storeTy)
   emitLoad(c, i, JInt)
-  match op {
-    case AkSet -> lowerBoxed(c, operand)
-    case _ -> {
-      emitLoad(c, store, listJvm())
-      emitLoad(c, i, JInt)
-      listCall(c, "get", [JInt], objectJvm())
-      emitUnerase(c, el)
-      lowerCompoundOp(c, place.ty, op, operand)
-      match boxOf(el) {
-        case Some(b) -> emit(c, b)
-        case None -> ()
+  match bufferPrimElem(recv.ty) {
+    // A primitive storage is written as an `array[N, T]` is: no boxing (D1523).
+    case Some(pel) -> {
+      match op {
+        case AkSet -> lowerExpr(c, operand)
+        case _ -> {
+          emitLoad(c, store, storeTy)
+          emitLoad(c, i, JInt)
+          emit(c, arrayLoadInsn(pel))
+          match pel {
+            case JByte -> maskUnsignedByte(c)
+            case _ -> ()
+          }
+          lowerCompoundOp(c, place.ty, op, operand)
+        }
+      }
+      emit(c, arrayStoreInsn(pel))
+    }
+    case None -> {
+      if bufferErased(recv.ty) {
+        match op {
+          case AkSet -> lowerBoxed(c, operand)
+          case _ -> {
+            fail(c, "a compound assignment to an element of a buffer over a type parameter")
+            return
+          }
+        }
+        emitBufHelper(c, "__lyricErasedIndexSet", [objectJvm(), JInt, objectJvm()], JVoid)
+      } else {
+        match op {
+          case AkSet -> lowerBoxed(c, operand)
+          case _ -> {
+            emitLoad(c, store, storeTy)
+            emitLoad(c, i, JInt)
+            listCall(c, "get", [JInt], objectJvm())
+            emitUnerase(c, el)
+            lowerCompoundOp(c, place.ty, op, operand)
+            match boxOf(el) {
+              case Some(b) -> emit(c, b)
+              case None -> ()
+            }
+          }
+        }
+        listCall(c, "set", [JInt, objectJvm()], objectJvm())
+        emit(c, LPop)
       }
     }
   }
-  listCall(c, "set", [JInt, objectJvm()], objectJvm())
-  emit(c, LPop)
 }
 
 func isRefJvm(t: in JvmType): Bool {
@@ -5153,7 +5301,8 @@ func lowerForBuffer(
   }
   val declSlot = loopDeclSlot(c, pat, jt)
   val handle = allocTemp(c, listJvm())
-  val store = allocTemp(c, listJvm())
+  val storeTy = bufferStoreTy(iter.ty)
+  val store = allocTemp(c, storeTy)
   val idx = allocTemp(c, JInt)
   lowerExpr(c, iter)
   emitStore(c, handle, listJvm())
@@ -5164,13 +5313,13 @@ func lowerForBuffer(
   emit(c, LIfIcmpne(label = marked))
   emitLoad(c, handle, listJvm())
   emitLoad(c, handle, listJvm())
-  emitBufferStorage(c)
+  emitBufferStorageRaw(c)
   listCall(c, "add", [objectJvm()], JBoolean)
   emit(c, LPop)
   emit(c, LLabel(name = marked))
   emitLoad(c, handle, listJvm())
-  emitBufferStorage(c)
-  emitStore(c, store, listJvm())
+  emitBufferStorage(c, iter.ty)
+  emitStore(c, store, storeTy)
   emit(c, LIconst(v = 0))
   emitStore(c, idx, JInt)
   val head = freshLabel(c)
@@ -5179,13 +5328,25 @@ func lowerForBuffer(
   c.loops.add(LoopLabels(label = label, breakLabel = done, continueLabel = step, finDepth = c.fins.count))
   emit(c, LLabel(name = head))
   emitLoad(c, idx, JInt)
-  emitLoad(c, store, listJvm())
-  listCall(c, "size", newList(), JInt)
+  emitBufferLen(c, store, iter.ty)
   emit(c, LIfIcmpge(label = done))
-  emitLoad(c, store, listJvm())
+  emitLoad(c, store, storeTy)
   emitLoad(c, idx, JInt)
-  listCall(c, "get", [JInt], objectJvm())
-  emitUnerase(c, jt)
+  match bufferPrimElem(iter.ty) {
+    case Some(pel) -> {
+      emit(c, arrayLoadInsn(pel))
+      match pel {
+        case JByte -> maskUnsignedByte(c)
+        case _ -> ()
+      }
+    }
+    case None -> if bufferErased(iter.ty) {
+      emitBufHelper(c, "__lyricErasedIndexGet", [objectJvm(), JInt], objectJvm())
+    } else {
+      listCall(c, "get", [JInt], objectJvm())
+      emitUnerase(c, jt)
+    }
+  }
   emitStore(c, declSlot, jt)
   loopBindPattern(c, pat, declSlot, jt)
   lowerExpr(c, body)
@@ -5785,34 +5946,52 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   // `buffer[T]` (D1246): the handle's storage is the list `Std.Buffer` moves to and from.
   if name == "buffer.length" and vals.count == 1 {
     lowerExpr(c, vals[0])
-    emitBufferStorage(c)
-    listCall(c, "size", newList(), JInt)
+    emitBufferStorage(c, vals[0].ty)
+    emitBufferLenOnStack(c, vals[0].ty)
     return
   }
   if name == "buffer.toSlice" and vals.count == 1 {
     lowerExpr(c, vals[0])
-    emitBufferStorage(c)
-    listCall(c, "toArray", newList(), objectArrayJvm())
-    emitBoxedSliceAs(c, resTy)
+    emitBufferStorage(c, vals[0].ty)
+    match bufferPrimElem(vals[0].ty) {
+      // One copy: a `slice[Byte]` is a `byte[]` (D1521); any other primitive is boxed into the `Object[]` a slice is.
+      case Some(pel) -> match pel { case JByte -> emitCopyBytes(c); case _ -> emitBoxHostArrayObjs(c, pel) }
+      case None -> if bufferErased(vals[0].ty) {
+        emitBufHelper(c, "__lyricBufToObjs", [objectJvm()], objectArrayJvm())
+      } else {
+        listCall(c, "toArray", newList(), objectArrayJvm())
+        emitBoxedSliceAs(c, resTy)
+      }
+    }
     return
   }
   if Str.endsWith(name, "__lyric_buffer_as_list") and vals.count == 1 and isBufferTy(vals[0].ty) {
     lowerExpr(c, vals[0])
-    emitBufferStorage(c)
+    emitBufferStorage(c, vals[0].ty)
+    match bufferPrimElem(vals[0].ty) {
+      case Some(pel) -> emitPrimArrayToList(c, pel)
+      case None -> ()
+    }
     return
   }
   if Str.endsWith(name, "__lyric_buffer_from_list") and vals.count == 1 {
-    val items = allocTemp(c, listJvm())
+    val primEl = bufferPrimElem(resTy)
+    val storeTy = match primEl { case Some(pel) -> JArray(elem = pel); case None -> listJvm() }
+    val items = allocTemp(c, storeTy)
     val handle = allocTemp(c, listJvm())
     lowerExpr(c, vals[0])
-    emitStore(c, items, listJvm())
+    match primEl {
+      case Some(pel) -> emitListToPrimArray(c, pel)
+      case None -> ()
+    }
+    emitStore(c, items, storeTy)
     emit(c, LNew(className = "java/util/ArrayList"))
     emit(c, LDup)
     emit(c, LIconst(v = 1))
     emit(c, LInvokespecial(owner = "java/util/ArrayList", name = "<init>", params = [JInt], ret = JVoid))
     emitStore(c, handle, listJvm())
     emitLoad(c, handle, listJvm())
-    emitLoad(c, items, listJvm())
+    emitLoad(c, items, storeTy)
     listCall(c, "add", [objectJvm()], JBoolean)
     emit(c, LPop)
     emitLoad(c, handle, listJvm())

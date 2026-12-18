@@ -133,6 +133,7 @@ for t in \
   lyric-compiler/lyric/propagate_never_value_self_test.l \
   lyric-compiler/lyric/fixed_array_self_test.l \
   lyric-compiler/lyric/buffer_self_test.l \
+  lyric-compiler/lyric/buffer_elems_self_test.l \
   lyric-compiler/lyric/buffer_spawn_self_test.l \
   lyric-compiler/lyric/value_generic_record_self_test.l \
   lyric-compiler/lyric/value_generic_protected_self_test.l \
