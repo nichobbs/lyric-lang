@@ -41878,6 +41878,67 @@ pub func tirOwnedItemMsil(cctx: in CodegenCtx, pkgName: in String): (Item) -> Bo
   { it: Item -> match it.kind { case IFunc(fd) -> tirOwnsFunctionMsil(cctx, fd, pkgName); case _ -> false } }
 }
 
+/// The member predicate `liftLambdasMsil` and `computeLambdaBasesMsil` share with the lowering, over the members of package `pkgName`'s items: whether
+/// the typed IR holds the body of the member `name` of the `impl` block, interface or record `item`, which has `arity` parameters besides its receiver.
+/// A member the typed IR owns is built as a header and no AST body is lowered for it (D1516), so no lambda is lifted out of one.  It reads the typed IR
+/// by `TirLower.tirFindMemberIn`, a pure lookup: calling `tirEnvMsil` here would cache an empty environment before `addPackageTokens` has reserved rows.
+pub func tirOwnedMemberMsil(cctx: in CodegenCtx, pkgName: in String): (Item, String, Int) -> Bool {
+  { it: Item, name: String, arity: Int -> tirOwnsMemberMsil(cctx, pkgName, it, name, arity) }
+}
+
+func tirOwnsMemberMsil(cctx: in CodegenCtx, pkgName: in String, item: in Item, name: in String, arity: in Int): Bool {
+  var owner = ""
+  var isImpl = false
+  match item.kind {
+    case IImpl(decl) -> {
+      owner = simpleNameOfQualifiedMsil(implTargetNameMsil(decl, pkgName))
+      isImpl = true
+    }
+    case IInterface(decl) -> {
+      owner = decl.name
+    }
+    case IRecord(decl) -> {
+      owner = decl.name
+    }
+    case IExposedRec(decl) -> {
+      owner = decl.name
+    }
+    case IProtected(decl) -> {
+      return tirOwnsProtectedMemberMsil(cctx, pkgName, decl.name, name, arity)
+    }
+    case _ -> {
+      return false
+    }
+  }
+  tirOwnsMethodMsil(cctx, pkgName, owner, isImpl, name, arity)
+}
+
+/// Whether the typed IR holds the member `name` (an `entry` or a `func`, merged `impl` members included) of the protected type `owner` with `arity`
+/// parameters besides the receiver (D1516).
+func tirOwnsProtectedMemberMsil(cctx: in CodegenCtx, pkgName: in String, owner: in String, name: in String, arity: in Int): Bool {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> match TirLower.tirFindProtectedMemberIn(unit, pkgName, owner, name, arity) {
+      case Ok(_) -> true
+      case Err(_) -> false
+    }
+  }
+}
+
+/// Whether the typed IR holds the member `name` of the type `owner` (its simple name) with `arity` parameters besides the receiver: an `impl` member
+/// when `isImpl`, else a method the type or interface declares in its body (D1516).
+func tirOwnsMethodMsil(
+  cctx: in CodegenCtx, pkgName: in String, owner: in String, isImpl: in Bool, name: in String, arity: in Int
+): Bool {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> match TirLower.tirFindMemberIn(unit, pkgName, owner, name, arity, isImpl) {
+      case Ok(_) -> true
+      case Err(_) -> false
+    }
+  }
+}
+
 /// Whether the typed IR holds the body of the plain function `decl`, so that no AST body is lowered for it (D1515): a function with a body that is
 /// not a lifted lambda, not an `@externTarget` stub, not async (its state machine is synthesised from the declaration), not a generator and
 /// not an overload the typed IR cannot tell apart.
@@ -42757,10 +42818,7 @@ pub func lowerImplMethodMsil(
   // (`lowerMInterface` also encodes with `buildInstanceMethodSigWithCtx`) and
   // the restored-consumer MemberRef (`registerRestoredIfaceMethod` /
   // `registerRestoredRecordMethod`, both ctx-aware).
-  val retTy = match decl.ret {
-    case Some(te) -> memberSigTypeMsil(cctx, te, pkgName, generics, genericNamesOf(decl.generics))
-    case None -> MVoid
-  }
+  val retTy = implMethodRetMsil(cctx, decl, pkgName, generics)
   // `declaredRetTy` (used purely for union-case construction inference,
   // not the signature) resolves CTX-AWARE so a generic return like
   // `Result[String, E]` carries its full `MGenericInst` with concrete type
@@ -42835,24 +42893,10 @@ pub func lowerImplMethodMsil(
   // Function epilogue for any `return` that escaped a protected region (#1477).
   emitEpilogueMsil(fctx, insns)
 
-  val paramTypes: List[MsilType] = newList()
-  var pi2 = 0
-  while pi2 < implRealParams.count {
-    paramTypes.add(memberSigTypeMsil(cctx, implRealParams[pi2].ty, pkgName, generics, genericNamesOf(decl.generics)))
-    pi2 = pi2 + 1
-  }
-
-  // Public | Virtual | Final | NewSlot | HideBySig — the canonical CIL
-  // shape for a method that satisfies an interface slot.  Final+NewSlot is
-  // required for the explicit `MethodImpl` row path that TypeSpec-dispatched
-  // generic external interfaces emit (D105 §A); for non-generic interfaces
-  // the CLR's name-matching still wires implicitly, but Final+NewSlot is
-  // legal on those methods too and matches the C# emission for interface
-  // implementers.
-  val instanceFlags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG + MDA_FINAL + MDA_NEW_SLOT
+  val paramTypes = implMethodParamTypesMsil(cctx, decl, implRealParams, pkgName, generics)
 
   MFunc(
-    flags = instanceFlags,
+    flags = implInstanceFlagsMsil(),
     name = decl.name,
     params = byrefWrapSigTypes(implRealParams, paramTypes),
     paramNames = paramNamesMsil(implRealParams),
@@ -42860,6 +42904,58 @@ pub func lowerImplMethodMsil(
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
     locals = fctx.locals
+  )
+}
+
+/// The return type in the signature of the `impl` member (or interface default) `decl` of a type with type parameters `generics`: resolved
+/// ctx-aware, matching the interface slot and the restored-consumer MemberRef (`lowerImplMethodMsil`, `lowerImplMethodHeaderMsil`).
+func implMethodRetMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]): MsilType {
+  match decl.ret {
+    case Some(te) -> memberSigTypeMsil(cctx, te, pkgName, generics, genericNamesOf(decl.generics))
+    case None -> MVoid
+  }
+}
+
+/// The parameter types in the signature of an `impl` member, over its parameters without the receiver (`implRealParams`).
+func implMethodParamTypesMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, implRealParams: in List[Param], pkgName: in String, generics: in List[String]
+): List[MsilType] {
+  val paramTypes: List[MsilType] = newList()
+  var pi2 = 0
+  while pi2 < implRealParams.count {
+    paramTypes.add(memberSigTypeMsil(cctx, implRealParams[pi2].ty, pkgName, generics, genericNamesOf(decl.generics)))
+    pi2 = pi2 + 1
+  }
+  paramTypes
+}
+
+/// Public | Virtual | Final | NewSlot | HideBySig — the canonical CIL shape for a method that satisfies an interface slot.  Final+NewSlot is
+/// required for the explicit `MethodImpl` row path that TypeSpec-dispatched generic external interfaces emit (D105 §A); for non-generic
+/// interfaces the CLR's name-matching still wires implicitly, but Final+NewSlot is legal on those methods too and matches the C# emission
+/// for interface implementers.
+func implInstanceFlagsMsil(): Int {
+  MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG + MDA_FINAL + MDA_NEW_SLOT
+}
+
+/// The header of the `impl` member (or interface default) `decl` and nothing else: flags, name, parameter and return types, with no body
+/// lowered (D1516).  It is the signature `lowerImplMethodMsil` builds, so a body lowered from the typed IR (`tirTryImplMethodMsil`,
+/// `tirTryInterfaceDefaultMsil`) is attached to the header the AST lowering would have made.
+func lowerImplMethodHeaderMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]
+): MFunc {
+  val retTy = implMethodRetMsil(cctx, decl, pkgName, generics)
+  val implRealParams = stripExplicitSelfParamMsil(decl.params)
+  val paramTypes = implMethodParamTypesMsil(cctx, decl, implRealParams, pkgName, generics)
+  val insns: List[MInsn] = newList()
+  MFunc(
+    flags = implInstanceFlagsMsil(),
+    name = decl.name,
+    params = byrefWrapSigTypes(implRealParams, paramTypes),
+    paramNames = paramNamesMsil(implRealParams),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
   )
 }
 
@@ -43019,6 +43115,37 @@ pub func lowerRecordMethodMsil(
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
     locals = fctx.locals
+  )
+}
+
+/// The header of the method `fn` a record declares in its body and nothing else: flags, name, parameter and return types, with no body lowered
+/// (D1516).  It is the signature `lowerRecordMethodMsil` builds, so a body lowered from the typed IR (`tirTryRecordMethodMsil`) is attached to the
+/// header the AST lowering would have made.
+func lowerRecordMethodHeaderMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]
+): MFunc {
+  val methodGenerics = genericNamesOf(decl.generics)
+  val retTy = match decl.ret {
+    case Some(te) -> memberSigTypeMsil(cctx, te, pkgName, generics, methodGenerics)
+    case None -> MVoid
+  }
+  val realParams: List[Param] = realMethodParamsOf(decl.params)
+  val paramTypes: List[MsilType] = newList()
+  var pi2 = 0
+  while pi2 < realParams.count {
+    paramTypes.add(memberSigTypeMsil(cctx, realParams[pi2].ty, pkgName, generics, methodGenerics))
+    pi2 = pi2 + 1
+  }
+  val insns: List[MInsn] = newList()
+  MFunc(
+    flags = MDA_PUBLIC + MDA_HIDE_BY_SIG,
+    name = decl.name,
+    params = byrefWrapSigTypes(realParams, paramTypes),
+    paramNames = paramNamesMsil(realParams),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
   )
 }
 
@@ -44162,16 +44289,24 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
         // (T0123); when the typed IR takes the member those belong to a body that is not emitted.
         val diagMark = cctx.diagnostics.count
         val tirMark = tirLoweredCountMsil(cctx, pkgName)
-        val astMethod = lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)
+        // A method whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1516).
+        val owned = tirOwnsMethodMsil(cctx, pkgName, decl.name, false, fn.name, realMethodParamsOf(fn.params).count)
+        val astMethod = if owned {
+          lowerRecordMethodHeaderMsil(cctx, fn, pkgName, generics)
+        } else {
+          lowerRecordMethodMsil(cctx, fn, pkgName, className, generics)
+        }
         methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod))
-        dropAstDiagnosticsOfTirBodyMsil(
-          cctx,
-          pkgName,
-          simpleNameOfQualifiedMsil(className) + "." + fn.name,
-          fn.params.count,
-          diagMark,
-          tirMark
-        )
+        if not owned {
+          dropAstDiagnosticsOfTirBodyMsil(
+            cctx,
+            pkgName,
+            simpleNameOfQualifiedMsil(className) + "." + fn.name,
+            fn.params.count,
+            diagMark,
+            tirMark
+          )
+        }
       }
       case _ -> {
       }
@@ -45789,6 +45924,244 @@ func lockedProtectedMembers(members: in List[ProtectedMember]): List[ProtectedMe
   lowered
 }
 
+/// The entry `ed` of a protected type as the AST lowering builds it: the Monitor-guarded method with its body lowered from the AST.  Only an entry the typed IR
+/// does not hold (`tirOwnsProtectedMemberMsil`) is built so; the typed IR's own is attached to `protectedEntryHeaderMsil` (D1516).
+func lowerProtectedEntryAstMsil(
+  cctx: in CodegenCtx,
+  ed: in EntryDecl,
+  edParams: in List[Param],
+  pkgName: in String,
+  typeFqn: in String,
+  generics: in List[String],
+  fieldNames: in Map[String, Bool],
+  noSiblingCalls: in Map[String, Bool],
+  tokEnter: in Int,
+  tokExit: in Int,
+  pTypes: in List[MsilType],
+  retTy: in MsilType,
+): MFunc {
+  // paramCount = 1 (this) + declared params, matching lowerImplMethodMsil.
+  val entryFctx = makeFuncCtxMsil(pkgName, typeFqn, ed.name, 1 + edParams.count, retTy)
+  entryFctx.bareSelfFields = bareSelfFieldsMsil(ed.annotations)
+  entryFctx.protectedMember = true
+  // Reserve slot 0 for the implicit `this` receiver (no name binding).
+  entryFctx.slotTicker.add(0)
+  bindGenericSelfMsil(entryFctx, typeFqn, generics)
+  // #7550: route through the shared `registerParamsMsil` helper — the
+  // same one `lowerImplMethodMsil`/`lowerRecordMethodMsil` use — so a
+  // non-receiver `other: in Self` parameter gets its CODEGEN-INTERNAL
+  // body type narrowed to `MClass(typeFqn)` (the entry's own concrete
+  // protected type, exactly what a checker-accepted `Self` argument
+  // always is) instead of the erased `object` a bare `typeExprToMsilCtx`
+  // call would track.  Without this, `other.field` inside the entry
+  // body fell through to the package-wide, field-NAME-only fallback
+  // (#6421's class of bug).  The emitted SIGNATURE (`pTypes` above)
+  // is unaffected — this only changes which field/method lookup table
+  // a later use of the parameter consults.
+  registerParamsMsil(cctx, entryFctx, edParams, pkgName, typeFqn, generics)
+  // Bare field references in the body as EMember(ESelf, fieldName), so
+  // lowerExprMsil/lowerStmtMsil emit ldarg.0 + ldfld/stfld.
+  val desugaredEntryBody = SelfFields.resolveUnmarkedBody(
+    fieldNames,
+    noSiblingCalls,
+    ed.annotations,
+    ed.params,
+    ed.body
+  )
+  // By-reference closure capture pre-pass (#1479 v2 / #7690) — see
+  // `runClosureCapturePrePassMsil`.  A protected-type `entry` built its
+  // `FuncCtx` directly (not via `lowerFuncMsilScoped`/`lowerImplMethodMsil`)
+  // and never ran this, so a closure inside an entry body that mutated a
+  // captured `var` hit the `hoistedVarNames`-miss invariant panic.  Runs
+  // against the desugared body (post field-reference rewrite) since that
+  // is the exact AST `lowerBlockExprMsil`/`lowerExprMsil` below lower.
+  runClosureCapturePrePassMsil(cctx, entryFctx, edParams, Some(value = desugaredEntryBody))
+  val entryInsns: List[MInsn] = newList()
+
+  // Monitor.Enter(this): acquire the per-instance lock.
+  entryInsns.add(MLdarg(slot = 0))
+  entryInsns.add(MCall(methodToken = tokEnter))
+
+  // Open the try region.
+  val tryStartL = freshLabelMsil(entryFctx)
+  val afterL = freshLabelMsil(entryFctx)
+  entryInsns.add(MLabel(id = tryStartL))
+  entryFctx.tryRegionStack.add(0)
+  // Set epilogueLabel BEFORE lowering the body so that any explicit `return`
+  // statement inside the try region can stash its value (via retvalSlot) and
+  // `leave` to afterL instead of emitting an illegal bare `ret` inside a
+  // protected region (#1499 / SReturn case in lowerStmtMsil).
+  entryFctx.epilogueLabel = afterL
+
+  // Shared helper: emit the try/finally EH structure and afterL epilogue.
+  // Inlined per arm since each arm builds its own finallyStart/End labels.
+  match desugaredEntryBody {
+    case FBBlock(block) -> {
+      if retTy != MVoid {
+        // Non-void block body.  Lower the block; if it fell through normally
+        // the trailing value is on the stack — stash it to retvalSlot and
+        // leave.  A NON-TAIL `return` reachable from inside `if`/`match`
+        // does NOT imply the block's own trailing statement also exited: a
+        // conditional `return` in a non-last statement (`if c { return x
+        // }; y`) still falls through to evaluate `y`, whose value still
+        // needs stashing (#6475).  The correct signal is the type
+        // `lowerBlockExprMsil` actually reports for the trailing
+        // statement — `MVoid` iff the trailing statement itself was an
+        // `SReturn`, or an `if`/`match` all of whose arms diverged via
+        // `return`/`throw`/loop-jump (in which case every such arm's own
+        // `SReturn` already stashed its value and `leave`d to `afterL` —
+        // the SAME label reserved above via `entryFctx.epilogueLabel`),
+        // never a raw counter of how many `return`s appeared anywhere in
+        // the body (the old, wrong, `epilogueUsed.count == 0` check).
+        val trailTy = lowerBlockExprMsil(cctx, entryFctx, entryInsns, block)
+        val tailAlreadyExited = match trailTy { case MVoid -> true; case _ -> false }
+        if not tailAlreadyExited {
+          if entryFctx.retvalSlot < 0 {
+            entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
+          }
+          emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+          entryInsns.add(MLeave(label = afterL))
+        } else {
+          // The body ended in `return`, so nothing follows it.  A
+          // `defer` region the elaborator wrapped around the body (the
+          // notify of a `when:` barrier) exits through a `leave` to the
+          // label after it, which would then sit on the first byte of
+          // the lock's `finally` handler: not a legal `leave` target.
+          // The stack is empty here, so an unreachable `leave` gives
+          // that label an instruction inside the try (#8261).
+          entryInsns.add(MLeave(label = afterL))
+        }
+        val finallyStartL = freshLabelMsil(entryFctx)
+        val finallyEndL = freshLabelMsil(entryFctx)
+        entryInsns.add(MLabel(id = finallyStartL))
+        entryInsns.add(MLdarg(slot = 0))
+        entryInsns.add(MCall(methodToken = tokExit))
+        entryInsns.add(MEndfinally)
+        entryInsns.add(MLabel(id = finallyEndL))
+        entryInsns.add(
+          MEHClause(
+            flags = 2,
+            tryStart = tryStartL,
+            tryEnd = finallyStartL,
+            handlerStart = finallyStartL,
+            handlerEnd = finallyEndL,
+            catchToken = 0
+          )
+        )
+        entryInsns.add(MLabel(id = afterL))
+        if entryFctx.retvalSlot >= 0 {
+          emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+        }
+        entryInsns.add(MRet)
+      } else {
+        // Void block body.  A `leave` takes no operand, so — unlike the
+        // non-void arm above — it is always safe to emit unconditionally:
+        // when the tail genuinely falls through, this is the real exit;
+        // when every path already diverged via an inner `return`'s own
+        // `leave` to this SAME `afterL` (#6475), this is a harmless,
+        // unreachable, zero-predecessor duplicate the CLR verifier is
+        // fine with (no stack value implicated either way).
+        lowerBlockMsil(cctx, entryFctx, entryInsns, block)
+        entryInsns.add(MLeave(label = afterL))
+        val finallyStartL = freshLabelMsil(entryFctx)
+        val finallyEndL = freshLabelMsil(entryFctx)
+        entryInsns.add(MLabel(id = finallyStartL))
+        entryInsns.add(MLdarg(slot = 0))
+        entryInsns.add(MCall(methodToken = tokExit))
+        entryInsns.add(MEndfinally)
+        entryInsns.add(MLabel(id = finallyEndL))
+        entryInsns.add(
+          MEHClause(
+            flags = 2,
+            tryStart = tryStartL,
+            tryEnd = finallyStartL,
+            handlerStart = finallyStartL,
+            handlerEnd = finallyEndL,
+            catchToken = 0
+          )
+        )
+        entryInsns.add(MLabel(id = afterL))
+        entryInsns.add(MRet)
+      }
+    }
+    case FBExpr(e) -> {
+      // Expression body: expressions cannot contain SReturn, so no epilogue
+      // escape is possible.  Lower the expression, stash the result, leave.
+      // A `Unit` member discards whatever its expression pushed (a void
+      // call pushes nothing); a value member whose expression is void
+      // gets its default (#7400, mirroring `lowerMethodBodyTailMsil`).
+      val exprTailTy = lowerExprMsil(cctx, entryFctx, entryInsns, e)
+      if retTy == MVoid {
+        if exprTailTy != MVoid {
+          entryInsns.add(MPop)
+        }
+      } else {
+        if exprTailTy == MVoid {
+          pushDefaultValueMsil(cctx, entryFctx, entryInsns, retTy)
+        }
+        if entryFctx.retvalSlot < 0 {
+          entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
+        }
+        emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+      }
+      entryInsns.add(MLeave(label = afterL))
+      val finallyStartL = freshLabelMsil(entryFctx)
+      val finallyEndL = freshLabelMsil(entryFctx)
+      entryInsns.add(MLabel(id = finallyStartL))
+      entryInsns.add(MLdarg(slot = 0))
+      entryInsns.add(MCall(methodToken = tokExit))
+      entryInsns.add(MEndfinally)
+      entryInsns.add(MLabel(id = finallyEndL))
+      entryInsns.add(
+        MEHClause(
+          flags = 2,
+          tryStart = tryStartL,
+          tryEnd = finallyStartL,
+          handlerStart = finallyStartL,
+          handlerEnd = finallyEndL,
+          catchToken = 0
+        )
+      )
+      entryInsns.add(MLabel(id = afterL))
+      if entryFctx.retvalSlot >= 0 {
+        emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+      }
+      entryInsns.add(MRet)
+    }
+  }
+  entryFctx.tryRegionStack.removeAt(entryFctx.tryRegionStack.count - 1)
+
+  val astEntry = MFunc(
+    flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
+    name = ed.name,
+    // `out`/`inout` parameters are managed pointers, as in
+    // `lowerImplMethodMsil`: the caller passes the place's address
+    // and an interface slot's signature carries the by-ref (#8184).
+    params = byrefWrapSigTypes(edParams, pTypes),
+    paramNames = paramNamesMsil(edParams),
+    ret = retTy,
+    insns = entryInsns,
+    maxStack = computeMaxStackMsil(entryInsns),
+    locals = entryFctx.locals
+  )
+  astEntry
+}
+
+/// The header of the entry `ed` of a protected type and nothing else (D1516): the signature `lowerProtectedEntryAstMsil` builds.
+func protectedEntryHeaderMsil(ed: in EntryDecl, edParams: in List[Param], pTypes: in List[MsilType], retTy: in MsilType): MFunc {
+  val insns: List[MInsn] = newList()
+  MFunc(
+    flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
+    name = ed.name,
+    params = byrefWrapSigTypes(edParams, pTypes),
+    paramNames = paramNamesMsil(edParams),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
+  )
+}
+
 func lowerProtectedMsil(
   cctx: in CodegenCtx,
   decl: in ProtectedTypeDecl,
@@ -45888,212 +46261,30 @@ func lowerProtectedMsil(
           pi = pi + 1
         }
         val retTy = match ed.ret { case Some(te) -> memberTypeExprToMsil(cctx, te, pkgName, generics); case None -> MVoid }
-        // paramCount = 1 (this) + declared params, matching lowerImplMethodMsil.
-        val entryFctx = makeFuncCtxMsil(pkgName, typeFqn, ed.name, 1 + edParams.count, retTy)
-        entryFctx.bareSelfFields = bareSelfFieldsMsil(ed.annotations)
-        entryFctx.protectedMember = true
-        // Reserve slot 0 for the implicit `this` receiver (no name binding).
-        entryFctx.slotTicker.add(0)
-        bindGenericSelfMsil(entryFctx, typeFqn, generics)
-        // #7550: route through the shared `registerParamsMsil` helper — the
-        // same one `lowerImplMethodMsil`/`lowerRecordMethodMsil` use — so a
-        // non-receiver `other: in Self` parameter gets its CODEGEN-INTERNAL
-        // body type narrowed to `MClass(typeFqn)` (the entry's own concrete
-        // protected type, exactly what a checker-accepted `Self` argument
-        // always is) instead of the erased `object` a bare `typeExprToMsilCtx`
-        // call would track.  Without this, `other.field` inside the entry
-        // body fell through to the package-wide, field-NAME-only fallback
-        // (#6421's class of bug).  The emitted SIGNATURE (`pTypes` above)
-        // is unaffected — this only changes which field/method lookup table
-        // a later use of the parameter consults.
-        registerParamsMsil(cctx, entryFctx, edParams, pkgName, typeFqn, generics)
-        // Bare field references in the body as EMember(ESelf, fieldName), so
-        // lowerExprMsil/lowerStmtMsil emit ldarg.0 + ldfld/stfld.
-        val desugaredEntryBody = SelfFields.resolveUnmarkedBody(
-          fieldNames,
-          noSiblingCalls,
-          ed.annotations,
-          ed.params,
-          ed.body
-        )
-        // By-reference closure capture pre-pass (#1479 v2 / #7690) — see
-        // `runClosureCapturePrePassMsil`.  A protected-type `entry` built its
-        // `FuncCtx` directly (not via `lowerFuncMsilScoped`/`lowerImplMethodMsil`)
-        // and never ran this, so a closure inside an entry body that mutated a
-        // captured `var` hit the `hoistedVarNames`-miss invariant panic.  Runs
-        // against the desugared body (post field-reference rewrite) since that
-        // is the exact AST `lowerBlockExprMsil`/`lowerExprMsil` below lower.
-        runClosureCapturePrePassMsil(cctx, entryFctx, edParams, Some(value = desugaredEntryBody))
-        val entryInsns: List[MInsn] = newList()
-
-        // Monitor.Enter(this): acquire the per-instance lock.
-        entryInsns.add(MLdarg(slot = 0))
-        entryInsns.add(MCall(methodToken = tokEnter))
-
-        // Open the try region.
-        val tryStartL = freshLabelMsil(entryFctx)
-        val afterL = freshLabelMsil(entryFctx)
-        entryInsns.add(MLabel(id = tryStartL))
-        entryFctx.tryRegionStack.add(0)
-        // Set epilogueLabel BEFORE lowering the body so that any explicit `return`
-        // statement inside the try region can stash its value (via retvalSlot) and
-        // `leave` to afterL instead of emitting an illegal bare `ret` inside a
-        // protected region (#1499 / SReturn case in lowerStmtMsil).
-        entryFctx.epilogueLabel = afterL
-
-        // Shared helper: emit the try/finally EH structure and afterL epilogue.
-        // Inlined per arm since each arm builds its own finallyStart/End labels.
-        match desugaredEntryBody {
-          case FBBlock(block) -> {
-            if retTy != MVoid {
-              // Non-void block body.  Lower the block; if it fell through normally
-              // the trailing value is on the stack — stash it to retvalSlot and
-              // leave.  A NON-TAIL `return` reachable from inside `if`/`match`
-              // does NOT imply the block's own trailing statement also exited: a
-              // conditional `return` in a non-last statement (`if c { return x
-              // }; y`) still falls through to evaluate `y`, whose value still
-              // needs stashing (#6475).  The correct signal is the type
-              // `lowerBlockExprMsil` actually reports for the trailing
-              // statement — `MVoid` iff the trailing statement itself was an
-              // `SReturn`, or an `if`/`match` all of whose arms diverged via
-              // `return`/`throw`/loop-jump (in which case every such arm's own
-              // `SReturn` already stashed its value and `leave`d to `afterL` —
-              // the SAME label reserved above via `entryFctx.epilogueLabel`),
-              // never a raw counter of how many `return`s appeared anywhere in
-              // the body (the old, wrong, `epilogueUsed.count == 0` check).
-              val trailTy = lowerBlockExprMsil(cctx, entryFctx, entryInsns, block)
-              val tailAlreadyExited = match trailTy { case MVoid -> true; case _ -> false }
-              if not tailAlreadyExited {
-                if entryFctx.retvalSlot < 0 {
-                  entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
-                }
-                emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-                entryInsns.add(MLeave(label = afterL))
-              } else {
-                // The body ended in `return`, so nothing follows it.  A
-                // `defer` region the elaborator wrapped around the body (the
-                // notify of a `when:` barrier) exits through a `leave` to the
-                // label after it, which would then sit on the first byte of
-                // the lock's `finally` handler: not a legal `leave` target.
-                // The stack is empty here, so an unreachable `leave` gives
-                // that label an instruction inside the try (#8261).
-                entryInsns.add(MLeave(label = afterL))
-              }
-              val finallyStartL = freshLabelMsil(entryFctx)
-              val finallyEndL = freshLabelMsil(entryFctx)
-              entryInsns.add(MLabel(id = finallyStartL))
-              entryInsns.add(MLdarg(slot = 0))
-              entryInsns.add(MCall(methodToken = tokExit))
-              entryInsns.add(MEndfinally)
-              entryInsns.add(MLabel(id = finallyEndL))
-              entryInsns.add(
-                MEHClause(
-                  flags = 2,
-                  tryStart = tryStartL,
-                  tryEnd = finallyStartL,
-                  handlerStart = finallyStartL,
-                  handlerEnd = finallyEndL,
-                  catchToken = 0
-                )
-              )
-              entryInsns.add(MLabel(id = afterL))
-              if entryFctx.retvalSlot >= 0 {
-                emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-              }
-              entryInsns.add(MRet)
-            } else {
-              // Void block body.  A `leave` takes no operand, so — unlike the
-              // non-void arm above — it is always safe to emit unconditionally:
-              // when the tail genuinely falls through, this is the real exit;
-              // when every path already diverged via an inner `return`'s own
-              // `leave` to this SAME `afterL` (#6475), this is a harmless,
-              // unreachable, zero-predecessor duplicate the CLR verifier is
-              // fine with (no stack value implicated either way).
-              lowerBlockMsil(cctx, entryFctx, entryInsns, block)
-              entryInsns.add(MLeave(label = afterL))
-              val finallyStartL = freshLabelMsil(entryFctx)
-              val finallyEndL = freshLabelMsil(entryFctx)
-              entryInsns.add(MLabel(id = finallyStartL))
-              entryInsns.add(MLdarg(slot = 0))
-              entryInsns.add(MCall(methodToken = tokExit))
-              entryInsns.add(MEndfinally)
-              entryInsns.add(MLabel(id = finallyEndL))
-              entryInsns.add(
-                MEHClause(
-                  flags = 2,
-                  tryStart = tryStartL,
-                  tryEnd = finallyStartL,
-                  handlerStart = finallyStartL,
-                  handlerEnd = finallyEndL,
-                  catchToken = 0
-                )
-              )
-              entryInsns.add(MLabel(id = afterL))
-              entryInsns.add(MRet)
-            }
-          }
-          case FBExpr(e) -> {
-            // Expression body: expressions cannot contain SReturn, so no epilogue
-            // escape is possible.  Lower the expression, stash the result, leave.
-            // A `Unit` member discards whatever its expression pushed (a void
-            // call pushes nothing); a value member whose expression is void
-            // gets its default (#7400, mirroring `lowerMethodBodyTailMsil`).
-            val exprTailTy = lowerExprMsil(cctx, entryFctx, entryInsns, e)
-            if retTy == MVoid {
-              if exprTailTy != MVoid {
-                entryInsns.add(MPop)
-              }
-            } else {
-              if exprTailTy == MVoid {
-                pushDefaultValueMsil(cctx, entryFctx, entryInsns, retTy)
-              }
-              if entryFctx.retvalSlot < 0 {
-                entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
-              }
-              emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-            }
-            entryInsns.add(MLeave(label = afterL))
-            val finallyStartL = freshLabelMsil(entryFctx)
-            val finallyEndL = freshLabelMsil(entryFctx)
-            entryInsns.add(MLabel(id = finallyStartL))
-            entryInsns.add(MLdarg(slot = 0))
-            entryInsns.add(MCall(methodToken = tokExit))
-            entryInsns.add(MEndfinally)
-            entryInsns.add(MLabel(id = finallyEndL))
-            entryInsns.add(
-              MEHClause(
-                flags = 2,
-                tryStart = tryStartL,
-                tryEnd = finallyStartL,
-                handlerStart = finallyStartL,
-                handlerEnd = finallyEndL,
-                catchToken = 0
-              )
-            )
-            entryInsns.add(MLabel(id = afterL))
-            if entryFctx.retvalSlot >= 0 {
-              emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-            }
-            entryInsns.add(MRet)
-          }
+        // An entry whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1516).
+        val entryOwned = tirOwnsProtectedMemberMsil(cctx, pkgName, decl.name, ed.name, edParams.count)
+        val astEntry = if entryOwned {
+          protectedEntryHeaderMsil(ed, edParams, pTypes, retTy)
+        } else {
+          lowerProtectedEntryAstMsil(
+            cctx,
+            ed,
+            edParams,
+            pkgName,
+            typeFqn,
+            generics,
+            fieldNames,
+            noSiblingCalls,
+            tokEnter,
+            tokExit,
+            pTypes,
+            retTy
+          )
         }
-        entryFctx.tryRegionStack.removeAt(entryFctx.tryRegionStack.count - 1)
-
-        val astEntry = MFunc(
-          flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
-          name = ed.name,
-          // `out`/`inout` parameters are managed pointers, as in
-          // `lowerImplMethodMsil`: the caller passes the place's address
-          // and an interface slot's signature carries the by-ref (#8184).
-          params = byrefWrapSigTypes(edParams, pTypes),
-          paramNames = paramNamesMsil(edParams),
-          ret = retTy,
-          insns = entryInsns,
-          maxStack = computeMaxStackMsil(entryInsns),
-          locals = entryFctx.locals
-        )
         val viaTirEntry = tirTryProtectedMemberMsil(cctx, pkgName, typeFqn, ed.name, astEntry, plock)
-        dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "." + ed.name, edParams.count, diagMark, tirMark)
+        if not entryOwned {
+          dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name + "." + ed.name, edParams.count, diagMark, tirMark)
+        }
         recMethods.add(viaTirEntry)
       }
       case PMFunc(fn) -> {
@@ -48994,17 +49185,29 @@ pub func synthesizeBareFuncRefThunksMsil(file: in SourceFile): SourceFile {
 // D-progress-944): BFS-collect direct lambdas from a record's member
 // method bodies (D037: methods-in-types implicit self). Used by
 // `liftLambdasMsil` below.
+/// The body of a member for the lift of lambdas: none when the typed IR owns the member (`tirOwnedMemberMsil`), whose body is lowered from there and
+/// has no AST lambdas (D1516).
+func liftBodyOfMsil(owned: in Bool, body: in Option[FunctionBody]): Option[FunctionBody] {
+  if owned {
+    None
+  } else {
+    body
+  }
+}
+
 func collectRecordLambdasBfsMsil(
+  item: in Item,
   decl: in RecordDecl,
   ticker: in List[Int],
   synths: in List[Item],
   deferred: in List[Block],
+  ownedMember: in (Item, String, Int) -> Bool,
 ): Unit {
   var mi = 0
   while mi < decl.members.count {
     match decl.members[mi] {
       case RMFunc(fn) -> {
-        match fn.body {
+        match liftBodyOfMsil(ownedMember(item, fn.name, realMethodParamsOf(fn.params).count), fn.body) {
           case Some(body) -> {
             match body {
               case FBBlock(block) -> {
@@ -49038,7 +49241,11 @@ func collectRecordLambdasBfsMsil(
 // re-anchor its ticker per item, #7693) — one walker, so the two can never
 // disagree on how many lambdas an item owns.
 func collectItemLambdasBfsMsil(
-  item: in Item, ticker: in List[Int], synths: in List[Item], deferred: in List[Block]
+  item: in Item,
+  ticker: in List[Int],
+  synths: in List[Item],
+  deferred: in List[Block],
+  ownedMember: in (Item, String, Int) -> Bool,
 ): Unit {
   match item.kind {
     case IFunc(decl) -> {
@@ -49067,12 +49274,12 @@ func collectItemLambdasBfsMsil(
     case IConst(decl) -> {
       collectLambdasBfsExpr(decl.init, ticker, synths, deferred)
     }
-    case IRecord(decl) -> collectRecordLambdasBfsMsil(decl, ticker, synths, deferred)
+    case IRecord(decl) -> collectRecordLambdasBfsMsil(item, decl, ticker, synths, deferred, ownedMember)
     // An `exposed record` wraps the identical `RecordDecl` shape as a plain
     // `IRecord` (D-progress-944) — its body methods need the same BFS
     // lambda collection so a lambda literal inside one isn't silently left
     // with no lifted token (#6533 follow-up audit).
-    case IExposedRec(decl) -> collectRecordLambdasBfsMsil(decl, ticker, synths, deferred)
+    case IExposedRec(decl) -> collectRecordLambdasBfsMsil(item, decl, ticker, synths, deferred, ownedMember)
     case IInterface(decl) -> {
       // Default interface method bodies (`IMFunc`), lowered by
       // `codegenMPackage`'s `IInterface` arm through `lowerImplMethodMsil` in
@@ -49082,7 +49289,7 @@ func collectItemLambdasBfsMsil(
       while mi < decl.members.count {
         match decl.members[mi] {
           case IMFunc(fn) -> {
-            match fn.body {
+            match liftBodyOfMsil(ownedMember(item, fn.name, stripExplicitSelfParamMsil(fn.params).count), fn.body) {
               case Some(body) -> {
                 match body {
                   case FBBlock(block) -> {
@@ -49115,7 +49322,7 @@ func collectItemLambdasBfsMsil(
       while mi < decl.members.count {
         match decl.members[mi] {
           case IMplFunc(fn) -> {
-            match fn.body {
+            match liftBodyOfMsil(ownedMember(item, fn.name, stripExplicitSelfParamMsil(fn.params).count), fn.body) {
               case Some(body) -> {
                 match body {
                   case FBBlock(block) -> {
@@ -49170,7 +49377,7 @@ func collectItemLambdasBfsMsil(
         match decl.members[mi] {
           case PMFunc(fn) -> {
             val desugaredFn = SelfFields.resolveUnmarkedFunc(fieldNames, fn)
-            match desugaredFn.body {
+            match liftBodyOfMsil(ownedMember(item, fn.name, stripExplicitSelfParamMsil(fn.params).count), desugaredFn.body) {
               case Some(body) -> {
                 match body {
                   case FBBlock(block) -> {
@@ -49190,16 +49397,19 @@ func collectItemLambdasBfsMsil(
             }
           }
           case PMEntry(entryDecl) -> {
+            val entryOwnedByTir = ownedMember(item, entryDecl.name, stripExplicitSelfParamMsil(entryDecl.params).count)
             match SelfFields.resolveUnmarkedBody(fieldNames, noSiblingCalls, entryDecl.annotations, entryDecl.params, entryDecl.body) {
               case FBBlock(block) -> {
                 var si = 0
-                while si < block.statements.count {
+                while si < block.statements.count and not entryOwnedByTir {
                   collectLambdasBfsStmt(block.statements[si], ticker, synths, deferred)
                   si = si + 1
                 }
               }
               case FBExpr(e) -> {
-                collectLambdasBfsExpr(e, ticker, synths, deferred)
+                if not entryOwnedByTir {
+                  collectLambdasBfsExpr(e, ticker, synths, deferred)
+                }
               }
             }
           }
@@ -49438,7 +49648,9 @@ func closureHostGenericsMsil(anns: in List[Annotation]): List[String] {
 
 /// `owned` says which items the typed IR owns the body of (`liftsNoLambdasOfMsil`): no AST body is lowered for them (D1515), so no lambda is lifted
 /// out of one, and the numbering of the rest, replayed by `computeLambdaBasesMsil`, skips them the same way.
-pub func liftLambdasMsil(file: in SourceFile, owned: in (Item) -> Bool): SourceFile {
+pub func liftLambdasMsil(
+  file: in SourceFile, owned: in (Item) -> Bool, ownedMember: in (Item, String, Int) -> Bool
+): SourceFile {
   val ticker: List[Int] = newList()
   val synths: List[Item] = newList()
   val deferred: List[Block] = newList()
@@ -49451,7 +49663,7 @@ pub func liftLambdasMsil(file: in SourceFile, owned: in (Item) -> Bool): SourceF
   var i = 0
   while i < file.items.count {
     if not owned(file.items[i]) {
-      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred, ownedMember)
     }
     // A lambda lifted out of a specialised copy of another package's generic
     // keeps that package's type scope (D-progress-967).
@@ -49536,7 +49748,9 @@ pub func liftLambdasMsil(file: in SourceFile, owned: in (Item) -> Bool): SourceF
 // `__lambda_<i>` items themselves are appended in deferred-FIFO order and
 // their bodies ARE the deferred blocks, so walking them here reproduces the
 // lift's nested-lambda numbering too.
-func computeLambdaBasesMsil(file: in SourceFile, owned: in (Item) -> Bool): List[Int] {
+func computeLambdaBasesMsil(
+  file: in SourceFile, owned: in (Item) -> Bool, ownedMember: in (Item, String, Int) -> Bool
+): List[Int] {
   val bases: List[Int] = newList()
   val ticker: List[Int] = newList()
   val synths: List[Item] = newList()
@@ -49545,7 +49759,7 @@ func computeLambdaBasesMsil(file: in SourceFile, owned: in (Item) -> Bool): List
   while i < file.items.count {
     bases.add(ticker.count)
     if not owned(file.items[i]) {
-      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred, ownedMember)
     }
     i = i + 1
   }
@@ -52588,9 +52802,17 @@ pub func collectImplEntriesMsil(
               val fn = if isExternal { fn0 } else { implSelfSpellingMsil(cctx, file, pkgName, ifaceName, fn0) }
               val diagMark = cctx.diagnostics.count
               val tirMark = tirLoweredCountMsil(cctx, pkgName)
-              val astImpl = lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
+              // A member whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1516).
+              val owned = tirOwnsMemberMsil(cctx, pkgName, file.items[i], fn0.name, stripExplicitSelfParamMsil(fn0.params).count)
+              val astImpl = if owned {
+                lowerImplMethodHeaderMsil(cctx, fn, pkgName, targetGenerics)
+              } else {
+                lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
+              }
               val implFn = tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
-              dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, fn.params.count, diagMark, tirMark)
+              if not owned {
+                dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, fn.name, fn.params.count, diagMark, tirMark)
+              }
               methods.add(implFn)
               implNames.add(fn.name)
             }
@@ -53638,7 +53860,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   // per later package, emitting duplicate InterfaceImpl metadata rows (one
   // extra per subsequent package; 4-package lyric-mq carried each impl 4×).
   val implEntriesStart = cctx.implEntries.count
-  val lambdaBases = computeLambdaBasesMsil(weavedFile, tirOwnedItemMsil(cctx, pkgName))
+  val lambdaBases = computeLambdaBasesMsil(weavedFile, tirOwnedItemMsil(cctx, pkgName), tirOwnedMemberMsil(cctx, pkgName))
   collectImplEntriesMsil(cctx, weavedFile, pkgName, lambdaBases)
 
   // ── D105 Phase 2: external-interface impl conformance validation ──────────
@@ -53985,6 +54207,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               // a concrete DIM MethodDef (Virtual+HideBySig+NewSlot, no Abstract),
               // in the same declaration-order position so token numbers match the
               // addPackageTokens pre-pass.
+              // A default whose body the typed IR holds is lowered from there alone (D1516).
+              val defaultOwned = tirOwnsMemberMsil(cctx, pkgName, item, fn.name, stripExplicitSelfParamMsil(fn.params).count)
               ifaceMembers.add(
                 MIDim(
                   fn = tirTryInterfaceDefaultMsil(
@@ -53992,7 +54216,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
                     fn,
                     pkgName,
                     ifaceFqn,
-                    lowerImplMethodMsil(cctx, fn, pkgName, ifaceFqn, ifaceGenerics)
+                    if defaultOwned {
+                      lowerImplMethodHeaderMsil(cctx, fn, pkgName, ifaceGenerics)
+                    } else {
+                      lowerImplMethodMsil(cctx, fn, pkgName, ifaceFqn, ifaceGenerics)
+                    }
                   )
                 )
               )
