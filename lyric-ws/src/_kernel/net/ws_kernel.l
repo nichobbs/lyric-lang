@@ -39,7 +39,8 @@
 //! keepalive or the close handshake sends is appended to the connection's
 //! own bounded queue (`ConnState`) and written by one writer task at a time (on
 //! the JVM and native a task for the connection's life, parked on a semaphore
-//! between bursts; on dotnet a threadpool task per burst, D1505), so `send` and `broadcast` return as soon as the frame is queued and a
+//! between bursts; on dotnet a threadpool task per burst, D1505), so
+//! `send` and `broadcast` return as soon as the frame is queued and a
 //! peer that stops reading stalls only itself: once its backlog passes
 //! `ServerLimits.maxOutboundBytes`, or one write makes no progress for
 //! `writeTimeoutMs`, the connection is aborted (`onError`, `onClose` with
