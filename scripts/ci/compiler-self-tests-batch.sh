@@ -154,6 +154,7 @@ declare -A WEIGHT=(
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
   [scripts/ci/collection-surface-e2e.sh]=10
+  [scripts/ci/diag-origin-collision-e2e.sh]=8
   [scripts/ci/stdlib-parse-error-e2e.sh]=6
   [scripts/ci/program-args-e2e.sh]=12
   [scripts/ci/facade-pattern-e2e.sh]=8
@@ -413,6 +414,7 @@ e2e_entries=(
   scripts/ci/derive-json-cross-package-jvm-e2e.sh
   scripts/ci/byte-println-e2e.sh
   scripts/ci/collection-surface-e2e.sh
+  scripts/ci/diag-origin-collision-e2e.sh
   scripts/ci/stdlib-parse-error-e2e.sh
   scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
@@ -555,6 +557,12 @@ if run_here "scripts/ci/collection-surface-e2e.sh"; then
   echo "=== scripts/ci/collection-surface-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh jvm
   ran="$ran collection-surface-e2e"
+fi
+# #9271: an error in one package is not reported as another package's generated code (dotnet and the JVM).
+if run_here "scripts/ci/diag-origin-collision-e2e.sh"; then
+  echo "=== scripts/ci/diag-origin-collision-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/diag-origin-collision-e2e.sh dotnet jvm
+  ran="$ran diag-origin-collision-e2e"
 fi
 # #10190: a parse error in a stdlib source is its own P-code on dotnet (a project package) and the JVM (native runs from native-backend-self-tests.sh).
 if run_here "scripts/ci/stdlib-parse-error-e2e.sh"; then
