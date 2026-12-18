@@ -129,6 +129,7 @@ pub record CodegenCtx {
   tokIDictGetItem: Int  // IDictionary.get_Item(object): object  callvirt
   tokIDictGetKeys: Int  // IDictionary.get_Keys(): ICollection  callvirt
   tokIDictCast: Int  // TypeRef token of System.Collections.IDictionary  castclass
+  tokIDictClear: Int  // IDictionary.Clear(): void  callvirt
   // String intrinsic members (instance HASTHIS)
   tokStringGetChars: Int  // String.get_Chars(int32): char
   tokStringGetLength: Int  // String.get_Length(): int32
@@ -217,6 +218,7 @@ pub record CodegenCtx {
   tokSetObjAdd: Int  // HashSet<object>::Add(object): bool  callvirt
   tokSetObjContains: Int  // HashSet<object>::Contains(object): bool  callvirt
   tokSetObjRemove: Int  // HashSet<object>::Remove(object): bool  callvirt
+  tokSetObjClear: Int  // HashSet<object>::Clear(): void  callvirt
   tokSetObjTypeSpec: Int  // TypeSpec token for HashSet<object>  castclass
   tokDictObjContainsValue: Int  // Dictionary<object,object>::ContainsValue(object): bool  callvirt
   tokDictObjContainsKey: Int  // Dictionary<object,object>::ContainsKey(object): bool  callvirt
@@ -1416,6 +1418,15 @@ pub func newCodegenCtx(
         )
       )
     )
+  val idictClearPs: List[MsilType] = newList()
+  val tokIDictClear = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      trIDictionary,
+      "Clear",
+      "idict_clear",
+      buildInstanceMethodSig(idictClearPs, MVoid)
+    )
   val tokIDictCast = 0x01000000 + trIDictionary
   val tokIListCast = 0x01000000 + trIList
   // System.Array.Copy(Array, int32, Array, int32, int32): void (#7259).
@@ -1641,6 +1652,16 @@ pub func newCodegenCtx(
       "Remove",
       "hashset_obj_remove",
       buildInstanceMethodSig(hashSetRemovePs, MBool)
+    )
+
+  val hashSetClearPs: List[MsilType] = newList()
+  val tokSetObjClear = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsHashSetObj,
+      "Clear",
+      "hashset_obj_clear",
+      buildInstanceMethodSig(hashSetClearPs, MVoid)
     )
 
   // 22. Dictionary<object,object>::ContainsKey(!0): bool  — key param is type var !0
@@ -2465,6 +2486,7 @@ pub func newCodegenCtx(
     tokIDictGetItem = tokIDictGetItem,
     tokIDictGetKeys = tokIDictGetKeys,
     tokIDictCast = tokIDictCast,
+    tokIDictClear = tokIDictClear,
     tokDictObjCtor = tokDictObjCtor,
     tokDictObjAdd = tokDictObjAdd,
     tokDictObjGetItem = tokDictObjGetItem,
@@ -2476,6 +2498,7 @@ pub func newCodegenCtx(
     tokSetObjAdd = tokSetObjAdd,
     tokSetObjContains = tokSetObjContains,
     tokSetObjRemove = tokSetObjRemove,
+    tokSetObjClear = tokSetObjClear,
     tokSetObjTypeSpec = 0x1B000000 + tsHashSetObj,
     tokDictObjContainsKey = tokDictObjContainsKey,
     tokDictObjContainsValue = tokDictObjContainsValue,
@@ -39890,6 +39913,8 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           icollGetCount = cctx.tokICollGetCount,
           ilistGetItem = cctx.tokIListGetItem,
           ilistClear = cctx.tokIListClear,
+          idictCast = cctx.tokIDictCast,
+          idictClear = cctx.tokIDictClear,
           stringGetChars = cctx.tokStringGetChars,
           setCast = cctx.tokSetObjTypeSpec,
           setCtor = cctx.tokSetObjCtor,
@@ -39897,6 +39922,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           setAdd = cctx.tokSetObjAdd,
           setContains = cctx.tokSetObjContains,
           setRemove = cctx.tokSetObjRemove,
+          setClear = cctx.tokSetObjClear,
           indexOorCtor = systemExcCtorTokenMsil(cctx, "IndexOutOfRangeException"),
           surrogateIndexMsg = stringIndexSurrogateMessage(),
           overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
