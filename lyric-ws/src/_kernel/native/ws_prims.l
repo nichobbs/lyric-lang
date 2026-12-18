@@ -122,6 +122,13 @@ func threadSleep(ms: in Int): Unit {
   hostSleepMillis(ms)
 }
 
+/// Whether each connection's writer is one task for the connection's life
+/// (parked on a semaphore between bursts) rather than a task per burst. Here:
+/// a task per burst is a detached pthread, created and destroyed each time (D1505).
+func persistentWriter(): Bool {
+  true
+}
+
 /// Nothing to do on native: each connection runs on its own detached pthread.
 func ensureThreadCapacity(): Unit {
   ()
