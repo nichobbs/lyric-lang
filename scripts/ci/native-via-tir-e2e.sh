@@ -1117,6 +1117,20 @@ grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/ai_census.tx
 }
 echo "alias type arguments: ok"
 
+# A member of a generic record that renders its type parameter (`toString(self.value)`), through a free generic and through another
+# member, prints `Char`, `UInt`, `Byte` and `ULong` values as the language does (docs/70 phase 4b, D1512: the JVM instantiates such a
+# member per owner argument; native instantiates every generic, so this is the output both targets agree on).
+lmsrc=scripts/ci/native-via-tir/layoutmember.l
+"$lyric_bin" build --target native --via-tir "$lmsrc" -o "$work/lm_tir" 2> "$work/lm_census.txt" >/dev/null
+cat "$work/lm_census.txt"
+"$work/lm_tir" > "$work/lm_tir.out"
+printf '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\na/9\n' | diff -u - "$work/lm_tir.out"
+if grep -q '^  fallback:' "$work/lm_census.txt"; then
+  echo "::error::layoutmember.l has a TIR fallback"
+  exit 1
+fi
+echo "members that render a type parameter: ok"
+
 # Module-level values (docs/70 phase 4a, step 2 of the AST-path deletion): literal initialisers inlined at each use at the
 # declared width (Int, Long, Byte, Double, Char, Bool, String, negated), and the initialisers that run on first read in
 # dependency order (a value reading another, one calling a function, one building a String).  Every function from TIR,

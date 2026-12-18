@@ -17,6 +17,7 @@ package Std.Http.SendH2Tests
 
 import Std.Core
 import Std.Collections
+import Std.Encoding
 import Std.Errors
 import Std.String
 import Std.Tls
@@ -271,6 +272,44 @@ test "send of a built request is served over h2 by the default client" {
   }
   assertVersion(resp, true, "send")
   assertTrue(bodyOf(resp).contains("x=abc"), "the header arrived")
+  joinJob(server)
+  stopListener(l)
+}
+
+test "a HEAD response over h2 has the entity's Content-Length and no body" {
+  val l = startTlsServer()
+  val server = serve(l, 1, { c -> respondText(c, 200, "0123456789") })
+  val resp = match await h2Client().send(request(HEAD, urlFor(l, "/head"))) {
+    case Ok(r) -> r
+    case Err(e) -> panic("send failed: " + HttpError.message(e))
+  }
+  assertVersion(resp, true, "HEAD")
+  assertEqualInt(resp.statusCode(), 200, "status")
+  assertEqual(match resp.header("Content-Length") { case Some(v) -> v; case None -> "" }, "10", "the entity's length")
+  assertEqual(bodyOf(resp), "", "no body")
+  joinJob(server)
+  stopListener(l)
+}
+
+test "a chunked response to HEAD over h2 ends on the headers" {
+  val l = startTlsServer()
+  val server = serve(
+    l,
+    1,
+    { c ->
+      val hdrs: Map[String, String] = newMap()
+      val s = beginChunkedResponse(c, 200, "text/plain", hdrs)
+      val _ = streamWriteChunk(s, encodeUtf8("chunk-A;"), 0, 8)
+      endChunkedResponse(c, s)
+    }
+  )
+  val resp = match await h2Client().send(request(HEAD, urlFor(l, "/chunked-head"))) {
+    case Ok(r) -> r
+    case Err(e) -> panic("send failed: " + HttpError.message(e))
+  }
+  assertVersion(resp, true, "chunked HEAD")
+  assertEqualInt(resp.statusCode(), 200, "status")
+  assertEqual(bodyOf(resp), "", "no body")
   joinJob(server)
   stopListener(l)
 }

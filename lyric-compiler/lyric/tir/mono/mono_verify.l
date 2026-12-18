@@ -16,16 +16,6 @@ import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Verify
 
-/// The verifier failures of instances that the backends build correctly and that are known gaps of the entries the pass sees, each keyed on the
-/// exact rule and the kind of instance and nothing else (every other rule still fires on such an instance, and these rules still fire on every
-/// other instance): in an instance at a length (a value-generic opaque type's member), `field-exists` (an imported opaque type has no
-/// fields in the consumer's entries, `ownOpaqueFields`, so the carried body's reads of its representation name no field, #10004).  An instance
-/// of a generic carried from a restored package has no known gap now: `construct-arity` was one until a record's fields were read once
-/// (D1401, #10003) and `assign-mutable` was another until #10004.
-pub func isKnownVerifierGap(carried: in Bool, atLength: in Bool, rule: in String): Bool {
-  atLength and rule == "field-exists"
-}
-
 /// The verifier's reason for the first failure of each instance in `inst` (the instances package), as M0007 diagnostics of `c`.
 /// `others` are the output's other packages, whose declarations the instances may name.  An instance that calls a generic the
 /// bundle has no declaration of (`c.tainted`) keeps its unmatched signature and is not judged, as `verifyMonoBundle` does.
@@ -52,12 +42,7 @@ func verifyInstances(c: in MCtx, inst: in TPackage, others: in List[PackageBuild
     // The erased instances of the JVM policy (D1360) are at a member's own type parameters on purpose, so `closed-type` does not
     // apply to them (`isOwnParamInstanceDiag`, D1389).
     val atOwnParams = (c.erasedArgInstances or c.ownParamInstances) and isOwnParamInstanceDiag(c.outNames, d)
-    val knownGap = isKnownVerifierGap(
-      c.carriedInsts.containsKey(d.fnSym.id),
-      c.lengthInsts.containsKey(d.fnSym.id),
-      d.rule
-    )
-    if not knownGap and not atOwnParams and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
+    if not atOwnParams and not c.tainted.containsKey(d.fnSym.id) and not reported.containsKey(d.fnSym.id) {
       reported.add(d.fnSym.id, true)
       val message = "cannot specialise '" + name + "': with its type arguments substituted the body does not type-check (" +
         d.rule +

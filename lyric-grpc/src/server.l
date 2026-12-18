@@ -434,7 +434,8 @@ func failRequest(call: in Call, status: in GrpcStatus): Result[Option[slice[Byte
 /// A fresh copy of `bytes`. On the JVM a decompressed message is a primitive
 /// `byte[]` that a handler's pattern-bound `slice[Byte]` cannot take (the
 /// checker's `[B` versus `Object[]` cast fails at run time); copying yields the
-/// representation `readerPoll` produces.
+/// representation `readerPoll` produces (a compiler bug, #9398, since fixed:
+/// with the fix the copy can go).
 func rebuilt(bytes: in slice[Byte]): slice[Byte] {
   val acc: List[Byte] = newListWithCapacity(bytes.length)
   var i = 0

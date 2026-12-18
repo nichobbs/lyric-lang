@@ -176,6 +176,12 @@ pub func closeChannel(channel: in GrpcChannel): Unit {
 /// `method`  — unqualified RPC method name (e.g. "GetItem")
 /// `payload` — protobuf-encoded request body
 /// `opts`    — deadline and metadata (use defaultOptions() for defaults)
+///
+/// A call with a deadline sends `grpc-timeout`. A server that enforces it may
+/// reset the stream with CANCEL just before or after the client's own check, so
+/// a CANCEL within 100 ms of the call's deadline is reported as
+/// `DeadlineExceeded`, not `Cancelled`; a genuine server cancel inside that
+/// window is relabelled. A call without a deadline is never relabelled.
 @stable(since = "0.1")
 pub func callUnary(
   channel: in GrpcChannel,
