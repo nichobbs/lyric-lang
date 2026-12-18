@@ -1540,6 +1540,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | Code | Severity | Meaning |
 |---|---|---|
 | `P0347` | error | An operator or postfix (`and`, `or`, `implies`, a comparison, arithmetic, a range, `.`, `?`, a call or an index) follows the closing brace of a braced `implies` body, `a implies { b } and c` or `forall (k: T) implies { e } and c`. The brace ends the expression; parenthesise the `implies` to continue it: `(a implies { b }) and c` |
+| `P0350` | error | A line begins with a binary-only operator (`+ * / % == != < <= > >= ?? .. ..= ..< and or xor`). A newline ends a statement and only a line that begins with `.` continues the previous one, so move the operator to the end of the previous line (D1501, #9376). A line that begins with `-` is a new statement, a unary negation. |
 
 ### Type checker (T-series)
 
