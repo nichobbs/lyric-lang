@@ -2123,6 +2123,26 @@ pub func symTableQualifiedType(tbl: in SymbolTable, segs: in List[String]): Opti
   None
 }
 
+// Whether the resolver binds the qualified name `segs` to a declaration, through an alias or a package that
+// re-exports the declaring one (`pub use`): a facade package with no declarations of its own still provides
+// what it re-exports (#9141).
+pub func symTableQualifiedNameResolves(tbl: in SymbolTable, segs: in List[String]): Bool {
+  val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return false }
+  val ctx = tbl.resolveCtx[0]
+  for fid in order {
+    for nu in [UseValue, UseType] {
+      val pr = resolvePath(ctx.tbl, scopeOfFile(ctx, fid), segs, nu)
+      if pr.consumed == segs.count {
+        match pr.res {
+          case RSymbol(_) -> return true
+          case _ -> ()
+        }
+      }
+    }
+  }
+  false
+}
+
 // The union case the qualified name `segs` (`L.Circle`) denotes, as the resolver answers it: through an
 // alias, and through a package that re-exports the declaring one (`pub use`).  None when it names no case.
 pub func symTableQualifiedCase(tbl: in SymbolTable, segs: in List[String]): Option[Symbol] {

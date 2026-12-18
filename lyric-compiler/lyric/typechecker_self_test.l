@@ -16568,3 +16568,37 @@ test "a member of an extern type that spells its instantiation is typed with the
     "and not another type"
   )
 }
+
+// #9313 (D743): a bare `T` parameter whose argument differs from the binding a container
+// fixed keeps that binding, and the argument check still rejects an unrelated argument.
+func sharedShapeSrc(call: in String): String {
+  "package P\ninterface Shape {\n  func area(): Int\n}\nrecord Square {\n  side: Int\n}\nimpl Shape for Square {\n  func area(): Int {\n    self.side\n  }\n}\nrecord Slot[T, E] {\n  a: T\n  b: E\n}\nfunc pick[T, E](r: in Slot[T, E], d: in T): T {\n  d\n}\nfunc f(r: in Slot[Shape, String]): Shape {\n" +
+    call +
+    "\n}\n"
+}
+
+test "a bare T argument after a container fixed T keeps the binding (D743)" {
+  val ok = parseCheck(sharedShapeSrc("  pick(r, Square(side = 1))"))
+  assertEqualInt(errorCount(ok), 0, "a Square converts to Shape: " + diagCodesOf(ok))
+}
+
+test "a bare T argument unrelated to the fixed binding is T0043 (D743)" {
+  val bad = parseCheck(sharedShapeSrc("  pick(r, 5)"))
+  assertTrue(hasDiagCode(bad, "T0043"), "an Int is not a Shape: " + diagCodesOf(bad))
+}
+
+// #9313 (D744): `f[3](a)` on a value-generic function checks clean, its callee recorded.
+test "an explicit value-generic call checks clean (D744)" {
+  val cr = parseCheck(
+    "package P\nfunc totalOf[N: Nat](a: in array[N, Int]): Int {\n  a[0]\n}\nfunc g(a: in array[3, Int]): Int {\n  totalOf[3](a)\n}\n"
+  )
+  assertEqualInt(errorCount(cr), 0, "value-generic explicit call: " + diagCodesOf(cr))
+}
+
+// #9313 (D745): `Pkg.Type.from(x)` of a distinct type is the distinct type.
+test "a package-qualified distinct factory is the distinct type (D745)" {
+  val cr = parseCheck("package P\ntype Cents = Long\nfunc f(): Cents {\n  P.Cents.from(15i64)\n}\n")
+  assertEqualInt(errorCount(cr), 0, "P.Cents.from types as Cents: " + diagCodesOf(cr))
+  val bad = parseCheck("package P\ntype Cents = Long\nfunc f(): Int {\n  P.Cents.from(15i64)\n}\n")
+  assertTrue(errorCount(bad) > 0, "and is not an Int")
+}

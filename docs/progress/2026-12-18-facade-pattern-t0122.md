@@ -1,0 +1,5 @@
+# A union case pattern through a `pub use` facade alias (#9141, first part)
+
+`case L.Dot -> ...` with `import Lib as L`, `Lib` re-exporting `Lib.Client` by `pub use`, was T0122 ("pattern qualifier does not match the scrutinee's own union"), and then T0020 for the declaring package the file does not import. `unionCaseSymbolForScrutinee` takes a third qualifier tier: the qualifier the resolver (`symTableQualifiedCase`) binds to a case of the scrutinee's own union, and that tier is not checked for reachability of the declaring package. A facade package with no declarations of its own (only `pub use`) is no longer T0215 "no dependency provides it": `importedPackageMissing` asks the resolver (`symTableQualifiedNameResolves`). `scripts/ci/facade-pattern-e2e.sh` runs the pattern on dotnet, the JVM and native.
+
+Still open under #9141: a module value or nullary case read through the alias (`L.MAX`, `L.Dot`) is I0001; a generic function through the alias on dotnet; a method of a re-exported type on dotnet; defaults seeing caller locals; `assertPanics` on native.
