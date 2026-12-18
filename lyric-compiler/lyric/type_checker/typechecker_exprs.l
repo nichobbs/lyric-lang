@@ -12387,10 +12387,7 @@ func unionCaseSymbolForScrutinee(
                   // (c) the qualifier is an alias, or a package that re-exports the declaring one (`pub use`), as the
                   // resolver answers it (#9141): `case L.Dot` with `import Lib as L` and `pub use Lib.Client`.
                   val tierC = match symTableQualifiedCase(tbl, flatSegs) {
-                    case Some(qc) -> match qc.kind {
-                      case DKUnionCase(qp, _) -> symbolIdEq(qp, sid)
-                      case _ -> false
-                    }
+                    case Some(qc) -> match qc.kind { case DKUnionCase(qp, _) -> symbolIdEq(qp, sid); case _ -> false }
                     case None -> false
                   }
                   if not (tierA or tierB or tierC) {
@@ -12436,10 +12433,7 @@ func unionCaseSymbolForScrutinee(
                   // so its package is reachable by construction once it is
                   // not private.
                   val viaFacade = match symTableQualifiedCase(tbl, flatSegs) {
-                    case Some(qc) -> match qc.kind {
-                      case DKUnionCase(qp, _) -> symbolIdEq(qp, sid)
-                      case _ -> false
-                    }
+                    case Some(qc) -> match qc.kind { case DKUnionCase(qp, _) -> symbolIdEq(qp, sid); case _ -> false }
                     case None -> false
                   }
                   if not viaFacade and reportUnimportedQualifiedPackage(tbl, symTableScopePkg(tbl), scrCands[sci].originPackage, scrCaseName, fn.span, diag) {
