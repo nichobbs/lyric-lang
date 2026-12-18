@@ -631,6 +631,24 @@ test "an HTTP/1.1 request body over the 10 MiB cap is answered 413 and never dis
   assertTrue(after.contains("handled /after"), "the listener keeps serving: " + after)
 }
 
+test "an HTTP/1.1 chunked response to HEAD sends its head only" {
+  val listener = startListener("http://127.0.0.1:19493/")
+  val server = taskRun({ -> serveChunked(listener) })
+  threadSleep(100)
+  val resp = rawRequest(
+    "127.0.0.1",
+    19493,
+    "HEAD /s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "NEVER-SEEN-MARKER"
+  )
+  taskWait(server)
+  stopListener(listener)
+  assertTrue(resp.startsWith("HTTP/1.1 200"), "status 200: " + resp)
+  assertTrue(Std.String.toLower(resp).contains("transfer-encoding: chunked"), "the head a GET would carry: " + resp)
+  assertTrue(resp.endsWith("\r\n\r\n"), "no chunk and no terminating chunk follow the head: " + resp)
+  assertFalse(resp.contains("chunk-A;"), "no chunk body: " + resp)
+}
+
 test "an HTTP/1.1 chunked response streams its chunks and ends cleanly" {
   val listener = startListener("http://127.0.0.1:19492/")
   val server = taskRun({ -> serveChunked(listener) })
