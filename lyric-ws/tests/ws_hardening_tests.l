@@ -1268,6 +1268,24 @@ test "permessage-deflate: compressed messages reach the handler and long replies
   val _ = stopServer(started.registry)
 }
 
+test "permessage-deflate: the one-byte empty message a client sends reaches the handler as an empty text" {
+  val started = startPlain(19639, WsServerOptions(compression = true))
+  val up = upgradeWith(19639, "permessage-deflate")
+  val r = FrameReader()
+  val empty: slice[Byte] = [0.toByte()]
+  clientSendRaw(up.conn, 128 + 64 + 1, empty)
+  match readRawFrame(up.conn, r) {
+    case Some(f) -> assertEqual(
+      match tryDecodeUtf8(f.payload) { case Some(s) -> s; case None -> "<not utf-8>" },
+      "echo:",
+      "an empty message"
+    )
+    case None -> assertTrue(false, "no reply")
+  }
+  hostClose(up.conn)
+  val _ = stopServer(started.registry)
+}
+
 test "permessage-deflate: a compressed message split over a text frame and a continuation is reassembled" {
   val started = startPlain(19633, WsServerOptions(compression = true))
   val up = upgradeWith(19633, "permessage-deflate")

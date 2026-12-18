@@ -629,8 +629,6 @@ func waitDrained(state: in ConnState, conn: in Conn, maxMs: in Int): Unit {
   }
 }
 
-// The four bytes a permessage-deflate payload loses on the wire (RFC 7692
-// section 7.2.1) and gets back before it is inflated (7.2.2).
 func zipOutputLimitHit(e: in ZipError): Bool {
   match e {
     case LimitExceeded(_) -> true
@@ -638,6 +636,8 @@ func zipOutputLimitHit(e: in ZipError): Bool {
   }
 }
 
+// The four bytes a permessage-deflate payload loses on the wire (RFC 7692
+// section 7.2.1) and gets back before it is inflated (7.2.2).
 func deflateTail(): slice[Byte] {
   val tail: slice[Byte] = [0.toByte(), 0.toByte(), 255.toByte(), 255.toByte()]
   tail
@@ -859,7 +859,9 @@ func runReadLoop(
       val result = feedFrames(decoder, bytes)
       decoder = result.state
       var i = 0
-      while i < result.events.count {
+      // A connection that failed on one event delivers nothing further from the
+      // same batch.
+      while i < result.events.count and running {
         match result.events[i] {
           case FeMessage(isText, payload) -> deliverMessage(handle, connId, isText, payload)
           case FeCompressedMessage(isText, packed) -> {
