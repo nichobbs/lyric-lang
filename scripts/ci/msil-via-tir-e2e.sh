@@ -238,8 +238,7 @@ check_fixture hidden "3 of 3" '4\nexit 0\n'
 }
 # Generic records of the build: the closed instance as a type, construction and a field read at `Int`, `String` and `UInt` (D1206).
 check_fixture generic_records "5 of 5" '4\nx\n1\n3000000000\nexit 0\n'
-# A refusal is the error I0004 (D1207, D1510): a program whose functions all lower builds.  No shape is refused any more (D1489: nothing is tolerated and
-# the shapes `strictTolerated` named lower), so there is no program left to pin `I0004` with; the census check of every fixture below is what notices a function
+# A refusal is the error I0004 (D1207, D1510): a program whose functions all lower builds.  No shape is refused any more (D1489: nothing is tolerated), so there is no program left to pin `I0004` with; the census check of every fixture below is what notices a function
 # the lowering stops covering.
 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_ok.dll" > /dev/null 2> "$work/strict_ok.err" || {
   cat "$work/strict_ok.err"

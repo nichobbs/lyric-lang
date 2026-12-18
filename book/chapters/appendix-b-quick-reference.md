@@ -1124,11 +1124,9 @@ lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every 
                                        # per-function lines) to <path>.<millis>-<nanos>.<tag> instead of
                                        # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
                                        # the files of every build a job ran (D1165);
-                                       # LYRIC_MSIL_TIR_STRICT makes a function the typed IR refuses the error
-                                       # I0004 instead of an AST fallback: on by default for every package
-                                       # (D1404), =0 off. A strict package also skips the AST monomorphiser (D1383):
-                                       # `Tir.Mono` makes every instance; only a file that declares a `protected`
-                                       # type or an `async` generic function keeps it (`astOnlyShapesMsil`, #10000)
+                                       # A function the typed IR refuses is the error I0004 (D1510), in every
+                                       # package. No package runs the AST monomorphiser (D1383):
+                                       # `Tir.Mono` makes every instance.
                                        # (a compound assignment to a range-refined variable or field is range-checked
                                        # after the operation and lowered from the typed IR, D1411)
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
