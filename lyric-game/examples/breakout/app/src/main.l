@@ -170,17 +170,17 @@ func main(): Int {
   val font = Environment.getVarOrDefault("LYRIC_TEXT_FONT_LATIN", defaultFont())
   val art = newArt(assets, font)
   var rc = 0
-  if args.length >= 5 and args[1] == "--check" {
-    rc = check(art, args[2], args[3], args.slice(4, args.length))
-  } else if args.length >= 3 and args[1] == "--record" {
-    rc = run(config(Some(value = args[2]), None), program(art))
-  } else if args.length >= 3 and args[1] == "--play" {
-    val again: Option[String] = if args.length >= 5 and args[3] == "--record" { Some(value = args[4]) } else { None }
-    rc = match loadRecording(args[2]) {
+  if args.length >= 4 and args[0] == "--check" {
+    rc = check(art, args[1], args[2], args.slice(3, args.length))
+  } else if args.length >= 2 and args[0] == "--record" {
+    rc = run(config(Some(value = args[1]), None), program(art))
+  } else if args.length >= 2 and args[0] == "--play" {
+    val again: Option[String] = if args.length >= 4 and args[2] == "--record" { Some(value = args[3]) } else { None }
+    rc = match loadRecording(args[1]) {
       case Ok(r) -> run(config(again, Some(value = r)), program(art))
       case Err(m) -> fail(m)
     }
-  } else if args.length == 1 {
+  } else if args.length == 0 {
     rc = run(config(None, None), program(art))
   } else {
     rc = fail("usage: breakout [--record <file> | --play <file> | --check <file> <digest> [--update] <golden.rgba>]")

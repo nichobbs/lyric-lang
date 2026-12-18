@@ -17,8 +17,8 @@ import Ui.Host.Web as WebHost
 import Review.App.{loadWidgets, route}
 
 func main(): Unit {
-  // `args()` follows the host's convention on argv0, so the directory is
-  // the last argument.
+  // `args()` holds the program's arguments only (D1500); the directory is the
+  // last one.
   val argv = Env.args()
   val dir = if argv.length == 0 then "plugins" else argv[argv.length - 1]
   val runner = loadWidgets(dir)

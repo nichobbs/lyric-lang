@@ -45,10 +45,11 @@ pub func getVarOrDefault(key: in String, default: in String): String {
   }
 }
 
-/// Return command-line arguments for the current process.
-///
-/// The returned slice uses the host convention, including whether argv0
-/// appears as the first entry.
+/// Return the command-line arguments of the current process: the arguments
+/// the program was given, in order, and nothing else. The program's own path
+/// (`argv[0]`, the assembly under `dotnet exec`) is not an entry, on every
+/// target, so `lyric run prog.l a b` and a built `prog a b` both return
+/// `["a", "b"]`.
 @stable(since = "1.0")
 pub func args(): slice[String] {
   return hostGetCommandLineArgs()

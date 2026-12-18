@@ -230,7 +230,10 @@ console.log('out=' + out.join(''));
   )
   assertEqualInt(r.exitCode, 0, "node exits cleanly: " + r.stderr)
   assertTrue(Str.contains(r.stdout, "code=5\n"), "exit code from main: " + r.stdout)
-  assertTrue(Str.contains(r.stdout, "argc=3\narg program\narg x\narg y z\n"), "program name plus two args: " + r.stdout)
+  assertTrue(
+    Str.contains(r.stdout, "argc=2\narg x\narg y z\n"),
+    "the two args, not the glue's program name (D1500): " + r.stdout
+  )
 }
 
 test "wasm32 module: repeated String calls do not grow linear memory" {

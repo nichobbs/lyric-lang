@@ -153,6 +153,7 @@ declare -A WEIGHT=(
   [scripts/ci/msil-via-tir-restored-byref-e2e.sh]=16
   [scripts/ci/derive-json-cross-package-jvm-e2e.sh]=13
   [scripts/ci/byte-println-e2e.sh]=12
+  [scripts/ci/program-args-e2e.sh]=12
   [scripts/ci/facade-pattern-e2e.sh]=8
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
@@ -409,6 +410,7 @@ e2e_entries=(
   scripts/ci/project-package-import-reachability-e2e.sh
   scripts/ci/derive-json-cross-package-jvm-e2e.sh
   scripts/ci/byte-println-e2e.sh
+  scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
   scripts/ci/msil-via-tir-e2e.sh
   scripts/ci/msil-via-tir-census.sh
@@ -542,6 +544,13 @@ if run_here "scripts/ci/byte-println-e2e.sh"; then
   echo "=== scripts/ci/byte-println-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh
   ran="$ran byte-println-e2e"
+fi
+# #9378: `Std.Environment.args()` is the program's own arguments on dotnet and the JVM, through `lyric run` and the
+# built artifact (native runs it from native-backend-self-tests.sh).
+if run_here "scripts/ci/program-args-e2e.sh"; then
+  echo "=== scripts/ci/program-args-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/program-args-e2e.sh
+  ran="$ran program-args-e2e"
 fi
 # #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
 if run_here "scripts/ci/facade-pattern-e2e.sh"; then

@@ -148,7 +148,7 @@ func run(win: Window.Window, frames: Int): Int {
 func main(): Int {
   val args = Environment.args()
   var seconds = 4
-  if args.length > 1 {
+  if args.length > 0 {
     match parseOptInt(args[args.length - 1]) {
       case Some(n) -> {
         seconds = n
