@@ -931,6 +931,85 @@ func testGzipCompressionRatio(): Unit {
   println("gzip ratio: " + gzText().length.toString() + " -> " + txt.length.toString() + " bytes for the short text")
 }
 
+// permessage-deflate payloads (RFC 7692 section 7.2): the sync-flushed form with
+// no context takeover, the RFC's own vectors, and the output bound.
+func withTail(b: in slice[Byte]): slice[Byte] {
+  val acc: List[Byte] = newList()
+  var i = 0
+  while i < b.length {
+    acc.add(b[i])
+    i = i + 1
+  }
+  acc.add(0.toByte())
+  acc.add(0.toByte())
+  acc.add(255.toByte())
+  acc.add(255.toByte())
+  acc.toArray()
+}
+
+func messageRoundTrips(label: in String, data: in slice[Byte]): Unit {
+  val packed = deflateRawSyncFlush(data)
+  match inflateRawUnterminated(withTail(packed), data.length + 16) {
+    case Ok(b) -> assertTrue(bytesEq(b, data), label + ": round trip")
+    case Err(e) -> panic(label + ": " + zipErrorMessage(e))
+  }
+}
+
+func testMessageDeflate(): Unit {
+  val hello = hex("48656C6C6F")
+  assertEqual(
+    encodeHex(deflateRawSyncFlush(hello)).toLower(),
+    "f248cdc9c90700",
+    "Hello compresses to the RFC 7692 7.2.3.1 payload"
+  )
+  match inflateRawUnterminated(hex("f248cdc9c90700" + "0000ffff"), 100) {
+    case Ok(b) -> assertTrue(bytesEq(b, hello), "the RFC 7.2.3.1 payload")
+    case Err(e) -> panic("7.2.3.1: " + zipErrorMessage(e))
+  }
+  match inflateRawUnterminated(hex("f348cdc9c9070000" + "0000ffff"), 100) {
+    case Ok(b) -> assertTrue(bytesEq(b, hello), "a final block in the middle of the payload (7.2.3.3)")
+    case Err(e) -> panic("7.2.3.3: " + zipErrorMessage(e))
+  }
+  match inflateRawUnterminated(hex("000500faff48656c6c6f00" + "0000ffff"), 100) {
+    case Ok(b) -> assertTrue(bytesEq(b, hello), "a stored block (7.2.3.4)")
+    case Err(e) -> panic("7.2.3.4: " + zipErrorMessage(e))
+  }
+  messageRoundTrips("empty", hex(""))
+  messageRoundTrips("one byte", hex("41"))
+  val rep: List[Byte] = newList()
+  var i = 0
+  while i < 5000 {
+    rep.add((65 + i % 7).toByte())
+    i = i + 1
+  }
+  messageRoundTrips("repetitive", rep.toArray())
+  val noise: List[Byte] = newList()
+  var x = 12345
+  i = 0
+  while i < 70000 {
+    x = (x * 1103515245 + 12345).and(2147483647)
+    noise.add(x.shr(16).and(255).toByte())
+    i = i + 1
+  }
+  messageRoundTrips("incompressible, over one stored block", noise.toArray())
+  val packed = deflateRawSyncFlush(rep.toArray())
+  assertTrue(packed.length < 1000, "repetitive data shrinks: " + packed.length.toString())
+  match inflateRawUnterminated(withTail(packed), 1000) {
+    case Ok(_) -> assertTrue(false, "a message that inflates past the bound must be refused")
+    case Err(_) -> ()
+  }
+  val cut: List[Byte] = newList()
+  i = 0
+  while i < 3 {
+    cut.add(packed[i])
+    i = i + 1
+  }
+  match inflateRawUnterminated(cut.toArray(), 100000) {
+    case Ok(_) -> assertTrue(false, "a truncated block is an error")
+    case Err(_) -> ()
+  }
+}
+
 func main(): Int {
   testCrc32()
   testInflateVectors()
@@ -947,6 +1026,7 @@ func main(): Int {
   testGzipCorrupt()
   testGzipArbitraryBytes()
   testGzipCompressionRatio()
+  testMessageDeflate()
   println("zip tests: ok")
   return 0
 }

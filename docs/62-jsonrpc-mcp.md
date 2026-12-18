@@ -407,8 +407,8 @@ queued and a peer that stops reading is dropped (1008) instead of stalling the
 others; `WsServerOptions` gained `maxOutboundBytes`, `writeTimeoutMs`,
 `idleTimeoutMs` (tied to ping liveness: any received frame, a Pong included,
 resets it), `maxConnections` and `handshakeTimeoutMs`; `Ws.startServerTls`
-serves wss over `Std.TcpHost`'s TLS server path. permessage-deflate is out of
-scope and the Autobahn run is not yet in CI (D795).
+serves wss over `Std.TcpHost`'s TLS server path. permessage-deflate is opt-in
+(`WsServerOptions.compression`, no window kept between messages, D1507) and the Autobahn run is not yet in CI (D795).
 
 Tests: loopback integration (`startServer` + a minimal in-repo test
 client over `Std.TcpHost` — connect, handshake, exchange text/binary/
