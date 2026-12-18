@@ -1776,6 +1776,14 @@ func importedPackageMissing(
   if symTablePackageHasAnySymbol(tbl, pkg) or symTablePackageHasAnyExternBlockMember(tbl, pkg) or symTableIsExternPathPackage(tbl, pkg) {
     return false
   }
+  val qualified: List[String] = newList()
+  for seg in pkg.split(".") {
+    qualified.add(seg)
+  }
+  qualified.add(name)
+  if symTableQualifiedNameResolves(tbl, qualified) {
+    return false
+  }
   for c in gatherOverloadCandidates(sigs, byNameSigKey(name)) {
     if pkgMatchesQualifier(c.originPackage, pkg) {
       return false
@@ -12376,7 +12384,16 @@ func unionCaseSymbolForScrutinee(
                   val pkgPrefix = modulePathJoin(pkgSegs)
                   val actualUnionName = match parentUnionDeclOf(tbl, scrParent) { case Some(pu) -> pu.name; case None -> scrCaseName }
                   val tierB = actualUnionName == unionName and (pkgPrefix.length == 0 or scrCands[sci].originPackage == pkgPrefix)
-                  if not (tierA or tierB) {
+                  // (c) the qualifier is an alias, or a package that re-exports the declaring one (`pub use`), as the
+                  // resolver answers it (#9141): `case L.Dot` with `import Lib as L` and `pub use Lib.Client`.
+                  val tierC = match symTableQualifiedCase(tbl, flatSegs) {
+                    case Some(qc) -> match qc.kind {
+                      case DKUnionCase(qp, _) -> symbolIdEq(qp, sid)
+                      case _ -> false
+                    }
+                    case None -> false
+                  }
+                  if not (tierA or tierB or tierC) {
                     diag.add(
                       errorDiagnostic(
                         "T0122",
@@ -12418,7 +12435,14 @@ func unionCaseSymbolForScrutinee(
                   // through the scrutinee's own type whatever the imports,
                   // so its package is reachable by construction once it is
                   // not private.
-                  if reportUnimportedQualifiedPackage(tbl, symTableScopePkg(tbl), scrCands[sci].originPackage, scrCaseName, fn.span, diag) {
+                  val viaFacade = match symTableQualifiedCase(tbl, flatSegs) {
+                    case Some(qc) -> match qc.kind {
+                      case DKUnionCase(qp, _) -> symbolIdEq(qp, sid)
+                      case _ -> false
+                    }
+                    case None -> false
+                  }
+                  if not viaFacade and reportUnimportedQualifiedPackage(tbl, symTableScopePkg(tbl), scrCands[sci].originPackage, scrCaseName, fn.span, diag) {
                     return None
                   }
                 }
