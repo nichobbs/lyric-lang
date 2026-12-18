@@ -343,10 +343,15 @@ pub func createRegistry(): Result[NativeRegistry, WsError] {
 ///   the others.
 /// - `handshakeTimeoutMs` (default 10 000): the TLS and HTTP upgrade handshake.
 /// - `compression` (default `false`): negotiate permessage-deflate (RFC 7692)
-///   with clients that offer it. The server keeps no compression window between
-///   messages (`server_no_context_takeover` and `client_no_context_takeover` are
-///   always answered), so each message is an independent DEFLATE stream and an
-///   offer asking for a smaller `server_max_window_bits` is declined. Inbound
+///   with clients that offer it (D1507, D1522). With `compressionContextTakeover`
+///   (default `true`) each direction keeps a sliding window of the last
+///   `2^compressionWindowBits` bytes (default 12, so 4 KiB, 8 to 15) between
+///   messages, which makes streams of small similar messages several times smaller;
+///   it costs that much memory and a re-index of the window per message for every
+///   connection, and a `broadcast` compresses once per connection instead of once.
+///   The client's `*_no_context_takeover` and `*_max_window_bits` offers are
+///   honoured. With it off, each message is an independent DEFLATE stream and
+///   `server_no_context_takeover` and `client_no_context_takeover` are answered. Inbound
 ///   compressed messages are inflated up to `maxMessageSizeBytes` (a larger one
 ///   closes the connection with 1009); outbound text and binary messages of at
 ///   least `compressionMinBytes` (default 128) that get smaller are sent
@@ -363,6 +368,8 @@ pub record WsServerOptions {
   handshakeTimeoutMs: Int = 10000
   compression: Bool = false
   compressionMinBytes: Int = 128
+  compressionContextTakeover: Bool = true
+  compressionWindowBits: Int = 12
   invariant: maxMessageSizeBytes >= 1024 and maxMessageSizeBytes <= 67108864
   invariant: maxConnections >= 0
   invariant: idleTimeoutMs >= 0
@@ -370,6 +377,7 @@ pub record WsServerOptions {
   invariant: maxOutboundBytes >= 1024
   invariant: handshakeTimeoutMs >= 0
   invariant: compressionMinBytes >= 0
+  invariant: compressionWindowBits >= 8 and compressionWindowBits <= 15
 }
 
 func kernelLimits(options: in WsServerOptions): WsKernelNet.ServerLimits {
@@ -380,7 +388,9 @@ func kernelLimits(options: in WsServerOptions): WsKernelNet.ServerLimits {
     maxOutboundBytes = options.maxOutboundBytes,
     handshakeTimeoutMs = options.handshakeTimeoutMs,
     compression = options.compression,
-    compressionMinBytes = options.compressionMinBytes
+    compressionMinBytes = options.compressionMinBytes,
+    compressionContextTakeover = options.compressionContextTakeover,
+    compressionWindowBits = options.compressionWindowBits
   )
 }
 
