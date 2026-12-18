@@ -14264,6 +14264,39 @@ pub func tirMemberElided(
   false
 }
 
+/// The declaration of the member `declName` of the type `owner` of package `pkg` with `paramCount` parameters besides the receiver, in the unit's TIR,
+/// or why there is none: `"no TIR body"`, `"an overloaded method"`, or (for an `impl` member) `"an impl method of an interface whose contracts are not
+/// known"`.  `isImpl` selects the members of `impl` blocks over the methods a type declares in its body.  Pure (no lowering environment), so the lift of
+/// lambdas can ask which members the typed IR holds before any row is reserved (D1516); `tryMethodWith` is its one other caller.
+pub func tirFindMemberIn(
+  unit: in TirUnitInput, pkg: in String, owner: in String, declName: in String, paramCount: in Int, isImpl: in Bool
+): Result[TFnDecl, String] {
+  val found: List[TFnDecl] = newList()
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> match memberKeyOf(key, isImpl) {
+        case Some(n) -> if n.pkg == pkg and n.owner == owner and n.name == declName and f.params.count == paramCount + 1 {
+          found.add(f)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 0 {
+    return Err(error = "no TIR body")
+  }
+  if found.count > 1 {
+    return Err(error = "an overloaded method")
+  }
+  // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package interface of
+  // another package) and marks a member whose clauses it could not read; the AST lowering keeps those.
+  if isImpl and not found[0].inheritsKnown {
+    return Err(error = "an impl method of an interface whose contracts are not known")
+  }
+  Ok(value = found[0])
+}
+
 func tryMethodWith(
   unit: in TirUnitInput,
   env: in TirLowerEnv,
@@ -14273,35 +14306,16 @@ func tryMethodWith(
   isImpl: in Bool,
 ): Option[TirBody] {
   val label = owner + "." + declName
-  val found: List[TFnDecl] = newList()
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match memberKeyOf(key, isImpl) {
-        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
-          found.add(f)
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-  if found.count == 0 {
-    return fallbackOf(unit, label, "no TIR body")
-  }
-  if found.count > 1 {
-    return fallbackOf(unit, label, "an overloaded method")
+  val fn = match tirFindMemberIn(unit, env.pkg, owner, declName, sig.params.count, isImpl) {
+    case Err(why) -> return fallbackOf(unit, label, why)
+    case Ok(f) -> f
   }
   // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512, D1520): every call of it is an instance, so it is neither
   // lowered nor a fallback.
-  if isElidedMember(found[0]) {
+  if isElidedMember(fn) {
     return None
   }
-  // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package interface of
-  // another package) and marks a member whose clauses it could not read; the AST lowering keeps those.
-  if isImpl and not found[0].inheritsKnown {
-    return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
-  }
-  match lowerTirFunctionAs(env, found[0], sig, true) {
+  match lowerTirFunctionAs(env, fn, sig, true) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(body) -> {
       unit.census.lowered.add(label)
