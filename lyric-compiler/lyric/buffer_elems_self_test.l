@@ -2,7 +2,7 @@
 //! would use, so a read or a write of an element never boxes; every other element type keeps its list of boxed elements.  The behaviour
 //! is the same on every target.  Each element type is read, written (compound writes where the type has an operator), shared and written
 //! through both handles, iterated, taken as a slice and passed through a generic function and a generic record's erased member (whose
-//! element type the JVM does not know, so it reads either storage).
+//! element type the JVM does not know, so it reads either storage).  The slice of an erased member is `buffer_erased_slice_jvm_self_test.l`.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/buffer_elems_self_test.l
 //!   lyric test --target jvm    lyric-compiler/lyric/buffer_elems_self_test.l
@@ -15,56 +15,40 @@ import Std.Collections
 import Std.Testing
 import Std.Buffer
 
-ref record Holder[T] where T: Plain {
+ref record Holder[T] {
   var items: buffer[T]
+
+  func count(self: in Holder[T]): Int {
+    self.items.length
+  }
+
+  func at(self: in Holder[T], i: in Int): T {
+    self.items[i]
+  }
+
+  func put(self: inout Holder[T], i: in Int, v: in T) {
+    self.items[i] = v
+  }
+
+  func snapshot(self: in Holder[T]): buffer[T] {
+    self.items
+  }
+
+  func countEqual(self: in Holder[T], v: in T): Int {
+    var n = 0
+    for x in self.items {
+      if x == v {
+        n = n + 1
+      }
+    }
+    n
+  }
 }
 
 func holderOf[T](n: in Int, v: in T): Holder[T]
   where T: Plain
 {
   Holder(items = filled(n, v))
-}
-
-func (h: in Holder[T]) count[T](): Int
-  where T: Plain
-{
-  h.items.length
-}
-
-func (h: in Holder[T]) at[T](i: in Int): T
-  where T: Plain
-{
-  h.items[i]
-}
-
-func (h: inout Holder[T]) put[T](i: in Int, v: in T)
-  where T: Plain
-{
-  h.items[i] = v
-}
-
-func (h: in Holder[T]) snapshot[T](): buffer[T]
-  where T: Plain
-{
-  h.items
-}
-
-func (h: in Holder[T]) asSlice[T](): slice[T]
-  where T: Plain
-{
-  toSlice(h.items)
-}
-
-func (h: in Holder[T]) countEqual[T](v: in T): Int
-  where T: Plain
-{
-  var n = 0
-  for x in h.items {
-    if x == v {
-      n = n + 1
-    }
-  }
-  n
 }
 
 func fresh[T](n: in Int, v: in T): buffer[T]
@@ -191,20 +175,20 @@ test "UInt and ULong elements keep their unsigned value" {
   var u = filled(3, 4000000000u32)
   u[1] = 10u32
   u[2] += 5u32
-  assertEqualString(toString(u[0]), "4000000000", "UInt above 2^31")
-  assertEqualString(toString(u[1]), "10", "UInt 10")
-  assertEqualString(toString(u[2]), "4000000005", "UInt compound")
+  assertEqual(toString(u[0]), "4000000000", "UInt above 2^31")
+  assertEqual(toString(u[1]), "10", "UInt 10")
+  assertEqual(toString(u[2]), "4000000005", "UInt compound")
   var v = u
   v[0] = 1u32
-  assertEqualString(toString(u[0]), "4000000000", "UInt original")
+  assertEqual(toString(u[0]), "4000000000", "UInt original")
   var w = filled(2, 18446744073709551615u64)
   w[1] = 3u64
-  assertEqualString(toString(w[0]), "18446744073709551615", "ULong max")
-  assertEqualString(toString(w[1]), "3", "ULong 3")
+  assertEqual(toString(w[0]), "18446744073709551615", "ULong max")
+  assertEqual(toString(w[1]), "3", "ULong 3")
   var x = w
   x[1] = 4u64
-  assertEqualString(toString(w[1]), "3", "ULong original")
-  assertEqualString(toString(x[1]), "4", "ULong copy")
+  assertEqual(toString(w[1]), "3", "ULong original")
+  assertEqual(toString(x[1]), "4", "ULong copy")
 }
 
 test "a generic function over buffer[T] builds and reads every element type" {
@@ -221,7 +205,7 @@ test "a generic function over buffer[T] builds and reads every element type" {
   assertTrue(d[1], "Bool")
   assertTrue(e[1] == 'x', "Char")
   assertEqualInt(f[1].toInt(), 200, "Byte")
-  assertEqualString(toString(g[1]), "4000000000", "UInt")
+  assertEqual(toString(g[1]), "4000000000", "UInt")
 }
 
 test "a generic record's member reads and writes a buffer of every element type" {
@@ -240,8 +224,8 @@ test "a generic record's member reads and writes a buffer of every element type"
   assertEqualInt(c.at(1).toInt(), 255, "Byte 255")
   var d = holderOf(2, 4000000000u32)
   d.put(1, 7u32)
-  assertEqualString(toString(d.at(0)), "4000000000", "UInt")
-  assertEqualString(toString(d.at(1)), "7", "UInt put")
+  assertEqual(toString(d.at(0)), "4000000000", "UInt")
+  assertEqual(toString(d.at(1)), "7", "UInt put")
   var e = holderOf(2, 'a')
   e.put(1, 'b')
   assertTrue(e.at(0) == 'a' and e.at(1) == 'b', "Char")
@@ -266,19 +250,10 @@ test "a snapshot taken from an erased member shares and then copies" {
   assertEqualInt(snap[1], 10, "snapshot original")
 }
 
-test "a slice taken from an erased member holds the elements" {
-  val h = holderOf(3, 6)
-  val s = h.asSlice()
-  assertEqualInt(s.length, 3, "length")
-  assertEqualInt(s[2], 6, "element")
-  val hb = holderOf(2, 200u8)
-  val sb = hb.asSlice()
-  assertEqualInt(sb[1].toInt(), 200, "Byte element")
-}
-
 test "a buffer is captured by a closure as a value" {
   var b = filled(3, 1)
-  val read = { i: Int -> b[i] }
+  val kept = b
+  val read = { i: Int -> kept[i] }
   b[0] = 100
   assertEqualInt(read(0), 1, "closure sees the value at capture")
   assertEqualInt(b[0], 100, "buffer written")
