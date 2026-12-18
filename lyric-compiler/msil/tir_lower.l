@@ -515,28 +515,11 @@ pub func censusRequested(): Bool {
     Environment.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "") != ""
 }
 
-/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317; the analogue of native's D909 and D1073): a function that has a TIR body and that the
-/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  `=1` turns it on for
-/// every package and `=0` off; unset, it is on for the toolchain's own packages (`strictFor`).
-///
-/// Whether strict mode applies to the package `pkg`: the switch if it is set, else whether `pkg` is one of the toolchain's own packages, the
-/// compiler (`Lyric.*`, `Msil.*`, `Jvm.*`) and the standard library (`Std.*`) without their tests (D1317).  A program of another package keeps
-/// the AST fallback until the shapes the census of the whole corpus found are lowered (D1403, #10043 to #10050).
+/// Strict mode (`LYRIC_MSIL_TIR_STRICT`, D1207, D1317, D1404; the analogue of native's D909 and D1073): a function that has a TIR body and that the
+/// lowering refuses fails the build, naming the function and the construct, instead of staying on the AST path.  It is on for every package;
+/// `LYRIC_MSIL_TIR_STRICT=0` turns it off (the AST baseline `lyric build --no-via-tir` uses, and a debugging aid).
 pub func strictFor(pkg: in String): Bool {
-  val v = Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "")
-  if v == "0" {
-    false
-  } else if v == "1" {
-    true
-  } else {
-    isToolchainPackage(pkg)
-  }
-}
-
-func isToolchainPackage(pkg: in String): Bool {
-  val own = Str.startsWith(pkg, "Std.") or Str.startsWith(pkg, "Lyric.") or Str.startsWith(pkg, "Msil.") or
-    Str.startsWith(pkg, "Jvm.")
-  own and not Str.contains(pkg, "SelfTest") and not Str.endsWith(pkg, "Tests") and not Str.contains(pkg, ".Tests")
+  Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") != "0"
 }
 
 /// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
@@ -6544,8 +6527,6 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     // signature, which `castObjectToMsil` does not narrow either (D1133).
     case MArray(el) -> if not isScalarSliceElem(el) {
       ()
-    } else if c.pending[0] > 0 {
-      fail(c, "a slice passed through an erased function value")
     } else {
       val dest = newLocal(c, MArray(elemTy = el))
       narrowSliceInto(c, el, dest)
@@ -8220,6 +8201,10 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
         1
       } else if targs.count == 0 and isSome(recordEqCallee(c, sym)) {
         3
+      } else if targs.count == 0 and c.env.records.containsKey(sym.id) {
+        // A record of the unit with no structural equality function (a `var` field, D1462) compares by identity, as `==` on one does:
+        // the class has no `Equals` override, so `Object.Equals` is the reference comparison.
+        1
       } else {
         -1
       }
@@ -11316,7 +11301,7 @@ func emitObjectToElem(c: in LCtx, el: in MsilType): Unit {
 
 /// The `object` on the stack, which the checker types as a slice, as the genuine array `dest`: the value itself when it is an
 /// array, otherwise a copy of the `List`-backed slice an extern binding or a restored function can return (#2539, #7259).
-/// The copy loops, so the evaluation stack must be empty.
+/// The copy is one `CopyTo` call and one forward branch, so operands pending on the evaluation stack stay as they are.
 func narrowSliceInto(c: in LCtx, el: in MsilType, dest: in Int): Unit {
   val obj = newLocal(c, MObject)
   val done = freshLabel(c)
