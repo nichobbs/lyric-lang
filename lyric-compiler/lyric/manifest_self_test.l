@@ -1569,3 +1569,34 @@ test "[package] stability rejects any other value with F0051 (D552)" {
   assertTrue(Str.contains(manifestErrorText(e), "\"beta\""), "the message names the bad value")
   assertTrue(isInvalidField(parseErr(head + "stability = 3\n"), "package", "stability"), "non-string stability")
 }
+
+test "[package] backend_of parses a list of interface packages and is empty by default (D1514)" {
+  val head = "[package]\nname = \"P\"\nversion = \"0.1.0\"\n"
+  assertEqualInt(parseOk(head).packageSection.backendOf.count, 0, "absent by default")
+  val m = parseOk(head + "backend_of = [\"Lyric.Cache\", \"Lyric.Session\"]\n")
+  assertEqualInt(m.packageSection.backendOf.count, 2, "two interfaces")
+  assertEqual(m.packageSection.backendOf[1], "Lyric.Session", "order is kept")
+}
+
+test "[package] backend_of rejects a non-array, an empty name and a duplicate with F0058 (D1514)" {
+  val head = "[package]\nname = \"P\"\nversion = \"0.1.0\"\n"
+  assertTrue(isInvalidField(parseErr(head + "backend_of = \"Lyric.Cache\"\n"), "package", "backend_of"), "a string")
+  assertTrue(isInvalidField(parseErr(head + "backend_of = [\"\"]\n"), "package", "backend_of"), "an empty name")
+  val e = parseErr(head + "backend_of = [\"A\", \"A\"]\n")
+  assertTrue(isInvalidField(e, "package", "backend_of"), "a duplicate")
+  assertTrue(Str.contains(manifestErrorText(e), "F0058"), "the message carries F0058")
+}
+
+test "isBoundedVersionRange accepts only an interval with both bounds (D1514)" {
+  assertTrue(isBoundedVersionRange("[1.2.0,2.0.0)"), "inclusive lower, exclusive upper")
+  assertTrue(isBoundedVersionRange("(1.0.0, 2.0.0)"), "exclusive lower, spaces")
+  assertTrue(isBoundedVersionRange(" [0.3.0,0.4.0) "), "0.x minor range")
+  assertFalse(isBoundedVersionRange("1.2.0"), "a bare version means 1.2.0 or later")
+  assertFalse(isBoundedVersionRange("*"), "floating")
+  assertFalse(isBoundedVersionRange("[1.2.0]"), "an exact pin")
+  assertFalse(isBoundedVersionRange("[1.2.0,)"), "no upper bound")
+  assertFalse(isBoundedVersionRange("(,2.0.0)"), "no lower bound")
+  assertFalse(isBoundedVersionRange("[1.0.0,2.0.0]"), "inclusive upper bound")
+  assertFalse(isBoundedVersionRange("[1.0.0,2.0.0,3.0.0)"), "three bounds")
+  assertFalse(isBoundedVersionRange(""), "empty")
+}

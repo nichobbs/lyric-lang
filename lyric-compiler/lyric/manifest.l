@@ -98,6 +98,10 @@ pub record PackageSection {
   /// one of "dotnet", "jvm" or "native" (validated, de-duplicated, never
   /// empty).  `None` when the manifest does not declare it: every target.
   targets: Option[List[String]]
+  /// `[package] backend_of`: the interface packages this package implements a
+  /// backend of (D1514, Q-ECO-002); empty for every other package.  `lyric
+  /// publish` requires a bounded version range on each (F0059).
+  backendOf: List[String]
 }
 
 /// The `--target` names a `[package] targets` entry may use.
@@ -1246,6 +1250,65 @@ func resolveTargets(entries: in List[Entry]): Result[Option[List[String]], Manif
   }
 }
 
+func invalidBackendOf(message: in String): ManifestError {
+  InvalidField(section = "package", field = "backend_of", message = "F0058: " + message)
+}
+
+/// `[package] backend_of` (D1514): an array of distinct, non-empty package names.
+func resolveBackendOf(entries: in List[Entry]): Result[List[String], ManifestError] {
+  if not hasKey(entries, "package", "backend_of") {
+    return Ok(value = newList())
+  }
+  match findStringList(entries, "package", "backend_of") {
+    case None -> Err(error = invalidBackendOf("expected an array of package names, such as [\"Lyric.Cache\"]"))
+    case Some(items) -> {
+      val seen: List[String] = newList()
+      var i = 0
+      while i < items.count {
+        val n = items[i]
+        if n.length == 0 {
+          return Err(error = invalidBackendOf("a package name is empty"))
+        }
+        var s = 0
+        while s < seen.count {
+          if seen[s] == n {
+            return Err(error = invalidBackendOf("\"" + n + "\" is listed twice"))
+          }
+          s += 1
+        }
+        seen.add(n)
+        i += 1
+      }
+      Ok(value = seen)
+    }
+  }
+}
+
+/// Whether `v` is a NuGet-style interval with a lower bound and an exclusive
+/// upper bound, such as `[1.2.0,2.0.0)`: the only version form a backend may
+/// declare on its interface package (D1514).  A bare `1.2.0` means "1.2.0 or
+/// later", `*` floats, and `[1.2.0]` or `[1.2.0,)` pin or leave the upper bound open.
+pub func isBoundedVersionRange(v: in String): Bool {
+  val t = Str.trim(v)
+  if t.length < 5 {
+    return false
+  }
+  if not Str.startsWith(t, "[") and not Str.startsWith(t, "(") {
+    return false
+  }
+  if not Str.endsWith(t, ")") {
+    return false
+  }
+  val body = Str.substring(t, 1, t.length - 2)
+  val comma = Str.indexOfRaw(body, ",")
+  if comma < 0 {
+    return false
+  }
+  val lo = Str.trim(Str.substring(body, 0, comma))
+  val hi = Str.trim(Str.substring(body, comma + 1))
+  lo.length > 0 and hi.length > 0 and not Str.contains(hi, ",")
+}
+
 func assemblePackage(entries: in List[Entry]): Result[PackageSection, ManifestError] {
   match requireString(entries, "package", "name") {
     case Err(e) -> Err(error = e)
@@ -1261,19 +1324,23 @@ func assemblePackage(entries: in List[Entry]): Result[PackageSection, ManifestEr
           case Err(e) -> Err(error = e)
           case Ok(stability) -> match resolveTargets(entries) {
             case Err(e) -> Err(error = e)
-            case Ok(targets) -> Ok(
-              value = PackageSection(
-                name = name,
-                version = version,
-                description = description,
-                authors = authors,
-                license = license,
-                repository = repository,
-                kind = kind,
-                stability = stability,
-                targets = targets
+            case Ok(targets) -> match resolveBackendOf(entries) {
+              case Err(e) -> Err(error = e)
+              case Ok(backendOf) -> Ok(
+                value = PackageSection(
+                  name = name,
+                  version = version,
+                  description = description,
+                  authors = authors,
+                  license = license,
+                  repository = repository,
+                  kind = kind,
+                  stability = stability,
+                  targets = targets,
+                  backendOf = backendOf
+                )
               )
-            )
+            }
           }
         }
       }

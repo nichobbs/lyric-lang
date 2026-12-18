@@ -482,6 +482,56 @@ pub func incompletePublishMessage(name: in String, mfPath: in String): String {
     " from the public API and set stability to \"experimental\" or \"stable\" (D552)"
 }
 
+/// The F0059 refusal: a package that declares `backend_of` must depend on each
+/// interface package named there through a bounded range (D1514, Q-ECO-002).
+/// Returns `None` when every interface is declared properly.
+pub func backendRangeMessage(manifest: in Mf.Manifest, mfPath: in String): Option[String] {
+  val pkg = manifest.packageSection
+  var i = 0
+  while i < pkg.backendOf.count {
+    val iface = pkg.backendOf[i]
+    var found = false
+    var version = ""
+    var d = 0
+    while d < manifest.deps.count {
+      if manifest.deps[d].name == iface {
+        found = true
+        match manifest.deps[d].source {
+          case Registry(v) -> {
+            version = v
+          }
+          case _ -> {
+            version = "<not a registry version>"
+          }
+        }
+      }
+      d += 1
+    }
+    if not found {
+      return Some(
+        value = "error[F0059]: publish: package '" + pkg.name + "' is a backend of '" + iface + "' (backend_of in " +
+          mfPath +
+          ") but does not depend on it; add '" +
+          iface +
+          "' to [dependencies] with a range such as \"[1.2.0,2.0.0)\" (D1514)"
+      )
+    }
+    if not Mf.isBoundedVersionRange(version) {
+      return Some(
+        value = "error[F0059]: publish: package '" + pkg.name + "' is a backend of '" + iface +
+          "' but declares version '" +
+          version +
+          "' for it in " +
+          mfPath +
+          "; a backend must name the interface versions it supports with a" +
+          " bounded range, lower bound inclusive and upper bound exclusive, such as \"[1.2.0,2.0.0)\" (D1514)"
+      )
+    }
+    i += 1
+  }
+  None
+}
+
 func cmdPublish(argv: in slice[String]): Int {
   var manifestArg: Option[String] = None
   var dllOverride: Option[String] = None
@@ -636,6 +686,13 @@ func cmdPublish(argv: in slice[String]): Int {
       return 1
     }
     case _ -> ()
+  }
+  match backendRangeMessage(manifest, mfPath) {
+    case Some(msg) -> {
+      printErr(msg)
+      return 1
+    }
+    case None -> ()
   }
   val effectiveVersion = match packageVersionArg { case Some(v) -> v; case None -> pkg.version }
   val mfDir = Path.dirname(mfPath)
