@@ -551,6 +551,7 @@ if run_here "scripts/ci/program-args-e2e.sh"; then
   echo "=== scripts/ci/program-args-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/program-args-e2e.sh
   ran="$ran program-args-e2e"
+fi
 # #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
 if run_here "scripts/ci/facade-pattern-e2e.sh"; then
   echo "=== scripts/ci/facade-pattern-e2e.sh ==="
