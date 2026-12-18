@@ -44,7 +44,7 @@
 //!   released. Native recovers only a panic raised by compiled code on the
 //!   guarded thread: one in a task the scheduler resumes, in a callback C
 //!   invokes (a sort comparator, an OpenSSL callback) or in the runtime itself
-//!   while it holds a lock, and one after 64 locks were taken inside `work`,
+//!   while it holds a lock, and one after 32 locks were taken inside `work`,
 //!   ends the process as before.
 //! - `tryStartTask` is `startTask` that reports a thread that could not be
 //!   created as `false` instead of a panic. A server's accept loop uses it so

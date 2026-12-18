@@ -343,7 +343,7 @@ LyricString* lyric_panic_trap_join(int64_t handle) {
 #if !defined(__wasi__)
 #include <setjmp.h>
 
-#define LYRIC_GUARD_HELD_MAX 64
+#define LYRIC_GUARD_HELD_MAX 32
 #define LYRIC_GUARD_MESSAGE_MAX 512
 /* A pointer no record can have: the guarded call's own entry is not a foreign
  * frame, so its trampoline must not hide the record. */

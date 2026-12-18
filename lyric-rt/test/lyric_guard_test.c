@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LYRIC_GUARD_TEST_MANY 70
+#define LYRIC_GUARD_TEST_MANY 40
 
 static int failures = 0;
 

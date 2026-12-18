@@ -227,7 +227,7 @@ pub func releaseSem(s: in Semaphore): Unit {
 /// has no unwinding, so nothing on the abandoned frames runs: reference counts
 /// they owned leak and a `defer` there does not execute, but every Lyric lock
 /// the thread took inside `work` is released. A panic in a task the scheduler
-/// resumes, in a callback C invokes, or after more than 64 locks were taken
+/// resumes, in a callback C invokes, or after more than 32 locks were taken
 /// inside `work` is not recovered and ends the process, as with no guard.
 @unsafe_ffi
 pub func runGuarded(work: in () -> Unit, onFailure: in (String) -> Unit): Unit {
