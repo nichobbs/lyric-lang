@@ -13506,7 +13506,9 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
           "Msil.Codegen ICE: lambda '" + hostKey + "' is lifted for the type parameters [" + joinSegsMsil(hostGenerics, ", ") +
             "] but is built where [" +
             joinSegsMsil(fctx.reifiedGenerics, ", ") +
-            "] are in scope (#8284 invariant violated)"
+            "] are in scope in " +
+            fctx.funcName +
+            " (#8284 invariant violated)"
         )
       }
       val hosted = hostGenerics.count > 0
@@ -41815,6 +41817,153 @@ pub func tirInstancesMsil(
   items
 }
 
+/// The return type of the method `decl` (not a lifted lambda) declares: what `.method` actually declares, which `resolveFuncRetTypeMsil` and the
+/// call-site registry of `addPackageTokens` must agree with.  Shared by the body lowering and the header-only path (D1515).
+func funcDeclRetMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, fnGenerics: in List[String]
+): MsilType {
+  match decl.ret {
+    case Some(te) -> {
+      // A generic-function `slice[T]` / bare-`T` return is emitted as plain
+      // `object` so a List-backed return value matches the signature; the
+      // caller tracks it via funcRetTypes and reads it through the IList path
+      // (#2557).
+      val resolved = if fnGenerics.count > 0 {
+        typeExprToMsilGenSig(cctx, te, pkgName, fnGenerics)
+      } else {
+        // See `resolveFuncRetTypeMsil` — this is the METHOD'S OWN SIGNATURE
+        // return type (what `.method` actually declares), a separate
+        // computation from `addPackageTokens`'s call-site registry above
+        // that must agree with it or the mismatch is invisible to both the
+        // build and `ilverify` and only surfaces as a runtime
+        // `TypeLoadException` the first time a caller invokes the method
+        // (D-progress-686/#5823).
+        resolveFuncRetTypeMsil(cctx, te, pkgName)
+      }
+      if elementTypeByte(resolved) == 0 {
+        MVoid
+      } else {
+        resolved
+      }
+    }
+    case None -> MVoid
+  }
+}
+
+/// The signature type of parameter `pi` of the method `decl` (not a lifted lambda).  Shared by the body lowering and the header-only path (D1515).
+func funcDeclParamMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  fnGenerics: in List[String],
+  pi: in Int,
+): MsilType {
+  val pty = decl.params[pi].ty
+  if fnGenerics.count > 0 {
+    // Generic function (#2557): a `slice[T]` / bare-`T` parameter is emitted
+    // as plain `object` in the signature so a List-backed argument matches the
+    // slot; the body uses the IList slice path, never genuine array ops.
+    typeExprToMsilGenSig(cctx, pty, pkgName, fnGenerics)
+  } else if hasExternTargetMsil(decl.annotations) and match pty.kind { case TFunction(_, _) -> true; case _ -> false } {
+    // An `@externTarget` function's own `TFunction`-typed parameter is declared
+    // with the real closed System.Func/Action, matching the real BCL call its
+    // body makes and the typed delegate its caller constructs - otherwise the
+    // caller's typed delegate mismatches an object-erased declared parameter
+    // (Epic #1877/#3923 FFI-boundary slice; see
+    // CodegenCtx.funcParamIsExternTargetDelegate's doc comment).
+    match pty.kind {
+      case TFunction(fnParams, fnRetTe) -> {
+        val innerParamTys: List[MsilType] = newList()
+        var ipi3 = 0
+        while ipi3 < fnParams.count {
+          innerParamTys.add(typeExprToMsilCtx(cctx, fnParams[ipi3], pkgName))
+          ipi3 = ipi3 + 1
+        }
+        val innerRetTy = match resolveValueTaskGenericMsilType(cctx, fnRetTe, pkgName) {
+          case Some(rt) -> rt
+          case None -> typeExprToMsilCtx(cctx, fnRetTe, pkgName)
+        }
+        match namedDelegateParamTypeMsil(cctx, decl, pkgName, pi) {
+          case Some(namedTy) -> namedTy
+          case None -> {
+            val erasedMask = erasedDelegateMaskMsil(cctx, decl, pkgName, pi)
+            buildTypedFuncOrActionMsilType(
+              cctx,
+              eraseMaskedParamsMsil(erasedMask, innerParamTys),
+              eraseMaskedRetMsil(erasedMask, innerParamTys.count, innerRetTy)
+            )
+          }
+        }
+      }
+      case _ -> typeExprToMsilCtx(cctx, pty, pkgName)
+    }
+  } else {
+    // Non-generic free function: the parameter signature uses the ctx-aware
+    // concrete encoding (`Option[String]` -> `Option`1<String>`, a record ->
+    // its real TypeRef), matching this function's own body slot type
+    // (`typeExprToMsilCtx` at the param-slot registration) and the cross-package
+    // call REFERENCE (`registerRestoredFunc` / `registerStdlibFunc`, both
+    // `...WithCtx`).  Generic functions stay on the `typeExprToMsilGenSig` branch above.
+    typeExprToMsilCtx(cctx, pty, pkgName)
+  }
+}
+
+/// The header of the plain function `decl` and nothing else: its flags, name, parameter and return types, with no body lowered (D1515).
+/// The signature is what `lowerFuncMsilScoped` builds for a function that is not a lifted lambda (the two read the same helpers), so a
+/// body lowered from the typed IR (`tirTryMsil`) is attached to the header the AST lowering would have made.
+func lowerFuncHeaderMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
+  enterTypeScopeOriginMsil(cctx, decl, pkgName)
+  val fnGenerics = genericNamesOf(decl.generics)
+  val retTy = funcDeclRetMsil(cctx, decl, pkgName, fnGenerics)
+  val paramTypes: List[MsilType] = newList()
+  var pi = 0
+  while pi < decl.params.count {
+    paramTypes.add(funcDeclParamMsil(cctx, decl, pkgName, fnGenerics, pi))
+    pi = pi + 1
+  }
+  exitTypeScopeOriginMsil(cctx)
+  val insns: List[MInsn] = newList()
+  MFunc(
+    flags = 0x0016,
+    name = decl.name,
+    params = byrefWrapSigTypes(decl.params, paramTypes),
+    paramNames = paramNamesMsil(decl.params),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
+  )
+}
+
+/// The predicate `liftLambdasMsil` and `computeLambdaBasesMsil` share, over the items of package `pkgName`: the function items whose body
+/// the typed IR holds (`tirOwnsFunctionMsil`).  One definition, so the lift and the lowering agree on which lambdas exist (D1515).
+pub func tirOwnedItemMsil(cctx: in CodegenCtx, pkgName: in String): (Item) -> Bool {
+  { it: Item -> match it.kind { case IFunc(fd) -> tirOwnsFunctionMsil(cctx, fd, pkgName); case _ -> false } }
+}
+
+/// Whether the typed IR holds the body of the plain function `decl`, so that no AST body is lowered for it (D1515): a function with a body that is
+/// not a lifted lambda, not an `@externTarget` stub, not async (its state machine is synthesised from the declaration), not a generator and
+/// not an overload the typed IR cannot tell apart.
+func tirOwnsFunctionMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Bool {
+  if String.startsWith(decl.name, "__lambda_") or hasExternTargetMsil(decl.annotations) or decl.isAsync {
+    return false
+  }
+  if isPinvokeFuncMsil(decl) or cbTrampolineSlotMsil(decl) >= 0 or closureHostGenericsMsil(decl.annotations).count > 0 {
+    return false
+  }
+  match decl.body {
+    case None -> return false
+    case Some(_) -> ()
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> match TirLower.tirFindFunctionIn(unit, pkgName, decl.name, decl.params.count) {
+      case Ok(_) -> true
+      case Err(_) -> false
+    }
+  }
+}
+
 pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
   enterTypeScopeOriginMsil(cctx, decl, pkgName)
   val lowered = lowerFuncMsilScoped(cctx, decl, pkgName)
@@ -41889,32 +42038,7 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
       case None -> if lambdaReturnsVoidMsil(cctx, pkgName + "." + decl.name) { MVoid } else { MObject }
     }
   } else {
-    match decl.ret {
-      case Some(te) -> {
-        // A generic-function `slice[T]` / bare-`T` return is emitted as plain
-        // `object` so a List-backed return value matches the signature; the
-        // caller tracks it via funcRetTypes and reads it through the IList path
-        // (#2557).
-        val resolved = if fnGenerics.count > 0 {
-          typeExprToMsilGenSig(cctx, te, pkgName, fnGenerics)
-        } else {
-          // See `resolveFuncRetTypeMsil` — this is the METHOD'S OWN SIGNATURE
-          // return type (what `.method` actually declares), a separate
-          // computation from `addPackageTokens`'s call-site registry above
-          // that must agree with it or the mismatch is invisible to both the
-          // build and `ilverify` and only surfaces as a runtime
-          // `TypeLoadException` the first time a caller invokes the method
-          // (D-progress-686/#5823).
-          resolveFuncRetTypeMsil(cctx, te, pkgName)
-        }
-        if elementTypeByte(resolved) == 0 {
-          MVoid
-        } else {
-          resolved
-        }
-      }
-      case None -> MVoid
-    }
+    funcDeclRetMsil(cctx, decl, pkgName, fnGenerics)
   }
   // Capturing closure (#1479): a capturing `__lambda_*` takes a synthetic leading
   // `object[] __caps` parameter (the closed-over delegate target).  It occupies
@@ -42363,58 +42487,8 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
       // reflected in the compiled method signature. Strongly-typed lambda method
       // signatures are deferred to Phase 2 with closure class synthesis (#1877).
       paramTypes.add(MObject)
-    } else if fnGenerics.count > 0 {
-      // Generic function (#2557): a `slice[T]` / bare-`T` parameter is emitted
-      // as plain `object` in the signature so a List-backed argument matches the
-      // slot; the body uses the IList slice path, never genuine array ops.
-      paramTypes.add(typeExprToMsilGenSig(cctx, decl.params[pi2].ty, pkgName, fnGenerics))
-    } else if hasExternTargetMsil(decl.annotations) and match decl.params[pi2].ty.kind { case TFunction(_, _) -> true; case _ -> false } {
-      // An `@externTarget` function's own `TFunction`-typed parameter is declared
-      // with the real closed System.Func/Action, matching the real BCL call its
-      // body makes and the typed delegate its caller constructs — otherwise the
-      // caller's typed delegate mismatches an object-erased declared parameter
-      // (Epic #1877/#3923 FFI-boundary slice; see
-      // CodegenCtx.funcParamIsExternTargetDelegate's doc comment).
-      match decl.params[pi2].ty.kind {
-        case TFunction(fnParams, fnRetTe) -> {
-          val innerParamTys: List[MsilType] = newList()
-          var ipi3 = 0
-          while ipi3 < fnParams.count {
-            innerParamTys.add(typeExprToMsilCtx(cctx, fnParams[ipi3], pkgName))
-            ipi3 = ipi3 + 1
-          }
-          val innerRetTy = match resolveValueTaskGenericMsilType(cctx, fnRetTe, pkgName) {
-            case Some(rt) -> rt
-            case None -> typeExprToMsilCtx(cctx, fnRetTe, pkgName)
-          }
-          match namedDelegateParamTypeMsil(cctx, decl, pkgName, pi2) {
-            case Some(namedTy) -> paramTypes.add(namedTy)
-            case None -> {
-              val erasedMask = erasedDelegateMaskMsil(cctx, decl, pkgName, pi2)
-              paramTypes.add(
-                buildTypedFuncOrActionMsilType(
-                  cctx,
-                  eraseMaskedParamsMsil(erasedMask, innerParamTys),
-                  eraseMaskedRetMsil(erasedMask, innerParamTys.count, innerRetTy)
-                )
-              )
-            }
-          }
-        }
-        case _ -> paramTypes.add(typeExprToMsilCtx(cctx, decl.params[pi2].ty, pkgName))
-      }
     } else {
-      // Non-generic free function: the parameter signature uses the ctx-aware
-      // concrete encoding (`Option[String]` → `Option`1<String>`, a record →
-      // its real TypeRef), matching the F# emitter, this function's own body
-      // slot type (`typeExprToMsilCtx` at the param-slot registration above),
-      // and the cross-package call REFERENCE (`registerRestoredFunc` /
-      // `registerStdlibFunc`, both `…WithCtx`).  The since-removed context-free
-      // `typeExprToMsil` erased a reference-typed param to `object`, so a
-      // self-hosted-built function with such a param did not bind from another
-      // assembly (MissingMethodException).  Generic functions stay on the
-      // `typeExprToMsilGenSig` branch above (the consumer skips them entirely).
-      paramTypes.add(typeExprToMsilCtx(cctx, decl.params[pi2].ty, pkgName))
+      paramTypes.add(funcDeclParamMsil(cctx, decl, pkgName, fnGenerics, pi2))
     }
     pi2 = pi2 + 1
   }
@@ -49438,7 +49512,9 @@ func closureHostGenericsMsil(anns: in List[Annotation]): List[String] {
   names
 }
 
-pub func liftLambdasMsil(file: in SourceFile): SourceFile {
+/// `owned` says which items the typed IR owns the body of (`liftsNoLambdasOfMsil`): no AST body is lowered for them (D1515), so no lambda is lifted
+/// out of one, and the numbering of the rest, replayed by `computeLambdaBasesMsil`, skips them the same way.
+pub func liftLambdasMsil(file: in SourceFile, owned: in (Item) -> Bool): SourceFile {
   val ticker: List[Int] = newList()
   val synths: List[Item] = newList()
   val deferred: List[Block] = newList()
@@ -49450,7 +49526,9 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
   // Each ELambda body is pushed to `deferred` rather than recursed into.
   var i = 0
   while i < file.items.count {
-    collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+    if not owned(file.items[i]) {
+      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+    }
     // A lambda lifted out of a specialised copy of another package's generic
     // keeps that package's type scope (D-progress-967).
     val itemOrigin = match file.items[i].kind { case IFunc(fd) -> originPkgOf(fd.annotations); case _ -> "" }
@@ -49534,7 +49612,7 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
 // `__lambda_<i>` items themselves are appended in deferred-FIFO order and
 // their bodies ARE the deferred blocks, so walking them here reproduces the
 // lift's nested-lambda numbering too.
-func computeLambdaBasesMsil(file: in SourceFile): List[Int] {
+func computeLambdaBasesMsil(file: in SourceFile, owned: in (Item) -> Bool): List[Int] {
   val bases: List[Int] = newList()
   val ticker: List[Int] = newList()
   val synths: List[Item] = newList()
@@ -49542,7 +49620,9 @@ func computeLambdaBasesMsil(file: in SourceFile): List[Int] {
   var i = 0
   while i < file.items.count {
     bases.add(ticker.count)
-    collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+    if not owned(file.items[i]) {
+      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+    }
     i = i + 1
   }
   bases
@@ -53634,7 +53714,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   // per later package, emitting duplicate InterfaceImpl metadata rows (one
   // extra per subsequent package; 4-package lyric-mq carried each impl 4×).
   val implEntriesStart = cctx.implEntries.count
-  val lambdaBases = computeLambdaBasesMsil(weavedFile)
+  val lambdaBases = computeLambdaBasesMsil(weavedFile, tirOwnedItemMsil(cctx, pkgName))
   collectImplEntriesMsil(cctx, weavedFile, pkgName, lambdaBases)
 
   // ── D105 Phase 2: external-interface impl conformance validation ──────────
@@ -53706,10 +53786,17 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         } else {
           val diagMark = cctx.diagnostics.count
           val tirMark = tirLoweredCountMsil(cctx, pkgName)
-          val viaTir = tirTryMsil(cctx, decl, pkgName, lowerFuncMsil(cctx, decl, pkgName))
+          // A function whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1515).
+          val owned = tirOwnsFunctionMsil(cctx, decl, pkgName)
+          val viaTir = tirTryMsil(
+            cctx,
+            decl,
+            pkgName,
+            if owned { lowerFuncHeaderMsil(cctx, decl, pkgName) } else { lowerFuncMsil(cctx, decl, pkgName) }
+          )
           // An `@externTarget` stub is counted as lowered when its stub is built (`externStubViaTirMsil`) but its body is emitted by the one
           // emitter both front halves share, so its diagnostics (F0015, F0027) are the build's own and are kept.
-          if not hasExternTargetMsil(decl.annotations) {
+          if not owned and not hasExternTargetMsil(decl.annotations) {
             dropAstDiagnosticsOfTirBodyMsil(cctx, pkgName, decl.name, decl.params.count, diagMark, tirMark)
           }
           fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))

@@ -1179,7 +1179,10 @@ func compileToMsilWithVersionPass(
   // AST lowering needs (`__lyric_lamdef_<n>`, #8302) would only be a function with no typed body (D1489).
   val strictNoAstMono = skipAstMonoMsil(path)
   val liftedWithErased = pipeCBindingsToFuncs(
-    liftLambdasMsil(if strictNoAstMono { fnRefFile } else { hoistLambdaDefaults(fnRefFile) })
+    liftLambdasMsil(
+      if strictNoAstMono { fnRefFile } else { hoistLambdaDefaults(fnRefFile) },
+      tirOwnedItemMsil(cctx, pkgName)
+    )
   )
   // A strict program builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
   // The members the file drops are dropped before the lambdas are lifted, so the `__lambda_<n>` numbers the lowering counts are the lift's.
@@ -2108,6 +2111,79 @@ func compileProjectToMsilPass(
     pri = pri + 1
   }
 
+  // The bundle's TIR is built before any package is lifted or tokenised: which functions the typed IR holds decides which lambdas are lifted (D1515).
+  // The bundle's TIR: one `?` pass and one `Tir.Mono` run over every package that built (D975), then the instances of
+  // generic functions, lowered once every package's rows are reserved and before any caller is lowered.
+  val projTirBuilds: List[TirBuild.PackageBuild] = newList()
+  val projTirWrapping: Map[String, Bool] = newMap()
+  val projTirReleaseElided: Map[String, Bool] = newMap()
+  val projTirDeclared: Map[String, String] = newMap()
+  val projTirRange: Map[String, Map[String, String]] = newMap()
+  var tbi = 0
+  while tbi < perPkgFiles.count {
+    if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
+      projTirBuilds.add(perPkgTir[tbi][0])
+      projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(perPkgFiles[tbi].packageDecl.path.segments))
+      projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
+      projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
+      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
+    }
+    tbi = tbi + 1
+  }
+  val noDeps: List[TirBuild.PackageBuild] = newList()
+  val projTirDeps: List[TirBuild.PackageBuild] = if projTirInterner.count > 0 and projTirBuilds.count > 0 {
+    val seeds: List[String] = newList()
+    seeds.add("Std.Core")
+    seeds.add("Std.Collections")
+    for pp in parsedPkgs {
+      for im in pp.file.imports {
+        seeds.add(segmentsToString(im.path.segments))
+      }
+    }
+    msilStdlibTirBuilds(stdlibPkgs, seeds, projTirInterner[0], projDepDefaults, msilIterResolver(hostIterIx))
+  } else {
+    noDeps
+  }
+  val projTirBundle = if projTirInterner.count > 0 {
+    msilBundleTir(
+      projTirInterner[0],
+      projTirBuilds,
+      projTirWrapping,
+      projTirReleaseElided,
+      projTirDeclared,
+      contractsEnabled,
+      projTirDeps,
+      projDepDefaults,
+      projTirRange
+    )
+  } else {
+    msilBundleTir(
+      newDefPathInterner(),
+      projTirBuilds,
+      projTirWrapping,
+      projTirReleaseElided,
+      projTirDeclared,
+      contractsEnabled,
+      noDeps,
+      projDepDefaults,
+      projTirRange
+    )
+  }
+  if projTirBundle.monoDiags.count > 0 {
+    val monoFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", monoFiles, projTirBundle.monoDiags)
+    for d in projTirBundle.monoDiags {
+      outDiagnostics.add(d)
+    }
+    return false
+  }
+  for un in mapKeys(projTirBundle.units) {
+    match mapGet(projTirBundle.units, un) {
+      case Some(u) -> cctx.tirUnits.add(un, u)
+      case None -> ()
+    }
+  }
+
   val liftedFiles: List[SourceFile] = newList()
   var li = 0
   while li < perPkgFiles.count {
@@ -2147,7 +2223,8 @@ func compileProjectToMsilPass(
     val strictPkgNoAstMono = skipAstMonoMsil(parsedPkgs[li].label)
     val liftedWithErased = pipeCBindingsToFuncs(
       liftLambdasMsil(
-        if strictPkgNoAstMono { fnRefPkgFile } else { hoistLambdaDefaults(fnRefPkgFile) }
+        if strictPkgNoAstMono { fnRefPkgFile } else { hoistLambdaDefaults(fnRefPkgFile) },
+        tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
       )
     )
     // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
@@ -2225,77 +2302,6 @@ func compileProjectToMsilPass(
   // falling back to the bare package name even when the real path was
   // already known.
   val mpkgs: List[MPackage] = newList()
-  // The bundle's TIR: one `?` pass and one `Tir.Mono` run over every package that built (D975), then the instances of
-  // generic functions, lowered once every package's rows are reserved and before any caller is lowered.
-  val projTirBuilds: List[TirBuild.PackageBuild] = newList()
-  val projTirWrapping: Map[String, Bool] = newMap()
-  val projTirReleaseElided: Map[String, Bool] = newMap()
-  val projTirDeclared: Map[String, String] = newMap()
-  val projTirRange: Map[String, Map[String, String]] = newMap()
-  var tbi = 0
-  while tbi < liftedFiles.count {
-    if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
-      projTirBuilds.add(perPkgTir[tbi][0])
-      projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(liftedFiles[tbi].packageDecl.path.segments))
-      projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
-      projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
-      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
-    }
-    tbi = tbi + 1
-  }
-  val noDeps: List[TirBuild.PackageBuild] = newList()
-  val projTirDeps: List[TirBuild.PackageBuild] = if projTirInterner.count > 0 and projTirBuilds.count > 0 {
-    val seeds: List[String] = newList()
-    seeds.add("Std.Core")
-    seeds.add("Std.Collections")
-    for pp in parsedPkgs {
-      for im in pp.file.imports {
-        seeds.add(segmentsToString(im.path.segments))
-      }
-    }
-    msilStdlibTirBuilds(stdlibPkgs, seeds, projTirInterner[0], projDepDefaults, msilIterResolver(hostIterIx))
-  } else {
-    noDeps
-  }
-  val projTirBundle = if projTirInterner.count > 0 {
-    msilBundleTir(
-      projTirInterner[0],
-      projTirBuilds,
-      projTirWrapping,
-      projTirReleaseElided,
-      projTirDeclared,
-      contractsEnabled,
-      projTirDeps,
-      projDepDefaults,
-      projTirRange
-    )
-  } else {
-    msilBundleTir(
-      newDefPathInterner(),
-      projTirBuilds,
-      projTirWrapping,
-      projTirReleaseElided,
-      projTirDeclared,
-      contractsEnabled,
-      noDeps,
-      projDepDefaults,
-      projTirRange
-    )
-  }
-  if projTirBundle.monoDiags.count > 0 {
-    val monoFiles: List[String] = newList()
-    val _ = pipeGateTo(sink, "", monoFiles, projTirBundle.monoDiags)
-    for d in projTirBundle.monoDiags {
-      outDiagnostics.add(d)
-    }
-    return false
-  }
-  for un in mapKeys(projTirBundle.units) {
-    match mapGet(projTirBundle.units, un) {
-      case Some(u) -> cctx.tirUnits.add(un, u)
-      case None -> ()
-    }
-  }
   val projInstItems = match projTirBundle.instUnit {
     case Some(iu) -> tirInstancesMsil(cctx, iu, projTirBundle.byHome, projTirBundle.ownerInsts)
     case None -> {
