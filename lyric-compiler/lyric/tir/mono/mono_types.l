@@ -181,9 +181,9 @@ record MCtx {
   /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
   /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
   var erasedArgInstances: Bool = false
-  /// Under the JVM's policy, a call of a layout member of a generic type (`isLayoutMember`: its body renders a parameter-typed value) at
-  /// closed owner arguments has an instance, a static function whose receiver is typed at those arguments (D1512).  Off for MSIL and
-  /// native.
+  /// Under the functions-only policies (the JVM's and MSIL's), a call of a layout member of a generic type (`isLayoutMember`: its body
+  /// renders a parameter-typed value) at closed owner arguments has an instance, a static function whose receiver is typed at those
+  /// arguments (D1512, D1513).  Off for native, which instantiates every generic.
   var memberInstances: Bool = false
   /// The scan of each function's body (`scanBody`) and whether its erased body needs a parameter's layout (`needsLayout`), by symbol id.
   bodyScans: Map[Int, BodyScan] = newMap()

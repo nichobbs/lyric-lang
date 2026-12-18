@@ -636,7 +636,7 @@ func monoBundleCore(
   c.ownParamInstances = ownParams
   c.expandArrayZeros = functionsOnly and not ownParams
   c.erasedArgInstances = functionsOnly and not ownParams
-  c.memberInstances = functionsOnly and not ownParams
+  c.memberInstances = functionsOnly
   match carried {
     case Some(p) -> c.carried.add(p)
     case None -> ()
