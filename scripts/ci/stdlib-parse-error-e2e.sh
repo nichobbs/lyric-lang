@@ -7,8 +7,10 @@
 #   LYRIC_BIN=<lyric> bash scripts/ci/stdlib-parse-error-e2e.sh [target...]
 #
 # A copy of the stdlib (`LYRIC_STD_PATH`) gains `Std.Zzprobe`, whose function
-# names a local `out` (a reserved word).  A program imports it.  Default
-# targets: jvm native.
+# names a local `out` (a reserved word).  A program imports it.  dotnet links
+# the prebuilt stdlib bundle and compiles no stdlib source, so its case is the
+# same error in the second package of a project.  Default targets: dotnet jvm
+# native.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -50,11 +52,49 @@ LYR
 
 targets=("$@")
 if [[ ${#targets[@]} -eq 0 ]]; then
-  targets=(jvm native)
+  targets=(dotnet jvm native)
 fi
+mkdir -p "$work/proj/src"
+cat > "$work/proj/lyric.toml" <<'TOML'
+[package]
+name = "ParseErr"
+version = "0.1.0"
+
+[project]
+name = "ParseErr"
+output = "single"
+output_assembly = "pe.dll"
+
+[project.packages]
+"App" = "src/main.l"
+"App.Lib" = "src/lib.l"
+TOML
+cat > "$work/proj/src/lib.l" <<'LYR'
+package App.Lib
+
+pub func probe(): String {
+  var out = "x"
+  out = out + "y"
+  return out
+}
+LYR
+cat > "$work/proj/src/main.l" <<'LYR'
+package App
+
+import Std.Core
+import App.Lib
+
+func main(): Unit {
+  println(probe())
+}
+LYR
 fail=0
 for target in "${targets[@]}"; do
-  out="$(cd "$work" && LYRIC_STD_PATH="$work/std" "$lyric_bin" build --target "$target" prog.l -o "$work/prog.out" 2>&1 || true)"
+  if [[ "$target" == dotnet ]]; then
+    out="$("$lyric_bin" build --manifest "$work/proj/lyric.toml" --target dotnet 2>&1 || true)"
+  else
+    out="$(cd "$work" && LYRIC_STD_PATH="$work/std" "$lyric_bin" build --target "$target" prog.l -o "$work/prog.out" 2>&1 || true)"
+  fi
   if grep -q "P0051" <<< "$out" && ! grep -q "I0001" <<< "$out"; then
     echo "PASS: $target reports the stdlib parse error (P0051) with no I0001"
   else

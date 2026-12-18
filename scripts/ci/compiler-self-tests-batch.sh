@@ -545,10 +545,10 @@ if run_here "scripts/ci/byte-println-e2e.sh"; then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh
   ran="$ran byte-println-e2e"
 fi
-# #10190: a parse error in a stdlib source is its own P-code on the JVM (native runs from native-backend-self-tests.sh).
+# #10190: a parse error in a stdlib source is its own P-code on dotnet (a project package) and the JVM (native runs from native-backend-self-tests.sh).
 if run_here "scripts/ci/stdlib-parse-error-e2e.sh"; then
   echo "=== scripts/ci/stdlib-parse-error-e2e.sh ==="
-  LYRIC_BIN="$lyric_bin" bash scripts/ci/stdlib-parse-error-e2e.sh jvm
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/stdlib-parse-error-e2e.sh dotnet jvm
   ran="$ran stdlib-parse-error-e2e"
 fi
 # #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
