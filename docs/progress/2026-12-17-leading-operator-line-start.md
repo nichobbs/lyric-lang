@@ -1,0 +1,3 @@
+# A line that starts with an operator does not continue the previous line (D1501, #9376)
+
+`Lyric.Lexer.lexFile` ends with `markLineStartOperators`: a line-leading `-` gets a STMT_END before it (so `-1` after a call is its own statement), a line-leading binary-only operator is P0350, and a leading `.` keeps continuing. Parentheses and brackets keep their continuations. Tests: `parser_self_test.l` (minus, chain in a function body, P0350, parentheses and trailing operators), `fmt_self_test.l` (round trip), and the reject case `leading_binary_operator_line`. docs/01 1.6, docs/grammar.ebnf 1.7, the book (chapter 2 and the diagnostics appendix) and D1501 say so.

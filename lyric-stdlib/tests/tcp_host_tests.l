@@ -25,6 +25,8 @@ package Std.TcpHost.Tests
 import Std.Core
 import Std.Collections
 import Std.Encoding
+import Std.File
+import Std.Parse
 import Std.String
 import Std.Task as Task
 import Std.TcpHost
@@ -499,15 +501,29 @@ test "four concurrent connections each get their own bytes back" {
   hostStopListener(l)
 }
 
+// The most connections the host will queue for a listener: Linux's `somaxconn`
+// when it can be read, else a conservative 128 (macOS caps the queue there, and
+// the test then dials fewer connections than the cap rather than more).
+func hostQueueLimit(): Int {
+  match readText("/proc/sys/net/core/somaxconn") {
+    case Ok(text) -> match tryParseInt(text.trim()) { case Ok(n) -> n; case Err(_) -> 128 }
+    case Err(_) -> 128
+  }
+}
+
 // Nothing accepts while the clients dial, so every connect past the listen
 // queue length would stall (SYN dropped, retried after a second) and miss the
-// 800 ms connect bound if the queue were as short as 128 (#9369). Needs the
-// host's `somaxconn` to be at least 300 (4096 on current kernels and CI).
-test "three hundred simultaneous dials all complete before the first accept" {
+// 800 ms connect bound if the queue were as short as 128 (#9369). With a host
+// limit of 300 or more the test dials 300 (more than 128, so the old queue
+// fails it); on a host that caps the queue lower, as macOS does at 128, it
+// dials 100, which still exercises many pending connects but cannot exceed
+// what the operating system will queue.
+test "many simultaneous dials all complete before the first accept" {
+  val dials = if hostQueueLimit() >= 300 { 300 } else { 100 }
   val l = listenLoopback()
   val conns: List[Conn] = newList()
   var i = 0
-  while i < 300 {
+  while i < dials {
     match hostConnect("127.0.0.1", hostLocalPort(l), 800) {
       case Ok(c) -> conns.add(c)
       case Err(e) -> panic("connect " + i.toString() + " failed: " + TcpError.message(e))
@@ -515,7 +531,7 @@ test "three hundred simultaneous dials all complete before the first accept" {
     i = i + 1
   }
   var accepted = 0
-  while accepted < 300 {
+  while accepted < dials {
     match hostAccept(l) {
       case Ok(c) -> {
         hostClose(c)
@@ -524,7 +540,7 @@ test "three hundred simultaneous dials all complete before the first accept" {
       case Err(e) -> panic("accept " + accepted.toString() + " failed: " + TcpError.message(e))
     }
   }
-  assertEqualInt(accepted, 300, "every queued connection is accepted")
+  assertEqualInt(accepted, dials, "every queued connection is accepted")
   i = 0
   while i < conns.count {
     hostClose(conns[i])

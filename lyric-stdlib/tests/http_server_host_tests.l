@@ -348,3 +348,28 @@ test "acceptOutcome ends the loop on a dead listener and retries a failure of on
   )
   assertEqualInt(outcomeCode(acceptOutcome(TransportFailed(message = "reset"))), 1, "a transport failure is retried")
 }
+
+// #9341: a set whose tasks are never joined must not accumulate completion
+// credits (the dotnet semaphore overflowed after 2^31 tasks) or per-task state
+// (native kept a tid and a closure per task).
+test "a set nobody joins holds no credit and no pending count once its tasks end" {
+  val set = newWorkerSet()
+  val c = newCounter()
+  val m = newMutex()
+  var i = 0
+  while i < 200 {
+    val _ = workerAdd(set, { -> addOne(c, m) })
+    i = i + 1
+  }
+  var waited = 0
+  while waited < 400 and set.pending > 0 {
+    Time.sleepMillis(25)
+    waited = waited + 1
+  }
+  assertEqualInt(set.pending, 0, "every finished task left the pending count")
+  assertEqualInt(c.n, 200, "all 200 tasks ran")
+  assertFalse(semTryWait(set.idle), "no completion credit was posted for a set nobody joined")
+  workerJoinAll(set)
+  releaseWorkerSet(set)
+  releaseMutex(m)
+}

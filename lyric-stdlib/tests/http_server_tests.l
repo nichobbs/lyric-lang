@@ -534,6 +534,43 @@ test "plaintext GET round trip via the Lyric HTTP client" {
   assertTrue(body.contains("q=name=lyric"), "query observed: " + body)
 }
 
+// #9048: a response to HEAD carries the headers a GET would (Content-Length of
+// the entity included) and no body.
+func serveEntityN(l: in HttpListener, n: in Int): Unit {
+  var i = 0
+  while i < n {
+    val ctx = nextContext(l)
+    respondText(ctx, 200, "0123456789")
+    i = i + 1
+  }
+}
+
+test "an HTTP/1.1 HEAD response has the entity's Content-Length and no body" {
+  val listener = startListener("http://127.0.0.1:19407/")
+  val server = taskRun({ -> serveEntityN(listener, 2) })
+  threadSleep(100)
+  val head = rawRequest(
+    "127.0.0.1",
+    19407,
+    "HEAD /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "NEVER-SEEN-MARKER"
+  )
+  val get = rawRequest(
+    "127.0.0.1",
+    19407,
+    "GET /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "NEVER-SEEN-MARKER"
+  )
+  taskWait(server)
+  stopListener(listener)
+  assertTrue(head.startsWith("HTTP/1.1 200"), "HEAD is answered 200: " + head)
+  assertTrue(head.contains("Content-Length: 10"), "HEAD reports the entity length: " + head)
+  assertTrue(head.endsWith("\r\n\r\n"), "HEAD sends no body after the head: " + head)
+  assertFalse(head.contains("0123456789"), "HEAD does not carry the entity")
+  assertTrue(get.contains("Content-Length: 10"), "GET reports the same length")
+  assertTrue(get.endsWith("0123456789"), "GET carries the entity")
+}
+
 test "POST body reaches the handler" {
   val listener = startListener("http://127.0.0.1:19402/")
   val server = taskRun({ -> serveN(listener, 1) })
