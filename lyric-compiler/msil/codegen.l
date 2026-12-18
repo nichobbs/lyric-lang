@@ -19586,7 +19586,31 @@ func funcArgsWithDefaultsMsil(
   if names.count == 0 {
     return args
   }
+  // A body whose AST lowering is dead (a strict package, whose typed IR lowers every function) may call an overload the AST middle end would have
+  // resolved differently: the call is discarded with the body, so arguments that do not pair are left as written (D1489).
+  if cctx.deadAstBodies.count > 0 and not callArgsPairMsil(names, defaults, skip, args) {
+    return args
+  }
   argsWithDefaults(tokKey, names, defaults, skip, args)
+}
+
+/// Whether `args` pair with the parameters after the first `skip` and every parameter left unsupplied has a default.
+func callArgsPairMsil(
+  names: in List[String], defaults: in List[Option[Expr]], skip: in Int, args: in List[CallArg]
+): Bool {
+  match pairCallArgs(names, skip, args) {
+    case Err(_) -> false
+    case Ok(slots) -> {
+      var k = 0
+      while k < slots.count {
+        if slots[k] < 0 and defaults[skip + k].isNone() {
+          return false
+        }
+        k = k + 1
+      }
+      true
+    }
+  }
 }
 
 // The number of arguments a method call passes once its omitted defaulted
