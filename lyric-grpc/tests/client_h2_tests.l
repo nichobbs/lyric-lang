@@ -57,6 +57,57 @@ H9nUvY6o5f2w41gyG0qTNx0tu4ld
 -----END CERTIFICATE-----
 """
 
+val clientCertPem = """
+-----BEGIN CERTIFICATE-----
+MIICuzCCAaMCFC1kZ/YIfDTe+RFaZ+UIHxEueT3EMA0GCSqGSIb3DQEBCwUAMBgx
+FjAUBgNVBAMMDWx5cmljLXRlc3QtY2EwHhcNMjYwNzE4MDc0MjMyWhcNMzYwNzE1
+MDc0MjMyWjAcMRowGAYDVQQDDBFseXJpYy10ZXN0LWNsaWVudDCCASIwDQYJKoZI
+hvcNAQEBBQADggEPADCCAQoCggEBANGf5N8qES33noFWxMoIUj/lMLR2Cvj8DBge
+gog1e0VlPXVMcAtFl4+6rkbhEADG7EBMH+sSCXA0uLAoS/ZjZ7lwL+boRf8R84sH
+sUiCeLcvz7Grqzusgu2z8xqfXPVnU5s0W1l6mOe6djBouWQPOb2jv+ENH6cz7Udn
+9mTbGTw8tm30P2RJBSNd++ahcLeiEHH9yT2WIznlMbdjMeM1txkcp9rx9wOCkgYv
+sDtqW0R8vJBU7eYvOg3rQhJYG+36pG4aSGN0hk5ToXr1KXUqBfG5bihkIXtRmyUz
+RkdbAcHcNgpw6MWReqkKo5S3fyNbPkBfsdTiy8UX3bcAHObVC1cCAwEAATANBgkq
+hkiG9w0BAQsFAAOCAQEAX/DpZQz7RRocRV2pdmlYTv1C94DMVMjFx7yhqwVUwq1o
+C6wRQbF0hftejS96lp+yvGho8xqSiXNoMpvYrKJ6irs04CdvbPA5EKfBpGkX67C9
+XMnnoy33NNHuHXWgFdaNcQu0RexClCNdrt7GhZhSdHMaFqShapxM6IRga7mAaLoH
+aoSVJHUqcvSp6emabapa1mBQGDmQvChIlId8goTyT7jiMLEGHIkx6UU5lOGpoaNw
+sKS14qcf1mfWrCj7x55Q+FZyBhZMNhYwTk3TgmcHyNF9iuuUYWrzYwMa6HIUCFOM
+obXTzZgP3SUsl/eCQ4VUOxHGhgJk3QeWkU3Q/EpqbA==
+-----END CERTIFICATE-----
+"""
+
+val clientKeyPem = """
+-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDRn+TfKhEt956B
+VsTKCFI/5TC0dgr4/AwYHoKINXtFZT11THALRZePuq5G4RAAxuxATB/rEglwNLiw
+KEv2Y2e5cC/m6EX/EfOLB7FIgni3L8+xq6s7rILts/Man1z1Z1ObNFtZepjnunYw
+aLlkDzm9o7/hDR+nM+1HZ/Zk2xk8PLZt9D9kSQUjXfvmoXC3ohBx/ck9liM55TG3
+YzHjNbcZHKfa8fcDgpIGL7A7altEfLyQVO3mLzoN60ISWBvt+qRuGkhjdIZOU6F6
+9Sl1KgXxuW4oZCF7UZslM0ZHWwHB3DYKcOjFkXqpCqOUt38jWz5AX7HU4svFF923
+ABzm1QtXAgMBAAECggEAZ6n8W5Yol8RYONsJh2W1Ew8K1nt3sqimbHkOEUDtfKRz
+z6Gk2RYpvPTTQY8ERHYbGDLtJ+ksDLatzMOoyShgf5ZowfaEwv6EI3GC7PpEq0a0
+Hcdo7yJBPz7ZzoUXye42rM6oDChyHEqcLxVi9QYIhm1Hswoz6JJn2YOimD63jI8O
+bCUJvkj1RDnXo1Ps4ZFz9dCHPxwjSnPci86Xhoj6YTM8bu4P1Sckt9BOC02busi4
+2esHJaltCZrUrWTV9WKGMR0JD1haLblKS9zFO9fxHadEXOdsue+LxbnorTlr4sM1
+I9aXCn7v0GiuIM965YwOzzn29mXRtY6TQqEATJvmXQKBgQDuTuWwmONbfQ1yau5e
+iWMK7877OH+mi+U33TpxEpTwMOmIbLSbx7fICylQ5/Kd83yhUlGDawUsNYNnIPlR
+kBnW8RsoIdV8+9V9ClA5l3acDt3sCnAvnBq8CIcqoGbaneZh5u9YGuMJObut+v20
+Fa619R1kmbMOhkHuqZ0F3neiJQKBgQDhL9uxjx5vDNJrh3blOVhwpLWHOoptmphS
+izpomUzO5jpedW+FNOuXG6CjrbEh/zMYyNmB+ZX8vnJp83SawhiGZp8AsHKc2otB
+H60HVjWUiR5nceiClc24MBwvwPzfV3/+TYG9ZcqKgtm0HlgCxaz4z9QNEL9QJohL
++TsdNnQYywKBgCPT7spvIfd2RJhIJVBHPYG+bhLs+pwSekK82vV3Ardd0y50kW6+
+Rw4nR23ngV1n5vvmAWVNqLhtzzSpC3LMxGXBWADfnVYuEnm7HDacY/OwdILxSs6N
+nKNacN/iv7Pse1+Ktb88Q5f2exX8Hzp87AhlMqcWSIpNewojq/ze5oOVAoGAJ60B
+/V/lEdXlgTKl/S9EaNxsa34iA7u4WNrVGLbh9JZV9GymkIbJd59Th2NEEWRggV5q
+DF+IULbRe998TQQjxBJys3FjUEWlQX0uRFupJxmdtMY6HD/+thQr8zICm+tTzt+j
+G1bC//KcHwM1qI9hsZkUmJS50Ippe1FXXAdLH08CgYBO41JwRNJaZCoE3ybo3XKh
+tbYCFT458nxl/ZrHZjr3kjUBZEimCluZAUlwIeEhQmzwug2Xf2VhK9yMWEKhuCde
+NtEFaGPfi4wMI6uEgimdwdqxDiEFEZtjYcFOvClHVH9nAT7ZyYZzjOvpC+PJ1rPz
+BYr/w9ucuC11rYllBCEkxQ==
+-----END PRIVATE KEY-----
+"""
+
 val serverCertPem = """
 -----BEGIN CERTIFICATE-----
 MIIDGDCCAgCgAwIBAgIULWRn9gh8NN75EVpn5QgfES55PcMwDQYJKoZIhvcNAQEL
@@ -1534,5 +1585,70 @@ test "https: an untrusted server certificate is UNAVAILABLE, and so is plaintext
     case Err(st) -> assertEqualInt(codeOf(st), 14, "Unavailable")
   }
   Grpc.closeChannel(ch)
+  stopServer(srv)
+}
+
+// ─── TLS: the trust and identity options (#9404) ─────────────────────────────
+func mtlsConfig(): TlsServerConfig {
+  val id = match Identity.fromPem(serverCertPem, serverKeyPem) {
+    case Ok(i) -> i
+    case Err(e) -> panic("test identity: " + TlsError.message(e))
+  }
+  val ca = match Certificate.fromPem(caCertPem) {
+    case Ok(c) -> c
+    case Err(e) -> panic("test CA: " + TlsError.message(e))
+  }
+  TlsServerConfig(identity = id, clientCa = Some(value = ca), requireClientCert = true)
+}
+
+func clientIdentityFor(): Identity {
+  match Identity.fromPem(clientCertPem, clientKeyPem) {
+    case Ok(i) -> i
+    case Err(e) -> panic("client identity: " + TlsError.message(e))
+  }
+}
+
+test "https: TlsTrustInsecure accepts a server certificate the system does not trust" {
+  val srv = startServer(
+    H2.h2DefaultServerSettings(),
+    Some(value = tlsConfig()),
+    { cx: Cx, sid: Int, req: Req -> echo(cx, sid, req) },
+    { cx: Cx -> () }
+  )
+  val o = Grpc.defaultChannelOptions()
+  o.trust = TlsTrustInsecure
+  val ch = openWith("https://127.0.0.1:" + srv.port.toString(), o)
+  match Grpc.callUnary(ch, "t", "Echo", bytesOf([3, 4, 5]), opts()) {
+    case Ok(r) -> assertEqualInt(r.length, 3, "echoed with verification off")
+    case Err(st) -> assertTrue(false, "insecure TLS unary failed: " + st.message)
+  }
+  Grpc.closeChannel(ch)
+  stopServer(srv)
+}
+
+test "https: a client identity reaches an mTLS server and a channel without one is UNAVAILABLE" {
+  val srv = startServer(
+    H2.h2DefaultServerSettings(),
+    Some(value = mtlsConfig()),
+    { cx: Cx, sid: Int, req: Req -> echo(cx, sid, req) },
+    { cx: Cx -> () }
+  )
+  val withId = Grpc.defaultChannelOptions()
+  withId.trust = TlsTrustExclusive(caPem = caCertPem)
+  withId.identity = Some(value = clientIdentityFor())
+  val ch = openWith("https://127.0.0.1:" + srv.port.toString(), withId)
+  match Grpc.callUnary(ch, "t", "Echo", bytesOf([6, 7]), opts()) {
+    case Ok(r) -> assertEqualInt(r.length, 2, "echoed over mutual TLS")
+    case Err(st) -> assertTrue(false, "mTLS unary failed: " + st.message)
+  }
+  Grpc.closeChannel(ch)
+  val without = Grpc.defaultChannelOptions()
+  without.trust = TlsTrustExclusive(caPem = caCertPem)
+  val bare = openWith("https://127.0.0.1:" + srv.port.toString(), without)
+  match Grpc.callUnary(bare, "t", "Echo", bytesOf([1]), opts()) {
+    case Ok(_) -> assertTrue(false, "a server that requires a client certificate must refuse a channel without one")
+    case Err(st) -> assertEqualInt(codeOf(st), 14, "Unavailable")
+  }
+  Grpc.closeChannel(bare)
   stopServer(srv)
 }
