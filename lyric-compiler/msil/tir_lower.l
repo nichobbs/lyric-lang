@@ -279,6 +279,9 @@ pub record TirLowerEnv {
   /// The structural `==` of two collections of an MSIL type on the stack, as the AST lowering emits it (D172): asked with the number of locals and
   /// labels the function has so far, so the instructions refer to the next ones; `None` for a type it does not cover (D1442).
   structuralEq: (MsilType, Int, Int) -> Option[StructEqPlan] = { t: MsilType, locals: Int, labels: Int -> None }
+  /// While a member of a per-length class of a value-generic protected type (`Ring__V3`) is lowered: the class's value and the position of the value
+  /// parameter among the type's parameters.  The one generic member the typed IR has reads the length as a value parameter; here that is a literal.
+  valueBinding: List[Int] = newList()
   /// The `.ctor(object, native int)` token of a typed host delegate (a closed `Func`/`Action` or a named delegate) as the AST lowering builds it
   /// for a lambda passed to an extern stub (D122, D1353); 0 for a type that is no delegate.
   delegateCtor: (MsilType) -> Int = { t: MsilType -> 0 }
@@ -522,24 +525,11 @@ pub func strictFor(pkg: in String): Bool {
   Environment.getVarOrDefault("LYRIC_MSIL_TIR_STRICT", "") != "0"
 }
 
-/// The reasons strict mode tolerates because the lowering cannot cover the function yet, each with its tracked work (docs/70 section 13):
-/// the functions the TIR has no body for (the instances the AST path monomorphises, until the function list is the TIR's, D1304), and the
-/// host-kernel shapes of the standard library the MSIL lowering does not cover yet (docs/66, docs/50): the erased
-/// member of a type that has type parameters of its own, which stays beside the instances every call uses (D1320; one method of its class, and
-/// `Box[U]` is its own class, so TIR cannot lower it).
-pub func strictTolerated(reason: in String): Bool {
-  reason == "no TIR body" or reason == "an erased member with type parameters of its own" or
-    reason == "an extern stub: no TIR body"
-}
-
-/// The fallbacks of the census that strict mode refuses: every one whose reason `strictTolerated` does not name.
+/// The fallbacks of the census that strict mode refuses: every one (D1489: no reason is tolerated).
 pub func strictFailures(c: in TirCensus): List[String] {
   val refused: List[String] = newList()
   for f in c.fallbacks {
-    val reason = match Str.indexOf(f, ": ") { case Some(i) -> Str.substring(f, i + 2); case None -> f }
-    if not strictTolerated(reason) {
-      refused.add(f)
-    }
+    refused.add(f)
   }
   for w in c.wireFallbacks {
     refused.add("wire " + w)
@@ -1409,15 +1399,28 @@ func valueInstOf(env: in TirLowerEnv, sym: in SymbolId, args: in List[Ty]): Opti
       var name = base
       var lengths = 0
       val rest: List[Ty] = newList()
+      var ai = 0
       for a in args {
         match a {
           case TLen(n) -> {
             name = name + "__V" + toString(n)
             lengths = lengths + 1
           }
-          case TParam(_, _) -> return None
+          case TParam(_, _) -> {
+            // The value parameter of the per-length class being lowered is that class's value.
+            if env.valueBinding.count == 2 and env.valueBinding[1] == ai {
+              name = name + "__V" + toString(env.valueBinding[0])
+              lengths = lengths + 1
+            } else if env.valueBinding.count == 2 {
+              // A type parameter of the per-length class (`T` of `Slots__V2`) is a type argument beside its length.
+              rest.add(a)
+            } else {
+              return None
+            }
+          }
           case _ -> rest.add(a)
         }
+        ai = ai + 1
       }
       if lengths == 0 {
         return None
@@ -1951,6 +1954,22 @@ func emitSliceLdelem(c: in LCtx, el: in MsilType): Unit {
 func arrayLenOf(t: in Ty): Option[Int] {
   match t {
     case TArray(len, _) -> match len { case ALKnown(n) -> Some(value = n); case _ -> None }
+    case _ -> None
+  }
+}
+
+/// `arrayLenOf` where the length may be the value parameter of the per-length class being lowered (`array[N, Int]` in `Ring__V3` is `array[3, Int]`).
+func arrayLenIn(c: in LCtx, t: in Ty): Option[Int] {
+  match t {
+    case TArray(len, _) -> match len {
+      case ALKnown(n) -> Some(value = n)
+      case ALParam(_, i) -> if c.env.valueBinding.count == 2 and c.env.valueBinding[1] == i {
+        Some(value = c.env.valueBinding[0])
+      } else {
+        None
+      }
+      case _ -> None
+    }
     case _ -> None
   }
 }
@@ -4047,7 +4066,7 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
   }
   // `a.length` of an `array[N, T]` is `N` (D167: the receiver is not evaluated); `a.toSlice()` is a fresh `T[]` of the list.
   if name == "array.length" and vals.count == 1 {
-    match arrayLenOf(vals[0].ty) {
+    match arrayLenIn(c, vals[0].ty) {
       case Some(n) -> {
         emit(c, MLdcI4(v = n))
         return
@@ -4810,7 +4829,7 @@ func lowerByrefArg(
       }
       val arrayLen: Option[Int] = match how {
         case IkList -> None
-        case IkArray -> arrayLenOf(recv.ty)
+        case IkArray -> arrayLenIn(c, recv.ty)
         case _ -> {
           fail(c, "an out or inout argument that is an element of this kind")
           return
@@ -7866,6 +7885,14 @@ func lowerFieldAssign(
     }
     case _ -> ()
   }
+  // A field of the generic per-length class being lowered (`Slots__V2`, over `T`) is set as a field of a generic record.
+  match perLengthGenericRecordOf(c, f.owner) {
+    case Some(g) -> {
+      lowerGenericRecordFieldSet(c, sp, placeTy, g, recv, f, op, value)
+      return
+    }
+    case None -> ()
+  }
   val r = match recordOf(c, f.owner, "a field assignment") { case Some(r) -> r; case None -> return }
   if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
     fail(c, "a field assignment to " + f.name + " that the code generator does not know")
@@ -8173,10 +8200,11 @@ func lowerArrayEq(c: in LCtx, vals: in List[TExpr], negate: in Bool): Unit {
 
 /// The two `List<el>` of an array type `ty` on the stack replaced by whether their elements are pairwise equal: a loop over the
 /// positions, the operands in locals.  Scalars compare by `ceq` (floating point structurally: a NaN equals a NaN, and zero equals
-/// negative zero, as `==` on a tuple does), a `String` and a union by `Object.Equals`, an array by this loop in turn.  False (after a
-/// counted failure) for an element of any other kind.
+/// negative zero, as `==` on a tuple does), a `String` and a union by `Object.Equals`, an array by this loop in turn, and a map, a set, a tuple
+/// or a `List` as `==` on one does (D172, D206: two maps are equal when their sizes match and every key of one is in the other with an equal value,
+/// whatever the order; never by reference).  False (after a counted failure) for an element of any other kind.
 func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
-  val n = match arrayLenOf(ty) {
+  val n = match arrayLenIn(c, ty) {
     case Some(n) -> n
     case None -> {
       fail(c, "an equality of arrays whose length the type does not fix")
@@ -8191,11 +8219,24 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     }
   }
   val elTy = match ty { case TArray(_, t) -> t; case _ -> ty }
-  // How an element pair on the stack is compared: 0 scalar, 1 `Object.Equals`, 2 a nested array.
+  // How an element pair on the stack is compared: 0 scalar, 1 `Object.Equals`, 2 a nested array, 5 a map, set or tuple (the code generator's
+  // structural plan), 6 a `List`.
   val kind = match el {
     case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte -> 0
     case MString -> 1
-    case MConcreteList(_) -> match elTy { case TArray(_, _) -> 2; case _ -> -1 }
+    case MConcreteList(inner) -> match elTy {
+      case TArray(_, _) -> 2
+      case _ -> if isHostListTy(elTy) and listElemEqualable(c.env, listElemTyOf(elTy), inner) {
+        6
+      } else {
+        -1
+      }
+    }
+    case MTuple(_) | MSetOf(_) | MMapOf(_, _) | MConcreteMap(_, _) -> if isSome(c.env.structuralEq(el, c.locals.count, c.nextLabel[0])) {
+      5
+    } else {
+      -1
+    }
     case MClass(_) -> match elTy {
       case TNamed(sym, targs) -> if targs.count == 0 and isSome(unionClassOf(c.env, sym.id)) {
         1
@@ -8257,6 +8298,26 @@ func emitArrayEqOnStack(c: in LCtx, ty: in Ty): Bool {
     if not emitOptionEqOnStack(c, elTy) {
       return false
     }
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 5 {
+    val plan = match c.env.structuralEq(el, c.locals.count, c.nextLabel[0]) {
+      case Some(p) -> p
+      case None -> {
+        fail(c, "an equality of arrays of " + msilTypeKey(el) + " (" + showTy(c, elTy) + ")")
+        return false
+      }
+    }
+    for lt in plan.locals {
+      c.locals.add(lt)
+    }
+    c.nextLabel[0] = c.nextLabel[0] + plan.labels
+    for ins in plan.insns {
+      c.insns.add(ins)
+    }
+    emit(c, MBrFalse(label = falseL))
+  } else if kind == 6 {
+    val inner = match el { case MConcreteList(x) -> x; case _ -> el }
+    lowerListEq(c, inner)
     emit(c, MBrFalse(label = falseL))
   } else if kind == 3 {
     // A record compares through its own `__lyric_eq_` function, as `==` on one record does (D888).
@@ -8763,7 +8824,7 @@ func lowerZeroValue(c: in LCtx, ty: in Ty): Unit {
     }
     case None -> ()
   }
-  val n = match arrayLenOf(ty) {
+  val n = match arrayLenIn(c, ty) {
     case Some(n) -> n
     case None -> {
       fail(c, "the zero value of " + showTy(c, ty))
@@ -8889,7 +8950,7 @@ func lowerElemCompound(
   }
   val arrayLen: Option[Int] = match how {
     case IkList -> None
-    case IkArray -> arrayLenOf(recv.ty)
+    case IkArray -> arrayLenIn(c, recv.ty)
     case _ -> {
       fail(c, "a compound assignment to an element")
       return
@@ -9013,7 +9074,7 @@ func lowerIndexAssign(
           return
         }
       }
-      val n = match arrayLenOf(recv.ty) {
+      val n = match arrayLenIn(c, recv.ty) {
         case Some(n) -> n
         case None -> {
           fail(c, "an element assignment through an array whose length the type does not fix")
@@ -10579,10 +10640,34 @@ func exprKindName(e: in TExpr): String {
 func recordOf(c: in LCtx, sym: in SymbolId, what: in String): Option[TirRecord] {
   match recordById(c.env, sym.id) {
     case Some(r) -> Some(value = r)
-    case None -> {
-      fail(c, what + " of " + keyOfSym(c, sym))
-      None
+    // The record of the per-length class being lowered (`Ring__V3`) is the type's record at that length.
+    case None -> match perLengthRecordOf(c, sym) {
+      case Some(r) -> Some(value = r)
+      case None -> {
+        fail(c, what + " of " + keyOfSym(c, sym))
+        None
+      }
     }
+  }
+}
+
+func perLengthGenericRecordOf(c: in LCtx, sym: in SymbolId): Option[TirGenericRecord] {
+  if c.env.valueBinding.count != 2 {
+    return None
+  }
+  match mapGet(c.env.valueClasses, sym.id) {
+    case Some(base) -> mapGet(c.env.valueGenericRecs, base + "__V" + toString(c.env.valueBinding[0]))
+    case None -> None
+  }
+}
+
+func perLengthRecordOf(c: in LCtx, sym: in SymbolId): Option[TirRecord] {
+  if c.env.valueBinding.count != 2 {
+    return None
+  }
+  match mapGet(c.env.valueClasses, sym.id) {
+    case Some(base) -> mapGet(c.env.valueClassRecs, base + "__V" + toString(c.env.valueBinding[0]))
+    case None -> None
   }
 }
 
@@ -10999,6 +11084,14 @@ func lowerField(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef): Unit {
       return
     }
     case _ -> ()
+  }
+  // A field of the generic per-length class being lowered (`Slots__V2`, over `T`) is read as a field of a generic record.
+  match perLengthGenericRecordOf(c, f.owner) {
+    case Some(g) -> {
+      lowerGenericRecordField(c, e, g, recv, f)
+      return
+    }
+    case None -> ()
   }
   val r = match recordOf(c, f.owner, "a field read") { case Some(r) -> r; case None -> return }
   if f.index < 0 or f.index >= r.fields.count or r.fields[f.index].name != f.name {
@@ -11971,7 +12064,7 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
       }
-      val n = match arrayLenOf(recv.ty) {
+      val n = match arrayLenIn(c, recv.ty) {
         case Some(n) -> n
         case None -> {
           fail(c, "an index of an array whose length the type does not fix")
@@ -12591,8 +12684,21 @@ func lowerExpr(c: in LCtx, e: in TExpr): Unit {
     case XArrayCopy(inner) -> lowerArrayCopy(c, inner)
     case XZeroValue(ty) -> lowerZeroValue(c, ty)
     case XLambda(ps, caps, body) -> lowerLambda(c, e, ps, caps, body)
+    case XValueParam(_, _) -> lowerValueParam(c, e)
     case _ -> fail(c, "expression " + exprKindName(e))
   }
+}
+
+/// A read of a value parameter inside a member lowered for a per-length class: the class's value as a literal of the parameter's type.
+func lowerValueParam(c: in LCtx, e: in TExpr): Unit {
+  if c.env.valueBinding.count < 1 {
+    fail(c, "a value parameter outside a class of its value")
+    return
+  }
+  lowerExpr(
+    c,
+    TExpr(id = e.id, ty = e.ty, span = e.span, kind = XLit(lit = TLInt(value = c.env.valueBinding[0].toLong())))
+  )
 }
 
 /// Which parameters of `f` are `out` or `inout`, passed as managed pointers (D1244).
@@ -12781,7 +12887,8 @@ pub func lowerTirFunctionLocked(
           }
         }
         if env.genericOwners.count > 0 {
-          env.genericArity.add(fn.ownerParamCount)
+          // The per-length class of a value-generic type is generic over the type's type parameters alone (`Slots__V2` over `T`).
+          env.genericArity.add(if env.valueBinding.count == 2 { fn.ownerParamCount - 1 } else { fn.ownerParamCount })
         }
       }
       case _ -> ()
@@ -13991,11 +14098,14 @@ pub func tirTryProtectedMember(
   plock: in ProtLock,
 ): Option[TirBody] {
   val label = owner + "." + declName
+  // The member of a per-length class (`Ring__V3`) is the type's one generic member lowered with its value parameter read as the class's value.
+  val perLength = perLengthOwner(owner)
+  val typeName = perLength.base
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirMethodKey(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
+        case Some(n) -> if n.pkg == env.pkg and n.owner == typeName and n.name == declName and f.params.count == sig.params.count + 1 {
           found.add(f)
         }
         case None -> ()
@@ -14009,7 +14119,7 @@ pub func tirTryProtectedMember(
     for f in unit.pkg.funcs {
       match mapGet(unit.names, f.sym.id) {
         case Some(key) -> match tirImplMethodKey(key) {
-          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and f.params.count == sig.params.count + 1 {
+          case Some(n) -> if n.pkg == env.pkg and n.owner == typeName and n.name == declName and f.params.count == sig.params.count + 1 {
             found.add(f)
           }
           case None -> ()
@@ -14024,12 +14134,55 @@ pub func tirTryProtectedMember(
   if found.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
-  match lowerTirFunctionLocked(env, found[0], sig, true, Some(value = plock)) {
+  var lenv = env
+  if perLength.value >= 0 {
+    // The value parameter must follow the type parameters, so that the per-length class's own type parameters keep their positions.
+    var valueAt = -1
+    var i = 0
+    while i < found[0].typeParams.count and i < found[0].ownerParamCount {
+      if isSome(found[0].typeParams[i].valueTy) {
+        if valueAt >= 0 {
+          return fallbackOf(unit, label, "a protected type with two value parameters")
+        }
+        valueAt = i
+      }
+      i = i + 1
+    }
+    if valueAt < 0 or valueAt != found[0].ownerParamCount - 1 {
+      return fallbackOf(unit, label, "a value parameter before a type parameter")
+    }
+    val bound: List[Int] = newList()
+    bound.add(perLength.value)
+    bound.add(valueAt)
+    lenv = env.copy(valueBinding = bound)
+  }
+  match lowerTirFunctionLocked(lenv, found[0], sig, true, Some(value = plock)) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(body) -> {
       unit.census.lowered.add(label)
       Some(value = body)
     }
+  }
+}
+
+/// The protected type a class name is a per-length class of, and the length: `Ring__V3` is `Ring` and 3, any other name itself and -1.
+record PerLengthOwner {
+  base: String
+  value: Int
+}
+
+func perLengthOwner(owner: in String): PerLengthOwner {
+  val at = Str.lastIndexOfRaw(owner, "__V")
+  if at <= 0 {
+    return PerLengthOwner(base = owner, value = -1)
+  }
+  val digits = Str.substring(owner, at + 3)
+  if digits.length == 0 {
+    return PerLengthOwner(base = owner, value = -1)
+  }
+  match Parse.parseOptInt(digits) {
+    case Some(n) -> PerLengthOwner(base = Str.substring(owner, 0, at), value = n)
+    case None -> PerLengthOwner(base = owner, value = -1)
   }
 }
 
