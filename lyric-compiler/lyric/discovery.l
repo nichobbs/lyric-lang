@@ -21,6 +21,7 @@ import Std.Path as Path
 import Std.Environment as Env
 import Std.Errors
 import Lyric.Manifest as Mf
+import Lyric.Workspace as Ws
 
 /// Outcome of `findNearestManifestDetailed`'s upward walk.  Distinguishes
 /// "nothing looked like a package manifest anywhere above `startDir`" from
@@ -405,6 +406,62 @@ pub func packageFileSetForSource(sourcePath: in String): Option[PackageFileSet] 
     }
     case Err(_) -> None
   }
+}
+
+/// A `[project.packages]` or `[project.tests]` entry of a workspace member's
+/// manifest that lists a source file from outside the member's directory
+/// tree (#8188).
+pub record OutOfTreeListing {
+  pub manifestPath: String
+  pub entryName: String
+  pub isTests: Bool
+}
+
+/// The first entry of a manifest of a member of the workspace the source
+/// file at `sourcePath` belongs to that lists the file from outside the
+/// member's own directory tree.  A single-file proof walks only the
+/// file's ancestor manifests, so such a build, which can merge in a sibling
+/// declaring its own `Result` or `Option`, is invisible to it: the package
+/// scope cannot be known, and the caller proves nothing relative to a
+/// guessed one.  `None` when the file is in no workspace or no member
+/// lists it from outside.
+pub func outOfTreeListing(sourcePath: in String): Option[OutOfTreeListing] {
+  val own = normalizePath(sourcePath)
+  val ownKey = pathKey(own)
+  val ctx = match Ws.findWorkspaceRoot(Path.dirname(own)) { case Some(c) -> c; case None -> return None }
+  val ownDir = pathKey(Path.dirname(own))
+  for member in ctx.members {
+    val memberKey = pathKey(normalizePath(member.dir))
+    // An ancestor manifest is read by the ancestor walk already.
+    if ownDir == memberKey or Str.startsWith(ownDir, memberKey + "/") {
+      continue
+    }
+    val tomlPath = Path.join(member.dir, "lyric.toml")
+    val text = match File.readText(tomlPath) { case Ok(t) -> t; case Err(_) -> continue }
+    val mf = match Mf.parseManifest(text, tomlPath) { case Ok(m) -> m; case Err(_) -> continue }
+    val proj = match mf.project { case Some(pr) -> pr; case None -> continue }
+    val entries: List[Mf.PackageEntry] = newList()
+    for e in proj.packages.toArray() {
+      entries.add(e)
+    }
+    val firstTests = entries.count
+    for e in proj.tests.toArray() {
+      entries.add(e)
+    }
+    var ei = 0
+    while ei < entries.count {
+      val ef = projectEntryFiles(entries[ei], member.dir, proj)
+      for p in ef.paths.toArray() {
+        if pathKey(p) == ownKey {
+          return Some(
+            value = OutOfTreeListing(manifestPath = tomlPath, entryName = entries[ei].name, isTests = ei >= firstTests)
+          )
+        }
+      }
+      ei = ei + 1
+    }
+  }
+  None
 }
 
 /// A `[project.packages]` or `[project.tests]` entry of the manifest at

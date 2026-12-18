@@ -64,5 +64,15 @@ if ! grep -q "prove: warning: package 'P' lists .*shared/b_logic.l, outside" "$l
   echo "FAIL: outoftree, --manifest: expected the outside-the-tree warning"; cat "$log"; exit 1
 fi
 echo "PASS: outoftree, --manifest warning"
+# The workspace root above `proj` and `shared` lists `proj` as a member, whose
+# manifest lists the file from outside its tree: a single-file proof cannot
+# know the package it is built in, so it says so, names the manifest and the
+# entry, and points at --manifest (#8188).  Its scope stays unknown, so the
+# sibling's own Option is not taken for the standard library's.
+expect rejected "outoftree, single file" "$lyric_bin" prove "$root/outoftree/shared/b_logic.l"
+if ! grep -q "prove: warning: .*outoftree/proj/lyric.toml lists .*shared/b_logic.l in package 'P' from outside its own tree" "$log" || ! grep -q "lyric prove --manifest .*outoftree/proj/lyric.toml" "$log"; then
+  echo "FAIL: outoftree, single file: expected the out-of-tree warning naming the manifest and --manifest"; cat "$log"; exit 1
+fi
+echo "PASS: outoftree, single-file warning"
 expect proved "control, single file" "$lyric_bin" prove "$root/control/src/p/b_logic.l"
 expect proved "control, --manifest" "$lyric_bin" prove --manifest "$root/control/lyric.toml"

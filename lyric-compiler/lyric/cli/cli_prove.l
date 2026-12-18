@@ -378,14 +378,32 @@ func cmdProve(argv: in slice[String]): Int {
 
   // The file's package is the build's: its manifest entry's files, or its
   // directory tree (#8108).
-  val fileScope = match Disc.packageFileSetForSource(sourcePath) {
-    case Some(fs) -> Verifier.scopeFromPackageFiles(
-      Some(value = fs.files),
-      fs.fromManifest,
-      Disc.normalizePath(sourcePath),
-      source
-    )
-    case None -> Verifier.unknownPackageScope()
+  val outOfTree = Disc.outOfTreeListing(sourcePath)
+  match outOfTree {
+    case Some(l) -> {
+      printErr(
+        "prove: warning: " + l.manifestPath + " lists " + sourcePath + " in package '" + l.entryName +
+          "' from outside its own tree, so the package this file is built in cannot be known from the file alone; " +
+          "a sibling there may declare its own Result or Option, and the proof assumes none.  " +
+          "Prove that package with `lyric prove --manifest " +
+          l.manifestPath +
+          "`."
+      )
+    }
+    case None -> ()
+  }
+  val fileScope = if isSome(outOfTree) {
+    Verifier.unknownPackageScope()
+  } else {
+    match Disc.packageFileSetForSource(sourcePath) {
+      case Some(fs) -> Verifier.scopeFromPackageFiles(
+        Some(value = fs.files),
+        fs.fromManifest,
+        Disc.normalizePath(sourcePath),
+        source
+      )
+      case None -> Verifier.unknownPackageScope()
+    }
   }
   val fileBuilds = proveBuildConfigsForFile(sourcePath, buildSettings, manifestArg)
   val summary = Verifier.proveSourceForBuilds(
