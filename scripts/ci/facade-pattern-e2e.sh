@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# facade-pattern-e2e.sh — a union case pattern and a name read through a
-# `pub use` facade alias (#9141).
+# facade-pattern-e2e.sh — a union case pattern and the names read through a
+# `pub use` facade alias: a value, a union case, a generic function and a
+# method of a re-exported type (#9141).
 #
 #   LYRIC_BIN=<lyric> bash scripts/ci/facade-pattern-e2e.sh [target...]
 #
@@ -45,10 +46,18 @@ package Lib.Client
 
 import Std.Core
 
+pub val MAX: Int = 7
+
 pub union Mark {
   case Dot
   case Dash
 }
+
+pub record Thing { pub n: Int }
+
+pub func Thing.describe(self: in Thing): String { "thing" + toString(self.n) }
+
+pub func ident[T](x: in T): T { x }
 LYR
 cat > "$work/src/lib.l" <<'LYR'
 package Lib
@@ -72,6 +81,11 @@ func name(m: in L.Mark): String {
 func main(): Int {
   println(name(Dot))
   println(name(Dash))
+  println(toString(L.MAX))
+  println(name(L.Dot))
+  println(toString(L.ident(3)))
+  val t = L.Thing(n = 2)
+  println(t.describe())
   0
 }
 LYR
@@ -82,8 +96,8 @@ if [[ ${#targets[@]} -eq 0 ]]; then
 fi
 fail=0
 for target in "${targets[@]}"; do
-  got="$("$lyric_bin" run --manifest "$work/lyric.toml" --target "$target" 2>&1 | grep -E '^(dot|dash)$' || true)"
-  want=$'dot\ndash'
+  got="$("$lyric_bin" run --manifest "$work/lyric.toml" --target "$target" 2>&1 | grep -E '^(dot|dash|7|3|thing2)$' || true)"
+  want=$'dot\ndash\n7\ndot\n3\nthing2'
   if [[ "$got" != "$want" ]]; then
     echo "::error::facade pattern on --target $target printed:" >&2
     printf '%s\n' "$got" >&2
