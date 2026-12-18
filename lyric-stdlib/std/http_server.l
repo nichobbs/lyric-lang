@@ -614,6 +614,9 @@ pub record HttpChunkedStream {
   // stream. `None` for HTTP/1.1, where chunks are written to the wire
   // incrementally.
   h2: Option[H2Exchange]
+  // A response to HEAD: the head was sent, and chunks are discarded (RFC 9110
+  // 9.3.2: no body follows the headers a GET would carry).
+  headOnly: Bool
 }
 
 // =====================================================================
@@ -2930,7 +2933,7 @@ func respondBytesWith(
 /// Reply with a plaintext body; completes the exchange. To a `HEAD` request
 /// every `respond*` function sends the headers it would for a `GET`, with the
 /// entity's `Content-Length`, and no body (RFC 9110 9.3.2), on HTTP/1.1 and h2;
-/// a chunked streaming response (`beginChunkedResponse`) is not adjusted.
+/// a chunked streaming response (`beginChunkedResponse`) to HEAD sends its head only and discards the chunks.
 @experimental
 pub func respondText(c: in HttpContext, status: in Int, body: in String): Unit {
   val empty: Map[String, String] = newMap()
@@ -3022,10 +3025,11 @@ pub func beginChunkedResponse(
       exchange.contentType = contentType
       mapPutAll(exchange.extra, headers)
       exchange.chunked = true
+      exchange.headOnly = c.method == "HEAD"
       exchange.started = true
       h2Notify(exchange)
       val someH2: Option[H2Exchange] = Some(value = exchange)
-      HttpChunkedStream(conn = c.conn, done = c.done, h2 = someH2)
+      HttpChunkedStream(conn = c.conn, done = c.done, h2 = someH2, headOnly = c.method == "HEAD")
     }
     case None -> {
       val respHeaders: List[HeaderField] = newList()
@@ -3036,7 +3040,7 @@ pub func beginChunkedResponse(
       val head = serializeResponseHead(c.version, status, reasonForStatus(status), respHeaders)
       val _ = hostWrite(c.conn, head)
       val noH2: Option[H2Exchange] = None
-      HttpChunkedStream(conn = c.conn, done = c.done, h2 = noH2)
+      HttpChunkedStream(conn = c.conn, done = c.done, h2 = noH2, headOnly = c.method == "HEAD")
     }
   }
 }
@@ -3048,7 +3052,7 @@ pub func beginChunkedResponse(
 pub func streamWriteChunk(
   s: in HttpChunkedStream, bytes: in slice[Byte], offset: in Int, count: in Int
 ): Result[Unit, String] {
-  if count <= 0 {
+  if count <= 0 or s.headOnly {
     return Ok(value = ())
   }
   val payload = bytes.slice(offset, offset + count)
@@ -3092,7 +3096,9 @@ pub func endChunkedResponse(c: in HttpContext, s: in HttpChunkedStream): Unit {
       exchangeSideDone(exchange, true)
     }
     case None -> {
-      val _ = hostWrite(s.conn, serializeLastChunk())
+      if not s.headOnly {
+        val _ = hostWrite(s.conn, serializeLastChunk())
+      }
       signalDone(c)
     }
   }
