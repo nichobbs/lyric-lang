@@ -474,10 +474,10 @@ func valInitFuncsOf(
   pkg.copy(funcs = fns)
 }
 
-/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19, D1382): a strict package (every function lowered from
-/// the typed IR, `TirLower.strictFor`) whose members the typed IR lowers all.  Strict mode is the one switch (`LYRIC_MSIL_TIR_STRICT`).
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19, D1382): every package, as every function is lowered from
+/// the typed IR (D1510), whose members the typed IR lowers all.
 func skipAstMonoMsil(label: in String): Bool {
-  pipeSkipsAstMono(label, TirLower.viaTirRequested() and TirLower.strictFor(label))
+  pipeSkipsAstMono(label, true)
 }
 
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
@@ -634,12 +634,8 @@ func declaresGenericFunction(f: in SourceFile): Bool {
   false
 }
 
-/// Strict mode (`LYRIC_MSIL_TIR_STRICT=1`, D1207): each function the TIR lowering refused, other than the ones the TIR has no body for, is the
-/// error `I0004` naming the function and the construct, and fails the build.
+/// Each function the TIR lowering refused is the error `I0004` naming the function and the construct, and fails the build (D1207, D1510).
 func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: in TirLower.TirCensus): Unit {
-  if not (TirLower.viaTirRequested() and TirLower.strictFor(label)) {
-    return
-  }
   val p = Position(offset = 0, line = 0, column = 0)
   for f in TirLower.strictFailures(census) {
     val marker = TirLower.opaqueFieldReason()
@@ -657,7 +653,7 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: 
     cctx.diagnostics.add(
       errorDiagnostic(
         "I0004",
-        "the TIR lowering refused " + f + " (strict mode, LYRIC_MSIL_TIR_STRICT=0 turns it off; see docs/70 phase 4c)",
+        "the TIR lowering refused " + f + " (the typed IR is the only body lowering; see docs/70 phase 4c)",
         Span(startPos = p, endPos = p)
       )
     )
@@ -1012,9 +1008,7 @@ func compileToMsilWithVersionPass(
   val weaveTypeIndex = pipeTypeOwnerIndex(importedPkgs)
   val singleFileTirOut: List[TirBuild.PackageBuild] = newList()
   val singleFileTirInterner: List[DefPathInterner] = newList()
-  if TirLower.viaTirRequested() {
-    singleFileTirInterner.add(newDefPathInterner())
-  }
+  singleFileTirInterner.add(newDefPathInterner())
   val singleFileOpts = MiddleEndOptions(
     skipAstMono = skipAstMonoMsil(path),
     genericInterfaces = true,
@@ -1045,7 +1039,7 @@ func compileToMsilWithVersionPass(
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
     weaveTypeIndex = Some(value = weaveTypeIndex),
-    wantTir = TirLower.viaTirRequested(),
+    wantTir = true,
     tirOut = singleFileTirOut,
     sharedInterner = singleFileTirInterner
   )
@@ -1240,7 +1234,7 @@ func compileToMsilWithVersionPass(
   for ii in singleFileInstItems {
     pkg.items.add(ii)
   }
-  if TirLower.viaTirRequested() and TirLower.censusRequested() and singleFileTirOut.count > 0 {
+  if TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
   addTirStrictDiagnosticsMsil(cctx, segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
@@ -1784,9 +1778,7 @@ func compileProjectToMsilPass(
   val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
   val perPkgRange: List[Map[String, String]] = newList()
   val projTirInterner: List[DefPathInterner] = newList()
-  if TirLower.viaTirRequested() {
-    projTirInterner.add(newDefPathInterner())
-  }
+  projTirInterner.add(newDefPathInterner())
   val perPkgNames: List[String] = newList()
   val projDepDefaults = pipeNewDepDefaults()
   registerRestoredInterfaces(projDepDefaults, restoredArtifacts)
@@ -1923,7 +1915,7 @@ func compileProjectToMsilPass(
       weaveTemplates = allTemplates,
       weaveTypeIndex = Some(value = weaveTypeIndex),
       depDefaults = projDepDefaults,
-      wantTir = TirLower.viaTirRequested(),
+      wantTir = true,
       tirOut = projTirOut,
       sharedInterner = projTirInterner
     )
@@ -2252,7 +2244,7 @@ func compileProjectToMsilPass(
     tbi = tbi + 1
   }
   val noDeps: List[TirBuild.PackageBuild] = newList()
-  val projTirDeps: List[TirBuild.PackageBuild] = if projTirInterner.count > 0 and projTirBuilds.count > 0 and TirLower.viaTirRequested() {
+  val projTirDeps: List[TirBuild.PackageBuild] = if projTirInterner.count > 0 and projTirBuilds.count > 0 {
     val seeds: List[String] = newList()
     seeds.add("Std.Core")
     seeds.add("Std.Collections")
@@ -2330,7 +2322,7 @@ func compileProjectToMsilPass(
     for ok in mapKeys(cctx.tirTakenOwners) {
       cctx.tirTakenOwners.remove(ok)
     }
-    if TirLower.viaTirRequested() and TirLower.censusRequested() and perPkgTir[ci].count > 0 {
+    if TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
     addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus)

@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
 # msil-via-tir-e2e.sh - `lyric build --target dotnet --via-tir` end to end
-# (docs/70 phase 4c, D961): the functions TIR covers are lowered from TIR, the
-# rest stay on the AST path, and the program prints what the AST path's does.
+# (docs/70 phase 4c, D961, D1510): the typed IR is the only body lowering, so a
+# function it cannot lower is the build error I0004.
 #
-# Builds each fixture of scripts/ci/msil-via-tir/ twice (--no-via-tir and
-# --via-tir), runs both under `dotnet`, requires identical output and exit code
-# and the output the program is specified to print, and requires the via-TIR
-# build's census to report every function lowered from TIR (a fallback is a
-# regression of the lowering, printed with its reason).
+# Builds each fixture of scripts/ci/msil-via-tir/ with --via-tir, runs it under
+# `dotnet`, requires the output and exit code the program is specified to print,
+# and requires the build's census to report every function lowered from TIR (a
+# fallback is a regression of the lowering, printed with its reason).
 #
 # Usage: LYRIC_BIN=<lyric> bash scripts/ci/msil-via-tir-e2e.sh
 # ---------------------------------------------------------------------------
@@ -21,12 +20,11 @@ lyric_bin="${LYRIC_BIN:-./bin/lyric}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/msil-via-tir.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-# build_and_run <name> <ast|tir>: prints nothing; leaves $work/<name>.<mode>.out (stdout and the exit code) and .err.
+# build_and_run <name> tir: prints nothing; leaves $work/<name>.tir.out (stdout and the exit code) and .err.
 build_and_run() {
-  local name="$1" mode="$2" flag="--no-via-tir"
-  [ "$mode" = tir ] && flag="--via-tir"
+  local name="$1" mode="$2"
   mkdir -p "$work/$mode"
-  "$lyric_bin" build --target dotnet "$flag" "scripts/ci/msil-via-tir/$name.l" -o "$work/$mode/$name.dll" \
+  "$lyric_bin" build --target dotnet --via-tir "scripts/ci/msil-via-tir/$name.l" -o "$work/$mode/$name.dll" \
     2> "$work/$name.$mode.census.txt" >/dev/null
   local rc=0
   (cd "$work/$mode" && dotnet exec "$name.dll" > "$work/$name.$mode.out" 2> "$work/$name.$mode.err") || rc=$?
@@ -36,12 +34,8 @@ build_and_run() {
 # check_fixture <name> <expected census> <expected output (printf format, including the exit line)>
 check_fixture() {
   local name="$1" census="$2" expected="$3"
-  build_and_run "$name" ast
   build_and_run "$name" tir
   cat "$work/$name.tir.census.txt"
-  diff -u "$work/$name.ast.out" "$work/$name.tir.out"
-  # An uncaught panic: the same first line of the message on both builds.
-  diff -u <(head -1 "$work/$name.ast.err") <(head -1 "$work/$name.tir.err")
   grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
     echo "::error::$name: expected the census '$census functions lowered from TIR'"
     exit 1
@@ -51,24 +45,14 @@ check_fixture() {
     exit 1
   fi
   printf -- "$expected" | diff -u - "$work/$name.tir.out"
-  echo "$name: outputs identical and as specified"
+  echo "$name: output as specified"
 }
 
 # check_tir_only <name> <expected census> <expected output (printf format, including the exit line)>
-# For a program only the TIR lowering can compile: the AST build is refused with the diagnostic, the via-TIR build runs, lowers
-# every function from TIR and prints what the program is specified to print.
+# For a program only the TIR lowering can compile: the build lowers every function from TIR and prints what the program is
+# specified to print.
 check_tir_only() {
   local name="$1" census="$2" expected="$3"
-  if "$lyric_bin" build --target dotnet --no-via-tir "scripts/ci/msil-via-tir/$name.l" -o "$work/$name.ast.dll" \
-    > /dev/null 2> "$work/$name.ast.err.txt"; then
-    echo "::error::$name: the AST build was expected to be refused"
-    exit 1
-  fi
-  grep -q "lowered only from TIR" "$work/$name.ast.err.txt" || {
-    echo "::error::$name: the AST build was refused without the expected diagnostic"
-    cat "$work/$name.ast.err.txt"
-    exit 1
-  }
   build_and_run "$name" tir
   cat "$work/$name.tir.census.txt"
   grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
@@ -84,17 +68,10 @@ check_tir_only() {
 }
 
 # check_tir_correct <name> <expected census> <expected output (printf format, including the exit line)>
-# For a program the AST lowering compiles to invalid IL: the AST build's program faults with an InvalidProgramException (a
-# pre-existing defect of the lowering the TIR replaces), the via-TIR build lowers every function and prints what the program is
-# specified to print.
+# For a program the retired AST lowering compiled to invalid IL: the build lowers every function from TIR and prints what the
+# program is specified to print.
 check_tir_correct() {
   local name="$1" census="$2" expected="$3"
-  build_and_run "$name" ast
-  grep -q "InvalidProgramException" "$work/$name.ast.err" || {
-    echo "::error::$name: the AST build was expected to fault with an InvalidProgramException"
-    cat "$work/$name.ast.err"
-    exit 1
-  }
   build_and_run "$name" tir
   cat "$work/$name.tir.census.txt"
   grep -q "^msil via-TIR: $census functions lowered from TIR" "$work/$name.tir.census.txt" || {
@@ -106,7 +83,7 @@ check_tir_correct() {
     exit 1
   fi
   printf "$expected" | diff -u - "$work/$name.tir.out"
-  echo "$name: AST build faults, built via TIR, output as specified"
+  echo "$name: built via TIR, output as specified"
 }
 
 # check_spec_only <name> <expected census> <expected output (printf format, including the exit line)>
@@ -253,29 +230,38 @@ grep -q '^  wires lowered from TIR: 1' "$work/wire3.tir.census.txt" || {
   echo "::error::wire3: the wire's bootstrap was not lowered from TIR"
   exit 1
 }
-# A function without `pub` is a hidden export: the package carries `LyricHiddenAttribute` (D1205) in both builds.
+# A function without `pub` is a hidden export: the package carries `LyricHiddenAttribute` (D1205).
 check_fixture hidden "3 of 3" '4\nexit 0\n'
-for mode in ast tir; do
-  [ -f "$work/$mode/hidden.dll" ] && grep -aq "LyricHiddenAttribute" "$work/$mode/hidden.dll" || {
-    echo "::error::hidden ($mode build): LyricHiddenAttribute is missing"
-    exit 1
-  }
-done
+[ -f "$work/tir/hidden.dll" ] && grep -aq "LyricHiddenAttribute" "$work/tir/hidden.dll" || {
+  echo "::error::hidden: LyricHiddenAttribute is missing"
+  exit 1
+}
 # Generic records of the build: the closed instance as a type, construction and a field read at `Int`, `String` and `UInt` (D1206).
 check_fixture generic_records "5 of 5" '4\nx\n1\n3000000000\nexit 0\n'
-# Strict mode (D1207, on for every package since D1404): a program whose functions all lower builds.  No shape is refused any more (D1489: nothing is tolerated and
-# the shapes `strictTolerated` named lower), so there is no program left to pin `I0004` with; the census check of every fixture below is what notices a function
-# the lowering stops covering.  `LYRIC_MSIL_TIR_STRICT=0` still builds the same program.
+# A refusal is the error I0004 (D1207, D1510): a program whose functions all lower builds.  No shape is refused any more (D1489: nothing is tolerated), so there is no program left to pin `I0004` with; the census check of every fixture below is what notices a function
+# the lowering stops covering.
 "$lyric_bin" build --target dotnet --via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_ok.dll" > /dev/null 2> "$work/strict_ok.err" || {
   cat "$work/strict_ok.err"
-  echo "::error::strict mode refused a program whose functions all lower"
+  echo "::error::a program whose functions all lower was refused"
   exit 1
 }
-LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/unsigned.l -o "$work/strict_off.dll" > /dev/null 2>&1 || {
-  echo "::error::LYRIC_MSIL_TIR_STRICT=0 did not turn strict mode off"
+echo "a program whose functions all lower builds"
+# The typed IR is the only body lowering (D1510): `--no-via-tir` is an error for dotnet that names the flag, and the old environment switches
+# opt out of nothing.
+if "$lyric_bin" build --target dotnet --no-via-tir scripts/ci/msil-via-tir/unsigned.l -o "$work/novia.dll" > "$work/novia.log" 2>&1; then
+  echo "::error::--no-via-tir was accepted with --target dotnet"
+  exit 1
+fi
+grep -q -- "--no-via-tir does not apply to --target dotnet" "$work/novia.log" || {
+  echo "::error::--no-via-tir with --target dotnet was refused without naming the flag"
+  cat "$work/novia.log"
   exit 1
 }
-echo "strict by default: builds a fully lowered program, off with LYRIC_MSIL_TIR_STRICT=0"
+LYRIC_MSIL_VIA_TIR=0 LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/fallbacks.l -o "$work/off.dll" > /dev/null 2>&1 || {
+  echo "::error::a program whose functions all lower failed to build with the old switches set"
+  exit 1
+}
+echo "typed-IR only: --no-via-tir is refused for dotnet, LYRIC_MSIL_VIA_TIR=0 and LYRIC_MSIL_TIR_STRICT=0 are not read"
 # An or-pattern whose alternatives bind a name lowers from TIR: the alternatives store into the same locals (D1276).
 check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
@@ -396,21 +382,20 @@ check_fixture slicebounds "2 of 2" '2\n4\nexit 134\n'
 # `List<object>` fall back to `IList` with the switch on as they do with it off (D1103).
 for fast in slice_fastpath_listbacked_dotnet_self_test slice_fastpath_self_test; do
   if [ -f "lyric-compiler/lyric/$fast.l" ]; then
-    LYRIC_MSIL_VIA_TIR=1 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$fast.l" > "$work/$fast.on.txt" 2>&1 || {
+    "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$fast.l" > "$work/$fast.on.txt" 2>&1 || {
       cat "$work/$fast.on.txt"
-      echo "::error::$fast fails with the TIR switch on"
+      echo "::error::$fast fails"
       exit 1
     }
-    LYRIC_MSIL_VIA_TIR=0 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$fast.l" > "$work/$fast.off.txt" 2>&1
-    diff <(grep -E '^# (tests|pass|fail)' "$work/$fast.off.txt") <(grep -E '^# (tests|pass|fail)' "$work/$fast.on.txt")
-    echo "$fast: the same test counts with the switch on and off"
+    grep -q '^# fail  0' "$work/$fast.on.txt" || { echo "::error::$fast reports failures"; exit 1; }
+    echo "$fast: builds and passes"
   fi
 done
 # Host generic structs (`ValueTuple`, `ValueTask`), generic static host methods, struct default arguments in scratch locals, instance members of
 # a closed generic struct called on the receiver's address (D1465), and sets and maps of tuples, which the AST lowering holds as
 # `HashSet<object>` and `Dictionary<object, object>` (D1466): each self-test builds strict, so a function the lowering refuses fails the build.
 for strict_test in host_generic_value_self_test auto_ffi_self_test structural_equality_collections_self_test erased_receiver_narrowing_self_test; do
-  LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$strict_test.l" > "$work/$strict_test.strict.txt" 2>&1 || {
+  "$lyric_bin" test --target dotnet "lyric-compiler/lyric/$strict_test.l" > "$work/$strict_test.strict.txt" 2>&1 || {
     cat "$work/$strict_test.strict.txt"
     echo "::error::$strict_test fails with strict mode on"
     exit 1
@@ -419,7 +404,7 @@ for strict_test in host_generic_value_self_test auto_ffi_self_test structural_eq
 done
 # The diagnostics of an `@externTarget` stub (F0015, F0027) survive strict mode: the stub is counted as lowered when its stub is built, which
 # must not make the build drop the diagnostics of its own body.  The test compiles with the self-hosted compiler bundle.
-LYRIC_LOAD_COMPILER=1 LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" test --target dotnet lyric-compiler/lyric/msil_codegen_diag_self_test.l > "$work/codegen_diag.strict.txt" 2>&1 || {
+LYRIC_LOAD_COMPILER=1 "$lyric_bin" test --target dotnet lyric-compiler/lyric/msil_codegen_diag_self_test.l > "$work/codegen_diag.strict.txt" 2>&1 || {
   cat "$work/codegen_diag.strict.txt"
   echo "::error::msil_codegen_diag_self_test fails with strict mode on"
   exit 1
@@ -432,7 +417,7 @@ hostgeneric_dir="$work/hostgeneric"
 mkdir -p "$hostgeneric_dir"
 cp -r scripts/ci/msil-via-tir-hostgeneric/. "$hostgeneric_dir/"
 hostgeneric_lyric="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
-(cd "$hostgeneric_dir" && LYRIC_MSIL_TIR_STRICT=1 "$hostgeneric_lyric" build --manifest lyric.toml --target dotnet -o "$hostgeneric_dir/out.dll" > "$work/hostgeneric.build.txt" 2>&1) || {
+(cd "$hostgeneric_dir" && "$hostgeneric_lyric" build --manifest lyric.toml --target dotnet -o "$hostgeneric_dir/out.dll" > "$work/hostgeneric.build.txt" 2>&1) || {
   cat "$work/hostgeneric.build.txt"
   echo "::error::the generic host member fixture fails with strict mode on"
   exit 1
@@ -445,7 +430,7 @@ nestedlambda_dir="$work/nestedlambda"
 mkdir -p "$nestedlambda_dir"
 cp -r scripts/ci/msil-via-tir-nested-lambda/. "$nestedlambda_dir/"
 nestedlambda_lyric="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
-(cd "$nestedlambda_dir" && LYRIC_MSIL_TIR_STRICT=1 "$nestedlambda_lyric" build --manifest lyric.toml --target dotnet -o "$nestedlambda_dir/out.dll" > "$work/nestedlambda.build.txt" 2>&1) || {
+(cd "$nestedlambda_dir" && "$nestedlambda_lyric" build --manifest lyric.toml --target dotnet -o "$nestedlambda_dir/out.dll" > "$work/nestedlambda.build.txt" 2>&1) || {
   cat "$work/nestedlambda.build.txt"
   echo "::error::the nested lambda fixture fails with strict mode on"
   exit 1
@@ -650,34 +635,27 @@ check_fixture structural_eq "6 of 6" 'true\nfalse\ntrue\nfalse\ntrue\nfalse\ntru
 check_fixture protected_members "11 of 11" '3\n-1\n3\ncaught\n4\ntrue\n7\n7\nfalse\nb\nexit 134\n'
 # Two type parameters, a `Unit` result, a record argument and an await in a loop (docs/70 phase 4c part 21).
 check_fixture async_generic_more "8 of 8" 'discarded\ndiscarded\ntag 7 63\nexit 0\n'
-# The same program as a project, built strict (`LYRIC_MSIL_TIR_STRICT=1`: the AST monomorphiser is skipped, so no AST copy of an async generic exists
-# and each instance is a state machine synthesised from its typed declaration, D1391) and not strict (the AST monomorphiser runs and makes
-# `pairOf__...` copies the instances join), with the same output.
-for strict in 0 1; do
-  LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT="$strict" \
-    "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_generic_skip/lyric.toml --target dotnet --no-restore \
-    -o "$work/agskip$strict.dll" 2> "$work/agskip$strict.census.txt" >/dev/null
-  cat "$work/agskip$strict.census.txt"
-  grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/agskip$strict.census.txt" || {
-    echo "::error::async_generic_skip (strict=$strict): expected 8 of 8 functions lowered from TIR"
-    exit 1
-  }
-  dotnet exec "$work/agskip$strict.dll" > "$work/agskip$strict.out"
-  printf 'discarded\ndiscarded\ntag 7 63\n' | diff -u - "$work/agskip$strict.out"
-done
-if grep -qa "pairOf__" "$work/agskip1.dll"; then
-  echo "::error::async_generic_skip: an AST copy of an async generic exists in the strict build, which skips the AST monomorphiser"
+# The same program as a project: the AST monomorphiser is skipped, so no AST copy of an async generic exists and each instance is a state machine
+# synthesised from its typed declaration (D1391).
+LYRIC_MSIL_VIA_TIR=1 \
+  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_generic_skip/lyric.toml --target dotnet --no-restore \
+  -o "$work/agskip.dll" 2> "$work/agskip.census.txt" >/dev/null
+cat "$work/agskip.census.txt"
+grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/agskip.census.txt" || {
+  echo "::error::async_generic_skip: expected 8 of 8 functions lowered from TIR"
+  exit 1
+}
+dotnet exec "$work/agskip.dll" > "$work/agskip.out"
+printf 'discarded\ndiscarded\ntag 7 63\n' | diff -u - "$work/agskip.out"
+if grep -qa "pairOf__" "$work/agskip.dll"; then
+  echo "::error::async_generic_skip: an AST copy of an async generic exists"
   exit 1
 fi
-if ! grep -qa "pairOf__" "$work/agskip0.dll"; then
-  echo "::error::async_generic_skip: the baseline build has no AST copy to compare against"
-  exit 1
-fi
-echo "async_generic_skip: outputs identical and as specified, no AST copy in the strict build"
+echo "async_generic_skip: output as specified, no AST copy"
 # An async function bound to a local and awaited through it: `val g = fetchOne; await g()`, with parameters, a `Unit` result, an implicit await (`val t = g()`) and in a generic
 # instance (the state machine holds a local of a function type; docs/70 phase 4c part 22, D1402).  Strict only: the AST path fails these with T0115 (it
 # is being deleted, #8613), so the program is built from the typed IR (a strict build skips the AST monomorphiser) and run.
-LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+LYRIC_MSIL_VIA_TIR=1 \
   "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_func_values/lyric.toml --target dotnet --no-restore \
   -o "$work/asyncfv.dll" 2> "$work/asyncfv.census.txt" >/dev/null
 cat "$work/asyncfv.census.txt"
@@ -688,21 +666,18 @@ grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/asyncfv.census
 dotnet exec "$work/asyncfv.dll" > "$work/asyncfv.out"
 printf '8\n12\n7\na\nunit value\n' | diff -u - "$work/asyncfv.out"
 echo "async_func_values: an async function value awaited through a local runs as specified"
-# A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`), in a strict package, which does not run the
-# AST monomorphiser: the AST body of the member is dead (its call of the generic has no AST copy), so the lambda lifted out of it must be dead too
-# (D1393).  The output is that of the non-strict build.
-for strict in 0 1; do
-  LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT="$strict" \
-    "$lyric_bin" build --manifest scripts/ci/msil-via-tir/impl_lambda_strict/lyric.toml --target dotnet --no-restore \
-    -o "$work/implam$strict.dll" 2> "$work/implam$strict.census.txt" >/dev/null || {
-    cat "$work/implam$strict.census.txt"
-    echo "::error::impl_lambda_strict (strict=$strict) does not build"
-    exit 1
-  }
-  dotnet exec "$work/implam$strict.dll" > "$work/implam$strict.out"
-  printf '111\n' | diff -u - "$work/implam$strict.out"
-done
-echo "impl_lambda_strict: outputs identical and as specified in the strict and the non-strict build"
+# A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`): the AST monomorphiser is skipped, so the
+# AST body of the member is dead (its call of the generic has no AST copy) and the lambda lifted out of it must be dead too (D1393).
+LYRIC_MSIL_VIA_TIR=1 \
+  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/impl_lambda_strict/lyric.toml --target dotnet --no-restore \
+  -o "$work/implam.dll" 2> "$work/implam.census.txt" >/dev/null || {
+  cat "$work/implam.census.txt"
+  echo "::error::impl_lambda_strict does not build"
+  exit 1
+}
+dotnet exec "$work/implam.dll" > "$work/implam.out"
+printf '111\n' | diff -u - "$work/implam.out"
+echo "impl_lambda_strict: output as specified"
 # The `internal` raw-handle accessors of `Std.Tls` (`Identity.rawHandle`, `Certificate.rawHandles`) have a callee in the per-package build of
 # the kernels that call them (D1375): `Std.TcpHost` and `Std.HttpHost` build under strict mode, where a refused function is the error `I0004`,
 # and no function is counted as a fallback.  A build, not a census: it fails by itself if the accessors stop resolving.
@@ -715,7 +690,7 @@ import Std.TcpHost
 import Std.HttpHost
 func main(): Unit { }
 DRV
-if ! LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 "$lyric_bin" --internal-perpackage-build "$tlsdir/driver.l" "$tlsdir/out" --target dotnet \
+if ! LYRIC_MSIL_VIA_TIR=1 "$lyric_bin" --internal-perpackage-build "$tlsdir/driver.l" "$tlsdir/out" --target dotnet \
   > "$tlsdir/log" 2>&1; then
   tail -20 "$tlsdir/log"
   echo "::error::the per-package build of Std.TcpHost and Std.HttpHost fails under strict mode"
@@ -731,7 +706,7 @@ check_fixture ulong_index_zero "2 of 2" '3\n00:00:00\nexit 134\n'
 # `List[Unit]` and `Map[_, Unit]`: a `Unit` element is `null` in an `object` slot (docs/70 phase 4c part 27, D1456).
 check_fixture list_unit "3 of 3" '3\n2\n2\n()\nexit 0\n'
 # Strict only: the AST lowering emits an invalid program for a `Map[_, Unit]` assignment and read.
-LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+LYRIC_MSIL_VIA_TIR=1 \
   "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/map_unit.l -o "$work/mapunit.dll" 2> "$work/mapunit.census.txt" >/dev/null
 cat "$work/mapunit.census.txt"
 grep -q "^msil via-TIR: 3 of 3 functions lowered from TIR" "$work/mapunit.census.txt" || {
@@ -747,7 +722,7 @@ check_fixture never_return "3 of 3" 'true\ntrue\n2\nexit 0\n'
 check_fixture refined_shapes "6 of 6" '3\n3\n11\nexit 134\n'
 # An integer literal initialising an annotated `Long` module value is pushed at the value's width.  Strict only: the AST lowering registers it at `Int`
 # and prints 3 for the sum, so the program is built from the typed IR alone and run.
-LYRIC_MSIL_VIA_TIR=1 LYRIC_MSIL_TIR_STRICT=1 \
+LYRIC_MSIL_VIA_TIR=1 \
   "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/module_val_long.l -o "$work/mvl.dll" 2> "$work/mvl.census.txt" >/dev/null
 cat "$work/mvl.census.txt"
 grep -q "^msil via-TIR: 1 of 1 functions lowered from TIR" "$work/mvl.census.txt" || {

@@ -1,0 +1,9 @@
+[package]
+name = "QMq"
+version = "0.1.0"
+[project]
+name = "QMq"
+output = "single"
+output_assembly = "QMq.dll"
+[project.packages]
+"QMq" = "src/q.l"

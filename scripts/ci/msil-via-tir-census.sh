@@ -45,12 +45,14 @@ for m in "${manifests[@]}"; do
     grep -E '^msil via-TIR: |^  fallback: ' "$log"
   else
     grep -E '^msil via-TIR: |^  fallback: ' "$log"
-    if LYRIC_MSIL_VIA_TIR=0 "$lyric_bin" build --manifest "$m" --target dotnet > /dev/null 2>&1; then
-      tail -20 "$log"
-      echo "::error::$m builds with --no-via-tir and fails with the TIR lowering on"
-      regressions=$((regressions + 1))
+    # A library that does not build for dotnet for another reason (a native-only library: `nativeAddrOf`, C bindings, F0054/F0055) is no
+    # regression of the lowering: only the typed IR's own refusal, I0004, is.
+    if ! grep -q 'I0004' "$log"; then
+      echo "skipped: $m does not build for dotnet (not a typed-IR refusal)"
     else
-      echo "skipped: $m does not build for dotnet"
+      tail -20 "$log"
+      echo "::error::$m does not build with the typed-IR lowering"
+      regressions=$((regressions + 1))
     fi
   fi
 done
