@@ -354,6 +354,14 @@ check_fixture outparams "9 of 9" '6c!\n111\n6\n12\n407\nright,left\nexit 0\n'
 check_fixture funcvalues "9 of 9" '18\nran\ntrue\n6\nhi bob!\n50\n0\n1\n201\nexit 0\n'
 # Lambda expressions and closures (D1104): a closure class with typed capture fields, a heap cell per captured `var`, nested lambdas.
 check_fixture lambdas "13 of 13" '6\nran\n0\n1\n15\n121\n16\n7\n36\n8\n24\nx3y2.5\nexit 0\n'
+# A function whose body the typed IR holds has no AST body lowered and no lambda lifted out of it (D1515): the assembly of a program whose lambdas
+# are all in plain functions holds no `__lambda_N` method.
+check_fixture lambdas_plain "3 of 3" '7\n10\nexit 0\n'
+if grep -aq "__lambda_" "$work/tir/lambdas_plain.dll"; then
+  echo "::error::lambdas_plain: the assembly holds a lifted lambda for a function the typed IR lowers"
+  exit 1
+fi
+echo "lambdas_plain: no lifted lambda stub for a function the typed IR lowers"
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
 # instance nor its closure class is emitted (D1104).

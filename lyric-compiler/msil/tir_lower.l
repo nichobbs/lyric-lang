@@ -14025,11 +14025,19 @@ func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Opti
 pub func tirFindFunction(
   unit: in TirUnitInput, env: in TirLowerEnv, declName: in String, arity: in Int
 ): Result[TFnDecl, String] {
+  tirFindFunctionIn(unit, env.pkg, declName, arity)
+}
+
+/// `tirFindFunction` by the package's name, for a caller that has no `TirLowerEnv` yet (one is built from the rows the code generator has
+/// reserved, so it must not be made before they are: D1515).
+pub func tirFindFunctionIn(
+  unit: in TirUnitInput, pkg: in String, declName: in String, arity: in Int
+): Result[TFnDecl, String] {
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == env.pkg and n.name == declName and f.params.count == arity {
+        case Some(n) -> if n.pkg == pkg and n.name == declName and f.params.count == arity {
           found.add(f)
         }
         case None -> ()
