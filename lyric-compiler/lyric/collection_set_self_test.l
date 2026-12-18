@@ -58,3 +58,21 @@ test "List.set outside the list raises and leaves it unchanged" {
   assertPanics("set past the end", { -> xs.set(3, 5) })
   assertEqualInt(xs[0], 1, "unchanged")
 }
+
+test "Map.set adds and replaces an entry" {
+  val m: Map[String, Int] = newMap()
+  m.set("a", 1)
+  m.set("a", 2)
+  m.set("b", 3)
+  assertEqualInt(unwrapOr(mapGet(m, "a"), 0), 2, "replaced")
+  assertEqualInt(unwrapOr(mapGet(m, "b"), 0), 3, "added")
+  assertEqualInt(m.count, 2, "two entries")
+}
+
+test "Map[Int, String].set stores a reference value" {
+  val m: Map[Int, String] = newMap()
+  m.set(1, "x")
+  m.set(1, "y")
+  assertEqual(unwrapOr(mapGet(m, 1), ""), "y", "replaced")
+  assertEqualInt(m.count, 1, "one entry")
+}

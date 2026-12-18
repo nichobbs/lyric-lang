@@ -319,6 +319,8 @@ check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 
 check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
 # An inline range parameter or value over `UInt` compares unsigned (D1192, D1265).
 check_fixture unsignedparam "3 of 3" '5\n7\n'
+# A payload bound by a pattern keeps its static type: a field store through `case Some(c)`, `List[slice[Byte]].add` and `.length` (#9398, #9399, #9515).
+check_fixture patternbound "3 of 3" 'true 2\nbad\n1\n3\n3\n'
 # `.toNat()` (checked), `Nat.toInt`, `Nat.toLong` and `toString` of a `Unit` (D1269).
 check_fixture natconv "6 of 6" '3\n5000000000\neffect\n()\n'
 # A loop invariant with a quantified conjunct is checked without the quantifier (D1271).

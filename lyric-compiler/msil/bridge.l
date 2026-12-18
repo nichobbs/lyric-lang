@@ -802,6 +802,33 @@ func abortOnCodegenDiagnosticsMsilInFiles(
   pipeGateTo(sink, pkgName, files, cctx.diagnostics)
 }
 
+/// Copies the hints of a previous pass into the context and says whether this pass may leave a state machine that needs more fields than
+/// predicted for the next one (D1490).
+func applySmHintsMsil(cctx: in CodegenCtx, hints: in Map[String, Int], rerunOk: in Bool): Unit {
+  for k in mapKeys(hints) {
+    match mapGet(hints, k) {
+      case Some(h) -> cctx.smHints.add(k, h)
+      case None -> ()
+    }
+  }
+  if rerunOk {
+    cctx.smRerunOk.add(true)
+  }
+}
+
+/// The sum of the hints: it grows when a pass found a state machine to need more fields than the prediction it ran with.
+func smHintsSumMsil(hints: in Map[String, Int]): Int {
+  var t = 0
+  for k in mapKeys(hints) {
+    t = t + (match mapGet(hints, k) { case Some(h) -> h; case None -> 0 })
+  }
+  t
+}
+
+/// The most passes of one build: the typed IR's state-machine field count does not depend on the prediction, so the second pass already
+/// has every function's exact count; the third is the one that reports a count that still exceeds it.
+func smMaxPassesMsil(): Int = 3
+
 /// Variant of `compileToMsil` that accepts a `[package].version` string.
 /// Empty string means "no version threaded" — falls back to `0.0.0` for
 /// the Assembly row and the embedded `Lyric.Contract` resource, matching
@@ -817,6 +844,40 @@ pub func compileToMsilWithVersion(
   defines: in List[String],
   path: in String,
   contractsEnabled: in Bool = true,
+): Bool {
+  val hints: Map[String, Int] = newMap()
+  var pass = 1
+  while true {
+    val before = smHintsSumMsil(hints)
+    val ok = compileToMsilWithVersionPass(
+      source,
+      outputPath,
+      stdlibSources,
+      packageVersion,
+      defines,
+      path,
+      contractsEnabled,
+      hints,
+      pass < smMaxPassesMsil()
+    )
+    if not ok or smHintsSumMsil(hints) == before or pass >= smMaxPassesMsil() {
+      return ok
+    }
+    pass = pass + 1
+  }
+  false
+}
+
+func compileToMsilWithVersionPass(
+  source: in String,
+  outputPath: in String,
+  stdlibSources: in List[String],
+  packageVersion: in String,
+  defines: in List[String],
+  path: in String,
+  contractsEnabled: in Bool,
+  smHints: in Map[String, Int],
+  rerunOk: in Bool,
 ): Bool {
   // Parse + `@cfg` erasure with an empty active set (plus the
   // `target.dotnet` pseudo-feature, D-N-013) — the same semantics a
@@ -1004,6 +1065,7 @@ pub func compileToMsilWithVersion(
   val emptyNugetPaths: List[String] = newList()
   val verParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(pkgName, emptyArtifacts, emptyNugetPaths, verParts[0], verParts[1])
+  applySmHintsMsil(cctx, smHints, rerunOk)
   var singleFileCensus = TirLower.newTirCensus()
   var singleFileInstUnit: Option[TirLower.TirUnitInput] = None
   var singleFileInstByHome: Map[String, List[TFnDecl]] = newMap()
@@ -1161,6 +1223,9 @@ pub func compileToMsilWithVersion(
   addTirStrictDiagnosticsMsil(cctx, segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
+  }
+  if smHandOffMsil(cctx, smHints) and rerunOk {
+    return true
   }
 
   // Append any closure-class records synthesized while lowering this
@@ -1469,6 +1534,54 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   contractsEnabled: in Bool = true,
   outDiagnostics: in List[Diagnostic],
   sink: in DiagSink = printDiagnostics(),
+): Bool {
+  val hints: Map[String, Int] = newMap()
+  var pass = 1
+  while true {
+    val before = smHintsSumMsil(hints)
+    val ok = compileProjectToMsilPass(
+      packages,
+      assemblyName,
+      outputPath,
+      stdlibSources,
+      activeFeatures,
+      declaredFeatures,
+      restoredArtifacts,
+      nugetAssemblyPaths,
+      packageVersion,
+      depTemplatePkgs,
+      defines,
+      contractsEnabled,
+      outDiagnostics,
+      sink,
+      hints,
+      pass < smMaxPassesMsil()
+    )
+    if not ok or smHintsSumMsil(hints) == before or pass >= smMaxPassesMsil() {
+      return ok
+    }
+    pass = pass + 1
+  }
+  false
+}
+
+func compileProjectToMsilPass(
+  packages: in List[ProjectPackagePayload],
+  assemblyName: in String,
+  outputPath: in String,
+  stdlibSources: in List[String],
+  activeFeatures: in List[String],
+  declaredFeatures: in List[String],
+  restoredArtifacts: in List[SynthesisedArtifact],
+  nugetAssemblyPaths: in List[String],
+  packageVersion: in String,
+  depTemplatePkgs: in List[ProjectPackagePayload],
+  defines: in List[String],
+  contractsEnabled: in Bool,
+  outDiagnostics: in List[Diagnostic],
+  sink: in DiagSink,
+  smHints: in Map[String, Int],
+  rerunOk: in Bool,
 ): Bool {
   if packages.count == 0 {
     return false
@@ -1840,6 +1953,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // falls back to 0.0.0.0.
   val pvParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
+  applySmHintsMsil(cctx, smHints, rerunOk)
   for ra in restoredArtifacts {
     cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
   }
@@ -2202,6 +2316,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       return false
     }
     ci = ci + 1
+  }
+  if smHandOffMsil(cctx, smHints) and rerunOk {
+    return true
   }
 
   // Append every closure-class record synthesized while lowering ANY

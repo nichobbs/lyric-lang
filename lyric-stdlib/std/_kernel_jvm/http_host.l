@@ -37,9 +37,10 @@
 //! a `makeCancelSourceTimeout` deadline onto `HttpRequest.Builder.timeout`
 //! (the JDK's own in-flight request deadline, surfacing as
 //! `HttpTimeoutException` -> `Err` through the `*Safe` wrappers).  An
-//! explicit `cancelSource` fired while a request is already in flight is
-//! observed at the next poll point rather than aborting the transfer —
-//! the same cooperative-cancellation contract `_kernel_jvm/task.l`
+//! explicit `cancelSource` fired while a send is waiting for the response
+//! headers interrupts the sending thread, which aborts the request (a
+//! `SendWatchdog` polls the flag); once the headers are in, it is observed
+//! at the next poll point, the cooperative contract `_kernel_jvm/task.l`
 //! documents for this target.
 @axiom("java.net.http.HttpClient and javax.net.ssl / java.security TLS configuration operations conform to their documented JVM contracts")
 @io
@@ -634,14 +635,78 @@ func readAllWithin(ins: in JInputStream, deadlineNanos: in Long): slice[Byte] {
   }
 }
 
-func doSend(client: in HttpClientHandle, request: in HttpRequestMessage): HttpResponseMessage {
+// Ends a blocking `HttpClient.send` when the explicit cancel flag of `token` is
+// set: the JDK's synchronous `send` aborts the request and throws when its
+// thread is interrupted. `done` is claimed by whichever of the sender and this
+// watcher finishes first, so a late flag after a fast response interrupts
+// nothing; the sender interrupts this thread once it is done, so a fast
+// response does not leave a poller behind.
+ref record SendWatchdog {
+  caller: JThreadCls
+  token: CancellationToken
+  done: JAtomicFlag
+}
+
+impl JRunnableIface for SendWatchdog {
+  func run(): Unit {
+    try {
+      var live = true
+      while live and not self.done.get() {
+        if self.token.flag.get() {
+          if self.done.compareAndSet(false, true) {
+            self.caller.interrupt()
+          }
+          live = false
+        } else {
+          sleepNanos(2000000i64)
+        }
+      }
+    } catch Bug as _ {
+      ()
+    }
+  }
+}
+
+// `jdk.send` for `request`, ending with the cancellation panic when `token`'s
+// flag is set while it waits (module header). `None` sends unguarded.
+func sendGuarded(jdk: in JHttpClient, jreq: in JHttpRequest, token: in Option[CancellationToken]): JHttpResponse {
+  match token {
+    case None -> jdk.send(jreq, JBodyHandlers.ofInputStream())
+    case Some(t) -> {
+      val done: JAtomicFlag = JAtomicFlag.new(false)
+      val dog = SendWatchdog(caller = JThreadCls.currentThread(), token = t, done = done)
+      val watcher: JThreadCls = JThreadCls.startVirtualThread(dog)
+      try {
+        val resp: JHttpResponse = jdk.send(jreq, JBodyHandlers.ofInputStream())
+        if not done.compareAndSet(false, true) {
+          val _ = JThreadCls.interrupted()
+          panic("OperationCanceledException: cancellation was requested")
+        }
+        watcher.interrupt()
+        resp
+      } catch Bug as b {
+        val cancelled = not done.compareAndSet(false, true)
+        watcher.interrupt()
+        if cancelled {
+          val _ = JThreadCls.interrupted()
+          panic("OperationCanceledException: cancellation was requested")
+        }
+        panic(b.message)
+      }
+    }
+  }
+}
+
+func doSendWith(
+  client: in HttpClientHandle, request: in HttpRequestMessage, token: in Option[CancellationToken]
+): HttpResponseMessage {
   if client.unixPath.length > 0 {
     return doSendUnix(client, request)
   }
   val deadlineNanos = if request.timeoutNanos > 0i64 { JSystem.nanoTime() + request.timeoutNanos } else { 0i64 }
   val jreq = buildJavaRequest(request)
   val jdk: JHttpClient = client.jdk
-  val resp: JHttpResponse = jdk.send(jreq, JBodyHandlers.ofInputStream())
+  val resp: JHttpResponse = sendGuarded(jdk, jreq, token)
   val ins: JInputStream = resp.body()
   val bytes = readAllWithin(ins, deadlineNanos)
   val headers: JHttpHeaders = resp.headers()
@@ -652,6 +717,16 @@ func doSend(client: in HttpClientHandle, request: in HttpRequestMessage): HttpRe
     bodyBytes = bytes,
     version = resp.version()
   )
+}
+
+func doSend(client: in HttpClientHandle, request: in HttpRequestMessage): HttpResponseMessage {
+  doSendWith(client, request, None)
+}
+
+func doSendCancellable(
+  client: in HttpClientHandle, request: in HttpRequestMessage, token: in CancellationToken
+): HttpResponseMessage {
+  doSendWith(client, request, Some(value = token))
 }
 
 // Apply a `makeCancelSourceTimeout` deadline as the JDK request timeout
@@ -1089,7 +1164,7 @@ pub async func hostSendWithCancelSafe(
 ): Result[HttpResponseMessage, String] {
   return try {
     throwIfCancelled(token)
-    Ok(value = doSend(client, withCancelDeadline(request, token)))
+    Ok(value = doSendCancellable(client, withCancelDeadline(request, token), token))
   } catch Bug as b {
     Err(error = sendFailureText(b.typeName, b.message, token))
   }
@@ -1100,7 +1175,7 @@ pub async func hostGetWithCancelSafe(
 ): Result[HttpResponseMessage, String] {
   return try {
     throwIfCancelled(token)
-    Ok(value = doSend(client, withCancelDeadline(hostMakeRequest("GET", url), token)))
+    Ok(value = doSendCancellable(client, withCancelDeadline(hostMakeRequest("GET", url), token), token))
   } catch Bug as b {
     Err(error = sendFailureText(b.typeName, b.message, token))
   }
@@ -1116,7 +1191,7 @@ pub async func hostPostStringWithCancelSafe(
   return try {
     throwIfCancelled(token)
     val request = hostWithStringBody(hostMakeRequest("POST", url), contentType, body)
-    Ok(value = doSend(client, withCancelDeadline(request, token)))
+    Ok(value = doSendCancellable(client, withCancelDeadline(request, token), token))
   } catch Bug as b {
     Err(error = sendFailureText(b.typeName, b.message, token))
   }

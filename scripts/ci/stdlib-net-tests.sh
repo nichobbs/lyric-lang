@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 target="${1:?usage: stdlib-net-tests.sh dotnet|jvm}"
-tests=(tcp_host_tests tcp_host_tls_tests http_timeout_tests http_server_host_tests http_server_stop_tests)
+tests=(tcp_host_tests tcp_host_tls_tests http_client_send_h2_tests http_timeout_tests http_server_host_tests http_server_stop_tests)
 if [ "$target" = jvm ]; then
   tests+=(http_server_tests)
 fi

@@ -26,7 +26,7 @@ cd "$work/p"
 "$lyric_bin" build --manifest lyric.toml --target jvm --via-tir -o "$work/tir.jar" 2> "$work/census.txt" >/dev/null
 cat "$work/census.txt"
 java -jar "$work/tir.jar" > "$work/tir.out"
-printf '8\n7\n22\n7\n5\n15\n0\n4\n11\n' | diff -u - "$work/tir.out"
+printf '8\n7\n22\n7\n5\n15\n0\n4\n11\n3\n1\n2\n' | diff -u - "$work/tir.out"
 grep -q "^jvm via-TIR bundled XLib: " "$work/census.txt" || {
   echo "::error::XLib was not lowered from its own TIR"
   exit 1

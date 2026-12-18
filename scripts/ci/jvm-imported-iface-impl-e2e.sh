@@ -31,7 +31,7 @@ for mode in --via-tir; do
     echo "::error::jvm $mode: run failed"
     exit 1
   }
-  diff -u <(printf '7\n') "$work/out.txt" || {
+  diff -u <(printf '9\n') "$work/out.txt" || {
     echo "::error::jvm $mode: wrong output"
     exit 1
   }

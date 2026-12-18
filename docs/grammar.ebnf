@@ -1080,7 +1080,7 @@ MatchExpr =
     'match' Expr '{' { NL } MatchArm { NL MatchArm } { NL } '}' ;
 
 MatchArm =
-    'case' Pattern [ MatchGuard ] '->' ( Expr | Block ) ;
+    'case' Pattern [ MatchGuard ] '->' ( Expr | Block | AssignStmt ) ;   (* an assignment arm is a one-statement block *)
 
 MatchGuard =
       'where' Expr

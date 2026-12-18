@@ -2866,3 +2866,16 @@ test "defPathParamCount counts the top-level parameters of a rendered DefPath" {
   assertEqualInt(defPathParamCount("P::k(Int,(Int,Int)->Int,Int)"), 3, "a function type with two parameters")
   assertEqualInt(defPathParamCount("P::name"), -1, "no parameter list")
 }
+
+// #9390: an assignment is a statement, so a match arm whose body is one parses
+// as a one-statement block.
+test "a match arm whose body is a bare assignment parses" {
+  val pr = parse(
+    "package P\nfunc f(o: Option[Int]): Int {\n  var x = 0\n  match o { case Some(v) -> x = v; case None -> () }\n  x\n}\n"
+  )
+  assertEqualInt(diagCount(pr), 0, "the assignment arm parses")
+  val compound = parse(
+    "package P\nfunc g(o: Option[Int]): Int {\n  var x = 0\n  match o {\n    case Some(v) -> x += v\n    case None -> x = 1\n  }\n  x\n}\n"
+  )
+  assertEqualInt(diagCount(compound), 0, "compound and plain assignment arms on their own lines parse")
+}

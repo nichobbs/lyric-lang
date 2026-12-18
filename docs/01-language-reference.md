@@ -1079,6 +1079,8 @@ Patterns:
 
 Exhaustiveness is enforced. The compiler tracks variant coverage and rejects incomplete matches without `case _`.
 
+An arm's body is an expression, a block, or an assignment statement (`case Some(v) -> x = v`, also `+=`, `-=`, `*=`, `/=`, `%=`): an assignment arm is a one-statement block of type `Unit` (#9390).
+
 ### 4.3 Control flow
 
 `if`/`else` is an expression whose type is the **unified type of its branches**

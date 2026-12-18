@@ -24,4 +24,10 @@ func main(): Unit {
   Console.println(toString(sum(pick(None))))
   Console.println(toString(choose(3, 4, false)))
   Console.println(toString(sum(choose(Pt(x = 1, y = 2), Pt(x = 5, y = 6), false))))
+  Console.println(toString(encodedLength("abc")))
+  Console.println(toString(recovered().length))
+  match names(true) {
+    case Ok(xs) -> Console.println(toString(xs.length))
+    case Err(e) -> Console.println(e)
+  }
 }

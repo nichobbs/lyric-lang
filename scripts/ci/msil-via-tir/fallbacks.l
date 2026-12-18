@@ -1,7 +1,6 @@
-//! fallbacks.l - what the TIR lowering does not cover stays on the AST path and still builds and runs the same (docs/70
-//! phase 4c, D961): `==` on arrays of records that compare by identity (a `var` field: no structural equality function, D1462), a lambda and a
-//! collection among functions that do lower;
-//! `msil-via-tir-e2e.sh` requires the output of both builds to be equal and the census to name each fallback.
+//! fallbacks.l - `==` on arrays of records that compare by identity (a `var` field: no structural equality function, D1462) lowers from
+//! the typed IR and compares the elements by reference (D1404), next to a lambda and a collection among functions that lower;
+//! `msil-via-tir-e2e.sh` requires the output of both builds to be equal and every function lowered.
 package FallbacksViaTirMsil
 
 import Std.Collections

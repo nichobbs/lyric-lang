@@ -2115,33 +2115,38 @@ void* lyric_tls_server_accept(void* server_ctx, int32_t fd) {
  * SSL_read to consume, bounded by the socket's receive timeout.  1 when a read
  * may proceed (data buffered inside OpenSSL counts), 0 on the timeout, -1 on a
  * poll failure (last_error set). */
-static int tls_wait_readable(tls_conn* c) {
-    tls_lock(c);
-    int buffered = O.SSL_has_pending(c->ssl);
-    tls_unlock(c);
-    if (buffered) return 1;
+static int tls_wait_fd(tls_conn* c, short events) {
+    if (events == POLLIN) {
+        tls_lock(c);
+        int buffered = O.SSL_has_pending(c->ssl);
+        tls_unlock(c);
+        if (buffered) return 1;
+    }
     int fd = O.SSL_get_fd(c->ssl);
     if (fd < 0) return 1;
     int timeout_ms = -1;
     struct timeval tv;
     socklen_t len = (socklen_t)sizeof tv;
-    if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &len) == 0 && (tv.tv_sec != 0 || tv.tv_usec != 0)) {
+    if (getsockopt(fd, SOL_SOCKET, events == POLLIN ? SO_RCVTIMEO : SO_SNDTIMEO, &tv, &len) == 0 &&
+        (tv.tv_sec != 0 || tv.tv_usec != 0)) {
         int64_t ms = (int64_t)tv.tv_sec * 1000 + (tv.tv_usec + 999) / 1000;
         timeout_ms = ms > 2147483647 ? 2147483647 : (int)ms;
     }
     struct pollfd p;
     for (;;) {
         p.fd = fd;
-        p.events = POLLIN;
+        p.events = events;
         p.revents = 0;
         int rc = poll(&p, 1, timeout_ms);
         if (rc > 0) return 1;
         if (rc == 0) return 0;
         if (errno == EINTR) continue;
-        set_err("TLS read: poll: %s", strerror(errno));
+        set_err("TLS %s: poll: %s", events == POLLIN ? "read" : "write", strerror(errno));
         return -1;
     }
 }
+
+static int tls_wait_readable(tls_conn* c) { return tls_wait_fd(c, POLLIN); }
 
 /* The read loop.  `bounded` means `fd` is non-blocking and a WANT_* waits on
  * it within the limits; otherwise the fd blocks and a WANT_* with EAGAIN is
@@ -2165,14 +2170,35 @@ static int64_t tls_read_impl(tls_conn* c, uint8_t* buf, int64_t n, int bounded, 
         sigpipe_guard guard;
         sigpipe_block(&guard);
         tls_lock(c);
+        /* A blocking fd would hold the connection lock while a partly received
+         * record is completed, stalling writers on the same connection (an h2
+         * server answering while its reader waits). Read non-blocking instead,
+         * under the lock only, and wait for the rest outside it. The mode is
+         * changed and restored under the lock, so a writer never sees it. */
+        int sock = bounded ? -1 : O.SSL_get_fd(ssl);
+        int flipped = 0;
+        if (sock >= 0) {
+            int fl = fcntl(sock, F_GETFL);
+            if (fl >= 0 && !(fl & O_NONBLOCK) && fcntl(sock, F_SETFL, fl | O_NONBLOCK) == 0) flipped = 1;
+        }
         int r = O.SSL_read(ssl, buf, want);
         int saved_errno = errno;
         int err = r > 0 ? 0 : O.SSL_get_error(ssl, r);
+        if (flipped) set_nonblocking_quiet(sock, 0);
         tls_unlock(c);
         sigpipe_unblock(&guard);
         if (r > 0) return (int64_t)r;
         if (err == OSSL_SSL_ERROR_ZERO_RETURN) return 0; /* clean close_notify */
         if (err == OSSL_SSL_ERROR_WANT_READ || err == OSSL_SSL_ERROR_WANT_WRITE) {
+            if (flipped) {
+                int ready = tls_wait_fd(c, err == OSSL_SSL_ERROR_WANT_READ ? POLLIN : POLLOUT);
+                if (ready == 0) {
+                    set_err("TLS read: timed out");
+                    return -1;
+                }
+                if (ready < 0) return -1;
+                continue;
+            }
             if (bounded) {
                 int st = bounded_wait(fd, err == OSSL_SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, deadline_ns, wake_fd,
                                       "TLS read");

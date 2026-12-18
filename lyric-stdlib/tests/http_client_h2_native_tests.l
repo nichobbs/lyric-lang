@@ -11,7 +11,8 @@
 //!
 //! Native only: the dotnet and JVM kernels delegate to their platform clients,
 //! whose behaviour differs on some of these points (the progress note of D803
-//! lists them). The peer is the real `Std.HttpServer` over TLS with ALPN.
+//! lists them; `http_client_send_h2_tests.l` covers `send` and cancellation on
+//! those two). The peer is the real `Std.HttpServer` over TLS with ALPN.
 //! Falling back to HTTP/1.1 when the server selects no protocol, and h2
 //! against an independent implementation, are
 //! `http_client_h2_interop_tests.l`.
