@@ -66,3 +66,16 @@ fi
 echo "PASS: outoftree, --manifest warning"
 expect proved "control, single file" "$lyric_bin" prove "$root/control/src/p/b_logic.l"
 expect proved "control, --manifest" "$lyric_bin" prove --manifest "$root/control/lyric.toml"
+
+# symlinks (#8188, D1503): a file reached through a symbolic link is built
+# from its target's tree, so the manifest above the target applies and the
+# sibling that declares its own `Option` is merged in.
+tmp="$(mktemp -d)"
+trap 'rm -f "$log"; rm -rf "$tmp"' EXIT
+cp -R "$root/shadow" "$tmp/proj"
+mkdir -p "$tmp/via"
+ln -s "$tmp/proj/src/p/b_logic.l" "$tmp/via/linked_file.l"
+ln -s "$tmp/proj/src/p" "$tmp/via/linked_dir"
+expect rejected "symlinked file, single file" "$lyric_bin" prove "$tmp/via/linked_file.l"
+expect rejected "symlinked directory, single file" "$lyric_bin" prove "$tmp/via/linked_dir/b_logic.l"
+expect rejected "real path, single file" "$lyric_bin" prove "$tmp/proj/src/p/b_logic.l"

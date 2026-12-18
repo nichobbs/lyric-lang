@@ -736,8 +736,9 @@ Calls the verifier cannot follow fail closed or are over-approximated
   its own `lyric.toml` is another project). A manifest that lists files
   outside its own tree cannot be found from such a file: prove that
   package with `--manifest` (D174). Paths are matched case-insensitively,
-  which only adds files; symbolic links are not resolved (Std has no
-  canonical-path call). The scope is unknown — both names counted as
+  which only adds files; symbolic links are resolved (`Std.File.realPath`) and
+  names compared in Unicode NFC, and the manifests above the file's real
+  location are read too (D1503). The scope is unknown — both names counted as
   declared — when any of those files cannot be read or parsed, a
   containing entry cannot be fully listed, an ancestor manifest is broken,
   any of them carries a custom `@generate(X.Y)` (whose output the build
