@@ -462,7 +462,7 @@ check_fixture impl_union "5 of 5" '3\n16\n32\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
 # generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
 # generic over the type's parameters; a strict program has no AST copy of `readAny` (D1489).
-check_fixture generic_members "14 of 14" '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\ntrue\nseven\n5\nexit 0\n'
+check_fixture generic_members "15 of 15" '5\nfive\nsix\nseven\n5\n8\n5\n2\nz\n5\nseven\ntrue\nseven\n5\nexit 0\n'
 # A `List` of tuples as a parameter and a result, which the AST lowering registers as `object` (D1315, #9738).
 check_fixture list_tuples "4 of 4" '3\nab\nexit 0\n'
 # The conversion methods of `Char` and `Byte` and the bitwise methods of a host enum (D1316).
