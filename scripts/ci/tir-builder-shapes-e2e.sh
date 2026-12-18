@@ -2677,7 +2677,7 @@ LYRIC
 (cd "$WORK/unionlib/lib" && "$LYRIC" build --manifest lyric.toml --target dotnet >"$WORK/unionlib_lib.log" 2>&1)
 (cd "$WORK/unionlib/app" && "$LYRIC" build --verify-ir --via-tir --manifest lyric.toml --target dotnet >"$WORK/unionlib_app.log" 2>&1)
 if grep -q "mono carried census \\[.*src/app.l\\]: .* 0 held back, 0 verifier diagnostic" "$WORK/unionlib_app.log" &&
-  grep -q "no TIR body, AST specialisation copies: 2 of 2 have a Tir.Mono instance of the same generic" "$WORK/unionlib_app.log"; then
+  ! grep -q "AST specialisation copies\|^  fallback:" "$WORK/unionlib_app.log"; then
   echo "ok   carried_generic_union_not_held_back"
 else
   echo "FAIL (carried_generic_union_not_held_back)"; grep -E "carried census|held back|specialisation" "$WORK/unionlib_app.log" | head -4; fail=1
