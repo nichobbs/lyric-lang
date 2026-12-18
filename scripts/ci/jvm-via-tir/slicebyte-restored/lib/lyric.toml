@@ -1,0 +1,11 @@
+[package]
+name = "SliceLib"
+version = "0.1.0"
+
+[project]
+name = "SliceLib"
+output = "single"
+output_assembly = "SliceLib.dll"
+
+[project.packages]
+"SLib" = "src/lib.l"

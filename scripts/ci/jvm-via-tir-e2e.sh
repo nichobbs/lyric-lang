@@ -734,4 +734,6 @@ grep -q -- "--no-via-tir does not apply to --target jvm" "$work/novia.log" || {
   exit 1
 }
 echo "typed-IR only: a function with no lowering is J0010, the old switches opt out of nothing, --no-via-tir is refused for the JVM"
+# A `slice[Byte]` crosses the host boundary as one bulk copy (D1514, #9245).
+LYRIC_BIN="$lyric_bin" bash scripts/ci/slice-byte-benchmark.sh
 echo "jvm via-TIR e2e: ok"

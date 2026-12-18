@@ -1,0 +1,3 @@
+# JVM: a slice[Byte] is a byte[] (D1514, #9245)
+
+`slice[Byte]` was an `Object[]` of boxed `Byte`s on the JVM, so every socket read and write paid an element loop (`Std.TcpHost` 3.3x and 4.8x slower than dotnet at 16 KiB and 256 KiB). It is a primitive `byte[]` now; a `slice[T]` over a type parameter is an erased `Object` slot marked by the existing erasure pass, and a host `byte[]` crossing is one bulk copy. Loopback echo on one machine, JVM before and after (dotnet in brackets): 16 KiB 87 then 234 MiB/s (284), 256 KiB 159 then 582 (754). `slice-byte-benchmark.sh` holds the gain in CI; `slice_byte_jvm_self_test.l` and the `slicebyte-restored` project cover the erasure boundaries. `Int`, `Long`, `Double` and the rest follow in #10187.
