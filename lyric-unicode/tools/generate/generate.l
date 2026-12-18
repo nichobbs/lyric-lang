@@ -488,10 +488,9 @@ pub func withTables(source: in String, tables: in Map[String, String]): Result[S
 }
 
 func main(): Int {
-  // The first argument is the program itself, on every target.
   val args = Environment.args()
   var check = false
-  var i = 1
+  var i = 0
   while i < args.length {
     if args[i] == "--check" {
       check = true

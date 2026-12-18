@@ -87,8 +87,6 @@ func check(pixels: buffer[Byte], golden: slice[Byte]): Int {
 }
 
 func run(d: Gpu.Device, args: slice[String]): Int {
-  // `Environment.args` follows the host's convention on whether argv0 comes first, so the
-  // path is read from the end.
   if args.length == 0 {
     return fail("usage: triangle [--update] <golden.rgba>")
   }
