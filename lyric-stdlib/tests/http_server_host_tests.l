@@ -7,8 +7,10 @@
 //! `semWait` is woken by a later `semPost` from another thread and a post made
 //! before the wait is not lost; `WorkerSet` joins every task, including tasks
 //! added by tasks, and can be reused; `runGuarded` passes a clean run through
-//! and, on dotnet and the JVM, reports a panic to `onFailure` (native has no
-//! unwinding, D-N-003, so that case is compiled out there). The stress cases
+//! and reports a panic to `onFailure` on every target (on native through the
+//! `setjmp` recovery point of `lyric_guarded_call`, D1509; the nesting, the
+//! release of a lock the body held and recovery on many threads are checked
+//! too, and a bare `lock` with no `defer` is released on native alone). The stress cases
 //! hand closures to threads from a function that returns at once, the shape
 //! behind the native closure-lifetime fix of #6797.
 //!
@@ -90,26 +92,95 @@ func spawnNested(set: in WorkerSet, c: in Counter, m: in Mutex): Unit {
   ()
 }
 
-@cfg(target = "dotnet")
 func checkGuardCatches(): Unit {
-  checkGuardCatchesBody()
-}
-
-@cfg(target = "jvm")
-func checkGuardCatches(): Unit {
-  checkGuardCatchesBody()
-}
-
-@cfg(target = "native")
-func checkGuardCatches(): Unit {
-}
-
-func checkGuardCatchesBody(): Unit {
   val c = newCounter()
   runGuarded({ -> panic("boom from work") }, { msg -> c.text = msg })
   assertTrue(c.text.contains("boom from work"), "runGuarded hands the panic message to onFailure")
   runGuarded({ -> c.n = 5 }, { msg -> c.n = 99 })
   assertEqualInt(c.n, 5, "a clean run does not call onFailure")
+}
+
+func lockedPanic(m: in Mutex, c: in Counter): Unit {
+  lock(m)
+  defer {
+    unlock(m)
+  }
+  c.n = c.n + 1
+  panic("panic with the lock held")
+}
+
+// A thread other than the guarded one takes `m` within two seconds.
+func otherThreadCanLock(m: in Mutex): Bool {
+  val done = newSem(0)
+  val got = newCounter()
+  startTask({ -> lock(m); got.n = 1; unlock(m); semPost(done) })
+  val ok = semWaitFor(done, 2000)
+  releaseSem(done)
+  ok and got.n == 1
+}
+
+func checkGuardReleasesLock(): Unit {
+  val m = newMutex()
+  val c = newCounter()
+  var i = 0
+  while i < 3 {
+    runGuarded({ -> lockedPanic(m, c) }, { msg -> c.text = msg })
+    i = i + 1
+  }
+  assertEqualInt(c.n, 3, "each guarded call ran the body")
+  assertTrue(c.text.contains("panic with the lock held"), "the message arrived")
+  assertTrue(otherThreadCanLock(m), "the lock is free after the guarded panics")
+  releaseMutex(m)
+}
+
+@cfg(target = "native")
+func checkGuardReleasesBareLock(): Unit {
+  val m = newMutex()
+  val c = newCounter()
+  runGuarded({ -> lock(m); lock(m); panic("bare lock") }, { msg -> c.text = msg })
+  assertTrue(c.text.contains("bare lock"), "the message arrived")
+  assertTrue(otherThreadCanLock(m), "every level of a lock taken without a defer is released")
+  releaseMutex(m)
+}
+
+@cfg(not(target = "native"))
+func checkGuardReleasesBareLock(): Unit {
+}
+
+func checkGuardNests(): Unit {
+  val c = newCounter()
+  runGuarded(
+    { ->
+      runGuarded({ -> panic("inner") }, { msg -> c.text = c.text + "[" + msg + "]" })
+      c.n = c.n + 1
+      panic("outer")
+    },
+    { msg -> c.text = c.text + "[" + msg + "]" }
+  )
+  assertEqualInt(c.n, 1, "the outer body went on after the inner panic was recovered")
+  assertTrue(c.text.contains("[inner") and c.text.contains("[outer"), "both panics were reported, inner first")
+}
+
+func checkGuardOnOtherThreads(): Unit {
+  val done = newSem(0)
+  val c = newCounter()
+  var i = 0
+  while i < 8 {
+    startTask({ -> runGuarded({ -> panic("worker panic") }, { msg -> bumpIfPanic(c, msg) }); semPost(done) })
+    i = i + 1
+  }
+  var got = 0
+  while got < 8 and semWaitFor(done, 5000) {
+    got = got + 1
+  }
+  releaseSem(done)
+  assertEqualInt(got, 8, "every task came back from its guarded panic")
+}
+
+func bumpIfPanic(c: in Counter, msg: in String): Unit {
+  if msg.contains("worker panic") {
+    c.n = c.n + 1
+  }
 }
 
 @cfg(target = "dotnet")
@@ -320,8 +391,24 @@ test "runGuarded runs the work and ensureThreadCapacity is harmless" {
   assertEqualInt(c.n, 7, "the work ran")
 }
 
-test "runGuarded reports a panic to onFailure where the target can catch one" {
+test "runGuarded reports a panic to onFailure" {
   checkGuardCatches()
+}
+
+test "runGuarded releases a lock the panicking body held" {
+  checkGuardReleasesLock()
+}
+
+test "runGuarded on native also releases a lock taken without a defer" {
+  checkGuardReleasesBareLock()
+}
+
+test "runGuarded calls nest" {
+  checkGuardNests()
+}
+
+test "runGuarded recovers on many threads at once" {
+  checkGuardOnOtherThreads()
 }
 
 test "a worker that panicked still counts as joined" {

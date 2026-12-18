@@ -1,6 +1,8 @@
 /* lyric_rt.c — ARC core: alloc, retain, release, panic.
  * Spec: native/plan/04-arc-design.md.
  */
+/* Panics here are raised with no lock held: they may recover in a guarded call. */
+#define LYRIC_PANIC_RECOVERABLE
 #include "lyric_rt.h"
 
 #include <limits.h>
@@ -332,7 +334,142 @@ LyricString* lyric_panic_trap_join(int64_t handle) {
 }
 #endif
 
-_Noreturn void lyric_panic_msg(const char* msg, const char* file, int32_t line) {
+/* ── Guarded calls (D1509) ─────────────────────────────────────────────
+ * See lyric_rt.h.  The recovery record lives on the guarded call's own frame;
+ * `tl_guard` is the innermost one for this thread, NULL when none is active or
+ * while it is hidden (lyric_guard_shadow_enter).  `tl_held` lists the Lyric
+ * mutexes this thread locked while a record was active, so a recovery can
+ * release what the abandoned frames still held. */
+#if !defined(__wasi__)
+#include <setjmp.h>
+
+#define LYRIC_GUARD_HELD_MAX 64
+#define LYRIC_GUARD_MESSAGE_MAX 512
+/* A pointer no record can have: the guarded call's own entry is not a foreign
+ * frame, so its trampoline must not hide the record. */
+#define LYRIC_GUARD_ENTERING ((void*)(intptr_t)1)
+
+typedef struct lyric_guard_rec {
+    struct lyric_guard_rec* prev;
+    int held_mark;
+    jmp_buf env;
+} lyric_guard_rec;
+
+typedef struct {
+    void* m; /* NULL for the process-wide gate */
+} lyric_guard_held;
+
+static _Thread_local lyric_guard_rec* tl_guard = NULL;
+static _Thread_local int tl_guard_entering = 0;
+static _Thread_local lyric_guard_held tl_held[LYRIC_GUARD_HELD_MAX];
+static _Thread_local int tl_held_n = 0;
+static _Thread_local int tl_held_overflow = 0;
+static _Thread_local char tl_guard_message[LYRIC_GUARD_MESSAGE_MAX];
+
+static void lyric_guard_push_held(void* m) {
+    if (!tl_guard) return;
+    if (tl_held_n >= LYRIC_GUARD_HELD_MAX) {
+        tl_held_overflow = 1;
+        return;
+    }
+    tl_held[tl_held_n++].m = m;
+}
+
+static void lyric_guard_pop_held(void* m) {
+    if (!tl_guard) return;
+    for (int i = tl_held_n - 1; i >= tl_guard->held_mark; i--) {
+        if (tl_held[i].m == m) {
+            for (int j = i; j + 1 < tl_held_n; j++) tl_held[j] = tl_held[j + 1];
+            tl_held_n--;
+            return;
+        }
+    }
+}
+
+void lyric_guard_note_lock(void* m) { lyric_guard_push_held(m); }
+void lyric_guard_note_unlock(void* m) { lyric_guard_pop_held(m); }
+void lyric_guard_note_gate_lock(void) { lyric_guard_push_held(NULL); }
+void lyric_guard_note_gate_unlock(void) { lyric_guard_pop_held(NULL); }
+
+void* lyric_guard_shadow_enter(void) {
+    if (tl_guard_entering) {
+        tl_guard_entering = 0;
+        return LYRIC_GUARD_ENTERING;
+    }
+    lyric_guard_rec* saved = tl_guard;
+    tl_guard = NULL;
+    return saved;
+}
+
+void lyric_guard_shadow_leave(void* saved) {
+    if (saved == LYRIC_GUARD_ENTERING) return;
+    tl_guard = (lyric_guard_rec*)saved;
+}
+
+int32_t lyric_guarded_call(void* (*start)(void*), void* arg) {
+    lyric_guard_rec rec;
+    rec.prev = tl_guard;
+    rec.held_mark = tl_held_n;
+    if (setjmp(rec.env) == 0) {
+        tl_guard = &rec;
+        tl_guard_entering = 1;
+        start(arg);
+        tl_guard_entering = 0;
+        tl_guard = rec.prev;
+        return 0;
+    }
+    return 1;
+}
+
+LyricString* lyric_guarded_message(void) {
+    size_t n = strlen(tl_guard_message);
+    return lyric_string_from_literal((const uint8_t*)tl_guard_message, (int64_t)n);
+}
+
+/* Ends the innermost guarded call with this panic.  Returns only when there is
+ * nothing to recover to. */
+static void lyric_guard_recover(const char* msg, const char* file, int32_t line) {
+    lyric_guard_rec* rec = tl_guard;
+    if (!rec) return;
+    if (tl_held_overflow) {
+        /* More locks than the table tracks: abandoning the frames could leave
+         * one locked for good, so this panic is fatal. */
+        return;
+    }
+    snprintf(tl_guard_message, sizeof tl_guard_message, "%s (%s:%d)", msg ? msg : "", file ? file : "<unknown>", (int)line);
+    tl_guard = NULL; /* a failure while releasing must abort, not recover */
+    while (tl_held_n > rec->held_mark) {
+        lyric_guard_held h = tl_held[--tl_held_n];
+        if (h.m) lyric_mutex_unlock(h.m);
+        else lyric_gate_unlock();
+    }
+    tl_guard = rec->prev;
+    longjmp(rec->env, 1);
+}
+#else
+int32_t lyric_guarded_call(void* (*start)(void*), void* arg) {
+    start(arg);
+    return 0;
+}
+
+LyricString* lyric_guarded_message(void) {
+    return lyric_string_from_literal((const uint8_t*)"", 0);
+}
+
+void* lyric_guard_shadow_enter(void) { return NULL; }
+void lyric_guard_shadow_leave(void* saved) { (void)saved; }
+void lyric_guard_note_lock(void* m) { (void)m; }
+void lyric_guard_note_unlock(void* m) { (void)m; }
+void lyric_guard_note_gate_lock(void) {}
+void lyric_guard_note_gate_unlock(void) {}
+static void lyric_guard_recover(const char* msg, const char* file, int32_t line) {
+    (void)msg;
+    (void)file;
+    (void)line;
+}
+#endif
+
+_Noreturn void lyric_panic_abort(const char* msg, const char* file, int32_t line) {
 #if !defined(_WIN32) && !defined(__wasi__)
     int trap_fd = lyric_panic_trap_fd;
     if (trap_fd >= 0) lyric_panic_trap_report(trap_fd, msg);
@@ -341,6 +478,11 @@ _Noreturn void lyric_panic_msg(const char* msg, const char* file, int32_t line) 
             file ? file : "<unknown>", line, msg ? msg : "");
     fflush(stderr);
     abort();
+}
+
+_Noreturn void lyric_panic_msg(const char* msg, const char* file, int32_t line) {
+    lyric_guard_recover(msg, file, line);
+    lyric_panic_abort(msg, file, line);
 }
 
 /* ── IEEE 754 bit patterns (Std.Math floatToBits & co.) ────────────── */

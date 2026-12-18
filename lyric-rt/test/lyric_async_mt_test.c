@@ -21,6 +21,8 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #endif
+/* K_PANIC_ON_CREATOR raises a recoverable panic (compiled code does). */
+#define LYRIC_PANIC_RECOVERABLE
 #include "lyric_rt.h"
 
 #include <pthread.h>
@@ -28,6 +30,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -39,7 +42,7 @@
         }                                                                                  \
     } while (0)
 
-enum { K_LEAF = 0, K_AWAIT_DEP = 1, K_NESTED = 2, K_AWAIT_RACE = 3, K_FIB = 4, K_IO = 5, K_AWAIT_EPHEMERAL = 6 };
+enum { K_LEAF = 0, K_AWAIT_DEP = 1, K_NESTED = 2, K_AWAIT_RACE = 3, K_FIB = 4, K_IO = 5, K_AWAIT_EPHEMERAL = 6, K_PANIC_ON_CREATOR = 7 };
 
 typedef struct FakeCo {
     LyricTask* task;
@@ -129,6 +132,19 @@ static void body(FakeCo* c) {
         }
         lyric_task_complete(c->task, lyric_task_result(c->dep->task) + 1, 0);
         c->step = -1;
+        return;
+    case K_PANIC_ON_CREATOR:
+        /* Sleeps, then panics when the thread that created it resumes it; any other thread puts it
+         * back to sleep, so the creator's own scheduler loop is the one that runs it. */
+        if (c->step == 0) {
+            c->step = 1;
+            lyric_async_sleep(c->task, 1);
+            return;
+        }
+        if (pthread_equal(pthread_self(), c->creator)) {
+            lyric_panic_msg("task-boom", "lyric_async_mt_test.c", __LINE__);
+        }
+        lyric_async_sleep(c->task, 1);
         return;
     case K_AWAIT_EPHEMERAL:
         /* Registers on `dep`, then drops the caller's reference so only the scheduler's
@@ -605,10 +621,38 @@ static void test_fd_wait_sync(void) {
     close(p[1]);
 }
 
+/* A panic in a task the scheduler resumes on the thread of a guarded call must abort, never
+ * longjmp over the scheduler loop (D1509).  Run in a forked child before this process has started
+ * a scheduler thread, so the child can start its own. */
+static FakeCo guard_task_co;
+
+static void* guard_block_on_body(void* arg) {
+    (void)arg;
+    void* entry = lyric_guard_shadow_enter(); /* what the closure trampoline of a guarded call does */
+    LyricTask* t = co_call(&guard_task_co, 0);
+    lyric_task_block_on(t);
+    lyric_guard_shadow_leave(entry);
+    return NULL;
+}
+
+static void test_guarded_task_panic_aborts(void) {
+    int64_t h = lyric_panic_trap_enter();
+    if (h == 0) {
+        co_init(&guard_task_co, K_PANIC_ON_CREATOR, NULL, 0, 0, 0);
+        (void)lyric_guarded_call(guard_block_on_body, NULL);
+        lyric_panic_trap_child_done();
+    }
+    CHECK(h > 0);
+    LyricString* r = lyric_panic_trap_join(h);
+    CHECK(r->len > 1 && LYRIC_STRING_DATA(r)[0] == 'P' && memcmp(LYRIC_STRING_DATA(r) + 1, "task-boom", 9) == 0);
+    lyric_release(r);
+}
+
 int main(void) {
     /* LYRIC_ASYNC_THREADS=1 in the environment runs the reactor tests under the cooperative
      * scheduler instead; the rest need several threads. */
     setenv("LYRIC_ASYNC_THREADS", "4", 0);
+    test_guarded_task_panic_aborts();
     if (lyric_async_threads() == 0) {
         test_fd_wait_sync();
         test_io_wake(0);

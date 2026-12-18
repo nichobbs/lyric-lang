@@ -15,7 +15,6 @@
 //! Every wait is bounded: calls carry a deadline and helpers poll with a limit,
 //! so a failure shows as a failed assertion, never a hang. Listeners bind
 //! port 0.
-@cfg(not(target = "native"))
 @test_module
 package Grpc.StreamingTests
 

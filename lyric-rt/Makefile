@@ -68,6 +68,10 @@ TEST_LIBS := -lpthread -ldl
 # clang's models fences, so the scheduler sanitizer runs always use clang.
 SAN_CC ?= clang
 
+# Everything the guarded-call test links when it is compiled from source under a sanitizer (it
+# calls the mutex, semaphore and thread primitives, strings and allocation).
+GUARD_SANITIZED_SRCS := src/lyric_rt.c src/lyric_weak.c src/lyric_posix.c src/lyric_string.c src/lyric_collections.c
+
 # What the scheduler test needs when it is compiled from source under a sanitizer.
 ASYNC_SANITIZED_SRCS := src/lyric_async.c src/lyric_parallel.c src/lyric_rt.c src/lyric_weak.c src/lyric_posix.c \
                         src/lyric_string.c src/lyric_collections.c
@@ -126,6 +130,8 @@ test: $(BUILD)/lyric_rt.a
 	$(CC) $(CFLAGS) -Iinclude test/lyric_async_mt_test.c $(BUILD)/lyric_rt.a $(TEST_LIBS) -o $(BUILD)/lyric_async_mt_test
 	$(BUILD)/lyric_async_mt_test
 	LYRIC_ASYNC_THREADS=1 $(BUILD)/lyric_async_mt_test
+	$(CC) $(CFLAGS) -Iinclude test/lyric_guard_test.c $(BUILD)/lyric_rt.a $(TEST_LIBS) -o $(BUILD)/lyric_guard_test
+	$(BUILD)/lyric_guard_test
 
 # ThreadSanitizer run of the worker pool (docs/67 G8): the pool and its test are compiled from source
 # with -fsanitize=thread, so a missing happens-before edge between a worker's writes and the caller's
@@ -138,6 +144,8 @@ test-tsan: | $(BUILD)
 	$(SAN_CC) $(CFLAGS) -fsanitize=thread -Iinclude test/lyric_async_mt_test.c $(ASYNC_SANITIZED_SRCS) $(TEST_LIBS) -o $(BUILD)/lyric_async_mt_test_tsan
 	TSAN_OPTIONS="halt_on_error=1 exitcode=66" $(BUILD)/lyric_async_mt_test_tsan
 	LYRIC_ASYNC_THREADS=1 TSAN_OPTIONS="halt_on_error=1 exitcode=66" $(BUILD)/lyric_async_mt_test_tsan
+	$(SAN_CC) $(CFLAGS) -fsanitize=thread -Iinclude test/lyric_guard_test.c $(GUARD_SANITIZED_SRCS) $(TEST_LIBS) -o $(BUILD)/lyric_guard_test_tsan
+	TSAN_OPTIONS="halt_on_error=1 exitcode=66" $(BUILD)/lyric_guard_test_tsan
 
 # AddressSanitizer run of the multi-threaded coroutine scheduler (docs/67 G8, D217): a frame
 # destroyed while running, a task freed while still queued, or a leaked task fails the run.
@@ -146,6 +154,8 @@ test-asan-async: | $(BUILD)
 	$(SAN_CC) $(CFLAGS) -fsanitize=address -Iinclude test/lyric_async_mt_test.c $(ASYNC_SANITIZED_SRCS) $(TEST_LIBS) -o $(BUILD)/lyric_async_mt_test_asan
 	$(BUILD)/lyric_async_mt_test_asan
 	LYRIC_ASYNC_THREADS=1 $(BUILD)/lyric_async_mt_test_asan
+	$(SAN_CC) $(CFLAGS) -fsanitize=address,undefined -Iinclude test/lyric_guard_test.c $(GUARD_SANITIZED_SRCS) $(TEST_LIBS) -o $(BUILD)/lyric_guard_test_asan
+	$(BUILD)/lyric_guard_test_asan
 
 # ASan variant of the TLS seam test, kept OUT of the default `test` target
 # because it needs the compiler's AddressSanitizer runtime, which is not
@@ -285,6 +295,8 @@ test-windows: $(WIN_BUILD)/lyric_rt.lib
 	$(WINE) $(WIN_BUILD)/lyric_parallel_test.exe
 	LYRIC_THREADS=1 $(WINE) $(WIN_BUILD)/lyric_parallel_test.exe --serial
 	LYRIC_THREADS=3 $(WINE) $(WIN_BUILD)/lyric_parallel_test.exe
+	$(WIN_CC) $(WIN_CFLAGS) $(WIN_LDFLAGS) -Iinclude test/lyric_guard_test.c $(WIN_BUILD)/lyric_rt.lib $(WIN_LIBS) -o $(WIN_BUILD)/lyric_guard_test.exe
+	$(WINE) $(WIN_BUILD)/lyric_guard_test.exe
 
 clean:
 	rm -rf $(BUILD)

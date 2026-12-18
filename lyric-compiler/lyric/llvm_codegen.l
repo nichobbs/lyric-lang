@@ -6702,6 +6702,9 @@ func runtimeDecls(): List[NFunc] {
   decls.add(mkDecl1("lyric_release", NVoid, NPtr(pointee = NI8)))
   decls.add(mkDecl1("lyric_alloc", NPtr(pointee = NI8), NI64))
   decls.add(mkDecl3("lyric_panic_msg", NVoid, NPtr(pointee = NI8), NPtr(pointee = NI8), NI32))
+  val noParams: List[NType] = newList()
+  decls.add(mkDeclN("lyric_guard_shadow_enter", NPtr(pointee = NI8), noParams))
+  decls.add(mkDecl1("lyric_guard_shadow_leave", NVoid, NPtr(pointee = NI8)))
   decls.add(mkDecl2("lyric_string_concat", sTy, sTy, sTy))
   decls.add(mkDecl1("lyric_string_len", NI64, sTy))
   decls.add(mkDecl2("lyric_string_char_at", NI32, sTy, NI64))
@@ -11336,6 +11339,13 @@ func callbackCAbi(ctx: in Ctx, parameters: in List[TypeExpr], retTy: in TypeExpr
   )
 }
 
+/// The argument of `lyric_guard_shadow_leave` in a callback trampoline: the value `lyric_guard_shadow_enter` returned.
+func guardLeaveArgs(): List[NArg] {
+  val a: List[NArg] = newList()
+  a.add(NArg(ty = NPtr(pointee = NI8), value = NLocal(name = "guard")))
+  a
+}
+
 /// The trampoline for a callback whose signature carries a by-value record:
 /// it takes the C-ABI form, rebuilds each record, calls the closure, and
 /// returns the result as C expects it.
@@ -11414,13 +11424,20 @@ func cAbiTrampoline(ctx: in Ctx, name: in String, closTy: in NType, cb: in CCall
     )
   )
   val cRet = cRetNType(cb.plan.ret, cb.ret)
+  // C called this: a panic in the closure must abort, not unwind over C's frames (D1509).
+  val noArgs: List[NArg] = newList()
+  body.add(
+    NCall(dest = "guard", retTy = NPtr(pointee = NI8), fn = NGlobal(name = "lyric_guard_shadow_enter"), args = noArgs)
+  )
   match cb.ret {
     case NVoid -> {
       body.add(NCallVoid(fn = NLocal(name = "fn"), args = callArgs))
+      body.add(NCallVoid(fn = NGlobal(name = "lyric_guard_shadow_leave"), args = guardLeaveArgs()))
       body.add(NRetVoid)
     }
     case rt -> {
       body.add(NCall(dest = "r", retTy = rt, fn = NLocal(name = "fn"), args = callArgs))
+      body.add(NCallVoid(fn = NGlobal(name = "lyric_guard_shadow_leave"), args = guardLeaveArgs()))
       match cb.plan.ret {
         case CRPlain -> body.add(NRet(ty = rt, value = NLocal(name = "r")))
         case CRSret -> {

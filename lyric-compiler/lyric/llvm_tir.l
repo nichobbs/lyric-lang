@@ -8862,13 +8862,20 @@ func lowerCallback(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
       toTy = NFnPtr(params = lyricParams, ret = rawRet)
     )
   )
+  // C called this: a panic in the closure must abort, not unwind over C's frames (D1509).
+  val noArgs: List[NArg] = newList()
+  val guardArgs: List[NArg] = newList()
+  guardArgs.add(NArg(ty = i8ptr(), value = NLocal(name = "guard")))
+  body.add(NCall(dest = "guard", retTy = i8ptr(), fn = NGlobal(name = "lyric_guard_shadow_enter"), args = noArgs))
   match rawRet {
     case NVoid -> {
       body.add(NCallVoid(fn = NLocal(name = "fn"), args = callArgs))
+      body.add(NCallVoid(fn = NGlobal(name = "lyric_guard_shadow_leave"), args = guardArgs))
       body.add(NRetVoid)
     }
     case rt -> {
       body.add(NCall(dest = "r", retTy = rt, fn = NLocal(name = "fn"), args = callArgs))
+      body.add(NCallVoid(fn = NGlobal(name = "lyric_guard_shadow_leave"), args = guardArgs))
       body.add(NRet(ty = rt, value = NLocal(name = "r")))
     }
   }

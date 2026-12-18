@@ -1392,6 +1392,8 @@ before that scope's releases. A `defer` registered before a `panic` does
 **not** run: native has no unwinding (D-N-003), so `panic`'s immediate
 `abort()` bypasses every scope-exit event, deferred blocks included.
 
+**`--target native`: recovering a panic with `runGuarded` (D1509).** `Std.HttpServerHost.runGuarded(work, onFailure)` is the one place native recovers a panic: it runs `work` behind a `setjmp` recovery point (`lyric_guarded_call` in lyric-rt), and a panic raised by compiled code inside it (a contract failure, an explicit `panic`, a bounds check) hands its message and location to `onFailure` and returns to the caller, on the thread that called it. Nothing on the abandoned frames runs: a `defer` there does not execute, reference counts they owned leak (bounded per panicking call), and a half-made update stays half-made; every Lyric lock the thread took inside `work` is released. A panic in a task the scheduler resumes, in a callback a C function invokes, or in the runtime itself, and one after more than 64 locks were taken inside `work`, is not recovered and ends the process as above. On dotnet and the JVM `runGuarded` is `try`/`catch`, so `defer` blocks run.
+
 ### 4.4 Bindings
 
 ```

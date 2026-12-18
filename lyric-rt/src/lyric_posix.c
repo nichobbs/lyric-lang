@@ -472,6 +472,7 @@ void lyric_mutex_lock(void* m) {
     if (lyric_monitor_held_by_me(mon)) {
         atomic_store_explicit(&mon->depth, atomic_load_explicit(&mon->depth, memory_order_relaxed) + 1,
                               memory_order_relaxed);
+        lyric_guard_note_lock(m);
         return;
     }
     if (pthread_mutex_lock(&mon->mutex) != 0) {
@@ -479,6 +480,7 @@ void lyric_mutex_lock(void* m) {
     }
     atomic_store_explicit(&mon->owner, pthread_self(), memory_order_relaxed);
     atomic_store_explicit(&mon->depth, 1, memory_order_release);
+    lyric_guard_note_lock(m);
 }
 
 void lyric_mutex_unlock(void* m) {
@@ -486,6 +488,7 @@ void lyric_mutex_unlock(void* m) {
     if (!lyric_monitor_held_by_me(mon)) {
         lyric_panic_msg("unlock of a lock that is not held", "lyric_posix.c", __LINE__);
     }
+    lyric_guard_note_unlock(m);
     int32_t depth = atomic_load_explicit(&mon->depth, memory_order_relaxed);
     if (depth > 1) {
         atomic_store_explicit(&mon->depth, depth - 1, memory_order_relaxed);
@@ -509,9 +512,11 @@ void lyric_gate_lock(void) {
     if (pthread_mutex_lock(&lyric_gate_mutex) != 0) {
         lyric_panic_msg("pthread_mutex_lock (gate) failed", "lyric_posix.c", __LINE__);
     }
+    lyric_guard_note_gate_lock();
 }
 
 void lyric_gate_unlock(void) {
+    lyric_guard_note_gate_unlock();
     if (pthread_mutex_unlock(&lyric_gate_mutex) != 0) {
         lyric_panic_msg("pthread_mutex_unlock (gate) failed", "lyric_posix.c", __LINE__);
     }

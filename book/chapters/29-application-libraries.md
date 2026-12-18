@@ -77,6 +77,10 @@ or TLS: register Lyric handlers with `addUnary` / `addServerStreaming`, then
 `startHandleTlsAt` with a `TlsServerConfig`. The server decodes gzip requests,
 enforces `grpc-timeout` (`DeadlineExceeded`; handlers read the time left with
 `requestTimeoutMs`) and ends a call whose handler panics with `Internal`.
+On `--target native` the server builds and serves too: a handler panic is recovered
+per call through `Std.HttpServerHost.runGuarded` (D1509), so the connection and the
+server go on, but native has no unwinding, so the panicking handler's `defer` blocks do
+not run and the reference counts it owned leak (its locks are released).
 Client-streaming and bidirectional calls (docs/72 slice 9) use one handle:
 `openCall` starts the call, `sendMessage` and `halfClose` write the request,
 `receiveMessage` reads responses while sending continues, `finishClientStream`
@@ -503,7 +507,7 @@ send to a standard SQS queue is not repeated after an unknown outcome.
 and `Lyric.Cache.Memcached` also build for `--target native` (Linux x86-64;
 OpenSSL 3 at run time for TLS), and their suites run there, against Redis,
 memcached, MinIO, ElasticMQ and AWS Emulator as each package needs. Two things
-differ on native: a panic cannot be caught in place (D-N-003), so a credential
+differ on native: a panic cannot be caught in place (D-N-003; the one exception is `Std.HttpServerHost.runGuarded`, which a server uses to isolate a request, D1509), so a credential
 provider that panics or a violated `requires:` ends the process (a test's
 `assertPanics` runs its body in a forked child instead, D608, so its in-memory
 effects are not visible afterwards), and the text of a failed TLS handshake is
@@ -576,7 +580,7 @@ targets. On native, as of D604: `lyric-storage` (local filesystem; its
 36-case suite passes), `lyric-jobs` (`InProcessJobScheduler`), `lyric-cache`,
 `lyric-mq`, `lyric-session` and `lyric-feature-flags` (their in-process
 backends) pass their conformance suites, which `lyric-conformance` provides
-there. A panic cannot be caught on native (D-N-003), so a panicking job
+there. A panic cannot be caught on native outside `runGuarded` (D-N-003, D1509), so a panicking job
 handler or conformance case ends the process instead of being recorded.
 `lyric-db`, `lyric-mail` and `lyric-testing` do not support native and say so
 in `[package] targets`: building one, or an application that depends on one,
