@@ -93,3 +93,10 @@ ln -s "$tmp/proj/src/p" "$tmp/via/linked_dir"
 expect rejected "symlinked file, single file" "$lyric_bin" prove "$tmp/via/linked_file.l"
 expect rejected "symlinked directory, single file" "$lyric_bin" prove "$tmp/via/linked_dir/b_logic.l"
 expect rejected "real path, single file" "$lyric_bin" prove "$tmp/proj/src/p/b_logic.l"
+# A link does not turn a provable file into a rejected one: the same links
+# into a package with no shadowing sibling are proved.
+cp -R "$root/control" "$tmp/okproj"
+ln -s "$tmp/okproj/src/p/b_logic.l" "$tmp/via/ok_file.l"
+ln -s "$tmp/okproj/src/p" "$tmp/via/ok_dir"
+expect proved "control, symlinked file, single file" "$lyric_bin" prove "$tmp/via/ok_file.l"
+expect proved "control, symlinked directory, single file" "$lyric_bin" prove "$tmp/via/ok_dir/b_logic.l"
