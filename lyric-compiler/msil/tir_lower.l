@@ -1208,6 +1208,12 @@ pub func opaqueFieldReason(): String {
   "[T0167] "
 }
 
+/// The prefix of the reason of a refusal that is the user error T0115: a qualified read of a module value no registered global holds,
+/// which a restored dependency's non-literal `pub val` is (docs/45), not a gap of the lowering.
+pub func unreadableModuleValueReason(): String {
+  "[T0115] "
+}
+
 func fail(c: in LCtx, reason: in String): Unit {
   if c.failures.count == 0 {
     c.failures.add(reason)
@@ -11344,7 +11350,16 @@ func lowerFuncRef(c: in LCtx, e: in TExpr, sym: in SymbolId): Unit {
       )
       lowerLambda(c, e, decls, newList(), body)
     }
-    case _ -> fail(c, label)
+    case _ -> {
+      val qualified = Str.replace(keyOfSym(c, sym), "::", ".")
+      fail(
+        c,
+        unreadableModuleValueReason() + "cannot resolve qualified reference '" + qualified +
+          "': it does not name a value, function, type, or member this compilation can verify. If it names a `pub val`/`pub const` in a workspace or restored " +
+          "dependency, only a literal-foldable initializer round-trips across the assembly boundary today (docs/45); a non-literal `pub val` cannot be read this way. " +
+          "Workaround: wrap the value in a `pub func` in the producing package and call that instead of reading the field directly."
+      )
+    }
   }
 }
 

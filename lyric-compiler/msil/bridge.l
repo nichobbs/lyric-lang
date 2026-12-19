@@ -650,6 +650,18 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: 
       )
       continue
     }
+    val unreadable = TirLower.unreadableModuleValueReason()
+    val unreadableAt = f.indexOf(unreadable)
+    if unreadableAt >= 0 {
+      cctx.diagnostics.add(
+        errorDiagnostic(
+          "T0115",
+          f.substring(unreadableAt + unreadable.length, f.length - unreadableAt - unreadable.length),
+          Span(startPos = p, endPos = p)
+        )
+      )
+      continue
+    }
     cctx.diagnostics.add(
       errorDiagnostic(
         "I0004",
@@ -2113,9 +2125,9 @@ func compileProjectToMsilPass(
     pri = pri + 1
   }
 
-  // The bundle's TIR is built before any package is lifted or tokenised: which functions the typed IR holds decides which lambdas are lifted (D1515).
   // The bundle's TIR: one `?` pass and one `Tir.Mono` run over every package that built (D975), then the instances of
-  // generic functions, lowered once every package's rows are reserved and before any caller is lowered.
+  // generic functions, lowered once every package's rows are reserved and before any caller is lowered.  It is built before any
+  // package is lifted or tokenised, because which functions the typed IR holds decides which lambdas are lifted (D1515).
   val projTirBuilds: List[TirBuild.PackageBuild] = newList()
   val projTirWrapping: Map[String, Bool] = newMap()
   val projTirReleaseElided: Map[String, Bool] = newMap()
