@@ -6897,17 +6897,63 @@ func makeToByteArrayHelperFunc(): LFunc {
   )
 }
 
-// `static byte[] __lyricAsBytes(Object o)`: a `slice[Byte]` read out of an erased slot (D1521).  The value is the `byte[]` itself, or an
-// `Object[]` of boxed `Byte`s (a slice code that sees only `slice[T]` made), or the `List` an AST-built bracket literal is.
-func makeAsBytesHelperFunc(funcsClass: in String): LFunc {
+// The scalar element types a `slice[T]` is a primitive array of (D1521, D1524): the elements `Jvm.TirLower.slicePrimElemOf` gives.
+pub func slicePrimHelperElems(): List[JvmType] {
+  val es: List[JvmType] = newList()
+  es.add(JInt)
+  es.add(JLong)
+  es.add(JFloat)
+  es.add(JDouble)
+  es.add(JBoolean)
+  es.add(JByte)
+  es.add(JChar)
+  es
+}
+
+// The helper that boxes a primitive array of element `elem` into the `Object[]` of a slice: `__lyricBoxBytes` for `byte[]` (D1433), else
+// `__lyricBoxArr_<X>`.
+func boxHelperNameOf(elem: in JvmType): String {
+  match elem {
+    case JByte -> "__lyricBoxBytes"
+    case _ -> boxArrHelperName(elem)
+  }
+}
+
+// The helper that unboxes the `Object[]` of a slice into a primitive array of element `elem`: `__lyricToByteArray` for `byte[]` (D1422), else
+// `__lyricUnboxArr_<X>`.
+func unboxHelperNameOf(elem: in JvmType): String {
+  match elem {
+    case JByte -> "__lyricToByteArray"
+    case _ -> unboxArrHelperName(elem)
+  }
+}
+
+func isByteElem(elem: in JvmType): Bool {
+  match elem {
+    case JByte -> true
+    case _ -> false
+  }
+}
+
+func isSlicePrimHelperElem(elem: in JvmType): Bool {
+  typeDescriptor(elem) != "S"
+}
+
+pub func asPrimHelperName(elem: in JvmType): String = "__lyricAsPrim_" + jvmTypeToDescStr(elem)
+
+// `static <X>[] __lyricAsPrim_<X>(Object o)`: a `slice[<elem>]` read out of an erased slot (D1521, D1524).  The value is the `<X>[]` itself, or an
+// `Object[]` of boxed elements (a slice code that sees only `slice[T]` made), or the `List` an AST-built bracket literal is.
+func makeAsPrimHelperFunc(elem: in JvmType, funcsClass: in String): LFunc {
+  val arrTy = JArray(elem = elem)
+  val arrDesc = typeDescriptor(arrTy)
   val insns: List[LInsn] = newList()
   insns.add(LAload(slot = 0))
-  insns.add(LInstanceof(className = "[B"))
-  insns.add(LIfeq(label = "__ab_notbytes"))
+  insns.add(LInstanceof(className = arrDesc))
+  insns.add(LIfeq(label = "__ab_notprim"))
   insns.add(LAload(slot = 0))
-  insns.add(LCheckcast(className = "[B"))
+  insns.add(LCheckcast(className = arrDesc))
   insns.add(LAreturn)
-  insns.add(LLabel(name = "__ab_notbytes"))
+  insns.add(LLabel(name = "__ab_notprim"))
   val objArr = JArray(elem = JRef(className = "java/lang/Object"))
   val toPs: List[JvmType] = newList()
   toPs.add(objArr)
@@ -6919,41 +6965,48 @@ func makeAsBytesHelperFunc(funcsClass: in String): LFunc {
   insns.add(
     LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objArr, argCount = 1)
   )
-  insns.add(LInvokestatic(owner = funcsClass, name = "__lyricToByteArray", params = toPs, ret = JArray(elem = JByte)))
+  insns.add(LInvokestatic(owner = funcsClass, name = unboxHelperNameOf(elem), params = toPs, ret = arrTy))
   insns.add(LAreturn)
   insns.add(LLabel(name = "__ab_notlist"))
   insns.add(LAload(slot = 0))
   insns.add(LCheckcast(className = "[Ljava/lang/Object;"))
-  insns.add(LInvokestatic(owner = funcsClass, name = "__lyricToByteArray", params = toPs, ret = JArray(elem = JByte)))
+  insns.add(LInvokestatic(owner = funcsClass, name = unboxHelperNameOf(elem), params = toPs, ret = arrTy))
   insns.add(LAreturn)
   val ps: List[JvmType] = newList()
   ps.add(JRef(className = "java/lang/Object"))
   LFunc(
     flags = 0x0009,
-    name = "__lyricAsBytes",
+    name = asPrimHelperName(elem),
     params = ps,
-    ret = JArray(elem = JByte),
+    ret = arrTy,
     insns = insns,
     maxStack = 2,
     maxLocals = 1
   )
 }
 
-// `static Object[] __lyricAsObjs(Object o)`: a `slice[T]` that is erased or a `slice[Byte]` read as the `Object[]` of boxed elements the
-// element operations use (D1521): a `byte[]` is boxed (a copy), a `List` is copied to an array, an `Object[]` is itself.
+// `static Object[] __lyricAsObjs(Object o)`: a `slice[T]` that is erased or a slice of a scalar read as the `Object[]` of boxed elements the
+// element operations use (D1521, D1524): a primitive array is boxed (a copy), a `List` is copied to an array, an `Object[]` is itself.
 func makeAsObjsHelperFunc(funcsClass: in String): LFunc {
   val insns: List[LInsn] = newList()
   val objArr = JArray(elem = JRef(className = "java/lang/Object"))
-  insns.add(LAload(slot = 0))
-  insns.add(LInstanceof(className = "[B"))
-  insns.add(LIfeq(label = "__ao_notbytes"))
-  val boxPs: List[JvmType] = newList()
-  boxPs.add(JArray(elem = JByte))
-  insns.add(LAload(slot = 0))
-  insns.add(LCheckcast(className = "[B"))
-  insns.add(LInvokestatic(owner = funcsClass, name = "__lyricBoxBytes", params = boxPs, ret = objArr))
-  insns.add(LAreturn)
-  insns.add(LLabel(name = "__ao_notbytes"))
+  val elems = slicePrimHelperElems()
+  var k = 0
+  while k < elems.count {
+    val arrDesc = typeDescriptor(JArray(elem = elems[k]))
+    val boxPs: List[JvmType] = newList()
+    boxPs.add(JArray(elem = elems[k]))
+    insns.add(LLabel(name = "__ao_prim" + toString(k)))
+    insns.add(LAload(slot = 0))
+    insns.add(LInstanceof(className = arrDesc))
+    insns.add(LIfeq(label = "__ao_prim" + toString(k + 1)))
+    insns.add(LAload(slot = 0))
+    insns.add(LCheckcast(className = arrDesc))
+    insns.add(LInvokestatic(owner = funcsClass, name = boxHelperNameOf(elems[k]), params = boxPs, ret = objArr))
+    insns.add(LAreturn)
+    k = k + 1
+  }
+  insns.add(LLabel(name = "__ao_prim" + toString(elems.count)))
   insns.add(LAload(slot = 0))
   insns.add(LInstanceof(className = "java/util/List"))
   insns.add(LIfeq(label = "__ao_notlist"))
@@ -9832,16 +9885,19 @@ pub func codegenPackageWithSigsSeeded(
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricRefArray") {
     fns.add(makeRefArrayHelperFunc())
   }
-  val usesAsBytes = runtimeHelperUsed(usedRuntimeHelpers, "__lyricAsBytes")
+  // The slice helpers (D1521, D1524): `__lyricAsObjs` boxes any slice primitive array and so needs each of their box helpers, and
+  // `__lyricAsPrim_<X>` unboxes an `Object[]` into one and needs its unbox helper.
   val usesAsObjs = runtimeHelperUsed(usedRuntimeHelpers, "__lyricAsObjs")
   if usesAsObjs or runtimeHelperUsed(usedRuntimeHelpers, "__lyricBoxBytes") {
     fns.add(makeBoxBytesHelperFunc())
   }
-  if usesAsBytes or runtimeHelperUsed(usedRuntimeHelpers, "__lyricToByteArray") {
+  if runtimeHelperUsed(usedRuntimeHelpers, asPrimHelperName(JByte)) or runtimeHelperUsed(usedRuntimeHelpers, "__lyricToByteArray") {
     fns.add(makeToByteArrayHelperFunc())
   }
-  if usesAsBytes {
-    fns.add(makeAsBytesHelperFunc(funcsClass))
+  for pe in slicePrimHelperElems() {
+    if runtimeHelperUsed(usedRuntimeHelpers, asPrimHelperName(pe)) {
+      fns.add(makeAsPrimHelperFunc(pe, funcsClass))
+    }
   }
   if usesAsObjs {
     fns.add(makeAsObjsHelperFunc(funcsClass))
@@ -9913,10 +9969,10 @@ pub func codegenPackageWithSigsSeeded(
     if runtimeHelperUsed(usedRuntimeHelpers, arrToListHelperName(pe)) {
       fns.add(makeArrToListHelperFunc(pe))
     }
-    if runtimeHelperUsed(usedRuntimeHelpers, boxArrHelperName(pe)) {
+    if runtimeHelperUsed(usedRuntimeHelpers, boxArrHelperName(pe)) or (usesAsObjs and isSlicePrimHelperElem(pe) and not isByteElem(pe)) {
       fns.add(makeBoxArrHelperFunc(pe))
     }
-    if runtimeHelperUsed(usedRuntimeHelpers, unboxArrHelperName(pe)) {
+    if runtimeHelperUsed(usedRuntimeHelpers, unboxArrHelperName(pe)) or (runtimeHelperUsed(usedRuntimeHelpers, asPrimHelperName(pe)) and not isByteElem(pe)) {
       fns.add(makeUnboxArrHelperFunc(pe))
     }
     if runtimeHelperUsed(usedRuntimeHelpers, listToArrHelperName(pe)) {

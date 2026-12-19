@@ -25,7 +25,8 @@
 # nested_generic_result_jvm_self_test.l, #8242, #8528;
 # lyric-stdlib/tests/http_client_wire_tests.l, #8560;
 # for_loop_dispose_extern_jvm_self_test.l, #7770, #8604;
-# slice_byte_jvm_self_test.l, the erasure boundaries of a `byte[]` slice, D1521, #9245),
+# slice_byte_jvm_self_test.l, the erasure boundaries of a `byte[]` slice, D1521, #9245;
+# slice_prims_jvm_self_test.l and slice_prims_host_jvm_self_test.l, the same for every other scalar element and the host crossings, D1524, #10187),
 # through one
 # `lyric test`
 # invocation per file.
@@ -61,6 +62,8 @@ for t in \
   lyric-stdlib/tests/http_client_wire_tests.l \
   lyric-compiler/jvm/generic_param_field_read_jvm_self_test.l \
   lyric-compiler/jvm/slice_byte_jvm_self_test.l \
+  lyric-compiler/jvm/slice_prims_jvm_self_test.l \
+  lyric-compiler/jvm/slice_prims_host_jvm_self_test.l \
   lyric-compiler/jvm/buffer_erased_slice_jvm_self_test.l \
   lyric-compiler/jvm/closure_catch_captured_var_jvm_self_test.l \
   lyric-compiler/jvm/ffi_iface_impl_jvm_self_test.l \
