@@ -4427,6 +4427,9 @@ func hostArrayElemJvm(t: in Ty): Option[JvmType] {
         }
         case TExtern(el) -> if el.name == hostArrayName() {
           None
+        } else if el.name == "java.lang.Float" {
+          // The signature names the JVM's `float[]` by the host class `java.lang.Float` (`Tir.Build.hostArrayAccepts`).
+          Some(value = JFloat)
         } else if isHostStringClass(el.name) {
           Some(value = stringJvm())
         } else {

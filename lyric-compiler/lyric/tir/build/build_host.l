@@ -133,7 +133,10 @@ func hostArrayAccepts(h: in HostTypeRef, el: in Ty): Bool {
     case TExtern(w) -> {
       val stringElem = (w.name == "System.String" or w.name == "java.lang.String") and
         (match el { case TPrim(TPString) -> true; case _ -> false })
-      stringElem or (isHostObject(w.name) and (match el { case TExtern(_) -> true; case _ -> false }))
+      // The JVM's `float[]` is named by the host class `java.lang.Float` (as its scalar parameter is, `isJvmFloatParamFor`): the array of a
+      // `slice[Float]`, not a `Float` object array, which the signature does not tell apart.
+      val floatElem = w.name == "java.lang.Float" and (match el { case TPrim(TPFloat) -> true; case _ -> false })
+      stringElem or floatElem or (isHostObject(w.name) and (match el { case TExtern(_) -> true; case _ -> false }))
     }
     case _ -> false
   }
