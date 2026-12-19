@@ -364,6 +364,20 @@ pub func pathKey(path: in String): String {
   Str.toLower(Str.normalize(canonicalPath(path)))
 }
 
+// `pathKey` of `path`, resolved once per spelling in `cache`: a key costs a
+// `realPath` call, and an entry's files recur across the entries and
+// manifests one search visits.
+func cachedPathKey(cache: in Map[String, String], path: in String): String {
+  match mapGet(cache, path) {
+    case Some(k) -> k
+    case None -> {
+      val k = pathKey(path)
+      cache.add(path, k)
+      k
+    }
+  }
+}
+
 /// The files of a package as `packageFileSetForSource` finds them.
 pub record PackageFileSet {
   pub files: List[String]
@@ -393,10 +407,11 @@ pub func packageFileSetForSource(sourcePath: in String): Option[PackageFileSet] 
   // twice would declare everything in it twice.
   val files: List[String] = newList()
   val seen: List[String] = newList()
+  val keys: Map[String, String] = newMap()
   val found = entries.count > 0
   for e in entries {
     for p in e.files {
-      val k = pathKey(p)
+      val k = cachedPathKey(keys, p)
       if not seen.contains(k) {
         seen.add(k)
         files.add(p)
@@ -498,6 +513,7 @@ pub func entriesContainingSource(sourcePath: in String): Option[List[ContainingE
 
 func containingEntries(own: in String): Option[List[ContainingEntry]] {
   val ownKey = pathKey(own)
+  val keys: Map[String, String] = newMap()
   val found: List[ContainingEntry] = newList()
   // The manifests above the file as spelt and above where its links lead:
   // a file reached through a symlink is built from the target's tree.
@@ -536,7 +552,7 @@ func containingEntries(own: in String): Option[List[ContainingEntry]] {
                 val ef = projectEntryFiles(entry, mfDir, proj)
                 var contains = false
                 for p in ef.paths.toArray() {
-                  if pathKey(p) == ownKey {
+                  if cachedPathKey(keys, p) == ownKey {
                     contains = true
                   }
                 }
