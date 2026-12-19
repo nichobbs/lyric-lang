@@ -14116,7 +14116,11 @@ pub func tirTryMethod(
 /// `paramCount` parameters besides the receiver, in the unit's TIR, or why there is none (`"no TIR body"`, `"an overloaded method"`).  Pure, like
 /// `tirFindMemberIn`, so the lift of lambdas can ask it before any row is reserved (D1516).
 pub func tirFindProtectedMemberIn(
-  unit: in TirUnitInput, pkg: in String, owner: in String, declName: in String, paramCount: in Int
+  unit: in TirUnitInput,
+  pkg: in String,
+  owner: in String,
+  declName: in String,
+  paramCount: in Int,
 ): Result[TFnDecl, String] {
   val typeName = perLengthOwner(owner).base
   val found: List[TFnDecl] = newList()
@@ -14283,7 +14287,12 @@ pub func tirMemberElided(
 /// known"`.  `isImpl` selects the members of `impl` blocks over the methods a type declares in its body.  Pure (no lowering environment), so the lift of
 /// lambdas can ask which members the typed IR holds before any row is reserved (D1516); `tryMethodWith` is its one other caller.
 pub func tirFindMemberIn(
-  unit: in TirUnitInput, pkg: in String, owner: in String, declName: in String, paramCount: in Int, isImpl: in Bool
+  unit: in TirUnitInput,
+  pkg: in String,
+  owner: in String,
+  declName: in String,
+  paramCount: in Int,
+  isImpl: in Bool,
 ): Result[TFnDecl, String] {
   val found: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
