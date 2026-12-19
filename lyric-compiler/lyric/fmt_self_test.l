@@ -2965,3 +2965,19 @@ test "a leading-minus statement and a member chain round trip" {
   assertEqual(format(parse(once)), once, "leading minus and chain: idempotent")
   assertTrue(Str.contains(once, "println(\"x\")\n  -1"), "the negation stays a statement of its own: " + once)
 }
+
+// #2280: a same-line comment after a call argument, a list element, or the
+// last of them stays on that line instead of moving to the next one.
+test "trailing comments on call arguments and list elements stay on their lines (#2280)" {
+  val src = "package P\n\nfunc f(): Int {\n  val x = g(\n    1, // one\n    2 // two\n  )\n  val ys = [\n    1, // a\n    2 // b\n  ]\n  x\n}\n\nfunc g(a: in Int, b: in Int): Int {\n  a + b\n}\n"
+  val once = format(parse(src))
+  assertEqual(once, src, "arguments and elements keep their trailing comments")
+  assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
+}
+
+test "a comment after a binary operator stays on the operator's line (#2280)" {
+  val src = "package P\n\nfunc f(a: in Int): Int {\n  val x = a + // plus\n    1\n  x\n}\n"
+  val once = format(parse(src))
+  assertEqual(once, src, "the comment stays after the operator")
+  assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
+}

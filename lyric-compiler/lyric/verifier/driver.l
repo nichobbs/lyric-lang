@@ -971,11 +971,15 @@ pub func scopeOfFiles(files: in List[String], skipPath: in String): PackageScope
 func scopeOfFilesIn(files: in List[String], skipPath: in String, ownPackage: in String): PackageScope {
   val sources: List[String] = newList()
   // A path listed twice is one file: read once, its declarations count once.
+  // Compared by file, not by spelling: the proved file reached through a
+  // symbolic link is still the proved file (D1503).
   val seen: List[String] = newList()
+  val skipKey = Str.normalize(Disc.canonicalPath(skipPath))
   var i = 0
   while i < files.count {
-    if files[i] != skipPath and not seen.contains(files[i]) {
-      seen.add(files[i])
+    val fileKey = Str.normalize(Disc.canonicalPath(files[i]))
+    if fileKey != skipKey and not seen.contains(fileKey) {
+      seen.add(fileKey)
       match File.readText(files[i]) {
         case Ok(t) -> sources.add(t)
         case Err(_) -> return unknownPackageScope()

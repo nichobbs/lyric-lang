@@ -1056,10 +1056,10 @@ pub func exprAtCol(col: in Int, ctx: inout FmtCtx, e: in Expr): List[String] {
   // shape (literals, paths, prefix ops over fitting operands) fall back
   // to the inline rendering even if it exceeds the budget.
   match e.kind {
-    case ECall(fn, args) -> exprCallMulti(col, ctx, fn, args)
+    case ECall(fn, args) -> exprCallMulti(col, ctx, fn, args, e.span.endPos.offset - 1)
     case EBinop(op, lhs, rhs) -> exprBinopMulti(col, ctx, op, lhs, rhs)
-    case EList(elems) -> exprListMulti(col, ctx, elems, "[", "]")
-    case ETuple(elems) -> exprListMulti(col, ctx, elems, "(", ")")
+    case EList(elems) -> exprListMulti(col, ctx, elems, "[", "]", e.span.endPos.offset - 1)
+    case ETuple(elems) -> exprListMulti(col, ctx, elems, "(", ")", e.span.endPos.offset - 1)
     case EParen(inner) -> exprParenMulti(col, ctx, inner)
     case ELambda(ps, body) -> exprLambdaMulti(col, ctx, e.span.startPos.offset, ps, body)
     case EForall(bs, w, body, form) -> exprQuantMulti(col, ctx, "forall", bs, w, body, form)
@@ -1105,7 +1105,9 @@ pub func exprAtCol(col: in Int, ctx: inout FmtCtx, e: in Expr): List[String] {
 /// access / nested call; nested-call argument lists handle their own
 /// breaking).  Each argument recursively uses `exprAtCol(col + 2, …)`
 /// — the +2 reflects the per-argument indent.
-func exprCallMulti(col: in Int, ctx: inout FmtCtx, fn: in Expr, args: in List[CallArg]): List[String] {
+func exprCallMulti(
+  col: in Int, ctx: inout FmtCtx, fn: in Expr, args: in List[CallArg], closeOffset: in Int
+): List[String] {
   val fnStr = exprInline(0, fn)
   val acc: List[String] = newList()
   if args.count == 0 {
@@ -1122,12 +1124,7 @@ func exprCallMulti(col: in Int, ctx: inout FmtCtx, fn: in Expr, args: in List[Ca
     // the source.  Pop at the arg's start offset so they land between
     // the previous arg and this one — same trivia-anchoring shape
     // used at every other structural boundary in the formatter.
-    val pre = popTriviaBefore(ctx, callArgStartOffset(args[i]))
-    var k = 0
-    while k < pre.count {
-      acc.add("  " + pre[k])
-      k = k + 1
-    }
+    appendIndentedTriviaInto(acc, ctx, callArgStartOffset(args[i]))
     val argDoc = callArgAtCol(argCol, ctx, args[i])
     var j = 0
     while j < argDoc.count {
@@ -1144,8 +1141,25 @@ func exprCallMulti(col: in Int, ctx: inout FmtCtx, fn: in Expr, args: in List[Ca
     }
     i = i + 1
   }
+  appendIndentedTriviaInto(acc, ctx, closeOffset)
   acc.add(")")
   acc
+}
+
+/// Pop the trivia before `hi` into `acc` as the lines of a bracketed list's
+/// body: a comment that sat on the same source line as the previous element
+/// stays on that element's line, any other comment is its own line indented
+/// one level, and a blank line stays blank.
+func appendIndentedTriviaInto(acc: in List[String], ctx: inout FmtCtx, hi: in Int): Unit {
+  val start = acc.count
+  appendTriviaInto(acc, ctx, hi, false)
+  var k = start
+  while k < acc.count {
+    if acc[k] != "" {
+      acc[k] = "  " + acc[k]
+    }
+    k = k + 1
+  }
 }
 
 @pure
@@ -1191,13 +1205,7 @@ func exprBinopMulti(col: in Int, ctx: inout FmtCtx, op: in BinOp, lhs: in Expr, 
   val prec = binPrec(op)
   // Render LHS at the same precedence so paren rules match `exprInline`.
   val lhsDoc = exprAtCol(col, ctx, lhs)
-  // Trivia between LHS and RHS — comments and intentional blank lines
-  // anchored at the RHS's source-start.  Popping here weaves them
-  // BETWEEN the two operand renderings; without this they'd escape
-  // to the next outer structural boundary (the enclosing statement).
-  val betweenOperands = popTriviaBefore(ctx, rhs.span.startPos.offset)
   val rhsPrec = match op { case BImplies -> prec; case BCoalesce -> prec; case _ -> prec + 1 }
-  val rhsDoc = exprAtCol(col + 2, ctx, rhs)
   val opStr = " " + binStr(op)
   val acc: List[String] = newList()
   // LHS lines: copy verbatim except append op to the last line.
@@ -1211,17 +1219,12 @@ func exprBinopMulti(col: in Int, ctx: inout FmtCtx, op: in BinOp, lhs: in Expr, 
     }
     i = i + 1
   }
-  // Inter-operand trivia: indented to RHS's column (col + 2).
-  i = 0
-  while i < betweenOperands.count {
-    val line = betweenOperands[i]
-    if line == "" {
-      acc.add("")
-    } else {
-      acc.add("  " + line)
-    }
-    i = i + 1
-  }
+  // Trivia between LHS and RHS, anchored at the RHS's source start: woven
+  // between the two operand renderings, or they would escape to the next
+  // outer structural boundary.  A comment that followed the operator on its
+  // source line stays on the operator's line.
+  appendIndentedTriviaInto(acc, ctx, rhs.span.startPos.offset)
+  val rhsDoc = exprAtCol(col + 2, ctx, rhs)
   // RHS lines: indent every line by 2 (relative to col).
   i = 0
   while i < rhsDoc.count {
@@ -1241,7 +1244,12 @@ func exprBinopMulti(col: in Int, ctx: inout FmtCtx, op: in BinOp, lhs: in Expr, 
 ///       elem2,
 ///     ]
 func exprListMulti(
-  col: in Int, ctx: inout FmtCtx, elems: in List[Expr], opener: in String, closer: in String
+  col: in Int,
+  ctx: inout FmtCtx,
+  elems: in List[Expr],
+  opener: in String,
+  closer: in String,
+  closeOffset: in Int,
 ): List[String] {
   val acc: List[String] = newList()
   if elems.count == 0 {
@@ -1257,17 +1265,7 @@ func exprListMulti(
     // in the source.  Same per-arg pattern used in `exprCallMulti` —
     // anchors the trivia between the previous element and this one
     // instead of letting it escape to the next outer boundary.
-    val pre = popTriviaBefore(ctx, elems[i].span.startPos.offset)
-    var p = 0
-    while p < pre.count {
-      val line = pre[p]
-      if line == "" {
-        acc.add("")
-      } else {
-        acc.add("  " + line)
-      }
-      p = p + 1
-    }
+    appendIndentedTriviaInto(acc, ctx, elems[i].span.startPos.offset)
     val elemDoc = exprAtCol(elemCol, ctx, elems[i])
     var j = 0
     while j < elemDoc.count {
@@ -1282,6 +1280,7 @@ func exprListMulti(
     }
     i = i + 1
   }
+  appendIndentedTriviaInto(acc, ctx, closeOffset)
   acc.add(closer)
   acc
 }

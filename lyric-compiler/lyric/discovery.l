@@ -340,15 +340,28 @@ pub func normalizePath(path: in String): String {
   }
 }
 
-/// `path` as `normalizePath` gives it, lower-cased: two spellings of one
-/// file on a case-insensitive filesystem share a key, and on a
-/// case-sensitive one a collision only puts more files in a package, which
-/// is conservative.  Use it only where a match adds files; where a match
-/// removes them (`otherEntriesWithin`), compare `normalizePath` exactly.  Symbolic links are not resolved (Std has no
-/// canonical-path call yet): a file reached through one is not matched to
-/// its target's spelling.
+/// `path` as `normalizePath` gives it with every symbolic link along it
+/// resolved (`Std.File.realPath`), so two spellings of one file through a
+/// link name one path.  A path that does not resolve (a file that does not
+/// exist, a dangling link) keeps its lexical form.
+pub func canonicalPath(path: in String): String {
+  val lexical = normalizePath(path)
+  match File.realPath(lexical) {
+    case Ok(real) -> normalizePath(real)
+    case Err(_) -> lexical
+  }
+}
+
+/// `path` as `canonicalPath` gives it, in Unicode normalization form C and
+/// lower-cased: two spellings of one file share a key whether they differ by
+/// a symbolic link, by NFC against NFD (macOS stores file names decomposed,
+/// and a manifest typed on another system composed), or, on a
+/// case-insensitive filesystem, by case.  On a case-sensitive filesystem a
+/// case collision only puts more files in a package, which is conservative.
+/// Use it only where a match adds files; where a match removes them
+/// (`otherEntriesWithin`), compare `normalizePath` exactly.
 pub func pathKey(path: in String): String {
-  Str.toLower(normalizePath(path))
+  Str.toLower(Str.normalize(canonicalPath(path)))
 }
 
 /// The files of a package as `packageFileSetForSource` finds them.
@@ -486,69 +499,84 @@ pub func entriesContainingSource(sourcePath: in String): Option[List[ContainingE
 func containingEntries(own: in String): Option[List[ContainingEntry]] {
   val ownKey = pathKey(own)
   val found: List[ContainingEntry] = newList()
-  var current = Path.dirname(own)
-  var walking = true
-  while walking {
-    val tomlPath = Path.join(current, "lyric.toml")
-    if File.fileExists(tomlPath) {
-      val text = match File.readText(tomlPath) { case Ok(t) -> t; case Err(_) -> { return None } }
-      match Mf.parseManifest(text, tomlPath) {
-        case Ok(mf) -> match mf.project {
-          case Some(proj) -> {
-            val mfDir = Path.dirname(tomlPath)
-            val entries: List[Mf.PackageEntry] = newList()
-            for e in proj.packages.toArray() {
-              entries.add(e)
-            }
-            val firstTests = entries.count
-            for e in proj.tests.toArray() {
-              entries.add(e)
-            }
-            var ei = 0
-            while ei < entries.count {
-              val entry = entries[ei]
-              val ef = projectEntryFiles(entry, mfDir, proj)
-              var contains = false
-              for p in ef.paths.toArray() {
-                if pathKey(p) == ownKey {
-                  contains = true
-                }
+  // The manifests above the file as spelt and above where its links lead:
+  // a file reached through a symlink is built from the target's tree.
+  val starts: List[String] = newList()
+  starts.add(Path.dirname(own))
+  val realDir = Path.dirname(canonicalPath(own))
+  if pathKey(realDir) != pathKey(starts[0]) {
+    starts.add(realDir)
+  }
+  val visited: List[String] = newList()
+  var si = 0
+  while si < starts.count {
+    var current = starts[si]
+    var walking = true
+    while walking {
+      val tomlPath = Path.join(current, "lyric.toml")
+      val tomlKey = pathKey(tomlPath)
+      if File.fileExists(tomlPath) and not visited.contains(tomlKey) {
+        visited.add(tomlKey)
+        val text = match File.readText(tomlPath) { case Ok(t) -> t; case Err(_) -> { return None } }
+        match Mf.parseManifest(text, tomlPath) {
+          case Ok(mf) -> match mf.project {
+            case Some(proj) -> {
+              val mfDir = Path.dirname(tomlPath)
+              val entries: List[Mf.PackageEntry] = newList()
+              for e in proj.packages.toArray() {
+                entries.add(e)
               }
-              if contains {
-                if ef.problems.count > 0 or ef.emptyDir.length > 0 {
-                  return None
-                }
-                val files: List[String] = newList()
+              val firstTests = entries.count
+              for e in proj.tests.toArray() {
+                entries.add(e)
+              }
+              var ei = 0
+              while ei < entries.count {
+                val entry = entries[ei]
+                val ef = projectEntryFiles(entry, mfDir, proj)
+                var contains = false
                 for p in ef.paths.toArray() {
-                  files.add(normalizePath(p))
+                  if pathKey(p) == ownKey {
+                    contains = true
+                  }
                 }
-                found.add(ContainingEntry(manifestPath = tomlPath, entryName = entry.name, isTests = ei >= firstTests, files = files))
+                if contains {
+                  if ef.problems.count > 0 or ef.emptyDir.length > 0 {
+                    return None
+                  }
+                  val files: List[String] = newList()
+                  for p in ef.paths.toArray() {
+                    files.add(normalizePath(p))
+                  }
+                  found.add(ContainingEntry(manifestPath = tomlPath, entryName = entry.name, isTests = ei >= firstTests, files = files))
+                }
+                ei = ei + 1
               }
-              ei = ei + 1
             }
+            case None -> ()
           }
-          case None -> ()
-        }
-        case Err(e) -> match e {
-          // A `[workspace]` root with no `[package]` is not broken
-          // (`findNearestManifestDetailed`): it defines no package entry.
-          case MissingField(_, _) -> {
-            if Mf.textHasPackageSection(text) {
+          case Err(e) -> match e {
+            // A `[workspace]` root with no `[package]` is not broken
+            // (`findNearestManifestDetailed`): it defines no package entry.
+            case MissingField(_, _) -> {
+              if Mf.textHasPackageSection(text) {
+                return None
+              }
+            }
+            case _ -> {
               return None
             }
           }
-          case _ -> {
-            return None
-          }
         }
       }
+      val parent = Path.dirname(current)
+      if parent == current or parent == "." {
+        walking = false
+      } else {
+        current = parent
+      }
     }
-    val parent = Path.dirname(current)
-    if parent == current or parent == "." {
-      walking = false
-    } else {
-      current = parent
-    }
+    si = si + 1
   }
   Some(value = found)
 }
