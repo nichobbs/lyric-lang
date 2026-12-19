@@ -1124,7 +1124,7 @@ lmsrc=scripts/ci/native-via-tir/layoutmember.l
 "$lyric_bin" build --target native --via-tir "$lmsrc" -o "$work/lm_tir" 2> "$work/lm_census.txt" >/dev/null
 cat "$work/lm_census.txt"
 "$work/lm_tir" > "$work/lm_tir.out"
-printf '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\na/9\n' | diff -u - "$work/lm_tir.out"
+printf '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\n' | diff -u - "$work/lm_tir.out"
 if grep -q '^  fallback:' "$work/lm_census.txt"; then
   echo "::error::layoutmember.l has a TIR fallback"
   exit 1

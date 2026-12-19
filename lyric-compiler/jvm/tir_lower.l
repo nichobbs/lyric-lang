@@ -13822,9 +13822,16 @@ func isElidedMember(f: in TFnDecl): Bool {
 
 /// Whether the member `owner.declName` of this unit's package is one `Tir.Mono` left without an erased body (`isElidedMember`): the code
 /// generator then emits no method for it and does not count it as a member the typed IR failed to lower.
-pub func tirMemberElided(unit: in TirUnitInput, env: in TirLowerEnv, owner: in String, declName: in String): Bool {
+pub func tirMemberElided(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  paramCount: in Int,
+): Bool {
   for f in unit.pkg.funcs {
-    if isElidedMember(f) {
+    // Overloads of a member differ in their parameter count (T0162): the count, the receiver included, tells them apart.
+    if isElidedMember(f) and f.params.count == paramCount {
       match mapGet(unit.names, f.sym.id) {
         case Some(key) -> match tirMethodKey(key) {
           case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and not n.isImpl {

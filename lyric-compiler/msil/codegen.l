@@ -40160,7 +40160,8 @@ func tirMemberElidedMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
       unit,
       tirEnvMsil(cctx, unit, pkgName),
       simpleNameOfQualifiedMsil(className),
-      decl.name
+      decl.name,
+      realMethodParamsOf(decl.params).count + 1
     )
   }
 }
@@ -42987,7 +42988,16 @@ pub func lowerRecordMethodMsil(
     // A member `Tir.Mono` left without an erased body (D1520): every call of it is an instance at closed arguments, so nothing calls this
     // row, which stays only because the method table is budgeted one row per member (#4947).  Its source body is not lowered, so it
     // reports nothing and is not counted.
-    insns.add(MLdNull)
+    insns.add(
+      MLdStr(
+        token = ctxInternUs(
+          cctx.lctx,
+          targetTypeName + "." + decl.name +
+            " has no erased body: Tir.Mono instantiates it per owner argument (D1520), so a call that reaches this method is a compiler bug"
+        )
+      )
+    )
+    insns.add(MNewobj(ctorToken = cctx.tokExceptionCtor))
     insns.add(MThrow)
   } else {
     match decl.body {
