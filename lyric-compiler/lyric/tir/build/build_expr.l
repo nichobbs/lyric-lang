@@ -1489,6 +1489,18 @@ func unifyPrimOperands(env: in BuildEnv, lt: in TExpr, rt: in TExpr): List[TExpr
     res.add(rt)
     return res
   }
+  // A `Double` literal beside a non-literal operand takes that operand's type (`1.0 / f` with `f: Float` is a `Float`
+  // division): converting the operand to the literal's type would widen it and leave a `Double` result.
+  if isDoubleLiteral(lt) and not isDoubleLiteral(rt) {
+    match convertValue(env, lt, rt.ty) {
+      case Some(l2) -> {
+        res.add(l2)
+        res.add(rt)
+        return res
+      }
+      case None -> ()
+    }
+  }
   match convertValue(env, rt, lt.ty) {
     case Some(r2) -> {
       res.add(lt)
