@@ -104,6 +104,9 @@ pub record TirTokens {
   icollGetCount: Int
   ilistGetItem: Int
   ilistClear: Int = 0
+  /// `castclass System.Collections.IDictionary` and `IDictionary.Clear()`, for `Map.clear` on a `Dictionary<K, V>` of any instantiation.
+  idictCast: Int = 0
+  idictClear: Int = 0
   /// `HashSet<object>` (the AST lowering's erased `Set[T]`): the TypeSpec to cast a receiver with, the constructor, `get_Count`,
   /// `Add`, `Contains` and `Remove` (0 when the unit has none).
   setCast: Int = 0
@@ -112,6 +115,7 @@ pub record TirTokens {
   setAdd: Int = 0
   setContains: Int = 0
   setRemove: Int = 0
+  setClear: Int = 0
   /// `String.get_Chars(int32)`, the constructor of `IndexOutOfRangeException(string)` and the message of a read that lands on a
   /// surrogate half (the AST lowering's guard, docs/01 section 2.1, D1138).
   stringGetChars: Int = 0
@@ -3746,6 +3750,12 @@ func lowerMapBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool {
     emit(c, MDictOp(op = if m == "containsKey" { DoContainsKey } else { DoRemove }, keyTy = k, valTy = v))
     return true
   }
+  if m == "clear" and vals.count == 1 and c.env.tokens.idictClear != 0 {
+    lowerExpr(c, vals[0])
+    emit(c, MCastclass(typeToken = c.env.tokens.idictCast))
+    emit(c, MCallvirt(methodToken = c.env.tokens.idictClear))
+    return true
+  }
   if m == "containsValue" and vals.count == 2 {
     lowerExpr(c, vals[0])
     lowerElem(c, v, vals[1], 1)
@@ -3768,6 +3778,12 @@ func lowerSetBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TE
     lowerExpr(c, vals[0])
     emit(c, MCastclass(typeToken = c.env.tokens.setCast))
     emit(c, MCallvirt(methodToken = c.env.tokens.setCount))
+    return true
+  }
+  if m == "clear" and vals.count == 1 and c.env.tokens.setClear != 0 {
+    lowerExpr(c, vals[0])
+    emit(c, MCastclass(typeToken = c.env.tokens.setCast))
+    emit(c, MCallvirt(methodToken = c.env.tokens.setClear))
     return true
   }
   if (m == "add" or m == "contains" or m == "remove") and vals.count == 2 {

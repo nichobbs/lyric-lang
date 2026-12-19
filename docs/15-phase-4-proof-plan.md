@@ -733,9 +733,13 @@ Calls the verifier cannot follow fail closed or are over-approximated
   file's directory up is read, and the files of every entry of any of them
   that contains the file are united; with none, every `.l` file under the
   file's directory, recursively (an over-approximation; a subdirectory with
-  its own `lyric.toml` is another project). A manifest that lists files
-  outside its own tree cannot be found from such a file: prove that
-  package with `--manifest` (D174). Paths are matched case-insensitively,
+  its own `lyric.toml` is another project). A manifest outside the file's
+  own tree is found only through a workspace root above the file: when a
+  member of that workspace lists the file from outside the member's tree,
+  the scope is unknown (the single-file proof fails closed, D1502) and the
+  proof warns, naming the manifest and the package entry. Without such a
+  workspace, a manifest that lists files outside its own tree cannot be
+  found from the file: prove that package with `--manifest` (D174). Paths are matched case-insensitively,
   which only adds files; symbolic links are resolved (`Std.File.realPath`) and
   names compared in Unicode NFC, and the manifests above the file's real
   location are read too (D1503). The scope is unknown — both names counted as

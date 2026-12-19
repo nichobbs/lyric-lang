@@ -336,6 +336,7 @@ selftest_files=(
   lyric-compiler/lyric/stdlib_parity_self_test.l
   lyric-compiler/lyric/fixed_array_panic_self_test.l
   lyric-compiler/lyric/buffer_self_test.l
+  lyric-compiler/lyric/buffer_elems_self_test.l
   lyric-compiler/lyric/buffer_panic_self_test.l
   lyric-compiler/lyric/buffer_spawn_self_test.l
   lyric-compiler/lyric/bench_alloc_self_test.l
@@ -561,11 +562,11 @@ if run_here "scripts/ci/byte-println-e2e.sh"; then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh
   ran="$ran byte-println-e2e"
 fi
-# #8930, #8985: every member the checker lists for List, Map and Set lowers on the JVM (dotnet joins once MSIL lowers
-# Map.clear and Set.clear; native runs from native-backend-self-tests.sh).
+# #8930, #8985: every member the checker lists for List, Map and Set lowers on dotnet and the JVM (native runs from
+# native-backend-self-tests.sh).
 if run_here "scripts/ci/collection-surface-e2e.sh"; then
   echo "=== scripts/ci/collection-surface-e2e.sh ==="
-  LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh jvm
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh dotnet jvm
   ran="$ran collection-surface-e2e"
 fi
 # #9271: an error in one package is not reported as another package's generated code (dotnet and the JVM).
