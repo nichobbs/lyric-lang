@@ -1,0 +1,5 @@
+# D1526: the JVM's `float[]` parameter takes a `slice[Float]` (#10216)
+
+**Status:** accepted; implemented. Refines the host-array rule of D699 and item 4 of D1524.
+
+The JVM names its `float[]` by the host class `java.lang.Float`, as it names the scalar `float` parameter (#9970). `Tir.Build.hostArrayAccepts` compared that element with the slice's `Float` by type equality, so no `float[]` overload ever fitted a `slice[Float]` and only the `T[]`/`Object[]` one did: `Arrays.copyOf(xs, 5)` padded with `null`s, and every `float[]` crossing boxed. `hostArrayAccepts` now accepts `java.lang.Float` for a `Float` element and `Jvm.TirLower.hostArrayElemJvm` reads it as `float`, so a `slice[Float]` resolves the `float[]` overload and crosses as one bulk copy like every other scalar. The signature cannot tell `float[]` from a `Float[]` of boxed objects; the same ambiguity already governs the scalar parameter, and no JDK member the library calls takes a `Float[]`. The CLR's `Single[]` is unchanged. Covered by `slice_prims_host_jvm_self_test.l` (`Float` cases, padding with the primitive default) and the `Float` crossing in `slice-byte-benchmark.sh`.

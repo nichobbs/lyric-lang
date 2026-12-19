@@ -3,9 +3,7 @@
 //! A slice of an `Int`, `Long`, `Double`, `Float`, `Bool` or `Char` is the host's `int[]`, `long[]`, `double[]`, `float[]`, `boolean[]` or
 //! `char[]`, and a crossing in either direction is one bulk copy: a host that keeps or writes into the array it was given cannot change the
 //! slice, and the array a host hands back is not aliased by the slice made of it.  `java.util.Arrays` is the host: `copyOf` takes and
-//! returns an array, `fill` writes into the array it is given, `equals` reads two.  The overload resolver names no `float[]` overload for a
-//! `Float` slice, so `Float` meets `Arrays` through its `T[]` overloads and crosses as boxed elements (D1524, item 4); the other element
-//! types cross as bulk copies.  JVM only (the host is the JDK):
+//! returns an array, `fill` writes into the array it is given, `equals` reads two.  JVM only (the host is the JDK):
 //!
 //!   lyric test --target jvm lyric-compiler/jvm/slice_prims_host_jvm_self_test.l
 @test_module
@@ -218,4 +216,14 @@ test "Char: two slices are read by a host method" {
   assertTrue(JArrays.equals(xs, xs.slice(0, 2)) == false, "different lengths")
   val grown = xs.append('b')
   assertTrue(JArrays.equals(xs, grown) == false, "an appended slice differs")
+}
+
+// A `Float` slice resolves the host's `float[]` overload, not the `T[]` one (#10216): the copy is padded with the primitive default and an
+// overload named only on `float[]` accepts the slice.
+test "Float: a slice resolves the float[] overloads of the host" {
+  val xs: slice[Float] = [1.5f32, 2.25f32]
+  val ys: slice[Float] = JArrays.copyOf(xs, 4)
+  assertEqualInt(ys.length, 4, "padded length")
+  assertEqual(toString(ys[3]), "0", "padding is the primitive default")
+  assertEqualInt(JArrays.hashCode(xs), JArrays.hashCode(ys.slice(0, 2)), "hashCode(float[]) reads the elements")
 }

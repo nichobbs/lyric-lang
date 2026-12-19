@@ -26,8 +26,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/slice-byte-bench.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 # One crossing program per scalar element type: a slice goes to a host array method and back, and the bytecode must name no box method of
-# the element's class.  <name> <Lyric element> <literal> <boxed class> <box methods regex> <printed value>.  `Float` is not here: the host
-# overload resolver picks `copyOf(T[], int)` for it (the slice crosses boxed on purpose, see D1524), so its crossing is not a bulk copy.
+# the element's class.  <name> <Lyric element> <literal> <boxed class> <printed value>.
 check_crossing() {
   local name="$1" el="$2" lit="$3" cls="$4" printed="$5"
   cat > "$work/crossing_$name.l" <<LYRIC
@@ -66,6 +65,7 @@ check_crossing Byte Byte '1.toByte(), 2.toByte(), 200.toByte()' Byte 200
 check_crossing Int Int '1, 2, 300000' Integer 300000
 check_crossing Long Long '1i64, 2i64, 9000000000i64' Long 9000000000
 check_crossing Double Double '1.5, 2.5, 3.25' Double 3.25
+check_crossing Float Float '1.5f32, 2.5f32, 3.25f32' Float 3.25
 check_crossing Char Char "'a', 'b', 'c'" Character c
 check_crossing Bool Bool 'true, false, true' Boolean true
 
