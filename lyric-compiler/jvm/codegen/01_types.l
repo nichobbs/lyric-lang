@@ -1255,12 +1255,36 @@ pub func typeExprToJvmErasedExtern(
   }
 }
 
-// Whether `te` is the type `Byte`: a `slice[Byte]` is a `byte[]` on the JVM (D1521).
-pub func isByteTypeExpr(te: in TypeExpr): Bool {
+// The primitive array element of a `slice[el]` on the JVM when `el` names a scalar (D1521, D1524): `slice[Byte]` is a `byte[]`, `slice[Int]`
+// and `slice[UInt]` an `int[]`, `slice[Long]`, `slice[ULong]` and `slice[Nat]` a `long[]`, `slice[Double]`, `slice[Float]`, `slice[Bool]` and
+// `slice[Char]` a `double[]`, `float[]`, `boolean[]` and `char[]`; the rule `Jvm.TirLower.slicePrimElemOf` states over the typed IR.  Any other
+// element (a record, a `String`, a type parameter) has none: its slice is the `Object[]` of boxed elements.
+pub func slicePrimElemOfTypeExpr(te: in TypeExpr): Option[JvmType] {
   match te.kind {
-    case TRef(path) -> path.segments.count == 1 and lastSegment(path) == "Byte"
-    case TParen(inner) -> isByteTypeExpr(inner)
-    case _ -> false
+    case TRef(path) -> if path.segments.count != 1 {
+      None
+    } else {
+      val seg = lastSegment(path)
+      if seg == "Byte" {
+        Some(value = JByte)
+      } else if seg == "Int" or seg == "UInt" {
+        Some(value = JInt)
+      } else if seg == "Long" or seg == "ULong" or seg == "Nat" {
+        Some(value = JLong)
+      } else if seg == "Double" {
+        Some(value = JDouble)
+      } else if seg == "Float" {
+        Some(value = JFloat)
+      } else if seg == "Bool" {
+        Some(value = JBoolean)
+      } else if seg == "Char" {
+        Some(value = JChar)
+      } else {
+        None
+      }
+    }
+    case TParen(inner) -> slicePrimElemOfTypeExpr(inner)
+    case _ -> None
   }
 }
 
@@ -1805,11 +1829,10 @@ pub func typeExprToJvm(te: in TypeExpr, pkgName: in String): JvmType {
         JRef(className = pkgName + "/" + seg)
       }
     }
-    // D1521: a `slice[Byte]` is a `byte[]`; any other slice is the `Object[]` of boxed elements.
-    case TSlice(el) -> if isByteTypeExpr(el) {
-      JArray(elem = JByte)
-    } else {
-      JArray(elem = JRef(className = "java/lang/Object"))
+    // D1521, D1524: a slice of a scalar is its primitive array; any other slice is the `Object[]` of boxed elements.
+    case TSlice(el) -> match slicePrimElemOfTypeExpr(el) {
+      case Some(p) -> JArray(elem = p)
+      case None -> JArray(elem = JRef(className = "java/lang/Object"))
     }
     case TGenericApp(head, _) -> {
       // `List[T]` / `Map[K, V]` map to their concrete runtime class (`newList()` →
