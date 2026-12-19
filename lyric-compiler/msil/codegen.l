@@ -49781,7 +49781,7 @@ func closureHostGenericsMsil(anns: in List[Annotation]): List[String] {
   names
 }
 
-/// `owned` says which items the typed IR owns the body of (`liftsNoLambdasOfMsil`): no AST body is lowered for them (D1515), so no lambda is lifted
+/// `owned` says which items the typed IR owns the body of (`tirOwnedItemMsil`, and `ownedMember` for the members of records, `impl` blocks, interfaces and protected types: `tirOwnedMemberMsil`, D1516): no AST body is lowered for them (D1515), so no lambda is lifted
 /// out of one, and the numbering of the rest, replayed by `computeLambdaBasesMsil`, skips them the same way.
 pub func liftLambdasMsil(
   file: in SourceFile, owned: in (Item) -> Bool, ownedMember: in (Item, String, Int) -> Bool
@@ -54072,6 +54072,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val diagMark = cctx.diagnostics.count
           val tirMark = tirLoweredCountMsil(cctx, pkgName)
           // A function whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1515).
+          // The empty header is safe only because `addTirStrictDiagnosticsMsil` turns every refusal of the typed IR into I0004 (or T0115), so a build
+          // with such a function never emits.
           val owned = tirOwnsFunctionMsil(cctx, decl, pkgName)
           val viaTir = tirTryMsil(
             cctx,
