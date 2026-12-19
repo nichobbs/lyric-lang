@@ -3,8 +3,7 @@
 //! epic #2663, #2665).
 //!
 //! Before this slice every general `ELambda` panicked in `Jvm.Codegen`
-//! ("ELambda not supported — pass lambdas directly to Std.Jvm.catch"); only the
-//! literal-lambda `Std.Jvm.catch` intrinsic was special-cased.  A lambda value
+//! ("ELambda not supported").  A lambda value
 //! (`val f = { x -> … }`), passing a lambda to a higher-order function,
 //! capturing an enclosing `val`, and returning a `Result[T, E]` from a lambda
 //! were all unsupported on `--target jvm`.

@@ -183,8 +183,9 @@ run.
 Tests that exercise Java FFI (Maven-linked classes with checked exceptions)
 require the JVM emitter call-site wrapping from Q-J013.  Until Q-J013 lands:
 
-- Test methods that call checked-exception Java APIs must wrap the call site
-  in `Std.Jvm.catch` (Q-J012).
+- Test methods that call checked-exception Java APIs declare the call as an
+  `@externTarget` returning `Result[T, JvmException]` (`Std.Jvm.catch` was
+  removed in D1504).
 - The `LyricTestEngine` catches `Throwable`, so unhandled checked exceptions
   from incomplete Q-J013 call sites surface as `FAILED` test results rather
   than silently swallowed.

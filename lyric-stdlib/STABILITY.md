@@ -112,7 +112,6 @@ standard library but are outside the SemVer boundary.
 | `Std.PluginWasm` | `std/plugin_wasm.l` | WIT-typed component plugins |
 | `Std.Zip` | `std/zip.l` | Pure-Lyric zip and DEFLATE |
 | `Std.HttpServer` | `std/http_server.l` | HTTP server listener and context; in flux with the docs/61 engine work. Kernel-resident, imported directly (default tier, see below) |
-| `Std.Jvm` | `std/_kernel/jvm.l` | JVM-target escape hatches (`catch`). Kernel-resident, imported directly (default tier, see below) |
 | `Std.Task` | `std/_kernel/task.l` | Cancellation tokens, scopes, `runWithin`; the docs/68 `Std.Task` API is unbacked. Kernel-resident, imported directly (default tier, see below) |
 | `Std.TcpHost` | `std/_kernel/tcp_host.l` | TCP listener and connection primitives. Kernel-resident, imported directly (default tier, see below) |
 
@@ -125,7 +124,7 @@ public API.  Callers import the top-level `Std.*` modules, which wrap the
 kernel files.  Kernel symbols carry no stability guarantee.
 
 - `_kernel/` holds the .NET kernels (plus a few target-neutral files:
-  `jvm.l`, `jvm_exception.l`, `task.l`).  Each `*_host.l` file is the extern
+  `jvm_exception.l`, `task.l`).  Each `*_host.l` file is the extern
   boundary of the `Std.*` module of the same name (`Std.<Name>Host`).
 - `_kernel_jvm/`, `_kernel_native/` and `_kernel_wasm_module/` declare the same
   package as their `_kernel/` twin and win by basename on their target
@@ -133,10 +132,10 @@ kernel files.  Kernel symbols carry no stability guarantee.
 - The directory README (`_kernel/README.md`) is the authority on the
   extern-declaration budget; this file does not list kernel files one by one.
 
-Four packages that live in the kernel directory are imported directly by
+Three packages that live in the kernel directory are imported directly by
 programs rather than wrapped by a top-level `Std.*` module: `Std.Task`
 (`_kernel/task.l`), `Std.HttpServer` (`std/http_server.l`), `Std.TcpHost`
-(`_kernel/tcp_host.l`) and `Std.Jvm` (`_kernel/jvm.l`).  They are listed in the
+(`_kernel/tcp_host.l`).  They are listed in the
 "Experimental at v1.0" table above and every `pub` item in them, including in
 their `_kernel_jvm/` and `_kernel_native/` twins, is `@experimental`.
 

@@ -12542,7 +12542,7 @@ Implements the `lyric bench <source.l> [--runs N] [--warmup N] [--filter s]` com
 
 ---
 
-### D-progress-249: Std.Jvm.catch fully implemented as inline try-catch intrinsic (B127)
+### D-progress-249: Std.Jvm.catch fully implemented as inline try-catch intrinsic (B127) — removed in D1504
 
 `Std.Jvm.catch` was previously a stub with `@experimental` + `@externTarget("lyric.runtime.jvm.ExceptionHelper.catch")`.  It is now a fully implemented JVM codegen intrinsic.
 

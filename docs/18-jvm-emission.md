@@ -2185,7 +2185,7 @@ improvements:
 | B124  | `lowerPackage` | §23.7 | Shipped |
 | B125  | `lowerOpaqueFacade` (Java interop facade) | §7.3 | Shipped |
 | B126  | `@LyricTest` annotation + `lowerTestModuleClass` | §24 Q-J007 | Shipped |
-| B127  | `lowerCatchIntrinsic` (`Std.Jvm.catch`) | `docs/31` Q-J012 | Shipped |
+| B127  | `lowerCatchIntrinsic` (`Std.Jvm.catch`) | `docs/31` Q-J012 | Removed (D1504) |
 | B128  | `lowerExternTargetBody` (`Result[T, JvmException]` wrap) | `docs/31` Q-J013 | Shipped |
 | B129  | `lowerAsyncGenerator` (lazy VT + `SynchronousQueue`) | §14 (no dedicated subsection) | Shipped |
 | B130  | Async generator pipeline integration | §14 (no dedicated subsection) | Shipped |

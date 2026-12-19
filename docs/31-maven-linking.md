@@ -245,8 +245,7 @@ Shim generator policy:
 
 Unchecked exceptions (`RuntimeException` and `Error` subclasses) propagate
 as unhandled bugs — the same as a contract violation — and are not wrapped.
-The caller can convert them to `JvmException` via the `Std.Jvm.catch`
-intrinsic (Q-J012, shipped — see below).
+There is no `Std.Jvm.catch`: it was removed in D1504 (see Q-J012).
 
 `JvmException` is a single opaque wrapper over `java.lang.Exception`.
 Callers that need to distinguish exception types call `typeName` and match
@@ -433,18 +432,12 @@ subclasses thrown by Java code (e.g. `NullPointerException` escaping a
 poorly-written library). Today there is no Lyric-level way to intercept
 unchecked exceptions without crashing the thread.
 
-**RESOLVED (shipped, D-progress-249):** `Std.Jvm.catch[T](action: func(): T):
-Result[T, JvmException]` in `lyric-stdlib/std/_kernel/jvm.l` is
-`@stable(since="1.0")` and is a real JVM codegen intrinsic —
-`lowerCatchIntrinsic` (`lyric-compiler/jvm/codegen/04_calls.l`) macro-expands
-a literal-lambda `catch({ -> body })` call to an inline try-catch: the lambda
-body lowers as the try region, success wraps the result in `Result$Ok`, and
-any `java.lang.Exception` is caught and wrapped in `Result$Err`. No separate
-`ExceptionHelper.catch` Java helper or `invokedynamic` path is needed. `Error`
-subclasses are NOT caught (they propagate as unrecoverable JVM errors) per
-the conservative bootstrap default. Known limitation: a non-literal lambda
-argument falls through to the general call path, which fails at JVM load
-time. Verified by stage B127 (`lyric-compiler/jvm/self_test_b127.l`).
+**RESOLVED (withdrawn, D1504):** `Std.Jvm.catch[T](action: func(): T): Result[T, JvmException]`
+shipped as a codegen intrinsic in D-progress-249, but its declaration never
+parsed (`func(): T` is not a type), the intrinsic left the JVM backend with the
+AST lowering, and no program called it, so it was removed (#10209). Unchecked
+exceptions still propagate as bugs; a Java API that declares a checked
+exception is wrapped by Q-J013's call-site lowering.
 
 ### Q-J013: JVM emitter call-site try-catch for checked-exception methods
 
@@ -454,8 +447,7 @@ Lyric return type is `Result[T, JvmException]`, rather than a plain
 `invokestatic` / `invokevirtual`. `lowerExternTargetBody`
 (`lyric-compiler/jvm/codegen/04_calls.l`) detects the `@externTarget`
 annotation, resolves `isResultJvmException(ret)`, and when true wraps the
-invoke in the same `Result$Ok`/`Result$Err` try-catch pattern
-`lowerCatchIntrinsic` (Q-J012) uses. Direct (non-wrapped) return otherwise.
+invoke in a `Result$Ok`/`Result$Err` try-catch. Direct (non-wrapped) return otherwise.
 Verified by stage B128 (`lyric-compiler/jvm/self_test_b128.l`): a
 `ParseWrapper.tryParseInt(String): Object` externTarget wrapping
 `Integer.parseInt` returns `ok:42` for `"42"` and `err:NumberFormatException`
