@@ -158,6 +158,7 @@ declare -A WEIGHT=(
   [scripts/ci/stdlib-parse-error-e2e.sh]=6
   [scripts/ci/program-args-e2e.sh]=12
   [scripts/ci/facade-pattern-e2e.sh]=8
+  [scripts/ci/opaque-impl-jvm-e2e.sh]=8
   [scripts/ci/protected-default-args-restored-e2e.sh]=10
   [scripts/ci/extension-alias-e2e.sh]=10
   [scripts/ci/build-output-name-e2e.sh]=8
@@ -429,6 +430,7 @@ e2e_entries=(
   scripts/ci/stdlib-parse-error-e2e.sh
   scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
+  scripts/ci/opaque-impl-jvm-e2e.sh
   scripts/ci/protected-default-args-restored-e2e.sh
   scripts/ci/extension-alias-e2e.sh
   scripts/ci/build-output-name-e2e.sh
@@ -617,6 +619,12 @@ if run_here "scripts/ci/facade-pattern-e2e.sh"; then
   echo "=== scripts/ci/facade-pattern-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/facade-pattern-e2e.sh
   ran="$ran facade-pattern-e2e"
+fi
+# #9038: `impl Interface for <opaque type>` on the JVM.
+if run_here "scripts/ci/opaque-impl-jvm-e2e.sh"; then
+  echo "=== scripts/ci/opaque-impl-jvm-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/opaque-impl-jvm-e2e.sh
+  ran="$ran opaque-impl-jvm-e2e"
 fi
 # D1530, #9071: an extension of a package imported under an alias is bound by a method call.
 if run_here "scripts/ci/extension-alias-e2e.sh"; then
