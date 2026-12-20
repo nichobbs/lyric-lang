@@ -9370,9 +9370,9 @@ func qualifiedUnionCaseSymbol(sc: in Scope, tbl: in SymbolTable, recv: in Expr, 
   val uid = match usym {
     case Some(u) -> match u.kind {
       case DKUnion(id, _) -> id
-      case _ -> return qualifiedCaseThroughFacade(tbl, segs, name)
+      case _ -> return None
     }
-    case None -> return qualifiedCaseThroughFacade(tbl, segs, name)
+    case None -> return None
   }
   for cand in symTableTryFindAllNamed(tbl, name) {
     match cand.kind {
@@ -9381,20 +9381,6 @@ func qualifiedUnionCaseSymbol(sc: in Scope, tbl: in SymbolTable, recv: in Expr, 
     }
   }
   None
-}
-
-// `Facade.Union.Case` read as a value, where `Facade` re-exports (`pub use`) or aliases the package declaring
-// `Union`: the resolver names the union and the case is one of its own (#10229, the nullary form of #10230).
-func qualifiedCaseThroughFacade(tbl: in SymbolTable, typeSegs: in List[String], name: in String): Option[Symbol] {
-  if typeSegs.count < 2 {
-    return None
-  }
-  val full: List[String] = newList()
-  for s in typeSegs {
-    full.add(s)
-  }
-  full.add(name)
-  symTableQualifiedCase(tbl, full)
 }
 
 // The package qualifier of a dotted name: every segment but the last, joined

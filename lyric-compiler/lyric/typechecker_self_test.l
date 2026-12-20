@@ -15177,17 +15177,6 @@ test "re-exports: a re-export, a direct import or a selective import makes the n
   )
 }
 
-// A union case named with its union through a package that re-exports the declaring one, as a value and as a
-// construction (#10229): `Facade.Mark.Dot` and `Facade.Mark.Tally(n = 4)`.
-test "re-exports: Facade.Union.Case names a union case, nullary and with fields" {
-  val packages: List[ImportedPackage] = newList()
-  packages.add(reachPackage("package PkgHost\npub union Mark {\n  case Dot\n  case Tally(n: Int)\n}\n"))
-  packages.add(reachPackage("package PkgFacade\npub use PkgHost\npub func facade(): Int { 1 }\n"))
-  val src = "package App\nimport PkgFacade\nfunc f(): Int {\n  val a = PkgFacade.Mark.Dot\n  val b = PkgFacade.Mark.Tally(n = 4)\n  0\n}\n"
-  val cr = checkWithImportedPackages(parse(src).file, packages)
-  assertEqualInt(diagCount(cr), 0, "the qualified cases type: " + diagCodesOf(cr))
-}
-
 test "re-exports: a chain of re-exports reaches; an import on the chain does not" {
   val packages: List[ImportedPackage] = newList()
   packages.add(reachPackage("package PkgHost\npub func hostMake(): Int { 3 }\n"))
