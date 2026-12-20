@@ -244,3 +244,22 @@ test "a protected invariant compares a Float field with a Float literal" {
   g.lower(0.05f32)
   assertTrue(g.read() < 0.1f32, "and after an entry")
 }
+
+func divideBy(f: in Float): Float = 1.0 / f
+
+func scaledBy(f: in Float): Float = 2.0 * f
+
+func offsetBy(f: in Float): Float = 0.5 - f
+
+// A Double literal beside a Float operand is a Float literal, so the operation is a Float one and its result
+// stores into a Float on every backend (#10220: the JVM widened the operand and stored a double with fstore).
+test "an unsuffixed literal on the left of a Float operation is a Float" {
+  val zero: Float = 0.0
+  val inf: Float = 1.0 / zero
+  val nan: Float = zero / zero
+  assertTrue(inf > 3.0e38f32, "1.0 / 0.0 is positive infinity")
+  assertTrue(nan != nan, "0.0 / 0.0 is NaN")
+  assertEqual(toString(divideBy(4.0f32)), "0.25", "a literal numerator")
+  assertEqual(toString(scaledBy(0.75f32)), "1.5", "a literal factor")
+  assertEqual(toString(offsetBy(0.25f32)), "0.25", "a literal minuend")
+}

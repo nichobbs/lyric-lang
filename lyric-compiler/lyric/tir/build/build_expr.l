@@ -1489,6 +1489,18 @@ func unifyPrimOperands(env: in BuildEnv, lt: in TExpr, rt: in TExpr): List[TExpr
     res.add(rt)
     return res
   }
+  // A `Double` literal beside a non-literal operand takes that operand's type (`1.0 / f` with `f: Float` is a `Float`
+  // division): converting the operand to the literal's type would widen it and leave a `Double` result.
+  if isDoubleLiteral(lt) and not isDoubleLiteral(rt) {
+    match convertValue(env, lt, rt.ty) {
+      case Some(l2) -> {
+        res.add(l2)
+        res.add(rt)
+        return res
+      }
+      case None -> ()
+    }
+  }
   match convertValue(env, rt, lt.ty) {
     case Some(r2) -> {
       res.add(lt)
@@ -3838,6 +3850,18 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             // it is passed or assigned.
             if isRefinedTy(ty) and not isRefinedTy(d.ty) and tyEq(underlyingOfRefined(ty), d.ty) {
               return Some(value = mkExpr(e, d.ty, XLocal(local = d.id)))
+            }
+            // A local bound to a host result the checker leaves unchecked has the host's own result type; read where a
+            // host supertype is wanted (`val b = CronScheduleBuilder.CronSchedule(x)`, then `b` returned as an
+            // `IScheduleBuilder`), the read is the host upcast, as the call's own would be.
+            if not tyEq(d.ty, ty) {
+              match hostUpcastKind(env, d.ty, ty) {
+                case Some(k) -> {
+                  val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
+                  return Some(value = mkExpr(e, ty, XConvert(kind = k, inner = inner)))
+                }
+                case None -> ()
+              }
             }
             return Some(value = mkExpr(e, ty, XLocal(local = d.id)))
           }

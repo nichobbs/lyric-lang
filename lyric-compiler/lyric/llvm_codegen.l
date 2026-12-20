@@ -8086,7 +8086,7 @@ func tirUnitMaps(
           var sigKey = ""
           match LlvmTir.tirImplMember(key) {
             case Some(im) -> {
-              sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              sigKey = implSigKey(sigs, im, ar)
               // A protected type's members, an `impl` method's included, are registered under the bare name (D1013).
               if not sigs.containsKey(sigKey) and ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) {
                 sigKey = im.pkg + "." + im.owner + "." + im.name + "/" + ar.toString()
@@ -8129,11 +8129,11 @@ func tirUnitMaps(
           match LlvmTir.tirImplMember(key) {
             case Some(im) -> {
               val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
-              sigKey = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + ar.toString()
+              sigKey = implSigKey(sigs, im, ar)
               // An `impl` method written without a receiver parameter has it implicit: the key lists the declared
               // parameters, the function the AST path names takes the receiver as well.
               if not sigs.containsKey(sigKey) {
-                val withSelf = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + (ar + 1).toString()
+                val withSelf = implSigKey(sigs, im, ar + 1)
                 if sigs.containsKey(withSelf) {
                   sigKey = withSelf
                 }
@@ -9618,6 +9618,25 @@ func implMemberNameMatches(astName: in String, owner: in String, iface: in Strin
   val dot = Str.lastIndexOfRaw(iface, ".")
   val bare = if dot >= 0 { Str.substring(iface, dot + 1) } else { iface }
   astName == owner + "." + bare + "." + name
+}
+
+/// The signature-table key of an `impl` method, `Pkg.Target.Iface.name/arity`.  The interface is spelled as the impl wrote
+/// it, so a key that names it qualified (`Mq.QueueConsumer`, #10222) finds the entry the AST path registered under the
+/// bare name too.
+func implSigKey(sigs: in Map[String, NFuncSig], im: in LlvmTir.TirImplMember, arity: in Int): String {
+  val full = im.pkg + "." + im.owner + "." + im.iface + "." + im.name + "/" + arity.toString()
+  if sigs.containsKey(full) {
+    return full
+  }
+  val dot = Str.lastIndexOfRaw(im.iface, ".")
+  if dot < 0 {
+    return full
+  }
+  val bare = im.pkg + "." + im.owner + "." + Str.substring(im.iface, dot + 1) + "." + im.name + "/" + arity.toString()
+  if sigs.containsKey(bare) {
+    return bare
+  }
+  full
 }
 
 /// Whether some member of the type that the member instance `fsym` belongs to has a `when:` barrier: every member of
