@@ -86,6 +86,7 @@ func main(): Int {
   println(toString(L.MAX))
   println(name(L.Dot))
   println(name(L.Mark.Tally(n = 4)))
+  println(name(L.Mark.Dash))
   println(toString(L.ident(3)))
   val t = L.Thing(n = 2)
   println(t.describe())
@@ -100,7 +101,7 @@ fi
 fail=0
 for target in "${targets[@]}"; do
   got="$("$lyric_bin" run --manifest "$work/lyric.toml" --target "$target" 2>&1 | grep -E '^(dot|dash|tally|7|3|thing2)$' || true)"
-  want=$'dot\ndash\n7\ndot\ntally\n3\nthing2'
+  want=$'dot\ndash\n7\ndot\ntally\ndash\n3\nthing2'
   if [[ "$got" != "$want" ]]; then
     echo "::error::facade pattern on --target $target printed:" >&2
     printf '%s\n' "$got" >&2

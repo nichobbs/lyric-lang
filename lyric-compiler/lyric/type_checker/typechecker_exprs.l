@@ -9363,7 +9363,18 @@ func qualifiedUnionCaseSymbol(sc: in Scope, tbl: in SymbolTable, recv: in Expr, 
   }
   val uid = match usym {
     case Some(u) -> match u.kind { case DKUnion(id, _) -> id; case _ -> return None }
-    case None -> return None
+    case None -> {
+      // The union is declared behind a `pub use` facade (`Facade.Union.Case`, #10229).
+      if segs.count >= 2 {
+        val full: List[String] = newList()
+        for sg in segs {
+          full.add(sg)
+        }
+        full.add(name)
+        return symTableQualifiedCase(tbl, full)
+      }
+      return None
+    }
   }
   for cand in symTableTryFindAllNamed(tbl, name) {
     match cand.kind {
