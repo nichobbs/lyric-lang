@@ -2164,7 +2164,7 @@ pub func symTableQualifiedCase(tbl: in SymbolTable, segs: in List[String]): Opti
       }
     }
   }
-  // `Facade.Union.Case`: the resolver consumes the package and the union, and the case is the union's own (#10225).
+  // `Facade.Union.Case`: the resolver consumes the package and the union, and the case is the union's own (#10229).
   if segs.count >= 3 {
     val unionSegs: List[String] = newList()
     var k = 0
