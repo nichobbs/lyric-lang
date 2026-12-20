@@ -213,6 +213,54 @@ External standards Lyric conforms to, and prior art Lyric draws from. Each entry
 - Hot code reload (out of scope)
 - Dynamic typing
 
+### Rattle (Anthropic, research preview, December 2026)
+Source: `anthropics/rattle` (Apache 2.0; unmaintained, not accepting
+contributions, not security audited). Comparison written from the repository
+README only; the compiler, the AnTT checker and the x86 model were not
+evaluated.
+
+Rattle is a Rust-like, dependently typed language aimed at end-to-end
+verification: `requires`/`ensures` contracts are written in AnTT (a cubical
+dependent type theory and proof assistant), lifted to proof obligations over a
+MIR with formal semantics, and carried through verified backends to the bytes
+of an x86-64 Linux executable. Its trusted base is the AnTT checker, a formal
+x86/Linux model (tested against hardware, not proved) and the frontend's
+lowering of source to MIR (the surface language has no formal semantics yet).
+
+**Where it sits relative to Lyric:**
+
+| Axis | Lyric | Rattle |
+|---|---|---|
+| Proof model | SMT discharge of VCs (`lyric prove`, z3/cvc5); contracts runtime-checked by default | Interactive, mechanised proofs in AnTT |
+| Assurance reach | Source/AST level; MSIL, JVM and LLVM backends trusted | To the executable's bytes; backends verified |
+| Automation | High; failures are SMT counterexamples | Low; proof effort scales with the property |
+| Specification power | Contracts, range subtypes, invariants | Full dependent types (up to functional correctness of large systems) |
+| Domain | Application code with a large stdlib and ecosystem | Systems code (kernels, runtimes, codecs) |
+| Targets | .NET, JVM, native, WASM | x86-64 Linux only |
+| Maturity | Self-hosted toolchain, shipped | Research preview |
+
+**What we draw from:**
+- The explicit statement of environment assumptions (processor, kernel, no
+  debugger) as part of a verification claim; a model for how Lyric's
+  `docs/15` should state what a `@proof_required` result does and does not
+  cover (the backends and the SMT solver are in the trusted base).
+- The framing of contract legibility for readers who do not know the proof
+  language, and of a "pit of success" for adopting formal methods, which
+  Lyric addresses with `requires`/`ensures` syntax and runtime-checked
+  contracts as the default.
+- Its open question on incremental adoption from the JVM and .NET ecosystems,
+  which Lyric already answers with its extern/FFI layers.
+
+**What we don't take:**
+- Interactive dependent-type proof as the primary verification path; Lyric
+  keeps automatic SMT discharge so ordinary application code stays cheap to
+  verify.
+- A verified backend. The nearest feasible step for Lyric would be
+  translation validation or verified lowering for a single backend, which is
+  not planned.
+- Rust-style ownership and a Polonius-style borrow checker; Lyric targets
+  managed runtimes (and ARC on native).
+
 ## Reference documents to consult during Phase 0
 
 When resolving open questions or refining the language reference, the following documents are the authoritative external sources:
