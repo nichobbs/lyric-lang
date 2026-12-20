@@ -3790,6 +3790,16 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
           cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
           methodDefRow = methodDefRow + 1  // opaque .ctor
+          // The methods of every `impl` for the opaque type follow its constructor, as a record's follow its own members (#878, #9038).
+          var oni = 0
+          while oni < implImplTargets.count {
+            if implImplTargets[oni] == className {
+              cctx.methodTokens.add(className + "/" + implImplNames[oni], 0x06000000 + methodDefRow)
+              registerMethodRetTyMsil(cctx, className + "/" + implImplNames[oni], implImplRetTys[oni], implImplRetIsSelf[oni])
+              methodDefRow = methodDefRow + 1
+            }
+            oni = oni + 1
+          }
         }
       }
       case IProtected(decl) -> {
@@ -24364,13 +24374,21 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             }
             fi = fi + 1
           }
+          val oMethods: List[MFunc] = newList()
+          for implEntry in cctx.implEntries {
+            if implEntry.targetTypeName == pkgName + "." + decl.name {
+              for m in implEntry.methods {
+                oMethods.add(m)
+              }
+            }
+          }
           items.add(
             MPOpaque(
               opaqueData = MOpaque(
                 className = pkgName + "." + decl.name,
                 namespace = pkgName,
                 fields = oFields,
-                methods = newList()
+                methods = oMethods
               )
             )
           )
