@@ -4466,6 +4466,9 @@ pub record LOpaqueField {
 pub record LOpaqueType {
   className: String
   fields: List[LOpaqueField]
+  // The interfaces an `impl` for the opaque type implements and the impl's methods (#9038).
+  implementsIfaces: List[String] = newList()
+  methods: List[LFunc] = newList()
   // Package-private constructor: aload_0 → Object.<init>() → for each field: aload_0, load param, putfield → return.
 }
 
@@ -4646,13 +4649,21 @@ pub func lowerOpaqueType(o: in LOpaqueType, pool: in Pool): ClassFile {
     allMethods.add(methods[j])
     j = j + 1
   }
+  for fn in o.methods.toArray() {
+    val isStatic = (fn.flags / 8) % 2 == 1
+    if isStatic {
+      allMethods.add(lowerFunc(fn, pool))
+    } else {
+      allMethods.add(lowerFuncForClass(fn, o.className, pool))
+    }
+  }
   ClassFile(
     minorVersion = 0,
     majorVersion = 65,
     flags = ACC_PUBLIC + ACC_SUPER + ACC_FINAL,
     thisClass = o.className,
     superClass = "java/lang/Object",
-    interfaces = newList(),
+    interfaces = o.implementsIfaces,
     fields = fields,
     methods = allMethods,
     attrs = newList()
