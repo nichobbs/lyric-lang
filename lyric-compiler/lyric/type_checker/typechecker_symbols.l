@@ -2164,6 +2164,37 @@ pub func symTableQualifiedCase(tbl: in SymbolTable, segs: in List[String]): Opti
       }
     }
   }
+  // `Facade.Union.Case`: the resolver consumes the package and the union, and the case is the union's own (#10229).
+  if segs.count >= 3 {
+    val unionSegs: List[String] = newList()
+    var k = 0
+    while k < segs.count - 1 {
+      unionSegs.add(segs[k])
+      k = k + 1
+    }
+    for fid in order {
+      val pr = resolvePath(ctx.tbl, scopeOfFile(ctx, fid), unionSegs, UseValue)
+      if pr.consumed == unionSegs.count {
+        match pr.res {
+          case RSymbol(id) -> match symbolOfDefIdNamed(tbl, id, unionSegs[unionSegs.count - 1]) {
+            case Some(usym) -> match usym.kind {
+              case DKUnion(uid, _) -> {
+                for cand in symTableTryFindAllNamed(tbl, name) {
+                  match cand.kind {
+                    case DKUnionCase(parentId, _) -> if parentId.id == uid.id { return Some(value = cand) }
+                    case _ -> ()
+                  }
+                }
+              }
+              case _ -> ()
+            }
+            case None -> ()
+          }
+          case _ -> ()
+        }
+      }
+    }
+  }
   None
 }
 

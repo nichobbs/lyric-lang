@@ -51,6 +51,7 @@ pub val MAX: Int = 7
 pub union Mark {
   case Dot
   case Dash
+  case Tally(n: Int)
 }
 
 pub record Thing { pub n: Int }
@@ -75,6 +76,7 @@ func name(m: in L.Mark): String {
   match m {
     case L.Dot -> "dot"
     case L.Dash -> "dash"
+    case _ -> "tally"
   }
 }
 
@@ -83,6 +85,7 @@ func main(): Int {
   println(name(Dash))
   println(toString(L.MAX))
   println(name(L.Dot))
+  println(name(L.Mark.Tally(n = 4)))
   println(toString(L.ident(3)))
   val t = L.Thing(n = 2)
   println(t.describe())
@@ -96,8 +99,8 @@ if [[ ${#targets[@]} -eq 0 ]]; then
 fi
 fail=0
 for target in "${targets[@]}"; do
-  got="$("$lyric_bin" run --manifest "$work/lyric.toml" --target "$target" 2>&1 | grep -E '^(dot|dash|7|3|thing2)$' || true)"
-  want=$'dot\ndash\n7\ndot\n3\nthing2'
+  got="$("$lyric_bin" run --manifest "$work/lyric.toml" --target "$target" 2>&1 | grep -E '^(dot|dash|tally|7|3|thing2)$' || true)"
+  want=$'dot\ndash\n7\ndot\ntally\n3\nthing2'
   if [[ "$got" != "$want" ]]; then
     echo "::error::facade pattern on --target $target printed:" >&2
     printf '%s\n' "$got" >&2
