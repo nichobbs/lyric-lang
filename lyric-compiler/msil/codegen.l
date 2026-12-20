@@ -20988,7 +20988,7 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
 }
 
 /// A name or call the AST lowering cannot resolve, recorded as a diagnostic that fails the build.  The AST lowering only runs for what the typed IR does
-/// not hold (extern stubs, module value initialisers, wire binding initialisers), whose calls of generics have no AST copy (D1519).  The value returned
+/// not hold (extern stubs, module value initialisers, wire binding initialisers), whose calls of generics have no AST copy (D1517).  The value returned
 /// (`MObject`) is never emitted: the build fails with the diagnostic.
 func astLoweringErrorMsil(cctx: in CodegenCtx, span: in Span, code: in String, message: in String): MsilType {
   cctx.diagnostics.add(errorDiagnostic(code, message, span))
@@ -35796,7 +35796,7 @@ func synthesizeAsyncSmPhaseBMsil(
   }
   val paramNames: List[String] = match inst { case Some(sh) -> sh.paramNames; case None -> paramNamesMsil(decl.params) }
 
-  // A function whose body the typed IR holds has no AST body lowered, and none is scanned for its awaiters (D1519): they are the TIR lowering's.
+  // A function whose body the typed IR holds has no AST body lowered, and none is scanned for its awaiters (D1517): they are the TIR lowering's.
   val astBodyDead = inst.isNone() and tirOwnsFunctionMsil(cctx, decl, pkgName)
   // Pre-scan: collect awaiter types in body-evaluation order (an instance has no AST body: its awaiters are the TIR lowering's)
   val awaiterTypes: List[MsilType] = match inst {
@@ -36624,7 +36624,7 @@ func synthesizeGeneratorMsil(
   val genSimple = match inst { case Some(sh) -> sh.smSimple; case None -> "<" + decl.name + ">__Gen_" + toString(tick) }
   val genFqn = pkgName + "." + genSimple
 
-  // A generator whose body the typed IR holds has no AST body lowered, scanned for its yields or prepared for closures (D1519).
+  // A generator whose body the typed IR holds has no AST body lowered, scanned for its yields or prepared for closures (D1517).
   val genAstDead = not isInst and tirOwnsFunctionMsil(cctx, decl, pkgName)
   val yieldCount = if isInst or genAstDead { 0 } else { countYieldsInFuncBody(decl) }
   // The parameters: the instance's own types and names, or the declaration's.
@@ -41940,9 +41940,9 @@ func tirOwnsMethodMsil(
   }
 }
 
-/// Whether the typed IR holds the body of the function `decl`, so that no AST body is lowered for it (D1515, D1519): a function with a body that is
+/// Whether the typed IR holds the body of the function `decl`, so that no AST body is lowered for it (D1515, D1517): a function with a body that is
 /// not a lifted lambda, not an `@externTarget` stub, not a P/Invoke or callback trampoline and not an overload the typed IR cannot tell apart.  An
-/// `async` function or generator is owned too: its state machine is synthesised from the typed body and the declaration's header (D1519).
+/// `async` function or generator is owned too: its state machine is synthesised from the typed body and the declaration's header (D1517).
 func tirOwnsFunctionMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Bool {
   if String.startsWith(decl.name, "__lambda_") or hasExternTargetMsil(decl.annotations) {
     return false
