@@ -2488,8 +2488,6 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
   }
 }
 
-
-
 // Record a user type alias so `typeExprToMsilCtx` can follow `alias Name = RHS`
 // to its target type.  Both the simple name and the pkg-qualified form are
 // keyed (first-wins, like the other simple-name indices), so a cross-package
@@ -2536,7 +2534,6 @@ pub func registerTypeAliasMsil(cctx: in CodegenCtx, pkgName: in String, decl: in
     cctx.aliasTargets.add(qn, decl.rhs)
   }
 }
-
 
 // An in-body method's `decl.params[0]` is the injected `self: in Type`
 // (`injectSelfIfNeeded`, parser_items.l) — the receiver, mapping to the
@@ -2920,7 +2917,6 @@ pub func preRegisterPackageTypeNames(cctx: in CodegenCtx, file0: in SourceFile, 
   }
 }
 
-
 func preRegisterGenericTypeName(cctx: in CodegenCtx, name: in String, pkgName: in String, arity: in Int): Unit {
   val fqn = pkgName + "." + name
   registerTypeFqnCandidate(cctx, name, fqn)
@@ -2928,8 +2924,6 @@ func preRegisterGenericTypeName(cctx: in CodegenCtx, name: in String, pkgName: i
     cctx.genericTypeArity.add(fqn, arity)
   }
 }
-
-
 
 // The built-in `Task[T]` spawn handle (docs/68) lowers to the BCL task
 // type: `Task[Unit]` to the non-generic `Task`, `Task[X]` to `Task<X>`.  A
@@ -5183,7 +5177,6 @@ pub record ScopeUndoMsil {
   priorEnumTy: Option[String]
 }
 
-
 // Record `name`'s current slot/type binding on the scope undo log BEFORE
 // `allocSlotMsil` rebinds it, so `exitBlockScopeMsil` can restore the enclosing
 // binding (or drop the name if it was newly introduced in the block).
@@ -6793,9 +6786,6 @@ func collElemConcrete(t: in MsilType): Bool {
   }
 }
 
-
-
-
 // The head FQN of a generic instantiation, arity suffix stripped.
 func msilHeadFqnMsil(t: in MsilType): String {
   match t {
@@ -7145,8 +7135,6 @@ func siteCalleeCandidatesInMsil(
   }
   cands
 }
-
-
 
 // The dotted qualifier of a qualified path (every segment but the last), or
 // "" for a bare name.
@@ -26548,7 +26536,10 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
 /// producer computes at run time (D1534); the literal forms are inlined.
 func isRestoredRuntimeValMsil(init: in Expr): Bool {
   match init.kind {
-    case ECall(_, _) -> true
+    case ECall(fn, _) -> match fn.kind {
+      case EPath(path) -> path.segments.count == 1 and path.segments[0] == "panic"
+      case _ -> false
+    }
     case _ -> false
   }
 }
@@ -27749,4 +27740,3 @@ func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow:
     }
   }
 }
-

@@ -1985,12 +1985,6 @@ func bindingName(p: in Pattern): String {
   }
 }
 
-// Repr for an inlinable module-level `pub val` — a plain binding with an
-// explicit type and an integer-literal initializer (`pub val NAME: TYPE =
-// N`).  Returns None for destructuring patterns, missing type
-// annotations, or non-literal inits: those are not compile-time inlinable
-// (cross-package field access for runtime `val`s is separate work), so
-// they stay out of the inlinable-constant contract surface.
 // The contract form of a `pub val` that is not an inlinable literal: `pub val NAME: T = panic("restored")`.  The consumer checks
 // the name and type; the initialiser is a placeholder (`panic` is `Never`, so it fits every type) and the value is read from the
 // producer's static field.  A `val` with no declared type or with annotations (`@asyncLocal`) is not exported.
@@ -2010,6 +2004,12 @@ func reprForRuntimeVal(decl: in ValDecl, annotations: in List[Annotation]): Opti
   }
 }
 
+// Repr for an inlinable module-level `pub val` — a plain binding with an
+// explicit type and an integer-literal initializer (`pub val NAME: TYPE =
+// N`).  Returns None for destructuring patterns, missing type
+// annotations, or non-literal inits: those are not compile-time inlinable
+// (cross-package field access for runtime `val`s is separate work), so
+// they stay out of the inlinable-constant contract surface.
 func reprForInlinableVal(decl: in ValDecl): Option[String] {
   if not isIntLiteralExpr(decl.init) {
     return None
