@@ -48,6 +48,10 @@ pub record ProofSummary {
   /// they are kept apart from `results`; a failed one is reported as V0035,
   /// an undecided one as V0036.
   pub vacuityChecks: List[ProofResult]
+  /// What the proof takes as given, found by the mode checker: the `@axiom` functions a `@proof_required`
+  /// function calls, and the `assume` statements inside them (docs/15 §18.3).  Empty where no proof ran.
+  pub axiomCalls: List[AxiomCall] = newList()
+  pub assumes: List[AssumeUse] = newList()
 }
 
 pub func summaryDischargedCount(s: in ProofSummary): Int {
@@ -1635,7 +1639,14 @@ pub func proveSourceForBuild(
   appendDiags(finalDiags, allParseDiags)
   appendDiags(finalDiags, vcDiags)
   appendDiags(finalDiags, resultDiags)
-  ProofSummary(level = level, diagnostics = finalDiags, results = results, vacuityChecks = vacuity)
+  ProofSummary(
+    level = level,
+    diagnostics = finalDiags,
+    results = results,
+    vacuityChecks = vacuity,
+    axiomCalls = modeResult.axiomCalls,
+    assumes = modeResult.assumes
+  )
 }
 
 // Reconcile the integer/bitvector sorts of every hypothesis and the

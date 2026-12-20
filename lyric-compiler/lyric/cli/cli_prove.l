@@ -361,13 +361,16 @@ func cmdProve(argv: in slice[String]): Int {
   // is proved unless it passes (#8227).
   val typeCheck = typeCheckForProveFile(sourcePath, source, buildSettings, manifestArg)
   if jsonOutput and not typeCheck.ok {
+    val noAxiomCalls: List[MC.AxiomCall] = newList()
+    val noAssumes: List[MC.AssumeUse] = newList()
     Console.print(
       proveJson(
         sourcePath,
         MC.vlDisplay(Verifier.sourceVerificationLevel(source)),
         "",
         typeCheck.diagnostics,
-        ProveCounts(total = 0, discharged = 0, unknown = 0, counterexamples = 0)
+        ProveCounts(total = 0, discharged = 0, unknown = 0, counterexamples = 0),
+        assumptionsJson(noAxiomCalls, noAssumes, allowUnverified)
       )
     )
     return 1
@@ -518,7 +521,16 @@ func cmdProve(argv: in slice[String]): Int {
     for d in summary.diagnostics {
       allDiags.add(DiagUtil.LocatedDiagnostic(path = sourcePath, diagnostic = d))
     }
-    Console.print(proveJson(sourcePath, MC.vlDisplay(summary.level), goalsBuf, allDiags, summaryCounts(summary)))
+    Console.print(
+      proveJson(
+        sourcePath,
+        MC.vlDisplay(summary.level),
+        goalsBuf,
+        allDiags,
+        summaryCounts(summary),
+        assumptionsJson(summary.axiomCalls, summary.assumes, allowUnverified)
+      )
+    )
     if Verifier.summaryHasErrorDiag(summary) or Verifier.summaryHasCounterexample(summary) {
       return 1
     }
@@ -539,6 +551,13 @@ func cmdProve(argv: in slice[String]): Int {
 
   if MC.vlIsProofRequired(summary.level) {
     Console.println(toString(discharged) + "/" + toString(total) + " obligations discharged (" + levelStr + ")")
+    if summary.axiomCalls.count > 0 or summary.assumes.count > 0 {
+      Console.println(
+        "taken as given without proof: " + toString(summary.axiomCalls.count) + " @axiom call(s), " +
+          toString(summary.assumes.count) +
+          " assume statement(s) (see --json: assumptions)"
+      )
+    }
   } else {
     Console.println("no proof obligations: package is " + levelStr)
   }
@@ -580,12 +599,53 @@ func summaryCounts(summary: in Verifier.ProofSummary): ProveCounts {
   )
 }
 
+// The `assumptions` object of the `--json` document (docs/15 Appendix A.7): what the proof takes as given.
+func assumptionsJson(
+  axiomCalls: in List[MC.AxiomCall], assumes: in List[MC.AssumeUse], allowUnverified: in Bool
+): String {
+  var buf = "  \"assumptions\": {\n"
+  buf = buf + "    \"axiomCalls\": [\n"
+  var ai = 0
+  while ai < axiomCalls.count {
+    val a = axiomCalls[ai]
+    val comma = if ai + 1 < axiomCalls.count { "," } else { "" }
+    buf = buf + "      {\"caller\": " + jsonStr(a.caller) + ", \"callee\": " + jsonStr(a.callee) + ", \"line\": " +
+      toString(a.span.startPos.line) +
+      ", \"col\": " +
+      toString(a.span.startPos.column) +
+      "}" +
+      comma +
+      "\n"
+    ai = ai + 1
+  }
+  buf = buf + "    ],\n"
+  buf = buf + "    \"assumes\": [\n"
+  var si = 0
+  while si < assumes.count {
+    val u = assumes[si]
+    val comma = if si + 1 < assumes.count { "," } else { "" }
+    buf = buf + "      {\"function\": " + jsonStr(u.function) + ", \"line\": " + toString(u.span.startPos.line) +
+      ", \"col\": " +
+      toString(u.span.startPos.column) +
+      "}" +
+      comma +
+      "\n"
+    si = si + 1
+  }
+  buf = buf + "    ],\n"
+  val allowText = if allowUnverified { "true" } else { "false" }
+  buf = buf + "    \"allowUnverified\": " + allowText + "\n"
+  buf = buf + "  }\n"
+  buf
+}
+
 func proveJson(
   file: in String,
   level: in String,
   goalsBuf: in String,
   diags: in List[DiagUtil.LocatedDiagnostic],
   counts: in ProveCounts,
+  assumptions: in String,
 ): String {
   var jsonBuf = "{\n"
   jsonBuf = jsonBuf + "  \"file\": " + jsonStr(file) + ",\n"
@@ -619,7 +679,8 @@ func proveJson(
   jsonBuf = jsonBuf + "    \"discharged\": " + toString(counts.discharged) + ",\n"
   jsonBuf = jsonBuf + "    \"unknown\": " + toString(counts.unknown) + ",\n"
   jsonBuf = jsonBuf + "    \"counterexamples\": " + toString(counts.counterexamples) + "\n"
-  jsonBuf = jsonBuf + "  }\n"
+  jsonBuf = jsonBuf + "  },\n"
+  jsonBuf = jsonBuf + assumptions
   jsonBuf = jsonBuf + "}\n"
   jsonBuf
 }
