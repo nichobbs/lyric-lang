@@ -1,0 +1,3 @@
+# `==` through a type parameter at a generic record with a `Double`, `List` or slice argument (#9500, D1535)
+
+`same[T](a, b) = a == b` at `Box[Double]`, `Pair[Int, Double]` and `Box[List[Int]]` was refused on MSIL (I0004) and, for the `List`, on native (N0007), and a `NaN` leaf would have used the IEEE rule. `Tir.Mono` now calls the generic equality template instantiated at the application under MSIL's policy, expands a `Float`/`Double` leaf of an equality-function instance with the `NaN` rule of D172, and treats a `List` or slice leaf as plain (D1535). `recordeqargs.l` runs the same program on dotnet, the JVM and native. A tuple, union, distinct or array argument keeps the `IoEq`: #10245.
