@@ -474,12 +474,6 @@ func valInitFuncsOf(
   pkg.copy(funcs = fns)
 }
 
-/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19, D1382): every package, as every function is lowered from
-/// the typed IR (D1510), whose members the typed IR lowers all.
-func skipAstMonoMsil(label: in String): Bool {
-  pipeSkipsAstMono(label, true)
-}
-
 /// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
 /// finds a declaration by); instances are not listed.  Two functions of one name and arity cannot share a package (T0001 reports
 /// the second as a duplicate; overloads differ in arity), so a key names one function.
@@ -634,6 +628,38 @@ func declaresGenericFunction(f: in SourceFile): Bool {
   false
 }
 
+/// The coded abort for a body the typed-IR builder rejected (D616: a program the host metadata shows can never build, `T0119`, an unknown extern
+/// static member), `error[CODE] line:col: text`, the form the AST lowering raised it in.  The builder records `CODE: text at line:col`.
+func rejectionDiagnosticMsil(msg: in String): String {
+  val colon = msg.indexOf(":")
+  if colon <= 0 {
+    return "error: " + msg
+  }
+  val code = msg.substring(0, colon)
+  val rest = msg.substring(colon + 2, msg.length - colon - 2)
+  var at = rest.length - 4
+  while at >= 0 and rest.substring(at, 4) != " at " {
+    at = at - 1
+  }
+  if at < 0 {
+    return "error[" + code + "]: " + rest
+  }
+  "error[" + code + "] " + rest.substring(at + 4, rest.length - at - 4) + ": " + rest.substring(0, at)
+}
+
+/// An unknown extern static member (`T0119`) is the build's coded abort, as it was when the AST lowering found it, and not an `I0004` for
+/// the function the typed IR therefore has no body of.  Panics with the first such body (the bridge's library contract: `Lyric.Emitter`
+/// contains it as a diagnostic).
+func abortOnRejectedBuildsMsil(builds: in List[TirBuild.PackageBuild]): Unit {
+  for pb in builds {
+    for f in pb.failed {
+      if f.rejected and f.messages.count > 0 and f.messages[0].startsWith("T0119:") {
+        panic(rejectionDiagnosticMsil(f.messages[0]))
+      }
+    }
+  }
+}
+
 /// Each function the TIR lowering refused is the error `I0004` naming the function and the construct, and fails the build (D1207, D1510).
 func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: in TirLower.TirCensus): Unit {
   val p = Position(offset = 0, line = 0, column = 0)
@@ -731,21 +757,6 @@ func seedResultTypeRefs(cctx: in CodegenCtx): Unit {
   }
 }
 
-// Make `classes` (one package's `MiddleEndOptions.memberRecvClassesOut`) the
-// receiver classes the next `codegenMPackage` call narrows erased receivers
-// with; keyed by source spans like the arities below (#8358).
-func useMemberRecvClassesMsil(cctx: in CodegenCtx, classes: in Map[String, String]): Unit {
-  for k in mapKeys(cctx.memberRecvClasses) {
-    cctx.memberRecvClasses.remove(k)
-  }
-  for k in mapKeys(classes) {
-    match mapGet(classes, k) {
-      case Some(c) -> cctx.memberRecvClasses.add(k, c)
-      case None -> ()
-    }
-  }
-}
-
 // Make `sites` (one package's `MiddleEndOptions.calleeSitesOut`) the resolved
 // callees the next `codegenMPackage` call binds calls by.  Source spans only
 // mean something within the package they were recorded for (D336).
@@ -756,22 +767,6 @@ func useCalleeSitesMsil(cctx: in CodegenCtx, sites: in Map[String, String]): Uni
   for k in mapKeys(sites) {
     match mapGet(sites, k) {
       case Some(dp) -> cctx.calleeSites.add(k, dp)
-      case None -> ()
-    }
-  }
-}
-
-// Make `arities` (one package's `MiddleEndOptions.methodCallAritiesOut`) the
-// method-call arities the next `codegenMPackage` call dispatches by.  They
-// are keyed by source spans, which only mean something within the package
-// they were recorded for, so each package's codegen sees its own (#7828).
-func useMethodCallAritiesMsil(cctx: in CodegenCtx, arities: in Map[String, Int]): Unit {
-  for k in mapKeys(cctx.methodCallArities) {
-    cctx.methodCallArities.remove(k)
-  }
-  for k in mapKeys(arities) {
-    match mapGet(arities, k) {
-      case Some(n) -> cctx.methodCallArities.add(k, n)
       case None -> ()
     }
   }
@@ -810,33 +805,6 @@ func abortOnCodegenDiagnosticsMsilInFiles(
   pipeGateTo(sink, pkgName, files, cctx.diagnostics)
 }
 
-/// Copies the hints of a previous pass into the context and says whether this pass may leave a state machine that needs more fields than
-/// predicted for the next one (D1490).
-func applySmHintsMsil(cctx: in CodegenCtx, hints: in Map[String, Int], rerunOk: in Bool): Unit {
-  for k in mapKeys(hints) {
-    match mapGet(hints, k) {
-      case Some(h) -> cctx.smHints.add(k, h)
-      case None -> ()
-    }
-  }
-  if rerunOk {
-    cctx.smRerunOk.add(true)
-  }
-}
-
-/// The sum of the hints: it grows when a pass found a state machine to need more fields than the prediction it ran with.
-func smHintsSumMsil(hints: in Map[String, Int]): Int {
-  var t = 0
-  for k in mapKeys(hints) {
-    t = t + (match mapGet(hints, k) { case Some(h) -> h; case None -> 0 })
-  }
-  t
-}
-
-/// The most passes of one build: the typed IR's state-machine field count does not depend on the prediction, so the second pass already
-/// has every function's exact count; the third is the one that reports a count that still exceeds it.
-func smMaxPassesMsil(): Int = 3
-
 /// Variant of `compileToMsil` that accepts a `[package].version` string.
 /// Empty string means "no version threaded" — falls back to `0.0.0` for
 /// the Assembly row and the embedded `Lyric.Contract` resource, matching
@@ -852,40 +820,6 @@ pub func compileToMsilWithVersion(
   defines: in List[String],
   path: in String,
   contractsEnabled: in Bool = true,
-): Bool {
-  val hints: Map[String, Int] = newMap()
-  var pass = 1
-  while true {
-    val before = smHintsSumMsil(hints)
-    val ok = compileToMsilWithVersionPass(
-      source,
-      outputPath,
-      stdlibSources,
-      packageVersion,
-      defines,
-      path,
-      contractsEnabled,
-      hints,
-      pass < smMaxPassesMsil()
-    )
-    if not ok or smHintsSumMsil(hints) == before or pass >= smMaxPassesMsil() {
-      return ok
-    }
-    pass = pass + 1
-  }
-  false
-}
-
-func compileToMsilWithVersionPass(
-  source: in String,
-  outputPath: in String,
-  stdlibSources: in List[String],
-  packageVersion: in String,
-  defines: in List[String],
-  path: in String,
-  contractsEnabled: in Bool,
-  smHints: in Map[String, Int],
-  rerunOk: in Bool,
 ): Bool {
   // Parse + `@cfg` erasure with an empty active set (plus the
   // `target.dotnet` pseudo-feature, D-N-013) — the same semantics a
@@ -948,42 +882,10 @@ func compileToMsilWithVersionPass(
   // the checker sees the file.
   val file0 = resolveTypeAliasesMsil(file0pre)
 
-  // Middle end through mono (`Lyric.Pipeline` owns the order).  Type
-  // errors in a single-file build are fatal, matching the project path.
-  // Mono is fed the stdlib's pure-Lyric generic `pub func`s so calls like
-  // `mapGet(m, "k")` specialise into this bundle instead of erasing their
-  // generic return to `object` (#1727), the non-generic stdlib pub funcs
-  // for inference only (#5196), and the stdlib interface / record decls
-  // for method-call and field-projection return inference (#3813).
-  val stdlibGenFuncs = collectStdlibGenericFuncs(stdlibPkgs)
-  val stdlibNonGenFuncs = collectStdlibNonGenericFuncs(stdlibPkgs)
-  val allMonoFuncs: List[FunctionDecl] = newList()
-  var smgi = 0
-  while smgi < stdlibGenFuncs.count {
-    allMonoFuncs.add(stdlibGenFuncs[smgi])
-    smgi = smgi + 1
-  }
-  var smni = 0
-  while smni < stdlibNonGenFuncs.count {
-    allMonoFuncs.add(stdlibNonGenFuncs[smni])
-    smni = smni + 1
-  }
-  // Inference-only union-case ctor decls, appended LAST so real functions win
-  // the monomorphizer's first-wins name merge (#5604).
-  val stdlibUnionCtors = collectStdlibUnionCtorDecls(stdlibPkgs)
-  var smui = 0
-  while smui < stdlibUnionCtors.count {
-    allMonoFuncs.add(stdlibUnionCtors[smui])
-    smui = smui + 1
-  }
-  // Inference-only `mapGet` intrinsic stub, appended LAST for the same
-  // first-wins reason (#6377 fix; see `pipeAddInferenceOnlyIntrinsicFuncs`).
-  val stdlibInferenceOnlyFuncs = collectStdlibInferenceOnlyGenericFuncs(stdlibPkgs)
-  var smif = 0
-  while smif < stdlibInferenceOnlyFuncs.count {
-    allMonoFuncs.add(stdlibInferenceOnlyFuncs[smif])
-    smif = smif + 1
-  }
+  // Middle end (`Lyric.Pipeline` owns the order).  Type errors in a single-file build are fatal, matching the project path.  The AST
+  // monomorphiser does not run on this target (the typed IR monomorphises), so it is given no generic functions; the checker is given the
+  // stdlib interface and record declarations for method-call and field-projection return inference (#3813).
+  val noMonoFuncs: List[FunctionDecl] = newList()
   val stdlibIfaces = collectStdlibInterfaceDecls(stdlibPkgs)
   val stdlibRecs = collectStdlibRecordDecls(stdlibPkgs)
   val noDeriveImports: List[Item] = newList()
@@ -991,8 +893,6 @@ func compileToMsilWithVersionPass(
   // #7198: MSIL's async lowering genuinely suspends (Phase B state
   // machine), so F0045's protected-region hazard applies on this target.
   val singleFileOptsCheckedOut: List[SourceFile] = newList()
-  val singleFileOptsRecvOut: Map[String, String] = newMap()
-  val singleFileCallArities: Map[String, Int] = newMap()
   val singleFileCalleeSites: Map[String, String] = newMap()
   val singleFileRangeSubjects: Map[String, String] = newMap()
   val singleFileTypeArgCallees: Map[String, Bool] = newMap()
@@ -1022,7 +922,7 @@ func compileToMsilWithVersionPass(
   val singleFileTirInterner: List[DefPathInterner] = newList()
   singleFileTirInterner.add(newDefPathInterner())
   val singleFileOpts = MiddleEndOptions(
-    skipAstMono = skipAstMonoMsil(path),
+    skipAstMono = true,
     genericInterfaces = true,
     carriedHiddenEmitted = true,
     carriedFunctionsOnly = true,
@@ -1036,9 +936,9 @@ func compileToMsilWithVersionPass(
     awaitAsyncCalls = true,
     contractsEnabled = contractsEnabled,
     checkedSourceOut = singleFileOptsCheckedOut,
-    memberRecvClassesOut = singleFileOptsRecvOut,
+    memberRecvClassesOut = newMap(),
     foreignRecvClasses = true,
-    methodCallAritiesOut = singleFileCallArities,
+    methodCallAritiesOut = newMap(),
     calleeSitesOut = singleFileCalleeSites,
     rangeSubjectsOut = singleFileRangeSubjects,
     typeArgCalleesOut = singleFileTypeArgCallees,
@@ -1055,7 +955,7 @@ func compileToMsilWithVersionPass(
     tirOut = singleFileTirOut,
     sharedInterner = singleFileTirInterner
   )
-  val file = match pipeCheckAndMono(file0, importedPkgs, noDeriveImports, allMonoFuncs, stdlibIfaces, stdlibRecs, singleFileOpts) {
+  val file = match pipeCheckAndMono(file0, importedPkgs, noDeriveImports, noMonoFuncs, stdlibIfaces, stdlibRecs, singleFileOpts) {
     case Some(f) -> f
     case None -> return false
   }
@@ -1072,7 +972,6 @@ func compileToMsilWithVersionPass(
   val emptyNugetPaths: List[String] = newList()
   val verParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(pkgName, emptyArtifacts, emptyNugetPaths, verParts[0], verParts[1])
-  applySmHintsMsil(cctx, smHints, rerunOk)
   var singleFileCensus = TirLower.newTirCensus()
   var singleFileInstUnit: Option[TirLower.TirUnitInput] = None
   var singleFileInstByHome: Map[String, List[TFnDecl]] = newMap()
@@ -1101,6 +1000,7 @@ func compileToMsilWithVersionPass(
     declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
     val singleRange: Map[String, Map[String, String]] = newMap()
     singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
+    abortOnRejectedBuildsMsil(one)
     val tb = msilBundleTir(
       singleFileTirInterner[0],
       one,
@@ -1179,39 +1079,13 @@ func compileToMsilWithVersionPass(
     case None -> return false
   }
 
-  // #5362: synthesize a forwarding thunk for every bare top-level-function
-  // value reference before lambda-lifting, so it flows through the same
-  // token-counting/lowering machinery as a real lambda literal.
-  val fnRefFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weavedFile))
-
-  // Lambda-lifting: extract ELambda nodes into synthetic __lambda_<i> IFunc items
-  // so that addPackageTokens assigns them stable MethodDef tokens before codegen.
-  // `@library` extern funcs become P/Invoke methods (D158).
-  // A strict program takes its lambda defaults from the typed IR, which builds the lambda at each call that splices one, so the thunk the
-  // AST lowering needs (`__lyric_lamdef_<n>`, #8302) would only be a function with no typed body (D1489).
-  val strictNoAstMono = skipAstMonoMsil(path)
-  val liftedWithErased = pipeCBindingsToFuncs(
-    liftLambdasMsil(
-      if strictNoAstMono { fnRefFile } else { hoistLambdaDefaults(fnRefFile) },
-      tirOwnedItemMsil(cctx, pkgName),
-      tirOwnedMemberMsil(cctx, pkgName)
-    )
-  )
-  // A strict program builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
-  // The members the file drops are dropped before the lambdas are lifted, so the `__lambda_<n>` numbers the lowering counts are the lift's.
-  val liftedFile = if strictNoAstMono {
-    pipeDropRangeHelpers(
-      pipeCBindingsToFuncs(
-        liftLambdasMsil(
-          pipeDropErasedOwnMembers(fnRefFile),
-          tirOwnedItemMsil(cctx, pkgName),
-          tirOwnedMemberMsil(cctx, pkgName)
-        )
-      )
-    )
-  } else {
-    liftedWithErased
-  }
+  // The module-level values whose initialisers are lowered by the typed IR become `__val_init_<name>()` functions (D1346).  A function used as
+  // a value, a lambda and a lambda default are built from the typed IR at the place they are used, so the file has no thunk and no lifted
+  // lambda (D1527).  `@library` extern funcs become P/Invoke methods (D158).
+  val fnRefFile = moduleValInitFuncsMsil(weavedFile)
+  val liftedWithErased = pipeCBindingsToFuncs(fnRefFile)
+  // A package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
+  val liftedFile = pipeDropRangeHelpers(pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefFile)))
 
   // Pre-scan the AST to assign deterministic MethodDef / FieldDef tokens for
   // same-package types and functions.  The async pre-scan inside it types the
@@ -1234,8 +1108,6 @@ func compileToMsilWithVersionPass(
   // `cctx.diagnostics` instead of panicking.  Report and abort here, the
   // same way the type-checker / mode-checker error lists just above in this
   // pipeline gate the build, instead of proceeding to lower invalid IR.
-  useMethodCallAritiesMsil(cctx, singleFileCallArities)
-  useMemberRecvClassesMsil(cctx, singleFileOptsRecvOut)
   // The instances of generic functions `Tir.Mono` made, lowered from TIR alone (D975), before any caller is lowered.
   val singleFileInstItems = match singleFileInstUnit {
     case Some(iu) -> tirInstancesMsil(cctx, iu, singleFileInstByHome, singleFileOwnerInsts)
@@ -1255,9 +1127,6 @@ func compileToMsilWithVersionPass(
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
-  if smHandOffMsil(cctx, smHints) and rerunOk {
-    return true
-  }
 
   // Append any closure-class records synthesized while lowering this
   // package's lambdas (#5177) — a single-file compile has exactly one
@@ -1268,6 +1137,10 @@ func compileToMsilWithVersionPass(
   while clzi < closureItems.count {
     pkg.items.add(closureItems[clzi])
     clzi = clzi + 1
+  }
+  // The state-machine and generator classes of the package's `async` functions follow every row the pre-scan predicted (D1527).
+  for di in drainDeferredClassItemsMsil(cctx) {
+    pkg.items.add(di)
   }
 
   // Determine the entry-point MethodDef token (0 = no entry point / library).
@@ -1566,54 +1439,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   outDiagnostics: in List[Diagnostic],
   sink: in DiagSink = printDiagnostics(),
 ): Bool {
-  val hints: Map[String, Int] = newMap()
-  var pass = 1
-  while true {
-    val before = smHintsSumMsil(hints)
-    val ok = compileProjectToMsilPass(
-      packages,
-      assemblyName,
-      outputPath,
-      stdlibSources,
-      activeFeatures,
-      declaredFeatures,
-      restoredArtifacts,
-      nugetAssemblyPaths,
-      packageVersion,
-      depTemplatePkgs,
-      defines,
-      contractsEnabled,
-      outDiagnostics,
-      sink,
-      hints,
-      pass < smMaxPassesMsil()
-    )
-    if not ok or smHintsSumMsil(hints) == before or pass >= smMaxPassesMsil() {
-      return ok
-    }
-    pass = pass + 1
-  }
-  false
-}
-
-func compileProjectToMsilPass(
-  packages: in List[ProjectPackagePayload],
-  assemblyName: in String,
-  outputPath: in String,
-  stdlibSources: in List[String],
-  activeFeatures: in List[String],
-  declaredFeatures: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
-  nugetAssemblyPaths: in List[String],
-  packageVersion: in String,
-  depTemplatePkgs: in List[ProjectPackagePayload],
-  defines: in List[String],
-  contractsEnabled: in Bool,
-  outDiagnostics: in List[Diagnostic],
-  sink: in DiagSink,
-  smHints: in Map[String, Int],
-  rerunOk: in Bool,
-): Bool {
   if packages.count == 0 {
     return false
   }
@@ -1647,96 +1472,11 @@ func compileProjectToMsilPass(
   val inBundleImports = fe.inBundleImports
   val baseNames = fe.baseNames
 
-  // Phase 2: typecheck + mode-check + elaborate + derive + mono per
-  // package, using a per-package grouped imports view filtered by the
+  // Phase 2: typecheck + mode-check + elaborate + derive per package, using a per-package grouped imports view filtered by the
   // package's declared imports.
-  // Stdlib pure-Lyric generic `pub func`s, fed to each package's monomorphizer
-  // so cross-assembly generic calls (`mapGet`, `unwrapOr`, …) specialise into
-  // the consumer bundle instead of erasing their return to `object` (#1727).
-  val stdlibGenFuncs = collectStdlibGenericFuncs(stdlibPkgs)
-  // In-bundle user package generic pub funcs: same treatment so a test package
-  // calling `Validation.toResult(42, [])` specialises `toResult__Int` into its
-  // own class rather than hitting the unresolved-call fallback (#2932).
-  val inBundleGenFuncs = collectInBundleGenericFuncs(parsedPkgs)
-  // Non-generic in-bundle pub funcs: fed to the monomorphizer for type
-  // inference only (never added to the specialisation worklist), so a
-  // cross-package call like `isErr(connectLocal(...))` can resolve
-  // `connectLocal`'s declared return type and specialise the generic
-  // `isErr` for the concrete `Result[StorageBucket, StorageError]` instead of
-  // calling the type-erased generic (whose `isinst Result_Err<object,object>`
-  // never matches the concrete value, so the match falls off and the
-  // scrutinee leaks back as the `Bool` result — #3705).
-  val inBundleNonGenFuncs = collectInBundleNonGenericFuncs(parsedPkgs)
-  // Non-generic stdlib pub funcs: inference-only, same rationale as the
-  // in-bundle set below — lets a generic call whose type argument flows
-  // through a stdlib return (`unwrapOr(parseUuidOpt(s), nilUuid())`)
-  // specialise instead of hitting the unresolved-call fallback (#5196).
-  val stdlibNonGenFuncs = collectStdlibNonGenericFuncs(stdlibPkgs)
-  // Restored-dependency generic pub funcs: cross-DLL generic calls specialise
-  // into the consumer bundle rather than erasing return type to `object` (#1498).
-  val restoredGenFuncs = collectRestoredGenericFuncs(restoredArtifacts)
-  val allImportedGenFuncs: List[FunctionDecl] = newList()
-  var agfi = 0
-  while agfi < stdlibGenFuncs.count {
-    allImportedGenFuncs.add(stdlibGenFuncs[agfi])
-    agfi = agfi + 1
-  }
-  var agfj = 0
-  while agfj < inBundleGenFuncs.count {
-    allImportedGenFuncs.add(inBundleGenFuncs[agfj])
-    agfj = agfj + 1
-  }
-  var agfk = 0
-  while agfk < restoredGenFuncs.count {
-    allImportedGenFuncs.add(restoredGenFuncs[agfk])
-    agfk = agfk + 1
-  }
-  var agfm = 0
-  while agfm < inBundleNonGenFuncs.count {
-    allImportedGenFuncs.add(inBundleNonGenFuncs[agfm])
-    agfm = agfm + 1
-  }
-  var agfn = 0
-  while agfn < stdlibNonGenFuncs.count {
-    allImportedGenFuncs.add(stdlibNonGenFuncs[agfn])
-    agfn = agfn + 1
-  }
-  // Inference-only union-case ctor decls (stdlib + in-bundle siblings +
-  // restored deps), appended LAST so real functions win the monomorphizer's
-  // first-wins name merge (#5604).
-  val stdlibUnionCtors = collectStdlibUnionCtorDecls(stdlibPkgs)
-  var agfu = 0
-  while agfu < stdlibUnionCtors.count {
-    allImportedGenFuncs.add(stdlibUnionCtors[agfu])
-    agfu = agfu + 1
-  }
-  val inBundleUnionCtors = collectInBundleUnionCtorDecls(parsedPkgs)
-  var agfv = 0
-  while agfv < inBundleUnionCtors.count {
-    allImportedGenFuncs.add(inBundleUnionCtors[agfv])
-    agfv = agfv + 1
-  }
-  val restoredUnionCtors = collectRestoredUnionCtorDecls(restoredArtifacts)
-  var agfw = 0
-  while agfw < restoredUnionCtors.count {
-    allImportedGenFuncs.add(restoredUnionCtors[agfw])
-    agfw = agfw + 1
-  }
-  // Inference-only `mapGet` intrinsic stub, appended LAST for the same
-  // first-wins reason as the union-ctor stubs above.  A stdlib self-build
-  // (`stdlibPkgs` and `parsedPkgs` covering the same files, #1435's
-  // `baseNames` guard) also collects `Std.Collections.mapGet`'s REAL body
-  // via `inBundleGenFuncs` above; that real copy must win the monomorphizer's
-  // first-wins merge over this stub, or `mapGet` never gets a specialised
-  // copy in the stdlib's own in-bundle call sites and codegen falls back to
-  // its inline intrinsic, which crashed at runtime (#6377 investigation —
-  // `Std.HttpServer.appendExtraHeaders`'s `InvalidProgramException`).
-  val stdlibInferenceOnlyFuncs = collectStdlibInferenceOnlyGenericFuncs(stdlibPkgs)
-  var agfx = 0
-  while agfx < stdlibInferenceOnlyFuncs.count {
-    allImportedGenFuncs.add(stdlibInferenceOnlyFuncs[agfx])
-    agfx = agfx + 1
-  }
+  // The AST monomorphiser does not run on this target (the typed IR monomorphises, D1527), so it is given no generic functions; the checker is
+  // given the interface and record declarations below for method-call and field-projection return inference (#3813).
+  val noMonoFuncs: List[FunctionDecl] = newList()
   // Interface decls (in-bundle + stdlib + restored), fed to the monomorphizer
   // for method-call return inference on interface-typed receivers (#3813).
   val allImportedIfaceDecls: List[InterfaceDecl] = newList()
@@ -1780,10 +1520,7 @@ func compileProjectToMsilPass(
     areck = areck + 1
   }
   val perPkgFiles: List[SourceFile] = newList()
-  // Each package's `methodCallAritiesOut` (#7828), parallel to `perPkgFiles`.
-  val perPkgCallArities: List[Map[String, Int]] = newList()
   val perPkgCalleeSites: List[Map[String, String]] = newList()
-  val perPkgRecvClasses: List[Map[String, String]] = newList()
   val perPkgTypeArgCallees: List[Map[String, Bool]] = newList()
   // The type-checked, `.copy`-desugared file per package: contract metadata
   // takes generic bodies from it (see `MiddleEndOptions.checkedSourceOut`).
@@ -1887,8 +1624,6 @@ func compileProjectToMsilPass(
     // does, instead of falling back to the bare package name.
     // #7198: see the other `MiddleEndOptions` construction site in this file.
     val projOptsCheckedOut: List[SourceFile] = newList()
-    val projOptsRecvOut: Map[String, String] = newMap()
-    val projCallArities: Map[String, Int] = newMap()
     val projCalleeSites: Map[String, String] = newMap()
     val projRangeSubjects: Map[String, String] = newMap()
     val projTypeArgCallees: Map[String, Bool] = newMap()
@@ -1896,7 +1631,7 @@ func compileProjectToMsilPass(
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
-      skipAstMono = skipAstMonoMsil(pp.label),
+      skipAstMono = true,
       genericInterfaces = true,
       carriedHiddenEmitted = true,
       carriedFunctionsOnly = true,
@@ -1910,9 +1645,9 @@ func compileProjectToMsilPass(
       awaitAsyncCalls = true,
       contractsEnabled = contractsEnabled,
       checkedSourceOut = projOptsCheckedOut,
-      memberRecvClassesOut = projOptsRecvOut,
+      memberRecvClassesOut = newMap(),
       foreignRecvClasses = true,
-      methodCallAritiesOut = projCallArities,
+      methodCallAritiesOut = newMap(),
       calleeSitesOut = projCalleeSites,
       rangeSubjectsOut = projRangeSubjects,
       typeArgCalleesOut = projTypeArgCallees,
@@ -1933,28 +1668,15 @@ func compileProjectToMsilPass(
       tirOut = projTirOut,
       sharedInterner = projTirInterner
     )
-    val monoFile = match pipeCheckAndMono(pp.file, importedPkgs, importedItems, allImportedGenFuncs, allImportedIfaceDecls, allImportedRecordDecls, projOpts) {
+    val monoFile = match pipeCheckAndMono(pp.file, importedPkgs, importedItems, noMonoFuncs, allImportedIfaceDecls, allImportedRecordDecls, projOpts) {
       case Some(f) -> f
       case None -> return false
     }
 
     perPkgFiles.add(monoFile)
-    perPkgCallArities.add(projCallArities)
     perPkgCalleeSites.add(projCalleeSites)
-    perPkgRecvClasses.add(projOptsRecvOut)
     perPkgTypeArgCallees.add(projTypeArgCallees)
-    // The package's generics as another package specialises them carry its elaborated checks (D928, #9466): a
-    // later package of this bundle, and a restored consumer through the contract below.
     val checkedForGenerics = if projOptsCheckedOut.count > 0 { projOptsCheckedOut[0] } else { pp.file }
-    val elaboratedDecls: List[FunctionDecl] = newList()
-    pipeAddElaboratedGenericFuncs(
-      checkedForGenerics,
-      projGenericItems,
-      pp.name,
-      pipeOriginImportsOf(pp.file.imports),
-      elaboratedDecls
-    )
-    pipeReplacePackageGenerics(allImportedGenFuncs, pp.name, elaboratedDecls)
     perPkgChecked.add(pipeWithElaboratedGenerics(checkedForGenerics, projGenericItems))
     perPkgIface.add(projIfaceOut)
     perPkgTir.add(projTirOut)
@@ -1964,9 +1686,7 @@ func compileProjectToMsilPass(
     ti = ti + 1
   }
   restoreManifestOrder(perPkgFiles, checkOrder)
-  restoreManifestOrder(perPkgCallArities, checkOrder)
   restoreManifestOrder(perPkgCalleeSites, checkOrder)
-  restoreManifestOrder(perPkgRecvClasses, checkOrder)
   restoreManifestOrder(perPkgTypeArgCallees, checkOrder)
   restoreManifestOrder(perPkgChecked, checkOrder)
   restoreManifestOrder(perPkgIface, checkOrder)
@@ -1982,24 +1702,8 @@ func compileProjectToMsilPass(
   // falls back to 0.0.0.0.
   val pvParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
-  applySmHintsMsil(cctx, smHints, rerunOk)
   for ra in restoredArtifacts {
     cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
-  }
-  // Every package's resolved callees under `<package>|<key>`, for a body
-  // specialised from another package's generic (D336).
-  var osi = 0
-  while osi < perPkgCalleeSites.count {
-    for sk in mapKeys(perPkgCalleeSites[osi]) {
-      match mapGet(perPkgCalleeSites[osi], sk) {
-        // An entry for a body specialised from another package's generic
-        // (`foreignCalleeSites`) is already keyed `<origin>|<key>`; a
-        // package's own sites carry no `|`.
-        case Some(dp) -> cctx.originCalleeSites.add(if sk.contains("|") { sk } else { perPkgNames[osi] + "|" + sk }, dp)
-        case None -> ()
-      }
-    }
-    osi = osi + 1
   }
   // #6596: whole-build field-write lock-safety audit, across every in-build
   // package's woven source — must run before ANY package's `lowerRecordMsil`
@@ -2155,6 +1859,7 @@ func compileProjectToMsilPass(
   } else {
     noDeps
   }
+  abortOnRejectedBuildsMsil(projTirBuilds)
   val projTirBundle = if projTirInterner.count > 0 {
     msilBundleTir(
       projTirInterner[0],
@@ -2229,30 +1934,11 @@ func compileProjectToMsilPass(
       case Some(f) -> f
       case None -> return false
     }
-    // #5362: see the matching single-file comment above.
-    val fnRefPkgFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weaved))
-    val strictPkgNoAstMono = skipAstMonoMsil(parsedPkgs[li].label)
-    val liftedWithErased = pipeCBindingsToFuncs(
-      liftLambdasMsil(
-        if strictPkgNoAstMono { fnRefPkgFile } else { hoistLambdaDefaults(fnRefPkgFile) },
-        tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
-        tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
-      )
-    )
-    // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
-    val lifted = if strictPkgNoAstMono {
-      pipeDropRangeHelpers(
-        pipeCBindingsToFuncs(
-          liftLambdasMsil(
-            pipeDropErasedOwnMembers(fnRefPkgFile),
-            tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
-            tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
-          )
-        )
-      )
-    } else {
-      liftedWithErased
-    }
+    // See the matching single-file comment above.
+    val fnRefPkgFile = moduleValInitFuncsMsil(weaved)
+    val liftedWithErased = pipeCBindingsToFuncs(fnRefPkgFile)
+    // A package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
+    val lifted = pipeDropRangeHelpers(pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefPkgFile)))
     // #6547: key every token this pre-scan registers by the package's OWN
     // `package X` declaration, not `perPkgNames[li]` (the caller-supplied
     // `ProjectPackagePayload.name`/label).  `codegenMPackage` independently
@@ -2331,9 +2017,7 @@ func compileProjectToMsilPass(
   }
   var ci = 0
   while ci < liftedFiles.count {
-    useMethodCallAritiesMsil(cctx, perPkgCallArities[ci])
     useCalleeSitesMsil(cctx, perPkgCalleeSites[ci])
-    useMemberRecvClassesMsil(cctx, perPkgRecvClasses[ci])
     val tirPkgName = segmentsToString(liftedFiles[ci].packageDecl.path.segments)
     val tirCensus = match mapGet(projTirBundle.censuses, tirPkgName) {
       case Some(cs) -> cs
@@ -2354,9 +2038,6 @@ func compileProjectToMsilPass(
       return false
     }
     ci = ci + 1
-  }
-  if smHandOffMsil(cctx, smHints) and rerunOk {
-    return true
   }
 
   // Append every closure-class record synthesized while lowering ANY
@@ -2381,6 +2062,10 @@ func compileProjectToMsilPass(
     while clzi < closureItems.count {
       mpkgs[mpkgs.count - 1].items.add(closureItems[clzi])
       clzi = clzi + 1
+    }
+    // The state-machine and generator classes of every package's `async` functions follow every row the pre-scan predicted (D1527).
+    for di in drainDeferredClassItemsMsil(cctx) {
+      mpkgs[mpkgs.count - 1].items.add(di)
     }
   }
 
@@ -2642,20 +2327,6 @@ pub func msilIterResolver(ix: in MsilHostIterIndex): List[ExternIterResolver] {
   val rs: List[ExternIterResolver] = newList()
   rs.add(ix)
   rs
-}
-
-/// What a dotnet build of one source file rejects it for, as
-/// `compileToMsilWithVersion` would reach it, without compiling anything:
-/// every diagnostic of the passes up to and including the mode check,
-/// attributed to `path`, and never printed.  The passes before the type
-/// check stop at the first error (#8227).  The other targets' checks are
-/// their own bridges' (`Jvm.Bridge.checkProjectTypesJvm`,
-/// `Lyric.LlvmBridge.checkSourceTypesNative`, #8311).
-pub func checkSourceTypes(
-  source: in String, stdlibSources: in List[String], defines: in List[String], path: in String
-): List[DiagUtil.LocatedDiagnostic] {
-  val noFeatures: List[String] = newList()
-  checkSourceTypesForFeatures(source, stdlibSources, defines, path, noFeatures, noFeatures)
 }
 
 /// `checkSourceTypes` for a build whose `@cfg` erasure has the active
@@ -3119,134 +2790,12 @@ pub func checkProjectTypes(
   located
 }
 
-/// A payload of one file, `source`, of package `name`, its path unknown.
-pub func oneFilePayload(name: in String, source: in String): ProjectPackagePayload {
-  val one: List[String] = newList()
-  one.add(source)
-  ProjectPackagePayload(name = name, sources = one)
-}
-
 // A dependency template package's files assembled for collecting its
 // templates (`Lyric.Pipeline.pipeParseDependencyPackage`), its file-level
 // `@cfg` decided by its own features when it carries them, else the build's.
 func parseDepTemplate(pkg: in ProjectPackagePayload, targetName: in String, buildActive: in List[String]): SourceFile {
   val active = match pkg.features { case Some(f) -> f.active; case None -> buildActive }
   pipeParseDependencyPackage(pkg.name, pkg.sources, pkg.paths, targetName, active)
-}
-
-/// Tab-encoded variant of `compileProjectToMsil` for reflection-based
-/// callers (the F# bootstrap test shim in
-/// `bootstrap/src/Lyric.Cli/SelfHostedMsilProject.fs`).  Each entry in
-/// `specLines` is `<packageName> TAB <packageSource>`; the leading segment
-/// is the dotted package name and everything after the first tab is the
-/// combined source text.  Delegates to `compileProjectToMsil` once parsed.
-///
-/// Using a `List[String]` payload avoids cross-language reflection on the
-/// Lyric-emitted `ProjectPackagePayload` record from F# — only strings need
-/// to cross the boundary.
-pub func compileProjectToMsilEncoded(
-  specLines: in List[String],
-  assemblyName: in String,
-  outputPath: in String,
-  stdlibSources: in List[String],
-): Bool {
-  val packages: List[ProjectPackagePayload] = newList()
-  var i = 0
-  while i < specLines.count {
-    val line = specLines[i]
-    val tabPos = line.indexOf("\t")
-    if tabPos < 0 {
-      return false
-    }
-    val name = line.substring(0, tabPos)
-    val src = line.substring(tabPos + 1, line.length - tabPos - 1)
-    packages.add(oneFilePayload(name, src))
-    i = i + 1
-  }
-  compileProjectToMsil(packages, assemblyName, outputPath, stdlibSources)
-}
-
-/// Reflection-friendly variant of `compileProjectToMsilWithRestored`.
-/// Mirrors `compileProjectToMsilEncoded` (tab-encoded `<pkgName> TAB
-/// <pkgSource>` rows for the bundle's source packages) but adds a
-/// `restoredDllPaths` list — each entry is the absolute path to a DLL
-/// the consumer treats as a restored Lyric package.
-///
-/// The bridge loads each DLL via `Lyric.RestoredPackages.loadRestoredPackage`
-/// and synthesises a parsed-and-typechecked `SynthesisedArtifact` so the
-/// downstream codegen can resolve cross-assembly references without
-/// touching the F# `--internal-project-build` subprocess fallback.
-/// Returns false if any restored DLL fails to load or synthesise.
-///
-/// Used by `bootstrap/src/Lyric.Cli/SelfHostedMsilProject.fs` to drive
-/// the slice-3 E2E test that demonstrates the in-process bridge produces
-/// linkable artifacts.
-pub func compileProjectToMsilWithRestoredEncoded(
-  specLines: in List[String],
-  assemblyName: in String,
-  outputPath: in String,
-  stdlibSources: in List[String],
-  restoredDllPaths: in List[String],
-  packageVersion: in String,
-): Bool {
-  val packages: List[ProjectPackagePayload] = newList()
-  var i = 0
-  while i < specLines.count {
-    val line = specLines[i]
-    val tabPos = line.indexOf("\t")
-    if tabPos < 0 {
-      return false
-    }
-    val name = line.substring(0, tabPos)
-    val src = line.substring(tabPos + 1, line.length - tabPos - 1)
-    packages.add(oneFilePayload(name, src))
-    i = i + 1
-  }
-
-  // Load + synthesise each restored DLL into a `SynthesisedArtifact`.
-  // Mirrors the loop in `lyric-compiler/lyric/emitter.l::emitProjectInProcess`
-  // so the F# shim's behaviour matches the production CLI path.
-  val restoredArtifacts: List[SynthesisedArtifact] = newList()
-  var ri = 0
-  while ri < restoredDllPaths.count {
-    val dllPath = restoredDllPaths[ri]
-    match loadRestoredPackage(dllPath) {
-      case Err(_) -> return false
-      case Ok(arts) -> {
-        var ai = 0
-        while ai < arts.count {
-          // Fresh preamble per call so an intended-read-only mutation
-          // by `synthesiseArtifact` can't leak across iterations.
-          val preamble: List[Meta.ContractDecl] = newList()
-          match synthesiseArtifact(arts[ai], preamble) {
-            case Err(_) -> return false
-            case Ok(syn) -> restoredArtifacts.add(syn)
-          }
-          ai = ai + 1
-        }
-      }
-    }
-    ri = ri + 1
-  }
-
-  val activeFeatures: List[String] = newList()
-  val declaredFeatures: List[String] = newList()
-  val noDepTemplatePkgsEncoded: List[ProjectPackagePayload] = newList()
-  val emptyNugetPaths: List[String] = newList()
-  compileProjectToMsilWithRestoredAndVersion(
-    packages,
-    assemblyName,
-    outputPath,
-    stdlibSources,
-    activeFeatures,
-    declaredFeatures,
-    restoredArtifacts,
-    emptyNugetPaths,
-    packageVersion,
-    noDepTemplatePkgsEncoded,
-    newList(),
-    true
-  )
 }
 
 // Build the typecheck's per-package `importedItems` list (#1378's
@@ -3500,49 +3049,6 @@ func implHeadOnly(it: in Item): Item {
   }
 }
 
-// Collect every pure-Lyric generic `pub func` from the stdlib packages so the
-// monomorphizer can specialise consumer call sites — e.g. `mapGet(m, "k")` ->
-// a concrete `mapGet__String__String` copy emitted into the consumer bundle —
-// instead of leaving an un-instantiated cross-assembly generic call whose
-// `Option[V]` return erases to `object` and breaks the consumer's concrete
-// `match` (#1727).  The filter lives in `Lyric.Pipeline.pipeAddGenericFuncs`
-// (shared with the JVM bridge): no `requirePub` (stdlib items are implicitly
-// public; `StdlibPkg.items` is already pub-filtered), `excludeIntrinsics`
-// keeps `Std.Collections.mapGet` with its codegen intrinsic.
-pub func collectStdlibGenericFuncs(pkgs: in List[StdlibPkg]): List[FunctionDecl] {
-  val genFuncs: List[FunctionDecl] = newList()
-  var pi = 0
-  while pi < pkgs.count {
-    val pkg: StdlibPkg = pkgs[pi]
-    val pkgImports = pipeOriginImportsFrom(pkg.wholeImports, pkg.selectedImports)
-    pipeAddGenericFuncs(pkg.items, pkg.name, pkgImports, false, true, genFuncs)
-    // Private same-package generic helpers (e.g. Std.Sort.sliceCopy[T])
-    // travel alongside any pub generic that calls them (#5712) — see
-    // `StdlibPkg.privateGenericItems`.
-    pipeAddGenericFuncs(pkg.privateGenericItems, pkg.name, pkgImports, false, true, genFuncs)
-    pi = pi + 1
-  }
-  genFuncs
-}
-
-// Companion of `collectStdlibGenericFuncs`: collects ONLY the
-// `Std.Collections.mapGet` inference-only stub (`pipeAddInferenceOnlyIntrinsicFuncs`).
-// Callers MUST append this list's output LAST in their merged mono-feed list
-// (after every real generic-func collector, including `collectInBundleGenericFuncs`) —
-// see `Lyric.Pipeline.pipeAddInferenceOnlyIntrinsicFuncs` for why appending it
-// early caused #6377 (a stdlib self-build's real, specialisable `mapGet` losing
-// the monomorphizer's first-wins merge to this stub).
-pub func collectStdlibInferenceOnlyGenericFuncs(pkgs: in List[StdlibPkg]): List[FunctionDecl] {
-  val genFuncs: List[FunctionDecl] = newList()
-  var pi = 0
-  while pi < pkgs.count {
-    val pkg: StdlibPkg = pkgs[pi]
-    pipeAddInferenceOnlyIntrinsicFuncs(pkg.items, pkg.name, genFuncs)
-    pi = pi + 1
-  }
-  genFuncs
-}
-
 /// `items`, built in the order `checkOrder` visited the packages (`checkOrder[k]` is the manifest index of the k-th package visited), put back
 /// in the manifest's order in place.
 func restoreManifestOrder[T](items: in List[T], checkOrder: in List[Int]): Unit {
@@ -3564,118 +3070,6 @@ func restoreManifestOrder[T](items: in List[T], checkOrder: in List[Int]): Unit 
     items.add(visited[found])
     i = i + 1
   }
-}
-
-// Collect every generic `pub func` with a block body from all parsed in-bundle
-// user packages so that cross-package same-bundle generic calls (e.g.
-// `Validation.toResult(42, [])` from a test package calling a generic in the
-// `Validation` package) are specialised into the calling package instead of
-// falling through to the unresolved-call fallback that emits unbalanced IL
-// (causing `InvalidProgramException` at runtime) (#2932).  `requirePub` — a
-// private func's cross-assembly MemberRef would fail to bind; no intrinsic
-// exclusion (that rule is stdlib-only).
-func collectInBundleGenericFuncs(parsedPkgs: in List[ParsedUserPkg]): List[FunctionDecl] {
-  val genFuncs: List[FunctionDecl] = newList()
-  var pi = 0
-  while pi < parsedPkgs.count {
-    val pp: ParsedUserPkg = parsedPkgs[pi]
-    pipeAddGenericFuncs(pp.file.items, pp.name, pipeOriginImportsOf(pp.file.imports), true, false, genFuncs)
-    pi = pi + 1
-  }
-  genFuncs
-}
-
-// Collect non-generic block-bodied pub funcs from all in-bundle parsed
-// packages.  Fed to the monomorphizer purely so it can resolve cross-package
-// call return types during inference (e.g. `isErr(connectLocal(...))` — mono
-// needs `connectLocal`'s declared return type to infer `T=StorageBucket,
-// E=StorageError` and specialise `isErr__StorageBucket__StorageError`,
-// #3705).  Because they are non-generic they only land in the monomorphizer's
-// `funcDecls` map (used for inference), never in `genDecls` (the
-// specialisation worklist), so they are never themselves rewritten.  The
-// filter (pub + block body + no blocking annotations) lives in
-// `Lyric.Pipeline.pipeAddNonGenericFuncs`.
-func collectInBundleNonGenericFuncs(parsedPkgs: in List[ParsedUserPkg]): List[FunctionDecl] {
-  val nonGenFuncs: List[FunctionDecl] = newList()
-  var pi = 0
-  while pi < parsedPkgs.count {
-    pipeAddNonGenericFuncs(parsedPkgs[pi].file.items, parsedPkgs[pi].name, nonGenFuncs)
-    pi = pi + 1
-  }
-  nonGenFuncs
-}
-
-// Counterpart of `collectInBundleNonGenericFuncs` for stdlib packages:
-// non-generic block-bodied stdlib `pub func`s, fed to the monomorphizer
-// purely so it can resolve stdlib call return types during inference.
-// Without these, a generic call whose type argument only flows through a
-// stdlib function's return — e.g. `unwrapOr(parseUuidOpt(s), nilUuid())` —
-// cannot specialise; the un-specialised call then hits the unresolved-call
-// fallback, a silent miscompile plus unbalanced-stack
-// InvalidProgramException (#5196).
-pub func collectStdlibNonGenericFuncs(pkgs: in List[StdlibPkg]): List[FunctionDecl] {
-  val nonGenFuncs: List[FunctionDecl] = newList()
-  var pi = 0
-  while pi < pkgs.count {
-    val pkg: StdlibPkg = pkgs[pi]
-    pipeAddNonGenericFuncs(pkg.items, pkg.name, nonGenFuncs)
-    pi = pi + 1
-  }
-  nonGenFuncs
-}
-
-// Inference-only union-case constructor decls for every union declared in
-// `pkgs` (see `Lyric.Mono.unionCtorInferenceDecls`): lets a generic call
-// whose only type-argument source is a union-case constructor argument
-// (`isSome(Some(value = 1))`) bind its type parameters and specialise
-// instead of silently staying generic (#5604).  Append these AFTER every
-// real-function collector so genuine functions win the monomorphizer's
-// first-wins name merge.
-pub func collectStdlibUnionCtorDecls(pkgs: in List[StdlibPkg]): List[FunctionDecl] {
-  val ctorDecls: List[FunctionDecl] = newList()
-  var pi = 0
-  while pi < pkgs.count {
-    val synths = unionCtorInferenceDecls(pkgs[pi].items)
-    var si = 0
-    while si < synths.count {
-      ctorDecls.add(synths[si])
-      si = si + 1
-    }
-    pi = pi + 1
-  }
-  ctorDecls
-}
-
-// In-bundle sibling-package analog of `collectStdlibUnionCtorDecls`.
-func collectInBundleUnionCtorDecls(parsedPkgs: in List[ParsedUserPkg]): List[FunctionDecl] {
-  val ctorDecls: List[FunctionDecl] = newList()
-  var pi = 0
-  while pi < parsedPkgs.count {
-    val synths = unionCtorInferenceDecls(parsedPkgs[pi].file.items)
-    var si = 0
-    while si < synths.count {
-      ctorDecls.add(synths[si])
-      si = si + 1
-    }
-    pi = pi + 1
-  }
-  ctorDecls
-}
-
-// Restored-dependency analog of `collectStdlibUnionCtorDecls`.
-func collectRestoredUnionCtorDecls(artifacts: in List[SynthesisedArtifact]): List[FunctionDecl] {
-  val ctorDecls: List[FunctionDecl] = newList()
-  var ai = 0
-  while ai < artifacts.count {
-    val synths = unionCtorInferenceDecls(artifacts[ai].source.items)
-    var si = 0
-    while si < synths.count {
-      ctorDecls.add(synths[si])
-      si = si + 1
-    }
-    ai = ai + 1
-  }
-  ctorDecls
 }
 
 // Collect interface decls from all in-bundle parsed packages.  Fed to the
@@ -3755,27 +3149,6 @@ func collectRestoredRecordDecls(artifacts: in List[SynthesisedArtifact]): List[R
     ai = ai + 1
   }
   recs
-}
-
-// Collect generic pub funcs from all restored dependency SynthesisedArtifacts
-// (#1498).  `@externTarget` and `@axiom` funcs are excluded by the shared
-// filter — they are BCL boundary stubs whose bodies must not be specialised
-// into the consumer bundle.
-func collectRestoredGenericFuncs(artifacts: in List[SynthesisedArtifact]): List[FunctionDecl] {
-  val genFuncs: List[FunctionDecl] = newList()
-  var ai = 0
-  while ai < artifacts.count {
-    pipeAddGenericFuncs(
-      pipeRestoredItemsWithImports(artifacts[ai].source, artifacts[ai].contract.imports),
-      segmentsToString(artifacts[ai].source.packageDecl.path.segments),
-      pipeOriginImportsFrom(artifacts[ai].contract.wholeImports, artifacts[ai].contract.selectedImports),
-      true,
-      false,
-      genFuncs
-    )
-    ai = ai + 1
-  }
-  genFuncs
 }
 
 // Return a new `StdlibPkg` list with any package whose name matches

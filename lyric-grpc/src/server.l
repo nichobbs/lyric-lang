@@ -144,11 +144,16 @@ ref record ServerState {
   var stopped: Bool
   var inflight: Int
   var nextConnId: Int
+  // Posted when the first `stopServer` has finished, for a concurrent second
+  // caller to wait on (each waiter passes the credit on).
+  stopDone: Semaphore
 }
 
 ref record ServerTable {
   guard: Mutex
-  items: List[ServerState]
+  // A slot is emptied once its server has stopped, so the table does not keep
+  // every stopped server alive; handle ids are never reused.
+  items: List[Option[ServerState]]
 }
 
 val serverTable: ServerTable = ServerTable(guard = newMutex(), items = newList())
@@ -1093,7 +1098,8 @@ func openServer(
         stopping = false,
         stopped = false,
         inflight = 0,
-        nextConnId = 0
+        nextConnId = 0,
+        stopDone = newSem(0)
       )
     }
   }
@@ -1134,7 +1140,7 @@ pub func serveTls(
 
 func register(server: in ServerState): GrpcServerHandle {
   lock(serverTable.guard)
-  serverTable.items.add(server)
+  serverTable.items.add(Some(value = server))
   val id = serverTable.items.count
   unlock(serverTable.guard)
   Types.wrapServerHandle(id)
@@ -1175,7 +1181,7 @@ func lookup(handle: in GrpcServerHandle): Option[ServerState] {
   }
   val index = Types.serverHandleId(handle) - 1
   if index >= 0 and index < serverTable.items.count {
-    Some(value = serverTable.items[index])
+    serverTable.items[index]
   } else {
     None
   }
@@ -1245,7 +1251,8 @@ func openConnections(server: in ServerState): Int {
 }
 
 /// Stop accepting connections and calls, wait up to `drainTimeoutMs` for the
-/// calls in flight, then shut every connection down and wait for its thread to close it. A second stop is a no-op.
+/// calls in flight, then shut every connection down and wait for its thread to close it. A second stop waits
+/// for the first to finish, and one after that is a no-op.
 pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
   match lookup(handle) {
     case None -> ()
@@ -1254,6 +1261,11 @@ pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
       val first = not server.stopping
       server.stopping = true
       unlock(server.guard)
+      if not first {
+        if semWaitFor(server.stopDone, drainTimeoutMs + connectionCloseWaitMs + 1000) {
+          semPost(server.stopDone)
+        }
+      }
       if first {
         hostStopListener(server.listener)
         lock(server.guard)
@@ -1303,6 +1315,10 @@ pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
           case Some(state) -> hostReleaseServerTls(state)
           case None -> ()
         }
+        lock(serverTable.guard)
+        serverTable.items[Types.serverHandleId(handle) - 1] = None
+        unlock(serverTable.guard)
+        semPost(server.stopDone)
       }
     }
   }
