@@ -224,3 +224,369 @@ func droppedErasedMember(d: in TFnDecl): TFnDecl {
     entryChecks = 0
   )
 }
+
+/// Whether a scalar's layout meaning differs from its runtime carrier's: a `UInt` is a CLR `int` and a JVM `int`, a `ULong` a `long`,
+/// a `Char` an `int` or `char` and a `Byte` a signed byte there, so a generic type over it cannot be told apart from the one over the
+/// carrier by its runtime class (D1525).
+func isDivergentPrim(k: in TPrimKind): Bool {
+  match k {
+    case TPUInt -> true
+    case TPULong -> true
+    case TPChar -> true
+    case TPByte -> true
+    case _ -> false
+  }
+}
+
+/// Whether `t` holds a scalar of `isDivergentPrim` anywhere a runtime class does not tell it from its carrier: itself, a tuple, array,
+/// slice, nullable, host or generic application holding one.  An instance of a generic type is a class of its own.
+func divergentTy(t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> isDivergentPrim(k)
+    case TTuple(xs) -> divergentTys(xs)
+    case TNullable(i) -> divergentTy(i)
+    case TArray(_, e) -> divergentTy(e)
+    case TSlice(e) -> divergentTy(e)
+    case TNamed(_, args) -> divergentTys(args)
+    case TRefined(u, _, _, _, _, _) -> divergentTy(u)
+    case TExtern(h) -> divergentTys(h.args)
+    case _ -> false
+  }
+}
+
+func divergentTys(xs: in List[Ty]): Bool {
+  for x in xs {
+    if divergentTy(x) {
+      return true
+    }
+  }
+  false
+}
+
+/// The key of the type a member declaration `key` belongs to: the head of the key (up to its parameter list) without the member's own name.
+func memberOwnerKey(key: in String): Option[String] {
+  val headEnd = match Str.indexOf(key, "(") { case Some(p) -> p; case None -> key.length }
+  val h = Str.substring(key, 0, headEnd)
+  var last = -1
+  var i = 0
+  while i + 1 < h.length {
+    if h.substring(i, 2) == "::" {
+      last = i
+    }
+    i = i + 1
+  }
+  if last <= 0 {
+    return None
+  }
+  Some(value = Str.substring(h, 0, last))
+}
+
+/// The generic type each member of the bundle belongs to: a member of an `impl` block to the block's target, any other member to the type
+/// its key names.  Filled once.
+func ensureMemberOwners(c: in MCtx): Unit {
+  if c.memberOwnersDone[0] {
+    return
+  }
+  c.memberOwnersDone[0] = true
+  for im in c.implDecls {
+    match im.target {
+      case TNamed(tsym, _) -> {
+        for m in im.members {
+          c.memberOwners.add(m.id, tsym)
+          c.memberImpls.add(m.id, im)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  for id in mapKeys(c.decls) {
+    if not c.memberOwners.containsKey(id) {
+      match mapGet(c.decls, id) {
+        case Some(d) -> if d.ownerParamCount > 0 {
+          match memberOwnerKey(symKey(c, d.sym)) {
+            case Some(ownerKey) -> {
+              val sym = internDefPathKey(c.interner, ownerKey)
+              if c.entries.containsKey(sym.id) {
+                c.memberOwners.add(id, sym)
+              }
+            }
+            case None -> ()
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+}
+
+/// Whether `t` mentions an application of a layout-sensitive type at arguments that mention a parameter: a type whose erased form holds
+/// one cannot say which class it holds.
+func mentionsSensitiveOpen(c: in MCtx, t: in Ty): Bool {
+  match t {
+    case TPrim(_) -> false
+    case TTuple(xs) -> anyMentionsSensitive(c, xs)
+    case TNullable(i) -> mentionsSensitiveOpen(c, i)
+    case TFunc(ps, r, _) -> {
+      for p in ps {
+        if mentionsSensitiveOpen(c, p.ty) {
+          return true
+        }
+      }
+      mentionsSensitiveOpen(c, r)
+    }
+    case TArray(_, e) -> mentionsSensitiveOpen(c, e)
+    case TSlice(e) -> mentionsSensitiveOpen(c, e)
+    case TNamed(sym, args) -> (args.count > 0 and anyParam(args) and c.layoutTypes.containsKey(sym.id)) or
+      anyMentionsSensitive(c, args)
+    case TRefined(u, _, _, _, _, _) -> mentionsSensitiveOpen(c, u)
+    case TExtern(h) -> anyMentionsSensitive(c, h.args)
+    case _ -> false
+  }
+}
+
+func anyMentionsSensitive(c: in MCtx, xs: in List[Ty]): Bool {
+  for x in xs {
+    if mentionsSensitiveOpen(c, x) {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether the member `d` (or its signature) mentions a sensitive type at open arguments.
+func memberMentionsSensitive(c: in MCtx, d: in TFnDecl): Bool {
+  for p in d.params {
+    if mentionsSensitiveOpen(c, p.local.ty) {
+      return true
+    }
+  }
+  if mentionsSensitiveOpen(c, d.ret) {
+    return true
+  }
+  val found: List[Bool] = newList()
+  match d.body {
+    case Some(b) -> {
+      val w = newWalker({ x: TExpr -> if mentionsSensitiveOpen(c, x.ty) { found.add(true) }; None }, { x: TExpr -> x })
+      walkExpr(w, b)
+    }
+    case None -> ()
+  }
+  found.count > 0
+}
+
+/// Whether the generic type `sym`'s declaration holds a field of a sensitive type at open arguments.
+func fieldsMentionSensitive(c: in MCtx, sym: in SymbolId): Bool {
+  match mapGet(c.entries, sym.id) {
+    case Some(en) -> {
+      for f in en.fields {
+        if mentionsSensitiveOpen(c, f.ty) {
+          return true
+        }
+      }
+    }
+    case None -> ()
+  }
+  match mapGet(c.cases, sym.id) {
+    case Some(cs) -> {
+      for cs1 in cs {
+        match mapGet(c.entries, cs1.id) {
+          case Some(ce) -> {
+            for f in ce.fields {
+              if mentionsSensitiveOpen(c, f.ty) {
+                return true
+              }
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+    case None -> ()
+  }
+  false
+}
+
+/// The layout-sensitive generic types of the bundle (D1525): a generic record or union is sensitive when one of its members, an `impl`
+/// member included, renders a parameter-typed value or calls one that does (`needsLayout`), or when a field, a member's signature or a
+/// member's body holds an application of a sensitive type at arguments that mention its parameter (the erased form could not say
+/// which class).  Computed once, to a fixpoint.
+func ensureLayoutTypes(c: in MCtx): Unit {
+  if c.layoutTypesDone[0] {
+    return
+  }
+  c.layoutTypesDone[0] = true
+  ensureMemberOwners(c)
+  val members: Map[Int, List[TFnDecl]] = newMap()
+  for id in mapKeys(c.decls) {
+    match mapGet(c.decls, id) {
+      case Some(d) -> match mapGet(c.memberOwners, id) {
+        case Some(owner) -> {
+          val cur = match mapGet(members, owner.id) { case Some(l) -> l; case None -> newList() }
+          if not members.containsKey(owner.id) {
+            members.add(owner.id, cur)
+          }
+          cur.add(d)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  val genericTypes: List[SymbolId] = newList()
+  for id in mapKeys(c.entries) {
+    match mapGet(c.entries, id) {
+      case Some(en) -> if isGenericTypeEntry(en) { genericTypes.add(en.sym) }
+      case None -> ()
+    }
+  }
+  for g in genericTypes {
+    match mapGet(members, g.id) {
+      case Some(ms) -> {
+        for d in ms {
+          if needsLayout(c, d) and not c.layoutTypes.containsKey(g.id) {
+            c.layoutTypes.add(g.id, true)
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  var changed = true
+  while changed {
+    changed = false
+    for g in genericTypes {
+      if not c.layoutTypes.containsKey(g.id) {
+        var hit = fieldsMentionSensitive(c, g)
+        if not hit {
+          match mapGet(members, g.id) {
+            case Some(ms) -> {
+              for d in ms {
+                if not hit and memberMentionsSensitive(c, d) {
+                  hit = true
+                }
+              }
+            }
+            case None -> ()
+          }
+        }
+        if hit {
+          c.layoutTypes.add(g.id, true)
+          changed = true
+        }
+      }
+    }
+  }
+}
+
+/// Whether the application of the generic type `sym` at the closed arguments `args` is a type of its own (D1525): the policy is on, the type
+/// is layout-sensitive, and an argument has a layout its runtime carrier does not tell.
+func layoutInstanceAt(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Bool {
+  if not c.layoutInstances or args.count == 0 or anyParam(args) or not divergentTys(args) {
+    return false
+  }
+  ensureLayoutTypes(c)
+  c.layoutTypes.containsKey(sym.id)
+}
+
+/// The first `n` of `xs`.
+func firstTys(xs: in List[Ty], n: in Int): List[Ty] {
+  val res: List[Ty] = newList()
+  var i = 0
+  while i < n and i < xs.count {
+    res.add(xs[i])
+    i = i + 1
+  }
+  res
+}
+
+/// The arguments of the application a member's owner arguments `ownerArgs` stand for: the type's own arguments for a member of the type, the
+/// target's arguments with the impl block's parameters replaced for a member of an `impl`.
+func memberAppArgs(c: in MCtx, d: in TFnDecl, ownerArgs: in List[Ty]): List[Ty] {
+  match mapGet(c.memberImpls, d.sym.id) {
+    case Some(im) -> match im.target {
+      case TNamed(_, targs) -> sTys(Subst(owner = im.sym, args = ownerArgs, fresh = false), targs)
+      case _ -> ownerArgs
+    }
+    case None -> ownerArgs
+  }
+}
+
+/// Whether a call of the member `d` at `args` (owner arguments first) is a member of an application that is a type of its own, which has the member as
+/// an ordinary closed instance.
+func memberOfLayoutInstance(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Bool {
+  if not c.layoutInstances or d.ownerParamCount == 0 or args.count < d.ownerParamCount or anyParam(args) {
+    return false
+  }
+  ensureMemberOwners(c)
+  match mapGet(c.memberOwners, d.sym.id) {
+    case Some(owner) -> layoutInstanceAt(c, owner, memberAppArgs(c, d, firstTys(args, d.ownerParamCount)))
+    case None -> false
+  }
+}
+
+/// `t` with each scalar replaced by the one that shares its runtime class: a `UInt` is a CLR and a JVM `int`, a `ULong` a `long`.
+func carrierTy(t: in Ty): Ty {
+  match t {
+    case TPrim(k) -> match k { case TPUInt -> TPrim(kind = TPInt); case TPULong -> TPrim(kind = TPLong); case _ -> t }
+    case TTuple(xs) -> TTuple(elems = carrierTys(xs))
+    case TNullable(i) -> TNullable(inner = carrierTy(i))
+    case TArray(len, e) -> TArray(len = len, element = carrierTy(e))
+    case TSlice(e) -> TSlice(element = carrierTy(e))
+    case TNamed(sym, args) -> TNamed(sym = sym, args = carrierTys(args))
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = carrierTy(u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
+    case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = carrierTys(h.args)))
+    case _ -> t
+  }
+}
+
+func carrierTys(xs: in List[Ty]): List[Ty] {
+  val res: List[Ty] = newList()
+  for x in xs {
+    res.add(carrierTy(x))
+  }
+  res
+}
+
+/// The key of an `impl` block's target and interface arguments with each scalar replaced by its carrier's.
+func implCarrierKey(c: in MCtx, im: in TImplDecl): String {
+  tyKey(c, carrierTy(im.target)) + "|" + tyKeys(c, carrierTys(im.ifaceArgs))
+}
+
+/// T0244: two `impl` blocks of one generic interface for the same target whose interface arguments differ only in scalars that share a
+/// runtime class (`Conv[Int]` and `Conv[UInt]`) are one interface on the CLR and the JVM, so the target would implement it twice.  Raised
+/// where the pass makes types of their own at those arguments (D1525): a generic interface is not one of them yet.
+func checkLayoutImplCollisions(c: in MCtx): Unit {
+  if not c.layoutInstances {
+    return
+  }
+  val seen: Map[String, TImplDecl] = newMap()
+  for im in c.implDecls {
+    if im.ifaceArgs.count > 0 and im.typeParams.count == 0 {
+      val key = symKey(c, im.iface) + "|" + implCarrierKey(c, im)
+      match mapGet(seen, key) {
+        case Some(first) -> {
+          val same = tyKeys(c, first.ifaceArgs) == tyKeys(c, im.ifaceArgs) and tyKey(c, first.target) == tyKey(c, im.target)
+          if not same {
+            addDiag(
+              c,
+              "T0244",
+              "the impls of " + symKey(c, im.iface) + " for " + tyKey(c, im.target) + " at " + tyKeys(c, im.ifaceArgs) +
+                " and at " +
+                tyKeys(c, first.ifaceArgs) +
+                " are one interface at run time (a UInt is an int, a ULong a long): the type would implement it twice",
+              Some(value = im.sym)
+            )
+          }
+        }
+        case None -> seen.add(key, im)
+      }
+    }
+  }
+}

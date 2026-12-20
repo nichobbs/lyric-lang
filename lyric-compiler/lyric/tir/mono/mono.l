@@ -602,7 +602,7 @@ pub func monoBundleCarried(
   showFns: in Map[String, SymbolId],
   carried: in (SymbolId, String) -> Option[CarriedBody],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false, false)
 }
 
 /// `monoBundleFunctionsOnlyShown` under MSIL's policy (D1320): a call of a member with type parameters of its own at closed
@@ -614,7 +614,19 @@ pub func monoBundleFunctionsOnlyOwnParams(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, true)
+  monoBundleCore(interner, bundle, true, showFns, carried, true, false)
+}
+
+/// `monoBundleFunctionsOnlyOwnParams` (MSIL's policy) or, with `ownParams` false, the JVM's, where a layout-sensitive generic type is a type of
+/// its own at an application with a layout-divergent argument (D1525).  A backend that emits those instance types turns this on.
+pub func monoBundleFunctionsOnlyLayout(
+  interner: in DefPathInterner,
+  bundle: in List[PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
+  ownParams: in Bool,
+): MonoResult {
+  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true)
 }
 
 func monoBundleWith(
@@ -623,7 +635,7 @@ func monoBundleWith(
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false, false)
 }
 
 func monoBundleCore(
@@ -633,12 +645,14 @@ func monoBundleCore(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
   ownParams: in Bool,
+  layoutInstances: in Bool,
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
   c.ownParamInstances = ownParams
   c.expandArrayZeros = functionsOnly and not ownParams
   c.erasedArgInstances = functionsOnly and not ownParams
   c.memberInstances = functionsOnly
+  c.layoutInstances = functionsOnly and layoutInstances
   match carried {
     case Some(p) -> c.carried.add(p)
     case None -> ()
@@ -649,6 +663,7 @@ func monoBundleCore(
       case None -> ()
     }
   }
+  checkLayoutImplCollisions(c)
   val res: List[PackageBuild] = newList()
   val dropped = layoutDropSet(c, bundle)
   for pb in bundle {
@@ -732,7 +747,7 @@ func monoBundleCore(
       progress = true
     }
   }
-  if not functionsOnly {
+  if not functionsOnly or c.layoutInstances {
     instantiateImpls(c)
     drainWork(c)
     while emitCarriedFns(c, carriedCursor) {

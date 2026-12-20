@@ -192,6 +192,19 @@ record MCtx {
   /// renders a parameter-typed value) at closed owner arguments has an instance, a static function whose receiver is typed at those
   /// arguments (D1512, D1520).  Off for native, which instantiates every generic.
   var memberInstances: Bool = false
+  /// Under the functions-only policies, a generic record or union that is layout-sensitive (`layoutSensitiveType`, D1525) is a type of
+  /// its own at an application whose argument has a layout its runtime carrier does not tell (`UInt`, `ULong`, `Char`, `Byte`):
+  /// `Box[UInt]` is an instance, with its own members and impls, so a member reached through an interface finds the one for its
+  /// own arguments.  Every other generic application keeps the one erased or reified type.
+  var layoutInstances: Bool = false
+  /// The layout-sensitive generic types by symbol id, and whether the set is computed (slot 0).
+  layoutTypes: Map[Int, Bool] = newMap()
+  layoutTypesDone: List[Bool] = [false]
+  /// The generic type each member declaration belongs to, by the member's symbol id (`memberOwnerType`), and whether it is computed.
+  memberOwners: Map[Int, SymbolId] = newMap()
+  memberOwnersDone: List[Bool] = [false]
+  /// The `impl` block each of its members belongs to, by the member's symbol id.
+  memberImpls: Map[Int, TImplDecl] = newMap()
   /// The scan of each function's body (`scanBody`) and whether its erased body needs a parameter's layout (`needsLayout`), by symbol id.
   bodyScans: Map[Int, BodyScan] = newMap()
   layoutNeeds: Map[Int, Bool] = newMap()
@@ -635,7 +648,10 @@ func maxKeyLength(): Int {
 /// `None` when `sym` is not a generic declaration of the bundle (a built-in, an interface, a
 /// distinct type, a type whose declaration the bundle lacks) or `args` is not closed.
 func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId] {
-  if c.functionsOnly or sym.id <= 0 or args.count == 0 or anyParam(args) {
+  if sym.id <= 0 or args.count == 0 or anyParam(args) {
+    return None
+  }
+  if c.functionsOnly and not layoutInstanceAt(c, sym, args) {
     return None
   }
   val en = match mapGet(c.entries, sym.id) { case Some(e) -> e; case None -> return None }
@@ -1076,7 +1092,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
       val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
-      val layoutInst = c.memberInstances and instancesLayoutMember(c, d, args)
+      val layoutInst = (c.memberInstances and instancesLayoutMember(c, d, args)) or memberOfLayoutInstance(c, d, args)
       if c.functionsOnly and not instancesOwnParams(c, d, args) and not layoutInst and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)
