@@ -108,6 +108,9 @@ ref record Call {
   var inboxHead: Int
   var inboxEnded: Bool
   var deadlineHit: Bool
+  // Posted once by `runCall` when the call is over, so `watchDeadline` wakes
+  // at once instead of polling. Separate from `signal`, which `next` consumes.
+  ended: Semaphore
   var reqError: Option[GrpcStatus]
 }
 
@@ -561,7 +564,7 @@ func watchDeadline(cs: in ConnState, call: in Call): Unit {
       semPost(call.signal)
       return
     }
-    sleepMillis(if left < 10i64 { left.toInt() } else { 10 })
+    val _ = semWaitFor(call.ended, if left < 60000i64 { left.toInt() } else { 60000 })
   }
 }
 
@@ -693,6 +696,7 @@ func runCall(server: in ServerState, cs: in ConnState, call: in Call): Unit {
   unlock(server.guard)
   defer {
     call.finished = true
+    semPost(call.ended)
     lock(server.guard)
     server.inflight = server.inflight - 1
     unlock(server.guard)
@@ -773,6 +777,7 @@ func onHeaders(
         inboxHead = 0,
         inboxEnded = endStream,
         deadlineHit = false,
+        ended = newSem(0),
         reqError = None
       )
       cs.calls.add(call)
