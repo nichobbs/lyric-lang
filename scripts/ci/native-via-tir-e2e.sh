@@ -133,6 +133,22 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/q_tir.ll" lyric-rt/b
 diff -u "$work/q_tir.out" "$work/q_asan.out"
 echo "record == through a type parameter under AddressSanitizer: clean"
 
+# The same comparison at a generic record whose argument is a `Double`, a `List` or a record of them (#9500): the instantiated equality
+# function, a `NaN` leaf equal to itself (D172) and a `List` compared by contents, then the same IR under AddressSanitizer.
+asrc=scripts/ci/native-via-tir/recordeqargs.l
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$asrc" -o "$work/a_tir" 2> "$work/a_census.txt" >/dev/null
+cat "$work/a_census.txt"
+"$work/a_tir" > "$work/a_tir.out"
+printf 'true\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n' | diff -u - "$work/a_tir.out"
+if grep -q '^  fallback:' "$work/a_census.txt"; then
+  echo "::error::recordeqargs.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/a_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/a_asan"
+"$work/a_asan" > "$work/a_asan.out"
+diff -u "$work/a_tir.out" "$work/a_asan.out"
+echo "generic record == with Double and List arguments under AddressSanitizer: clean"
+
 # `List[T].toList()` (docs/70 phase 3c, D918): a shallow copy lowered from TIR, so later writes to either list do not reach the
 # other, then the same IR under AddressSanitizer.
 lsrc=scripts/ci/native-via-tir/listtolist.l

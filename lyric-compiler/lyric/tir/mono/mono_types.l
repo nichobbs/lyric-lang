@@ -154,6 +154,13 @@ record MCtx {
   fieldDefaults: Map[Int, Map[String, TExpr]] = newMap()
   /// The `__eq` functions already added to the output, by their own symbol id.
   eqUsed: Map[Int, Bool] = newMap()
+  /// Whether the body being rewritten is an instance of a record's `__lyric_eq_` function: an `IoEq` it holds at a type
+  /// parameter is a leaf of the record's `==`, which states the `NaN` rule of D172 once the parameter is a `Float`/`Double`.
+  inEqFn: List[Bool] = newList()
+  /// The next local id for a local the pass writes, in slot 0 (above every id another pass hands out).
+  nextLocal: List[Int] = newList()
+  /// The number of each application of a generic record's equality template met under the functions-only policies, by its key.
+  eqApplied: Map[String, Int] = newMap()
   /// The calls through an interface method at closed type arguments, in the order met (D901).
   ifaceCalls: List[IfaceCallInfo] = newList()
   ifaceCallKeys: Map[String, Bool] = newMap()
@@ -242,6 +249,11 @@ func substOwnerOf(c: in MCtx, d: in TFnDecl): SymbolId {
 /// The first node id of an instance body: above every id `renumberNodeIds` and the builder hand out.
 func firstInstanceNodeId(): Int {
   500000000
+}
+
+/// The first id of a local the pass writes (the builder's and the other passes' ranges lie below or apart from it).
+func firstMonoLocalId(): Int {
+  1800000000
 }
 
 func noSubst(): Subst {

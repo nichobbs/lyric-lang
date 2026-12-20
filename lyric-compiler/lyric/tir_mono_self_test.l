@@ -771,6 +771,42 @@ func intrinsicEqCountAtRecord(m: in Mono): Int {
   acc.count
 }
 
+func noteDoubleEq(acc: in List[Int], e: in TExpr): TExpr {
+  match e.kind {
+    case XCall(Intrinsic(op), args) -> {
+      val isEq = match op { case IoEq -> true; case IoNeq -> true; case _ -> false }
+      if isEq and args.count == 2 {
+        match args[0] {
+          case TArgIn(v) -> match v.ty { case TPrim(TPDouble) -> { acc.add(1) }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+func intrinsicEqCountAtDouble(m: in Mono): Int {
+  val acc: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteDoubleEq(acc, e) },
+    preStmt = { st: TStmt -> None }
+  )
+  for pb in m.r.pkgs {
+    for f in pb.pkg.funcs {
+      match f.body {
+        case Some(b) -> {
+          walkExpr(w, b)
+        }
+        case None -> ()
+      }
+    }
+  }
+  acc.count
+}
+
 test "== through a type parameter at a record calls the record's structural __eq (D888)" {
   val m = monoOf(
     "package App\nrecord P { x: Int, y: Int }\nref record Cell { var n: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc differ[T](a: T, b: T): Bool = a != b\nfunc main(): Int {\n  val c = Cell(n = 1)\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) and differ(P(x = 1, y = 2), P(x = 2, y = 2)) and same(c, c) and same(3, 3) { 1 } else { 0 }\n}\n"
@@ -858,12 +894,8 @@ test "== through a type parameter at an instance of a generic record calls the i
   )
   assertClean(m, "== at generic record instances")
   val eqs = eqFnKeysContaining(m, "__lyric_eq_Box__")
-  assertEqualInt(
-    eqs.count,
-    2,
-    "Box[Int] and Box[Box[Int]] have one, Box[Double] keeps IoEq: " + joinStrings(fnKeys(m), "; ")
-  )
-  assertEqualInt(intrinsicEqCountAtRecord(m), 1, "only the Box[Double] comparison is an IoEq at a record")
+  assertEqualInt(eqs.count, 3, "Box[Int], Box[Box[Int]] and Box[Double] have one: " + joinStrings(fnKeys(m), "; "))
+  assertEqualInt(intrinsicEqCountAtRecord(m), 0, "no comparison at a record stays an IoEq")
 }
 
 test "each instance of a generic record gets its own equality function name (D889)" {
@@ -880,12 +912,26 @@ test "each instance of a generic record gets its own equality function name (D88
   }
 }
 
+test "a Float or Double argument of a generic record is compared with the NaN rule (D172, #9500)" {
+  val m = monoOf(
+    "package App\nrecord Pair[A, B] { a: A, b: B }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  if same(Pair(a = 1, b = 2.5), Pair(a = 1, b = 2.5)) { 1 } else { 0 }\n}\n"
+  )
+  assertClean(m, "a Double argument")
+  assertEqualInt(eqFnKeysContaining(m, "__lyric_eq_Pair__").count, 1, "Pair[Int, Double] has an equality function")
+  assertEqualInt(intrinsicEqCountAtRecord(m), 0, "the comparison at Pair is the function's call")
+  assertEqualInt(
+    intrinsicEqCountAtDouble(m),
+    3,
+    "the Double leaf is `a == b or (a != a and b != b)`: three IoEq at Double"
+  )
+}
+
 test "a generic record with an argument that does not compare plainly keeps IoEq (D889)" {
   val m = monoOf(
-    "package App\nrecord Pair[A, B] { a: A, b: B }\nref record Cell { var n: Int }\nrecord Box[T] { value: T }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  val c = Cell(n = 1)\n  if same(Pair(a = 1, b = 2.5), Pair(a = 1, b = 2.5)) and same(Box(value = c), Box(value = c)) { 1 } else { 0 }\n}\n"
+    "package App\nrecord Pair[A, B] { a: A, b: B }\nref record Cell { var n: Int }\nrecord Box[T] { value: T }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc main(): Int {\n  val c = Cell(n = 1)\n  if same(Pair(a = 1, b = (1, 2.5)), Pair(a = 1, b = (1, 2.5))) and same(Box(value = c), Box(value = c)) { 1 } else { 0 }\n}\n"
   )
   assertClean(m, "arguments that do not compare plainly")
-  assertEqualInt(eqFnKeysContaining(m, "__lyric_eq_Pair__").count, 0, "a Float argument keeps IoEq at Pair")
+  assertEqualInt(eqFnKeysContaining(m, "__lyric_eq_Pair__").count, 0, "a tuple argument keeps IoEq at Pair")
   assertEqualInt(eqFnKeysContaining(m, "__lyric_eq_Box__").count, 0, "an identity record argument keeps IoEq at Box")
   assertEqualInt(intrinsicEqCountAtRecord(m), 2, "both comparisons stay IoEq at a record type")
 }
