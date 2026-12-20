@@ -498,7 +498,11 @@ func rejectUnknownHostStatic(env: in BuildEnv, e: in Expr): Bool {
       name +
       "), a literal constant, a static field, or a zero-argument static method in .NET reference-assembly metadata.  Check '" +
       name +
-      "' for a typo, or declare an @externTarget wrapper"
+      "' for a typo, or declare an @externTarget wrapper (`@externTarget(\"" +
+      host.name +
+      "." +
+      name +
+      "\") @externStatic func ...`) if a custom binding is intended."
   )
   true
 }

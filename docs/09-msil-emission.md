@@ -926,12 +926,9 @@ They are keyed by IL slot (`__local___slot_<slot>`), not by name, so two
 loops binding `x` at different types get distinct fields.  Temporaries
 that are written and consumed with no `await` in between (the element,
 the `MoveNextAsync`/`DisposeAsync` value tasks, the `IDisposable` probe,
-the unwinding flag) stay IL locals.  Pass 1 reserves the fields before the
-body is lowered (`countSmFieldsMsil`): the count per protocol is declared
-once in `forProtocolAwaitFieldsMsil` and checked against the real
-registrations, a collection loop reserves the largest protocol's count
-(its protocol follows the iterable's lowered type, which Pass 1 does not
-have), and the class is padded up to the prediction.  An `await` after a
+the unwinding flag) stay IL locals.  The fields are the typed IR lowering's
+own, and the class follows every row the pre-scan predicted (D1527), so no
+count is predicted for them.  An `await` after a
 `defer` resumes inside the `defer`'s protected region through the region
 dispatch of D142/D143, and the deferred block runs once.
 
@@ -1623,7 +1620,7 @@ same strategy but is implemented in Lyric itself.
 | `Msil.Heaps` | `heaps.l` | `#Strings`, `#Blob`, `#GUID`, `#US` heap writers |
 | `Msil.Assembler` | `assembler.l` | `assemblePe` top-level assembler |
 | `Msil.Lowering` | `lowering.l` | High-level MSIL IR (`MsilType`, `MInsn`, `MFunc`, `MRecord`, `MUnion`), signature blob builders (`buildInstanceMethodSig`, `buildStaticMethodSig`), TypeSpec/MemberRef helpers, `lowerMFunc`/`lowerMRecord`/`lowerMPackage` |
-| `Msil.Codegen` | `codegen.l` | Typed AST → MSIL IR lowering (`lowerExprMsil`, `lowerStmtMsil`, `lowerFuncMsil`, `typeExprToMsil`) |
+| `Msil.Codegen` | `codegen.l` | Declarations, headers, token pre-scan and package assembly: the typed IR (`Msil.TirLower`) lowers every body (D1510, D1527) |
 | `Msil.Bridge` | `bridge.l` | Entry point `compileToMsil(source, outputPath): Bool` — chains lexer → parser → type checker → codegen → lowering → PE |
 
 ### F# bridge
