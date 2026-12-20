@@ -443,5 +443,30 @@ runcase protected "5|7|15|20|14|13|15|42|y|ab:1|1"
 mksib protected PrLib PrApp
 runsib protected "5|7|15|20|14|13|15|42|y|ab:1|1"
 
+# --- #9071: a non-literal `pub val` of the library (D1534) -------------------------
+cat > "$work/pubval.lib" <<'L'
+package PvLib
+
+func build(): String = "built:" + toString(40 + 2)
+
+pub val GREETING: String = "hello"
+pub val BUILT: String = build()
+pub val WIDE: ULong = 18446744073709551615u64
+pub val SMALL: Int = 7
+L
+cat > "$work/pubval.app" <<'L'
+package PvApp
+
+import PvLib
+
+func main(): Unit {
+  println("${GREETING}|${BUILT}|${toString(WIDE)}|${toString(SMALL)}")
+}
+L
+mkcase pubval PvLib PvApp
+runcase pubval "hello|built:42|18446744073709551615|7"
+mksib pubval PvLib PvApp
+runsib pubval "hello|built:42|18446744073709551615|7"
+
 [ "$fail" = 0 ] || exit 1
 echo "restored-dependency codegen: erased member access, branch joins, \`?\` in generics, function values, on: ${targets[*]}"

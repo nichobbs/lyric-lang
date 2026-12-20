@@ -26522,7 +26522,9 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
           }
         }
         case IVal(decl) -> match decl.pattern.kind {
-          case PBinding(name, _) -> {
+          case PBinding(name, _) -> if isRestoredRuntimeValMsil(decl.init) {
+            registerRestoredRuntimeVal(cctx, art.packageName, name, decl)
+          } else {
             val vVal = foldConstInitToInt(cctx, art.packageName, decl.init)
             if not cctx.constValues.containsKey(name) {
               cctx.constValues.add(name, vVal)
@@ -26540,6 +26542,36 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
     }
     ac = ac + 1
   }
+}
+
+/// Whether the initialiser of a restored package's `val` is the contract's placeholder (`panic("restored")`) for a value the
+/// producer computes at run time (D1534); the literal forms are inlined.
+func isRestoredRuntimeValMsil(init: in Expr): Bool {
+  match init.kind {
+    case ECall(_, _) -> true
+    case _ -> false
+  }
+}
+
+/// A restored package's runtime `val` is the public static field of the same name on its host class, read through a MemberRef.
+func registerRestoredRuntimeVal(cctx: in CodegenCtx, packageName: in String, name: in String, decl: in ValDecl): Unit {
+  val te = match decl.ty { case Some(t) -> t; case None -> return }
+  val key = packageName + "." + name
+  if cctx.staticValTokens.containsKey(key) or String.startsWith(packageName, "Std.") {
+    return
+  }
+  val asmRefRow = ensureAssemblyRefForArtifact(cctx, packageName)
+  val hostRefRow = ensureHostClassTypeRefRow(cctx, packageName, asmRefRow)
+  val fty = typeExprToMsilCtx(cctx, te, packageName)
+  val memberRow = ctxAddMemberRef(
+    cctx.lctx,
+    hostRefRow,
+    name,
+    "restored_val_" + key,
+    buildFieldSigWithCtx(fty, cctx.lctx)
+  )
+  cctx.staticValTokens.add(key, 0x0A000000 + memberRow)
+  cctx.staticValMsilTypes.add(key, fty)
 }
 
 /// Per-package stdlib payload consumed by
