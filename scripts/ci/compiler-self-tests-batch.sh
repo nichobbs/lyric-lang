@@ -159,6 +159,7 @@ declare -A WEIGHT=(
   [scripts/ci/program-args-e2e.sh]=12
   [scripts/ci/facade-pattern-e2e.sh]=8
   [scripts/ci/git-dep-e2e.sh]=14
+  [scripts/ci/nuget-extern-upcast-e2e.sh]=20
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
   [scripts/ci/msil-impl-inherits-foreign-e2e.sh]=40
@@ -425,6 +426,7 @@ e2e_entries=(
   scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
   scripts/ci/git-dep-e2e.sh
+  scripts/ci/nuget-extern-upcast-e2e.sh
   scripts/ci/msil-via-tir-e2e.sh
   scripts/ci/msil-via-tir-census.sh
   scripts/ci/msil-via-tir-project-e2e.sh
@@ -595,6 +597,12 @@ if run_here "scripts/ci/git-dep-e2e.sh"; then
   echo "=== scripts/ci/git-dep-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/git-dep-e2e.sh dotnet jvm
   ran="$ran git-dep-e2e"
+fi
+# #10221: an extern type from one NuGet assembly converts to its base class from another.
+if run_here "scripts/ci/nuget-extern-upcast-e2e.sh"; then
+  echo "=== scripts/ci/nuget-extern-upcast-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/nuget-extern-upcast-e2e.sh
+  ran="$ran nuget-extern-upcast-e2e"
 fi
 # #9141: a union case pattern through a `pub use` facade alias (dotnet and the JVM).
 if run_here "scripts/ci/facade-pattern-e2e.sh"; then

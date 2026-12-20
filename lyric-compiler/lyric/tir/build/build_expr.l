@@ -3851,6 +3851,18 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             if isRefinedTy(ty) and not isRefinedTy(d.ty) and tyEq(underlyingOfRefined(ty), d.ty) {
               return Some(value = mkExpr(e, d.ty, XLocal(local = d.id)))
             }
+            // A local bound to a host result the checker leaves unchecked has the host's own result type; read where a
+            // host supertype is wanted (`val b = CronScheduleBuilder.CronSchedule(x)`, then `b` returned as an
+            // `IScheduleBuilder`), the read is the host upcast, as the call's own would be.
+            if not tyEq(d.ty, ty) {
+              match hostUpcastKind(env, d.ty, ty) {
+                case Some(k) -> {
+                  val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
+                  return Some(value = mkExpr(e, ty, XConvert(kind = k, inner = inner)))
+                }
+                case None -> ()
+              }
+            }
             return Some(value = mkExpr(e, ty, XLocal(local = d.id)))
           }
           case None -> ()

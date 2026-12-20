@@ -4325,8 +4325,7 @@ func resolveExternWalk(
           match step.found {
             case Some(m) -> return Some(value = ResolvedExtern(assemblyName = asmName, declaringFqn = curFqn, sig = m))
             case None -> {
-              if member == ".ctor" or step.baseFqn.length == 0 or
-                (not throughValueBases and (step.baseFqn == "System.ValueType" or step.baseFqn == "System.Enum")) {
+              if member == ".ctor" or step.baseFqn.length == 0 or (not throughValueBases and (step.baseFqn == "System.ValueType" or step.baseFqn == "System.Enum")) {
                 return None
               }
               curFqn = step.baseFqn
@@ -4819,15 +4818,62 @@ pub func hostSupertypesOfExtern(
   pathIndex: in Map[String, String],
   fqn: in String,
 ): Option[List[String]] {
-  val acc: List[String] = newList()
+  match hostSupertypeChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
+    case Some(chain) -> {
+      val names: List[String] = newList()
+      for link in chain {
+        names.add(link.name)
+      }
+      Some(value = names)
+    }
+    case None -> None
+  }
+}
+
+/// A supertype and the path of the assembly that declares it.  The type index holds public types only, so a
+/// non-public supertype (an internal interface of the assembly being walked) is found in the assembly whose type
+/// referenced it, not through the index.
+pub record HostSuperLink {
+  name: String
+  asmPath: String
+}
+
+/// The assembly path `name` is declared in: the type index's answer, or `referencedFrom` for a type it does not hold.
+func declaringAssemblyPath(
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  name: in String,
+  referencedFrom: in String,
+): Option[String] {
+  match assemblyForType(typeIndex, name) {
+    case Some(asmName) -> mapGet(pathIndex, asmName)
+    case None -> if referencedFrom.length > 0 { Some(value = referencedFrom) } else { None }
+  }
+}
+
+/// `hostSupertypesOfExtern` with the assembly each supertype is declared in.
+pub func hostSupertypeChain(
+  cachePaths: in List[String],
+  cacheParsed: in List[MdrParsedAssembly],
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  fqn: in String,
+): Option[List[HostSuperLink]] {
+  val acc: List[HostSuperLink] = newList()
+  val seen: List[String] = newList()
   val queue: List[String] = newList()
+  val queueFrom: List[String] = newList()
   queue.add(fqn)
+  queueFrom.add("")
   var qi = 0
   while qi < queue.count and qi < 256 {
     val cur = queue[qi]
+    val referencedFrom = queueFrom[qi]
     qi = qi + 1
-    val asmName = match assemblyForType(typeIndex, cur) { case Some(n) -> n; case None -> return None }
-    val asmPath = match mapGet(pathIndex, asmName) { case Some(pp) -> pp; case None -> return None }
+    val asmPath = match declaringAssemblyPath(typeIndex, pathIndex, cur, referencedFrom) {
+      case Some(pp) -> pp
+      case None -> return None
+    }
     val parsed = match loadParsedAssemblyCached(cachePaths, cacheParsed, asmPath) {
       case Some(pa) -> pa
       case None -> return None
@@ -4843,9 +4889,14 @@ pub func hostSupertypesOfExtern(
         case None -> return None
         case Some(sig) -> {
           val f = match sig { case STNamed(n, _) -> n; case STNamedGenericInst(n, _, _) -> n; case _ -> "" }
-          if f.length > 0 and not listContains(acc, f) {
-            acc.add(f)
+          if f.length > 0 and not listContains(seen, f) {
+            seen.add(f)
             queue.add(f)
+            queueFrom.add(asmPath)
+            match declaringAssemblyPath(typeIndex, pathIndex, f, asmPath) {
+              case Some(pp) -> acc.add(HostSuperLink(name = f, asmPath = pp))
+              case None -> return None
+            }
           }
         }
       }
@@ -4853,6 +4904,31 @@ pub func hostSupertypesOfExtern(
     }
   }
   Some(value = acc)
+}
+
+/// `fqn` itself and, when `withSupers`, every supertype, each with its declaring assembly: the types a member lookup searches.
+func hostMemberChain(
+  cachePaths: in List[String],
+  cacheParsed: in List[MdrParsedAssembly],
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  fqn: in String,
+  withSupers: in Bool,
+): Option[List[HostSuperLink]] {
+  val own = match declaringAssemblyPath(typeIndex, pathIndex, fqn, "") { case Some(pp) -> pp; case None -> return None }
+  val chain: List[HostSuperLink] = newList()
+  chain.add(HostSuperLink(name = fqn, asmPath = own))
+  if withSupers {
+    match hostSupertypeChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
+      case Some(supers) -> {
+        for sup in supers {
+          chain.add(sup)
+        }
+      }
+      case None -> return None
+    }
+  }
+  Some(value = chain)
 }
 
 // The result types of the members of `fqn` named `member`, looked up on the
@@ -4872,21 +4948,15 @@ pub func hostMemberReturnsOfExtern(
   argc: in Int,
   isProperty: in Bool,
 ): Option[List[SigType]] {
-  val chain: List[String] = newList()
-  chain.add(fqn)
-  match hostSupertypesOfExtern(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
-    case Some(supers) -> {
-      for sup in supers {
-        chain.add(sup)
-      }
-    }
+  val chain: List[HostSuperLink] = match hostMemberChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn, true) {
+    case Some(c) -> c
     case None -> return None
   }
   val getter = "get_" + member
   val found: List[SigType] = newList()
-  for cur in chain {
-    val asmName = match assemblyForType(typeIndex, cur) { case Some(n) -> n; case None -> return None }
-    val asmPath = match mapGet(pathIndex, asmName) { case Some(pp) -> pp; case None -> return None }
+  for link in chain {
+    val cur = link.name
+    val asmPath = link.asmPath
     val parsed = match loadParsedAssemblyCached(cachePaths, cacheParsed, asmPath) {
       case Some(pa) -> pa
       case None -> return None
@@ -4946,24 +5016,16 @@ pub func hostMemberSigsOfExtern(
   argc: in Int,
   isProperty: in Bool,
 ): Option[List[HostMemberSigInfo]] {
-  val chain: List[String] = newList()
-  chain.add(fqn)
   val isCtor = member == "new" and not isProperty
-  if not isCtor {
-    match hostSupertypesOfExtern(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
-      case Some(supers) -> {
-        for sup in supers {
-          chain.add(sup)
-        }
-      }
-      case None -> return None
-    }
+  val chain: List[HostSuperLink] = match hostMemberChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn, not isCtor) {
+    case Some(c) -> c
+    case None -> return None
   }
   val getter = "get_" + member
   val found: List[HostMemberSigInfo] = newList()
-  for cur in chain {
-    val asmName = match assemblyForType(typeIndex, cur) { case Some(n) -> n; case None -> return None }
-    val asmPath = match mapGet(pathIndex, asmName) { case Some(pp) -> pp; case None -> return None }
+  for link in chain {
+    val cur = link.name
+    val asmPath = link.asmPath
     val parsed = match loadParsedAssemblyCached(cachePaths, cacheParsed, asmPath) {
       case Some(pa) -> pa
       case None -> return None
