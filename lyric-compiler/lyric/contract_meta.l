@@ -1985,6 +1985,25 @@ func bindingName(p: in Pattern): String {
   }
 }
 
+// The contract form of a `pub val` that is not an inlinable literal: `pub val NAME: T = panic("restored")`.  The consumer checks
+// the name and type; the initialiser is a placeholder (`panic` is `Never`, so it fits every type) and the value is read from the
+// producer's static field.  A `val` with no declared type or with annotations (`@asyncLocal`) is not exported.
+func reprForRuntimeVal(decl: in ValDecl, annotations: in List[Annotation]): Option[String] {
+  if annotations.count > 0 {
+    return None
+  }
+  match decl.pattern.kind {
+    case PBinding(name, _) -> match decl.ty {
+      case Some(te) -> Some(
+        value = "pub val " + name + ": " + renderTypeExpr(te) +
+          " = panic(\"restored\")"
+      )
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
 // Repr for an inlinable module-level `pub val` — a plain binding with an
 // explicit type and an integer-literal initializer (`pub val NAME: TYPE =
 // N`).  Returns None for destructuring patterns, missing type
@@ -2165,7 +2184,14 @@ pub func buildContractFromFile(file: in SourceFile, version: in String): Contrac
         }
         case IVal(v) -> match reprForInlinableVal(v) {
           case Some(repr) -> decls.add(basicDecl("val", bindingName(v.pattern), repr, it.visibility))
-          case None -> ()
+          // Any other typed `pub val` is read by a consumer as a static field of the package's class (D1534): the declaration carries
+          // its name and type, and a placeholder initialiser that is never run.
+          case None -> match reprForRuntimeVal(v, it.annotations) {
+            case Some(repr) -> decls.add(
+              basicDecl("val", bindingName(v.pattern), repr, it.visibility)
+            )
+            case None -> ()
+          }
         }
         // Every `pub aspect` that carries an `around` body (i.e. a
         // library template, not a bare `matches:`-only consumer instance)

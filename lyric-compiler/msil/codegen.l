@@ -644,6 +644,8 @@ pub record CodegenCtx {
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
   plainRecordClasses: Map[String, Bool] = newMap()
+  // The classes of the opaque types of the build with a body: the targets of `impl` blocks whose members are called on them (#9038).
+  opaqueClasses: Map[String, Bool] = newMap()
   /// The classes of the package's non-generic `protected` types: the targets of `impl` blocks whose members the AST lowering moved into the
   /// type as entries, called on the class (D1440).
   protectedClasses: Map[String, Bool] = newMap()
@@ -2488,8 +2490,6 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
   }
 }
 
-
-
 // Record a user type alias so `typeExprToMsilCtx` can follow `alias Name = RHS`
 // to its target type.  Both the simple name and the pkg-qualified form are
 // keyed (first-wins, like the other simple-name indices), so a cross-package
@@ -2536,7 +2536,6 @@ pub func registerTypeAliasMsil(cctx: in CodegenCtx, pkgName: in String, decl: in
     cctx.aliasTargets.add(qn, decl.rhs)
   }
 }
-
 
 // An in-body method's `decl.params[0]` is the injected `self: in Type`
 // (`injectSelfIfNeeded`, parser_items.l) — the receiver, mapping to the
@@ -2920,7 +2919,6 @@ pub func preRegisterPackageTypeNames(cctx: in CodegenCtx, file0: in SourceFile, 
   }
 }
 
-
 func preRegisterGenericTypeName(cctx: in CodegenCtx, name: in String, pkgName: in String, arity: in Int): Unit {
   val fqn = pkgName + "." + name
   registerTypeFqnCandidate(cctx, name, fqn)
@@ -2928,8 +2926,6 @@ func preRegisterGenericTypeName(cctx: in CodegenCtx, name: in String, pkgName: i
     cctx.genericTypeArity.add(fqn, arity)
   }
 }
-
-
 
 // The built-in `Task[T]` spawn handle (docs/68) lowers to the BCL task
 // type: `Task[Unit]` to the non-generic `Task`, `Task[X]` to `Task<X>`.  A
@@ -3790,6 +3786,17 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
           cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
           methodDefRow = methodDefRow + 1  // opaque .ctor
+          cctx.opaqueClasses.add(className, true)
+          // The methods of every `impl` for the opaque type follow its constructor, as a record's follow its own members (#878, #9038).
+          var oni = 0
+          while oni < implImplTargets.count {
+            if implImplTargets[oni] == className {
+              cctx.methodTokens.add(className + "/" + implImplNames[oni], 0x06000000 + methodDefRow)
+              registerMethodRetTyMsil(cctx, className + "/" + implImplNames[oni], implImplRetTys[oni], implImplRetIsSelf[oni])
+              methodDefRow = methodDefRow + 1
+            }
+            oni = oni + 1
+          }
         }
       }
       case IProtected(decl) -> {
@@ -5182,7 +5189,6 @@ pub record ScopeUndoMsil {
   priorType: Option[MsilType]
   priorEnumTy: Option[String]
 }
-
 
 // Record `name`'s current slot/type binding on the scope undo log BEFORE
 // `allocSlotMsil` rebinds it, so `exitBlockScopeMsil` can restore the enclosing
@@ -6793,9 +6799,6 @@ func collElemConcrete(t: in MsilType): Bool {
   }
 }
 
-
-
-
 // The head FQN of a generic instantiation, arity suffix stripped.
 func msilHeadFqnMsil(t: in MsilType): String {
   match t {
@@ -7145,8 +7148,6 @@ func siteCalleeCandidatesInMsil(
   }
   cands
 }
-
-
 
 // The dotted qualifier of a qualified path (every segment but the last), or
 // "" for a bare name.
@@ -16500,7 +16501,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirImplMethodKey(key) {
-            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner)) {
+            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner) or cctx.opaqueClasses.containsKey(pkgName + "." + mn.owner)) {
               val reg = pkgName + "." + mn.owner + "/" + mn.name
               val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
               // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
@@ -24364,13 +24365,21 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             }
             fi = fi + 1
           }
+          val oMethods: List[MFunc] = newList()
+          for implEntry in cctx.implEntries {
+            if implEntry.targetTypeName == pkgName + "." + decl.name {
+              for m in implEntry.methods {
+                oMethods.add(m)
+              }
+            }
+          }
           items.add(
             MPOpaque(
               opaqueData = MOpaque(
                 className = pkgName + "." + decl.name,
                 namespace = pkgName,
                 fields = oFields,
-                methods = newList()
+                methods = oMethods
               )
             )
           )
@@ -26522,7 +26531,9 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
           }
         }
         case IVal(decl) -> match decl.pattern.kind {
-          case PBinding(name, _) -> {
+          case PBinding(name, _) -> if isRestoredRuntimeValMsil(decl.init) {
+            registerRestoredRuntimeVal(cctx, art.packageName, name, decl)
+          } else {
             val vVal = foldConstInitToInt(cctx, art.packageName, decl.init)
             if not cctx.constValues.containsKey(name) {
               cctx.constValues.add(name, vVal)
@@ -26540,6 +26551,39 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
     }
     ac = ac + 1
   }
+}
+
+/// Whether the initialiser of a restored package's `val` is the contract's placeholder (`panic("restored")`) for a value the
+/// producer computes at run time (D1534); the literal forms are inlined.
+func isRestoredRuntimeValMsil(init: in Expr): Bool {
+  match init.kind {
+    case ECall(fn, _) -> match fn.kind {
+      case EPath(path) -> path.segments.count == 1 and path.segments[0] == "panic"
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// A restored package's runtime `val` is the public static field of the same name on its host class, read through a MemberRef.
+func registerRestoredRuntimeVal(cctx: in CodegenCtx, packageName: in String, name: in String, decl: in ValDecl): Unit {
+  val te = match decl.ty { case Some(t) -> t; case None -> return }
+  val key = packageName + "." + name
+  if cctx.staticValTokens.containsKey(key) or String.startsWith(packageName, "Std.") {
+    return
+  }
+  val asmRefRow = ensureAssemblyRefForArtifact(cctx, packageName)
+  val hostRefRow = ensureHostClassTypeRefRow(cctx, packageName, asmRefRow)
+  val fty = typeExprToMsilCtx(cctx, te, packageName)
+  val memberRow = ctxAddMemberRef(
+    cctx.lctx,
+    hostRefRow,
+    name,
+    "restored_val_" + key,
+    buildFieldSigWithCtx(fty, cctx.lctx)
+  )
+  cctx.staticValTokens.add(key, 0x0A000000 + memberRow)
+  cctx.staticValMsilTypes.add(key, fty)
 }
 
 /// Per-package stdlib payload consumed by
@@ -27717,4 +27761,3 @@ func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow:
     }
   }
 }
-

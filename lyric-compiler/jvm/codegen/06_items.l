@@ -9436,7 +9436,24 @@ pub func codegenPackageWithSigsSeeded(
             }
             ofi = ofi + 1
           }
-          items.add(LPOpaqueType(ot = LOpaqueType(className = pkgName + "/" + decl.name, fields = oFields)))
+          val opqClass = pkgName + "/" + decl.name
+          val opqIfaces: List[String] = newList()
+          val opqImplFuncs: List[LFunc] = newList()
+          var oei = 0
+          while oei < implEntries.count {
+            if implEntries[oei].targetClass == opqClass {
+              opqIfaces.add(implEntries[oei].ifaceClass)
+              for ifn in implEntries[oei].methods.toArray() {
+                opqImplFuncs.add(ifn)
+              }
+            }
+            oei = oei + 1
+          }
+          items.add(
+            LPOpaqueType(
+              ot = LOpaqueType(className = opqClass, fields = oFields, implementsIfaces = opqIfaces, methods = opqImplFuncs)
+            )
+          )
         }
       }
       case IProtected(decl) -> {
