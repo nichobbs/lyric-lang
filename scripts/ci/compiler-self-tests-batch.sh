@@ -158,6 +158,10 @@ declare -A WEIGHT=(
   [scripts/ci/stdlib-parse-error-e2e.sh]=6
   [scripts/ci/program-args-e2e.sh]=12
   [scripts/ci/facade-pattern-e2e.sh]=8
+  [scripts/ci/protected-default-args-restored-e2e.sh]=10
+  [scripts/ci/extension-alias-e2e.sh]=10
+  [scripts/ci/build-output-name-e2e.sh]=8
+  [scripts/ci/unsigned-spec-aliased-import-e2e.sh]=14
   [scripts/ci/git-dep-e2e.sh]=14
   [scripts/ci/nuget-extern-upcast-e2e.sh]=20
   [scripts/ci/generic-char-e2e.sh]=12
@@ -425,6 +429,10 @@ e2e_entries=(
   scripts/ci/stdlib-parse-error-e2e.sh
   scripts/ci/program-args-e2e.sh
   scripts/ci/facade-pattern-e2e.sh
+  scripts/ci/protected-default-args-restored-e2e.sh
+  scripts/ci/extension-alias-e2e.sh
+  scripts/ci/build-output-name-e2e.sh
+  scripts/ci/unsigned-spec-aliased-import-e2e.sh
   scripts/ci/git-dep-e2e.sh
   scripts/ci/nuget-extern-upcast-e2e.sh
   scripts/ci/msil-via-tir-e2e.sh
@@ -609,6 +617,30 @@ if run_here "scripts/ci/facade-pattern-e2e.sh"; then
   echo "=== scripts/ci/facade-pattern-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/facade-pattern-e2e.sh
   ran="$ran facade-pattern-e2e"
+fi
+# D1530, #9071: an extension of a package imported under an alias is bound by a method call.
+if run_here "scripts/ci/extension-alias-e2e.sh"; then
+  echo "=== scripts/ci/extension-alias-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/extension-alias-e2e.sh
+  ran="$ran extension-alias-e2e"
+fi
+# D1531, #9342: `-o` names the file, the assembly keeps the manifest's name.
+if run_here "scripts/ci/build-output-name-e2e.sh"; then
+  echo "=== scripts/ci/build-output-name-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/build-output-name-e2e.sh
+  ran="$ran build-output-name-e2e"
+fi
+# #8020: an unsigned specialisation of a generic that uses aliased and renamed imports re-checks in its own scope.
+if run_here "scripts/ci/unsigned-spec-aliased-import-e2e.sh"; then
+  echo "=== scripts/ci/unsigned-spec-aliased-import-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/unsigned-spec-aliased-import-e2e.sh
+  ran="$ran unsigned-spec-aliased-import-e2e"
+fi
+# #8100: a protected entry and function called with a default omitted from another package.
+if run_here "scripts/ci/protected-default-args-restored-e2e.sh"; then
+  echo "=== scripts/ci/protected-default-args-restored-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/protected-default-args-restored-e2e.sh
+  ran="$ran protected-default-args-restored-e2e"
 fi
 # docs/70 phase 4c, D961: the MSIL backend lowers the functions TIR covers; the same fixtures built with and
 # without --via-tir print the same output, with the expected census.

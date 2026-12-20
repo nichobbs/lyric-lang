@@ -3174,7 +3174,9 @@ pub func buildProjectFromManifest(
     }
   }
 
-  val asmName = stemOf(Path.basename(outPath), 4)
+  // The assembly's identity is the manifest's, whatever `-o` names the file: a consumer resolves a dependency
+  // by `output_assembly` (or the project name), so `-o other.dll` moves the file and leaves its name (D1531, #9342).
+  val asmName = match proj.outputAssembly { case Some(s) -> stemOf(s, 4); case None -> proj.name }
   val contractsEnabled = match manifest.contracts { case Some(cs) -> cs.enabled; case None -> true }
   val projReq = Emitter.EmitProjectRequest(
     packages = pkgs,

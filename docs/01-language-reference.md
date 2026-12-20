@@ -1718,8 +1718,10 @@ back to the dot-named function when the body method does not take the
 arguments, and a call through the type names the dot-named function only.
 Otherwise it is an extension declared by a package the file's imports
 reach, nearest first, as a bare name resolves (§3.1, §9.2): one the calling
-package declares, then one of a package it imports whole, then one of a
-package reached only through those packages' own whole imports; at that
+package declares, then one of a package it imports whole or under an alias
+(`import Net.Tls as Tls`: method syntax has no qualifier to name the alias,
+D1530), then one of a package reached only through those packages' own whole
+imports; at that
 level an applicable extension is preferred. Two or more packages whose
 extensions are left (an extension with defaulted parameters counting when
 it takes the call's arguments) is **T0123**; the call names the one meant
@@ -1727,8 +1729,7 @@ through its package (`BLib.Bag.extra(b)`), which reaches that package's
 function whether or not the package declares `Bag`. An extension of a
 package the imports do not reach is not a candidate, so the call is
 **T0113**, whose message names the package declaring it, and for a package
-imported under an alias or selectively, the call through it
-(`EB.Bag.extra(b)`). An extension whose parameters after the receiver have
+imported selectively, the call through it (`EB.Bag.extra(b)`). An extension whose parameters after the receiver have
 the number and types of one of the type's own functions of that name is
 never bound by either call form and is warned about at its declaration
 (**T0170**). Every target calls the function the type checker binds,

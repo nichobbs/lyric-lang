@@ -1,0 +1,7 @@
+[package]
+name = "reject-in-write-other-file"
+version = "0.1.0"
+[project]
+name = "RejectInWriteOtherFile"
+[project.packages]
+"App" = "app"
