@@ -1,6 +1,6 @@
 # D1530 - An extension of a package imported under an alias is bound by a method call (#9071)
 
-**Status:** shipped. Amends D181 item 3.
+**Status:** shipped. Refines D181 item 3 (supersedes its sentence that a package imported under an alias contributes no extensions; the rest of D181 stands).
 
 ## Context
 
