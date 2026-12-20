@@ -1,0 +1,3 @@
+# A nullary union case read as `Facade.Union.Case` through a `pub use` facade (#10229)
+
+The value form of a qualified union case (`inferMember`'s `qualifiedUnionCaseSymbol`) looked the union up with `symTableTryFindInPackage(<qualifier>, <union>)`, which finds nothing when the qualifier is a facade that only re-exports the declaring package, so `L.Mark.Dash` fell through to an untyped node (`I0002`). It now falls back to `symTableQualifiedCase`, the resolver-based lookup the constructor-call form already uses. `scripts/ci/facade-pattern-e2e.sh` prints `name(L.Mark.Dash)` on dotnet and the JVM.
