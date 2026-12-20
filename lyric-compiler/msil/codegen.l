@@ -644,6 +644,8 @@ pub record CodegenCtx {
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
   plainRecordClasses: Map[String, Bool] = newMap()
+  // The classes of the opaque types of the build with a body: the targets of `impl` blocks whose members are called on them (#9038).
+  opaqueClasses: Map[String, Bool] = newMap()
   /// The classes of the package's non-generic `protected` types: the targets of `impl` blocks whose members the AST lowering moved into the
   /// type as entries, called on the class (D1440).
   protectedClasses: Map[String, Bool] = newMap()
@@ -3790,6 +3792,17 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
           cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
           methodDefRow = methodDefRow + 1  // opaque .ctor
+          cctx.opaqueClasses.add(className, true)
+          // The methods of every `impl` for the opaque type follow its constructor, as a record's follow its own members (#878, #9038).
+          var oni = 0
+          while oni < implImplTargets.count {
+            if implImplTargets[oni] == className {
+              cctx.methodTokens.add(className + "/" + implImplNames[oni], 0x06000000 + methodDefRow)
+              registerMethodRetTyMsil(cctx, className + "/" + implImplNames[oni], implImplRetTys[oni], implImplRetIsSelf[oni])
+              methodDefRow = methodDefRow + 1
+            }
+            oni = oni + 1
+          }
         }
       }
       case IProtected(decl) -> {
@@ -16500,7 +16513,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirImplMethodKey(key) {
-            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner)) {
+            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner) or cctx.opaqueClasses.containsKey(pkgName + "." + mn.owner)) {
               val reg = pkgName + "." + mn.owner + "/" + mn.name
               val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
               // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
@@ -24364,13 +24377,21 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             }
             fi = fi + 1
           }
+          val oMethods: List[MFunc] = newList()
+          for implEntry in cctx.implEntries {
+            if implEntry.targetTypeName == pkgName + "." + decl.name {
+              for m in implEntry.methods {
+                oMethods.add(m)
+              }
+            }
+          }
           items.add(
             MPOpaque(
               opaqueData = MOpaque(
                 className = pkgName + "." + decl.name,
                 namespace = pkgName,
                 fields = oFields,
-                methods = newList()
+                methods = oMethods
               )
             )
           )
