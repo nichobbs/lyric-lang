@@ -24,7 +24,6 @@ import Lyric.Cfg as Cfg
 import Lyric.Workspace as Ws
 import Lyric.Coverage as Cov
 import Lyric.DiagnosticUtil as DiagUtil
-import Msil.Codegen as MsilCodegen
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §11b. Repl command
@@ -1085,36 +1084,6 @@ func hasErrorDiagnostic(diags: in List[Diagnostic]): Bool {
   false
 }
 
-// Whether the assembly at `path` contains the codegen's unresolved-call stub,
-// found by its message prefix (`unresolvedCallStubPrefix`) in the user-string
-// heap (UTF-16LE).  Code generation lowers a call it cannot bind to a throw
-// of that message instead of failing the build (#1481 item 4).  A linked entry
-// can reach it where the compile with the library binds the call, so a linked
-// entry that contains it is compiled again with the library.
-func hasUnresolvedCallStub(path: in String): Bool {
-  val bytes = match File.readBytes(path) { case Ok(b) -> b; case Err(_) -> return false }
-  val marker = MsilCodegen.unresolvedCallStubPrefix()
-  val n = bytes.length
-  val m = marker.length * 2
-  var i = 0
-  while i + m <= n {
-    var j = 0
-    var hit = true
-    while hit and j < marker.length {
-      val code = Str.codeUnitAt(marker, j)
-      if bytes[i + 2 * j].toInt() != code or bytes[i + 2 * j + 1].toInt() != 0 {
-        hit = false
-      }
-      j += 1
-    }
-    if hit {
-      return true
-    }
-    i += 1
-  }
-  false
-}
-
 // What every build in one project-mode `lyric test` run shares: the library
 // build, each entry's linked attempt and its compile with the library differ
 // only in their packages, output, restored DLLs and template sources
@@ -1155,13 +1124,8 @@ func testBuildRequest(
 }
 
 // Why an entry's linked build (`result`, whose diagnostics were collected into
-// `located`, written to `outputPath`) is not used, or "" when it is: the
-// first error it reported, or the unresolved-call stub in its assembly.
-func linkedBuildFallbackReason(
-  result: in Emitter.EmitResult,
-  located: in List[DiagUtil.LocatedDiagnostic],
-  outputPath: in String,
-): String {
+// `located`) is not used, or "" when it is: the first error it reported.
+func linkedBuildFallbackReason(result: in Emitter.EmitResult, located: in List[DiagUtil.LocatedDiagnostic]): String {
   for ld in located {
     match ld.diagnostic.severity {
       case DiagError -> return fallbackReasonOf(ld.diagnostic)
@@ -1177,9 +1141,6 @@ func linkedBuildFallbackReason(
   match result.outputPath {
     case None -> return "the linked build failed"
     case Some(_) -> ()
-  }
-  if hasUnresolvedCallStub(outputPath) {
-    return "a call is left unresolved"
   }
   ""
 }
@@ -2458,7 +2419,7 @@ func cmdTestManifest(
         // only the first error is named.
         val located: List[DiagUtil.LocatedDiagnostic] = newList()
         val libResult = Emitter.emitProjectCollecting(libRequest, located)
-        val reason = linkedBuildFallbackReason(libResult, located, sharedLibPath)
+        val reason = linkedBuildFallbackReason(libResult, located)
         if reason.length == 0 {
           for ld in located {
             printErr(DiagUtil.diagFormatLocated(ld))
@@ -2517,7 +2478,7 @@ func cmdTestManifest(
         ),
         located
       )
-      linkFallbackReason = linkedBuildFallbackReason(attempt, located, outPath)
+      linkFallbackReason = linkedBuildFallbackReason(attempt, located)
       if linkFallbackReason.length == 0 {
         for ld in located {
           printErr(DiagUtil.diagFormatLocated(ld))
