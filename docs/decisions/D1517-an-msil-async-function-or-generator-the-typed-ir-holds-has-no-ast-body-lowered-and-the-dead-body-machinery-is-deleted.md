@@ -15,7 +15,15 @@ After D1515 and D1516 every function and member the typed IR holds is built as a
 
 ## The AST-only residue step 5 must still handle
 
-RESIDUE_PLACEHOLDER
+What the AST lowering (`lowerExprMsil` and its statement and pattern walks) still lowers, with file:line in `lyric-compiler/msil/` on the tree this entry landed on:
+
+- **Extern stubs.** `emitExternStubBody` (codegen.l:31987), called for an `@externTarget` instance at codegen.l:40944, and the extern bodies of `lowerFuncMsilScoped` (codegen.l:41973).
+- **Module-value initialisers.** `moduleValInitFuncsMsil` (bridge.l:363) and `lowerCctorInitMsil` (codegen.l:40190); `noteAstOnlyBodyMsil` (codegen.l:40297) records each one it lowers from the AST (the call at codegen.l:40215).
+- **Wire member initialisers.** The AST member loop of `lowerWireMsil` (codegen.l:46712) runs when `TirLower.tirWireBootstrap` (called at codegen.l:46762) returns `None`.
+- **P/Invoke and callback trampolines.** `pinvokeFuncMsil` (codegen.l:37800) and `cbTrampolineFuncMsil` (codegen.l:37978).
+- **The AST fallbacks for a member the typed IR does not hold.** `lowerImplMethodMsil` (codegen.l:42786), `lowerMethodBodyTailMsil` (codegen.l:42953), `lowerRecordMethodMsil` (codegen.l:43025) and `lowerProtectedEntryAstMsil` (codegen.l:45929). After the build refuses every function the typed IR lacks (I0004), these run only for members that are elided (D1520) or whose body is replaced by the seam, so step 5 can delete them once the header builders take the elided case.
+- **The lambdas of the items above**, lifted from AST bodies.
+- **Pass 1's field-count prediction for state machines and generators.** `countSmFieldsMsil` (codegen.l:35267), `countGeneratorFieldsMsil` (codegen.l:35015), `collectAwaitTypesPhaseBMsil` (codegen.l:34414) and `countYieldsInFuncBody` (codegen.l:32988), with the rerun of D1490 (`smHints`, `smRerunOk`, codegen.l:949-954). **Recommendation: place the state-machine and generator classes after the last method, as instances already are (D1391), not TIR-derived counts.** The prediction exists only so the rows after the class (the methods that follow it in the MethodDef table) stay stable; placing the class last makes the count irrelevant, removes the rerun, and avoids a second source of truth for the field list that must agree with the typed IR lowering. TIR-derived counts would keep the prediction and need the typed IR before Pass 1 reserves rows, which the lift ordering (D1515) avoids on purpose.
 
 ## Verification
 
